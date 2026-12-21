@@ -166,7 +166,7 @@ const CUT: &str = "F3: a member whose socket the deployment refuses while its ne
 const SEALED: &str = "a private space's name, a page's title and a block's text each reach the deployment sealed from the one mutation that writes it, and its creator's other device reads the title (fields/sealed.yaml, Call, Blind, Opened)";
 const LANDED: &str = "every keystroke of both members lands at depths 1, 19 and 1000";
 const ARGUED: &str = "S1: an insert carrying a sealed argument (comments:create, its body sealed to the space its space argument names) makes exactly one component call a push: the push names that audience's root by lineage, so the run asks none (fields/sealed.yaml, Rooted; mutations/replay.yaml, Admitted)";
-const COMMENTED: &str = "C1: a member's reaction to a comment, a write through the comments package, makes exactly one component call a push and a settle, as the same write inline does, and the deployment counts every member's; a draft kept offline through the package's device half survives a relaunch, pushes nothing, and its send pushes once and leaves none (storage/component/tables.md, Crossed; runtime/local.yaml, Device)";
+const COMMENTED: &str = "C1: a member's reaction to a comment, a write through the comments package, makes exactly one component call a push and a settle, as the same write inline does, and the deployment counts every member's; a draft kept offline through the package's device half survives a relaunch, pushes nothing, and its send pushes once with one component call and leaves none (storage/component/tables.md, Crossed; runtime/local.yaml, Device)";
 const PLACED: &str = "P1: a member's write to a co-member's block waits for the block's held field, never pushed keyed on a seed while no answer reached it, and lands merged once one does (storage/ids.md, Settled; fields/log.yaml, Unlanded)";
 
 /// One depth's pushes and settles, summed.
@@ -1142,9 +1142,9 @@ fn commented(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), Stri
 
 /// C1's draft (`local/comments`, the package's device half): Alice, offline, keeps [`DRAFTS`]
 /// growing drafts of a comment on `page`, her core relaunches offline and shows the last, and her
-/// return pushes nothing; sending it pushes once and leaves no draft (runtime/local.yaml, Device).
-/// The send's component calls are reported, gated with every push by [`CALLS`]. Whether it held,
-/// and what it measured.
+/// return pushes nothing; sending it pushes once, one component call, and leaves no draft
+/// (runtime/local.yaml, Device; storage/component/tables.md, Crossed). Whether it held, and what
+/// it measured.
 fn drafted(world: &mut World, space: &Value, page: &Value) -> (bool, serde_json::Value) {
     let shown = |world: &mut World| -> Result<Value, String> {
         world.call(
@@ -1195,7 +1195,7 @@ fn drafted(world: &mut World, space: &Value, page: &Value) -> (bool, serde_json:
         let after = shown(world)?;
         let held = relaunched == Value::String(typed)
             && returned == 0
-            && sent.len() == 1
+            && each == [1]
             && after == Value::String(String::new());
         Ok((
             held,
