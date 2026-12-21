@@ -100,6 +100,8 @@ const pageType = "application/x-convex-embedded-notes-page";
 
 /** A space's tree actions, which every level of it shares. */
 interface Actions {
+  /** Whether this device writes in the space (`spaceEditable`): its rows add, move and trash. */
+  readonly editable: boolean;
   readonly add: (parent: Id<"pages">) => void;
   readonly drag: (page: Id<"pages">) => void;
   /** A drop of the dragged page at `to`, `above` the pages over that place, which it must not be. */
@@ -311,6 +313,7 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
   const sealed = space.space.kind === "private";
   const create = useMutation(api.pages.create);
   const move = useMutation(api.pages.move);
+  const editable = spaceEditable(space, useLock());
   const opened = useQuery(api.pages.get, route.kind === "page" ? { id: route.id } : "skip");
   const here = route.kind === "space" && route.id === id;
   const inside = here || (route.kind === "page" && opened?.page.space === id);
@@ -337,6 +340,7 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
   );
   const actions = useMemo<Actions>(
     () => ({
+      editable,
       add,
       drag: (page) => {
         dragged.current = page;
@@ -349,7 +353,7 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
         move({ id: page, ...to }).catch(shell.report);
       },
     }),
-    [add, move, shell],
+    [add, editable, move, shell],
   );
   const Glyph = sealed ? ShieldCheck : Users;
   return (
@@ -563,7 +567,7 @@ const TreeRow = memo(function TreeRow(
                 render={<button type="button" />}
                 isActive={active(props.route, page._id)}
                 style={{ paddingInlineStart: 8 + depth * 12 }}
-                draggable
+                draggable={actions.editable}
                 onClick={() => router.go({ kind: "page", id: page._id })}
                 onDragStart={(event) => {
                   event.dataTransfer.setData(pageType, page._id);
@@ -571,7 +575,7 @@ const TreeRow = memo(function TreeRow(
                   actions.drag(page._id);
                 }}
                 onDragOver={(event) => {
-                  if (!event.dataTransfer.types.includes(pageType)) return;
+                  if (!actions.editable || !event.dataTransfer.types.includes(pageType)) return;
                   event.preventDefault();
                   event.dataTransfer.dropEffect = "move";
                 }}
@@ -595,22 +599,28 @@ const TreeRow = memo(function TreeRow(
           </ContextMenuTrigger>
           <ContextMenuContent className="w-48">
             <ContextMenuGroup>
-              <ContextMenuItem onClick={() => actions.add(page._id)}>
-                Add a page inside
-              </ContextMenuItem>
+              {actions.editable ? (
+                <ContextMenuItem onClick={() => actions.add(page._id)}>
+                  Add a page inside
+                </ContextMenuItem>
+              ) : null}
               <ContextMenuItem onClick={() => pin({ page: page._id }).catch(shell.report)}>
                 <Favorite page={page._id} />
               </ContextMenuItem>
             </ContextMenuGroup>
-            <ContextMenuSeparator />
-            <ContextMenuGroup>
-              <ContextMenuItem
-                variant="destructive"
-                onClick={() => trash({ id: page._id }).catch(shell.report)}
-              >
-                Move to Trash
-              </ContextMenuItem>
-            </ContextMenuGroup>
+            {actions.editable ? (
+              <>
+                <ContextMenuSeparator />
+                <ContextMenuGroup>
+                  <ContextMenuItem
+                    variant="destructive"
+                    onClick={() => trash({ id: page._id }).catch(shell.report)}
+                  >
+                    Move to Trash
+                  </ContextMenuItem>
+                </ContextMenuGroup>
+              </>
+            ) : null}
           </ContextMenuContent>
         </ContextMenu>
       </SidebarMenuSubItem>

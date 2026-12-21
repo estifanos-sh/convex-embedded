@@ -356,7 +356,7 @@ const Opened = memo(function Opened(props: {
               </Alert>
             ) : null}
             <Refusal page={id} />
-            <PageIcon id={id} icon={props.icon} />
+            <PageIcon id={id} icon={props.icon} editable={editable} />
             <TitleField title={title} editable={editable} onEnter={enter} />
             <Properties id={id} meta={meta} sealed={sealed} editable={editable} />
             <Together space={home} />
@@ -374,7 +374,13 @@ const Opened = memo(function Opened(props: {
           </article>
         </div>
         {shell.inspector === "history" ? (
-          <HistoryPanel page={id} sealed={sealed} now={now} onClose={() => shell.inspect(null)} />
+          <HistoryPanel
+            page={id}
+            sealed={sealed}
+            editable={editable}
+            now={now}
+            onClose={() => shell.inspect(null)}
+          />
         ) : null}
       </div>
       {shell.inspector === "comments" ? (
@@ -577,19 +583,27 @@ function PageActions(props: {
             <DropdownMenuItem onClick={() => pin({ page: id }).catch(shell.report)}>
               {favorite ? "Remove from favorites" : "Add to favorites"}
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => lock({ id, locked: !locked }).catch(shell.report)}>
-              {locked ? "Unlock page" : "Lock page"}
-            </DropdownMenuItem>
+            {props.editable ? (
+              <DropdownMenuItem onClick={() => lock({ id, locked: !locked }).catch(shell.report)}>
+                {locked ? "Unlock page" : "Lock page"}
+              </DropdownMenuItem>
+            ) : null}
           </DropdownMenuGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuGroup>
-            <DropdownMenuItem
-              variant="destructive"
-              onClick={() => trash({ id }).then(() => router.go({ kind: "home" }), shell.report)}
-            >
-              Move to Trash
-            </DropdownMenuItem>
-          </DropdownMenuGroup>
+          {props.editable ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuItem
+                  variant="destructive"
+                  onClick={() =>
+                    trash({ id }).then(() => router.go({ kind: "home" }), shell.report)
+                  }
+                >
+                  Move to Trash
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+            </>
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
     </>
@@ -600,7 +614,11 @@ function PageActions(props: {
  * The page's emoji, chosen from a short set, or none: with none, its button waits in the column's
  * top padding on hover, so the title is the first line of the page.
  */
-function PageIcon(props: { id: Id<"pages">; icon: string | undefined }): ReactElement {
+function PageIcon(props: {
+  id: Id<"pages">;
+  icon: string | undefined;
+  editable: boolean;
+}): ReactElement | null {
   const shell = useShell();
   const update = useMutation(api.pages.update);
   const [open, setOpen] = useState(false);
@@ -609,6 +627,8 @@ function PageIcon(props: { id: Id<"pages">; icon: string | undefined }): ReactEl
     update({ id: props.id, icon }).catch(shell.report);
   };
   const empty = props.icon === undefined;
+  if (!props.editable)
+    return empty ? null : <span className="mb-1 block text-3xl">{props.icon}</span>;
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
@@ -720,18 +740,20 @@ function Properties(props: {
       {tags.map((name) => (
         <ShadBadge key={name} variant="secondary" className="pr-0.5">
           {name}
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            className="size-4"
-            aria-label={`Remove tag ${name}`}
-            onClick={() => tag({ id, tag: name, present: false }).catch(shell.report)}
-          >
-            <X />
-          </Button>
+          {props.editable ? (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              className="size-4"
+              aria-label={`Remove tag ${name}`}
+              onClick={() => tag({ id, tag: name, present: false }).catch(shell.report)}
+            >
+              <X />
+            </Button>
+          ) : null}
         </ShadBadge>
       ))}
-      {draft === null ? (
+      {!props.editable ? null : draft === null ? (
         <Button
           variant="ghost"
           size="xs"

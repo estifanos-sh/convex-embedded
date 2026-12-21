@@ -84,6 +84,8 @@ function described(revision: EmbeddedRevision): { what: string; why: string; ver
 export function History(props: {
   page: Id<"pages">;
   sealed: boolean;
+  /** Whether this device writes in the page's space (`spaceEditable`): it saves and restores. */
+  editable: boolean;
   now: number;
   onClose: () => void;
 }): ReactElement {
@@ -187,28 +189,30 @@ export function History(props: {
         <Kept page={props.page} revId={selected.revId} />
       )}
       {attempt.kind === "failed" ? <Banner failure={attempt.failure} /> : null}
-      <div className="scrubActions">
-        <Button
-          variant="secondary"
-          disabled={attempt.kind === "asked"}
-          onClick={() => void run(async () => setChosen((await save({ id: props.page })).revId))}
-        >
-          Save a version
-        </Button>
-        {selected === null || shown === null ? null : (
+      {props.editable ? (
+        <div className="scrubActions">
           <Button
+            variant="secondary"
             disabled={attempt.kind === "asked"}
-            onClick={() =>
-              void run(async () => {
-                await restore({ id: props.page, revId: selected.revId });
-                setChosen(null);
-              })
-            }
+            onClick={() => void run(async () => setChosen((await save({ id: props.page })).revId))}
           >
-            {shown.verb}
+            Save a version
           </Button>
-        )}
-      </div>
+          {selected === null || shown === null ? null : (
+            <Button
+              disabled={attempt.kind === "asked"}
+              onClick={() =>
+                void run(async () => {
+                  await restore({ id: props.page, revId: selected.revId });
+                  setChosen(null);
+                })
+              }
+            >
+              {shown.verb}
+            </Button>
+          )}
+        </div>
+      ) : null}
     </section>
   );
 }
