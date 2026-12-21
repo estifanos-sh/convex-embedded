@@ -110,6 +110,15 @@ impl Keys {
                 prior = each.prior.as_deref_mut();
             }
         }
+        // docs/spec/sync/sealer.yaml, Needed
+        let joined = self.audiences.get(name).is_some_and(|held| {
+            std::iter::successors(Some(&held.audience), |each| each.prior.as_deref())
+                .filter_map(Audience::root)
+                .any(|root| self.joined_room(&root))
+        });
+        if joined {
+            self.need(name);
+        }
         waits
     }
 

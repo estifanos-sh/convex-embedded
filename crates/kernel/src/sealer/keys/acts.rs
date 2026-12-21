@@ -1,6 +1,6 @@
 //! docs/spec/sync/keys.yaml, Unlocked, Unlock, Approved, Leave
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use binding::Failure;
 use seal::layout::{Entry, Kind, Member, Op, Public, Wrap};
@@ -840,6 +840,7 @@ impl Keys {
             return false;
         };
         let before = joins.pins.len();
+        let mut rooms = BTreeSet::new();
         for joined in fresh {
             #[cfg(feature = "counters")]
             self.scanned.set(self.scanned.get() + 1);
@@ -852,11 +853,35 @@ impl Keys {
                     seal::unjoined(&own, key, &joined.signer, (&joined.nonce, &joined.sealed)).ok()
                 });
             if let Some(pin) = pin {
+                rooms.insert(pin.room);
                 joins.pins.insert((pin.room, pin.invite), pin.inviter);
             }
         }
         joins.opened = log.joined().len();
-        joins.pins.len() != before
+        let opened = joins.pins.len() != before;
+        // docs/spec/sync/sealer.yaml, Needed
+        let joined: Vec<(String, String)> = self
+            .audiences
+            .iter()
+            .filter(|_| !rooms.is_empty())
+            .filter(|(_, held)| held.root().is_some_and(|root| rooms.contains(&root)))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in &joined {
+            self.need(name);
+        }
+        opened
+    }
+
+    /// docs/spec/sync/sealer.yaml, Needed
+    pub(super) fn joined_room(&self, room: &Digest) -> bool {
+        self.joins.as_ref().is_some_and(|joins| {
+            joins
+                .pins
+                .range((*room, [0; 32])..)
+                .next()
+                .is_some_and(|((at, _), _)| at == room)
+        })
     }
 
     /// docs/spec/sync/keys.yaml, Trusted
