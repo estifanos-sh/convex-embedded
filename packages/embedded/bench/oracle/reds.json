@@ -3553,5 +3553,42 @@
     "entropy": 0,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
     "cause": "a co-member's delete placed in a room before a relaunch keeps that room's audience needed, so the room is seated again and the removed block stays hidden (docs/spec/sync/sealer.yaml, Needed)"
+  },
+  {
+    "side": "oracle",
+    "class": "local | device # shows a block device # removed by blocks:remove amid offline, refused out of the deployment's reach",
+    "steps": [
+      {
+        "op": "sample",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "gather"
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "remove",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "entropy": 7,
+    "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+    "cause": "a device relaunched online holds the deployment's answer for a page's blocks; a co-member's room delete renders over the block, but the store answers the row is no local edit, so the readback keeps the deployment's copy and shows the removed block (docs/spec/runtime/dispatch.yaml, Readback)"
   }
 ]
