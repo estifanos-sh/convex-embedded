@@ -122,6 +122,55 @@ pub fn gapped(n: usize) -> Result<bool, StorageError> {
     Ok(outbox.reaches(unsure))
 }
 
+/// docs/spec/storage/end.md, Sync; docs/spec/storage/durability.md, Asked: `n` calls an asked
+/// fence syncs, `n` more appended after its handoff, a flush whose sync fails, then one call rotted
+/// on the disk, the fenced middle one where `fenced`, else the middle of those after: whether the
+/// reopened store's scan answers the failed sync's calls read whole.
+pub fn handed(n: usize, fenced: bool) -> Result<bool, StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let files = || probed(&memory, "handed", &|file| file);
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    let lay = |outbox: &mut Outbox, at: usize| -> Result<u64, StorageError> {
+        let start = outbox.end;
+        outbox.probe(&[Frame::call(
+            format!("handed{at}"),
+            "probe".to_owned(),
+            "probe:write",
+            &probe_args(&[("at", &at.to_string())]),
+            &[],
+            &[],
+            None,
+            crate::probe::CLAIM,
+        )])?;
+        Ok(start)
+    };
+    let mut starts = Vec::with_capacity(2 * n);
+    for at in 0..n {
+        starts.push(lay(&mut outbox, at)?);
+    }
+    let (file, epoch) = outbox.log();
+    for at in n..2 * n {
+        starts.push(lay(&mut outbox, at)?);
+    }
+    file.sync().map_err(io)?;
+    outbox.fence_kept(epoch);
+    outbox.fail(storage::outbox::Fault::Fails);
+    if outbox.sync().is_ok() {
+        return Err(unreadable("the probe's failing sync answered done"));
+    }
+    let unsure = outbox
+        .unsure()
+        .ok_or_else(|| unreadable("the probe's failed sync left nothing unsure"))?;
+    let file = Arc::clone(&outbox.files[outbox.current]);
+    drop(outbox);
+    let at = starts[if fenced { n / 2 } else { n + n / 2 }] + HEAD as u64;
+    let mut byte = [0];
+    file.read(at, &mut byte).map_err(io)?;
+    file.write(at, &[!byte[0]]).map_err(io)?;
+    let outbox = Outbox::open(files()?, keyed())?;
+    Ok(outbox.reaches(unsure))
+}
+
 struct Full {
     file: Arc<dyn lsm::File>,
     full: Arc<std::sync::atomic::AtomicBool>,

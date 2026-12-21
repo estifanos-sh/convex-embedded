@@ -445,6 +445,23 @@ fn gapped(n: usize) -> Result<bool, String> {
     ))
 }
 
+/// docs/spec/storage/end.md, Sync; docs/spec/storage/durability.md, Asked: F68, a failed sync's
+/// calls are read whole past a rot in a call an asked fence synced before them, and not past a rot
+/// in one laid after that fence was handed.
+fn handed(n: usize) -> Result<bool, String> {
+    let read = |calls: usize, fenced: bool| {
+        crate::probe::handed(calls, fenced).map_err(|error| error.to_string())
+    };
+    Ok(each(
+        "F68",
+        "a failed sync reads past a fenced call's rot, never an unfenced one's",
+        (
+            read(n, true)? && !read(n, false)?,
+            read(10 * n, true)? && !read(10 * n, false)?,
+        ),
+    ))
+}
+
 fn withdrawn(n: usize) -> Result<bool, String> {
     let small = crate::probe::withdrawn(n).map_err(|error| error.to_string())?;
     let large = crate::probe::withdrawn(10 * n).map_err(|error| error.to_string())?;
@@ -2158,7 +2175,7 @@ pub fn run(args: &[String]) -> ExitCode {
         parked(10),
         failing(4),
         full(n),
-        withdrawn(n).and_then(|pass| Ok(gapped(n.max(3))? & pass)),
+        withdrawn(n).and_then(|pass| Ok(gapped(n.max(3))? & handed(n.max(3))? & pass)),
         filled(n),
         unpaid(1),
         unheaded(10),

@@ -5679,7 +5679,7 @@ impl Outbox {
     }
 
     /// docs/spec/storage/durability.md, Asked; docs/spec/storage/outbox.md, Synced
-    pub(crate) fn fence_kept(&mut self, epoch: u64) {
+    pub fn fence_kept(&mut self, epoch: u64) {
         self.durability = self.durability.fenced(epoch);
     }
 
