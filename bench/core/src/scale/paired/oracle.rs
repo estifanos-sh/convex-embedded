@@ -4656,7 +4656,9 @@ impl Rooms {
                 continue;
             }
             offered.push((Act::Close { at, page }, 1));
-            if !self.shows(at, page) {
+            // A locked device trusts no audience, so its screens write nothing until it is
+            // approved or recovered (docs/spec/sync/keys.yaml, Trusted).
+            if !self.shows(at, page) || self.locks[at] != Lock::Open {
                 continue;
             }
             offered.push((Act::Title { at, page }, 1));
