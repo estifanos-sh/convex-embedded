@@ -2,12 +2,14 @@ import type { GenericDocument } from "convex/server";
 import type { Infer } from "convex/values";
 
 import { Value } from "../client/value";
+import { Pointer } from "../lib/pointer";
 import { Prints } from "../lib/prints";
 import { Sip } from "../lib/sip";
 import { Veiled } from "./veiled";
 import type { changeValidator } from "../component/model";
 import type { Installation } from "./installation";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
+import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
 
 export type Change = Infer<ReturnType<typeof changeValidator>>;
 
@@ -54,6 +56,18 @@ export class Digests {
     for (const [key, at] of this.#at) if (claimed.has(at)) this.#at.delete(key);
   }
 
+  /** {@link Inline} */
+  static #named(
+    this: void,
+    row: GenericDocument | null,
+    refs: Readonly<Record<string, string>> | undefined,
+  ): GenericDocument | null {
+    if (row === null || refs === undefined) return row;
+    const named = Value.clone(row);
+    for (const [path, lineage] of Object.entries(refs)) new Pointer(path).write(named, lineage);
+    return named;
+  }
+
   /** {@link Answered} */
   change(
     { mergeFields }: Installation,
@@ -61,19 +75,20 @@ export class Digests {
     rowId: string,
     row: GenericDocument | null,
     inserted: boolean,
+    refs: { refs?: Record<string, string> } = {},
   ): Change | undefined {
     const merged = mergeFields.get(table);
     const omitted =
       merged === undefined
         ? Digests.#NONE
         : [...merged.keys()].filter((field) => Veiled.decode(row?.[field]) === undefined);
-    const key = Digests.#key(this.digest(rowId, row, omitted), 0);
+    const key = Digests.#key(this.digest(rowId, Digests.#named(row, refs.refs), omitted), 0);
     const at = this.#at.get(key);
     if (at === undefined) {
       if (row === null) return { table, rowId };
-      if (!inserted) return { table, rowId, fields: row };
+      if (!inserted) return { table, rowId, fields: row, ...refs };
       const { _creationTime: _created, ...made } = row;
-      return { table, rowId, fields: { ...made, _id: rowId } };
+      return { table, rowId, fields: { ...made, _id: rowId }, ...refs };
     }
     this.#at.delete(key);
     if (row === null) {

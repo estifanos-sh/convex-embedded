@@ -1486,7 +1486,21 @@ impl AuthoritativeChange {
             .present("fields")
             .map(|fields| part(shared, fields))
             .transpose()?;
-        row.only(&["table", "rowId", "fields"])?;
+        row.only(&["table", "rowId", "fields", "refs"])?;
+        // docs/spec/fields/lineage.yaml, Inline
+        let fields = match (fields, row.value("refs")?) {
+            (fields, None) => fields,
+            (Some(fields), Some(Value::Object(refs))) => {
+                Some(crate::pull::referenced(&fields, refs).ok_or_else(|| {
+                    RemoteError::protocol("an answered row's lineages name no reference it holds")
+                })?)
+            }
+            _ => {
+                return Err(RemoteError::protocol(
+                    "an answered row's refs are not an object",
+                ));
+            }
+        };
         Ok(Self::Whole {
             table: row.string("table")?,
             row_id: row.string("rowId")?,

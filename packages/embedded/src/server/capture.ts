@@ -1591,7 +1591,8 @@ export class Capture implements HostedWriter {
     const changes = [];
     for (const { table, id, inserted } of this.ledger.rows()) {
       const known = this.#inserted.get(id) ?? (await this.known(table, id));
-      const current = known === null ? null : Capture.#bare(this.#unstood(table, id, known));
+      const stood = known === null ? null : this.#unstood(table, id, known);
+      const current = stood === null ? null : Capture.#bare(stood);
       if (
         current === null
           ? inserted
@@ -1599,7 +1600,14 @@ export class Capture implements HostedWriter {
             (this.#read.has(memberKey(table, id)) || !this.#replaced.has(memberKey(table, id)))
       )
         continue;
-      const change = digests.change(this.installation, table, id, current, inserted);
+      const change = digests.change(
+        this.installation,
+        table,
+        id,
+        current,
+        inserted,
+        stood === null ? {} : Embedded.inline({ refs: Embedded.decode(stood).refs }),
+      );
       if (change !== undefined) changes.push(change);
     }
     return changes;

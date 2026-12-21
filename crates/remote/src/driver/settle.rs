@@ -221,25 +221,6 @@ fn rejected<'a>(
     })
 }
 
-/// docs/spec/fields/lineage.yaml, Inline
-fn lineaged(row: value::Shared) -> RemoteResult<value::Shared> {
-    let refs = Value::decode(row.bytes()).ok().and_then(|row| {
-        match row
-            .get("embedded")
-            .and_then(|embedded| embedded.get("refs"))
-        {
-            Some(Value::Object(refs)) => Some(refs.clone()),
-            _ => None,
-        }
-    });
-    match refs {
-        None => Ok(row),
-        Some(refs) => crate::pull::referenced(&row, refs).ok_or_else(|| {
-            RemoteError::protocol("an answered row's lineages name no reference it holds")
-        }),
-    }
-}
-
 /// docs/spec/sync/remote.yaml, Settled
 fn authoritative_projections(
     store: &storage::Step<'_>,
@@ -388,9 +369,7 @@ fn answered(
                 })
                 .transpose()
                 .map_err(|_| RemoteError::protocol("an answered row is not an object"))?
-                .map(value::Shared::new)
-                .map(lineaged)
-                .transpose()?;
+                .map(value::Shared::new);
             Ok((row, plain))
         }
         AuthoritativeChange::Same { at, fields } => {

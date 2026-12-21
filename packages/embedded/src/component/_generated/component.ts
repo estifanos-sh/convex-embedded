@@ -1199,7 +1199,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               readyThrough: number;
               rows: Array<
                 | { at: number; fields: any }
-                | { fields?: any; rowId: string; table: string }
+                | {
+                    fields?: any;
+                    refs?: Record<string, string>;
+                    rowId: string;
+                    table: string;
+                  }
               >;
               same?: Array<number>;
               stamp?: number;

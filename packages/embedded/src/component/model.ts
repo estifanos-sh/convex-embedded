@@ -7,7 +7,12 @@ import type { References } from "../../../../docs/spec/runtime/modules.yaml";
 export const changeValidator = () =>
   v.union(
     v.object({ at: v.number(), fields: v.any() }),
-    v.object({ table: v.string(), rowId: v.string(), fields: v.optional(v.any()) }),
+    v.object({
+      table: v.string(),
+      rowId: v.string(),
+      fields: v.optional(v.any()),
+      refs: v.optional(v.record(v.string(), v.string())),
+    }),
   );
 
 /** {@link References} */

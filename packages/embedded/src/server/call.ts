@@ -544,6 +544,7 @@ export class Call {
               change.rowId,
               change.fields ?? null,
               taken.has(change.rowId),
+              change.refs === undefined ? {} : { refs: change.refs },
             );
       if (named !== undefined) rows.push(named);
     }
