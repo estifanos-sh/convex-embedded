@@ -512,6 +512,8 @@ impl Txn<'_> {
         let mut row = Fields::new();
         row.insert("revId".to_owned(), text(rev_id));
         row.insert("mutationId".to_owned(), text(mutation_id));
+        // docs/spec/mutations/revisions.yaml, Called
+        row.insert("subject".to_owned(), text("row"));
         row.insert("table".to_owned(), text(table));
         row.insert("rowId".to_owned(), text(local_id));
         row.insert("origin".to_owned(), text(origin));

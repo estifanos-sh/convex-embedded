@@ -1,9 +1,10 @@
 import { type ObjectType, v } from "convex/values";
 
 import {
+  revisionCallPageValidator,
   revisionOriginValidator,
   revisionPageValidator,
-  revisionValidator,
+  revisionRowValidator,
 } from "../contract/revision";
 import { paginationOptsValidator } from "./model";
 import { Revisions } from "./revision";
@@ -12,6 +13,14 @@ import type { MutationCtx, QueryCtx } from "./server";
 // docs/spec/runtime/modules.yaml, References
 
 export const at = { table: v.string(), rowId: v.string(), revId: v.string() };
+/** docs/spec/mutations/revisions.yaml, Kept */
+const removed = {
+  revId: v.string(),
+  of: v.union(
+    v.object({ subject: v.literal("row"), table: v.string(), rowId: v.string() }),
+    v.object({ subject: v.literal("call") }),
+  ),
+};
 
 const row = {
   table: v.string(),
@@ -34,10 +43,12 @@ const listed = {
 const newest = { table: v.string(), rowIds: v.array(v.string()) };
 // docs/spec/mutations/revisions.yaml, Scope
 const scoped = { table: v.string(), scope: v.string() };
+// docs/spec/mutations/revisions.yaml, Called
+const called = { paginationOpts: paginationOptsValidator() };
 /** docs/spec/mutations/revisions.yaml, Replicas */
 const disclose = { disclose: v.optional(v.boolean()) };
 const disclosed = v.object({
-  ...revisionValidator.fields,
+  ...revisionRowValidator.fields,
   row: v.optional(v.object({ id: v.string(), fields: v.any() })),
 });
 const disclosedPage = v.object({ ...revisionPageValidator.fields, page: v.array(disclosed) });
@@ -46,7 +57,7 @@ export const revisionFunctions = {
   /** docs/spec/mutations/revisions.yaml, Content */
   create: {
     args: created,
-    returns: revisionValidator,
+    returns: revisionRowValidator,
     handler: (ctx: MutationCtx, args: ObjectType<typeof created>) =>
       new Revisions(ctx).create({ ...args, origin: "savepoint" }),
   },
@@ -54,7 +65,7 @@ export const revisionFunctions = {
   /** docs/spec/mutations/revisions.yaml, Restore */
   retain: {
     args: retained,
-    returns: revisionValidator,
+    returns: revisionRowValidator,
     handler: (ctx: MutationCtx, args: ObjectType<typeof retained>) =>
       new Revisions(ctx).create(args),
   },
@@ -91,15 +102,24 @@ export const revisionFunctions = {
 
   restore: {
     args: at,
-    returns: revisionValidator,
+    returns: revisionRowValidator,
     handler: (ctx: MutationCtx, args: ObjectType<typeof at>) =>
       new Revisions(ctx).restore(args.table, args.rowId, args.revId),
   },
 
+  /** docs/spec/mutations/revisions.yaml, Called */
+  calls: {
+    args: called,
+    returns: revisionCallPageValidator,
+    handler: (ctx: QueryCtx, args: ObjectType<typeof called>) =>
+      new Revisions(ctx).calls(args.paginationOpts),
+  },
+
+  /** docs/spec/mutations/revisions.yaml, Kept */
   remove: {
-    args: at,
+    args: removed,
     returns: v.null(),
-    handler: (ctx: MutationCtx, args: ObjectType<typeof at>) =>
-      new Revisions(ctx).remove(args.table, args.rowId, args.revId),
+    handler: (ctx: MutationCtx, args: ObjectType<typeof removed>) =>
+      new Revisions(ctx).remove(args.revId, args.of),
   },
 };

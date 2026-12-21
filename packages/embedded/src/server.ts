@@ -9,4 +9,8 @@ export type {
 export type { Revision, Revisions } from "./server/revisions";
 export type { Pull } from "./server/pull";
 export type { Push } from "./server/push";
-export type { EmbeddedRevision } from "./contract/revision";
+export type {
+  EmbeddedCallRevision,
+  EmbeddedRevision,
+  EmbeddedRowRevision,
+} from "./contract/revision";

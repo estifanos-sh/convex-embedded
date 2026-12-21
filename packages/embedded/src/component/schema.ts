@@ -7,11 +7,7 @@ import { receiptValidator } from "./sequenced/answers";
 import { containerValidator, entryValidator } from "./sequenced/tree";
 import { keptValidator } from "./chunked/applied";
 import { cursorValidator, pairValidator, versionValidator } from "./chunked/version";
-import {
-  revisionCodeValidator,
-  revisionOriginValidator,
-  revisionStatusValidator,
-} from "../contract/revision";
+import { revisionFields } from "../contract/revision";
 import type { Carried } from "../../../../docs/spec/fields/lineage.yaml";
 import type {
   Bound,
@@ -350,23 +346,25 @@ export default defineSchema({
 
   passes: defineTable({ work: workValidator() }),
 
-  revisions: defineTable({
-    revId: v.string(),
-    mutationId: v.string(),
-    table: v.string(),
-    rowId: v.string(),
-    origin: revisionOriginValidator,
-    status: revisionStatusValidator,
-    parentRevId: v.string().optional(),
-    value: v.bytes().optional(),
-    deleted: v.boolean(),
-    createdAt: v.number(),
-    code: revisionCodeValidator.optional(),
-    data: v.any().optional(),
-    /** docs/spec/mutations/revisions.yaml, Scope */
-    scope: v.string().optional(),
-  })
+  /** docs/spec/mutations/revisions.yaml, Validators, Called */
+  revisions: defineTable(
+    v.union(
+      v.object({
+        ...revisionFields,
+        subject: v.literal("row"),
+        table: v.string(),
+        rowId: v.string(),
+        value: v.bytes().optional(),
+        deleted: v.boolean(),
+        /** docs/spec/mutations/revisions.yaml, Scope */
+        scope: v.string().optional(),
+      }),
+      v.object({ ...revisionFields, subject: v.literal("call"), path: v.string() }),
+    ),
+  )
     .index("by_revid", ["revId"])
+    .index("by_mutationid", ["mutationId"])
+    .index("by_subject_and_createdat_and_revid", ["subject", "createdAt", "revId"])
     .index("by_table_and_rowid_and_revid", ["table", "rowId", "revId"])
     .index("by_table_and_rowid_and_status", ["table", "rowId", "status"])
     .index("by_table_and_rowid_and_createdat_and_revid", ["table", "rowId", "createdAt", "revId"])

@@ -335,13 +335,28 @@ Kept:
     carried across every emptying (storage/outbox.md, Items, Kept).
   from: [principles.NoLoss]
 
+Called:
+  rule: >-
+    A revision's subject is a row or a call, each holding only its own fields: a row's names its
+    table, row and whether the row was deleted; a call's names its function path. A parked or
+    forwarded call refused once no caller is left (mutations/online.yaml, Offline) wrote no row and
+    names none, so it keeps a `rejected` revision of the call, keyed by its path and the mutation id
+    it was laid under, its `revId` a hash of the two: `code` the refusal's typed code, the handler's
+    own refusal `EMBEDDED_REJECTED`, and `data` the call's arguments and its failure. The transaction
+    that settles the call writes it, and no row state beside it, since no row is restored from it.
+    `revisions.calls.list(ctx, paginationOpts)` pages the device's call revisions newest first, and
+    `revisions.calls.remove(ctx, revId)` removes one through the one `remove`, which names any
+    revision by its `revId` and the subject it must have.
+  from: [principles.NoLoss, principles.Explicit, principles.Typed, mutations/online.Offline]
+
 Validators:
   rule: >-
     Why a revision was taken. Why the deployment refused the write a `rejected` revision keeps.
     Whether a revision is the row's current one or a retained earlier one. One retained revision of
     a replicated row, as the `rev` component returns it: what a hosted function that forwards a
     revision declares as its `returns`. One page of revisions, as `rev.list` returns it. One
-    retained revision of a replicated row.
+    retained revision of a replicated row. A revision of a call (Called), and one page of them. A
+    revision of either subject.
   from: [principles.Typed]
 
 Bound:

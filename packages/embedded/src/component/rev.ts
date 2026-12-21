@@ -11,5 +11,6 @@ export const get = query(functions.get);
 export const list = query(functions.list);
 export const newest = query(functions.newest);
 export const scoped = query(functions.scoped);
+export const calls = query(functions.calls);
 export const restore = mutation(functions.restore);
 export const remove = mutation(functions.remove);

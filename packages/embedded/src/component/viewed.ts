@@ -1,6 +1,6 @@
 import { type Infer, v } from "convex/values";
 
-import { revisionValidator } from "../contract/revision";
+import { revisionRowValidator } from "../contract/revision";
 import { Minted } from "../lib/minted";
 import { cutValidator } from "./sequenced/cut";
 import type { Framed, Seated } from "../../../../docs/spec/mutations/nested.yaml";
@@ -28,7 +28,7 @@ export const checkpointValidator = () =>
       operation: v.literal("restore"),
       table: v.string(),
       rowId: v.string(),
-      revision: revisionValidator,
+      revision: revisionRowValidator,
     }),
   );
 export type Checkpoint = Infer<ReturnType<typeof checkpointValidator>>;

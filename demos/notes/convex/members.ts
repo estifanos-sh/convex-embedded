@@ -1,5 +1,5 @@
 import { paginationOptsValidator, paginationResultValidator } from "convex/server";
-import { revisionValidator } from "@estifanos-sh/convex-embedded/values";
+import { revisionRowValidator } from "@estifanos-sh/convex-embedded/values";
 import { ConvexError, type GenericId, type Infer, v } from "convex/values";
 
 import { replicated, revisions, type MutationCtx } from "./_embedded/members";
@@ -52,12 +52,14 @@ const history = revisions("members");
  */
 export const refused = replicated.query({
   args: { space: v.id("spaces") },
-  returns: v.union(v.object({ member: v.id("members"), revision: revisionValidator }), v.null()),
+  returns: v.union(v.object({ member: v.id("members"), revision: revisionRowValidator }), v.null()),
   handler: async (ctx, { space }) => {
     await member(ctx, space, "viewer");
     const one = { cursor: null, numItems: 1 };
-    let newest: { member: GenericId<"members">; revision: Infer<typeof revisionValidator> } | null =
-      null;
+    let newest: {
+      member: GenericId<"members">;
+      revision: Infer<typeof revisionRowValidator>;
+    } | null = null;
     for await (const row of ctx.db
       .query("members")
       .withIndex("by_space_and_user", (q) => q.eq("space", space))) {

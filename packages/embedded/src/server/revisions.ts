@@ -8,7 +8,7 @@ import type {
 } from "convex/server";
 import type { GenericId } from "convex/values";
 
-import type { EmbeddedRevision } from "../contract/revision";
+import type { EmbeddedRowRevision } from "../contract/revision";
 import { hostedError } from "../lib/error";
 import type { Installation } from "./installation";
 import type { EmbeddedMutationCtx, EmbeddedQueryCtx } from "./replicated";
@@ -28,7 +28,7 @@ import type {
 export type Revision<
   DataModel extends GenericDataModel,
   Table extends TableNamesInDataModel<DataModel>,
-> = Omit<EmbeddedRevision, "rowId" | "value"> & {
+> = Omit<EmbeddedRowRevision, "rowId" | "value"> & {
   rowId: GenericId<Table>;
   value?: WithoutSystemFields<DocumentByName<DataModel, Table>>;
 };
@@ -157,9 +157,8 @@ export class Revisions<
     revId: string,
   ): Promise<null> {
     return await ctx.runMutation(this.installation.component.rev.remove, {
-      table: this.table,
-      rowId: this.#id(ctx, id),
       revId,
+      of: { subject: "row", table: this.table, rowId: this.#id(ctx, id) },
     });
   }
 

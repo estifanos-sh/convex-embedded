@@ -112,7 +112,9 @@ Settled:
   rule: >-
     A write settled without applying is refused with its settlement code (`EMBEDDED_REJECTED`,
     `EMBEDDED_INADMISSIBLE`, `EMBEDDED_REPLAY_RECLAIMED`), kept on its `rejected` revision and logged;
-    the call resolved at its local commit, so a same-id retry answers that result.
+    the call resolved at its local commit, so a same-id retry answers that result. A call that wrote
+    no row, refused once no caller is left, keeps its own typed code on its call's `rejected`
+    revision (mutations/revisions.yaml, Called).
   from: [Typed, principles.NoLoss]
 
 Unheld:

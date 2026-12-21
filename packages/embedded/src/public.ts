@@ -10,7 +10,11 @@ export type {
   EmbeddedSpanFailure,
   Watch,
 } from "./client/client";
-export type { EmbeddedRevision } from "./contract/revision";
+export type {
+  EmbeddedCallRevision,
+  EmbeddedRevision,
+  EmbeddedRowRevision,
+} from "./contract/revision";
 export type {
   EmbeddedConnectionError,
   PausedState,

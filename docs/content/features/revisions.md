@@ -71,6 +71,11 @@ it, with origin `rejected` and the write's `mutationId`.
   never stored on the deployment, which would then hold what it denied.
 - A write whose collaborative part the deployment's run wrote differently (a Head, or a `none`) is
   kept the same way, with no code ([the CAS model](../architecture/cas.md)).
+- A call the deployment decides, refused after its app relaunched with no caller left to hear it,
+  wrote no row, so it is kept as a revision of the call itself (`subject: "call"`): its function
+  `path`, its `mutationId`, its typed `code`, and `data` holding its `args` and `failure`.
+  `revisions.calls.list(ctx, paginationOpts)` pages them newest first, and
+  `revisions.calls.remove(ctx, revId)` deletes one. A row's revision carries `subject: "row"`.
 
 They read offline and reactively, and a page of a query that lists them discloses them. A
 revision stays until the application `remove`s it.

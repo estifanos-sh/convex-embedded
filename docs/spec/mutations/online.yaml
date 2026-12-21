@@ -74,7 +74,8 @@ Offline:
     so an answered call never goes again, and its caller and every replay joined to it hear the
     answer only once that transaction commits: one that fails holds the answer and settles again
     at the next turn, so a replay never joins a call whose answer already left; with no caller left, its answer reaches its client's receipt where it
-    kept one (runtime/tabs.yaml, Receipt) and a refusal the core's trace with its typed code. One
+    kept one (runtime/tabs.yaml, Receipt), and a refusal keeps a `rejected` revision of the call
+    (mutations/revisions.yaml, Called) beside the core's trace with its typed code. One
     sent before a close that took its answer runs once: the deployment answers its resend from its
     receipt (storage/outbox.md, Twice). Reach decides one thing only, when a
     mutation waiting on an unreached field (runtime/kernel.yaml, Loaded) stops waiting for the

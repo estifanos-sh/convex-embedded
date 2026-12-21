@@ -1,4 +1,4 @@
-import type { EmbeddedRevision } from "@estifanos-sh/convex-embedded/browser";
+import type { EmbeddedRowRevision } from "@estifanos-sh/convex-embedded/browser";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { X } from "lucide-react";
 import { useEffect, useState, type ReactElement } from "react";
@@ -52,7 +52,7 @@ function Kept(props: { page: Id<"pages">; revId: string }): ReactElement {
 }
 
 /** What the panel says of one revision: a line naming it, and a line on what restoring does. */
-function described(revision: EmbeddedRevision): { what: string; why: string; verb: string } {
+function described(revision: EmbeddedRowRevision): { what: string; why: string; verb: string } {
   if (revision.origin === "rejected")
     return {
       what: `Your edit from ${when(revision.createdAt)} wasn't saved`,

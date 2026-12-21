@@ -1,6 +1,8 @@
 import type { Validators } from "../../../../docs/spec/mutations/revisions.yaml";
 import { type Infer, v } from "convex/values";
 
+import { EMBEDDED_ERROR_CODES } from "./codes";
+
 /** {@link Validators} */
 export const revisionOriginValidator = v.union(
   v.literal("savepoint"),
@@ -11,33 +13,49 @@ export const revisionOriginValidator = v.union(
 
 /** {@link Validators} */
 export const revisionCodeValidator = v.union(
-  v.literal("EMBEDDED_REJECTED"),
-  v.literal("EMBEDDED_INADMISSIBLE"),
-  v.literal("EMBEDDED_REPLAY_RECLAIMED"),
+  ...Object.keys(EMBEDDED_ERROR_CODES)
+    .filter((code): code is keyof typeof EMBEDDED_ERROR_CODES => code in EMBEDDED_ERROR_CODES)
+    .map((code) => v.literal(code)),
 );
 
 /** {@link Validators} */
 export const revisionStatusValidator = v.union(v.literal("active"), v.literal("retained"));
 
 /** {@link Validators} */
-export const revisionValidator = v.object({
+export const revisionFields = {
   revId: v.string(),
   mutationId: v.string(),
-  table: v.string(),
-  rowId: v.string(),
   origin: revisionOriginValidator,
   status: revisionStatusValidator,
   parentRevId: v.string().optional(),
   createdAt: v.number(),
-  deleted: v.boolean(),
-  value: v.any().optional(),
   code: revisionCodeValidator.optional(),
   data: v.any().optional(),
+};
+
+/** {@link Validators} */
+export const revisionRowValidator = v.object({
+  ...revisionFields,
+  subject: v.literal("row"),
+  table: v.string(),
+  rowId: v.string(),
+  deleted: v.boolean(),
+  value: v.any().optional(),
 });
 
 /** {@link Validators} */
+export const revisionCallValidator = v.object({
+  ...revisionFields,
+  subject: v.literal("call"),
+  path: v.string(),
+});
+
+/** {@link Validators} */
+export const revisionValidator = v.union(revisionRowValidator, revisionCallValidator);
+
+/** {@link Validators} */
 export const revisionPageValidator = v.object({
-  page: v.array(revisionValidator),
+  page: v.array(revisionRowValidator),
   isDone: v.boolean(),
   continueCursor: v.string(),
   splitCursor: v.optional(v.union(v.string(), v.null())),
@@ -47,4 +65,16 @@ export const revisionPageValidator = v.object({
 });
 
 /** {@link Validators} */
+export const revisionCallPageValidator = v.object({
+  ...revisionPageValidator.fields,
+  page: v.array(revisionCallValidator),
+});
+
+/** {@link Validators} */
 export type EmbeddedRevision = Infer<typeof revisionValidator>;
+
+/** {@link Validators} */
+export type EmbeddedRowRevision = Infer<typeof revisionRowValidator>;
+
+/** {@link Validators} */
+export type EmbeddedCallRevision = Infer<typeof revisionCallValidator>;

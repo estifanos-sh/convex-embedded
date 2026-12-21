@@ -1,7 +1,14 @@
-import type { PaginationOptions } from "convex/server";
+import type {
+  IndexNames,
+  IndexRange,
+  IndexRangeBuilder,
+  NamedIndex,
+  NamedTableInfo,
+  PaginationOptions,
+} from "convex/server";
 
 import { EmbeddedError, hostedError, hostedFailure, inadmissible } from "../lib/error";
-import type { Doc, MutationCtx, QueryCtx } from "./server";
+import type { DataModel, Doc, MutationCtx, QueryCtx } from "./server";
 import { Answer } from "../lib/answer";
 import { Cursor } from "../lib/cursor";
 import { LIMITS } from "../lib/limits";
@@ -12,6 +19,7 @@ import { Writer } from "../lib/writer";
 import { Scan } from "../client/scan";
 import { read as readTime } from "./time";
 import type {
+  Called,
   Content,
   Helpers,
   Kept,
@@ -24,8 +32,14 @@ import type {
 import type { Scoped } from "../../../../docs/spec/queries/pagination.yaml";
 
 type Revision = Doc<"revisions">;
+type Listed = NamedTableInfo<DataModel, "revisions">;
+type RowRevision = Extract<Revision, { subject: "row" }>;
+type CallRevision = Extract<Revision, { subject: "call" }>;
 type Origin = Revision["origin"];
 type Where = { table: string; rowId: string; lineage?: string };
+/** docs/spec/mutations/revisions.yaml, Kept */
+type Of = { subject: "row"; table: string; rowId: string } | { subject: "call" };
+type Position = { createdAt: number; revId: string };
 
 /** {@link Replicas} */
 export const REPLICA_TABLE = "__e_revisions";
@@ -39,9 +53,54 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     return row ? Revisions.#value(row, disclose) : null;
   }
 
-  async list(where: Where, paginationOpts: PaginationOptions, disclose = false) {
-    const page = await this.#page(where, paginationOpts);
-    return { ...page, page: page.page.map((row) => Revisions.#value(row, disclose)) };
+  /** {@link Replicas}, {@link Scoped} */
+  async list(
+    { table, rowId, lineage }: Where,
+    paginationOpts: PaginationOptions,
+    disclose = false,
+  ) {
+    if (lineage === undefined)
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "A row's revisions are listed only inside a replicated function.",
+      );
+    const page = await this.#page(JSON.stringify([table, lineage]), paginationOpts, (position) =>
+      this.#descending(
+        "by_table_and_rowid_and_createdat_and_revid",
+        position === undefined
+          ? [(q) => q.eq("table", table).eq("rowId", rowId)]
+          : [
+              (q) =>
+                q
+                  .eq("table", table)
+                  .eq("rowId", rowId)
+                  .eq("createdAt", position.createdAt)
+                  .lt("revId", position.revId),
+              (q) => q.eq("table", table).eq("rowId", rowId).lt("createdAt", position.createdAt),
+            ],
+      ),
+    );
+    return { ...page, page: page.page.flatMap((row) => Revisions.#rowed(row, disclose)) };
+  }
+
+  /** {@link Called} */
+  async calls(paginationOpts: PaginationOptions) {
+    const page = await this.#page(JSON.stringify("call"), paginationOpts, (position) =>
+      this.#descending(
+        "by_subject_and_createdat_and_revid",
+        position === undefined
+          ? [(q) => q.eq("subject", "call")]
+          : [
+              (q) =>
+                q
+                  .eq("subject", "call")
+                  .eq("createdAt", position.createdAt)
+                  .lt("revId", position.revId),
+              (q) => q.eq("subject", "call").lt("createdAt", position.createdAt),
+            ],
+      ),
+    );
+    return { ...page, page: page.page.flatMap((row) => Revisions.#called(row)) };
   }
 
   /** {@link Newest} */
@@ -55,7 +114,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         )
         .order("desc")
         .first();
-      newest.push(row === null ? null : Revisions.#value(row, disclose));
+      newest.push(row?.subject === "row" ? Revisions.#value(row, disclose) : null);
     }
     return newest;
   }
@@ -69,7 +128,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       )
       .order("desc")
       .first();
-    return row === null ? null : Revisions.#value(row, disclose);
+    return row?.subject === "row" ? Revisions.#value(row, disclose) : null;
   }
 
   /** {@link Content} */
@@ -99,6 +158,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       revId,
       // docs/spec/mutations/revisions.yaml, Mutation
       mutationId: args.replay?.mutationId ?? crypto.randomUUID(),
+      subject: "row" as const,
       table: args.table,
       rowId: args.rowId,
       origin: args.origin,
@@ -141,14 +201,19 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /** {@link Kept} */
-  async remove(
-    this: Revisions<MutationCtx>,
-    table: string,
-    rowId: string,
-    revId: string,
-  ): Promise<null> {
-    const row = await this.#read(table, rowId, revId);
-    if (row === null) return null;
+  async remove(this: Revisions<MutationCtx>, revId: string, of: Of): Promise<null> {
+    const row = await this.ctx.db
+      .query("revisions")
+      .withIndex("by_revid", (q) => q.eq("revId", revId))
+      .first();
+    if (
+      row === null ||
+      row.subject !== of.subject ||
+      (row.subject === "row" &&
+        of.subject === "row" &&
+        (row.table !== of.table || row.rowId !== of.rowId))
+    )
+      return null;
     if (row.status === "active")
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "The active revision cannot be removed.");
     await this.ctx.db.delete("revisions", row._id);
@@ -163,19 +228,45 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
   }
 
-  async #read(table: string, rowId: string, revId: string): Promise<Revision | null> {
-    return await this.ctx.db
+  async #read(table: string, rowId: string, revId: string): Promise<RowRevision | null> {
+    const row = await this.ctx.db
       .query("revisions")
       .withIndex("by_table_and_rowid_and_revid", (q) =>
         q.eq("table", table).eq("rowId", rowId).eq("revId", revId),
       )
       .unique();
+    return row?.subject === "row" ? row : null;
   }
 
-  static #value(row: Revision, disclose = false) {
+  static #rowed(row: Revision, disclose: boolean) {
+    return row.subject === "row" ? [Revisions.#value(row, disclose)] : [];
+  }
+
+  /** {@link Called} */
+  static #called(row: Revision) {
+    return row.subject === "call"
+      ? [
+          {
+            subject: row.subject,
+            revId: row.revId,
+            mutationId: row.mutationId,
+            path: row.path,
+            origin: row.origin,
+            status: row.status,
+            parentRevId: row.parentRevId,
+            createdAt: row.createdAt,
+            code: row.code,
+            data: row.data,
+          } satisfies Omit<CallRevision, "_id" | "_creationTime">,
+        ]
+      : [];
+  }
+
+  static #value(row: RowRevision, disclose = false) {
     const { _id, _creationTime, ...fields } = row;
     return {
       ...(disclose ? { row: { id: _id, fields } } : {}),
+      subject: row.subject,
       revId: row.revId,
       mutationId: row.mutationId,
       table: row.table,
@@ -215,13 +306,22 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /** {@link Replicas}, {@link Scoped} */
-  async #page({ table, rowId, lineage }: Where, opts: PaginationOptions) {
-    if (lineage === undefined)
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        "A row's revisions are listed only inside a replicated function.",
-      );
-    const scope = Cursor.scope("revisions", JSON.stringify([table, lineage]));
+  /** {@link Scoped} */
+  #descending<Index extends IndexNames<Listed>>(
+    index: Index,
+    bounds: ((q: IndexRangeBuilder<Revision, NamedIndex<Listed, Index>>) => IndexRange)[],
+  ) {
+    return bounds.map((bound) =>
+      this.ctx.db.query("revisions").withIndex(index, bound).order("desc"),
+    );
+  }
+
+  async #page(
+    scoped: string,
+    opts: PaginationOptions,
+    ranges: (position: Position | undefined) => AsyncIterable<Revision>[],
+  ) {
+    const scope = Cursor.scope("revisions", scoped);
     let answer: Answer;
     try {
       answer = Answer.open(opts, scope);
@@ -231,39 +331,11 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     }
     const exhausted = answer.exhausted;
     if (exhausted !== undefined) return exhausted;
-    const position = Revisions.#position(answer.start);
     const end = Revisions.#position(answer.end);
-    const index = "by_table_and_rowid_and_createdat_and_revid";
-    const ranges =
-      position === undefined
-        ? [
-            this.ctx.db
-              .query("revisions")
-              .withIndex(index, (q) => q.eq("table", table).eq("rowId", rowId))
-              .order("desc"),
-          ]
-        : [
-            this.ctx.db
-              .query("revisions")
-              .withIndex(index, (q) =>
-                q
-                  .eq("table", table)
-                  .eq("rowId", rowId)
-                  .eq("createdAt", position.createdAt)
-                  .lt("revId", position.revId),
-              )
-              .order("desc"),
-            this.ctx.db
-              .query("revisions")
-              .withIndex(index, (q) =>
-                q.eq("table", table).eq("rowId", rowId).lt("createdAt", position.createdAt),
-              )
-              .order("desc"),
-          ];
     const scan = new Scan<Revision>(opts, answer.pinned);
     const page: Revision[] = [];
     let exhaustedRange = true;
-    walk: for (const rows of ranges) {
+    walk: for (const rows of ranges(Revisions.#position(answer.start))) {
       for await (const row of rows) {
         if ((end !== undefined && Revisions.#older(row, end)) || scan.spent) {
           exhaustedRange = false;
@@ -298,7 +370,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         ];
   }
 
-  static #position(cursor: Cursor | undefined): { createdAt: number; revId: string } | undefined {
+  static #position(cursor: Cursor | undefined): Position | undefined {
     const [createdAt, revId] = cursor?.key ?? [];
     if (cursor === undefined || cursor.end) return undefined;
     if (typeof createdAt !== "number" || typeof revId !== "string")

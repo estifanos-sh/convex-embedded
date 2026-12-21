@@ -1,4 +1,4 @@
-import { revisionValidator } from "@estifanos-sh/convex-embedded/values";
+import { revisionRowValidator } from "@estifanos-sh/convex-embedded/values";
 import { paginationOptsValidator } from "convex/server";
 import { ConvexError, type GenericId, type Infer, v } from "convex/values";
 
@@ -12,7 +12,7 @@ const history = revisions("pages");
 const blocked = revisions("blocks");
 
 /** A revision as a result: its row named by the table's id, so a replay maps it as the device's. */
-const revisionResult = v.object({ ...revisionValidator.fields, rowId: v.id("pages") });
+const revisionResult = v.object({ ...revisionRowValidator.fields, rowId: v.id("pages") });
 
 /** The page's space, once the caller holds `role` in it. */
 async function reach(ctx: QueryCtx, id: GenericId<"pages">, role: "viewer" | "editor") {
@@ -48,7 +48,7 @@ export const list = replicated.query({
  */
 export const newest = replicated.query({
   args: { id: v.id("pages") },
-  returns: v.union(revisionValidator, v.null()),
+  returns: v.union(revisionRowValidator, v.null()),
   handler: async (ctx, { id }) => {
     await reach(ctx, id, "viewer");
     const page = (await history.list(ctx, id, { cursor: null, numItems: 1 })).page[0] ?? null;
