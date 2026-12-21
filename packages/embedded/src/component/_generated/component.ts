@@ -1109,6 +1109,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       entries: Array<ArrayBuffer>;
                       key: string;
                     };
+                    unlineaged?: true;
                     wraps: Array<{
                       bytes: ArrayBuffer;
                       filed?: true;
@@ -1117,6 +1118,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       member: string;
                       recipient: ArrayBuffer;
                     }>;
+                  }>;
+                  stood?: Array<{
+                    keyless: boolean;
+                    lineaged: boolean;
+                    row: string;
+                    seats: Array<string>;
+                    stands: boolean;
+                    table: string;
                   }>;
                   unrun?: {
                     error: {
@@ -1957,6 +1966,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           root?: string;
           senders: Array<{ bytes: ArrayBuffer; key: string; sender: string }>;
           stage?: { device: string; entries: Array<ArrayBuffer>; key: string };
+          unlineaged?: true;
           wraps: Array<{
             bytes: ArrayBuffer;
             filed?: true;

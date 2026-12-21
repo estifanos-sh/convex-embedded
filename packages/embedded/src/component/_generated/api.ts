@@ -9,6 +9,7 @@
  */
 
 import type * as carried from "../carried.js";
+import type * as carrier from "../carrier.js";
 import type * as chunked_addressed from "../chunked/addressed.js";
 import type * as chunked_admit from "../chunked/admit.js";
 import type * as chunked_answer from "../chunked/answer.js";
@@ -143,6 +144,7 @@ import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
   carried: typeof carried;
+  carrier: typeof carrier;
   "chunked/addressed": typeof chunked_addressed;
   "chunked/admit": typeof chunked_admit;
   "chunked/answer": typeof chunked_answer;

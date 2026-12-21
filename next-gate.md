@@ -47,3 +47,7 @@
 - b466 queue += corrupt-invite-plant 583ba9e3 (on qw9; seed 135 planted, green on qw9)
 - gate script now landpar.sh (TS and Rust groups in parallel). joined: seeds 47/188/3. engine: latency p50/p99 baseline vs plain on main.
 - b467 queue: one-name-12 574d3da9 (11, E1 LAND, rebase). row 91 entry: sealing replays on e431b763 and deletes
+- b468 queue: row91-held d8610c7f (reds.json only)
+- b468 queue += server-chunk 1b3ee4a0 (bundler; entry 29->22, end 1098->1083)
+- sealing: add/unmint both red (O(n^2)); ruled (a) in two pushes: rows+unmint (gate), then Keys::add wake index (E1 review)
+- b468 queue += tab-stands-2 f0e40608 (oracle-only; fixes 172/182/169/270). stopped-laid 9a641207 (kernel, seed 86a) -> E3. 86(b) was oracle bug.

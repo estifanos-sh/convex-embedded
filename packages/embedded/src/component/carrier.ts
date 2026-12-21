@@ -2,7 +2,7 @@ import { v, type Infer } from "convex/values";
 
 import { type Append, Keyrings } from "./keyring";
 import { Taken } from "./sequenced/taken";
-import type { Borne } from "../../../../docs/spec/sync/keys.yaml";
+import type { Borne, Paged } from "../../../../docs/spec/sync/keys.yaml";
 
 /** {@link Borne} */
 export const stoodValidator = () =>
@@ -26,37 +26,42 @@ export class Carrier {
     private readonly stood: readonly Stood[],
   ) {}
 
-  /** {@link Borne} */
+  /** {@link Borne}, {@link Paged} */
   async decide(keyrings: Keyrings, inserts: string | undefined): Promise<Decision> {
     const denied: Decision = { kind: "denied" };
     if (inserts === undefined) return denied;
     const roots = new Set<string>();
     const rows = new Set<string>();
     const named: Array<{ table: string; row: string; keyed: boolean }> = [];
+    let open: { kind: "none" } | { kind: "paged"; root: string } = { kind: "none" };
     for (const call of this.calls) {
-      const [first] = call.entries;
-      if (first === undefined) {
-        if (
-          call.root === undefined ||
-          !roots.has(call.root) ||
-          call.wraps.length > 0 ||
-          call.stage !== undefined ||
-          call.invite !== undefined ||
-          call.escrows !== undefined
-        )
-          return denied;
+      const ops = call.entries.map((bytes) => Keyrings.entry(bytes));
+      const [first] = ops;
+      const keys = ops.some(({ entry }) => entry.body.op.op === "key");
+      if (first?.entry.body.op.op === "root") {
+        const { op } = first.entry.body;
+        if (op.name.kind !== "row") return denied;
+        if (call.root !== undefined && call.root !== first.digest) return denied;
+        const { table, row, keyed } = op.name;
+        const key = `${table}\u0000${row}`;
+        if (rows.has(key)) return denied;
+        rows.add(key);
+        named.push({ table, row, keyed });
+        roots.add(first.digest);
+        open = keys ? { kind: "none" } : { kind: "paged", root: first.digest };
         continue;
       }
-      const { entry, digest } = Keyrings.entry(first);
-      const { op } = entry.body;
-      if (op.op !== "root" || op.name.kind !== "row") return denied;
-      if (call.root !== undefined && call.root !== digest) return denied;
-      const { table, row, keyed } = op.name;
-      const key = `${table}\u0000${row}`;
-      if (rows.has(key)) return denied;
-      rows.add(key);
-      named.push({ table, row, keyed });
-      roots.add(digest);
+      if (call.root === undefined || call.invite !== undefined || call.escrows !== undefined)
+        return denied;
+      const paging = open.kind === "paged" && open.root === call.root;
+      const page = call.stage === undefined && call.wraps.length === 0 && !keys;
+      const staged = call.stage !== undefined && call.stage.entries.length === 0;
+      if (first === undefined && page && roots.has(call.root)) continue;
+      if (!paging) return denied;
+      if (first !== undefined && page) continue;
+      if (first === undefined && staged && call.wraps.length > 0) continue;
+      if (!staged || ops.length !== 1 || !keys) return denied;
+      open = { kind: "none" };
     }
     const facts = new Map(this.stood.map((each) => [`${each.table}\u0000${each.row}`, each]));
     const inserted = new Set(Taken.decode(inserts));

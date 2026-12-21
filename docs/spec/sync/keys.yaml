@@ -1173,8 +1173,8 @@ Borne:
     run's sealed writes have it; one for an audience row whose membership of this device's user its
     run inserted is carried by that membership's insert. While this device's account can sign, the push holding the carrier, and every push
     queued after it, waits until the root is signed, a local event, whichever writer it goes under,
-    a writer a reopen retired included; the push then carries the root's append call and, after it,
-    every sender record signed under that root before its call is answered (`g`), a sender a reopen
+    a writer a reopen retired included; the push then carries the root's append calls, its pages
+    through its first `Key` unbroken (Paged), and, after them, every sender record signed under that root before its call is answered (`g`), a sender a reopen
     restores waiting until its root's call is sent again, which the deployment appends through the component, in order, as the pushing device's
     principal in the transaction that replays the insert, so no transaction ever sees a device's
     row without its root (fields/sealed.yaml, Rooted). The replay refuses the record unless each
@@ -1191,7 +1191,7 @@ Borne:
     roots that push carries, checked as its replay checks them, while no root names their rows, and
     only where the receipt answering it is of exactly that record's claim, a replayed resend's seed
     alone rooting nothing, committed, and holds among its inserts the membership each keyless root
-    it carries names. Every call a record carries beside a root's is a sender call of a root it
+    it carries names. Every call a record carries beside a root's own is a sender call of a root it
     carries before it, or none of its calls is appended. A
     record its own push committed, whose answer a closed socket lost, goes again with its roots
     (sync/push.yaml, Lost) and is answered from its receipt: the component appends none of the
@@ -1219,6 +1219,7 @@ Borne:
     [
       Ordered,
       Added,
+      Paged,
       Rooted,
       fields/sealed.Rooted,
       sync/push.Lost,
