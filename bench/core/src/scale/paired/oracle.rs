@@ -1098,12 +1098,14 @@ impl Rooms {
     /// Whether `answer` is an invite's, a link's or an approval's opening refused for the deployment
     /// being out of device `at`'s reach, as the spec has them refused `EMBEDDED_UNHELD` offline, which the demo
     /// shows on its sheet (docs/spec/sync/keys.yaml, Texts, Invited), or a [`Then::Foreign`] call's
-    /// refusal, `EMBEDDED_UNHELD` in reach or out (docs/spec/fields/sealed.yaml, Looked), or any
+    /// refusal, `EMBEDDED_UNHELD` in reach or out (docs/spec/fields/sealed.yaml, Looked), or a
     /// write from a device a reauth has signed in as another account, whose keys of that account
-    /// stand locked: a space it creates, whose keys can not come, a leave, which holds no row of its
-    /// own membership there and so forwards its delete (docs/spec/sync/keys.yaml, Added), and a
-    /// write in a space, since that account's log admits no key of this device
-    /// (docs/spec/sync/keys.yaml, Unlocked; docs/spec/fields/sealed.yaml, Unkeyed).
+    /// stand locked: a space it creates, whose keys can not come, a leave, which holds no row of
+    /// its own membership there and so forwards its delete (docs/spec/sync/keys.yaml, Added), and a
+    /// page or block write in a keyless space, since that account's log admits no key of this
+    /// device (docs/spec/sync/keys.yaml, Unlocked; docs/spec/fields/sealed.yaml, Unkeyed). A
+    /// forwarded leave is refused by the deployment, whose thrown error carries its code in its
+    /// data (docs/spec/runtime/calls.yaml, Failure; docs/spec/errors/names.yaml, Hosted).
     fn offline(&self, at: usize, then: &Then, answer: &CoreAnswer) -> bool {
         let (CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) = answer else {
             return false;
@@ -1112,25 +1114,54 @@ impl Rooms {
         if matches!(then, Then::Intruded) {
             return matches!(answer, CoreAnswer::Threw { .. }) || failure.code.is_some();
         }
-        // docs/spec/runtime/calls.yaml, Failure; docs/spec/errors/names.yaml, Hosted
-        if matches!(then, Then::Left) && !self.own(at) {
-            let thrown = match &failure.data {
-                Some(Value::Object(data)) => match data.get("code") {
-                    Some(Value::String(code)) => Some(code.clone()),
-                    _ => None,
-                },
+        let thrown = match &failure.data {
+            Some(Value::Object(data)) => match data.get("code") {
+                Some(Value::String(code)) => Some(code.as_str()),
                 _ => None,
-            };
-            return failure.code.as_deref().or(thrown.as_deref()) == Some("EMBEDDED_UNHELD");
+            },
+            _ => None,
+        };
+        if !self.own(at)
+            && failure.code.as_deref().or(thrown) == Some("EMBEDDED_UNHELD")
+            && (matches!(then, Then::Space | Then::Left)
+                || self.written(then).is_some_and(|space| self.keyless(&space)))
+        {
+            return true;
         }
         failure.code.as_deref() == Some("EMBEDDED_UNHELD")
             && (matches!(then, Then::Foreign)
-                || !self.own(at)
                 || self.replication.get(at) == Some(&Replication::Stopped)
                 || matches!(
                     then,
                     Then::Invited { .. } | Then::Unlocked | Then::Approved { .. }
                 ) && !self.reached(at))
+    }
+
+    /// The space a page or block write lands in.
+    fn written(&self, then: &Then) -> Option<Value> {
+        let page = match *then {
+            Then::Page { ref space, .. } => return Some(space.clone()),
+            Then::Title { page, .. }
+            | Then::Trash { page }
+            | Then::Restore { page }
+            | Then::Purge { page }
+            | Then::Block { page, .. } => page,
+            Then::Typed { block, .. } | Then::Remove { block } => self.blocks.get(block)?.page,
+            _ => return None,
+        };
+        Some(self.place(page))
+    }
+
+    /// Whether `space` is a keyless audience: the room, the samples' space, or a device's own
+    /// space shared plain (docs/spec/fields/sealed.yaml, Audience).
+    fn keyless(&self, space: &Value) -> bool {
+        *space == self.space
+            || *space == self.plain
+            || self
+                .shared
+                .iter()
+                .flatten()
+                .any(|(shared, sealed)| shared == space && !sealed)
     }
 
     /// What a call returned, or `None` where it was refused or failed, which a failed check
