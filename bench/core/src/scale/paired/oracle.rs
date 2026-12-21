@@ -1786,14 +1786,20 @@ impl Rooms {
                     rule: "docs/spec/runtime/kernel.yaml, Admitted",
                 }
             }
-            // A stopped device forwards no call naming a row it may not hold.
+            // A stop pauses the deployment, which alone decides a reaction or visit: a stopped
+            // device answers none of its own until the next start.
             Then::Reacted { .. } | Then::Visited { .. }
                 if self.replication[at] == Replication::Stopped =>
             {
-                Expect::Either(vec![(
-                    UNHELD,
-                    "docs/spec/fields/disclosure.yaml, Forwarded",
-                )])
+                Expect::Refuses {
+                    codes: &[],
+                    rule: "docs/spec/mutations/online.yaml, Offline",
+                }
+            }
+            // A stopped device is out of the deployment's reach: a sealed write it cannot key yet
+            // refuses rather than waiting, its plaintext never handed to the deployment.
+            _ if self.replication[at] == Replication::Stopped && then.signs() => {
+                Expect::Either(vec![(UNHELD, "docs/spec/fields/sealed.yaml, Unkeyed")])
             }
             Then::Space | Then::Left if !self.own(at) => Expect::Refuses {
                 codes: UNHELD,
@@ -1847,18 +1853,6 @@ impl Rooms {
                     codes: UNHELD,
                     rule: "docs/spec/sync/keys.yaml, Invited",
                 }
-            }
-            // Once a stop judges it, the device's own run answers a call whose target the world took
-            // away, or that names a row the device never held.
-            _ if taken && self.replication.get(at) != Some(&Replication::Started) => {
-                Expect::Either(vec![(
-                    &[
-                        Refused::Thrown,
-                        Refused::Code("EMBEDDED_UNHELD"),
-                        Refused::Code("EMBEDDED_OFFLINE"),
-                    ],
-                    "docs/spec/mutations/online.yaml, Offline",
-                )])
             }
             _ if self.stopping(at) => {
                 Expect::Either(vec![(STOPPED, "docs/spec/runtime/kernel.yaml, Loaded")])

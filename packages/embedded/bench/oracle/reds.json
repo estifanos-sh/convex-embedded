@@ -2765,30 +2765,47 @@
     "cause": "device 1, offline, makes the second half of a block bold and relaunches; its outbox replays blocks:mark at the deployment over the text it showed, so the row's content holds bold over every scalar of that half (docs/spec/fields/log.yaml, Valued, Rendered; docs/spec/storage/outbox.md, Replay); planted as the demo's marked() placing a mark one scalar late"
   },
   {
-    "side": "oracle",
-    "class": "settled | device # _embedded/keys:invite never settled once the world is quiet",
+    "side": "planted",
+    "class": "written | device # pages:create: EMBEDDED_UNHELD mutation argument references a hosted spaces id that is not disclosed locally is not held on this device; its state has not been loaded",
     "steps": [
       {
-        "op": "invite",
-        "at": 0,
-        "sealed": true
+        "op": "approve",
+        "at": 2
       },
       {
-        "op": "empty",
+        "op": "stop",
+        "at": 2
+      },
+      {
+        "op": "page",
+        "at": 2
+      }
+    ],
+    "entropy": 59,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a stopped device is out of the deployment's reach: pages:create's title is sealed to the space its argument names, which the device has not loaded, so the call refuses EMBEDDED_UNHELD rather than wait, its plaintext never handed to the deployment (docs/spec/fields/sealed.yaml, Unkeyed); the oracle admitted no refusal of a sealed write on a stopped device"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # pages:visit:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
+    "steps": [
+      {
+        "op": "page",
         "at": 0
       },
       {
-        "op": "invite",
-        "at": 0,
-        "sealed": true
+        "op": "stop",
+        "at": 2
       },
       {
-        "op": "quiet"
+        "op": "visit",
+        "at": 2,
+        "page": 1
       }
     ],
-    "entropy": 229,
-    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
-    "cause": "an invite made again after its device's store was emptied never settles (b416 seed 229); it holds with rift/rooted-guard-2 and rift/rooted-plants-3, in the trust queue"
+    "entropy": 45,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a host's stop pauses the deployment it configured (docs/spec/mutations/online.yaml, Offline): a visit made meanwhile to a page the device does not hold is laid as an offline call is and goes at the next start, never answered by the device's own run as if no deployment were configured"
   },
   {
     "side": "oracle",
@@ -2809,7 +2826,7 @@
       }
     ],
     "entropy": 19,
-    "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
-    "cause": "seed 47's keyring append resend loop, reached from an invite and a co-member's sign-out (b416 seeds 19 and 82); it holds with rift/seed-47 and rift/tab-plant-2"
+    "owner": "seed-47 (trust queue)",
+    "cause": "red on main 1d4757cc: a device whose keychain read failed at launch (unslot), with the other device signed out, never quiets, as seed 3 does: seed-47's resend loop (72b35a61, sealing's plant rift/tab-plant e62e257a); this row is deleted when seed-47 lands"
   }
 ]
