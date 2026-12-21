@@ -428,6 +428,10 @@ enum Then {
     Pasted,
     /// A comment's keystroke, held by **written** alone.
     Commented,
+    /// A visit to the room page the deployment names `page`, held by **lost** and **twice** alone.
+    Visited {
+        page: String,
+    },
     /// The co-member's room role asked to be `role`.
     Role {
         role: &'static str,
@@ -1152,7 +1156,7 @@ impl Rooms {
                     *inside = None;
                 }
             }
-            Then::Seated | Then::Pasted | Then::Commented => {}
+            Then::Seated | Then::Pasted | Then::Commented | Then::Visited { .. } => {}
         }
         Ok(())
     }
@@ -2010,9 +2014,9 @@ impl Rooms {
                 self.call(
                     at,
                     "pages:visit",
-                    &object(&[("page", Value::String(id))]),
+                    &object(&[("page", Value::String(id.clone()))]),
                     true,
-                    Then::Commented,
+                    Then::Visited { page: id },
                 )?;
             }
             Act::Take { at } => {
@@ -2758,6 +2762,15 @@ impl Rooms {
         let pages = self.world.socket.rows("pages")?;
         let counters = self.world.socket.rows("shardedCounter/counters")?;
         for (id, &made) in &self.visited {
+            // A stalled device's visit may wait on the transition its socket is never sent, as
+            // **settled** excuses it: it lands once that socket reopens, never twice.
+            let waiting = self
+                .pending
+                .iter()
+                .filter(|(at, .., then)| {
+                    self.stalled(*at) && matches!(then, Then::Visited { page } if page == id)
+                })
+                .count();
             if !pages
                 .iter()
                 .any(|row| row["_id"].as_str() == Some(id.as_str()))
@@ -2769,7 +2782,8 @@ impl Rooms {
                 .filter(|row| row["name"].as_str() == Some(id.as_str()))
                 .filter_map(|row| row["value"].as_f64())
                 .fold(0.0, |sum, value| sum + value);
-            if (held - f64::from(made)).abs() > 0.5 {
+            let fewest = f64::from(made) - f64::from(u32::try_from(waiting).unwrap_or(made));
+            if held > f64::from(made) + 0.5 || held < fewest - 0.5 {
                 self.failed.push((
                     if held > f64::from(made) {
                         "twice"

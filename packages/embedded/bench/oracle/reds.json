@@ -1562,5 +1562,36 @@
     ],
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "a device locked by its restore edits a page's title in a shared space, a keyless audience whose fields a device writes plain (docs/spec/fields/sealed.yaml, Audience), and is refused for want of its account key. Once it writes, this tape is the World's first to make a mutation before the device slot answers (runtime/kernel.yaml, Loaded)"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment counts # visits to a page of the # made",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": false
+      },
+      {
+        "op": "visit",
+        "at": 0
+      },
+      {
+        "op": "stall",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "reconnect",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "components (T-01a295ba-02a3-7355-a6d5-53f31f623dff)",
+    "cause": "a visit behind an invite's unsettled push waits on the transition a stalled socket is never sent, and lands once when it reopens (docs/spec/storage/outbox.md, Twice): lost and twice excuse a stalled device's waiting visit as settled excuses its call, never count it as lost"
   }
 ]
