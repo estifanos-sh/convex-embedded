@@ -3666,7 +3666,7 @@
     ],
     "entropy": 41,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "side": "oracle",
-    "cause": "the splitting device's host refused the marker write counting its frame, so the core holds the frame until its next send asks the write again, and the world sends nothing more: the oracle's local check judged the co-member as though the frame had left (docs/spec/storage/durability.md, Marker)"
+    "side": "planted",
+    "cause": "a device whose host refused its last marker write holds its frames until a write is answered, so the local check judges no co-member by a block that device made since (docs/spec/storage/durability.md, Marker)"
   }
 ]
