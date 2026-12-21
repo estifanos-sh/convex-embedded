@@ -389,6 +389,12 @@ impl Socket {
         )
     }
 
+    /// Fails every later record of mutation `path` untyped, or none once `path` is absent.
+    pub(super) fn fail(&mut self, path: Option<&str>) -> Result<(), String> {
+        self.exchange(&serde_json::json!({ "fail": path }).to_string())
+            .map(drop)
+    }
+
     /// Moves the stamp's contract to one no device holds, so the next round trip begins a reset.
     pub(super) fn rotate(&mut self) -> Result<(), String> {
         self.exchange(r#"{"rotate":true}"#).map(drop)

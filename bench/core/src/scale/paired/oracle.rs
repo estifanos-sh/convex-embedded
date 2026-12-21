@@ -55,8 +55,9 @@
 //! the deployment does not hold; **refused**, a device whose role change the deployment refused
 //! shows it on its Members sheet (`members:refused`); **archived**, a device whose purge the
 //! deployment refused shows it on its page view's `rev:newest`; **closed**, a keystroke in flight
-//! when its device's app closed is in the deployment's text, or refused on that view's
-//! `rev:newest`, unless a later rewrite of its block took it; **joined**, a link a device opened
+//! when its device's app closed, or typed while the deployment failed `blocks:type`, is in the
+//! deployment's text, or refused on that view's `rev:newest`, unless a later rewrite of its block
+//! took it; **joined**, a link a device opened
 //! joined it and the deployment holds its membership, whatever it left before; **removed**, a
 //! device its co-member removed from a space holds no membership of it at the deployment;
 //! **called**, each call revision a device keeps names a forward of its own the deployment
@@ -565,11 +566,18 @@ pub(super) enum Act {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         lost: bool,
     },
+    /// The deployment fails every record of `blocks:type` untyped, as Convex fails a mutation
+    /// whose handler crosses a transaction limit, a stub's aside, which runs no handler: each such
+    /// record goes alone and then as a stub, refused `EMBEDDED_REJECTED`
+    /// (docs/spec/sync/push.yaml, Resent; docs/spec/mutations/settlement.yaml, Outcomes).
+    Fail,
+    /// The deployment's `blocks:type` runs again, as a release mending its handler does.
+    Mend,
 }
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 79;
+    pub(super) const KINDS: usize = 81;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -653,6 +661,8 @@ impl Act {
             Self::Revert { .. } => 76,
             Self::Lapse { .. } => 77,
             Self::Unflush { .. } => 78,
+            Self::Fail => 79,
+            Self::Mend => 80,
         }
     }
 }
@@ -1069,6 +1079,8 @@ enum Refused {
 
 const UNHELD: &[Refused] = &[Refused::Code("EMBEDDED_UNHELD")];
 const THROWN: &[Refused] = &[Refused::Thrown];
+/// The mutation [`Act::Fail`] fails.
+const TYPED: &str = "blocks:type";
 const ENDED: &[Refused] = &[
     Refused::Code("EMBEDDED_COMMIT_INDETERMINATE"),
     Refused::Code("EMBEDDED_HOSTED_INDETERMINATE"),
@@ -1104,6 +1116,13 @@ fn laid(name: &str) -> bool {
 enum Scheduler {
     Prompt,
     Lagged,
+}
+
+/// Whether the deployment's `blocks:type` fails every record untyped ([`Act::Fail`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Handler {
+    Sound,
+    Failed,
 }
 
 /// Where a page stands in the trash, as the calls that returned left it.
@@ -1278,6 +1297,7 @@ pub(super) struct Rooms {
     /// the visits called, each once as it is called, as [`Self::reacted`] counts.
     visited: std::collections::BTreeMap<String, u32>,
     scheduler: Scheduler,
+    handler: Handler,
     /// Each visit's refusal a caller heard, by its device, the page's [`Page::id`] and the code:
     /// the deployment's refusals beyond them reached no caller, so their device keeps each as a
     /// revision of the call (docs/spec/mutations/revisions.yaml, Called).
@@ -1332,9 +1352,10 @@ pub(super) struct Rooms {
     /// Each revert made, landed or not: its page and the savepoint's `revId`.
     reverts: Vec<(usize, String)>,
     /// The keystrokes typing a `z` made since the last quiet, each `(device, block)`, and those
-    /// of them made before their device's app closed, with no rewrite of the block since: the
-    /// outbox sends each again, so once quiet the deployment's text holds a `z` or the device's
-    /// page view shows its refusal (**closed**).
+    /// of them made before their device's app closed or while the deployment failed `blocks:type`
+    /// ([`Act::Fail`]), with no rewrite of the block since: the outbox sends each again, or the
+    /// deployment refuses its stub, so once quiet the deployment's text holds a `z` or the
+    /// device's page view shows its refusal (**closed**).
     typed: Vec<(usize, usize)>,
     closed: Vec<(usize, usize)>,
     /// A split whose call went with its app's close, by the block it splits and the key of the
@@ -1436,6 +1457,7 @@ impl Rooms {
             reacted: std::collections::BTreeMap::new(),
             visited: std::collections::BTreeMap::new(),
             scheduler: Scheduler::Prompt,
+            handler: Handler::Sound,
             heard: std::collections::BTreeMap::new(),
             unrun: std::collections::BTreeMap::new(),
             pending: Vec::new(),
@@ -2383,7 +2405,10 @@ impl Rooms {
                     self.formatted.insert(block, Formatted::Contested);
                 }
                 if typed.contains('z') {
-                    self.typed.push((at, block));
+                    match self.handler {
+                        Handler::Sound => self.typed.push((at, block)),
+                        Handler::Failed => self.closed.push((at, block)),
+                    }
                 }
                 if let Some(text) = self.blocks.get_mut(block).and_then(|b| b.text.get_mut(at)) {
                     *text = typed;
@@ -3749,6 +3774,22 @@ impl Rooms {
             }
             Act::Elapse => self.world.socket.elapse()?,
             Act::Rotate => self.world.socket.rotate()?,
+            Act::Fail => {
+                self.world.socket.fail(Some(TYPED))?;
+                self.handler = Handler::Failed;
+                for (at, _, _, _, then) in &self.pending {
+                    if let Then::Typed { block, typed } = then
+                        && typed.contains('z')
+                    {
+                        self.closed.push((*at, *block));
+                    }
+                }
+                self.closed.append(&mut self.typed);
+            }
+            Act::Mend => {
+                self.world.socket.fail(None)?;
+                self.handler = Handler::Sound;
+            }
             Act::Lag => {
                 self.world.socket.hold()?;
                 self.scheduler = Scheduler::Lagged;
@@ -3958,7 +3999,7 @@ impl Rooms {
                 let excused = self.away(block);
                 self.call(
                     at,
-                    "blocks:type",
+                    TYPED,
                     &object(&[
                         (
                             "space",
@@ -5606,6 +5647,10 @@ impl Rooms {
             choices.push((Act::Elapse, 1));
         }
         choices.extend((self.scheduler == Scheduler::Prompt).then_some((Act::Lag, 1)));
+        choices.push(match self.handler {
+            Handler::Sound => (Act::Fail, 1),
+            Handler::Failed => (Act::Mend, 2),
+        });
         // Offered unweighted: a draw never takes it, so a seed's history stays what it was.
         choices.push((Act::Rotate, 0));
         if self.world.peers.len() == DEVICES {
@@ -5885,7 +5930,7 @@ impl Rooms {
                 self.failed.push((
                     "closed",
                     format!(
-                        "device {at}'s keystroke in block {} went with its app's close: the deployment holds {text:?} and its view's rev:newest shows {shown:?}",
+                        "device {at}'s keystroke in block {} went with its app's close or its record's failure: the deployment holds {text:?} and its view's rev:newest shows {shown:?}",
                         made.key
                     ),
                 ));

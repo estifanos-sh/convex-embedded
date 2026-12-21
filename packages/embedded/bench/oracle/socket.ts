@@ -24,8 +24,9 @@
  * deployment's clock moved to its next scheduled job's time (`{"elapse": true}`: a job scheduled
  * after a delay waits for it, each then due run as another client's commit), another
  * client's commits handed to the core's session unasked (`{"moved": true}`: one transition), every
- * later mutation of one path failed untyped (`{"fail": path}`, `{"fail": null}` to stop), as Convex
- * fails a mutation with a deterministic error such as a transaction limit, the transaction of
+ * later mutation of one path, and each record of it a push carries, failed untyped (`{"fail":
+ * path}`, `{"fail": null}` to stop), as Convex fails a mutation with a deterministic error such as
+ * a transaction limit, the transaction of
  * every later mutation calling one path lost (`{"lose": path}`, `{"lose": null}` to stop), as a
  * nested call crossing a limit as its module loads loses it, the core's socket closed at its next
  * mutation, which never runs, with 1011 and a limit's code (`{"close": reason}`), as Convex closes it
@@ -644,7 +645,7 @@ class Socket {
     this.#store.lost = undefined;
     let response: Record<string, JSONValue>;
     try {
-      if (name === this.#failing)
+      if (name === this.#failing || Socket.#failed(args, this.#failing))
         throw new Error(
           "Too many reads in a single function execution (limit: 4096). Consider using smaller limits in your queries, paginating your queries, or using indexed queries with a selective index range expressions.",
         );
@@ -908,10 +909,22 @@ class Socket {
     return [];
   }
 
-  /** Fails every later mutation of `path` untyped, or none once `path` is absent. */
+  /** Fails every later mutation of `path` untyped, and every pushed record of it but its stub,
+   * which runs no handler, or none once `path` is absent. */
   fail(path: string | undefined): string[] {
     this.#failing = path;
     return [];
+  }
+
+  /** Whether `args` push a record of `path` that runs its handler: a record, no stub's. */
+  static #failed(args: unknown, path: string | undefined): boolean {
+    const request: unknown = Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request");
+    const record: unknown = Reflect.get(Object(request), "record");
+    return (
+      path !== undefined &&
+      Reflect.get(Object(record), "n") === path &&
+      Reflect.get(Object(record), "x") === undefined
+    );
   }
 
   /** The scheduler released: each waiting job run as another client's commit, which reaches a
