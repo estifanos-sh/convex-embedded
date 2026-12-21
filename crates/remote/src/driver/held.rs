@@ -994,17 +994,19 @@ impl Watch {
     pub(crate) fn handed(&mut self, granted: Vec<(String, String, String)>) {
         for (table, local, hosted) in granted {
             for row in [(table.clone(), local), (table, hosted)] {
-                let unheld = matches!(
-                    self.follows.get(&row),
-                    Some(RowFollow {
-                        follow: Follow::Unheld { .. },
-                        ..
-                    })
-                );
-                if self.waiting.remove(&row) || unheld {
-                    let row = self.row(std::sync::Arc::new(row));
-                    self.reasked.insert(row);
+                let Some(followed) = self.follows.get_mut(&row) else {
+                    continue;
+                };
+                match followed.follow {
+                    Follow::Ungranted { .. } => {
+                        followed.follow = Follow::Unasked;
+                        self.waiting.remove(&row);
+                    }
+                    Follow::Unheld { .. } => {}
+                    _ => continue,
                 }
+                let row = self.row(std::sync::Arc::new(row));
+                self.reasked.insert(row);
             }
         }
     }
