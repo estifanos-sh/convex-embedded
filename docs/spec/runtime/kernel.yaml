@@ -183,8 +183,10 @@ Gated:
     on its provider while that provider names it and the store stands in that account, else on
     another live provider naming it, else on the next whose token names it, in arrival order and
     ahead of the calls made since. A source its host clears or retires before its token named
-    anyone ends the calls laid as it, since no provider can name their account; one it replaces
-    leaves them to the account its next token names. An open binds a laid call naming no account to
+    anyone ends the calls laid as it, since no provider can name their account; a sign-in that
+    replaces it, named or not, lays every call waiting on it again naming none, so a call laid while
+    a sign-in is pending settles as the account of the admission that ends that wait, the
+    superseding one included. An open binds a laid call naming no account to
     the account of the partition it was laid in, the one the store stands in as it puts the call
     back (storage/outbox.md, Parked), never guessed from whoever signs in next, so a crash is no
     signout where the partition names an account; in the signed-out partition, which is no

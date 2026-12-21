@@ -96,8 +96,9 @@ its client's replay joins it; a close answers its caller and keeps it, and with 
 answer goes where a relaunched forwarded call's does (mutations/online.yaml, Offline). A
 mutation that waits for its token provider's admission (runtime/kernel.yaml, Gated) is laid the
 same way, marked gated with the account it was made as, or none while its provider's token is
-unread, before it waits; the read that names the account, and the turn the store moves partition,
-lay it again under the same mutation id, the move in the partition entered, so an open finds every
+unread, before it waits; the read that names the account, a sign-in replacing its provider's
+source, which lays it naming none, and the turn the store moves partition, lay it again under the
+same mutation id, the move in the partition entered, so an open finds every
 gated call where the store stands, naming its account; an emptying puts each back with its
 account under the same mutation id. An open binds each that names no account to the account of its
 partition and ends it `signedOut` in the signed-out partition (runtime/kernel.yaml, Gated), and
