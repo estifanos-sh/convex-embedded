@@ -4460,6 +4460,7 @@ impl Outbox {
             }
         };
         let (kept, moved) = self.reclaim(kept);
+        self.retire[kept.file] = Shelf::Live;
         let mut items: Vec<(String, Spot)> = self.index.rows.rows().map_or_default(|rows| {
             let mut records = FxHashMap::default();
             for ((identity, _, _), spot) in &rows.items {
@@ -4909,8 +4910,8 @@ impl Outbox {
         if !region.held {
             self.index.rows = Looked::Unread;
         }
-        if let Some(from) = region.moved {
-            self.retire[1 - from] = Shelf::Retired;
+        if !self.index.kept.names(region.kept.file) {
+            self.retire[region.kept.file] = Shelf::Retired;
         }
     }
 

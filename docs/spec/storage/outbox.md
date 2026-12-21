@@ -524,7 +524,8 @@ ordered (storage/durability.md, Barrier); a copy that cannot run, or fails, leav
 they lie, and what it wrote, or what a compaction that then failed left of its copy, goes at the
 next fence or barrier, since no index names it (storage/lifecycle.yaml, Copied). A kept file is
 emptied once a fence or a barrier ordered an index naming none of its bytes and the file of calls
-that replaced each one naming it, no file of calls is left and neither file of calls names it, and an open's first fence or barrier, after the open
+that replaced each one naming it, no file of calls is left, neither file of calls names it and no
+compaction under way writes its items into it, and an open's first fence or barrier, after the open
 synced all its current file holds, header too (Rewritten), empties the one neither names: the kept
 file a copy retired stays, named by the file of calls the compaction left behind, until the next
 compaction writes over that file, so an open whose newer region does not hold reads the older file
