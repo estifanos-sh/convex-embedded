@@ -400,7 +400,7 @@ export class Capture implements HostedWriter {
     ) {
       this.#deferred.set(key, {
         table,
-        row: await this.lineages.lineage(table, id),
+        row: await this.#lineage(table, id),
         refuse,
         message,
       });
@@ -447,7 +447,7 @@ export class Capture implements HostedWriter {
   async keyless(table: string, id: GenericId<string>): Promise<boolean> {
     if (this.installation.placements.keyed[table] === undefined) return false;
     if (!this.ledger.inserted(id))
-      return (await this.#rooting(table, await this.lineages.lineage(table, id))) === "keyless";
+      return (await this.#rooting(table, await this.#lineage(table, id))) === "keyless";
     const admitted = await this.stated(table, id, this.#inserted.get(id));
     if (admitted) this.#admitted.set(id, table);
     return admitted;
@@ -501,7 +501,7 @@ export class Capture implements HostedWriter {
   /** {@link Rooted} */
   async rooted(): Promise<void> {
     for (const [id, table] of this.#admitted) {
-      const lineage = await this.lineages.lineage(table, id);
+      const lineage = await this.#lineage(table, id);
       const message = `${table} row ${id} held plain values as keyless, and this transaction commits it keyed or deleted: only a keyless audience's sealed field is plain.`;
       if (!(await this.stated(table, id))) throw hostedError("EMBEDDED_INVALID_ARGUMENT", message);
       if (this.#deferred !== undefined)
@@ -721,7 +721,7 @@ export class Capture implements HostedWriter {
     this.#forget(table, id);
     /** {@link Gone} */
     const audience = this.installation.audienced.has(table)
-      ? await this.lineages.lineage(table, id)
+      ? await this.#lineage(table, id)
       : undefined;
     await this.writer().delete(table, id);
     this.#wrote(table, id, null);
@@ -1314,6 +1314,11 @@ export class Capture implements HostedWriter {
   }
 
   /** {@link Owned} */
+  /** {@link Inline} */
+  async #lineage(table: string, id: string): Promise<string> {
+    return await this.lineages.lineage(table, id, this.#rows.get(memberKey(table, id)));
+  }
+
   async row(table: string, id: GenericId<string>): Promise<GenericDocument | null> {
     const key = memberKey(table, id);
     const cached = this.#rows.get(key);
