@@ -424,6 +424,20 @@ impl Txn<'_> {
                     updated_time: now_ms,
                 }
             }
+            // docs/spec/sync/peers.yaml, Released
+            None if self.room_rowed(table, local_id)? => {
+                self.clear_pending_row(table, local_id)?;
+                self.fields_kept_apply(table, local_id)?;
+                if let Some(hosted) = self
+                    .id_read(table, local_id)?
+                    .and_then(|mapping| mapping.convex_id().map(str::to_owned))
+                {
+                    let identity = self.identity_key.read();
+                    self.driver
+                        .keys(&mut |keys| keys.settled_write(&identity, at, table, &hosted))?;
+                }
+                return Ok(true);
+            }
             None => return Ok(false),
         };
         self.clear_pending_row(table, local_id)?;

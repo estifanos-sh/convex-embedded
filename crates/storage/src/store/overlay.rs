@@ -412,6 +412,14 @@ impl Txn<'_> {
         if before.rowed.is_none() && !holds {
             return Ok(false);
         }
+        // docs/spec/sync/peers.yaml, Released
+        if projection
+            .as_ref()
+            .is_none_or(|projection| projection.head.is_none())
+            && self.remote_doc_read(table, id)?.is_none()
+        {
+            return Ok(false);
+        }
         self.origin_standing_write(
             (table, id),
             projection.as_ref(),
