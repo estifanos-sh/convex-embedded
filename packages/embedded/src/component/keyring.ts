@@ -108,7 +108,12 @@ export const joinedValidator = () =>
     escrow: v.optional(v.object({ key: v.string(), bytes: v.bytes() })),
   });
 export const appendValidator = () =>
-  v.object({ principal: v.string(), ...appendedValidator().fields });
+  v.object({
+    principal: v.string(),
+    /** docs/spec/sync/keys.yaml, Borne */
+    unlineaged: v.optional(v.literal(true)),
+    ...appendedValidator().fields,
+  });
 export const headValidator = () =>
   v.object({ root: v.string(), head: v.string(), length: v.number() });
 export const entryValidator = () => v.object({ at: v.number(), bytes: v.bytes() });
@@ -1124,6 +1129,7 @@ export class Keyrings {
       if (member.kind !== "account" || !(await this.#owns(call.principal, Hex.encode(member.key))))
         throw refused("an audience root naming no account of the caller");
       // docs/spec/sync/keys.yaml, Borne
+      if (call.unlineaged === true) throw refused("a root naming its row by an id not its lineage");
       if (name.kind === "row" && !name.keyed) {
         if (!borne) throw refused("a keyless root no push carries");
         if ((await this.rooted(name.table, name.row)) !== "unrooted")

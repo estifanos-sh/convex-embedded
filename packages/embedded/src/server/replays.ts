@@ -220,9 +220,7 @@ export class Replays {
     const principal = await Principal.open(ctx);
     if (principal === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a keyring is read and written signed in");
-    const named = new Roots(ctx.db);
     for (const { entries } of roots) {
-      await named.ensure(entries);
       const [first] = entries;
       const op =
         first === undefined
@@ -241,7 +239,7 @@ export class Replays {
           `a keyless root of ${table} row ${row}, which this record neither leaves stating keyless nor names its caller a member of`,
         );
     }
-    return roots.map((root) => ({ principal: principal.name, ...root }));
+    return await new Roots(ctx.db).carried(principal.name, roots);
   }
 
   /** {@link ForwardLaw} {@link Added}; docs/spec/storage/outbox.md, Twice */

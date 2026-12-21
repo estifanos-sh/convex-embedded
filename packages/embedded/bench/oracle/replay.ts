@@ -705,14 +705,18 @@ export class Replay {
           const append = async (
             op: Op,
             anchor?: Anchor,
-          ): Promise<{ root?: string; code?: unknown; message?: unknown }> =>
+          ): Promise<{ root?: string; code?: unknown; message?: unknown; data?: string }> =>
             await this.#registry
               .mutation(App.APPEND, { entries: [await sign(op, anchor)], wraps: [], senders: [] })
               .then(
                 (head) => ({ root: valueText(valueField(Registry.value(head), "root")) }),
                 (error: unknown) => {
                   const data = record(error instanceof ConvexError ? error.data : undefined);
-                  return { code: data?.code, message: data?.message };
+                  return {
+                    code: data?.code,
+                    message: data?.message,
+                    data: JSON.stringify(error instanceof ConvexError ? error.data : String(error)),
+                  };
                 },
               );
           const account = await append({
@@ -726,7 +730,7 @@ export class Replay {
           if (key === undefined) return this.#fail("threw", `account root ${account.root}`);
           const member = { kind: "account" as const, key };
           const anchor = { length: 1, tip: key };
-          const lineage = `${App.PARENTS}|${"7".repeat(16)}${"0".repeat(15)}1`;
+          const lineage = Minted.text(App.PARENTS, new Uint8Array(16).fill(7));
           const hosted = await this.#store.write(
             async (ctx) =>
               await ctx.app.insert(this.#store.scoped(App.PARENTS), {
@@ -746,6 +750,37 @@ export class Replay {
               "refused",
               `a root naming plain row ${lineage} by its hosted id ${hosted} answered ${aliased.root ?? `${String(aliased.code)}: ${String(aliased.message)}`}`,
             );
+          // docs/spec/fields/sealed.yaml, Looked: no caller tells a row filed under another alias
+          // from no row at all.
+          const missing = await this.#store.write(async (ctx) => {
+            const gone = await ctx.app.insert(App.PARENTS, { key: "gone", n: 0 });
+            await ctx.app.delete(App.PARENTS, gone);
+            return gone;
+          });
+          for (const [caller, identity] of [
+            ["its owner", this.#registry.identity],
+            [
+              "another account",
+              { tokenIdentifier: "oracle|bob", subject: "bob", issuer: "oracle" },
+            ],
+            ["a signed-out caller", null],
+          ] as const) {
+            this.#registry.identity = identity;
+            const [absent, alias] = [
+              await append(row(missing), anchor),
+              await append(row(hosted), anchor),
+            ];
+            if (absent.root !== undefined || absent.data !== alias.data)
+              this.#fail(
+                "refused",
+                `${caller}'s root naming no row answered ${absent.root ?? absent.data}, one naming a row by its hosted id ${alias.root ?? alias.data}`,
+              );
+          }
+          this.#registry.identity = {
+            tokenIdentifier: principal,
+            subject: "alice",
+            issuer: "oracle",
+          };
           const rooted = await append(row(lineage), anchor);
           if (rooted.root === undefined)
             return this.#fail(
@@ -769,7 +804,7 @@ export class Replay {
               "refused",
               `a lookup of plain row ${hosted}, whose keyring seats its caller under ${lineage}, answered ${JSON.stringify(seated ?? null)}`,
             );
-          const moved = `${App.PARENTS}|${"8".repeat(16)}${"0".repeat(15)}1`;
+          const moved = Minted.text(App.PARENTS, new Uint8Array(16).fill(8));
           const named = "k57moved0000000000000000000000000";
           const entry = await sign(
             {

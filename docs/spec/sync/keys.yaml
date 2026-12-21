@@ -1179,10 +1179,13 @@ Borne:
     principal in the transaction that replays the insert, so no transaction ever sees a device's
     row without its root (fields/sealed.yaml, Rooted). The replay refuses the record unless each
     keyless root it carries names a row that stands with its `e.keyed` field stating keyless and
-    whose membership of the caller the record inserted; the deployment refuses a root, appended
-    directly or carried, naming its row by any id but the lineage the row carries
-    (fields/lineage.yaml, Inline), and the component a keyless root no push carries and any root
-    while another, staged, keyed, succeeded or keyless, names the row. Signing in, which any user can, roots nothing keyless. A
+    whose membership of the caller the record inserted. The component refuses a root, appended
+    directly or carried, that names its row by anything but its lineage, a minted id of its table or
+    the hosted id of a row carrying that id as its lineage (fields/lineage.yaml, Inline), once its
+    signatures and the caller's account verify, with one refusal for a hosted id of no row and
+    one of a row filed under another, which names neither (fields/sealed.yaml, Looked); and a
+    keyless root no push carries, and any root while another, staged, keyed, succeeded or keyless,
+    names the row. Signing in, which any user can, roots nothing keyless. A
     peer's carried copy of a record holds no root, so a peer roots no row; when the record's own
     author pushes it afterwards and a receipt of that copy answers it, the component appends the
     roots that push carries, checked as its replay checks them, while no root names their rows. A

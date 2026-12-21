@@ -196,8 +196,6 @@ export class Call {
       const id = ctx.db.normalizeId(table, lineages.spelled(row) ?? row);
       const stands = id === null ? null : await ctx.db.get(id);
       if (id === null || stands === null) return undefined;
-      // docs/spec/sync/keys.yaml, Borne
-      if (((await new Roots(ctx.db).lineage(table, row)) ?? row) !== row) return undefined;
       const rooted = await ctx.runQuery(installation.component.keyrings.rooted, { table, row });
       if (rooted !== "unrooted") return undefined;
       const placed = installation.placements.keyed[table];
@@ -210,7 +208,7 @@ export class Call {
       )
         return undefined;
     }
-    return pushed.roots.map((root) => ({ principal: principal.name, ...root }));
+    return await new Roots(ctx.db).carried(principal.name, pushed.roots);
   }
 
   /** {@link FieldRef}, {@link Shared} */

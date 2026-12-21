@@ -1,11 +1,12 @@
 import type { GenericDataModel, GenericDatabaseReader } from "convex/server";
 
 import { Keyrings } from "../component/keyring";
-import { hostedError } from "../lib/error";
+import { Minted } from "../lib/minted";
 import { readEntry } from "../lib/sealed";
 import { Embedded } from "../schema/embedded";
 import type { Borne, Hosted } from "../../../../docs/spec/sync/keys.yaml";
 import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
+import type { Looked } from "../../../../docs/spec/fields/sealed.yaml";
 
 /** {@link Hosted}, {@link Borne} */
 export class Roots {
@@ -19,17 +20,23 @@ export class Roots {
   }
 
   /** {@link Borne} */
-  async ensure(entries: readonly ArrayBuffer[]): Promise<void> {
-    const [first] = entries;
-    if (first === undefined) return;
+  async carried<Root extends { entries: readonly ArrayBuffer[] }>(
+    principal: string,
+    roots: readonly Root[],
+  ): Promise<Array<{ principal: string } & Root>> {
+    return await Promise.all(roots.map(async (root) => await this.marked({ principal, ...root })));
+  }
+
+  /** {@link Borne}, {@link Looked} */
+  async marked<Call extends { entries: readonly ArrayBuffer[] }>(
+    call: Call,
+  ): Promise<Call | (Call & { unlineaged: true })> {
+    const [first] = call.entries;
+    if (first === undefined) return call;
     const { op } = Keyrings.decoded(first, readEntry, "a root").body;
-    if (op.op !== "root" || op.name.kind !== "row") return;
+    if (op.op !== "root" || op.name.kind !== "row") return call;
     const { table, row } = op.name;
-    const lineage = (await this.lineage(table, row)) ?? row;
-    if (lineage !== row)
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        `a root naming row ${lineage} of ${table} by its hosted id`,
-      );
+    if (Minted.owner(row) === table || (await this.lineage(table, row)) === row) return call;
+    return { ...call, unlineaged: true };
   }
 }
