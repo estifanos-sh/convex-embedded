@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
+use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Stand};
 use value::{Object, Value};
 
 use super::device::{Driven, request};
@@ -670,9 +670,16 @@ impl World {
     ) -> Result<Value, String> {
         let peer = self.peers.get_mut(at).ok_or("no such device")?;
         let call = peer.driven.next_call();
+        // docs/spec/runtime/kernel.yaml, Gated
+        let stand = Stand::Provider {
+            provider: peer.provider,
+        };
         peer.driven.drive(vec![CoreInput::Call {
             call,
-            request: request(kind, name, args),
+            request: CallRequest {
+                stand,
+                ..request(kind, name, args)
+            },
         }])?;
         self.settle()?;
         let peer = self.peers.get_mut(at).ok_or("no such device")?;

@@ -98,7 +98,8 @@ Walked:
 CapabilityRefused:
   rule: >-
     A field an `open` names under no capability, or another caller's or field's, is refused
-    `EMBEDDED_INVALID_ARGUMENT` (`capabilityMissing`, `capabilityForeign`); a push is never refused
+    `EMBEDDED_INVALID_ARGUMENT` (`capabilityMissing`, `capabilityForeign`); in a follow that names
+    many rows the refusal is that field's answer alone, never the query's; a push is never refused
     for one (mutations/admission.yaml, Based).
   from: [fields/disclosure.Capability, principles.Typed]
 

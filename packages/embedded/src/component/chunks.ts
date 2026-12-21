@@ -20,7 +20,7 @@ import { Folds } from "./chunked/folds";
 import { pairValidator, sameVersion, versionValidator } from "./chunked/version";
 import { bareValidator, judgedValidator } from "./sequenced/answers";
 import { Paged, pagedValidator } from "../server/paged";
-import { followedValidator, startedValidator } from "../server/batch";
+import { followedValidator, refusedFollowValidator, startedValidator } from "../server/batch";
 import {
   askedValidator,
   type Folded as HeldFolds,
@@ -589,6 +589,7 @@ const answered = () =>
     v.object({ kind: v.literal("unstarted") }),
     shippedValidator().extend({ adopted: v.boolean() }),
     followedValidator(),
+    refusedFollowValidator(),
   );
 
 const wired = (answer: Chunks): Infer<ReturnType<typeof answered>> => {
@@ -637,7 +638,11 @@ export const follow = query({
     const answers = new Answers(new ConvexReads(ctx));
     const out = [];
     for (const asked of args.fields) {
-      capabilities.check(args.identity, asked.field, asked.upTo, asked.cap);
+      const refusal = capabilities.refusal(args.identity, asked.field, asked.upTo, asked.cap);
+      if (refusal !== undefined) {
+        out.push({ kind: "refused" as const, refusal });
+        continue;
+      }
       out.push(
         wired(
           await answers.chunks(

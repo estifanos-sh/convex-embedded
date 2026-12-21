@@ -20,7 +20,12 @@ import { homeValidator, listedValidator } from "../component/listed";
 import type { Follow } from "../../../../docs/spec/fields/log.yaml";
 import { statusAnswerValidator } from "../component/status";
 import { hostedError } from "../lib/error";
-import { followedValidator, startedValidator, unstartedValidator } from "./batch";
+import {
+  followedValidator,
+  refusedFollowValidator,
+  startedValidator,
+  unstartedValidator,
+} from "./batch";
 import { entryOf, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import type { Installation } from "./installation";
@@ -192,7 +197,14 @@ const pullReturnsValidator = () =>
     readValidator(),
     v.object({
       follow: v.array(
-        v.array(v.union(unstartedValidator(), startedValidator(), followedValidator())),
+        v.array(
+          v.union(
+            unstartedValidator(),
+            startedValidator(),
+            followedValidator(),
+            refusedFollowValidator(),
+          ),
+        ),
       ),
     }),
     statusAnswerValidator(),
@@ -433,7 +445,7 @@ export class Pull {
           row: version,
           ...(seed === undefined || seed === version.digest ? {} : { value: held?.value }),
         };
-      if (answer.kind === "followed") return answer;
+      if (answer.kind !== "started") return answer;
       const { adopted: _, ...started } = answer;
       return started;
     });

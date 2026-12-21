@@ -238,9 +238,10 @@ Follow:
     current under that query once it answered, the device holding what the answer landed, every
     field of the row at the one version the answer read (`lean/Embedded/Held.lean`, `follow_same`,
     `follow_row`), an answer carrying records moving those versions and asking again from them;
-    refused under that query once the deployment refused it (fields/feeds.yaml,
-    CapabilityRefused), its typed code the query's own result, until the query answers or a held
-    query returns the row again; ungranted while a field of the row holds no capability, asked
+    refused under that query once the deployment refused a field of it (fields/feeds.yaml,
+    CapabilityRefused), its typed code that field's place in the answer, so one row's refusal
+    leaves the query's other rows answered, until the query answers or a held query returns the row
+    again; ungranted while a field of the row holds no capability, asked
     under no query and waiting on its row until a page carrying the row hands one or the device
     goes offline; unheld once offline refused it (fields/feeds.yaml, Reasked), until a page
     carrying the row hands a capability. The row leaves (`Left`) once no held page discloses it

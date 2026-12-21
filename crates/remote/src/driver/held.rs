@@ -875,12 +875,10 @@ impl Watch {
             match want {
                 Want::Chunks(name, _, writer) => {
                     moved = true;
-                    let row = self.rows.get(name).ok_or_else(|| undecoded("follow"))?;
-                    changes
-                        .follows
-                        .insert(std::sync::Arc::clone(row), Response::Current);
                     let answer = zipped.get(name).ok_or_else(|| undecoded("follow"))?;
-                    reads.push((*name, *answer, Writer(*writer), admission));
+                    if self.took(*name, answer, &mut changes, &mut transition)? {
+                        reads.push((*name, *answer, Writer(*writer), admission));
+                    }
                 }
                 Want::Status(writer, name, record) => {
                     moved = true;
@@ -912,6 +910,30 @@ impl Watch {
                 ahead,
             }),
         ))
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/fields/feeds.yaml, `CapabilityRefused`
+    fn took(
+        &self,
+        name: Name,
+        answer: &[u8],
+        changes: &mut Changes,
+        transition: &mut Transition,
+    ) -> RemoteResult<bool> {
+        let row = self.rows.get(&name).ok_or_else(|| undecoded("follow"))?;
+        let refused = Spans::open(answer, "follow answer")?.word("kind")? == "refused";
+        if refused {
+            changes
+                .follows
+                .insert(std::sync::Arc::clone(row), Response::Refused);
+            transition.refused.push(name.owned());
+        } else {
+            changes
+                .follows
+                .entry(std::sync::Arc::clone(row))
+                .or_insert(Response::Current);
+        }
+        Ok(!refused)
     }
 
     /// docs/spec/fields/feeds.yaml, Reasked
@@ -1273,13 +1295,19 @@ impl Watch {
                 for rest in self.queries.get(&query).into_iter().flatten() {
                     self.open.remove(rest);
                 }
+                let leaving = match want {
+                    Want::Chunks(name, ..) => self.rows.get(name),
+                    Want::Status(..) | Want::Markers(_) => None,
+                };
                 let rows = self.asks.get(&query).into_iter().flatten();
-                self.reasked.extend(rows.cloned());
+                let siblings = rows.filter(|row| Some(*row) != leaving).cloned();
+                self.reasked.extend(siblings);
             }
             if last || followed {
                 self.queries.remove(&query);
                 self.asks.remove(&query);
                 self.back.remove(&query);
+                self.unread.remove(&query);
                 session.base.unsubscribe(open.subscriber);
             }
         }

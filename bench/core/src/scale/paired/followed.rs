@@ -11,13 +11,15 @@
 //!
 //! In a shared space, Bob types into a page's two blocks in one turn, which follow in one read, and
 //! into the first three times more: no row is named by two of his open follows, so a row that
-//! re-follows leaves the read it shared and that read reruns no more for it (Follow).
+//! re-follows leaves the read it shared and that read reruns no more for it (Follow). Typed again
+//! with the second row's capabilities forged, the shared read answers: that row refused alone and
+//! its sibling answered (fields/feeds.yaml, `CapabilityRefused`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreInput};
+use binding::{CallKind, CallRequest, CoreInput, Stand};
 use value::Value;
 
 use super::spaced::id;
@@ -201,11 +203,16 @@ fn shared(pack: &str, program: &str, dir: &Path) -> Result<[usize; 3], String> {
         for block in &blocks {
             typed.push(CoreInput::Call {
                 call: bob.driven.next_call(),
-                request: request(
-                    CallKind::Mutation,
-                    "blocks:type",
-                    &typing(&space, block, "", "b"),
-                ),
+                request: CallRequest {
+                    stand: Stand::Provider {
+                        provider: bob.provider,
+                    },
+                    ..request(
+                        CallKind::Mutation,
+                        "blocks:type",
+                        &typing(&space, block, "", "b"),
+                    )
+                },
             });
         }
         bob.driven.drive(typed)?;
@@ -225,6 +232,83 @@ fn shared(pack: &str, program: &str, dir: &Path) -> Result<[usize; 3], String> {
     })();
     world.socket.close();
     ran
+}
+
+/// Bob's two blocks typed in one turn with the shared follow's second row's capabilities forged:
+/// the follow reads the deployment failed whole, the rows it refused alone and the rows answered
+/// beside a refused one.
+fn forged(pack: &str, program: &str, dir: &Path) -> Result<[usize; 3], String> {
+    let (mut world, space, blocks) = super::spaced::space(pack, program, &dir.join("forged"), 0)?;
+    let ran = (|| -> Result<[usize; 3], String> {
+        world.socket.heard = Some(Vec::new());
+        world.socket.hearing = Some(super::spaced::BOB);
+        world.socket.forging = true;
+        let bob = world.peers.get_mut(1).ok_or("no second device")?;
+        let mut typed = Vec::with_capacity(blocks.len());
+        for block in &blocks {
+            typed.push(CoreInput::Call {
+                call: bob.driven.next_call(),
+                request: CallRequest {
+                    stand: Stand::Provider {
+                        provider: bob.provider,
+                    },
+                    ..request(
+                        CallKind::Mutation,
+                        "blocks:type",
+                        &typing(&space, block, "", "f"),
+                    )
+                },
+            });
+        }
+        bob.driven.drive(typed)?;
+        world.settle()?;
+        world.socket.forging = false;
+        Ok(answered(world.socket.heard.as_deref().unwrap_or_default()))
+    })();
+    world.socket.close();
+    ran
+}
+
+/// Over `heard`, the `follow` reads failed whole, their rows refused alone, and the rows answered
+/// in an answer that refused another.
+fn answered(heard: &[String]) -> [usize; 3] {
+    let mut follows = BTreeSet::new();
+    let (mut failed, mut refused, mut beside) = (0, 0, 0);
+    for text in heard {
+        let Ok(frame) = serde_json::from_str::<serde_json::Value>(text) else {
+            continue;
+        };
+        for change in frame["modifications"].as_array().into_iter().flatten() {
+            let Some(query) = change["queryId"].as_u64() else {
+                continue;
+            };
+            match change["type"].as_str() {
+                Some("Add") if change["args"][0]["request"]["kind"] == "follow" => {
+                    follows.insert(query);
+                }
+                Some("QueryFailed") if follows.contains(&query) => failed += 1,
+                Some("QueryUpdated") if follows.contains(&query) => {
+                    let rows = change["value"]["follow"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    let denies = |row: &serde_json::Value| {
+                        row.as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|field| field["kind"] == "refused")
+                    };
+                    let alone = rows.iter().filter(|row| denies(row)).count();
+                    refused += alone;
+                    if alone > 0 {
+                        beside += rows.len() - alone;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    [failed, refused, beside]
 }
 
 /// `blocks:type`'s arguments typing `typed` after `base`.
@@ -261,10 +345,15 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness/followed"),
         PathBuf::from,
     );
-    let outcome = followed(pack, program, &dir)
-        .and_then(|counted| Ok((counted, shared(pack, program, &dir)?)));
+    let outcome = followed(pack, program, &dir).and_then(|counted| {
+        Ok((
+            counted,
+            shared(pack, program, &dir)?,
+            forged(pack, program, &dir)?,
+        ))
+    });
     std::fs::remove_dir_all(&dir).ok();
-    let (counted, edited) = match outcome {
+    let (counted, edited, [failed, refused, beside]) = match outcome {
         Ok(counted) => counted,
         Err(error) => {
             eprintln!("RED followed: {error}");
@@ -287,16 +376,21 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let steady = matches!(counted.as_slice(), [(_, few), (_, many), ..] if rows(many) <= rows(few));
     let reopened = matches!(counted.as_slice(), [.., (_, after)] if rows(after) == 0);
     let single = widest > 1 && doubled == 0;
-    let pass = steady && reopened && single;
+    println!(
+        "followed {}",
+        serde_json::json!({ "forged": "the shared follow's second row", "follows failed whole": failed, "rows refused alone": refused, "rows answered beside a refused one": beside })
+    );
+    let alone = failed == 0 && refused >= 1 && beside >= 1;
+    let pass = steady && reopened && single && alone;
     println!(
         "gate {}",
-        serde_json::json!({ "gate": "the follow reads a device holds open track the rows its held queries return, not the rows it created, a reopened device follows none of the rows its lists return, and a re-followed row leaves its page's read (sync/driver.yaml, Follow)", "pass": pass })
+        serde_json::json!({ "gate": "the follow reads a device holds open track the rows its held queries return, not the rows it created, a reopened device follows none of the rows its lists return, a re-followed row leaves its page's read, and one row's refused capability refuses that row alone (sync/driver.yaml, Follow; fields/feeds.yaml, CapabilityRefused)", "pass": pass })
     );
     if pass {
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RED followed: open follows stayed steady with creates: {steady}; a reopen followed no returned row: {reopened}; a shared read formed ({widest} rows) and no row two open follows named after its edits ({doubled}): {single}"
+            "RED followed: open follows stayed steady with creates: {steady}; a reopen followed no returned row: {reopened}; a shared read formed ({widest} rows) and no row two open follows named after its edits ({doubled}): {single}; a forged row refused alone ({failed} failed whole, {refused} refused, {beside} answered beside): {alone}"
         );
         ExitCode::FAILURE
     }
