@@ -949,13 +949,16 @@ impl Rooms {
     /// Whether `answer` is an invite's, a link's or an approval's opening refused for the deployment
     /// being out of device `at`'s reach, as the spec has them refused `EMBEDDED_UNHELD` offline, which the demo
     /// shows on its sheet (docs/spec/sync/keys.yaml, Texts, Invited), or a [`Then::Foreign`] call's
-    /// refusal, `EMBEDDED_UNHELD` in reach or out (docs/spec/fields/sealed.yaml, Looked).
+    /// refusal, `EMBEDDED_UNHELD` in reach or out (docs/spec/fields/sealed.yaml, Looked), or a
+    /// space created on a device a reauth has since signed in as another account, whose keys can
+    /// not come (docs/spec/sync/keys.yaml, Added).
     fn offline(&self, at: usize, then: &Then, answer: &CoreAnswer) -> bool {
         let (CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) = answer else {
             return false;
         };
         failure.code.as_deref() == Some("EMBEDDED_UNHELD")
             && (matches!(then, Then::Foreign)
+                || matches!(then, Then::Space) && !self.own(at)
                 || matches!(
                     then,
                     Then::Invited { .. } | Then::Unlocked | Then::Approved { .. }
@@ -2610,7 +2613,9 @@ impl Rooms {
             // Offered unweighted: a draw never takes it, so a seed's history stays what it was.
             offered.push((Act::Page { at, foreign: true }, 0));
             offered.push((Act::Draft { at }, 1));
-            if first {
+            // A device signed in as another account holds no keys of its own to root a space
+            // under (docs/spec/sync/keys.yaml, Added).
+            if first && self.own(at) {
                 offered.push((Act::Space { at }, 1));
             }
         }
