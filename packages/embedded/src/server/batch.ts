@@ -21,7 +21,6 @@ import { changeValidator } from "../component/model";
 import type { Same } from "./same";
 import { namedValidator } from "../component/sequenced/lineage";
 import { checkpointValidator, frameValidator } from "../component/viewed";
-import { tailValidator } from "../component/sequenced/tail";
 import { pushedValidator as loggingValidator, tailsValidator } from "../component/pushed";
 import { carriedValidator } from "../component/carried";
 import { appendValidator, appendedValidator } from "../component/keyring";
@@ -682,18 +681,11 @@ export type HeldValue = Infer<ReturnType<typeof heldValueValidator>>;
 export const steppedValidator = () =>
   v.object({
     push: v.object({ ...loggingValidator().fields, tails: tailsValidator() }),
-    woken: leftValidator().woken,
     kinds: v.array(v.object({ field: v.string(), kind: v.any() })),
-    fresh: v.array(v.object({ field: v.string(), tail: tailValidator() })),
     /** {@link Rendered} */
     digests: v.array(v.object({ field: v.string(), digest: v.string() })),
     rows: v.array(changeValidator()),
     same: recordAnswerValidator().fields.same,
-    written: leftValidator().written,
-    named: leftValidator().named,
-    numbers: leftValidator().numbers,
-    roots: v.array(rootValidator()),
-    unmetered: readValidator(),
     contexts: v.number(),
     dropped: v.array(droppedValidator()),
     held: v.optional(

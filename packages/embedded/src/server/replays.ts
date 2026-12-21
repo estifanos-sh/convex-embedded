@@ -585,8 +585,7 @@ export class Replays {
           }),
     };
     let unspelled: Unspelled | undefined;
-    const unspelling = (): Unspelled =>
-      (unspelled ??= Replays.#unspelled(minted, capture.lineages.learned([], took)));
+    const unspelling = (): Unspelled => (unspelled ??= Replays.#unspelled(minted));
     const bornNow = new Set(inserts.taken.map(({ table, id }) => `${table}\u0000${id}`));
     const expected = new Map(step.expected.map((head) => [head.field, head] as const));
     const leaves: HeldValue[] = [];
@@ -654,22 +653,10 @@ export class Replays {
     await run.owe();
     return {
       push: args,
-      woken: [...fresh].map(([field, job]) => ({ field, job })),
       kinds: verdicts.map(({ ref, kind }) => ({ field: ref, kind })),
-      fresh: [...(run.source?.fresh(names) ?? [])].map(([field, tail]) => ({
-        field,
-        tail: tail.wire,
-      })),
       digests: [...merged].map(([field, { digest }]) => ({ field, digest })),
       rows: changes,
       ...(same.length === 0 ? {} : { same }),
-      written: [...capture.ledger.rows()].flatMap(({ table, id, plain }) =>
-        (rendering || plain) && !took.has(id) ? [{ table, rowId: id }] : [],
-      ),
-      named: capture.lineages.learned([], took),
-      numbers: capture.lineages.numbers,
-      roots: capture.roots,
-      unmetered: run.unmetered,
       contexts: opened.count,
       dropped,
       ...(held === undefined ? {} : { held }),
@@ -960,20 +947,14 @@ export class Replays {
     return empty;
   }
 
-  /** {@link Respelled}: the run's pairs, each hosted id spelled as its device minted it. The
-   * spelling unspells only the ids this run inserted or found; the call spells those it found
-   * before hosted on both sides. */
-  static #unspelled(
-    this: void,
-    minted: ReadonlyMap<string, string>,
-    learned: readonly { id: string; lineage: string }[],
-  ): Unspelled {
-    const spelled = new Map(minted);
-    for (const { id, lineage } of learned) if (lineage !== id) spelled.set(id, lineage);
+  /** {@link Respelled}: the ids this run inserted, each hosted id spelled as its device minted it.
+   * An id the run found by its lineage was inserted by a record an earlier call settled, which the
+   * head already names hosted. */
+  static #unspelled(this: void, minted: ReadonlyMap<string, string>): Unspelled {
     return {
-      spelling: new Names((id) => spelled.get(id)),
-      minted: new Set(spelled.values()),
-      spelled,
+      spelling: new Names((id) => minted.get(id)),
+      minted: new Set(minted.values()),
+      spelled: minted,
     };
   }
 

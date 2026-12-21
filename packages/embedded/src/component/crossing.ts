@@ -651,9 +651,8 @@ export class Cross {
     if (handle === undefined)
       throw hostedError("EMBEDDED_INVARIANT", `a push names ${pushed.functionName} unstepped`);
     const { args: authored, ...rest } = pushed;
-    const named = new Set(
-      [...pushed.fields, ...(pushed.held ?? [])].map(({ table, rowId }) => key({ table, rowId })),
-    );
+    // docs/spec/fields/log.yaml, Snapshot, Hold
+    const named = new Set(pushed.fields.map(({ table, rowId }) => key({ table, rowId })));
     const request: Step = {
       replicaId: args.replicaId,
       replicaRoot: args.replicaRoot,

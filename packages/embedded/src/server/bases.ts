@@ -30,7 +30,6 @@ import type {
   Hold,
   Reads,
   Rendered,
-  Settled,
   Snapshot,
   Stated,
   Unlanded,
@@ -98,7 +97,6 @@ export class Bases {
   readonly #held: ReadonlyMap<string, { table: string; rowId: string }>;
   readonly #adopted: Compiled[] = [];
   readonly #tails = new Map<string, Handed>();
-  readonly #fresh = new Map<string, Handed>();
   readonly #viewed = new Map<string, Viewed>();
   readonly #rendered = new Map<string, Cut[]>();
   readonly #digests = new Map<string, { value: Value | undefined; digest: string }>();
@@ -211,11 +209,6 @@ export class Bases {
     }));
   }
 
-  /** {@link Settled} */
-  fresh(names: (table: string, rowId: string) => string): Map<string, Handed> {
-    return new Map([...this.#fresh].map(([ref, held]) => [this.#spelled(ref, names), held]));
-  }
-
   #spelled(ref: string, names: (table: string, rowId: string) => string): string {
     const named = this.fields.find((field) => field.ref === ref);
     return named === undefined
@@ -252,7 +245,6 @@ export class Bases {
   }
 
   #take(ref: string, delta: Tailed): Tailed {
-    this.#fresh.set(ref, (this.#fresh.get(ref) ?? new Handed()).merge(delta));
     const held = (this.#tails.get(ref) ?? new Handed()).merge(delta);
     this.#tails.set(ref, held);
     return held.wire;

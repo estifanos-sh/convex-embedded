@@ -471,13 +471,6 @@ export class Capture implements HostedWriter {
   }
 
   /** {@link Rooted} */
-  get roots(): Root[] {
-    return [...this.#roots.values()].flatMap(({ table, row, rooted }) =>
-      typeof rooted === "string" ? [{ table, row, rooted }] : [],
-    );
-  }
-
-  /** {@link Rooted} */
   async stated(table: string, id: GenericId<string>, inserted?: GenericDocument): Promise<boolean> {
     const keyed = this.installation.placements.keyed[table];
     if (keyed === undefined) return false;
