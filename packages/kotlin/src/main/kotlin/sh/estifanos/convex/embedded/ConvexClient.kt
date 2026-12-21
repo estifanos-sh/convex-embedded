@@ -271,6 +271,15 @@ open class ConvexClient(
         }
     }
 
+    /// docs/spec/runtime/kotlin.yaml, Uploaded
+    suspend fun upload(url: String, bytes: ByteArray, contentType: String): String {
+        try {
+            return ffiClient.upload(url, bytes, contentType)
+        } catch (e: ClientException) {
+            throw e.toError()
+        }
+    }
+
     /// docs/spec/runtime/kotlin.yaml, Closed
     suspend fun close() {
         try {

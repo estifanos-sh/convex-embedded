@@ -1031,8 +1031,10 @@ class Body(
     }
 
     /**
-     * An image being stored and placed after block `after` (the top of the body when null); the
-     * block it makes is keyed by its file's token.
+     * An image being stored through Convex's upload flow (`files:generateUploadUrl`, then a POST of
+     * its bytes) and placed after block `after` (the top of the body when null), online or offline;
+     * the block it makes is keyed by its file's token, and `blocks:image` seals a private space's
+     * file (docs/spec/fields/sealed.yaml, File).
      */
     @Stable
     inner class Upload(
@@ -1053,17 +1055,19 @@ class Body(
             previews[FILES + Uri.encode(token)] = preview
             scope.launch {
                 try {
+                    val url = call<String>("files:generateUploadUrl", emptyMap())
+                    val file = client.upload(url, bytes, contentType)
                     call<String>(
-                        "local/attachments:image",
+                        "blocks:image",
                         mapOf(
-                            "bytes" to bytes,
-                            "contentType" to contentType,
                             "space" to space.raw,
                             "page" to page.raw,
                             "token" to token,
                             "parent" to parentKey,
                             "after" to afterKey,
                             "key" to token,
+                            "file" to file,
+                            "type" to "image",
                             "props" to mapOf(
                                 "backgroundColor" to "default",
                                 "caption" to "",

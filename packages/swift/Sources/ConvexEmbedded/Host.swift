@@ -52,6 +52,8 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
   static let log = Logger(subsystem: "dev.convex.embedded", category: "store")
   private static let ended = Wire.Failure(code: "EMBEDDED_CLOSED", message: "method called after shutdown began")
   private static let unauthenticated = "unauthenticated"
+  /// docs/spec/runtime/swift.yaml, Uploaded
+  private static let uploads = "/__convex_embedded/upload/"
 
   let deployment: Deployment?
   let queue = DispatchQueue(label: "dev.convex.embedded.host")
@@ -447,6 +449,41 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
   /// docs/spec/storage/close.md, Inputs
   func clear() async throws {
     _ = try await ask { .reset(call: $0) }
+  }
+
+  /// docs/spec/runtime/swift.yaml, Uploaded
+  func upload(_ data: Data, to url: String, contentType: String) async throws -> String {
+    let path = URL(string: url)?.path ?? ""
+    guard path.hasPrefix(Self.uploads) else {
+      throw Wire.Refused(
+        failure: Wire.Failure(
+          code: "EMBEDDED_INVALID_ARGUMENT", message: "Embedded upload URL is not local to this runtime."))
+    }
+    let token = String(path.dropFirst(Self.uploads.count))
+    guard case .transfer(let stage?) = try await ask({ .stage(call: $0, url: token) }) else {
+      throw Wire.Refused(failure: Wire.Failure(code: "EMBEDDED_INVARIANT", message: "the core answered another call"))
+    }
+    do {
+      try await on {
+        guard let core = self.core else { throw self.refusal }
+        for at in stride(from: 0, to: data.count, by: Int(stage.chunk)) {
+          try core.append(op: stage.op, piece: data.subdata(in: at..<min(at + Int(stage.chunk), data.count)))
+        }
+      }
+    } catch {
+      run { self.give(.release(op: stage.op)) }
+      throw error
+    }
+    let storageId = Values.mint("_storage")
+    let now = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+    _ = try await ask {
+      .write(
+        call: $0, op: stage.op,
+        input: Wire.FileStoreInput(
+          storageId: storageId, contentType: contentType, source: "generateUploadUrl", createdTime: now,
+          updatedTime: now))
+    }
+    return storageId
   }
 
   /// docs/spec/storage/end.md, Unknown; docs/spec/runtime/swift.yaml, Failed

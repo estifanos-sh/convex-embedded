@@ -40,6 +40,10 @@ class FakeFfiClient : MobileConvexClientInterface {
         TODO("Not yet implemented")
     }
 
+    override suspend fun upload(url: String, bytes: ByteArray, contentType: String): String {
+        TODO("Not yet implemented")
+    }
+
     override suspend fun setAuth(token: String?) {
         receivedAuthProvider = null
     }

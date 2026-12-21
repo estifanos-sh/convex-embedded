@@ -102,6 +102,11 @@ public class ConvexClient: @unchecked Sendable {
     try await hosted { try await $0.clear() }
   }
 
+  /// docs/spec/runtime/swift.yaml, Uploaded
+  public func upload(_ data: Data, to url: String, contentType: String) async throws -> String {
+    try await hosted { try await $0.upload(data, to: url, contentType: contentType) }
+  }
+
   /// docs/spec/runtime/swift.yaml, Closed
   public func close() async throws {
     do {

@@ -62,7 +62,7 @@ sealed interface Value {
 }
 
 /// docs/spec/runtime/value.yaml, Encoded; docs/spec/runtime/kotlin.yaml, Tree
-private object Minted {
+internal object Minted {
   const val DIGITS = 36
 
   /// docs/spec/runtime/kotlin.yaml, Tree

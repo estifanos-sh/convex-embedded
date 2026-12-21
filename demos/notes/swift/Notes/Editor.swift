@@ -874,9 +874,7 @@ final class EditorController: UIViewController, UICollectionViewDataSource, UICo
 
   /// What a slash command does once its command left the block `id`, which now reads `text`.
   private func chosen(_ id: String, _ row: BlockRow, _ kind: Kind, text: String) {
-    if kind == .image, content.sealed {
-      content.fail("Images in a sealed space are not stored on this device yet.")
-    } else if kind == .image {
+    if kind == .image {
       placing = (id, line(id)?.parent)
       let picker = UIImagePickerController()
       picker.sourceType = .photoLibrary
@@ -926,17 +924,7 @@ final class EditorController: UIViewController, UICollectionViewDataSource, UICo
     guard let after = content.named(after), let parent = content.named(parent) else {
       return content.fail("The block the image was to follow is no longer on the page.")
     }
-    let token = Self.minted()
-    content.post("local/attachments:image", [
-      "bytes": .object(["$bytes": .string(picture.data.base64EncodedString())]),
-      "contentType": .string(picture.type), "space": .string(content.space), "page": .string(content.page),
-      "token": .string(token), "key": .string(token), "parent": parent, "after": after,
-      "props": .object([
-        "backgroundColor": .string("default"), "caption": .string(""), "height": .number(picture.height),
-        "name": .string(picture.name), "previewWidth": .number(picture.width), "showPreview": .bool(true),
-        "textAlignment": .string("left"), "url": .string("/__convex_embedded/file/" + token), "width": .number(picture.width),
-      ]),
-    ])
+    content.attach(picture, token: Self.minted(), parent: parent, after: after)
   }
 
   // MARK: Selecting

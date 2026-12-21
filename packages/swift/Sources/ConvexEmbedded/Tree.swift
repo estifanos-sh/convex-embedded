@@ -494,7 +494,7 @@ extension Array {
 }
 
 /// docs/spec/runtime/value.yaml, Encoded; docs/spec/runtime/swift.yaml, Tree
-private struct Values {
+struct Values {
   private enum Tag {
     static let null: UInt8 = 0
     static let int64: UInt8 = 1
@@ -631,6 +631,12 @@ private struct Values {
       whole = sum
     }
     return Node(.integer(whole, negative: value < 0))
+  }
+
+  /// docs/spec/runtime/swift.yaml, Uploaded
+  static func mint(_ table: String) -> String {
+    let bits = (0..<16).map { _ in UInt8.random(in: .min ... .max) }
+    return Array(table.utf8).withUnsafeBufferPointer { table in bits.withUnsafeBufferPointer { minted(table, $0) } }
   }
 
   /// docs/spec/runtime/swift.yaml, Tree

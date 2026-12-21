@@ -146,6 +146,9 @@ interface MobileConvexClientInterface {
     /// docs/spec/runtime/kotlin.yaml, Cleared
     suspend fun clear() {}
 
+    /// docs/spec/runtime/kotlin.yaml, Uploaded
+    suspend fun upload(url: String, bytes: ByteArray, contentType: String): String
+
     /// docs/spec/runtime/kotlin.yaml, Closed
     suspend fun close() {}
 }

@@ -202,7 +202,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "46b29cf7f3345cca062555b61bafc64f250847a3ada310030e18bc55e60eee49";
+export const moduleGraphHash = "34e6048a594a220681a9a31233303e680f7e88952b3c6b83c774784d64c9a06c";
 
 export const schemaHash = "c99e7d7eb6436dca53bcf5251f80de8db55bdf4b2d63d00cecb653ebf6506bb8";
 
@@ -210,7 +210,6 @@ export const schemaHash = "c99e7d7eb6436dca53bcf5251f80de8db55bdf4b2d63d00cecb65
 // follows a literal `import()` even where nothing calls it, and this module is in the
 // deployment's bundle, where device-only code never goes.
 export const localModules = {
-  "local/attachments": "../../local/attachments.js",
   "local/comments": "../../local/comments.js",
   "local/pins": "../../local/pins.js",
   "local/recent": "../../local/recent.js",

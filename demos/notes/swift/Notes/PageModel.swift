@@ -129,8 +129,7 @@ final class PageModel {
       if let base { args["base"] = base }
       try await client.mutation("pages:editTitle", with: args)
     }
-    body = Body(
-      client: client, space: space.id.rawValue, page: id.rawValue, sealed: space.kind == .private, perf: perf)
+    body = Body(client: client, space: space.id.rawValue, page: id.rawValue, perf: perf)
     let read = self.read
     watch = observing({ _ = read.state }) { [weak self] in
       guard let self else { return }

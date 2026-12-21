@@ -12,7 +12,7 @@ Shape:
     `Client.swift` with the same names and shapes, so code written against convex-swift's public API
     compiles against this package unchanged. One `ConvexClient` runs every call over the device's
     core; there is no second client beneath it. It adds only what the device needs: a `store`
-    parameter (`EmbeddedStore`), `EmbeddedErrorCode(data:)`, `flush`, `clear`, `close`,
+    parameter (`EmbeddedStore`), `EmbeddedErrorCode(data:)`, `flush`, `clear`, `close`, `upload`,
     `watchConnectionState`, `watchProtocol`, `watchFailure`, `watchPeers`, `watchTransitions` and
     `mutation(_:with:optimisticUpdate:)` with its `OptimisticLocalStore` (Optimistic), each marked
     "Not in convex-swift" where it is public. Its `Convex-Client` header reports
@@ -84,6 +84,15 @@ Flushed:
     `flush` returns once every write committed before it is durable on the device, surviving a
     power cut (storage/durability.md, Fence).
   from: [Started, storage/durability.Fence, principles.NoLoss]
+
+Uploaded:
+  rule: >-
+    `upload(_:to:contentType:)` is the POST of Convex's upload flow, to a URL
+    `ctx.storage.generateUploadUrl()` answered on the device: it stores the bytes on the device,
+    online or offline, and returns the file's id as the TypeScript client's `UploadFetch` answers
+    `{ storageId }` (runtime/client.yaml, Uploaded); a URL not local to the device is refused
+    `EMBEDDED_INVALID_ARGUMENT`.
+  from: [Shape, runtime/client.Uploaded, principles.Convex]
 
 Cleared:
   rule: >-

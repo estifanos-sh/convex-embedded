@@ -207,6 +207,14 @@ class MobileConvexClient(
         }
     }
 
+    /// docs/spec/runtime/kotlin.yaml, Uploaded
+    override suspend fun upload(url: String, bytes: ByteArray, contentType: String): String =
+        try {
+            hosted { device -> device.upload(bytes, url, contentType) }
+        } catch (error: Exception) {
+            throw failure(error)
+        }
+
     /// docs/spec/runtime/kotlin.yaml, Transitioned
     internal fun transitions(): Flow<Unit> = taken.transitions
 

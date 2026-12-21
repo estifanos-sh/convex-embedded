@@ -16,6 +16,8 @@ import sh.estifanos.convex.embedded.wire.CoreAnswer
 import sh.estifanos.convex.embedded.wire.CoreEffect
 import sh.estifanos.convex.embedded.wire.CoreInput
 import sh.estifanos.convex.embedded.wire.Failure
+import sh.estifanos.convex.embedded.wire.FileStoreInput
+import sh.estifanos.convex.embedded.wire.Minted
 import sh.estifanos.convex.embedded.wire.KeysReport
 import sh.estifanos.convex.embedded.wire.RemoteOptions
 import sh.estifanos.convex.embedded.wire.Stand
@@ -34,7 +36,9 @@ import sh.estifanos.convex.embedded.Optimism
 import sh.estifanos.convex.embedded.PeersState
 import sh.estifanos.convex.embedded.Publication
 import java.io.FileNotFoundException
+import java.net.URI
 import java.nio.ByteBuffer
+import java.security.SecureRandom
 import java.util.concurrent.Executors
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
@@ -472,6 +476,35 @@ internal class Device private constructor(
     ask { CoreInput.Reset(it) }
   }
 
+  /// docs/spec/runtime/kotlin.yaml, Uploaded
+  suspend fun upload(bytes: ByteArray, url: String, contentType: String): String {
+    val path = runCatching { URI(url).path }.getOrNull().orEmpty()
+    if (!path.startsWith(UPLOADS)) {
+      throw StoreFailure(Failure(code = "EMBEDDED_INVALID_ARGUMENT", message = "Embedded upload URL is not local to this runtime."))
+    }
+    val stage = (ask { CoreInput.Stage(it, path.removePrefix(UPLOADS)) } as? CoreAnswer.Transfer)?.transfer
+      ?: throw StoreFailure(Failure(code = "EMBEDDED_INVARIANT", message = "the core answered another call"))
+    val chunk = stage.chunk.toInt()
+    try {
+      withContext(host) {
+        if (state !is State.Open) throw refusal
+        val piece = ByteBuffer.allocateDirect(chunk)
+        for (at in bytes.indices step chunk) {
+          piece.clear()
+          piece.put(bytes, at, minOf(chunk, bytes.size - at))
+          Native.transferAppend(handle, stage.op.toInt(), piece, piece.position())
+        }
+      }
+    } catch (error: Throwable) {
+      withContext(NonCancellable + host) { give(CoreInput.Release(stage.op)) }
+      throw error
+    }
+    val storageId = Minted.text("_storage", ByteArray(16).also { SecureRandom().nextBytes(it) })
+    val now = System.currentTimeMillis()
+    ask { CoreInput.Write(it, stage.op, FileStoreInput(storageId, now, now, contentType, "generateUploadUrl")) }
+    return storageId
+  }
+
   /// docs/spec/runtime/kotlin.yaml, Closed; docs/spec/storage/close.md, Settled
   suspend fun close() {
     fenced().await()
@@ -637,6 +670,8 @@ internal class Device private constructor(
 
     private const val TAG = "ConvexEmbedded"
     private const val UNAUTHENTICATED = "unauthenticated"
+    /// docs/spec/runtime/kotlin.yaml, Uploaded
+    private const val UPLOADS = "/__convex_embedded/upload/"
     private val ENDED = Failure(code = "EMBEDDED_CLOSED", message = "method called after shutdown began")
   }
 }

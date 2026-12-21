@@ -156,8 +156,6 @@ final class Body {
   @ObservationIgnored private var keyed: [String: Int] = [:]
   @ObservationIgnored let space: String
   @ObservationIgnored let page: String
-  /// Whether the page is in a private space, whose files this device does not store yet.
-  @ObservationIgnored let sealed: Bool
   @ObservationIgnored private let client: ConvexClient
   /// Times each keystroke to its commit and weighs each write's arguments, in a Bench build.
   @ObservationIgnored private let perf: Perf?
@@ -182,12 +180,11 @@ final class Body {
   /// (docs/spec/mutations/settlement.yaml, Answered).
   @ObservationIgnored private var settling = Set<String>()
 
-  init(client: ConvexClient, space: String, page: String, sealed: Bool, perf: Perf? = nil) {
+  init(client: ConvexClient, space: String, page: String, perf: Perf? = nil) {
     self.client = client
     self.perf = perf
     self.space = space
     self.page = page
-    self.sealed = sealed
     levels[nil] = Level(pages: open(nil))
     transitions = client.watchTransitions().sink { [weak self] in
       MainActor.assumeIsolated { self?.transitioned() }
@@ -249,6 +246,32 @@ final class Body {
   /// this returns.
   func post(_ name: String, _ args: [String: JSON], laid: Laid.Update? = nil) {
     write(name, args, laid: laid)
+  }
+
+  /// Stores `picture` through Convex's upload flow (`files:generateUploadUrl`, then a POST of its
+  /// bytes) and places it as an image block keyed `token`, under `parent` after `after`, online or
+  /// offline. `blocks:image` seals a private space's file (docs/spec/fields/sealed.yaml, File).
+  func attach(_ picture: Picture, token: String, parent: JSON, after: JSON) {
+    Task { @MainActor [weak self, client, space, page] in
+      do {
+        let url: String = try await client.mutation("files:generateUploadUrl")
+        let storage = try await client.upload(picture.data, to: url, contentType: picture.type)
+        self?.post(
+          "blocks:image",
+          [
+            "space": .string(space), "page": .string(page), "token": .string(token), "key": .string(token),
+            "parent": parent, "after": after, "file": .string(storage), "type": .string("image"),
+            "props": .object([
+              "backgroundColor": .string("default"), "caption": .string(""), "height": .number(picture.height),
+              "name": .string(picture.name), "previewWidth": .number(picture.width), "showPreview": .bool(true),
+              "textAlignment": .string("left"), "url": .string("/__convex_embedded/file/" + token),
+              "width": .number(picture.width),
+            ]),
+          ])
+      } catch {
+        self?.failures[nil] = Failure(error)
+      }
+    }
   }
 
   /// `blocks:insert`: a block of `text` made under `key`, under the block keyed `parent` (the body
