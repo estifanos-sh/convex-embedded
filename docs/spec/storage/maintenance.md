@@ -65,11 +65,9 @@ with its receipt, schedules and push in one transaction.
 
 ## Called
 
-A log past its backlog, a close or a clear (storage/segments.md, Clear) calls for a fold, and so does a
-live log holding writes, which an open would replay (storage/lsm.yaml, Opened); the counts of what commits
-and scans left dead call for merges. Idleness is no event: an idle wake does only work a count already called.
-The live log's sort under way is work under way too (storage/segments.md, Sorted), which no commit's debt
-counts.
+Only a log past its backlog, a close or a clear (storage/segments.md, Clear) calls for a fold; an idle wake
+never creates work, the counts of what commits and scans left dead do. The live log's sort under way is work
+under way too (storage/segments.md, Sorted), which no commit's debt counts.
 
 ## Zeros
 

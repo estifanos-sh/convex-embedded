@@ -61,21 +61,6 @@ impl Engine {
     }
 
     /// docs/spec/storage/maintenance.md, Called
-    pub(crate) fn idled(&self, state: &mut State) -> Result<bool, Error> {
-        if state.stage != Stage::Open
-            || state.frozen.is_some()
-            || state.live.is_empty()
-            || state.log.draining()
-        {
-            return Ok(false);
-        }
-        let segments = state.manifest.segments.clone();
-        self.freeze(state, segments)?;
-        self.publish(state);
-        Ok(true)
-    }
-
-    /// docs/spec/storage/maintenance.md, Called
     pub(super) fn folds(&self, state: &State) -> bool {
         match state.stage {
             Stage::Open => state.log.size() > self.options.backlog,

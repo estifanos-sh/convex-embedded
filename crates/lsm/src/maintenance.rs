@@ -121,7 +121,7 @@ impl<'e> Maintenance<'e> {
             _ if load.phase == Phase::Closed => false,
             _ if closing => true,
             Wake::Commit => load.pressure > Pressure::None,
-            Wake::Idle => load.extent > 0 || self.engine.idled(&mut state)?,
+            Wake::Idle => load.extent > 0,
         };
         if !due || (state.asked.handed() && wake == Wake::Commit) {
             return Ok(Next::None);
