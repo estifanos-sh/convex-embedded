@@ -298,6 +298,11 @@ impl Mem {
         stamp: u64,
         (members, spare): (&mut Vec<Member<'a>>, &mut Buffers),
     ) {
+        let sealed = self.sealed.as_ref().map(Sealed::layer);
+        let sorted = self
+            .sorted
+            .as_ref()
+            .map(|sorted| (sorted, spare.walks.pop().unwrap_or_default()));
         let mut copies = |cursor| {
             Source::Mem(Copies {
                 cursor,
@@ -306,27 +311,29 @@ impl Mem {
                 keys: [spare.keys.pop(), spare.keys.pop()],
             })
         };
-        let mut layers: Vec<Cursor<'a>> = std::iter::once((&*self.memtable, &self.pierced))
-            .chain(self.sealed.as_ref().map(Sealed::layer))
-            .map(|(memtable, pierced)| {
-                Cursor::Fresh(
-                    memtable,
-                    pierced,
-                    memtable.range(lower, upper, descending, stamp),
-                )
-            })
-            .collect();
-        if let Some(sorted) = &self.sorted {
-            let walk = spare.walks.pop().unwrap_or_default();
-            layers.push(Cursor::Sorted(
+        let fresh = 1 + usize::from(sealed.is_some());
+        for (at, (memtable, pierced)) in std::iter::once((&*self.memtable, &self.pierced))
+            .chain(sealed)
+            .enumerate()
+        {
+            let ranges = if sorted.is_none() && at + 1 == fresh {
+                &self.ranges
+            } else {
+                &UNRANGED
+            };
+            let cursor = Cursor::Fresh(
+                memtable,
+                pierced,
+                memtable.range(lower, upper, descending, stamp),
+            );
+            members.push(Member::new(copies(cursor), ranges));
+        }
+        if let Some((sorted, walk)) = sorted {
+            let cursor = Cursor::Sorted(
                 sorted.entries((lower, upper), descending, walk),
                 sorted.stamp,
-            ));
-        }
-        let last = layers.len() - 1;
-        for (at, cursor) in layers.into_iter().enumerate() {
-            let ranges = if at == last { &self.ranges } else { &UNRANGED };
-            members.push(Member::new(copies(cursor), ranges));
+            );
+            members.push(Member::new(copies(cursor), &self.ranges));
         }
     }
 }

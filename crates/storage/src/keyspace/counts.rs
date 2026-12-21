@@ -118,11 +118,12 @@ impl Keys<'_> {
     }
 
     fn rows_held(&mut self, key: &[u8]) -> Result<(i64, i64), StorageError> {
-        let Some(bytes) = self.kept(key)? else {
-            return Ok((0, 0));
-        };
-        let mut values = Values::new(&bytes);
-        Ok((values.int()?, values.int()?))
+        Ok(self
+            .kept_decoded(key, |bytes| {
+                let mut values = Values::new(bytes);
+                Ok((values.int()?, values.int()?))
+            })?
+            .unwrap_or((0, 0)))
     }
 
     pub(crate) fn rows_read(&mut self, identity: &str, table: &str) -> Result<Rows, StorageError> {

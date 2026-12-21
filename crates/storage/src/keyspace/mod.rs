@@ -40,6 +40,8 @@ use crate::error::StorageError;
 use crate::guarded::Guarded;
 use key::{Key, Spelled};
 
+type Read<'a> = dyn FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>, StorageError> + 'a;
+
 pub(crate) struct Keys<'t> {
     txn: &'t mut lsm::Transaction,
     driver: &'t Driver,
@@ -300,6 +302,27 @@ impl<'t> Keys<'t> {
         visit: &mut lsm::Visit<'_>,
     ) -> Result<(), StorageError> {
         self.visit_as(lower, upper, order, limit, lsm::Admit::Cache, visit)
+    }
+
+    pub(crate) fn visit_read(
+        &self,
+        (lower, upper): (Bound<&[u8]>, Bound<&[u8]>),
+        read: &mut Read<'_>,
+    ) -> Result<(), StorageError> {
+        let mut failed = None;
+        self.visit(
+            lower,
+            upper,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |key, value| {
+                read(key, value).unwrap_or_else(|error| {
+                    failed = Some(error);
+                    ControlFlow::Break(())
+                })
+            },
+        )?;
+        failed.map_or(Ok(()), Err)
     }
 
     pub(crate) fn visit_as(

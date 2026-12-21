@@ -829,40 +829,23 @@ impl<'t> Keys<'t> {
         let end = rows.end();
         let mut out = Vec::new();
         let mut held = 0usize;
-        let mut failed = None;
         if bytes == 0 {
             return Ok(out);
         }
-        self.visit(
-            lower,
-            Bound::Excluded(&end),
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |key, value| {
-                let stored = read_id(&mut Fields::new(key, width), table).and_then(|id| {
-                    Ok(Stored {
-                        id,
-                        doc: Doc::decode(value, codec)?,
-                        key: key.to_vec(),
-                    })
-                });
-                match stored {
-                    Ok(stored) => {
-                        held = held.saturating_add(key.len() + value.len());
-                        out.push(stored);
-                        if held >= bytes {
-                            return ControlFlow::Break(());
-                        }
-                        ControlFlow::Continue(())
-                    }
-                    Err(error) => {
-                        failed = Some(error);
-                        ControlFlow::Break(())
-                    }
-                }
-            },
-        )?;
-        failed.map_or(Ok(out), Err)
+        self.visit_read((lower, Bound::Excluded(&end)), &mut |key, value| {
+            out.push(Stored {
+                id: read_id(&mut Fields::new(key, width), table)?,
+                doc: Doc::decode(value, codec)?,
+                key: key.to_vec(),
+            });
+            held = held.saturating_add(key.len() + value.len());
+            Ok(if held >= bytes {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        })?;
+        Ok(out)
     }
 }
 

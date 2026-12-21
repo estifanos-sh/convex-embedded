@@ -776,33 +776,24 @@ impl<'k, 't> Search<'k, 't> {
         let key = key.fixed(prefix.as_bytes());
         let upper = key.end();
         let lower = key.into_bytes();
-        let mut failed = None;
-        self.keys.visit(
-            Bound::Included(lower.as_slice()),
-            Bound::Excluded(upper.as_slice()),
-            lsm::Order::Asc,
-            usize::MAX,
+        self.keys.visit_read(
+            (
+                Bound::Included(lower.as_slice()),
+                Bound::Excluded(upper.as_slice()),
+            ),
             &mut |key, value| {
-                let read = Fields::new(key, skip)
-                    .text()
-                    .and_then(|term| Ok((term, count(value)?)));
-                match read {
-                    Ok((term, documents)) => {
-                        if terms.expands(&term) && held(&term, documents) {
-                            out.push(term);
-                        }
-                        if out.len() == needed {
-                            return ControlFlow::Break(());
-                        }
-                        ControlFlow::Continue(())
-                    }
-                    Err(error) => {
-                        failed = Some(error);
-                        ControlFlow::Break(())
-                    }
+                let term = Fields::new(key, skip).text()?;
+                let documents = count(value)?;
+                if terms.expands(&term) && held(&term, documents) {
+                    out.push(term);
                 }
+                Ok(if out.len() == needed {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                })
             },
         )?;
-        failed.map_or(Ok(out), Err)
+        Ok(out)
     }
 }

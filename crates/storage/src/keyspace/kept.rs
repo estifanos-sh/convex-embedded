@@ -295,6 +295,16 @@ impl Keys<'_> {
         Ok(())
     }
 
+    pub(crate) fn kept_decoded<'k, T>(
+        &self,
+        key: impl Into<Spelled<'k>>,
+        decode: impl Fn(&[u8]) -> Result<T, StorageError>,
+    ) -> Result<Option<T>, StorageError> {
+        let mut decoded = None;
+        self.kept_with(key, &mut |bytes| decoded = bytes.map(&decode))?;
+        decoded.transpose()
+    }
+
     fn kept_spelled(&self, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
         let reads = match self.reads {
             Reads::Pinned(_) if self.txn.staged() => Reads::Pinned(None),

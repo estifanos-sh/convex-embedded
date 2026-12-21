@@ -152,8 +152,12 @@ impl Keys<'_> {
         })
     }
 
-    pub(crate) fn bootstrap_kept(&mut self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        self.kept(self.table(Table::Bootstrap).text(key))
+    pub(crate) fn bootstrap_kept<T>(
+        &mut self,
+        key: &str,
+        decode: impl Fn(&[u8]) -> Result<T, StorageError>,
+    ) -> Result<Option<T>, StorageError> {
+        self.kept_decoded(self.table(Table::Bootstrap).text(key), decode)
     }
 
     pub(crate) fn bootstrap_write(&mut self, key: &str, value: &[u8]) {
@@ -163,14 +167,15 @@ impl Keys<'_> {
 
     /// docs/spec/storage/durability.md, Marker
     pub(crate) fn sends(&mut self) -> Result<u32, StorageError> {
-        let Some(bytes) = self.bootstrap_kept(SENT_KEY)? else {
-            return Ok(0);
-        };
-        std::str::from_utf8(&bytes)
-            .ok()
-            .and_then(|text| text.parse::<i64>().ok())
-            .and_then(|sends| u32::try_from(sends).ok())
-            .ok_or_else(|| unnumbered(SENT_KEY))
+        Ok(self
+            .kept_decoded(self.table(Table::Bootstrap).text(SENT_KEY), |bytes| {
+                std::str::from_utf8(bytes)
+                    .ok()
+                    .and_then(|text| text.parse::<i64>().ok())
+                    .and_then(|sends| u32::try_from(sends).ok())
+                    .ok_or_else(|| unnumbered(SENT_KEY))
+            })?
+            .unwrap_or(0))
     }
 
     /// docs/spec/storage/durability.md, Marker

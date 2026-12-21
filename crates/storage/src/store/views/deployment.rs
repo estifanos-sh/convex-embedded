@@ -34,18 +34,16 @@ impl Deployment<'_> {
 
     /// docs/spec/sync/reset.md, Epoch
     pub fn epoch(&self) -> Result<Option<Epoch>, StorageError> {
-        self.store.snapshot(|txn| {
-            txn.bootstrap_kept(EPOCH_KEY)?
-                .map(|bytes| Epoch::decode(&bytes))
-                .transpose()
-        })
+        self.store
+            .snapshot(|txn| txn.bootstrap_kept(EPOCH_KEY, Epoch::decode))
     }
 
     pub fn epoch_write(&self, epoch: &Epoch) -> Result<(), StorageError> {
         let bytes = epoch.encode();
         self.store.read(|txn| {
             txn.atomic(|| {
-                if txn.bootstrap_kept(EPOCH_KEY)?.as_deref() != Some(bytes.as_slice()) {
+                if txn.bootstrap_kept(EPOCH_KEY, |held| Ok(held == bytes.as_slice()))? != Some(true)
+                {
                     txn.write_bootstrap(EPOCH_KEY, &bytes)?;
                 }
                 Ok(())

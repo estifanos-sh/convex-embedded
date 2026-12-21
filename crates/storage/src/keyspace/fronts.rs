@@ -42,9 +42,12 @@ impl Keys<'_> {
     }
 
     pub(crate) fn queue_front(&self, queue: &Queue) -> Result<Vec<u8>, StorageError> {
-        Ok(self
-            .kept(&queue.front)?
-            .unwrap_or_else(|| queue.prefix.as_bytes().to_vec()))
+        let mut front = self.spare_take();
+        front.clear();
+        self.kept_with(&queue.front, &mut |held| {
+            front.extend_from_slice(held.unwrap_or(queue.prefix.as_bytes()));
+        })?;
+        Ok(front)
     }
 
     pub(crate) fn queue_write(
@@ -128,7 +131,7 @@ impl Keys<'_> {
             Bound::Excluded(after) => (front.as_slice(), Some(after)),
             Bound::Included(_) | Bound::Unbounded => (front.as_slice(), None),
         };
-        self.range_from(
+        let ranged = self.range_from(
             &queue.prefix,
             floor,
             after,
@@ -136,7 +139,9 @@ impl Keys<'_> {
             limit,
             lsm::Admit::Cache,
             visit,
-        )
+        );
+        self.spare_keep(front);
+        ranged
     }
 
     pub(crate) fn queue_past_held(&self, queue: &Queue, key: &[u8]) -> Result<bool, StorageError> {

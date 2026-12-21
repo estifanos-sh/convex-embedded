@@ -841,8 +841,13 @@ impl Txn<'_> {
         self.driver.keys(&mut |keys| keys.bootstrap_read(key))
     }
 
-    pub(super) fn bootstrap_kept(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        self.driver.keys(&mut |keys| keys.bootstrap_kept(key))
+    pub(super) fn bootstrap_kept<T>(
+        &self,
+        key: &str,
+        decode: impl Fn(&[u8]) -> Result<T, StorageError>,
+    ) -> Result<Option<T>, StorageError> {
+        self.driver
+            .keys(&mut |keys| keys.bootstrap_kept(key, &decode))
     }
 
     pub(super) fn bootstrap_i64_read(&self, key: &str) -> Result<Option<i64>, StorageError> {
