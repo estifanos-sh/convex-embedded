@@ -312,8 +312,8 @@ Rooted:
     insert, a patch, a replace or a move alike, checks the field's value as the write leaves it
     against the audience the write leaves the row in, the value being the one this transaction last
     wrote to the field, a collaborative field's before its write is logged; a hosted run reads a
-    stored row's roots for those checks in its one component call as it ends, before that call
-    writes, and is refused whole there, or before its own error when it throws first, the roots
+    stored row's roots, named by its lineage, for those checks in its one component call as it
+    ends, before that call writes, and is refused whole there, or before its own error when it throws first, the roots
     standing still through it since hosted code roots nothing. A row the deployment's own code inserts stays unrooted, keyed, until a member's device
     roots it with the push inserting that member's membership (sync/keys.yaml, Borne), and code the
     deployment holds, a seed or a server function, writes plain values to it only in the

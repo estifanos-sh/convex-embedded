@@ -393,7 +393,7 @@ export class Capture implements HostedWriter {
       !this.ledger.inserted(id) &&
       this.#deferred !== undefined
     ) {
-      this.#deferred.push({ table, row: id, refuse, message });
+      this.#deferred.push({ table, row: await this.lineages.lineage(table, id), refuse, message });
       return;
     }
     if ((id !== null && (await this.keyless(table, id))) !== keyless)
