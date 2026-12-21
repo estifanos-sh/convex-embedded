@@ -773,6 +773,15 @@ impl Calls {
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
+        if !cleared {
+            for waiting in self.loading.iter_mut().filter(|waiting| {
+                crate::provider_of(&waiting.request.stand) == Some(provider)
+                    && matches!(waiting.account, Some(Account::Named(_)))
+            }) {
+                waiting.account = Some(Account::Unread { provider });
+                self.renamed.push(waiting.call);
+            }
+        }
         for call in self.blocked.on(provider) {
             if !cleared {
                 if let Some(account @ Some(Account::Named(_))) = self.blocked.account_mut(call) {
