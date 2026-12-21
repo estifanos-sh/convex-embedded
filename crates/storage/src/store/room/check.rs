@@ -126,11 +126,10 @@ impl Room {
             return self.body(key, frame, landings);
         }
         if header.author == self.me && header.turn >= self.turn {
-            // docs/spec/storage/durability.md, Marker
+            // docs/spec/sync/peers.yaml, Forked
             self.turn = header.turn.saturating_add(1);
             self.prev = Some(header.reference());
             self.chain = header.chained();
-            self.fenced = self.turn;
         }
         let entry = self.entry(header);
         if let Some((log, era)) = entry {
