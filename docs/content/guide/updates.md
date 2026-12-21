@@ -129,7 +129,7 @@ files waiting for upload go to the outbox, and the emptied store holds them agai
 writes replay, but for a row the schema now refuses, which stays in the outbox
 (`docs/spec/storage/outbox.md`, Kept, Restored). A store found corrupt keeps
 nothing but the calls, since its bytes cannot be read. A write sent before the update
-and answered after it runs once: its resend answers the first run's value and writes nothing
+and answered after it may run twice, since the deployment does not deduplicate across the change
 (`docs/spec/storage/outbox.md`, Twice). An outbox a later version wrote that this version cannot
 read refuses the open `EMBEDDED_STORE_INCOMPATIBLE`; `client.reset()` deletes the store and its
 outbox ([Client](./client.md#flush-close-and-reset)).

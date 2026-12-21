@@ -456,7 +456,7 @@ Bytes a seal or structure check refuses end the instance too: that call answers
 replay (`docs/spec/storage/end.md`). A read the platform fails is no damage: that call fails
 `EMBEDDED_STORAGE`, nothing is emptied, and the next call reads the bytes again. A store an update
 cannot read is emptied the same way and its outbox replayed: offline, no replayed write shows until
-the deployment answers it, and a write sent before the update and answered after runs once. Before
+the deployment answers it, and a write sent before the update and answered after may run twice. Before
 1.0 an outbox of another format is emptied with the store, its unsent writes lost
 (`docs/spec/storage/outbox.md`, Frozen); an outbox of the current format whose frames the build
 cannot decode refuses the open `EMBEDDED_STORE_INCOMPATIBLE`, every byte left, until the
