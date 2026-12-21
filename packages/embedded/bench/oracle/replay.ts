@@ -133,6 +133,7 @@ interface Sent {
     | "relabel"
     | "forge"
     | "forgeNested"
+    | "opened"
     | "echo"
     | "restore"
     | "keep";
@@ -305,6 +306,8 @@ export class Replay {
   readonly #verdicts = new Map<number, string[]>();
   /** The `forge` record's answered error. */
   #forge: Value | undefined;
+  /** The `opened` record's answered error. */
+  #opened: Value | undefined;
   /** Each answered record's outcome, code and refusal, by counter. */
   readonly #answers = new Map<number, string>();
   /** The last counter the device spent: a replica's first record is its push 0. */
@@ -606,7 +609,9 @@ export class Replay {
   /** docs/spec/errors/codes.yaml, Forged: a `forge` record, whose handler throws a `ConvexError`
    * whose data names Embedded's limit refusal, and a `forgeNested` record, which throws it from a
    * nested call of `forge`, each answered `rejected` `EMBEDDED_REJECTED` with that data whole, as
-   * Convex keeps an application's error's data. */
+   * Convex keeps an application's error's data; and docs/spec/fields/sealed.yaml, Opened: an
+   * `opened` record carrying no sealed after-image for the `ctx.open` result its run writes,
+   * answered `rejected` `EMBEDDED_REJECTED` carrying `EMBEDDED_UNHELD`, writing nothing. */
   async forged(): Promise<Failure | undefined> {
     return await this.#quiet(async () => {
       try {
@@ -626,6 +631,29 @@ export class Replay {
                 `${name} answered ${code} ${refusal} carrying ${JSON.stringify(data ?? null)}, the application's ${JSON.stringify(FORGED)} rejected`,
               );
           }
+          this.#counter += 1;
+          const key = this.#key();
+          await this.#push([
+            this.#sent(
+              "opened",
+              { key },
+              this.#counter,
+              key,
+              true,
+              [],
+              this.#local(),
+              () => undefined,
+            ),
+          ]);
+          const opened = valueText(valueField(this.#opened ?? null, "code"));
+          const cause = valueText(
+            valueField(valueField(this.#opened ?? null, "data") ?? null, "code"),
+          );
+          if (opened !== "EMBEDDED_REJECTED" || cause !== "EMBEDDED_UNHELD")
+            this.#fail(
+              "refused",
+              `opened answered ${opened} carrying ${cause}, not the EMBEDDED_UNHELD of a ctx.open result no device sealed`,
+            );
         });
         return undefined;
       } catch (error) {
@@ -1617,6 +1645,7 @@ export class Replay {
       this.#fail("invariant", `record #${record.counter} answered ${code}`);
     if (record.name === "forge" || record.name === "forgeNested")
       this.#forge = valueField(answer, "error");
+    if (record.name === "opened") this.#opened = valueField(answer, "error");
     if (record.asked === true) return;
     this.#verdicts.set(
       record.counter,

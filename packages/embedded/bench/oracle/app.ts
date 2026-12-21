@@ -48,7 +48,9 @@
  * unread, a write of no collaborative field (the `labeled` shape), and `relabel`: the same write
  * made by a nested call of `label` (the `relabeled` shape), and `forge`: a `ConvexError` whose data
  * names Embedded's limit refusal, {@link FORGED}, which the deployment keeps as the application's,
- * and `forgeNested`: the same thrown by a nested call of `forge`, and `listed`: a page of
+ * and `forgeNested`: the same thrown by a nested call of `forge`, and `opened`: a row inserted
+ * holding a `ctx.open` result over sealed input, which only a device's sealed after-image fills
+ * (docs/spec/fields/sealed.yaml, Opened), and `listed`: a page of
  * `notes` whose handler throws a `ConvexError` naming `EMBEDDED_COMMIT_INDETERMINATE` when asked
  * (docs/spec/errors/codes.yaml, Forged; the `forged` shape), and `save` and `restore`: a savepoint
  * of a row, and a restore of one (the `restore` shape), and `keep`: a row's rich text and
@@ -201,6 +203,7 @@ const schema = defineEmbeddedSchema({
     tasks: v.optional(e.tree(v.object({ t: e.text() }))),
     grid: v.optional(e.list(v.array(v.array(v.int64())))),
     label: v.optional(v.string()),
+    opened: v.optional(v.bytes()),
   }).index("by_key", ["key"]),
   blocks: replicatedTable({
     key: v.string(),
@@ -265,6 +268,7 @@ const NAMES = [
   "relabel",
   "forge",
   "forgeNested",
+  "opened",
   "heavy",
   "save",
   "restore",
@@ -689,6 +693,14 @@ const notes = {
     args: {},
     handler: async (ctx) => {
       await ctx.runMutation(forged, {});
+      return null;
+    },
+  }),
+  opened: replicated.mutation({
+    args: { key: v.string() },
+    handler: async (ctx, { key }) => {
+      const opened = await ctx.open([new ArrayBuffer(1)], ([held]) => held);
+      await ctx.db.insert("notes", { key, ...FIRST, opened });
       return null;
     },
   }),
