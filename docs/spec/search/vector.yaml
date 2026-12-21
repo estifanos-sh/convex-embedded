@@ -151,7 +151,9 @@ Pressure:
     and Android's `onLowMemory` and `onTrimMemory` from `TRIM_MEMORY_RUNNING_LOW` up, `UI_HIDDEN`
     aside; the core then hands freed pages back (runtime/kernel.yaml, Trimmed). Node, Bun and the
     browser report no pressure, so there a group stays until its store closes. The next search
-    reads the group again and holds it.
+    reads the group again and holds it, opening every chunk of it once, since a row's bound is its
+    own code and no summary beside a chunk bounds its rows (at 100k real ada-002 rows a block's
+    slack, 0.45 to 0.49, is about four times the 0.12 between the tenth and median score).
   from: [Resident, runtime/kernel.Trimmed]
 
 Defined:

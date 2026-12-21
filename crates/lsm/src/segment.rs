@@ -549,6 +549,10 @@ impl Block {
         let body = bytes
             .get(HEADER..end)
             .ok_or_else(|| malformed("truncated"))?;
+        #[cfg(feature = "counters")]
+        for (count, by) in crate::counted::UNPACKED.iter().zip([1, packed, size]) {
+            count.fetch_add(by as u64, std::sync::atomic::Ordering::Relaxed);
+        }
         Self::open(block::unpack(body, size)?)
     }
 

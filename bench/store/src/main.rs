@@ -1,7 +1,11 @@
 //! `bench-store scale <measure>`: the store domain's gates (`scale.rs`), and `bench-store twin`, the
 //! growth sweep's device side (`twin/growth.rs`), driven by
 //! `packages/embedded/bench/run.ts`. Never shipped.
-#![expect(clippy::print_stderr, reason = "a harness: its output is its report")]
+#![expect(
+    clippy::print_stderr,
+    clippy::print_stdout,
+    reason = "a harness: its output is its report"
+)]
 
 use std::process::ExitCode;
 
@@ -47,6 +51,13 @@ fn scale(args: &[String]) -> ExitCode {
                     ExitCode::FAILURE
                 }
             }
+        }
+        Some("vector") if args.get(1).map(String::as_str) == Some("aead") => {
+            println!(
+                "{}",
+                vector::aead(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(20_000))
+            );
+            ExitCode::SUCCESS
         }
         Some("vector") => stores(args, &vector::run),
         Some("order") => stores(args, &|dir| {

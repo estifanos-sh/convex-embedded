@@ -617,6 +617,82 @@ fn stored(path: &Path) -> u64 {
     })
 }
 
+/// Segment reads and bytes, blocks opened, and blocks unpacked with their packed and entries' bytes.
+fn read_work() -> [u64; 6] {
+    let segment = storage::FILES.read()[lsm::counted::Class::Segment as usize];
+    let [blocks, packed, size] = lsm::counted::UNPACKED
+        .each_ref()
+        .map(|count| count.load(Ordering::Relaxed));
+    [
+        segment.reads,
+        segment.fetched,
+        lsm::counted::AEAD.read().1,
+        blocks,
+        packed,
+        size,
+    ]
+}
+
+/// docs/spec/search/vector.yaml, Resident, Pressure: `rounds` searches each after the host's
+/// pressure, so each reads every code of its group back from the store; their median and the
+/// store work each one counts.
+fn pressed(
+    store: &EmbeddedStore,
+    dimensions: usize,
+    rounds: usize,
+) -> Result<String, StorageError> {
+    let before = read_work();
+    let mut times = Vec::with_capacity(rounds);
+    for _ in 0..rounds {
+        store.pressed();
+        let began = Instant::now();
+        search(store, dimensions, Some("a"))?;
+        times.push(began.elapsed().as_secs_f64() * 1e3);
+    }
+    let after = read_work();
+    let rounds64 = rounds.max(1) as u64;
+    let [reads, fetched, opened, blocks, packed, size] =
+        std::array::from_fn(|at| (after[at] - before[at]) / rounds64);
+    Ok(format!(
+        "vector pressed: {rounds} searches each after pressure, p50 {:.2} ms p90 {:.2} ms; each \
+         {reads} segment reads of {fetched} B, {opened} units opened, {blocks} blocks unpacked \
+         from {packed} B to {size} B",
+        percentile(&mut times.clone(), 0.5),
+        percentile(&mut times, 0.9),
+    ))
+}
+
+/// docs/spec/storage/lsm.yaml, Sealed: one sealed unit of a 1536-dimension group's chunk (sixteen
+/// entries) opened `rounds` times from its sealed copy, the AEAD a search after pressure pays per
+/// chunk; the bytes it opens a second.
+#[must_use]
+pub fn aead(rounds: usize) -> String {
+    let cipher = lsm::Cipher::new(&lsm::bench_key());
+    let aad = lsm::Data::new(lsm::Kind::Block, cipher.store(), &[&7u64.to_le_bytes()]);
+    let nonce = cipher.nonce();
+    let mut sealed: Vec<u8> = (0..16 * (1536 + 28usize))
+        .map(|at| u8::try_from(at * 131 % 251).unwrap_or_default())
+        .collect();
+    let tag = cipher.seal(&aad, &nonce, &mut sealed);
+    let mut unit = sealed.clone();
+    let mut held = true;
+    let began = Instant::now();
+    for _ in 0..rounds {
+        unit.copy_from_slice(&sealed);
+        held &= cipher.open(&aad, &nonce, &mut unit, &tag);
+    }
+    let seconds = began.elapsed().as_secs_f64();
+    #[expect(clippy::cast_precision_loss, reason = "a report's rate")]
+    let (rate, each) = (
+        (rounds * sealed.len()) as f64 / seconds / 1e9,
+        seconds * 1e6 / rounds.max(1) as f64,
+    );
+    format!(
+        "vector aead: {rounds} opens of a {} B unit, {rate:.2} GB/s, {each:.2} us each, tags held {held}",
+        sealed.len(),
+    )
+}
+
 /// docs/spec/search/cost.yaml, Scale
 pub fn measure(
     dir: &Path,
@@ -684,6 +760,8 @@ pub fn measure(
     let streamed = began.elapsed().as_secs_f64() * 1e3;
     let recalled = recall(&store, rows, dimensions, 10)?;
     println!("vector recall: {recalled:.4} of the true top 10 over 10 queries");
+    let pressed = pressed(&store, dimensions, rounds)?;
+    println!("{pressed}");
     let mut writes = Vec::new();
     let mut work_done = 0;
     for at in 0..32 {
