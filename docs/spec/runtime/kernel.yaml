@@ -175,16 +175,35 @@ Gated:
     deployment can admit it (runtime/kernel.yaml, Admitted), so no call runs as an identity it was not
     made as. A call taken after the store began to close is refused while those before it run, and
     once it closes the calls waiting for a partition nothing can now enter are refused. A replicated
-    mutation that waits so was made as no identity yet, only as its provider's first admission: the
-    turn that takes it lays it in the outbox before it waits (storage/outbox.md, Parked), a close or
-    relaunch keeps it, and an open binds each one laid, in arrival order and ahead of the calls made
-    since, to the first token provider the host sets, whose admission it then waits for and runs
-    as, as it would have run as its own provider's. That admission may be another account than the
-    one signed in before the relaunch; the mutation checks access again as every mutation does. A
-    provider the host retires answers its waiting calls as left but for the laid ones, which bind at
-    once to a live provider, or to the next the host sets while none is: a laid call ends only by
-    its own run's verdict or by a refusal it keeps as a `rejected` revision.
-  from: [Admitted, runtime/calls.Call, principles.Authorization, principles.NoLoss]
+    mutation that waits so is made as the account its provider's source names, as Convex runs a
+    call as the client that made it: the turn that takes it lays it in the outbox before it waits,
+    naming that account, or none while the source's token is unread, and the read that names one
+    lays each such call again naming it (storage/outbox.md, Parked); a close, an emptying or a
+    relaunch keeps it with its account. It runs only as its account, whatever it waited on since:
+    on its provider while that provider names it and the store stands in that account, else on
+    another live provider naming it, else on the next whose token names it, in arrival order and
+    ahead of the calls made since. A source its host clears or retires before its token named
+    anyone ends the calls laid as it, since no provider can name their account; one it replaces
+    leaves them to the account its next token names. An open binds a laid call naming no account to
+    the account of the partition it was laid in, the one the store stands in as it puts the call
+    back (storage/outbox.md, Parked), never guessed from whoever signs in next, so a crash is no
+    signout where the partition names an account; in the signed-out partition, which is no
+    account's, the open ends it as a cleared source's. A `clear`, or a token naming no one, is that account's signout on its
+    provider, which ends the calls waiting there as it unless another live provider names it; a
+    token naming another account, or a retire, is no end, its calls waiting for a provider naming
+    their account. An ended laid call is refused
+    `EMBEDDED_REJECTED` with `data.reason` `signedOut`: its caller hears it, and with no caller left
+    it keeps a `rejected` revision of the call (mutations/revisions.yaml, Called). A provider the
+    host retires answers its other waiting calls as left; a laid call ends only by its own run's
+    verdict or by such a refusal.
+  from:
+    [
+      Admitted,
+      runtime/calls.Call,
+      principles.Authorization,
+      principles.NoLoss,
+      mutations/revisions.Called,
+    ]
 
 Loaded:
   rule: >-
