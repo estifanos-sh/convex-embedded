@@ -1274,33 +1274,6 @@
     "cause": "after an emptied store, a comment in the room is refused for want of the audience's answer as the deployment's sockets are refused (seed 269)"
   },
   {
-    "side": "oracle",
-    "class": "agreed | device # out of the deployment's reach lists a block of page # twice",
-    "steps": [
-      {
-        "op": "split",
-        "at": 0,
-        "block": 0
-      },
-      {
-        "op": "split",
-        "at": 1,
-        "block": 1
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "network",
-        "at": 1,
-        "online": false
-      }
-    ],
-    "entropy": 204,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
-    "cause": "both devices split a block, then one goes offline and its outline lists one block twice (seed 204)"
-  },
-  {
     "side": "planted",
     "class": "locked | device #'s locked screen shows no recovery code",
     "steps": [

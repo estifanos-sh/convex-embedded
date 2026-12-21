@@ -14,6 +14,7 @@ import { Writer } from "../sequence/writer";
 import { decodeNamed } from "../sequence/room/scope";
 import type { Kind } from "../sequence/schema";
 import { equalValues } from "../sequence/values";
+import { Embedded } from "../schema/embedded";
 import { type Id, type MutationCtx, type QueryCtx } from "./server";
 import { Keyrings } from "./keyring";
 import { Secret } from "./sequenced/secret";
@@ -430,6 +431,7 @@ export class Cross {
   readonly #spent = new Spent();
   readonly #meter: Meter;
   readonly #writer: ArrayBuffer;
+  /** {@link Ranked} */
   readonly #room: Rooms;
   /** {@link Shared} */
   readonly #insertions: Insertions;
@@ -489,6 +491,8 @@ export class Cross {
     this.#snapped = new Map(Paged.decode(args.rows).map((row) => [key(row), row]));
     this.#meter = new Meter(ctx);
     this.#room = new Rooms(ctx);
+    for (const { table, rowId, row } of this.#snapped.values())
+      this.#room.holds(table, rowId, Embedded.decode(row).units);
     this.#insertions = new Insertions(ctx.db);
     this.#fences = new Fences(ctx);
   }
