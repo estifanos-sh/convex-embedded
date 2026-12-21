@@ -2,7 +2,7 @@
 
 mod token;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use binding::CoreEffect;
 use remote::{AcceptedIdentity, Claims, Operations};
@@ -131,8 +131,6 @@ pub(crate) struct Identity {
     next: u32,
     claims: Claims,
     /// docs/spec/runtime/kernel.yaml, Admitted
-    signing: BTreeSet<u32>,
-    /// docs/spec/runtime/kernel.yaml, Admitted
     signed_out: String,
     #[cfg(feature = "counters")]
     visits: u64,
@@ -145,7 +143,6 @@ impl Identity {
             unadmitted: Vec::new(),
             next: 0,
             claims: Claims::default(),
-            signing: BTreeSet::new(),
             signed_out,
             #[cfg(feature = "counters")]
             visits: 0,
@@ -208,7 +205,7 @@ impl Identity {
         } else {
             State::SignedOut
         };
-        enter_state(&mut self.signing, provider, entry, next);
+        entry.state = next;
         let generation = entry.source.generation;
         self.claims.set(provider, fresh);
         gate(&mut self.claims, provider, Gate::Awaited, stage);
@@ -236,7 +233,6 @@ impl Identity {
         if self.providers.remove(&provider).is_some() {
             calls.forget(provider, store, outbox);
         }
-        self.signing.remove(&provider);
         self.claims.leave(provider)
     }
 
@@ -311,7 +307,7 @@ impl Identity {
             }
             Ok(None) => {
                 entry.source.named.refuse();
-                enter_state(&mut self.signing, provider, entry, State::SignedOut);
+                entry.state = State::SignedOut;
             }
             Ok(Some(token)) => {
                 if let Named::Named { subject, .. } = &mut entry.source.named {
@@ -481,10 +477,15 @@ impl Identity {
         if stage.store.gate().held() {
             return Ok(());
         }
-        if self.signing.is_empty() {
+        let signing: Vec<u32> = self
+            .providers
+            .iter()
+            .filter(|(_, entry)| entry.state == State::SignedOut)
+            .map(|(provider, _)| *provider)
+            .collect();
+        if signing.is_empty() {
             return Ok(());
         }
-        let signing: Vec<u32> = self.signing.iter().copied().collect();
         #[cfg(feature = "counters")]
         self.visit(signing.len() as u64);
         // docs/spec/storage/lifecycle.yaml, Stepped
@@ -536,7 +537,7 @@ impl Identity {
             return;
         };
         let was = entry.state == State::Admitted;
-        enter_state(&mut self.signing, provider, entry, State::Admitted);
+        entry.state = State::Admitted;
         gate(&mut self.claims, provider, Gate::Admitted, stage);
         if reread && !was {
             let rereads = stage.watches.reread(Some(provider), stage.outbox);
@@ -559,16 +560,6 @@ impl Identity {
             });
         }
     }
-}
-
-/// docs/spec/runtime/kernel.yaml, Admitted
-fn enter_state(signing: &mut BTreeSet<u32>, provider: u32, entry: &mut Provider, state: State) {
-    if state == State::SignedOut {
-        signing.insert(provider);
-    } else if entry.state == State::SignedOut {
-        signing.remove(&provider);
-    }
-    entry.state = state;
 }
 
 /// docs/spec/runtime/kernel.yaml, Admitted
