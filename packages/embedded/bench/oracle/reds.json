@@ -4280,5 +4280,31 @@
     "entropy": 8,
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "a private space an emptying replays under a fresh id is owed a root over that id, and the calls that seal into it are refused moved and kept as rejected revisions, so the deployment never holds the space without its keyring (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Replay)"
+  },
+  {
+    "side": "planted",
+    "class": "settled | device # _embedded/keys:invite never settled once the world is quiet",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "empty",
+        "at": 0
+      },
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 229,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "b416 seed 229: an invite made again after its device's store was emptied never settles on main; holds with the rooted and append-carried stack (docs/spec/sync/keys.yaml, Invited)"
   }
 ]
