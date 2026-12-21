@@ -345,11 +345,12 @@ impl Watches {
         if !scoped {
             return Ok(Served::run(true));
         }
+        let hidden = self.hides(&reads.set);
         let covered = self
             .watched
             .get(&watch)
             .is_some_and(|entry| entry.view.cover != Cover::Uncovered);
-        if covered && !reads.foreign && !reads.unreached && reads.misses.is_empty() {
+        if covered && !hidden && !reads.foreign && !reads.unreached && reads.misses.is_empty() {
             return Ok(Served::Run(Run {
                 cache: None,
                 complete: true,
@@ -367,7 +368,7 @@ impl Watches {
             return Ok(Served::run(entry.view.described.is_some()));
         };
         let kept = kept(step, &mut entry.view, &key, spans)?;
-        if !current || !kept {
+        if !current || !kept || hidden {
             return Ok(Served::Run(Run {
                 pins: kept || spans.is_some(),
                 ..Run::new(false)

@@ -542,8 +542,10 @@ impl Core {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Return
+    /// docs/spec/sync/peers.yaml, Return; docs/spec/storage/outbox.md, Hidden
     fn shared(&mut self, now: Time, settlement: &RemoteMutationSettlement) {
+        self.watches
+            .reveal(&settlement.mutation_id, &mut self.outbox);
         let rejected = matches!(settlement.outcome, RemoteMutationOutcome::Rejected(_));
         self.peers.settled(&self.store, settlement, rejected);
         let moved = self.peers.drive(&self.store, &mut self.broken);

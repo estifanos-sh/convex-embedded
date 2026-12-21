@@ -351,6 +351,19 @@ impl Core {
                 if requeued.replays.is_empty() {
                     Carry::Land
                 } else {
+                    for replay in &requeued.replays {
+                        let tables = replay
+                            .inserts
+                            .iter()
+                            .map(|(table, _)| table)
+                            .chain(replay.images.iter().map(|image| match image {
+                                storage::push::Image::Value { table, .. }
+                                | storage::push::Image::Deleted { table, .. } => table,
+                            }))
+                            .cloned()
+                            .collect();
+                        self.watches.hide(replay.id.clone(), tables);
+                    }
                     self.replication.owe();
                     Carry::Replay(requeued.replays.into())
                 }

@@ -827,7 +827,9 @@ Archive): its `mutationId`, the plain values its run left, the refusal's `code` 
 
 ## Hidden
 
-Offline after such an open, no replayed write shows until the deployment answers it.
+After such an open, no replayed write shows until the deployment answers it: offline the store
+answers without it, and online a watch that reads a table it writes loads until the deployment
+answers it, never showing a copy of the deployment's from before it (queries/watches.yaml, Holds).
 
 ## Twice
 

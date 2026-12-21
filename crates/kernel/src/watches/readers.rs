@@ -749,7 +749,7 @@ fn key(value: &ColValue) -> Vec<u8> {
     }
 }
 
-fn tables(reads: &ReadSet) -> impl Iterator<Item = &str> {
+pub(super) fn tables(reads: &ReadSet) -> impl Iterator<Item = &str> {
     reads
         .whole
         .iter()

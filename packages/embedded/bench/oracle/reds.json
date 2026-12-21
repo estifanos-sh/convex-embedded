@@ -1926,5 +1926,29 @@
     "entropy": 188,
     "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "a host's stop answered a laid call EMBEDDED_OFFLINE, gated on its provider's admission (crates/kernel/src/calls.rs, arrive) or forwarded at or past its barrier with no deployment configured (crates/kernel/src/hosted.rs, send_deferred, unsent), while it stayed laid or the deployment already held it, so a refused promise's mutation applied; a laid call now waits on unanswered across a stop, as Convex's client keeps a mutation pending offline (docs/spec/runtime/kernel.yaml, Admitted; docs/spec/mutations/online.yaml, Offline)"
+  },
+  {
+    "side": "planted",
+    "class": "landed | device # reaching the deployment drops a block of page # between two releases that show neither its removal nor its move",
+    "steps": [
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "corrupt",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "final-ids (T-01a27736-0040-77ec-bfd2-bd8bf33ecf31)",
+    "cause": "online after a corrupt end's reopen, a watch that reads a table a replayed write writes loads until the deployment answers that write, never showing the deployment's copy from before it (docs/spec/storage/outbox.md, Hidden; docs/spec/queries/watches.yaml, Holds)"
   }
 ]

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use binding::WatchChange;
 use remote::{QueryRefusal, RemoteCursor, RemoteTick, TickEvent};
 use storage::{ColValue, EmbeddedStore, ResultEntry, StorageError};
 use value::{Digest, Object, Value};
@@ -347,6 +348,8 @@ pub(super) struct Hosts {
     turns: u64,
     /// docs/spec/runtime/dispatch.yaml, Formed
     uploads: usize,
+    /// docs/spec/storage/outbox.md, Hidden
+    hidden: BTreeMap<String, BTreeSet<String>>,
     #[cfg(feature = "counters")]
     written: u64,
     #[cfg(feature = "counters")]
@@ -472,6 +475,37 @@ impl Watches {
     /// docs/spec/runtime/dispatch.yaml, Reach
     pub(crate) const fn online(&self) -> bool {
         self.hosts.reach.online()
+    }
+
+    /// docs/spec/storage/outbox.md, Hidden
+    pub(crate) fn hide(&mut self, mutation: String, tables: BTreeSet<String>) {
+        self.hosts.hidden.insert(mutation, tables);
+    }
+
+    /// docs/spec/storage/outbox.md, Hidden
+    pub(crate) fn reveal(&mut self, mutation: &str, outbox: &mut Outbox) {
+        let Some(tables) = self.hosts.hidden.remove(mutation) else {
+            return;
+        };
+        self.reach(
+            &WatchChange {
+                tables: tables.into_iter().collect(),
+                rows: Vec::new(),
+            },
+            outbox,
+        );
+    }
+
+    /// docs/spec/storage/outbox.md, Hidden; docs/spec/queries/watches.yaml, Holds
+    fn hides(&self, reads: &ReadSet) -> bool {
+        !self.hosts.hidden.is_empty()
+            && self.online()
+            && super::readers::tables(reads).any(|table| {
+                self.hosts
+                    .hidden
+                    .values()
+                    .any(|hidden| hidden.contains(table))
+            })
     }
 
     /// docs/spec/mutations/online.yaml, Offline
