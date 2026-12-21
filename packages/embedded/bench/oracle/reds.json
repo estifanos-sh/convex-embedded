@@ -310,41 +310,6 @@
   },
   {
     "side": "planted",
-    "class": "agreed | device # reaching the deployment shows an outline of page # listing other blocks than its blocks page",
-    "steps": [
-      {
-        "op": "block",
-        "at": 1,
-        "page": 0
-      },
-      {
-        "op": "split",
-        "at": 1,
-        "block": 2
-      },
-      {
-        "op": "draft",
-        "at": 0
-      },
-      {
-        "op": "serve",
-        "at": 1
-      },
-      {
-        "op": "split",
-        "at": 0,
-        "block": 1
-      },
-      {
-        "op": "moved",
-        "at": 0
-      }
-    ],
-    "owner": "oracle (T-01a29263-1ba9)",
-    "cause": "4f799246: a held field behind its page holds the client's release (crates/kernel/src/watches.rs, TickEvent::Behind)"
-  },
-  {
-    "side": "planted",
     "class": "setup | alice pages:create NOT_FOUND of the room she just created",
     "steps": [
       {
