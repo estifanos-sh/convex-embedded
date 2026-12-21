@@ -828,6 +828,8 @@ impl Core {
         }
         self.route();
         while let Some(due) = self.watches.next() {
+            #[cfg(feature = "counters")]
+            self.stood();
             let outcome = if self.calls.serves(&due.request.stand) {
                 let identity = self.calls.identity();
                 let partition = self.calls.partition().to_owned();
@@ -915,6 +917,8 @@ impl Core {
             landed: None,
         };
         let partition = partition.to_owned();
+        #[cfg(feature = "counters")]
+        self.stood();
         self.jobs_written();
         let identity = self.calls.identity();
         let advanced = self.start_call(

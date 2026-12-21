@@ -8,6 +8,21 @@ use crate::watches::Queued;
 use super::{ClientState, Core};
 
 impl Core {
+    /// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/sync/sealer.yaml, Needed
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub const fn unstood(&self) -> u64 {
+        self.unstood
+    }
+
+    /// docs/spec/sync/sealer.yaml, Needed
+    #[cfg(feature = "counters")]
+    pub(super) fn stood(&mut self) {
+        if self.outbox.sealer.online() != self.reaches() {
+            self.unstood += 1;
+        }
+    }
+
     #[must_use]
     pub fn reading(&self) -> bool {
         matches!(&self.client, ClientState::Active(client) if !client.ended())

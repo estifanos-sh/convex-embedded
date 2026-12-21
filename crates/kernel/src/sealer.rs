@@ -2458,6 +2458,12 @@ impl Sealer {
         }
     }
 
+    /// docs/spec/sync/sealer.yaml, Needed
+    #[cfg(feature = "counters")]
+    pub(crate) const fn online(&self) -> bool {
+        self.stance.online()
+    }
+
     /// docs/spec/sync/sealer.yaml, Stood
     fn answerable(&self) -> bool {
         self.stance.online() || self.stance.keying

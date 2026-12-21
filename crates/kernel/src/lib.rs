@@ -278,6 +278,8 @@ pub struct Core {
     corrupting: Option<u32>,
     #[cfg(feature = "counters")]
     panics: bool,
+    #[cfg(feature = "counters")]
+    unstood: u64,
     /// docs/spec/runtime/kernel.yaml, Trimmed
     pages: pages::Pages,
 }
@@ -512,6 +514,8 @@ impl Core {
             corrupting: None,
             #[cfg(feature = "counters")]
             panics: false,
+            #[cfg(feature = "counters")]
+            unstood: 0,
             pages: pages::Pages::default(),
             install: install::Install::default(),
             awaiting: BTreeMap::new(),

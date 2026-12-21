@@ -509,6 +509,17 @@ impl Socket {
         ))
     }
 
+    /// Opens the socket `socket` the seated session's core dialed: the input its host hands it.
+    pub(super) fn connect(&mut self, socket: u32) -> Result<CoreInput<'static>, String> {
+        self.current = socket;
+        self.stalled.remove(&self.session);
+        self.exchange(r#"{"connect":true}"#)?;
+        Ok(CoreInput::Connected {
+            socket,
+            failure: None,
+        })
+    }
+
     /// Answers the first socket or frame the core asked for, and hands the core what the
     /// deployment answered it with, as a device whose next call runs before its other frames are
     /// answered: whether the core had asked for anything.
@@ -536,15 +547,7 @@ impl Socket {
         replies: &mut Vec<CoreInput<'static>>,
     ) -> Result<(), String> {
         match effect {
-            CoreEffect::Connect { socket, .. } => {
-                self.current = socket;
-                self.stalled.remove(&self.session);
-                self.exchange(r#"{"connect":true}"#)?;
-                replies.push(CoreInput::Connected {
-                    socket,
-                    failure: None,
-                });
-            }
+            CoreEffect::Connect { socket, .. } => replies.push(self.connect(socket)?),
             CoreEffect::Send { socket, message } if socket == self.current => {
                 let (frame, message) = self.framed(message)?;
                 let kind = frame["type"].as_str().unwrap_or("").to_owned();

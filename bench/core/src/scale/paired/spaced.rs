@@ -34,10 +34,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreAnswer, CoreInput};
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
 use value::Value;
 
-use super::{Driven, Peer, Socket, URL, World, object, page_rows, paginated, request, token};
+use super::{App, Driven, Peer, Socket, URL, World, object, page_rows, paginated, request, token};
 
 const DEPTHS: [u64; 3] = [1, 19, 1_000];
 /// The rounds of every device's turn the return may take before the world is called stalled.
@@ -51,6 +51,7 @@ const MEMBERS: u32 = 15;
 const LISTED: u32 = 16;
 const SPACES: u32 = 18;
 const COMMENTS: u32 = 19;
+const PINNED: u32 = 20;
 /// The drafts C1 keeps of one comment before relaunching, one a keystroke.
 const DRAFTS: usize = 19;
 /// The held fields each push folds: the block's `content`, `text` and `seen`.
@@ -162,6 +163,7 @@ const CONFLICTS: &str = "two members' pushes and their settles meet no write con
 const CALLS: &str = "a push and a settle each make exactly one component call (mutations/replay.yaml, Admitted; owner ruling 11-09)";
 const CUT: &str = "F3: a member whose socket the deployment refuses while its network stays up shows a co-member's new page in its watched page list, from its store (sync/status.yaml, States; queries/watches.yaml, Connected)";
 const SEALED: &str = "a private space's name, a page's title and a block's text each reach the deployment sealed from the one mutation that writes it, and its creator's other device reads the title (fields/sealed.yaml, Call, Blind, Opened)";
+const STOOD: &str = "a device whose socket opens in the turn a peer frame reruns its watch over a sealed title runs that watch, and every job and watch of the turn its socket ended, under the stance reach left (sync/sealer.yaml, Needed; runtime/kernel.yaml, Turn)";
 const LANDED: &str = "every keystroke of both members lands at depths 1, 19 and 1000";
 const ARGUED: &str = "S1: an insert carrying a sealed argument (comments:create, its body sealed to the space its space argument names) makes exactly one component call a push: the push names that audience's root by lineage, so the run asks none (fields/sealed.yaml, Rooted; mutations/replay.yaml, Admitted)";
 const COMMENTED: &str = "C1: a member's reaction to a comment, a write through the comments package, makes exactly one component call a push and a settle, as the same write inline does, and the deployment counts every member's; a draft kept offline through the package's device half survives a relaunch, pushes nothing, and its send pushes once with one component call and leaves none (storage/component/tables.md, Crossed; runtime/local.yaml, Device)";
@@ -1220,7 +1222,7 @@ fn drafted(world: &mut World, space: &Value, page: &Value) -> (bool, serde_json:
     clippy::too_many_lines,
     reason = "one scenario: the approval, the space, the cut and its checks"
 )]
-fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
+fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool, bool), String> {
     let dir = dir.join("cut");
     let mut world = World {
         socket: Socket::serving(program, "notes", 0)?,
@@ -1437,6 +1439,10 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
     let shows_first = before
         .as_ref()
         .is_ok_and(|titles| titles.iter().any(|title| title == "First"));
+    let stood = reconnected(&mut world, &space, own).unwrap_or_else(|error| {
+        println!("reconnected {}", serde_json::json!({ "failure": error }));
+        false
+    });
     Ok((
         held,
         listed == Some(1)
@@ -1445,7 +1451,135 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
                 .iter()
                 .all(|held| held.as_ref().is_ok_and(|(_, held)| *held))
             && shows_first,
+        stood,
     ))
+}
+
+/// The rows device `at`'s last publication of watch `watch` answers.
+fn shown(world: &World, at: usize, watch: u32) -> Option<Vec<Value>> {
+    let published = world.peers.get(at)?.driven.published.as_ref()?;
+    let last = published
+        .iter()
+        .rev()
+        .find(|publication| publication.watch == watch)?;
+    match &last.answer {
+        Some(CoreAnswer::Returned { value }) => page_rows(Value::decode(value).ok()?),
+        _ => None,
+    }
+}
+
+/// F3's world again: the second device pins the first page (`local/pins:toggle`) and watches its
+/// pins (`local/pins:pinned`, whose rows carry the page's sealed title); the deployment refuses
+/// its socket, the first device retitles the page, and the second device's next socket opens in
+/// the turn that hands it the first one's frame, which reruns that watch. Every watch rerun and job
+/// of both turns runs under the stance reach left, never the one it had before the turn
+/// (sync/sealer.yaml, Needed; runtime/kernel.yaml, Turn): whether it held.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a wake is a whole millisecond past one this clock handed the core"
+)]
+fn reconnected(world: &mut World, space: &Value, listed: u32) -> Result<bool, String> {
+    world.refuse(1, false)?;
+    let first = shown(world, 1, listed)
+        .ok_or("the second device lists no pages")?
+        .into_iter()
+        .find(|row| row.get("title").and_then(Value::as_str) == Some("First"))
+        .and_then(|row| row.get("_id").cloned())
+        .ok_or("the second device lists no first page")?;
+    world.call(
+        1,
+        CallKind::Mutation,
+        "local/pins:toggle",
+        &object(&[("page", first.clone())]),
+    )?;
+    let second = world.peers.get_mut(1).ok_or("no such device")?;
+    let provider = second.provider;
+    second.driven.drive(vec![CoreInput::Watch {
+        watch: PINNED,
+        provider,
+        request: request(CallKind::Query, "local/pins:pinned", &paginated(&[])),
+        hosted: false,
+    }])?;
+    world.settle()?;
+    let own = world
+        .peers
+        .get(1)
+        .and_then(|second| second.driven.published.as_ref())
+        .and_then(|published| {
+            published
+                .iter()
+                .find(|publication| publication.subscribers.contains(&PINNED))
+                .map(|publication| publication.watch)
+        })
+        .ok_or("the second device's pins were never published")?;
+    let pinned = |world: &World| -> Vec<String> {
+        shown(world, 1, own)
+            .unwrap_or_default()
+            .iter()
+            .map(|row| {
+                row.get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?")
+                    .to_owned()
+            })
+            .collect()
+    };
+    let before = pinned(world);
+    let unstood = world
+        .peers
+        .get(1)
+        .map_or(0, |second| second.driven.core.unstood());
+    world.refuse(1, true)?;
+    if let Some(second) = world.peers.get_mut(1) {
+        second.app = App::Background;
+    }
+    world.call(
+        0,
+        CallKind::Mutation,
+        "pages:editTitle",
+        &object(&[
+            ("space", space.clone()),
+            ("id", first),
+            ("title", Value::String("Renamed".to_owned())),
+        ]),
+    )?;
+    let second = world.peers.get_mut(1).ok_or("no such device")?;
+    (second.app, second.refused, second.online) = (App::Foreground, false, true);
+    let framed = second.inbox.len();
+    let mut socket = None;
+    while socket.is_none() {
+        socket = second.driven.wire.iter().find_map(|effect| match effect {
+            CoreEffect::Connect { socket, .. } => Some(*socket),
+            _ => None,
+        });
+        if socket.is_none() {
+            let wake = second
+                .driven
+                .wake
+                .ok_or("the second device asked no wake")?;
+            second.driven.step = (wake.ceil() as u32).saturating_sub(1);
+            second.driven.drive(Vec::new())?;
+        }
+    }
+    let socket = socket.ok_or("the second device never dialed")?;
+    second
+        .driven
+        .wire
+        .retain(|effect| !matches!(effect, CoreEffect::Connect { .. }));
+    second.socket = Some(socket);
+    world.socket.seat(second.session);
+    let mut inputs = vec![world.socket.connect(socket)?];
+    inputs.append(&mut second.inbox);
+    second.driven.drive(inputs)?;
+    let unstood = second.driven.core.unstood() - unstood;
+    let turned = pinned(world);
+    world.settle()?;
+    println!(
+        "reconnected {}",
+        serde_json::json!({ "pinned before": before, "frames in the turn": framed, "pinned in the turn": turned, "reruns under a stance reach left": unstood })
+    );
+    Ok(unstood == 0 && before == ["First"] && framed > 0 && turned == ["Renamed"])
 }
 
 /// Prints each table's [`FLOOR`] gate: whether every warm push of every depth stayed within it,
@@ -1539,7 +1673,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (shown, sealed) = match cut(pack, program, &dir) {
+    let (shown, sealed, stood) = match cut(pack, program, &dir) {
         Ok(cut) => cut,
         Err(error) => {
             eprintln!("cut: {error}");
@@ -1598,13 +1732,23 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         (FOLLOWS, follows_flat),
         (CUT, shown),
         (SEALED, sealed),
+        (STOOD, stood),
         (PLACED, placed),
         (COMMENTED, commented),
         (ARGUED, argued),
     ] {
         println!("gate {}", serde_json::json!({ "gate": gate, "pass": pass }));
     }
-    if documents && conflicts && calls && landed && shown && sealed && placed && commented && argued
+    if documents
+        && conflicts
+        && calls
+        && landed
+        && shown
+        && sealed
+        && stood
+        && placed
+        && commented
+        && argued
     {
         ExitCode::SUCCESS
     } else {
