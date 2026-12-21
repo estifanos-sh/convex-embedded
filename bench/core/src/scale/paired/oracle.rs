@@ -1324,17 +1324,6 @@ impl Rooms {
             _ => return Ok(None),
         };
         let (failure, threw) = failure;
-        // A refused reaction or visit counts nothing at the deployment.
-        if let Then::Reacted { comment: ref id } = then
-            && let Some((_, made)) = self.reacted.get_mut(id)
-        {
-            *made = made.saturating_sub(1);
-        }
-        if let Then::Visited { page: ref id } = then
-            && let Some(made) = self.visited.get_mut(id)
-        {
-            *made = made.saturating_sub(1);
-        }
         let thrown = match &failure.data {
             Some(Value::Object(data)) => match data.get("code") {
                 Some(Value::String(code)) => Some(code.as_str()),
@@ -1343,6 +1332,22 @@ impl Rooms {
             _ => None,
         };
         let code = failure.code.as_deref().or(thrown);
+        // A refused reaction or visit counts nothing at the deployment, but one a stop answered
+        // offline stays laid and may run yet (docs/spec/runtime/kernel.yaml, Admitted).
+        let laid = code == Some("EMBEDDED_OFFLINE") && self.own(at);
+        if let Then::Reacted { comment: ref id } | Then::Visited { page: ref id } = then
+            && laid
+        {
+            *self.unrun.entry(id.clone()).or_default() += 1;
+        } else if let Then::Reacted { comment: ref id } = then
+            && let Some((_, made)) = self.reacted.get_mut(id)
+        {
+            *made = made.saturating_sub(1);
+        } else if let Then::Visited { page: ref id } = then
+            && let Some(made) = self.visited.get_mut(id)
+        {
+            *made = made.saturating_sub(1);
+        }
         let (codes, rule) = match expect {
             Expect::Returns => (&[][..], None),
             Expect::Refuses { codes, rule } | Expect::Either { codes, rule } => (codes, Some(rule)),
