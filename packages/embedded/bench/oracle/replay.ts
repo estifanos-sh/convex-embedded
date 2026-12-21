@@ -30,6 +30,7 @@ import { Writer } from "../../src/sequence/writer";
 import { Writer as Bytes } from "../../src/lib/writer";
 import { type Anchor, type Op, writeBody } from "../../src/lib/sealed";
 import { SIGNED_ENTRY } from "../../src/component/keyring";
+import { CLEARED } from "../../src/component/stamp";
 import { Author } from "../../src/sequence/chunk/author";
 import type { Edited } from "../../src/sequence/chunk/fold";
 import { Row as Chunk } from "../../src/sequence/chunk/op";
@@ -1075,6 +1076,41 @@ export class Replay {
               "refused",
               `the reset left the moved head under ${String(filed?.row)}, hosted ${String(filed?.hosted)}`,
             );
+          // docs/spec/sync/reset.md, Current: an append is the first write an emptied store
+          // takes, whether another contract's stamp or none is left on it.
+          for (const left of ["another contract's stamp", "no stamp"]) {
+            await this.#store.write(async (ctx) => {
+              for (const table of [...CLEARED, "keyrings", "entries"])
+                for (const doc of await ctx.db.query(table).collect())
+                  await ctx.db.delete(table, doc._id);
+              const stamp = await ctx.db.query("contracts").first();
+              if (stamp === null) return;
+              if (left === "no stamp") await ctx.db.delete("contracts", stamp._id);
+              else await ctx.db.patch("contracts", stamp._id, { wire: "another contract" });
+            });
+            const first = await append({
+              op: "root",
+              name: { kind: "account", user: principal },
+              member: { kind: "device", key: signer },
+            });
+            const found = await this.#registry
+              .query("keyrings:find", { principal, user: principal })
+              .then(
+                (roots) => JSON.stringify(roots),
+                (error: unknown) =>
+                  JSON.stringify(error instanceof ConvexError ? error.data : String(error)),
+              );
+            const [stamp] = this.#store.docs("contracts");
+            if (
+              first.root === undefined ||
+              !found.includes(first.root) ||
+              stamp?.wire !== CURRENT_WIRE_CONTRACT_ID
+            )
+              this.#fail(
+                "refused",
+                `an emptied store holding ${left} answered its first append ${first.root ?? first.data}, then found ${found}, stamped ${JSON.stringify(stamp?.wire ?? null)}`,
+              );
+          }
         });
         return undefined;
       } catch (error) {
