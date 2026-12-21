@@ -1,9 +1,8 @@
 /**
  * The component's tables as a versioned store: every committed mutation is a version, a query
  * reads any earlier version (Convex's `useStaleSnapshot`), and a mutation reads and writes the
- * latest one through its own overlay, which a throw discards whole. Tables are copied on write, a
- * version holding the tables it did not touch by reference, so a history of a few dozen commits
- * over a few hundred documents stays a few milliseconds.
+ * latest one through its own overlay, which a throw discards whole. A version's tables are
+ * {@link Rows}, persistent, so a commit costs the documents it wrote and a version shares the rest.
  */
 import { Value } from "../../src/client/value";
 import { commitTsPlaceholder } from "../../src/lib/commit";
@@ -15,9 +14,10 @@ import { TableNumber } from "../../src/lib/table";
 import { validateJson, type HostedIds } from "../../src/client/validate";
 import { encodeValidator } from "../../src/schema/meta";
 import schema from "../../src/component/schema";
+import { Rows } from "./rows";
 
 export type Doc = Record<string, unknown> & { _id: string; _creationTime: number };
-export type Tables = ReadonlyMap<string, ReadonlyMap<string, Doc>>;
+export type Tables = ReadonlyMap<string, Rows<Doc>>;
 type Bound = {
   readonly field: string;
   readonly op: "eq" | "gt" | "gte" | "lt" | "lte";
@@ -485,9 +485,9 @@ export type Tabled = {
   rows?: Record<string, number>;
 };
 
-/** One transaction: reads at its version, writes into tables it copied from it. */
+/** One transaction: reads at its version, writes into tables it derived from it. */
 class Txn {
-  #copied = new Map<string, Map<string, Doc>>();
+  #derived = new Map<string, Rows<Doc>>();
   readonly written = new Set<Doc>();
   /** {@link interval} */
   readonly #intervals = new Set<string>();
@@ -567,36 +567,38 @@ class Txn {
     throw new Error(Limit.text("databaseQueries"));
   }
 
-  table(name: string): ReadonlyMap<string, Doc> {
-    return this.#copied.get(name) ?? this.base.get(name) ?? new Map<string, Doc>();
+  table(name: string): Rows<Doc> {
+    return this.#derived.get(name) ?? this.base.get(name) ?? new Rows<Doc>();
   }
 
-  #mutable(name: string): Map<string, Doc> {
+  #mutable(name: string): Rows<Doc> {
     if (!this.writable) throw new EmbeddedInvariantError(`oracle store: a query wrote ${name}`);
-    const held = this.#copied.get(name);
-    if (held !== undefined) return held;
-    const copy = new Map(this.base.get(name) ?? []);
-    this.#copied.set(name, copy);
-    return copy;
+    return this.table(name);
+  }
+
+  /** `name` with `id` holding `doc`, or without it. */
+  #put(name: string, id: string, doc: Doc | undefined): void {
+    const rows = this.#mutable(name);
+    this.#derived.set(name, doc === undefined ? rows.without(id) : rows.with(id, doc));
   }
 
   get tables(): Tables {
     const out = new Map(this.base);
-    for (const [name, table] of this.#copied) out.set(name, table);
+    for (const [name, table] of this.#derived) out.set(name, table);
     return out;
   }
 
   /** A savepoint, as Convex opens one for a nested call: the returned function drops every write
    * made since, as a nested call that throws drops its own. */
   mark(): () => void {
-    const copied = new Map([...this.#copied].map(([name, table]) => [name, new Map(table)]));
+    const copied = new Map(this.#derived);
     const writes = this.writes.length;
     const written = new Set(this.written);
     const { documentsWritten, bytesWritten } = this.used;
     const tabled = { ...this.tabled.written };
     return () => {
       this.tabled.written = tabled;
-      this.#copied = copied;
+      this.#derived = copied;
       this.writes.length = writes;
       for (const doc of this.written) if (!written.has(doc)) this.written.delete(doc);
       this.used.documentsWritten = documentsWritten;
@@ -679,7 +681,7 @@ class Txn {
       this.versions.stored(table, doc);
       this.versions.wrote(doc);
       this.#wrote(table, doc);
-      this.#mutable(table).set(_id, doc);
+      this.#put(table, _id, doc);
       this.written.add(doc);
       this.writes.push({ table, id: _id, before: undefined, after: doc, by: this.versions.by });
       return _id;
@@ -703,7 +705,7 @@ class Txn {
       this.versions.stored(table, doc);
       this.versions.wrote(doc);
       this.#wrote(table, doc);
-      tableOf.set(id, doc);
+      this.#put(table, id, doc);
       this.written.add(doc);
       this.writes.push({ table, id, before: held, after: doc, by: this.versions.by });
     },
@@ -720,7 +722,7 @@ class Txn {
       this.versions.stored(table, doc);
       this.versions.wrote(doc);
       this.#wrote(table, doc);
-      tableOf.set(id, doc);
+      this.#put(table, id, doc);
       this.written.add(doc);
       this.writes.push({ table, id, before: held, after: doc, by: this.versions.by });
     },
@@ -733,7 +735,7 @@ class Txn {
       this.writes.push({ table, id, before: held, after: undefined, by: this.versions.by });
       this.versions.meter("written", 1);
       this.#wrote(table, undefined);
-      tableOf.delete(id);
+      this.#put(table, id, undefined);
     },
     system: {
       normalizeId: (table: string, id: string) => this.#id(table, id),
@@ -1186,13 +1188,9 @@ export class Versions implements HostedIds {
     if (snapshot === this.now) this.#versions.push(txn.tables);
     else {
       const tables = new Map(this.newest);
-      const copied = new Map<string, Map<string, Doc>>();
       for (const { table, id, after } of txn.writes) {
-        const held = copied.get(table) ?? new Map(tables.get(table) ?? []);
-        copied.set(table, held);
-        tables.set(table, held);
-        if (after === undefined) held.delete(id);
-        else held.set(id, after);
+        const held = tables.get(table) ?? new Rows<Doc>();
+        tables.set(table, after === undefined ? held.without(id) : held.with(id, after));
       }
       this.#versions.push(tables);
     }

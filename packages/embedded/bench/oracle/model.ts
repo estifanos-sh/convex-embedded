@@ -28,6 +28,8 @@
  * new token, and a concurrent write naming an old one meets it deleted.
  */
 
+import { Rows } from "./rows";
+
 export type Kind = "text" | "list" | "tree" | "map" | "object";
 
 /** An object's nested containers, each held as a model of its own kind: a text, a list and a tree
@@ -78,16 +80,19 @@ interface Plain {
 }
 
 interface Token {
-  present: boolean;
-  v?: number;
-  parent?: string | null;
+  readonly present: boolean;
+  readonly v?: number;
+  readonly parent?: string | null;
 }
 
+/** Ordered pairs, the newest first, each list sharing the pairs before its own. */
+type Pairs = { readonly pair: readonly [string, string]; readonly rest: Pairs } | undefined;
+
 export class Model {
-  readonly #tokens = new Map<string, Token>();
-  readonly #keys = new Map<string, string>();
+  #tokens = new Rows<Token>();
+  #keys = new Rows<string>();
   /** Pairs `[x, y]`: x before y wherever both stand. */
-  readonly #before: [string, string][] = [];
+  #before: Pairs;
   /** A text's tokens as the head last rendered them: what the next adoption diffs from. */
   #rendered: string[] = [];
   /** A text's row as each plain write since the last logged adoption left it. */
@@ -116,14 +121,15 @@ export class Model {
     return this.#parts.get(part);
   }
 
+  /** The model as it stands, sharing every state a later change replaces rather than edits. */
   copy(): Model {
     const out = new Model(this.kind);
     for (const [part, model] of this.#parts) out.#parts.set(part, model.copy());
-    for (const [token, held] of this.#tokens) out.#tokens.set(token, { ...held });
-    for (const [key, value] of this.#keys) out.#keys.set(key, value);
-    for (const pair of this.#before) out.#before.push(pair);
-    out.#rendered = [...this.#rendered];
-    out.#plains = [...this.#plains];
+    out.#tokens = this.#tokens;
+    out.#keys = this.#keys;
+    out.#before = this.#before;
+    out.#rendered = this.#rendered;
+    out.#plains = this.#plains;
     const adopted = this.#adopted;
     if (adopted !== undefined) out.#adopted = { ...adopted, out: new Set(adopted.out) };
     out.#reminted = this.#reminted;
@@ -140,7 +146,7 @@ export class Model {
     if (this.kind !== "text") return shown;
     if (this.#index === undefined) {
       this.#index = new Map();
-      for (const [token, held] of this.#tokens)
+      for (const [token, held] of this.#tokens.entries())
         if (held.present) this.#index.set(Array.from(token)[0] ?? "", token);
     }
     return this.#index.get(shown);
@@ -169,7 +175,7 @@ export class Model {
     if (part !== undefined) return this.#part(part)?.plain(at, text, fresh);
     const minted = new Set(this.#plains[this.#plains.length - 1]?.fresh ?? []);
     for (const each of fresh) minted.add(each);
-    this.#plains.push({ at, text, fresh: minted });
+    this.#plains = [...this.#plains, { at, text, fresh: minted }];
   }
 
   /** The head's render, as a settle showed it: the base the next adoption diffs from. */
@@ -194,14 +200,8 @@ export class Model {
     if (plain === undefined) return;
     if (this.#adopted?.text === plain.text) return;
     if (this.#adopted !== undefined) {
-      for (const token of this.#adopted.minted) {
-        const held = this.#tokens.get(token);
-        if (held !== undefined) held.present = false;
-      }
-      for (const token of this.#adopted.out) {
-        const held = this.#tokens.get(token);
-        if (held !== undefined) held.present = true;
-      }
+      for (const token of this.#adopted.minted) this.#present(token, false);
+      for (const token of this.#adopted.out) this.#present(token, true);
     }
     const old = this.#rendered;
     const next = Array.from(plain.text);
@@ -224,7 +224,7 @@ export class Model {
     for (const token of old.slice(prefix, old.length - suffix)) {
       const held = this.#tokens.get(token);
       if (held === undefined || !held.present) continue;
-      held.present = false;
+      this.#present(token, false);
       out.add(token);
     }
     const tokens = next.slice(prefix, next.length - suffix).map((shown) => {
@@ -260,16 +260,25 @@ export class Model {
     for (const [part, model] of this.#parts) model.seed(observed.parts?.get(part) ?? NOTHING);
     let last: string | undefined;
     for (const token of observed.order) {
-      this.#tokens.set(token, {
+      this.#tokens = this.#tokens.with(token, {
         present: true,
         ...(observed.v.has(token) ? { v: observed.v.get(token) } : {}),
         ...(observed.parent.has(token) ? { parent: observed.parent.get(token) } : {}),
       });
-      if (last !== undefined && this.#siblings(last, token)) this.#before.push([last, token]);
+      if (last !== undefined && this.#siblings(last, token)) this.#ordered(last, token);
       last = token;
     }
-    for (const [key, value] of observed.keys) this.#keys.set(key, value);
+    for (const [key, value] of observed.keys) this.#keys = this.#keys.with(key, value);
     this.#rendered = [...observed.order];
+  }
+
+  #present(token: string, present: boolean): void {
+    const held = this.#tokens.get(token);
+    if (held !== undefined) this.#tokens = this.#tokens.with(token, { ...held, present });
+  }
+
+  #ordered(x: string, y: string): void {
+    this.#before = { pair: [x, y], rest: this.#before };
   }
 
   #siblings(a: string, b: string): boolean {
@@ -283,33 +292,34 @@ export class Model {
       case "insert": {
         let last = intent.after;
         for (const token of intent.tokens) {
-          this.#tokens.set(token, {
+          this.#tokens = this.#tokens.with(token, {
             present: true,
             ...(intent.v === undefined ? {} : { v: intent.v }),
             ...(intent.parent === undefined ? {} : { parent: intent.parent }),
           });
-          if (last !== null) this.#before.push([last, token]);
+          if (last !== null) this.#ordered(last, token);
           last = token;
         }
-        if (last !== null && intent.before !== null) this.#before.push([last, intent.before]);
+        if (last !== null && intent.before !== null) this.#ordered(last, intent.before);
         return;
       }
       case "delete": {
-        const held = this.#tokens.get(intent.token);
-        if (held === undefined) return;
-        held.present = false;
+        if (!this.#tokens.has(intent.token)) return;
+        this.#present(intent.token, false);
         this.#adopted?.out.delete(intent.token);
         return;
       }
       case "set": {
         const held = this.#tokens.get(intent.token);
         if (held === undefined) return;
-        held.v = intent.v;
+        this.#tokens = this.#tokens.with(intent.token, { ...held, v: intent.v });
         return;
       }
       case "assign":
-        if (intent.value === null) this.#keys.delete(intent.key);
-        else this.#keys.set(intent.key, intent.value);
+        this.#keys =
+          intent.value === null
+            ? this.#keys.without(intent.key)
+            : this.#keys.with(intent.key, intent.value);
         return;
       case "part":
         return this.#part(intent.part)?.apply(intent.intent);
@@ -362,12 +372,14 @@ export class Model {
     });
     if (extra.length > 0)
       return `${extra.length} token(s) shown that no write left: ${show(extra)}`;
-    for (const [x, y] of this.#before) {
+    const pairs: (readonly [string, string])[] = [];
+    for (let each = this.#before; each !== undefined; each = each.rest) pairs.push(each.pair);
+    for (const [x, y] of pairs.reverse()) {
       const [ax, ay] = [at.get(x), at.get(y)];
       if (ax !== undefined && ay !== undefined && ax > ay)
         return `order: ${JSON.stringify(this.#shown(x))} was written before ${JSON.stringify(this.#shown(y))}, shown after`;
     }
-    for (const [token, held] of this.#tokens) {
+    for (const [token, held] of this.#tokens.entries()) {
       if (!this.#stands(token)) continue;
       if (held.v !== undefined && observed.v.get(token) !== held.v)
         return `${JSON.stringify(token)}.v: ${observed.v.get(token)} shown, ${held.v} last written`;
