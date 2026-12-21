@@ -1451,7 +1451,8 @@ Ordered:
     queue holds them whole, one its device already settled owed no more by the membership row,
     whether a removal, the user it names and the push that owed it, so every later move of one row, back to an earlier user included, is owed, and a sender record from the bytes the store holds of it, whether or
     not its audience's log verifies at that open; a sender record an append's error answered is sent
-    again with the deployment's next answer; the component files a sender record sent again with
+    again with the deployment's next answer that takes an append, never on that error itself, so a refusal nothing changes waits for an answer that can change it or the next open
+    (principles.Events); the component files a sender record sent again with
     the bytes it holds as the one it holds. A device's sender record is ordered before any push
     that seals under it: from the commit after the device filed one until the deployment answers
     its append, no record that commit or a later one queued is pushed, unless every record still

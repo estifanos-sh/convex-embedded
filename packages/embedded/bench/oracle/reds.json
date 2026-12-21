@@ -4306,5 +4306,26 @@
     "entropy": 229,
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "b416 seed 229: an invite made again after its device's store was emptied never settles on main; holds with the rooted and append-carried stack (docs/spec/sync/keys.yaml, Invited)"
+  },
+  {
+    "side": "planted",
+    "class": "act | the world never quieted in # rounds",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 1,
+        "sealed": true
+      },
+      {
+        "op": "unslot",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 47,
+    "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+    "cause": "a device whose keys are not loaded sent a sender record its append's error answered again at its next turn, so each refusal re-armed the next send (crates/kernel/src/sealer/unsent.rs, answered)"
   }
 ]

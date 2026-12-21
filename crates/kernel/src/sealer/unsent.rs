@@ -30,10 +30,20 @@ enum Carried {
 }
 
 /// docs/spec/sync/keys.yaml, Ordered
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sent {
+    Taken,
+    Refused,
+    Unanswered,
+}
+
+/// docs/spec/sync/keys.yaml, Ordered
 pub(crate) struct Unsent {
     partition: String,
     sending: BTreeMap<u64, (KeyringUnsent, Vec<u8>, Option<Carrier>)>,
     again: VecDeque<(KeyringUnsent, Vec<u8>)>,
+    /// docs/spec/sync/keys.yaml, Ordered
+    refused: Vec<(KeyringUnsent, Vec<u8>)>,
     appends: Vec<KeyringAppend>,
     next: u64,
     /// docs/spec/sync/keys.yaml, Borne
@@ -68,6 +78,7 @@ impl Unsent {
             partition: partition.to_owned(),
             sending: BTreeMap::new(),
             again: VecDeque::new(),
+            refused: Vec::new(),
             appends: Vec::new(),
             next: 0,
             owed: roots.keys().copied().collect(),
@@ -196,7 +207,7 @@ impl Unsent {
     /// docs/spec/sync/keys.yaml, Ordered
     #[must_use]
     pub(crate) fn holds(&self) -> bool {
-        !self.sending.is_empty() || !self.again.is_empty()
+        !self.sending.is_empty() || !self.again.is_empty() || !self.refused.is_empty()
     }
 
     /// docs/spec/sync/keys.yaml, Ordered, Borne
@@ -249,26 +260,32 @@ impl Unsent {
         answers: &[KeyringAnswer],
     ) -> Result<bool, StorageError> {
         let held = self.holds();
+        let mut taken = false;
         for answer in answers {
-            let (id, kept) = match answer {
-                KeyringAnswer::Appended { id, result } => (id, result.is_ok()),
-                KeyringAnswer::Unanswered { id } => (id, false),
+            let (id, sent) = match answer {
+                KeyringAnswer::Appended { id, result: Ok(_) } => (id, Sent::Taken),
+                KeyringAnswer::Appended { id, result: Err(_) } => (id, Sent::Refused),
+                KeyringAnswer::Unanswered { id } => (id, Sent::Unanswered),
                 KeyringAnswer::Read { .. } | KeyringAnswer::Restarted => continue,
             };
+            taken |= sent == Sent::Taken;
             // docs/spec/sync/keys.yaml, Borne
             if let Some(root) = self.flying.remove(id) {
-                if !kept {
+                if sent != Sent::Taken {
                     self.owed.insert(root);
                 }
                 continue;
             }
             if let Some((record, bytes, _)) = self.sending.remove(id) {
-                if kept {
-                    self.unkept.push(record);
-                } else {
-                    self.again.push_back((record, bytes));
+                match sent {
+                    Sent::Taken => self.unkept.push(record),
+                    Sent::Refused => self.refused.push((record, bytes)),
+                    Sent::Unanswered => self.again.push_back((record, bytes)),
                 }
             }
+        }
+        if taken {
+            self.again.extend(self.refused.drain(..));
         }
         self.untold |= held && !self.holds();
         self.keep(store)?;
