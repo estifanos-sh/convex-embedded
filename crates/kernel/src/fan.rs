@@ -17,9 +17,9 @@ struct Shared {
     provider: u32,
     request: CallRequest,
     /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
-    subscribers: BTreeMap<u32, bool>,
+    hosted: BTreeSet<u32>,
     /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
-    hosted: usize,
+    unhosted: BTreeSet<u32>,
     /// docs/spec/runtime/kernel.yaml, Subscribed
     last: Option<(i64, Last)>,
     /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Urls
@@ -72,7 +72,17 @@ impl Last {
 
 impl Shared {
     fn ids(&self) -> Vec<u32> {
-        self.subscribers.keys().copied().collect()
+        let mut ids: Vec<u32> = self.hosted.iter().chain(&self.unhosted).copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    fn subscribe(&mut self, subscriber: u32, hosted: bool) {
+        if hosted {
+            self.hosted.insert(subscriber);
+        } else {
+            self.unhosted.insert(subscriber);
+        }
     }
 }
 
@@ -194,8 +204,7 @@ impl Fan {
             let Some(shared) = self.shared.get_mut(&watch) else {
                 return Joined::Held;
             };
-            shared.subscribers.insert(subscriber, hosted);
-            shared.hosted += usize::from(hosted);
+            shared.subscribe(subscriber, hosted);
             let shown = shared.clients.entry(client).or_default();
             shown.subscribers += 1;
             if shown.subscribers == 1 && !shared.files.is_empty() {
@@ -211,7 +220,7 @@ impl Fan {
                     },
                 ));
             }
-            let scoped = (hosted && shared.hosted == 1).then_some(true);
+            let scoped = (hosted && shared.hosted.len() == 1).then_some(true);
             return Joined::Shared { watch, scoped };
         }
         self.next = self.next.wrapping_add(1) & !FIRST;
@@ -224,8 +233,8 @@ impl Fan {
             Box::new(Shared {
                 provider,
                 request: request.clone(),
-                subscribers: BTreeMap::from([(subscriber, hosted)]),
-                hosted: usize::from(hosted),
+                hosted: BTreeSet::from_iter(hosted.then_some(subscriber)),
+                unhosted: BTreeSet::from_iter((!hosted).then_some(subscriber)),
                 last: None,
                 files: BTreeMap::new(),
                 clients: BTreeMap::from([(
@@ -312,15 +321,17 @@ impl Fan {
                 }
             }
         }
-        let hosted = shared.subscribers.remove(&subscriber).unwrap_or(false);
-        if shared.subscribers.is_empty() {
+        let hosted = shared.hosted.remove(&subscriber);
+        if !hosted {
+            shared.unhosted.remove(&subscriber);
+        }
+        if shared.hosted.is_empty() && shared.unhosted.is_empty() {
             if let Some(shared) = self.shared.remove(&watch) {
                 self.by_key.remove(&key(shared.provider, &shared.request));
             }
             return Left::Closed(watch);
         }
-        shared.hosted -= usize::from(hosted);
-        let scoped = (hosted && shared.hosted == 0).then_some(false);
+        let scoped = (hosted && shared.hosted.is_empty()).then_some(false);
         Left::Stays { watch, scoped }
     }
 
@@ -357,14 +368,14 @@ impl Fan {
         self.shared
             .get(&watch)
             .into_iter()
-            .flat_map(|shared| shared.subscribers.keys())
+            .flat_map(|shared| shared.hosted.iter().chain(&shared.unhosted))
             .filter_map(|subscriber| self.subscribers.get(subscriber))
             .map(|subscribed| subscribed.client)
     }
 
     /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
     pub(crate) fn hosted(&self, watch: u32) -> Option<bool> {
-        Some(self.shared.get(&watch)?.hosted > 0)
+        Some(!self.shared.get(&watch)?.hosted.is_empty())
     }
 
     #[cfg(feature = "counters")]
@@ -561,7 +572,7 @@ impl Fan {
                 watch: *watch,
                 provider: shared.provider,
                 request: shared.request.clone(),
-                hosted: shared.hosted > 0,
+                hosted: !shared.hosted.is_empty(),
             })
             .collect()
     }
