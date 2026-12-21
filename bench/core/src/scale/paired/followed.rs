@@ -248,20 +248,12 @@ struct Stepped {
     /// The rows the open follows name once the first follow settled.
     named: u64,
     /// The index ranges and point reads the follow spent over [`RETITLED`] retitles, the documents
-    /// it read over them and those the page's own query (its `rows`, `rerun` and `open` reads) read,
+    /// it read over them and those the page's own query (its `open` reads) read,
     /// and the bytes of the follow requests the device sent for them.
     reran: u64,
     read: u64,
     paged: u64,
     bytes: u64,
-}
-
-/// The socket's counts of the page query's own reads: its `rows`, `rerun` and `open` runs.
-fn page(world: &mut World) -> Result<Vec<serde_json::Value>, String> {
-    ["rows", "rerun", "open"]
-        .into_iter()
-        .map(|kind| world.socket.pulls(kind))
-        .collect()
 }
 
 /// `titles` written in one turn, each `(page, title)` through `pages:editTitle`.
@@ -370,7 +362,7 @@ fn stepped(
     };
     retitle(&mut world, &space, &written)?;
     let followed = world.socket.pulls("follow")?;
-    let listed = page(&mut world)?;
+    let listed = world.socket.pulls("open")?;
     let named = named(&open(world.socket.heard.as_deref().unwrap_or_default()).0).len();
     let heard = world.socket.heard.as_ref().map_or(0, Vec::len);
     let moved: Vec<(String, String)> = titles
@@ -380,7 +372,7 @@ fn stepped(
         .collect();
     retitle(&mut world, &space, &moved)?;
     let after = world.socket.pulls("follow")?;
-    let relisted = page(&mut world)?;
+    let relisted = world.socket.pulls("open")?;
     let spent = |from: &serde_json::Value, to: &serde_json::Value, key: &str| {
         to[key]
             .as_u64()
@@ -409,11 +401,7 @@ fn stepped(
         named: u64::try_from(named).unwrap_or(u64::MAX),
         reran: spent(&followed, &after, "ranges") + spent(&followed, &after, "gets"),
         read: spent(&followed, &after, "read"),
-        paged: listed
-            .iter()
-            .zip(&relisted)
-            .map(|(from, to)| spent(from, to, "read"))
-            .sum(),
+        paged: spent(&listed, &relisted, "read"),
         bytes,
     })
 }

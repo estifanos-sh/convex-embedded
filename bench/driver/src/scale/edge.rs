@@ -5,13 +5,12 @@
 //! of the value and their bytes, transcodes) and the allocations and bytes allocated.
 
 use std::process::ExitCode;
-use std::sync::Arc;
 
-use remote::page::Span;
+use remote::page::PageAnswer;
 use remote::sync::{CROSSINGS, Crossed, ServerMessage, SyncClient, UdfPath};
-use value::Object;
+use value::{Object, Value};
 
-use super::driver::{base64, timestamp};
+use super::driver::timestamp;
 use crate::HEAP;
 
 /// A body of about 200 B, two of its escapes JSON's, so 5 rows are a ~1.8 KB answer and 3,400 a ~1.1 MB one.
@@ -73,14 +72,6 @@ fn held(n: usize) -> Result<(), String> {
     let mut client = SyncClient::new();
     let path: UdfPath = "embedded:pull".parse().map_err(|_| "a function path")?;
     let subscriber = client.subscribe(path, Object::new());
-    let held = (0..n)
-        .map(|at| storage::RemotePrint {
-            print: u64::try_from(at).unwrap_or(u64::MAX).to_be_bytes(),
-            table: Arc::from("notes"),
-            id: Arc::from(format!("r{at}")),
-        })
-        .collect::<Arc<[_]>>();
-    let prints = held.iter().flat_map(|row| row.print).collect::<Vec<u8>>();
     let changes = (0..n)
         .map(|at| {
             format!(
@@ -89,9 +80,13 @@ fn held(n: usize) -> Result<(), String> {
         })
         .collect::<Vec<_>>()
         .join(",");
+    let result = vec!["null"; n].join(",");
+    let rows = (0..n)
+        .map(|at| format!(r#"{{"path":"/page/{at}","table":"notes","rowId":"r{at}"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
     let value = format!(
-        r#"{{"fingerprints":{{"$bytes":"{}"}},"changes":[[{changes}]],"files":[]}}"#,
-        base64(&prints)
+        r#"{{"changes":[[{changes}]],"files":[],"result":{{"page":[{result}],"isDone":true,"continueCursor":"c"}},"resultRows":[{rows}],"resultHash":"h"}}"#
     );
     let text = frame(subscriber.query(), &value);
     CROSSINGS.take();
@@ -100,7 +95,7 @@ fn held(n: usize) -> Result<(), String> {
         client.receive_message(message)?;
         match client.lift(subscriber) {
             Some(remote::sync::FunctionResult::Value(value)) => {
-                Span::fetched(value.shared(), "page", (&held, None))
+                PageAnswer::decode(value.shared(), "page".to_owned(), Value::Null)
                     .map(drop)
                     .map_err(|error| error.to_string())
             }

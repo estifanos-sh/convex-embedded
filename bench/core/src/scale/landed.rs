@@ -35,7 +35,6 @@ struct Deployment {
     socket: u32,
     version: u64,
     seen: u64,
-    served: super::driver::Served,
     identified: bool,
     query_set: u64,
     inserts: VecDeque<u32>,
@@ -61,13 +60,12 @@ impl Deployment {
             args["lo"].as_f64().unwrap_or(0.0),
             args["hi"].as_f64().unwrap_or(0.0),
         );
-        let (mut members, mut changes, mut spliced) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut changes, mut spliced) = (Vec::new(), Vec::new());
         let rows = (0..self.count).filter(|at| (lo..hi).contains(&f64::from(*at)));
         for (index, at) in rows.enumerate() {
             let id = Self::id(at);
             let body = Self::body(at);
             let n = f64::from(at);
-            members.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
             changes.push(format!(
                 r#"{{"table":"watch","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}","n":{n},"body":"{body}"}}}}"#
             ));
@@ -76,8 +74,7 @@ impl Deployment {
             ));
         }
         format!(
-            r#"{{"pages":[{{"members":[[{}]],"changes":[[{}]],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"w{}:{}"}}],"spans":[{{"at":0}}]}}"#,
-            members.join(","),
+            r#"{{"changes":[[{}]],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"w{}:{}"}}"#,
             changes.join(","),
             vec!["null"; spliced.len()].join(","),
             spliced.join(","),
@@ -95,10 +92,13 @@ impl Deployment {
                 self.query_set = new;
                 let mut updates = Vec::new();
                 for add in frame["modifications"].as_array().into_iter().flatten() {
+                    let query = add["queryId"].as_u64().unwrap_or(0);
+                    if add["type"] == "Remove" {
+                        self.windows.retain(|(window, _)| *window != query);
+                    }
                     if add["type"] != "Add" {
                         continue;
                     }
-                    let query = add["queryId"].as_u64().unwrap_or(0);
                     let request = &super::driver::request(add);
                     let value = match request["kind"].as_str() {
                         Some("open") if request["functionName"] == "watch:window" => {
@@ -107,10 +107,7 @@ impl Deployment {
                         }
                         Some("identity") => super::driver::signed_out(),
                         Some("resolve") => self.resolve(request),
-                        _ => match self.served.answer(query, request) {
-                            Some(answer) => answer?,
-                            None => continue,
-                        },
+                        _ => continue,
                     };
                     updates.push(format!(
                         r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
@@ -362,7 +359,6 @@ fn identified(
         socket: 0,
         version: 0,
         seen: 0,
-        served: super::driver::Served::default(),
         identified,
         query_set: 0,
         inserts: VecDeque::new(),
