@@ -2815,8 +2815,9 @@ impl Rooms {
     }
 
     /// The invites, joins and leaves device `at`'s screens offer now: an invite to its own space
-    /// once the co-member is neither in it nor sent a link, a join of a link it was sent, a leave
-    /// of a space it joined; none while one of them is in flight.
+    /// while signed in as its own account, once the co-member is neither in it nor sent a link, a
+    /// join of a link it was sent, a leave of a space it joined; none while one of them is in
+    /// flight.
     fn shares(&self, at: usize) -> Vec<(Act, u32)> {
         let mut offered = Vec::new();
         if self.removed.get(at).is_some_and(Option::is_some) {
@@ -2832,7 +2833,9 @@ impl Rooms {
         {
             offered.push((Act::Expel { at }, 2));
         }
-        if self.inside.get(other).is_some_and(Option::is_none)
+        // docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/sync/keys.yaml, Unlocked
+        if self.own(at)
+            && self.inside.get(other).is_some_and(Option::is_none)
             && !self.inviting(other)
             && !self.links.iter().any(|(to, _)| *to == other)
         {
