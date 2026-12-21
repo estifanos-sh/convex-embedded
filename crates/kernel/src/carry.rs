@@ -488,11 +488,8 @@ impl Core {
                     }),
                 ),
             };
-            self.outbox.settle(
-                (&self.store, &mut self.broken),
-                CallId::Made(call),
-                answer.unwrap_or_else(|error| failed(&error.into())),
-            );
+            self.outbox
+                .stored(call, answer.unwrap_or_else(|error| failed(&error.into())));
         }
         if !self.asked.flushes.is_empty() {
             let answer = match self.phase {
@@ -502,11 +499,7 @@ impl Core {
             }
             .map_err(Failure::from);
             for call in std::mem::take(&mut self.asked.flushes) {
-                self.outbox.settle(
-                    (&self.store, &mut self.broken),
-                    CallId::Made(call),
-                    done(answer.clone()),
-                );
+                self.outbox.stored(call, done(answer.clone()));
             }
         }
     }

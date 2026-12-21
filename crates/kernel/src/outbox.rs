@@ -321,6 +321,15 @@ impl Outbox {
         self.delivered(call, answer);
     }
 
+    /// docs/spec/runtime/kernel.yaml, Released, Stored
+    pub(crate) fn stored(&mut self, call: u32, answer: CoreAnswer) {
+        if let Some(mut trace) = self.traced() {
+            trace.settled(CallId::Made(call), &answer);
+        }
+        self.settled.push(CallId::Made(call));
+        sized(&CoreEffect::Settle { call, answer }, &mut self.released);
+    }
+
     /// docs/spec/runtime/kernel.yaml, Released
     fn delivered(&mut self, call: CallId, answer: CoreAnswer) {
         let tracked = self.tracked.remove(&call);

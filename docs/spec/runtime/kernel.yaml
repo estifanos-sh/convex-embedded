@@ -116,11 +116,21 @@ Released:
     alone builds a `settle` and a `publish`, so no answer overtakes what was released before it
     (queries/watches.yaml, Landed); it is not the store's outbox of unsent writes. A client is the
     provider its host numbered, 0 for one that stands as none, and the settlements of calls no
-    client made leave once nothing of any client's waits. Each effect is encoded with its room
+    client made leave once nothing of any client's waits, but the store's own (Stored), which
+    leave as they settle: each answers an event of the store no client's release orders, so a
+    client's wait never holds an edge's flush. Each effect is encoded with its room
     reserved first, so an answer larger than the buffer is allocated once at its size. The core's
     own replay of an input answers no host, a refusal of one traced. A store ended for good releases
     every held settlement and waiting release at once (storage/close.md, Drained).
-  from: [queries/watches.Landed, queries/watches.Publish, storage/close.Drained, principles.OnePath]
+  from:
+    [
+      queries/watches.Landed,
+      queries/watches.Publish,
+      storage/close.Drained,
+      Stored,
+      principles.OnePath,
+      principles.Events,
+    ]
 
 Found:
   rule: >-
