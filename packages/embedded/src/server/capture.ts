@@ -151,7 +151,10 @@ export class Capture implements HostedWriter {
   /** {@link Written} */
   readonly #replaced = new Set<string>();
   /** {@link Ranked} */
-  readonly #cells = new Map<string, { cells: Set<string>; found: readonly Unit[] }>();
+  readonly #cells = new Map<
+    string,
+    { cells: Set<string>; held: readonly unknown[]; found: readonly Unit[] }
+  >();
   /** {@link Ranked} */
   #placing = false;
   /** {@link SupersededLaw} */
@@ -574,15 +577,17 @@ export class Capture implements HostedWriter {
     for (const [field, held] of Object.entries(plain))
       if (held === undefined) delete patched[field];
       else patched[field] = held;
-    const referenced =
-      current === null ? undefined : await this.#referenced(table, current, patched);
-    if (referenced !== undefined) {
-      plain[EMBEDDED] = referenced.value;
-      if (referenced.value === undefined) delete patched[EMBEDDED];
-      else patched[EMBEDDED] = referenced.value;
+    const embedded = Embedded.decode(patched);
+    const filed =
+      current === null ? undefined : await this.#referenced(table, current, patched, embedded);
+    if (filed !== undefined) {
+      const value = decodeValue(filed.value);
+      plain[EMBEDDED] = value;
+      if (value === undefined) delete patched[EMBEDDED];
+      else patched[EMBEDDED] = value;
     }
     if (this.#changes(table, id, current, patched)) this.ledger.track(table, id, true, true);
-    const placed = this.#placed(table, id, patched);
+    const placed = this.#placed(table, id, patched, filed ?? embedded);
     if (placed !== undefined) {
       plain[EMBEDDED] = placed;
       patched[EMBEDDED] = placed;
@@ -621,8 +626,8 @@ export class Capture implements HostedWriter {
     table: string,
     current: GenericDocument,
     next: GenericDocument,
-  ): Promise<{ readonly value: ConvexValue | undefined } | undefined> {
-    const embedded = Embedded.decode(next);
+    embedded: Embedded,
+  ): Promise<Embedded | undefined> {
     const was = current[EMBEDDED] === next[EMBEDDED] ? embedded : Embedded.decode(current);
     const refs = await this.lineages.refs(table, next, (path, id) =>
       new Pointer(path).read(current) === id ? (was.refs[path] ?? id) : undefined,
@@ -633,7 +638,7 @@ export class Capture implements HostedWriter {
       held.every((path) => refs[path] === embedded.refs[path])
     )
       return undefined;
-    return { value: decodeValue(embedded.filed(embedded.lineage, refs).value) };
+    return embedded.filed(embedded.lineage, refs);
   }
 
   #keep(
@@ -672,10 +677,12 @@ export class Capture implements HostedWriter {
     this.#unkeyed(table, id, current, presence);
     this.#keep(table, next, current, (field) => !presence.has(field));
     for (const [field, held] of presence) if (held !== undefined) assignField(next, field, held);
-    const referenced = current === null ? undefined : await this.#referenced(table, current, next);
-    if (referenced?.value === undefined) {
-      if (referenced !== undefined) delete next[EMBEDDED];
-    } else next[EMBEDDED] = referenced.value;
+    const embedded = Embedded.decode(next);
+    const filed =
+      current === null ? undefined : await this.#referenced(table, current, next, embedded);
+    const refiled = filed === undefined ? undefined : decodeValue(filed.value);
+    if (refiled !== undefined) next[EMBEDDED] = refiled;
+    else if (filed !== undefined) delete next[EMBEDDED];
     if (
       this.#changes(
         table,
@@ -687,7 +694,7 @@ export class Capture implements HostedWriter {
       )
     )
       this.ledger.track(table, id, true, true);
-    const placed = this.#placed(table, id, next);
+    const placed = this.#placed(table, id, next, filed ?? embedded);
     if (placed !== undefined) next[EMBEDDED] = placed;
     bounded(
       this.#headed(
@@ -800,10 +807,10 @@ export class Capture implements HostedWriter {
         tops.add(root(field));
       }
       if (tops.size === 0) continue;
-      const referenced = await this.#referenced(table, current, stored);
-      if (referenced !== undefined) {
+      const filed = await this.#referenced(table, current, stored, Embedded.decode(stored));
+      if (filed !== undefined) {
         if (holding && !held.has(EMBEDDED)) held.set(EMBEDDED, fieldValue(current, EMBEDDED));
-        assignField(stored, EMBEDDED, referenced.value ?? DELETE_FIELD);
+        assignField(stored, EMBEDDED, decodeValue(filed.value) ?? DELETE_FIELD);
         tops.add(EMBEDDED);
       }
       bounded(stored, id.length);
@@ -1493,15 +1500,30 @@ export class Capture implements HostedWriter {
   }
 
   /** {@link Ranked} */
-  #placed(table: string, id: string, row: GenericDocument): ConvexValue | undefined {
+  #placed(
+    table: string,
+    id: string,
+    row: GenericDocument,
+    embedded: Embedded,
+  ): ConvexValue | undefined {
     const unit = this.#unit(table, id, row);
     if (unit === undefined) return undefined;
-    const embedded = Embedded.decode(row);
+    const cell = this.#cells.get(memberKey(table, id));
+    const named = new Map(
+      (embedded.held === cell?.held ? cell.found : embedded.units).map((held) => [held.unit, held]),
+    );
+    named.set(unit.unit, unit);
+    const placed = new Embedded(
+      embedded.versions,
+      [...named.values()],
+      embedded.lineage,
+      embedded.refs,
+    );
     const versions = valueObject(valueObject(row[EMBEDDED])?.["versions"]);
     return {
       ...(versions === undefined || Object.keys(versions).length === 0 ? {} : { versions }),
-      units: embedded.placing([unit]).units,
-      ...Embedded.inline(embedded),
+      units: placed.units,
+      ...Embedded.inline(placed),
     };
   }
 
@@ -1558,12 +1580,13 @@ export class Capture implements HostedWriter {
     current: GenericDocument | null,
   ): void {
     const key = memberKey(table, id);
-    const held = this.#cells.get(key) ?? {
-      cells: new Set<string>(),
-      found: Embedded.decode(current).units,
-    };
-    for (const field of fields) if (!field.startsWith("_")) held.cells.add(field);
-    this.#cells.set(key, held);
+    let written = this.#cells.get(key);
+    if (written === undefined) {
+      const embedded = Embedded.decode(current);
+      written = { cells: new Set<string>(), held: embedded.held, found: embedded.units };
+      this.#cells.set(key, written);
+    }
+    for (const field of fields) if (!field.startsWith("_")) written.cells.add(field);
   }
 
   /** {@link Accessors} */
