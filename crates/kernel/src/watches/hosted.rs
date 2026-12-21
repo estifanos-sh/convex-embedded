@@ -960,6 +960,7 @@ fn answer_of(done: Done) -> binding::CoreAnswer {
         Done::Refused(reason) => binding::CoreAnswer::Failed {
             failure: reason.error().into(),
         },
+        Done::Unsettled(_) => crate::failed(&crate::indeterminate().into()),
     }
 }
 

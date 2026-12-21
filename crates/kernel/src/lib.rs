@@ -304,8 +304,14 @@ impl Drop for Opened {
 
 /// docs/spec/storage/end.md, Sync
 struct Unread {
-    flushes: Vec<u32>,
+    held: Vec<Unsettled>,
     laid: (u64, u64),
+}
+
+/// docs/spec/storage/end.md, Sync
+enum Unsettled {
+    Flush(u32),
+    Run(calls::CallId, Vec<u8>),
 }
 
 /// docs/spec/runtime/kernel.yaml, Stored

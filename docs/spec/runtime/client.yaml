@@ -192,7 +192,8 @@ Flushed:
     `flush()` makes every write the client committed before the call durable: the store's log is
     synced, in the browser by the tab that leads the store, so a power cut after it resolves drops
     none of them, and a store with nothing appended since its last sync syncs nothing. A failed sync
-    is `EMBEDDED_COMMIT_INDETERMINATE` and ends the store instance; after `close()` it is
+    ends the store instance, and the flush answers as the reopened store's scan finds what it
+    covered (storage/end.md, Sync); after `close()` it is
     `EMBEDDED_CLOSED`, and once its store has ended `EMBEDDED_STORE_ENDED`.
   from: [storage/durability.Edges, principles.NoLoss]
 

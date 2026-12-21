@@ -235,19 +235,46 @@ impl Core {
     }
 
     /// docs/spec/storage/end.md, Sync
+    pub(crate) fn unsettle(&mut self, held: crate::Unsettled) {
+        let laid = self.store.laid();
+        self.unread
+            .get_or_insert_with(|| crate::Unread {
+                held: Vec::new(),
+                laid,
+            })
+            .held
+            .push(held);
+    }
+
+    /// docs/spec/storage/end.md, Sync
     pub(super) fn settle_unread(&mut self) {
-        let Some(crate::Unread { flushes, laid }) = self.unread.take() else {
+        let Some(crate::Unread { held, laid }) = self.unread.take() else {
             return;
         };
-        let answer = if self.store.ended() {
-            failed(&indeterminate().into())
+        let read = if self.store.ended() {
+            Err(indeterminate())
         } else if self.store.reaches(laid) {
-            crate::done(Ok(()))
+            Ok(())
         } else {
-            failed(&StorageError::unlaid().into())
+            Err(StorageError::unlaid())
         };
-        for call in flushes {
-            self.outbox.stored(call, answer.clone());
+        for held in held {
+            match (held, &read) {
+                (crate::Unsettled::Flush(call), read) => {
+                    let answer = read.clone().map_err(Failure::from);
+                    self.outbox.stored(call, crate::done(answer));
+                }
+                (crate::Unsettled::Run(call, value), Ok(())) => {
+                    let answer = binding::CoreAnswer::Returned { value };
+                    self.outbox
+                        .settle((&self.store, &mut self.broken), call, answer);
+                }
+                (crate::Unsettled::Run(call, _), Err(error)) => {
+                    let answer = failed(&error.clone().into());
+                    self.outbox
+                        .settle((&self.store, &mut self.broken), call, answer);
+                }
+            }
         }
     }
 

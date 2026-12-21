@@ -236,6 +236,8 @@ pub(crate) enum Done {
     Failed(Fault),
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/end.md, Failed
     Unread(StorageError),
+    /// docs/spec/storage/end.md, Sync
+    Unsettled(Vec<u8>),
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/close.md, Ended
     Refused(crate::broken::Refusal),
 }
@@ -1168,6 +1170,8 @@ impl Handlers {
         }
         match (exit, ran) {
             (Ok(()), Some(ran)) => ran,
+            // docs/spec/storage/end.md, Sync
+            (Err(_), Some(ran)) if matches!(ran.done, Done::Unsettled(_)) => ran,
             (Err(error), _) if error.rereads() => Ran::done(Done::Unread(error)),
             (Err(error), _) => Ran::failed(authored(error)),
             (Ok(()), None) => Ran::failed(authored(StorageError::Ended)),
@@ -1876,6 +1880,10 @@ impl Handlers {
         );
         let finished = match finished {
             Ok(finished) => finished,
+            // docs/spec/storage/end.md, Sync
+            Err(StorageError::CommitIndeterminate(_)) if !commit_ts && store.ended() => {
+                return Ran::done(Done::Unsettled(bytes));
+            }
             Err(error) => {
                 return Ran::failed(authored(error));
             }
@@ -2503,6 +2511,7 @@ impl Handlers {
             },
             Done::Unread(error) => Err(authored(error).into()),
             Done::Refused(reason) => Err(authored(reason.error()).into()),
+            Done::Unsettled(_) => Err(authored(crate::indeterminate()).into()),
         };
         Nested::Answered(value.and_then(|mut value| {
             if cx.sealer.sealing() {

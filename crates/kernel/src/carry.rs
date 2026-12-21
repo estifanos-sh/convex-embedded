@@ -562,12 +562,9 @@ impl Core {
             };
             // docs/spec/storage/end.md, Sync
             if matches!(answer, Err(StorageError::CommitIndeterminate(_))) && self.store.ended() {
-                let laid = self.store.laid();
-                let unread = self.unread.get_or_insert_with(|| crate::Unread {
-                    flushes: Vec::new(),
-                    laid,
-                });
-                unread.flushes.append(&mut self.asked.flushes);
+                for call in std::mem::take(&mut self.asked.flushes) {
+                    self.unsettle(crate::Unsettled::Flush(call));
+                }
                 return;
             }
             let answer = answer.map_err(Failure::from);

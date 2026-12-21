@@ -67,6 +67,7 @@ pub(crate) fn answer_of(done: Done) -> CoreAnswer {
         Done::Refused(reason) => CoreAnswer::Failed {
             failure: reason.error().into(),
         },
+        Done::Unsettled(_) => crate::failed(&crate::indeterminate().into()),
     }
 }
 
@@ -84,6 +85,10 @@ fn uncaught(done: &Done) -> String {
                 binding::Failure::from(error.clone()).message
             )
         }
+        Done::Unsettled(_) => format!(
+            "Uncaught Error: {}",
+            binding::Failure::from(crate::indeterminate()).message
+        ),
         Done::Refused(reason) => {
             format!(
                 "Uncaught Error: {}",
@@ -220,6 +225,7 @@ impl Core {
                         failure.code.as_deref().unwrap_or("threw")
                     }
                     Done::Unread(_) => "unread",
+                    Done::Unsettled(_) => "unsettled",
                     Done::Refused(_) => "refused",
                     Done::Returned(_) => "returned",
                 };
@@ -311,7 +317,9 @@ impl Core {
                     None | Some("EMBEDDED_INVALID_ARGUMENT") | UNHELD
                 ),
                 Done::Failed(failure) => failure.code.as_deref() == UNHELD,
-                Done::Unread(_) | Done::Refused(_) | Done::Returned(_) => false,
+                Done::Unread(_) | Done::Refused(_) | Done::Returned(_) | Done::Unsettled(_) => {
+                    false
+                }
             };
         deployment
             && self.answerable()
@@ -814,6 +822,11 @@ impl Core {
             Runner::Watch => return,
         };
         let Ran { done, commit, .. } = ran;
+        // docs/spec/storage/end.md, Sync
+        if let Done::Unsettled(value) = done {
+            self.authoring.remove(&call);
+            return self.unsettle(crate::Unsettled::Run(call, value));
+        }
         if let Some((mutation, provider)) = self.authoring.remove(&call)
             && commit.is_some()
         {

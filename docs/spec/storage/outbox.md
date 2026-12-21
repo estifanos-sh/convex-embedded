@@ -554,13 +554,14 @@ A compaction runs only once a sync has made the current file the one a power cut
 An append's write is its last step that can fail, so a failed append takes nothing in: what its
 write may have laid is cut (the file back to the bytes it held, zeros past its frames) and synced
 before the failure is answered, so a commit whose batch it carried fails whole, nothing of it in
-the store or the outbox, answered the outbox's error; a cut that fails answers
-`EMBEDDED_COMMIT_INDETERMINATE` and ends the instance. The cut writes only over bytes the file
+the store or the outbox, answered the outbox's error; a cut that fails ends the instance, and its
+commit answers once the reopened store's scan reads its frame or finds it lost (storage/end.md,
+Sync). The cut writes only over bytes the file
 already holds (the zeros a reserve wrote ahead, storage/maintenance.md, Growth), so a disk that
 writes in place (ext4, f2fs, NTFS) takes it when full, and a write a full disk refused answers its
 call `EMBEDDED_STORAGE` with the `refusal` `full` (errors/codes.yaml, Storage), the instance serving
-on; a copy-on-write disk (APFS) may refuse the cut too, and that call answers
-`EMBEDDED_COMMIT_INDETERMINATE`.
+on; a copy-on-write disk (APFS) may refuse the cut too, and that call waits for the scan the same
+way.
 
 ## Synced
 

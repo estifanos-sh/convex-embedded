@@ -4370,20 +4370,21 @@ impl Outbox {
             if lost {
                 drop(zero(file, self.end, to.saturating_sub(self.end)));
             }
+            self.end = to;
             return indeterminate();
         }
         let cut = file
             .truncate(self.held)
             .and_then(|()| zero(file, self.end, zeros))
             .and_then(|()| file.sync());
-        match cut {
-            Ok(()) => {
-                self.durability = Durability::Synced;
-                self.started = self.end;
-                error
-            }
-            Err(_) => indeterminate(),
+        // docs/spec/storage/end.md, Sync
+        if cut.is_err() {
+            self.end = to;
+            return indeterminate();
         }
+        self.durability = Durability::Synced;
+        self.started = self.end;
+        error
     }
 
     /// docs/spec/storage/outbox.md, Order
