@@ -482,8 +482,11 @@ class Hosted {
     this.client.setAuth(signed.access);
   }
 
+  /** A refresh Convex Auth refuses, its session evicted past the user's 100, signs in again. */
   private async refresh(): Promise<void> {
-    this.tokens = (await Passkey.refreshed(backend.url, this.tokens.refresh)) ?? this.tokens;
+    this.tokens =
+      (await Passkey.refreshed(backend.url, this.tokens.refresh)) ??
+      (await passkey.signIn(backend.url, USER));
     this.client.setAuth(this.tokens.access);
   }
   async query(name: string, args: Record<string, Value>): Promise<unknown> {
@@ -2166,6 +2169,15 @@ const devicesAxis = async (size: number): Promise<void> => {
       }),
     ),
   );
+  // One untimed change every device shows first: opening the list has each device read its space's
+  // keyrings and read the page again once they land, which the first change would otherwise wait on.
+  const settled = devices.map((one) => one.until("pages", `Settled ${size}`));
+  await hosted.mutation("pages:editTitle", {
+    space: id,
+    id: seeded.ids[0] ?? "",
+    title: `Settled ${size}`,
+  });
+  await Promise.all(settled);
   const latencies: number[] = [];
   await timed(`devices ${size} remote`, async () => {
     for (let at = 0; at < SAMPLES; at++) {
@@ -2183,18 +2195,6 @@ const devicesAxis = async (size: number): Promise<void> => {
       }
     }
   });
-  // Each device pulls the change it is shown, so the work a change grows with the devices by
-  // construction; counted a device a change, it is judged on a unit that does not.
-  report(
-    {
-      axis: "devices",
-      size,
-      operation: "remote change shown on every device, counted a device",
-      ms: spread(latencies),
-    },
-    `devices ${size} remote`,
-    SAMPLES * size,
-  );
   const rss = await Promise.all(devices.map(memory));
   report({
     axis: "devices",
@@ -2202,6 +2202,81 @@ const devicesAxis = async (size: number): Promise<void> => {
     operation: "device memory MiB (max)",
     counted: { rss: Math.max(...rss) },
   });
+  await Promise.all(devices.map((one) => one.ask("drop", { tag: "pages" })));
+  // The control: `size` plain Convex clients, each its own session as a device is, holding the
+  // same list while the same writer retitles its pages, so the deployment reruns it once a client.
+  const plains: { client: ConvexClient; shown: (needle: string) => Promise<void> }[] = [];
+  for (let at = 0; at < size; at++) {
+    let signed = await passkey.signIn(backend.url, USER);
+    const client = new ConvexClient(backend.url);
+    client.setAuth(async ({ forceRefreshToken }) => {
+      if (forceRefreshToken)
+        signed = (await Passkey.refreshed(backend.url, signed.refresh)) ?? signed;
+      return signed.access;
+    });
+    let listed = "";
+    const waiting: Array<() => void> = [];
+    client.onUpdate(
+      makeFunctionReference<"query">("pages:list"),
+      { space: id, paginationOpts: { numItems: PAGE, cursor: null } },
+      (page: unknown) => {
+        listed = JSON.stringify(page);
+        for (const each of waiting.splice(0)) each();
+      },
+    );
+    const shown = async (needle: string): Promise<void> => {
+      while (!listed.includes(needle)) await new Promise<void>((done) => waiting.push(done));
+    };
+    await shown(`"page"`);
+    plains.push({ client, shown });
+  }
+  const plainLatencies: number[] = [];
+  await timed(`devices ${size} plain`, async () => {
+    for (let at = 0; at < SAMPLES; at++) {
+      const needle = `Plain ${size}-${at}`;
+      const shown = plains.map((one) => one.shown(needle));
+      const began = performance.now();
+      await hosted.mutation("pages:editTitle", {
+        space: id,
+        id: seeded.ids[at % seeded.ids.length] ?? "",
+        title: needle,
+      });
+      for (const each of shown) {
+        await each;
+        plainLatencies.push(performance.now() - began);
+      }
+    }
+  });
+  const plain = spread(plainLatencies);
+  report({
+    axis: "devices",
+    size,
+    operation: "remote change shown on every client (plain Convex control)",
+    ms: plain,
+  });
+  // Each device pulls the change it is shown, so the work a change grows with the devices by
+  // construction; counted a device a change, it is judged on a unit that does not. Its time is
+  // judged beside plain Convex's clients at the same size: red past twice theirs.
+  const shown = spread(latencies);
+  const over = (["p50", "p99"] as const).filter((at) => shown[at] > 2 * plain[at]);
+  report(
+    {
+      axis: "devices",
+      size,
+      operation: "remote change shown on every device, counted a device",
+      ms: shown,
+      ...(over.length === 0
+        ? {}
+        : {
+            red: over
+              .map((at) => `${at} ${shown[at]} ms, past twice plain Convex's ${plain[at]} ms`)
+              .join("; "),
+          }),
+    },
+    `devices ${size} remote`,
+    SAMPLES * size,
+  );
+  await Promise.all(plains.map((one) => one.client.close()));
   await Promise.all(devices.map((one) => one.end()));
 };
 
