@@ -787,33 +787,6 @@
     "cause": "990d7c00: a refused delete of a row only room frames placed keeps its hosted id"
   },
   {
-    "side": "oracle",
-    "class": "written | device # blocks:insert: EMBEDDED_UNHELD this device holds no verified keyring of audience spaces.#",
-    "steps": [
-      {
-        "op": "sample",
-        "at": 0
-      },
-      {
-        "op": "serve",
-        "at": 0
-      },
-      {
-        "op": "block",
-        "at": 0,
-        "page": 1
-      },
-      {
-        "op": "network",
-        "at": 0,
-        "online": false
-      }
-    ],
-    "entropy": 97,
-    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
-    "cause": "a block inserted into a sample page whose space's audience the device has not yet answered is refused EMBEDDED_UNHELD"
-  },
-  {
     "side": "planted",
     "class": "twice | the deployment counts # reactions to a comment of the # made",
     "steps": [
@@ -1309,26 +1282,6 @@
   },
   {
     "side": "oracle",
-    "class": "written | device # pages:create: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
-    "steps": [
-      {
-        "op": "relaunch",
-        "at": 0
-      },
-      {
-        "op": "draft",
-        "at": 0
-      },
-      {
-        "op": "gather"
-      }
-    ],
-    "entropy": 120,
-    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
-    "cause": "with Alice's second device signed in, her first relaunched makes a page in the room out of the deployment's reach and is refused for want of the audience's answer (seed 120); without the second device the same steps hold"
-  },
-  {
-    "side": "oracle",
     "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no verified keyring of audience spaces.#",
     "steps": [
       {
@@ -1657,5 +1610,37 @@
     ],
     "owner": "oracle (T-01a29263-1ba9)",
     "cause": "a9c369368: the link Alice's second device dialed ends idle there alone while her first still counts it, and the dialer's new link stands (docs/spec/sync/peers.yaml, Members, Dialed); before it the acceptor closed every new dial as spare and the world never quieted. The rewritten link table (crates/kernel/src/rooms/links.rs) holds no twin rule to revert, so this tape guards the outcome only"
+  },
+  {
+    "side": "planted",
+    "class": "closed | device #'s keystroke in block # went with its app's close: the deployment holds # and its view's rev:newest shows #",
+    "steps": [
+      {
+        "op": "space",
+        "at": 0
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "reconnect",
+        "at": 0
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "waiting-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a sealed keystroke that waits for the room's keys after a reconnect is laid in the outbox and survives the relaunch, waiting again until the keys load (docs/spec/storage/outbox.md, Parked; docs/spec/runtime/kernel.yaml, Loaded): held only in memory, the relaunch took it with no rejected revision"
   }
 ]

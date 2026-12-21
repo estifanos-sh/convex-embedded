@@ -302,6 +302,13 @@ impl Hosted {
         self.stirred = true;
     }
 
+    /// docs/spec/mutations/online.yaml, Offline; docs/spec/storage/outbox.md, Parked
+    pub(crate) const fn relaunched(&mut self) -> u32 {
+        let call = RELAUNCHED + self.relaunches;
+        self.relaunches += 1;
+        call
+    }
+
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/mutations/online.yaml, Offline
     pub(crate) fn relaunch(
         &mut self,
@@ -311,8 +318,7 @@ impl Hosted {
         let mut placed: Vec<(Asked, i64)> = Vec::with_capacity(waiting.len());
         let mut requests = Vec::with_capacity(waiting.len());
         for (carried, forward, forwarded) in waiting {
-            let call = RELAUNCHED + self.relaunches;
-            self.relaunches += 1;
+            let call = self.relaunched();
             let receipt = forward.receipt;
             requests.push((
                 call,

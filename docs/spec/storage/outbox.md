@@ -69,6 +69,18 @@ store keeps beside it, in an Origin record of kind `PushForwarded` under that id
 waits at. The call and its record are settled and placed again as mutations/online.yaml, Offline
 states.
 
+## Parked
+
+A replicated mutation that waits to run on its device (runtime/kernel.yaml, Loaded) is a call in
+the outbox: the transaction that parks it lays its call under a mutation id of its own, marked
+waiting (Coded), in the order the calls arrived. Its run is that mutation id's: the commit of the
+run queues its push under it, which marks the call run in the same transaction, so an open finds a
+waiting call only where no push of it is queued; a run that throws or is refused settles the call,
+and one the deployment decides lays it forwarded in the transaction that settles it. An open puts
+every waiting call of its partition back, ahead of the calls made since, to wait as it waited; a
+close answers its caller and keeps it, and with no caller left its answer goes where a relaunched
+forwarded call's does (mutations/online.yaml, Offline).
+
 ## Files
 
 It is four files beside the pool, the store's path plus `-outbox-0` and `-outbox-1`, the files of
@@ -78,7 +90,7 @@ store leaves them.
 
 ## Version
 
-This version writes and reads format 12 alone (the formats of betas before it are not read: Frozen): big-endian
+This version writes and reads format 13 alone (the formats of betas before it are not read: Frozen): big-endian
 integers, checksums the low 32 bits of XXH64 seed 0. A file of calls is an 88-byte header at byte 0,
 the same header again at byte 16384, zeros between, then frames from byte 16472; a kept file is
 frames alone, read through the kept index of a file of calls (Shelved). The copy is what orders the
@@ -107,7 +119,7 @@ its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x0C` and i
 of calls is of another format when a copy of its header is valid and its byte 8 is not `0x0C`,
 whatever the other copy holds: copies that disagree on the format are never read as the one either
 names, and this version reads none of such a file (Frozen).
-This section, Frame, Records and Items are format 12's whole layout. The kept set's records in a
+This section, Frame, Records and Items are format 13's whole layout. The kept set's records in a
 commit's frame, the kept file a header names, a kept index's counts of the items a copy and the
 moves since it laid and of the partitions cleared since, a row's deletion, a `rejected` revision
 and its retraction as items, and a chunk sealed apart from an item (Kept, Compact) are not laid out
@@ -166,8 +178,9 @@ its row, its creation time, the row's key (the id the store holds the row by, as
 the fields its write set as a value, and the count and names of the fields its write removed: what
 its write changed against the newest base of its partition, table and key laid before it (Base);
 then its outcome, one tag: `0` for a call its device ran, `1` with the receipt's client, its
-mutation id and its result as a value (Call), or for a call the deployment decides `2` with the 16
-bytes of its replica, or `3` with them and its receipt's mutation id and client (Forwarded). An
+mutation id and its result as a value (Call), for a call the deployment decides `2` with the 16
+bytes of its replica, or `3` with them and its receipt's mutation id and client (Forwarded), or `4`
+for a call that waits to run on its device (Parked). An
 image of a row the call inserts, or of a row the store holds no base of, is whole; any other is
 `2`, so k writes of one d-byte row hold its d bytes once and each write what it changed. A
 compaction or a rejoin lays every live call coded; one no rename reaches is copied as it lies.

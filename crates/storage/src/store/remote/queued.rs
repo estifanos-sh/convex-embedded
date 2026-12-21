@@ -253,8 +253,7 @@ impl Txn<'_> {
         &self,
         mutation_id: &str,
         (path, args): (&str, &value::Value),
-        forward: &crate::outbox::Forward,
-        forwarded: crate::types::Forwarded,
+        outcome: &crate::outbox::Outcome,
     ) -> Result<(), StorageError> {
         let args = self.hosted_value(args)?;
         self.driver.outbox_stage(crate::outbox::Frame::patched(
@@ -265,12 +264,8 @@ impl Txn<'_> {
             &[],
             &[],
             &[],
-            &crate::outbox::Outcome::Forwarded(forward.clone()),
-        ))?;
-        self.origin_record_put(
-            mutation_id.as_bytes(),
-            &crate::types::Origin::PushForwarded(forwarded),
-        )
+            outcome,
+        ))
     }
 
     /// docs/spec/mutations/online.yaml, Offline

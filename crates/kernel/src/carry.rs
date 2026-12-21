@@ -255,12 +255,36 @@ impl Core {
         }
     }
 
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked, Reconcile
+    fn reload(&mut self, loading: Vec<Carried>) {
+        let mut reloaded = Vec::with_capacity(loading.len());
+        for carried in loading {
+            let call = self.hosted.relaunched();
+            self.outbox.relaid(call, carried.id);
+            reloaded.push((
+                call,
+                binding::CallRequest {
+                    kind: binding::CallKind::Mutation,
+                    name: carried.path,
+                    args: carried.args.encode(),
+                    stand: binding::Stand::Any,
+                    internal: false,
+                    replay: None,
+                    job: None,
+                    landed: None,
+                },
+            ));
+        }
+        self.calls.reload(reloaded);
+    }
+
     /// docs/spec/storage/outbox.md, Reconcile
     fn carry_landed(&mut self, carry: Carry, landed: Landed) -> Option<Carry> {
         Some(match (carry, landed) {
             (Carry::Requeue, Landed::Carried(requeued)) => {
                 // docs/spec/mutations/online.yaml, Offline
                 self.relaunched(requeued.waiting);
+                self.reload(requeued.loading);
                 if requeued.replays.is_empty() {
                     Carry::Land
                 } else {

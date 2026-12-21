@@ -62,6 +62,10 @@ enum Tracked {
     Forwarded(String),
     /// docs/spec/storage/outbox.md, Forwarded, Reconcile
     Reopened(String),
+    /// docs/spec/storage/outbox.md, Parked
+    Parked(String),
+    /// docs/spec/storage/outbox.md, Parked, Reconcile
+    Reparked(String),
 }
 
 /// docs/spec/storage/durability.md, Marker
@@ -310,11 +314,16 @@ impl Outbox {
             return self.reopened(answer);
         }
         let tracked = self.tracked.remove(&call);
-        let reopened = matches!(tracked, Some(Tracked::Reopened(_)));
+        let reopened = matches!(tracked, Some(Tracked::Reopened(_) | Tracked::Reparked(_)));
         if let Some(tracked) = tracked {
             let durable = match tracked {
                 Tracked::Called => None,
                 Tracked::Forwarded(durable) | Tracked::Reopened(durable) => Some(durable),
+                // docs/spec/storage/outbox.md, Parked
+                Tracked::Parked(durable) | Tracked::Reparked(durable) => {
+                    matches!(answer, CoreAnswer::Threw { .. } | CoreAnswer::Failed { .. })
+                        .then_some(durable)
+                }
             };
             self.ended.push((call, durable));
         }
@@ -399,9 +408,30 @@ impl Outbox {
             .values()
             .filter_map(|tracked| match tracked {
                 Tracked::Called => None,
-                Tracked::Forwarded(durable) | Tracked::Reopened(durable) => Some(durable.as_str()),
+                Tracked::Forwarded(durable)
+                | Tracked::Reopened(durable)
+                | Tracked::Parked(durable)
+                | Tracked::Reparked(durable) => Some(durable.as_str()),
             })
             .collect()
+    }
+
+    /// docs/spec/storage/outbox.md, Parked
+    pub(crate) fn laid(&mut self, call: u32, durable: String) {
+        self.tracked.insert(call, Tracked::Parked(durable));
+    }
+
+    /// docs/spec/storage/outbox.md, Parked, Reconcile
+    pub(crate) fn relaid(&mut self, call: u32, durable: String) {
+        self.tracked.insert(call, Tracked::Reparked(durable));
+    }
+
+    /// docs/spec/storage/outbox.md, Parked
+    pub(crate) fn waited(&self, call: u32) -> Option<&str> {
+        match self.tracked.get(&call)? {
+            Tracked::Parked(durable) | Tracked::Reparked(durable) => Some(durable),
+            Tracked::Called | Tracked::Forwarded(_) | Tracked::Reopened(_) => None,
+        }
     }
 
     /// docs/spec/mutations/online.yaml, Offline

@@ -28,6 +28,8 @@ pub struct Requeued {
     pub replays: Vec<Carried>,
     /// docs/spec/mutations/online.yaml, Offline
     pub waiting: Vec<(Carried, Forward, Forwarded)>,
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
+    pub loading: Vec<Carried>,
 }
 
 pub struct Replayed {
@@ -155,16 +157,37 @@ impl Outbox<'_> {
         self.shelve(&restoring)
     }
 
-    /// docs/spec/mutations/online.yaml, Offline
+    /// docs/spec/mutations/online.yaml, Offline; docs/spec/storage/outbox.md, Parked
     pub fn forward(
         &self,
-        mutation_id: &str,
+        (mutation_id, waited): (&str, Option<&str>),
         call: (&str, &Value),
         forward: &crate::outbox::Forward,
         forwarded: Forwarded,
     ) -> Result<(), StorageError> {
-        self.store
-            .read(|txn| txn.atomic(|| txn.forward_queue(mutation_id, call, forward, forwarded)))
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                if let Some(waited) = waited {
+                    txn.forward_settle(waited)?;
+                }
+                txn.forward_queue(
+                    mutation_id,
+                    call,
+                    &crate::outbox::Outcome::Forwarded(forward.clone()),
+                )?;
+                txn.origin_record_put(
+                    mutation_id.as_bytes(),
+                    &crate::types::Origin::PushForwarded(forwarded),
+                )
+            })
+        })
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
+    pub fn wait(&self, mutation_id: &str, call: (&str, &Value)) -> Result<(), StorageError> {
+        self.store.read(|txn| {
+            txn.atomic(|| txn.forward_queue(mutation_id, call, &crate::outbox::Outcome::Parked))
+        })
     }
 
     /// docs/spec/storage/outbox.md, Forwarded
@@ -244,12 +267,19 @@ impl Outbox<'_> {
                 }
                 txn.driver.outbox_read(&mut |outbox| {
                     let mut requeued = Requeued {
-                        replays: replays
-                            .iter()
-                            .filter_map(|id| outbox.read(id).transpose())
-                            .collect::<Result<_, _>>()?,
+                        replays: Vec::with_capacity(replays.len()),
                         waiting: Vec::with_capacity(waiting.len()),
+                        loading: Vec::new(),
                     };
+                    for id in &replays {
+                        let Some(call) = outbox.read(id)? else {
+                            continue;
+                        };
+                        match call.outcome {
+                            Outcome::Parked => requeued.loading.push(call),
+                            _ => requeued.replays.push(call),
+                        }
+                    }
                     for (id, forwarded) in std::mem::take(&mut waiting) {
                         let Some(mut call) = outbox.read(&id)? else {
                             continue;
@@ -317,7 +347,7 @@ impl Outbox<'_> {
                         Outcome::Answered(receipt) => {
                             Some((receipt.owner.clone(), receipt.mutation.clone()))
                         }
-                        Outcome::Run | Outcome::Forwarded(_) => None,
+                        Outcome::Run | Outcome::Forwarded(_) | Outcome::Parked => None,
                     },
                 };
                 #[cfg(not(feature = "counters"))]

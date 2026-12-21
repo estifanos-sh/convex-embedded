@@ -58,7 +58,8 @@ Offline:
     (sync/replication.yaml, Terminal). A call still at its barrier when that becomes so runs on the
     device again and its outcome is the answer; one past its barrier answers as a mutation the
     deployment alone runs does (runtime/kernel.yaml, Sessioned). A waiting call is durable, for
-    the whole point of the store is that writes are: the turn that defers it lays it in the outbox,
+    the whole point of the store is that writes are, and so is a call that waits to run on its
+    device (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked): the turn that defers it lays it in the outbox,
     its barrier kept beside it (storage/outbox.md, Forwarded), so a store that closes answers its
     caller as it answers every unanswered call, and one that leaves the call's partition answers it
     `left` (sync/auth/switch.yaml, PartitionedLane), and keeps the call, a relaunch, or that

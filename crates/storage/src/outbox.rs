@@ -29,7 +29,7 @@ use crate::json;
 use crate::push::Image;
 
 /// docs/spec/storage/outbox.md, Version
-const VERSION: u8 = 12;
+const VERSION: u8 = 13;
 /// docs/spec/storage/outbox.md, Records
 const SETTLED: u8 = 3;
 const SETTLED_TEXT: usize = "{\"settled\":[]}".len();
@@ -482,6 +482,7 @@ fn coded(
                 out.str(&receipt.mutation);
                 receipt.result.write(out);
             }
+            Outcome::Parked => out.u64(4),
             Outcome::Forwarded(forward) => {
                 out.u64(if forward.receipt.is_some() { 3 } else { 2 });
                 out.raw(&forward.replica);
@@ -593,13 +594,14 @@ impl Called {
                 patches.push(Some(Patch { key, unset }));
             }
         }
-        let outcome = match input.tag(4)? {
+        let outcome = match input.tag(5)? {
             0 => Outcome::Run,
             1 => Outcome::Answered(Receipt {
                 owner: input.str()?,
                 mutation: input.str()?,
                 result: Value::read(input)?,
             }),
+            4 => Outcome::Parked,
             kept => Outcome::Forwarded(Forward {
                 replica: input.array()?,
                 receipt: if kept == 3 {
@@ -5199,6 +5201,8 @@ pub enum Outcome {
     Answered(Receipt),
     /// docs/spec/storage/outbox.md, Forwarded
     Forwarded(Forward),
+    /// docs/spec/storage/outbox.md, Parked
+    Parked,
 }
 
 /// docs/spec/storage/outbox.md, Forwarded; docs/spec/mutations/online.yaml, Offline

@@ -121,7 +121,7 @@ impl Core {
             if ready.request.kind == CallKind::Mutation
                 && (self.calls.loading() || self.slot.unanswered(&self.store))
             {
-                self.calls.load(ready.call, ready.request, ready.arrival);
+                self.load(ready.call, ready.request, ready.arrival);
                 continue;
             }
             self.run_call(now, ready);
@@ -182,15 +182,15 @@ impl Core {
                 .find(|settled| settled.call == call)
                 .map(|settled| &settled.ran);
             let loading = ran.and_then(|ran| ran.loading.as_ref());
-            if let Some(loading) = loading
-                && self.waits()
-                && self.calls.parks(loading)
-            {
-                if matches!(loading, crate::handlers::Unready::Unmapped(_)) {
+            let parks = loading.is_some_and(|loading| self.waits() && self.calls.parks(loading));
+            let waited =
+                self.outbox.waited(call).is_some() && self.terminal().is_none() && !self.reaches();
+            if parks || waited && ran.is_some_and(unheld) {
+                if parks && matches!(loading, Some(crate::handlers::Unready::Unmapped(_))) {
                     self.hosted.stir();
                 }
                 advanced.settled.retain(|settled| settled.call != call);
-                self.calls.load(call, request, arrival);
+                self.load(call, request, arrival);
             } else if let Some(ran) = ran.filter(|ran| self.decides(&request, ran)) {
                 let refusal = match &ran.done {
                     _ if ran.unheld => "unheld",
@@ -209,6 +209,26 @@ impl Core {
             }
         }
         self.absorb(now, advanced);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
+    fn load(&mut self, call: u32, request: CallRequest, arrival: u64) {
+        if self.outbox.waited(call).is_none()
+            && request.job.is_none()
+            && let Some((durable, _)) = self
+                .handlers
+                .as_mut()
+                .and_then(|handlers| handlers.push(&request.name))
+            && let Ok(args @ Value::Object(_)) = Value::decode(&request.args)
+        {
+            if let Err(error) =
+                self.stored(&mut |step| step.outbox().wait(&durable, (&request.name, &args)))
+            {
+                return self.unstored(call, error);
+            }
+            self.outbox.laid(call, durable);
+        }
+        self.calls.load(call, request, arrival);
     }
 
     /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/mutations/online.yaml, Deployment, Offline, Unheld, Own; docs/spec/fields/disclosure.yaml, Forwarded; docs/spec/fields/base.yaml, Trailed; docs/spec/fields/sealed.yaml, Unkeyed
@@ -252,6 +272,7 @@ impl Core {
             );
         };
         let receipt = request.replay.as_ref().map(crate::hosted::kept);
+        let waited = self.outbox.waited(call).map(str::to_owned);
         let stored = self.stored(&mut |step| {
             let (_, high) = step.remote().envelope().span()?;
             let forward = storage::Forward {
@@ -259,8 +280,12 @@ impl Core {
                 receipt: receipt.clone(),
             };
             let forwarded = storage::Forwarded { barrier: high };
-            step.outbox()
-                .forward(&durable, (&request.name, &args), &forward, forwarded)?;
+            step.outbox().forward(
+                (&durable, waited.as_deref()),
+                (&request.name, &args),
+                &forward,
+                forwarded,
+            )?;
             Ok((high, forward.replica))
         });
         let (barrier, replica) = match stored {
@@ -415,7 +440,10 @@ impl Core {
         };
         let token = self.session_token.clone().filter(|_| identity.is_some());
         let push = if request.kind == CallKind::Mutation && request.job.is_none() {
-            handlers.push(&request.name)
+            handlers.push(&request.name).map(|(minted, push)| {
+                let durable = self.outbox.waited(call).map_or(minted, str::to_owned);
+                (durable, push)
+            })
         } else {
             None
         };
@@ -956,4 +984,12 @@ fn fetch_reply(reply: FetchReply) -> Value {
     out.insert("body", Value::Bytes(reply.body));
     out.insert("url", Value::String(reply.url));
     Value::Object(out)
+}
+
+/// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
+fn unheld(ran: &Ran) -> bool {
+    ran.loading.is_some()
+        || ran.unheld
+        || matches!(&ran.done, Done::Threw(failure) | Done::Failed(failure)
+            if failure.code.as_deref() == Some("EMBEDDED_UNHELD"))
 }

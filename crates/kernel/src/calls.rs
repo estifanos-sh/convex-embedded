@@ -452,6 +452,25 @@ impl Calls {
         }
     }
 
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked, Reconcile
+    pub(crate) fn reload(&mut self, calls: Vec<(u32, CallRequest)>) {
+        if calls.is_empty() {
+            return;
+        }
+        let mut loading = VecDeque::with_capacity(calls.len() + self.loading.len());
+        for (call, request) in calls {
+            self.arrivals += 1;
+            loading.push_back(Ticket {
+                call,
+                request,
+                arrival: self.arrivals,
+            });
+        }
+        loading.append(&mut self.loading);
+        self.loading = loading;
+        self.landed = true;
+    }
+
     /// docs/spec/runtime/kernel.yaml, Loaded
     pub(crate) fn landed(&mut self) {
         self.landed |= !self.loading.is_empty();

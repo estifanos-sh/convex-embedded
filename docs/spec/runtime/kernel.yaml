@@ -177,9 +177,24 @@ Loaded:
     of a store started against a deployment, and every mutation after it, waits the same way until
     the device slot of the deployment and partition the store stands in answers (Slotted), its
     empty answer taking the fresh writer the mutation then mints under (sync/keys.yaml, Slot). A
-    reset's reopen carries the calls not yet run in arrival order and those mutations in their place
-    among the device's pushes (sync/reset.md, Carried).
-  from: [Gated, Slotted, fields/disclosure.Behind, mutations/online.Offline, sync/reset.Carried]
+    replicated mutation that waits so is durable, as a forwarded one is: the turn that parks it lays
+    it in the outbox (storage/outbox.md, Parked), a close or relaunch keeps it, and an open puts it
+    back to wait as it waited, ahead of the calls made since. Once laid it waits on every refusal
+    `EMBEDDED_UNHELD` until it runs, not only on an unreached field, while replication has not
+    ended for good, for its call was made where the deployment could answer and a relaunch moves
+    no fact it waits on; its run, throw or refusal settles it once. A reset's reopen carries the
+    calls not yet run in arrival order and those mutations in their place among the device's pushes
+    (sync/reset.md, Carried).
+  from:
+    [
+      Gated,
+      Slotted,
+      fields/disclosure.Behind,
+      mutations/online.Offline,
+      sync/reset.Carried,
+      storage/outbox.Parked,
+      principles.NoLoss,
+    ]
 
 Decided:
   rule: >-
