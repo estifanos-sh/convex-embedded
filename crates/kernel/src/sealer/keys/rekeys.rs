@@ -172,14 +172,15 @@ impl Keys {
             }
             return Ok(false);
         }
+        // docs/spec/sync/keys.yaml, Added, Generation
+        if removed.contains(&own) || matches!(named, Name::Row { keyed: false, .. }) {
+            return self.depart(name, &removed, owed);
+        }
         if newest.is_none() {
             if log.rooted(named, &own).is_err() {
                 self.pay(owed);
             }
             return Ok(false);
-        }
-        if removed.contains(&own) {
-            return self.depart(name, &removed, owed);
         }
         // docs/spec/sync/keys.yaml, Trusted
         if !self.vouched(name, log, &own, &|_, row| Some(row.to_owned())) {

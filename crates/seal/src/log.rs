@@ -767,6 +767,7 @@ impl Log {
                             ..
                         } | Op::Invite { .. }
                             | Op::Anchor
+                            | Op::Remove { .. }
                     )
             }
         };

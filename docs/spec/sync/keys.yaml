@@ -1238,7 +1238,9 @@ Added:
     Room); and it owes a `Remove` of the user's account and a fresh generation, an ordered `Key`
     whose `prev` is the one it replaces, wrapped to every remaining account member's newest
     generation, so the removed member opens no value sealed after the deployment orders it: sealed
-    fields re-key when the deployment orders the `Remove` (Generation). A device deleting its own
+    fields re-key when the deployment orders the `Remove` (Generation); a keyless audience, which
+    holds no `Key` (Generation), owes the `Remove` alone, its signer admitted at its place in the
+    log as every keyless entry's is. A device deleting its own
     user's row, its user leaving, owes the `Remove`s alone, since every verifier refuses an entry
     signed after its signer's `Remove` (Anchored); a remaining member's device signs the fresh
     generation, as it does for any `Remove` past the newest `Key` (Generation). Until then the remover, as
