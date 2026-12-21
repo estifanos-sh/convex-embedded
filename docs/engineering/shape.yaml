@@ -160,3 +160,14 @@ Filter:
     - name: Convex
       what: "`Expression::eval`"
       url: https://github.com/get-convex/convex-backend/blob/dfed7320f1a199b6de3781027e0717c87fe625be/crates/common/src/query.rs
+
+Gates:
+  rule: >-
+    Problems are found by reading the paths, by cross-model review and by one seeded
+    whole-system oracle (`node packages/embedded/bench/run.ts --race oracle`), whose growth sweep is
+    the quadratic gate (principles.Cost): an operation whose counted work a unit grows more than
+    twofold when one size axis grows tenfold, from at least 100 and past every fixed format bound
+    (a chunk or block) so that a step across a bound is no red and a constant base hides no
+    quadratic, is red. Size is reported, never gated. The domain gates (`--race gates`) cover the
+    faults the oracle cannot drive.
+  from: [principles.Cost, principles.Typed]
