@@ -11,7 +11,7 @@ use storage::{RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite, Stora
 use value::Value;
 
 use super::{MEMBERS, TABLE, blank};
-use kernel::Withholder;
+use kernel::{Carriers, Withholder};
 
 /// The pushes queued, at `n` and `10n`.
 const PUSHES: (u64, u64) = (100, 1_000);
@@ -20,10 +20,14 @@ const PUSHES: (u64, u64) = (100, 1_000);
 /// from zero moves every queued push's counter (docs/spec/sync/reclaim.yaml, Rotate).
 const SEEDED: u64 = 50;
 
-/// A store under `dir` as `name` holding `pushes` queued pushes of this device: each but the last
-/// inserts one membership row of a vault the deployment holds, and the last inserts a vault of its
-/// own, whose root no one has signed yet.
-fn queued(dir: &Path, name: &str, pushes: u64) -> Result<storage::EmbeddedStore, StorageError> {
+/// A store under `dir` as `name` holding `pushes` queued pushes of this device: each of the last
+/// `vaults` inserts a vault of its own, whose root no one has signed yet, and each before them one
+/// membership row of a vault the deployment holds.
+fn queued(
+    dir: &Path,
+    name: &str,
+    (pushes, vaults): (u64, u64),
+) -> Result<storage::EmbeddedStore, StorageError> {
     let store = blank(dir, name)?;
     store.fields().seed(SEEDED, SEEDED)?;
     for at in 0..pushes {
@@ -42,7 +46,7 @@ fn queued(dir: &Path, name: &str, pushes: u64) -> Result<storage::EmbeddedStore,
                 parked: false,
             }),
         })?;
-        let vault = at + 1 == pushes;
+        let vault = at + vaults >= pushes;
         let at = usize::try_from(at).unwrap_or(usize::MAX);
         let mut row = value::Object::new();
         if !vault {
@@ -120,7 +124,8 @@ fn last(store: &storage::EmbeddedStore) -> Result<Option<u64>, StorageError> {
 
 /// The store operations one turn's floor reads once the queue of `pushes` was read a turn before.
 fn turned(dir: &Path, pushes: u64) -> Result<u64, String> {
-    let store = queued(dir, "scale-sealer-withheld", pushes).map_err(|error| error.to_string())?;
+    let store =
+        queued(dir, "scale-sealer-withheld", (pushes, 1)).map_err(|error| error.to_string())?;
     let mut device = Withholder::new(&schema());
     device.withheld(&store).map_err(|error| error.to_string())?;
     let before = store.maintenance().counters().operations;
@@ -131,7 +136,7 @@ fn turned(dir: &Path, pushes: u64) -> Result<u64, String> {
 /// The floor a turn after a writer rotation renumbered the queue, beside the vault's push's counter
 /// the store then holds.
 fn rotated(dir: &Path) -> Result<(Option<u64>, Option<u64>), String> {
-    let store = queued(dir, "scale-sealer-rotated", 3).map_err(|error| error.to_string())?;
+    let store = queued(dir, "scale-sealer-rotated", (3, 1)).map_err(|error| error.to_string())?;
     let mut device = Withholder::new(&schema());
     device.withheld(&store).map_err(|error| error.to_string())?;
     store
@@ -140,6 +145,29 @@ fn rotated(dir: &Path) -> Result<(Option<u64>, Option<u64>), String> {
         .map_err(|error| error.to_string())?;
     let floor = device.withheld(&store).map_err(|error| error.to_string())?;
     Ok((floor, last(&store).map_err(|error| error.to_string())?))
+}
+
+/// The store operations one turn's unrooted floor reads once a queue of `pushes` vaults, each but
+/// the last prepared under a root its device holds unsent, was read a turn before
+/// (docs/spec/sync/keys.yaml, Borne).
+fn prepared(dir: &Path, pushes: u64) -> Result<u64, String> {
+    let store = queued(dir, "scale-sealer-prepared", (pushes + 1, pushes + 1))
+        .map_err(|error| error.to_string())?;
+    let prepared: Vec<(String, String)> = (0..pushes)
+        .map(|at| {
+            let at = usize::try_from(at).unwrap_or(usize::MAX);
+            (TABLE.to_owned(), crate::fixture::minted(TABLE, at))
+        })
+        .collect();
+    let mut queue = Carriers::default();
+    queue
+        .unrooted(&store, TABLE, &prepared)
+        .map_err(|error| error.to_string())?;
+    let before = store.maintenance().counters().operations;
+    queue
+        .unrooted(&store, TABLE, &prepared)
+        .map_err(|error| error.to_string())?;
+    Ok(store.maintenance().counters().operations - before)
 }
 
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
@@ -155,6 +183,17 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         "<= 2x",
         flat,
     ));
+    let counts = (prepared(&dir, PUSHES.0)?, prepared(&dir, PUSHES.1)?);
+    let unscanned = counts.1 <= 2 * counts.0.max(1);
+    lines.push(super::super::gate(
+        "sealer: a turn's unrooted floor over n queued vaults its device prepared roots for",
+        "read",
+        "store operations a turn",
+        PUSHES,
+        counts,
+        "<= 2x",
+        unscanned,
+    ));
     let (floor, vault) = rotated(&dir)?;
     let stale = u64::from(floor.is_none() || floor != vault);
     lines.push(super::super::gate(
@@ -166,5 +205,5 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         "= 0",
         stale == 0,
     ));
-    Ok(flat && stale == 0)
+    Ok(flat && unscanned && stale == 0)
 }

@@ -113,3 +113,28 @@ impl Queue {
         Ok(found)
     }
 }
+
+/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/keys.yaml, Borne
+#[cfg(feature = "counters")]
+#[derive(Default)]
+pub struct Carriers(Queue);
+
+#[cfg(feature = "counters")]
+impl Carriers {
+    /// docs/spec/sync/keys.yaml, Borne
+    pub fn unrooted(
+        &mut self,
+        store: &storage::EmbeddedStore,
+        audience: &str,
+        prepared: &[(String, String)],
+    ) -> Result<Option<u64>, StorageError> {
+        let prepared = prepared
+            .iter()
+            .map(|(table, row)| (table.as_str(), row.as_str()))
+            .collect();
+        crate::broken::stepped(store, |step| {
+            self.0.caught(step, &|table| table == audience)?;
+            self.0.unrooted(step, &prepared)
+        })
+    }
+}

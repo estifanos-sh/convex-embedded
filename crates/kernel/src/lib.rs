@@ -81,6 +81,8 @@ use crate::scope::Scope;
 #[cfg(feature = "counters")]
 pub use crate::sealer::Bench as Sealing;
 #[cfg(feature = "counters")]
+pub use crate::sealer::Carriers;
+#[cfg(feature = "counters")]
 pub use crate::sealer::Resent;
 pub use crate::sealer::Share;
 #[cfg(feature = "counters")]
