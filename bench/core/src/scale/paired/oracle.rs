@@ -789,7 +789,8 @@ enum Bin {
     /// the commits of two devices land in an order this world does not see: the next quiet reads
     /// where the deployment holds it.
     Either,
-    /// Deleted for good, by a purge or the trash's expiry.
+    /// Deleted for good, by a purge or the trash's expiry, or made in a store a copy replaced before
+    /// it landed ([`Rooms::unparted`]).
     Gone,
 }
 
@@ -848,7 +849,8 @@ enum Removal {
     /// land or not. The oracle cannot tell whether it ran: no bench host exposes the store's
     /// outbox, and a view may answer with the deployment's copy (Principle 4), so a view that
     /// lists the block shows nothing and one that dropped it still leaves the deployment free to
-    /// refuse the remove (docs/spec/storage/outbox.md, Kept).
+    /// refuse the remove (docs/spec/storage/outbox.md, Kept). A block whose making went with a
+    /// store a copy replaced ([`Rooms::unparted`]) may land or not too.
     Went,
 }
 
@@ -3449,6 +3451,9 @@ impl Rooms {
                 }
                 if let Act::Rewind { late, .. } = *act {
                     self.act(&Act::Quiet)?;
+                    if !self.own(at) {
+                        self.unparted(at)?;
+                    }
                     if late {
                         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                         peer.unanswered = Some(Vec::new());
@@ -3898,6 +3903,38 @@ impl Rooms {
             .iter()
             .find(|(near, _)| near.0 == at && self.world.dialers.contains(near))
             .map(|(near, far)| (*near, *far))
+    }
+
+    /// Device `at`'s storage replaced by a copy while it stands in another account's partition:
+    /// what it made there and had not sent goes with the store that held it
+    /// (docs/spec/sync/reclaim.yaml, Copies), so each block and page it made that the deployment
+    /// does not hold may land or not.
+    fn unparted(&mut self, at: usize) -> Result<(), String> {
+        let blocks = self.world.socket.rows("blocks")?;
+        for made in &mut self.blocks {
+            if made.made.as_ref().is_some_and(|by| by.by == at)
+                && matches!(made.removed, Removal::Kept)
+                && !blocks
+                    .iter()
+                    .any(|row| row["key"].as_str() == Some(&made.key))
+            {
+                made.removed = Removal::Went;
+            }
+        }
+        let pages = self.world.socket.rows("pages")?;
+        for made in &mut self.pages {
+            let id = made.id.as_str();
+            if made.by == at
+                && made.bin == Bin::Out
+                && !pages.iter().any(|row| {
+                    id.is_some()
+                        && (row["_id"].as_str() == id || row["embedded"]["lineage"].as_str() == id)
+                })
+            {
+                made.bin = Bin::Gone;
+            }
+        }
+        Ok(())
     }
 
     /// Device `at` met `event`: each block it made since the last quiet was made amid it.
@@ -4475,12 +4512,19 @@ impl Rooms {
             .filter(|made| made.alone.is_none() && made.bin == Bin::Out)
             .count()
             - kept;
-        if held < made {
+        // A page made in a partition its device has left waits for that partition's next session
+        // (docs/spec/sync/auth/partitions.yaml, Unpushed).
+        let parted = self
+            .pages
+            .iter()
+            .filter(|made| made.alone.is_none() && made.bin == Bin::Out && !self.own(made.by))
+            .count();
+        if held + parted < made {
             self.failed.push((
                 "lost",
                 format!("the deployment holds {held} untrashed pages of the {made} made"),
             ));
-        } else if held < made + self.orphaned {
+        } else if held + parted < made + self.orphaned {
             self.failed.push((
                 "lost",
                 format!(
@@ -4596,7 +4640,9 @@ impl Rooms {
             let held = blocks
                 .iter()
                 .any(|row| row["key"].as_str() == Some(&made.key));
-            if !held && !self.gone(block) && !self.trashed(made.page) {
+            // docs/spec/sync/auth/partitions.yaml, Unpushed
+            let parted = made.made.as_ref().is_some_and(|by| !self.own(by.by));
+            if !held && !parted && !self.gone(block) && !self.trashed(made.page) {
                 self.failed.push((
                     "lost",
                     // The class is the first line; what follows is detail.
@@ -4626,7 +4672,7 @@ impl Rooms {
         }
         for (page, made) in self.pages.iter().enumerate() {
             for at in 0..DEVICES {
-                if made.views[at].is_none() || made.bin != Bin::Out {
+                if made.views[at].is_none() || made.bin != Bin::Out || !self.own(made.by) {
                     continue;
                 }
                 if !self.shows(at, page) {
