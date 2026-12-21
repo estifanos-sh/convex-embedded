@@ -1614,15 +1614,28 @@ impl Sealer {
             return Ok(None);
         };
         let keyed = self.keyed_doc(audience, &doc);
+        let answerable = self.answerable();
         let Some(keys) = self.held.keys_mut() else {
-            return Ok(None);
+            return Err(self.unkeyed(store));
         };
-        keys.root_row(
-            entropy,
-            &(audience.to_owned(), row.to_owned()),
-            (keyed, value::Minted::decode(row).is_some()),
-        )
-        .map_err(|error| unloaded(&error))?;
+        let rooted = keys
+            .root_row(
+                entropy,
+                &(audience.to_owned(), row.to_owned()),
+                (keyed, value::Minted::decode(row).is_some()),
+            )
+            .map_err(|error| unloaded(&error))?;
+        if !rooted {
+            return Err(match keys.status(answerable) {
+                Read::Refused(failure) => failure.into(),
+                read => Unsealed {
+                    failure: Box::new(unheld(
+                        "this device holds no key of the signed-in user's account",
+                    )),
+                    loading: !matches!(read, Read::Unheld),
+                },
+            });
+        }
         Ok(Some(row.to_owned()))
     }
 

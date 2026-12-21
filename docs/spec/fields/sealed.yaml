@@ -344,7 +344,9 @@ Unkeyed:
     the store maps to no row (Looked), the last page of a `Key`'s recipients
     read (sync/keys.yaml, Staged), the answer of an append this device owes, a held file's bytes landing, or reachability
     moving; a row this device inserted needs no push answer, since its keyring roots it by the id
-    the device minted (sync/keys.yaml, Hosted). It refuses `EMBEDDED_UNHELD`, committing nothing, once the device is
+    the device minted (sync/keys.yaml, Hosted), and until the device holds its account's key that
+    root waits on its keys' state, loading or locked, until no keys can come (sync/keys.yaml,
+    Unlocked), never on a read of the id the run minted. It refuses `EMBEDDED_UNHELD`, committing nothing, once the device is
     unreachable, or once the deployment answered what ends the wait for good: that no keyring
     roots its row or admits this device's account, that the account admitting it is one this
     device does not trust (sync/keys.yaml, Trusted), that no wrap of its newest generation names
