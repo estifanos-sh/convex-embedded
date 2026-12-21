@@ -294,8 +294,9 @@ impl Watches {
         };
         let kept = kept(step, &mut entry.view, &key, spans)?;
         if !current || !kept || hidden {
+            // docs/spec/runtime/dispatch.yaml, Pinned
             return Ok(Served::Run(Run {
-                pins: kept || spans.is_some(),
+                pins: spans.is_some(),
                 ..Run::new(false)
             }));
         }
