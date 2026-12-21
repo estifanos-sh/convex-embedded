@@ -675,6 +675,17 @@ impl Then {
             Self::Page { .. } | Self::Title { .. } | Self::Block { .. } | Self::Typed { .. }
         )
     }
+
+    /// Whether the call needs the device's key: it seals a field, or it creates, seats in,
+    /// shares or leaves a space, or comments, each of which the device signs
+    /// (docs/spec/sync/keys.yaml, Added, Borne).
+    fn keyed(&self) -> bool {
+        self.signs()
+            || matches!(
+                self,
+                Self::Space | Self::Left | Self::Seated | Self::Commented | Self::Shared { .. }
+            )
+    }
 }
 
 /// A page the history made, the id its call returned, and each device's view of it.
@@ -717,6 +728,15 @@ enum Admission {
     /// Since a sign-in moved it to another account, or its store was emptied, corrupted or signed
     /// out, until a settle runs with the deployment in reach.
     Unadmitted,
+}
+
+/// Whether a device's session last heard the deployment answer, or an attempt failed since
+/// (docs/spec/sync/driver.yaml, Reach).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Attempt {
+    Answered,
+    /// Its socket reset ([`Act::Refuse`]): out of reach until a socket opens again.
+    Missed,
 }
 
 /// Whether a device's keys load (docs/spec/sync/keys.yaml, Slot, Recovery, Approved).
@@ -784,6 +804,12 @@ const UNSLOTTED: &[Refused] = &[
 ];
 /// A stop judges a waiting mutation again: unheld, or a call only the deployment, no longer
 /// configured, answers.
+/// A keys call on a device its verified logs do not make a member (docs/spec/sync/keys.yaml,
+/// Invited), or offline where they are not yet read.
+const UNINVITED: &[Refused] = &[
+    Refused::Code("EMBEDDED_INVALID_ARGUMENT"),
+    Refused::Code("EMBEDDED_UNHELD"),
+];
 const STOPPED: &[Refused] = &[
     Refused::Code("EMBEDDED_UNHELD"),
     Refused::Code("EMBEDDED_OFFLINE"),
@@ -922,6 +948,9 @@ pub(super) struct Rooms {
     /// has not answered yet, each `(device, watch, space)`.
     seated: Vec<(usize, Value)>,
     seating: Vec<(usize, u32, Value)>,
+    /// The spaces each device seated itself, rooting their keyring, whose log it has not read
+    /// since in reach of the deployment (docs/spec/sync/keys.yaml, Borne).
+    unordered: Vec<(usize, Value)>,
     /// The answers [`Act::Withhold`] held back from each device, which its next close loses.
     withheld: [Vec<CoreInput<'static>>; DEVICES],
     /// The shared space Alice's sample pages are in (`samples:workspace`).
@@ -937,6 +966,7 @@ pub(super) struct Rooms {
     replication: [Replication; DEVICES],
     /// Whether each device's store accepted its provider's identity.
     admissions: [Admission; DEVICES],
+    attempts: [Attempt; DEVICES],
     /// Each comment [`Act::React`] reacted to, by the deployment's id: the count the deployment
     /// held before the first, and the reactions called since, each once as it is called, since a
     /// relaunch keeps a call the deployment decides (docs/spec/mutations/online.yaml, Offline) and
@@ -1048,6 +1078,7 @@ impl Rooms {
             samples,
             episodes: Default::default(),
             seated,
+            unordered: Vec::new(),
             seating: Vec::new(),
             withheld: Default::default(),
             plain,
@@ -1056,6 +1087,7 @@ impl Rooms {
             unsynced: std::collections::BTreeSet::new(),
             replication: [Replication::Started; DEVICES],
             admissions: [Admission::Admitted; DEVICES],
+            attempts: [Attempt::Answered; DEVICES],
             reacted: std::collections::BTreeMap::new(),
             visited: std::collections::BTreeMap::new(),
             unrun: std::collections::BTreeMap::new(),
@@ -1152,6 +1184,7 @@ impl Rooms {
         for at in 0..DEVICES {
             if self.reached(at) {
                 self.admissions[at] = Admission::Admitted;
+                self.unordered.retain(|(device, _)| *device != at);
             }
         }
         Ok(())
@@ -1159,11 +1192,11 @@ impl Rooms {
 
     /// Whether device `at` can reach the deployment: its network up and its sockets taken.
     fn reached(&self, at: usize) -> bool {
-        self.world
-            .peers
-            .get(at)
-            .is_some_and(|peer| peer.online && !peer.refused)
-            && self.replication.get(at) == Some(&Replication::Started)
+        self.world.peers.get(at).is_some_and(|peer| {
+            peer.online
+                && !peer.refused
+                && (self.attempts[at] == Attempt::Answered || peer.socket.is_some())
+        }) && self.replication.get(at) == Some(&Replication::Started)
     }
 
     /// The deployment refuses device `at`'s sockets, its open one reset, or takes them again. A
@@ -1176,6 +1209,7 @@ impl Rooms {
         }
         peer.refused = refused;
         if refused {
+            self.attempts[at] = Attempt::Missed;
             if let Some(socket) = peer.socket.take() {
                 peer.driven.drive(vec![CoreInput::Closed {
                     socket,
@@ -1230,6 +1264,11 @@ impl Rooms {
             }
             let agrees = self.listed(by.by, block).is_some() == lists;
             for at in (0..DEVICES).filter(|at| *at == by.by || agrees) {
+                // A device whose keychain refused its slot holds no key, so its core asks no
+                // endpoint and no link reaches it (docs/spec/runtime/kernel.yaml, Listened).
+                if at != by.by && (self.unslotted(at) || self.unslotted(by.by)) {
+                    continue;
+                }
                 if self.shows(at, made.page) && self.listed(at, block).is_some() != lists {
                     // A device no link can reach, its host's endpoint closed, is one defect; a
                     // frame lost between two that can link is another.
@@ -1489,6 +1528,10 @@ impl Rooms {
                 codes: UNHELD,
                 rule: "docs/spec/sync/keys.yaml, Unlocked",
             },
+            Then::Invited { .. } if !self.own(at) => Expect::Either {
+                codes: UNINVITED,
+                rule: "docs/spec/sync/keys.yaml, Invited",
+            },
             // A call made after an in-place sign-in runs as the account it admits, whose access
             // is the application's to decide.
             _ if !self.own(at) => Expect::Either {
@@ -1497,14 +1540,24 @@ impl Rooms {
             },
             // A device whose host refused its slot holds no key to sign a field with until it
             // opens again; the refusal names the keys or the slot's own failure.
-            Then::Space | Then::Left if self.unslotted(at) => Expect::Refuses {
+            _ if self.unslotted(at) && then.keyed() => Expect::Refuses {
                 codes: UNSLOTTED,
                 rule: "docs/spec/runtime/kernel.yaml, Slotted",
             },
-            _ if written.is_some() && then.signs() && self.unslotted(at) => Expect::Refuses {
-                codes: UNSLOTTED,
-                rule: "docs/spec/runtime/kernel.yaml, Slotted",
-            },
+            // A space the deployment's code inserted is rooted by the device's own seat, whose
+            // order it has not read before the deployment went out of reach: a sealed write into
+            // it waits on that log, refused once the device is unreachable.
+            _ if then.signs()
+                && !self.reached(at)
+                && written
+                    .as_ref()
+                    .is_some_and(|space| self.unordered.contains(&(at, space.clone()))) =>
+            {
+                Expect::Either {
+                    codes: UNHELD,
+                    rule: "docs/spec/fields/sealed.yaml, Unkeyed",
+                }
+            }
             // A locked device trusts no account until its own secret's proof arrives, so it
             // writes into no audience, a keyless one included, whose root it cannot tell from
             // one the deployment forged (docs/spec/fields/sealed.yaml, Rooted).
@@ -1586,6 +1639,11 @@ impl Rooms {
 
     /// The calls that settled since the last step.
     fn collect(&mut self) -> Result<(), String> {
+        for (at, peer) in self.world.peers.iter().enumerate().take(DEVICES) {
+            if peer.socket.is_some() {
+                self.attempts[at] = Attempt::Answered;
+            }
+        }
         for page in 0..self.pages.len() {
             for at in 0..DEVICES {
                 if self.shows(at, page) {
@@ -2318,6 +2376,7 @@ impl Rooms {
                     }
                     self.seated.push((at, space.clone()));
                     if seated == Value::Boolean(false) {
+                        self.unordered.push((at, space.clone()));
                         self.call(
                             at,
                             "spaces:seat",
@@ -3263,17 +3322,28 @@ impl Rooms {
                 // rows and revisions are its own; one to the account already signed in moves none.
                 if moved {
                     self.forget(at);
+                    // A role it asked and has not pushed stays queued in the partition it left
+                    // (docs/spec/sync/auth/partitions.yaml, Unpushed).
+                    self.asked[at] = None;
                     self.admissions[at] = Admission::Unadmitted;
                     // A call made as the account the store left settles as the one it stands in,
-                    // which holds none of the first's keys.
-                    for (_, _, _, excuse, _) in self
+                    // which holds none of the first's keys, or offline once a stop precedes that
+                    // account's admission.
+                    for (_, _, _, excuse, then) in self
                         .pending
                         .iter_mut()
                         .filter(|pending| own && pending.0 == at)
                     {
                         if matches!(excuse, Excuse::None) {
-                            *excuse =
-                                Excuse::Either(UNHELD, "docs/spec/runtime/kernel.yaml, Admitted");
+                            *excuse = match then {
+                                Then::Invited { .. } => {
+                                    Excuse::Either(UNINVITED, "docs/spec/sync/keys.yaml, Invited")
+                                }
+                                _ => Excuse::Either(
+                                    STOPPED,
+                                    "docs/spec/runtime/kernel.yaml, Admitted",
+                                ),
+                            };
                         }
                     }
                 }
