@@ -88,6 +88,8 @@ const PASTED: u32 = 64;
 const SPLIT_ROWS: f64 = 80.0;
 /// The keystrokes of a comment after its first.
 const BURST: usize = 3;
+/// The comments a thread's first page asks, the demo's (`demos/notes/lib/workspace.ts`, `PAGE`).
+const COMMENTS: f64 = 64.0;
 /// The sample pages of Alice's the world can open, with their blocks.
 const SAMPLES: usize = 2;
 /// Alice's second device, which signs in locked beside her first and Bob's.
@@ -144,6 +146,15 @@ pub(super) enum Act {
     /// into a held text) faster than the host renders, each naming the landing the host rendered
     /// before the create (docs/spec/fields/base.yaml, Landed).
     Comment {
+        at: usize,
+        page: usize,
+    },
+    /// `page`'s comments opened from its view (`comments:list`, a first page) where they are not,
+    /// else a keystroke into the first comment they list of device `at`'s account
+    /// (`comments:edit`, the body whole), as its box offers its author alone: after a store
+    /// emptied or rewound, a comment whose body the device does not hold (docs/spec/fields/log.yaml,
+    /// Unlanded).
+    Remark {
         at: usize,
         page: usize,
     },
@@ -518,6 +529,7 @@ impl Act {
             Self::Space { .. } => 28,
             Self::Paste { .. } => 29,
             Self::Comment { .. } => 30,
+            Self::Remark { .. } => 64,
             Self::Withhold { .. } => 31,
             Self::React { .. } => 32,
             Self::Role { .. } => 33,
@@ -632,6 +644,12 @@ enum Then {
     Seated,
     /// A comment's keystroke, held by **written** alone.
     Commented,
+    /// A keystroke into comment `comment` from `page`'s comments, which they list typed once quiet.
+    Remarked {
+        page: usize,
+        comment: String,
+        body: String,
+    },
     /// A reaction to the comment the deployment names `comment`, held by **lost** and **twice**
     /// alone.
     Reacted {
@@ -697,7 +715,12 @@ impl Then {
         self.signs()
             || matches!(
                 self,
-                Self::Space | Self::Left | Self::Seated | Self::Commented | Self::Shared { .. }
+                Self::Space
+                    | Self::Left
+                    | Self::Seated
+                    | Self::Commented
+                    | Self::Remarked { .. }
+                    | Self::Shared { .. }
             )
     }
 }
@@ -870,6 +893,15 @@ struct View {
     splits: Vec<(u32, [u32; 2])>,
     /// The keys of the blocks its last release listed.
     listed: BTreeSet<String>,
+    /// Its comments, once opened ([`Act::Remark`]).
+    thread: Option<Thread>,
+}
+
+/// A view's comments: their watch, and the body each comment's last keystroke from it typed.
+#[derive(Clone)]
+struct Thread {
+    watch: u32,
+    typed: BTreeMap<String, String>,
 }
 
 /// One level of a view, as its device released it: its rows in order, and whether its last page
@@ -1748,6 +1780,83 @@ impl Rooms {
             .cloned()
     }
 
+    /// `page`'s comments opened from device `at`'s view of it: their first page.
+    fn thread(&mut self, at: usize, page: usize) -> Result<(), String> {
+        let Some(id) = self.named(at, page) else {
+            return Ok(());
+        };
+        let watch = self.watches;
+        self.watches += 1;
+        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+        let provider = peer.provider;
+        peer.driven.drive(vec![CoreInput::Watch {
+            watch,
+            provider,
+            request: request(
+                CallKind::Query,
+                "comments:list",
+                &object(&[
+                    ("page", id),
+                    (
+                        "paginationOpts",
+                        object(&[
+                            ("numItems", Value::Float64(COMMENTS)),
+                            ("cursor", Value::Null),
+                        ]),
+                    ),
+                ]),
+            ),
+            hosted: true,
+        }])?;
+        if let Some(view) = self.pages[page].views[at].as_mut() {
+            view.thread = Some(Thread {
+                watch,
+                typed: BTreeMap::new(),
+            });
+        }
+        Ok(())
+    }
+
+    /// The comments watch `watch` of device `at` lists, each its id, author and body, empty where
+    /// it holds none.
+    fn comments(&self, at: usize, watch: u32) -> Vec<(String, String, String)> {
+        let Some(CoreAnswer::Returned { value }) = self.answer(at, watch) else {
+            return Vec::new();
+        };
+        let Ok(listed) = Value::decode(value) else {
+            return Vec::new();
+        };
+        let Some(Value::Array(rows)) = listed.get("page") else {
+            return Vec::new();
+        };
+        rows.iter()
+            .filter_map(|row| {
+                let text = |field: &str| match row.get(field) {
+                    Some(Value::String(text)) => Some(text.clone()),
+                    _ => None,
+                };
+                Some((
+                    text("_id")?,
+                    text("author")?,
+                    text("body").unwrap_or_default(),
+                ))
+            })
+            .collect()
+    }
+
+    /// The first comment of device `at`'s account its comments watch `watch` lists, which its
+    /// box lets it type into, by id with its body: none where it stands in another account.
+    fn remarkable(&self, at: usize, watch: u32) -> Option<(String, String)> {
+        let user = self.user(at)?;
+        if !self.own(at) {
+            return None;
+        }
+        self.comments(at, watch)
+            .into_iter()
+            .find(|(_, author, _)| author == user)
+            .map(|(id, _, body)| (id, body))
+    }
+
     /// No view's watch refused for its arguments (**argued**): the world asks what the demo's page
     /// view asks, so such a refusal is the world's request out of step with the demo, or the core
     /// refusing what its deployment admits, and the acts it offers from that view go unoffered.
@@ -2035,6 +2144,21 @@ impl Rooms {
                     *expelled = Some(space);
                 }
             }
+            Then::Remarked {
+                page,
+                comment,
+                body,
+            } => {
+                if let Some(thread) = self
+                    .pages
+                    .get_mut(page)
+                    .and_then(|made| made.views.get_mut(at))
+                    .and_then(Option::as_mut)
+                    .and_then(|view| view.thread.as_mut())
+                {
+                    thread.typed.insert(comment, body);
+                }
+            }
             Then::Intruded
             | Then::Dragged { .. }
             | Then::Seated
@@ -2101,6 +2225,7 @@ impl Rooms {
                 bounds: BTreeMap::from([(blocks, (Value::Null, Value::Null))]),
                 splits: Vec::new(),
                 listed: BTreeSet::new(),
+                thread: None,
             });
         }
         let space = self.place(page);
@@ -2874,6 +2999,35 @@ impl Rooms {
                         Then::Commented,
                     )?;
                 }
+            }
+            Act::Remark { at, page } => {
+                let thread = self.pages[page].views[at]
+                    .as_ref()
+                    .and_then(|view| view.thread.as_ref())
+                    .map(|thread| thread.watch);
+                let Some(watch) = thread else {
+                    self.thread(at, page)?;
+                    return Ok(());
+                };
+                let Some((comment, body)) = self.remarkable(at, watch) else {
+                    self.untaken(act, "its comments list none of its account");
+                    return Ok(());
+                };
+                let body = format!("{body}c");
+                self.call(
+                    at,
+                    "comments:edit",
+                    &object(&[
+                        ("id", Value::String(comment.clone())),
+                        ("body", Value::String(body.clone())),
+                    ]),
+                    self.trashed(page),
+                    Then::Remarked {
+                        page,
+                        comment,
+                        body,
+                    },
+                )?;
             }
             Act::Sample { at } => {
                 let Some((page, blocks)) = self.samples.pop() else {
@@ -4375,6 +4529,16 @@ impl Rooms {
             offered.push((Act::Title { at, page }, 1));
             offered.push((Act::Pin { at, page }, 1));
             offered.push((Act::Comment { at, page }, 1));
+            match made.views[at]
+                .as_ref()
+                .and_then(|view| view.thread.as_ref())
+            {
+                None => offered.push((Act::Remark { at, page }, 1)),
+                Some(thread) if self.remarkable(at, thread.watch).is_some() => {
+                    offered.push((Act::Remark { at, page }, 2));
+                }
+                Some(_) => {}
+            }
             if !made.pasted {
                 offered.push((Act::Paste { at, page }, 1));
             }
@@ -4918,6 +5082,27 @@ impl Rooms {
                             made.views[at].as_ref().map(|view| self.answer(at, view.get))
                         ),
                     ));
+                }
+            }
+        }
+        // docs/spec/fields/log.yaml, Unlanded: a keystroke into a comment lands, whether or not
+        // its device held the body it typed into.
+        for made in self.pages.iter().filter(|made| made.bin == Bin::Out) {
+            for (at, view) in made.views.iter().enumerate() {
+                let Some(thread) = view.as_ref().and_then(|view| view.thread.as_ref()) else {
+                    continue;
+                };
+                for (id, _, shown) in self.comments(at, thread.watch) {
+                    if let Some(typed) = thread.typed.get(&id)
+                        && *typed != shown
+                    {
+                        self.failed.push((
+                            "typed",
+                            format!(
+                                "device {at} lists comment {id} as {shown:?} once the world is quiet, its last keystroke typed {typed:?}"
+                            ),
+                        ));
+                    }
                 }
             }
         }

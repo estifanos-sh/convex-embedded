@@ -23,6 +23,14 @@ type Bound = {
   readonly op: "eq" | "gt" | "gte" | "lt" | "lte";
   readonly value: unknown;
 };
+/** An index position: each of the index's fields, `undefined` where a document lacks it. */
+type Key = readonly unknown[];
+/** Where a page cursor stands (Convex's opaque `continueCursor`): before the range, past a row, or
+ * past the range. */
+type Cursor =
+  | { readonly kind: "start" }
+  | { readonly kind: "after"; readonly key: Key }
+  | { readonly kind: "end" };
 
 /** The root component's path in a table's key: Convex's empty path, then its separator. */
 const ROOT = "/";
@@ -130,6 +138,8 @@ class Scan implements AsyncIterable<Doc> {
   #index = "by_creation_time";
   readonly #bounds: Bound[] = [];
   #desc = false;
+  /** The row a page resumes past (`paginate`). */
+  #after: Key | undefined;
 
   constructor(
     private readonly txn: Txn,
@@ -159,7 +169,7 @@ class Scan implements AsyncIterable<Doc> {
     this.txn.versions.counted.ranges += 1;
     this.txn.versions.meter("ranges", 1);
     this.txn.interval(
-      `${this.table}\0${this.#index}\0${JSON.stringify(this.#bounds, Scan.keyed)}\0${String(this.#desc)}`,
+      `${this.table}\0${this.#index}\0${JSON.stringify(this.#bounds, Scan.keyed)}\0${String(this.#desc)}\0${JSON.stringify(this.#after ?? null, Scan.keyed)}`,
     );
     const fields = this.txn.versions.fields(this.table, this.#index);
     const read: Read = {
@@ -171,8 +181,11 @@ class Scan implements AsyncIterable<Doc> {
       site: Versions.site(),
     };
     this.txn.reads.push(read);
-    const held = [...this.txn.table(this.table).values()].filter((doc) =>
-      Scan.within(doc, this.#bounds),
+    const after = this.#after;
+    const held = [...this.txn.table(this.table).values()].filter(
+      (doc) =>
+        Scan.within(doc, this.#bounds) &&
+        (after === undefined || Scan.past(fields, doc, after, this.#desc)),
     );
     held.sort((a, b) => Scan.compare(fields, a, b, this.#desc));
     let done = false;
@@ -225,6 +238,84 @@ class Scan implements AsyncIterable<Doc> {
       if (at !== 0) return desc ? -at : at;
     }
     return 0;
+  }
+
+  /** Whether `doc` stands past `key` in the scan's order. */
+  static past(this: void, fields: readonly string[], doc: Doc, key: Key, desc: boolean): boolean {
+    for (const [at, field] of fields.entries()) {
+      const each = order(Scan.field(doc, field), key[at]);
+      if (each !== 0) return desc ? each < 0 : each > 0;
+    }
+    return false;
+  }
+
+  /** A cursor's text: each key field as `[]` when absent, else `[its Convex JSON]`. */
+  static encode(this: void, cursor: Cursor): string {
+    return JSON.stringify(
+      cursor.kind === "after"
+        ? { after: cursor.key.map((field) => (field === undefined ? [] : [Value.json(field)])) }
+        : { [cursor.kind]: true },
+    );
+  }
+
+  static decode(this: void, text: string): Cursor | undefined {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== "object" || parsed === null) return undefined;
+    if ("start" in parsed) return { kind: "start" };
+    if ("end" in parsed) return { kind: "end" };
+    if (!("after" in parsed) || !Array.isArray(parsed.after)) return undefined;
+    const key: unknown[] = [];
+    for (const field of parsed.after) {
+      if (!Array.isArray(field)) return undefined;
+      key.push(field.length === 0 ? undefined : Value.convex(Value.decodeJson(field[0])));
+    }
+    return { kind: "after", key };
+  }
+
+  /**
+   * Convex's `paginate`: `numItems` rows past `cursor`, or, given `endCursor` as a reactive page's
+   * re-run is, every row through it, so the page keeps its bounds while rows come and go.
+   */
+  async paginate(options: {
+    numItems: number;
+    cursor: string | null;
+    endCursor?: string | null;
+  }): Promise<{ page: Doc[]; isDone: boolean; continueCursor: string }> {
+    const start: Cursor | undefined =
+      options.cursor === null ? { kind: "start" } : Scan.decode(options.cursor);
+    const end =
+      options.endCursor === undefined || options.endCursor === null
+        ? undefined
+        : Scan.decode(options.endCursor);
+    if (start === undefined || (options.endCursor && !end))
+      throw new EmbeddedInvariantError("oracle store: a cursor this store did not write");
+    const ended = Scan.encode({ kind: "end" });
+    if (start.kind === "end") return { page: [], isDone: true, continueCursor: ended };
+    this.#after = start.kind === "after" ? start.key : undefined;
+    const fields = this.txn.versions.fields(this.table, this.#index);
+    const page: Doc[] = [];
+    for await (const doc of this) {
+      const beyond =
+        end === undefined
+          ? page.length >= options.numItems
+          : end.kind === "after" && Scan.past(fields, doc, end.key, this.#desc);
+      if (beyond) {
+        const last = page.at(-1);
+        return {
+          page,
+          isDone: false,
+          continueCursor:
+            options.endCursor ??
+            Scan.encode(
+              last === undefined
+                ? start
+                : { kind: "after", key: fields.map((field) => Scan.field(last, field)) },
+            ),
+        };
+      }
+      page.push(doc);
+    }
+    return { page, isDone: true, continueCursor: options.endCursor ?? ended };
   }
 
   async first(): Promise<Doc | null> {
