@@ -56,14 +56,45 @@ struct Provider {
 struct Source {
     /// docs/spec/runtime/kernel.yaml, Admitted
     generation: u32,
-    named: bool,
-    /// docs/spec/runtime/kernel.yaml, Admitted
-    subject: Option<Subject>,
-    refused: bool,
+    named: Named,
     /// docs/spec/runtime/kernel.yaml, Admitted
     accepted: Option<String>,
-    /// docs/spec/runtime/kernel.yaml, Admitted
-    reported: Option<bool>,
+}
+
+/// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/sync/auth/switch.yaml, Refused
+#[derive(Default)]
+enum Named {
+    #[default]
+    Unnamed,
+    Named {
+        /// docs/spec/runtime/kernel.yaml, Admitted
+        subject: Option<Subject>,
+        refused: bool,
+        /// docs/spec/runtime/kernel.yaml, Admitted
+        reported: Option<bool>,
+    },
+}
+
+impl Named {
+    const fn subject(&self) -> Option<&Subject> {
+        match self {
+            Self::Named {
+                subject: Some(subject),
+                ..
+            } => Some(subject),
+            _ => None,
+        }
+    }
+
+    const fn refused(&self) -> bool {
+        matches!(self, Self::Named { refused: true, .. })
+    }
+
+    fn refuse(&mut self) {
+        if let Self::Named { refused, .. } = self {
+            *refused = true;
+        }
+    }
 }
 
 impl Provider {
@@ -73,15 +104,15 @@ impl Provider {
             return true;
         }
         match identity {
-            None => !self.source.named || self.source.refused,
-            Some(identity) => {
-                self.source.named
-                    && self
-                        .source
-                        .subject
-                        .as_ref()
-                        .is_some_and(|subject| subject.names(identity))
-            }
+            None => match &self.source.named {
+                Named::Unnamed => true,
+                Named::Named { refused, .. } => *refused,
+            },
+            Some(identity) => self
+                .source
+                .named
+                .subject()
+                .is_some_and(|subject| subject.names(identity)),
         }
     }
 }
@@ -160,7 +191,15 @@ impl Identity {
         let entry = self.providers.get_mut(&provider)?;
         entry.source = Source {
             generation: generation.unwrap_or_else(|| entry.source.generation.wrapping_add(1)),
-            named: source,
+            named: if source {
+                Named::Named {
+                    subject: None,
+                    refused: false,
+                    reported: None,
+                }
+            } else {
+                Named::Unnamed
+            },
             ..Source::default()
         };
         let next = if source {
@@ -271,15 +310,19 @@ impl Identity {
                     .map_or(State::Awaited, |op| State::Asked { op, forced: true });
             }
             Ok(None) => {
-                entry.source.refused = true;
+                entry.source.named.refuse();
                 enter_state(&mut self.signing, provider, entry, State::SignedOut);
             }
             Ok(Some(token)) => {
-                entry.source.subject = Subject::of(&token);
+                if let Named::Named { subject, .. } = &mut entry.source.named {
+                    *subject = Subject::of(&token);
+                }
                 self.judge(provider, deployed, stage);
             }
             Err(_) => {
-                entry.source.subject = None;
+                if let Named::Named { subject, .. } = &mut entry.source.named {
+                    *subject = None;
+                }
                 self.judge(provider, deployed, stage);
             }
         }
@@ -298,8 +341,8 @@ impl Identity {
             .is_some_and(|identity| {
                 entry
                     .source
-                    .subject
-                    .as_ref()
+                    .named
+                    .subject()
                     .is_some_and(|subject| subject.names(identity))
             });
         if named {
@@ -340,8 +383,8 @@ impl Identity {
                 .is_some_and(|entry| entry.source.generation == *generation)
         });
         if let Some(entry) = session.and_then(|(provider, _)| self.providers.get_mut(&provider)) {
-            if accepted.identity.is_none() && entry.source.named {
-                entry.source.refused = true;
+            if accepted.identity.is_none() {
+                entry.source.named.refuse();
             }
             entry.source.accepted = Some(accepted.identity_key.clone());
         }
@@ -380,9 +423,9 @@ impl Identity {
 
     /// docs/spec/sync/auth/switch.yaml, Refused
     pub(crate) fn refuses(&self, (provider, generation): (u32, u32)) -> bool {
-        self.providers
-            .get(&provider)
-            .is_some_and(|entry| entry.source.generation == generation && entry.source.refused)
+        self.providers.get(&provider).is_some_and(|entry| {
+            entry.source.generation == generation && entry.source.named.refused()
+        })
     }
 
     /// docs/spec/sync/auth/switch.yaml, Refused
@@ -506,8 +549,10 @@ impl Identity {
         let Some(entry) = self.providers.get_mut(&provider) else {
             return;
         };
-        if entry.source.named && entry.source.reported != Some(authenticated) {
-            entry.source.reported = Some(authenticated);
+        if let Named::Named { reported, .. } = &mut entry.source.named
+            && *reported != Some(authenticated)
+        {
+            *reported = Some(authenticated);
             stage.outbox.effect(&CoreEffect::Identity {
                 provider,
                 authenticated,
