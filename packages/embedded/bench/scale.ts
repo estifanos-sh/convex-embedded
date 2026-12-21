@@ -1061,8 +1061,11 @@ const split = (event: Record<string, unknown>): Record<string, number> => {
  * While a web space grows (its bulk fill and its seed, plain Convex's list held beside the demo's):
  * each side's runs, the documents they read and the most one run read, and the runs that failed.
  * The held page splits as plain Convex's hook does (queries/pagination.yaml, Halves), so red where
- * one pull run reads more than twice what plain's most expensive run does, or any fails; and red
- * where any pull redacted an error, which reaches the app as an untyped `Server Error`.
+ * one pull run reads more than twice what plain's most expensive run does, or any fails; red where,
+ * between one fill and the next, the held list's most expensive page read is more than twice
+ * plain's, or the first held read after the first fill reads less than half of plain's, which
+ * Convex's journal pins to the fill (queries/pagination.yaml, Journal); and red where any pull
+ * redacted an error, which reaches the app as an untyped `Server Error`.
  */
 /** A device's pull: `embedded:pull`, or a page's read (docs/spec/sync/pages.yaml, Transport). */
 const pulled = (name: string | undefined): boolean =>
@@ -1125,6 +1128,66 @@ const grownRows = (events: readonly Record<string, unknown>[]): void => {
       ...(held.failed > 0 || over
         ? {
             red: `${held.failed} pulls failed, the most one read ${held.most} where plain's read ${plain.most}`,
+          }
+        : {}),
+    });
+    const fills = events
+      .filter(
+        (event) =>
+          event.identifier === "samples:filled" &&
+          typeof event.timestamp === "number" &&
+          grown.some(
+            (window) =>
+              typeof event.timestamp === "number" &&
+              window.first <= event.timestamp &&
+              event.timestamp <= window.last,
+          ),
+      )
+      .map((event) => Number(event.timestamp))
+      .sort((a, b) => a - b);
+    const reads = (name: string, from: number, to: number): number[] =>
+      events
+        .filter(
+          (event) =>
+            event.identifier === name &&
+            typeof event.timestamp === "number" &&
+            from <= event.timestamp &&
+            event.timestamp < to,
+        )
+        .map((event) => {
+          const usage = record(event.usageStats);
+          return Number(usage?.databaseReadDocuments ?? 0);
+        });
+    const last = Math.max(0, ...grown.map((window) => window.last + 5));
+    const perFill = fills.map((at, index) => {
+      const to = fills[index + 1] ?? last;
+      return {
+        held: Math.max(0, ...reads("_embedded/read/pages:list", at, to)),
+        plain: Math.max(0, ...reads("plain:list", at, to)),
+      };
+    });
+    const overFills = perFill.filter(({ held, plain }) => plain > 0 && held > 2 * plain).length;
+    const worst = Math.max(0, ...perFill.map(({ held }) => held));
+    const first = fills[0];
+    const firstHeld =
+      first === undefined ? 0 : (reads("_embedded/read/pages:list", first, last)[0] ?? 0);
+    const firstPlain = first === undefined ? 0 : (reads("plain:list", first, last)[0] ?? 0);
+    const unpinned = 2 * firstHeld < firstPlain;
+    report({
+      axis: "web",
+      size: Number(size),
+      operation: "grow: each fill's held page reads beside plain Convex's, the first fill answered",
+      counted: {
+        fills: fills.length,
+        fillsOver: overFills,
+        heldMost: worst,
+        plainMost: Math.max(0, ...perFill.map(({ plain }) => plain)),
+        firstHeld,
+        firstPlain,
+      },
+      ...(overFills > 0 || unpinned
+        ? {
+            red: `${overFills} of ${fills.length} fills read a held page past twice plain's (most ${worst}); the first fill's first held read ${firstHeld} where plain's read ${firstPlain}`,
           }
         : {}),
     });
