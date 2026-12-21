@@ -655,6 +655,24 @@ impl Watches {
         for watch in std::mem::take(&mut self.hosts.moved) {
             self.keep(watch, None);
         }
+        // docs/spec/queries/watches.yaml, Upgraded
+        if !self.hosts.results.is_empty() {
+            let withheld: Vec<Watch> = self
+                .watched
+                .iter()
+                .filter(|(_, entry)| {
+                    entry
+                        .view
+                        .retained
+                        .as_ref()
+                        .is_some_and(|kept| kept.withheld)
+                })
+                .map(|(watch, _)| *watch)
+                .collect();
+            for watch in withheld {
+                self.keep(watch, None);
+            }
+        }
         let results = std::mem::take(&mut self.hosts.results);
         let refused = std::mem::take(&mut self.hosts.refused);
         if self.hosts.scoped.is_empty() {

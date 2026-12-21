@@ -204,9 +204,11 @@ Upgraded:
     the store, dormant pages included, is the device's whole truth, so a row it holds is returned,
     as it is online for a run that read a refused write's revision (mutations/revisions.yaml, Own).
     Its last such page dropped and the row released, the result is withheld again at its next run.
-    Whether it is withheld is asked at each run, one probe of a row's memberships for each row it
-    stands on, and a second of a read row no counted page returns, ending at the first such row
-    (principles.Cost).
+    Whether it is withheld is asked at each run, the read rows first, before the run's own scope has
+    landed or any copy is kept, so no local answer (a write's own run, a half split from its
+    parent) shows a row only dormant pages list: until the deployment's copy lands it loads. It
+    costs one probe of a row's memberships for each row it stands on, and a second of a read row no
+    counted page returns, ending at the first such row (principles.Cost).
   from:
     [
       sync/pages.Held,

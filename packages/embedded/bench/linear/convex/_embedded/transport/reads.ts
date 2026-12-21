@@ -18,8 +18,11 @@ const $transports = new Transports($app, "reads").register([
   "heavy",
   "insert",
   "listed",
+  "paged",
   "remove",
+  "row",
   "shift",
+  "under",
   "view",
 ]);
 
@@ -34,8 +37,11 @@ export const {
   heavy,
   insert,
   listed,
+  paged,
   remove,
+  row,
   shift,
+  under,
   view,
 } = $transports;
 

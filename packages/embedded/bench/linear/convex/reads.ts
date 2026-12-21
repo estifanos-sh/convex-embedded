@@ -134,6 +134,34 @@ export const listed = replicated.query({
       .take(16),
 });
 
+/** Row `id` as stored. */
+export const row = replicated.query({
+  args: { id: v.id("reads") },
+  handler: async (ctx, { id }) => await ctx.db.get(id),
+});
+
+/** The rows of `run` below `n` 10, which a row shifted to 10 or past leaves. */
+export const under = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run).lt("n", 10))
+      .collect(),
+});
+
+/** The first page of `run`'s rows below `n` 10, returned as the page's array and not its result. */
+export const paged = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    (
+      await ctx.db
+        .query("reads")
+        .withIndex("by_run", (q) => q.eq("run", run).lt("n", 10))
+        .paginate({ cursor: null, numItems: 16 })
+    ).page,
+});
+
 /** Refused while row `n` of `run` exists; its write moving the row away lifts the refusal. */
 export const blocked = replicated.query({
   args: { run: v.string(), n: v.number() },

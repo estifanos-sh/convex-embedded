@@ -46,7 +46,9 @@ fn probed(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let awake = |_: &str| true;
     let mut withheld = false;
     let counted = storage::operated(&mut || {
-        withheld = store.result().withheld("unwatched", &read, Some(&awake))?;
+        withheld = store
+            .result()
+            .withheld(Some("unwatched"), &read, Some(&awake))?;
         Ok(())
     })?;
     if withheld {

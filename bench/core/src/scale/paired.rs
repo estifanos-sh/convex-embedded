@@ -21,6 +21,7 @@ use super::heavy::Socket;
 pub(super) mod answers;
 pub(super) mod closed;
 pub(super) mod created;
+pub(super) mod dormant;
 pub(super) mod followed;
 pub(super) mod left;
 pub(super) mod looked;
@@ -423,6 +424,24 @@ struct World {
 }
 
 impl World {
+    /// A world of no device over the deployment `program` plays.
+    fn open(program: &str) -> Result<Self, String> {
+        Ok(Self {
+            socket: Socket::open(program)?,
+            peers: Vec::new(),
+            links: BTreeMap::new(),
+            dialers: BTreeSet::new(),
+            next: 1,
+            dials: 0,
+            dialed: BTreeMap::new(),
+            unlinked: 0,
+            transmitted: 0,
+            keyed: (0, 0),
+            sent: BTreeMap::new(),
+            late: None,
+        })
+    }
+
     /// Every device's turn until none asks anything: its socket answered while online, its host
     /// effects performed, each other online device handed the commits that moved its queries.
     fn settle(&mut self) -> Result<(), String> {

@@ -13,7 +13,10 @@ const $reads = new Transports($app, "reads").reads([
   "gated",
   "heavy",
   "listed",
+  "paged",
+  "row",
+  "under",
   "view",
 ]);
 
-export const { all, blocked, gated, heavy, listed, view } = $reads;
+export const { all, blocked, gated, heavy, listed, paged, row, under, view } = $reads;

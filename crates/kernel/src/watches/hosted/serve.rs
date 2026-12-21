@@ -129,19 +129,6 @@ impl Watches {
     ) -> Result<bool, StorageError> {
         let online = self.online();
         let spans = (!online).then_some(self.hosts.turns);
-        if !self.current(key) {
-            return Ok(false);
-        }
-        let Some(entry) = self.watched.get_mut(&watch) else {
-            return Ok(false);
-        };
-        let view = &mut entry.view;
-        if !kept(step, view, key, spans)? {
-            return Ok(false);
-        }
-        let Some(kept) = view.retained.as_mut() else {
-            return Ok(false);
-        };
         let awake = |page: &str| lens.client.is_some_and(|client| client.awake(page));
         let live: Option<&dyn Fn(&str) -> bool> = (online && !archived).then_some(&awake);
         let read: Vec<(&str, &str)> = if live.is_some() && lens.client.is_some() {
@@ -154,7 +141,21 @@ impl Watches {
         } else {
             Vec::new()
         };
-        kept.withheld = step.result().withheld(&kept.entry.key, &read, live)?;
+        let unreturned = !read.is_empty() && step.result().withheld(None, &read, live)?;
+        if !self.current(key) {
+            return Ok(unreturned);
+        }
+        let Some(entry) = self.watched.get_mut(&watch) else {
+            return Ok(unreturned);
+        };
+        let view = &mut entry.view;
+        if !kept(step, view, key, spans)? {
+            return Ok(unreturned);
+        }
+        let Some(kept) = view.retained.as_mut() else {
+            return Ok(unreturned);
+        };
+        kept.withheld = unreturned || step.result().withheld(Some(&kept.entry.key), &[], live)?;
         if !kept.withheld {
             return Ok(false);
         }

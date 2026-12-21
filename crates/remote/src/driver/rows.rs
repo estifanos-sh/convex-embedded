@@ -1434,9 +1434,14 @@ impl RowsLane {
         }
     }
 
+    /// docs/spec/sync/pages.yaml, `CatchUp`
     pub(crate) fn awake(&self, key: &str) -> bool {
         Self::page_id(key).is_some_and(|page_id| {
-            self.pages.contains_key(page_id) && !self.dormant.contains(page_id)
+            !self.dormant.contains(page_id)
+                && self
+                    .pages
+                    .get(page_id)
+                    .is_some_and(|page| page.currency.current())
         })
     }
 

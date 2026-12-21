@@ -21,6 +21,9 @@
 //!   and 1,000 (`paired/spaced.rs`).
 //! - `answers <pack> <socket> [dir]`: the component calls and documents a held page's answer of
 //!   plain rows makes, untouched and rendered by its account scope (`paired/answers.rs`).
+//! - `dormant <pack> <socket> [dir]`: a reopened query's answers while a row it reads is held only
+//!   by a dormant page or a page roused and not yet answered, and a page array's answer
+//!   (`paired/dormant.rs`).
 //! - `pushed <pack> <socket> [dir]`: what one keystroke's push costs the deployment at queue depths
 //!   1, 19 and 1,000: its component calls, documents and write conflicts (`pushed.rs`).
 //! - `queried <pack> <socket> [dir]`: the query-set frames an online keystroke into a held note
@@ -232,6 +235,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("left") => paired::left::run(&args[1..]),
         Some("parked") => paired::parked::run(&args[1..]),
         Some("closed") => paired::closed::run(&args[1..]),
+        Some("dormant") => paired::dormant::run(&args[1..]),
         Some("reopened") => paired::reopened::run(&args[1..]),
         Some("looked") => paired::looked::run(&args[1..]),
         Some("pushed") => pushed::run(&args[1..]),

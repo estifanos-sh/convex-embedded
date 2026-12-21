@@ -92,6 +92,9 @@ impl Watches {
         (taken, client): (bool, Option<&Client>),
         past: Vec<String>,
     ) -> Option<()> {
+        if !matches!(fields.field("continueCursor"), Some(Value::String(_))) {
+            return Some(());
+        }
         let [read] = reads.pages.as_slice() else {
             if !reads.pages.is_empty() {
                 return None;
@@ -107,9 +110,6 @@ impl Watches {
             }
             return Some(());
         };
-        if !matches!(fields.field("continueCursor"), Some(Value::String(_))) {
-            return None;
-        }
         // docs/spec/queries/pagination.yaml, Position
         let asked = self.watched.get(&watch).and_then(|entry| {
             let end = &entry.view.end.as_ref()?.1;
