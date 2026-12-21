@@ -243,6 +243,11 @@ impl Driven {
         self.core.corrupted();
     }
 
+    /// The store's next durable sync fails, as a disk that cannot flush answers.
+    pub(super) fn unsynced(&self) {
+        self.core.unsynced();
+    }
+
     /// As [`Self::relaunch_between`], the core ended with no close, as a host's crash or a power
     /// cut ends it, so its store keeps its marker (docs/spec/storage/durability.md, Marker).
     pub(super) fn relaunch_crashed(self, online: bool) -> Result<Self, String> {

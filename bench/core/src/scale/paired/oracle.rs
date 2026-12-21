@@ -425,6 +425,12 @@ pub(super) enum Act {
     Unslot {
         at: usize,
     },
+    /// Device `at`'s store's durable sync fails, as a disk that cannot flush: the instance ends,
+    /// the call it held answers indeterminate, and the core reopens the same log in place, which
+    /// decides whether its commits landed (docs/spec/storage/end.md, Sync, Reopen).
+    Unsync {
+        at: usize,
+    },
     /// `page` pinned or unpinned from its open view (`local/pins:toggle`): a row of a local table,
     /// which only device `at`'s store holds (docs/spec/runtime/local.yaml, Device).
     Pin {
@@ -464,7 +470,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 64;
+    pub(super) const KINDS: usize = 66;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -533,6 +539,7 @@ impl Act {
             Self::Retire { .. } => 61,
             Self::Drag { .. } => 62,
             Self::Late { .. } => 63,
+            Self::Unsync { .. } => 65,
         }
     }
 }
@@ -753,6 +760,11 @@ enum Refused {
 
 const UNHELD: &[Refused] = &[Refused::Code("EMBEDDED_UNHELD")];
 const THROWN: &[Refused] = &[Refused::Thrown];
+const ENDED: &[Refused] = &[
+    Refused::Code("EMBEDDED_COMMIT_INDETERMINATE"),
+    Refused::Code("EMBEDDED_HOSTED_INDETERMINATE"),
+    Refused::Code("EMBEDDED_STORE_ENDED"),
+];
 const UNSLOTTED: &[Refused] = &[
     Refused::Code("EMBEDDED_UNHELD"),
     Refused::Code("EMBEDDED_STORAGE"),
@@ -883,6 +895,9 @@ pub(super) struct Rooms {
     /// Whether each device's keys load, or it is a device its account's log does not name.
     locks: [Lock; DEVICES],
     keychains: [Keychain; DEVICES],
+    /// The calls each device had not answered when its store's durable sync failed
+    /// ([`Act::Unsync`]), each `(device, call)` until it settles.
+    unsynced: std::collections::BTreeSet<(usize, u32)>,
     /// Whether each device's host keeps replication started.
     replication: [Replication; DEVICES],
     /// Each comment [`Act::React`] reacted to, by the deployment's id: the count the deployment
@@ -1002,6 +1017,7 @@ impl Rooms {
             backed: [false; DEVICES],
             locks: std::array::from_fn(|at| if at == SECOND { Lock::New } else { Lock::Open }),
             keychains: [Keychain::Read; DEVICES],
+            unsynced: std::collections::BTreeSet::new(),
             replication: [Replication::Started; DEVICES],
             reacted: std::collections::BTreeMap::new(),
             visited: std::collections::BTreeMap::new(),
@@ -1257,7 +1273,7 @@ impl Rooms {
             (false, false) => Excuse::None,
         };
         if let Some(answer) = peer.driven.settled(call) {
-            return self.answered(at, name, answer, excuse, then);
+            return self.answered((at, call), name, answer, excuse, then);
         }
         self.pending.push((at, call, name.to_owned(), excuse, then));
         Ok(None)
@@ -1267,16 +1283,26 @@ impl Rooms {
     /// where it returned: what it returned.
     fn answered(
         &mut self,
-        at: usize,
+        (at, call): (usize, u32),
         name: &str,
         answer: CoreAnswer,
         excuse: Excuse,
         then: Then,
     ) -> Result<Option<Value>, String> {
-        let expect = match excuse {
-            Excuse::Either(codes, rule) => Expect::Either { codes, rule },
-            Excuse::Taken => self.expect(at, &then, true),
-            Excuse::None | Excuse::Unadmitted => self.expect(at, &then, self.taken(&then)),
+        // An instance a failed sync ended answers the call it held indeterminate and every other
+        // it had not answered ended (docs/spec/storage/end.md, Sync; runtime/kernel.yaml,
+        // Reopened).
+        let expect = if self.unsynced.remove(&(at, call)) {
+            Expect::Either {
+                codes: ENDED,
+                rule: "docs/spec/storage/end.md, Sync",
+            }
+        } else {
+            match excuse {
+                Excuse::Either(codes, rule) => Expect::Either { codes, rule },
+                Excuse::Taken => self.expect(at, &then, true),
+                Excuse::None | Excuse::Unadmitted => self.expect(at, &then, self.taken(&then)),
+            }
         };
         let failure = match answer {
             CoreAnswer::Returned { value } => {
@@ -1501,7 +1527,7 @@ impl Rooms {
                 .and_then(|peer| peer.driven.settled(call));
             match settled {
                 Some(answer) => {
-                    self.answered(at, &name, answer, excuse, then)?;
+                    self.answered((at, call), &name, answer, excuse, then)?;
                 }
                 None => self.pending.push((at, call, name, excuse, then)),
             }
@@ -2543,6 +2569,7 @@ impl Rooms {
             Act::Unslot { at } => Some((at, "unslotted")),
             Act::Empty { at } => Some((at, "emptied")),
             Act::Corrupt { at } => Some((at, "corrupt")),
+            Act::Unsync { at } => Some((at, "unsynced")),
             Act::Expire { at } => Some((at, "expired")),
             Act::Signout { at } => Some((at, "signout")),
             Act::Backup { at } => Some((at, "backup")),
@@ -3307,9 +3334,19 @@ impl Rooms {
                     .unbound += 1;
             }
             Act::Idle { at } => self.idle(at),
-            Act::Corrupt { at } => {
+            Act::Corrupt { at } | Act::Unsync { at } => {
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
-                peer.driven.corrupted();
+                if matches!(act, Act::Unsync { .. }) {
+                    self.unsynced.extend(
+                        self.pending
+                            .iter()
+                            .filter(|(device, ..)| *device == at)
+                            .map(|(_, call, ..)| (at, *call)),
+                    );
+                    peer.driven.unsynced();
+                } else {
+                    peer.driven.corrupted();
+                }
                 peer.driven.drive(Vec::new())?;
                 // A store ended for good: its host reports the runtime failed and the app
                 // relaunches (docs/spec/runtime/calls.yaml, Ended; docs/spec/storage/end.md, Corrupt).
@@ -3464,6 +3501,7 @@ impl Rooms {
                     }
                 }
                 self.pending.retain(|(device, ..)| *device != at);
+                self.unsynced.retain(|(device, _)| *device != at);
                 self.joining.retain(|(device, ..)| *device != at);
                 self.tabs[at] = None;
                 let open: Vec<usize> = (0..self.pages.len())
@@ -4010,6 +4048,7 @@ impl Rooms {
             choices.push((Act::Idle { at }, 1));
         }
         choices.push((Act::Corrupt { at }, 1));
+        choices.push((Act::Unsync { at }, 1));
         choices.push((Act::Expire { at }, 1));
         choices.push((Act::Signout { at }, 1));
         choices.push((Act::Unslot { at }, 1));

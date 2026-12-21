@@ -74,14 +74,15 @@ fn class(check: &str, found: &str) -> String {
 /// favour that run, where one draw over every kind at once almost never makes it.
 struct Plan {
     length: u32,
-    swarm: u64,
+    swarm: u128,
     pairs: Vec<u32>,
 }
 
 impl Plan {
     fn new(tape: &mut Tape) -> Self {
         let length = 1 + u32::try_from(tape.next() % u64::from(STEPS)).unwrap_or(0);
-        let swarm = tape.next() | 1 << Act::Quiet.kind();
+        let swarm =
+            u128::from(tape.next()) << 64 | u128::from(tape.next()) | 1 << Act::Quiet.kind();
         let pairs = (0..Act::KINDS * Act::KINDS)
             .map(|_| 1 << (tape.next() % 4))
             .collect();
