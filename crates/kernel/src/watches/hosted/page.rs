@@ -199,7 +199,7 @@ impl Watches {
     /// docs/spec/runtime/dispatch.yaml, Served; docs/spec/queries/watches.yaml, Unsettled
     pub(in super::super) fn waits(&self, watch: Watch) -> bool {
         self.watched.get(&watch).is_some_and(|entry| {
-            !matches!(entry.view.last, Last::Value(_))
+            !matches!(entry.view.last, Last::Value { .. })
                 || entry.view.ran == Ran::Held
                 || entry
                     .view

@@ -176,8 +176,8 @@ impl Watches {
                         .is_some_and(|described| described.held.is_some())
                 })
                 .is_some_and(|entry| match entry.view.last {
-                    Last::Value(_) => true,
-                    Last::Error(_) => entry.view.connected,
+                    Last::Value { .. } => true,
+                    Last::Error { connected, .. } => connected,
                     Last::None | Last::Unloaded => false,
                 })
     }
@@ -206,26 +206,33 @@ impl Watches {
         if online && entry.view.offline() && matches!(shown, Shown::Unloaded) {
             return None;
         }
-        entry.view.connected = online;
         let (last, answer) = match shown {
             Shown::Unloaded | Shown::Kept => (Last::Unloaded, None),
             Shown::Value(bytes) => (
-                Last::Value(Domain::VALUE.hash(&bytes)),
+                Last::Value {
+                    digest: Domain::VALUE.hash(&bytes),
+                    connected: online,
+                },
                 Some(binding::CoreAnswer::Returned { value: bytes }),
             ),
             Shown::Error(answer) => {
                 let mut encoded = binding::Writer::default();
                 answer.encode(&mut encoded);
                 (
-                    Last::Error(Domain::VALUE.hash(&encoded.finish())),
+                    Last::Error {
+                        digest: Domain::VALUE.hash(&encoded.finish()),
+                        connected: online,
+                    },
                     Some(answer),
                 )
             }
         };
-        if entry.view.last == last {
-            return None;
-        }
+        let same = match (entry.view.last, last) {
+            (Last::Value { digest: was, .. }, Last::Value { digest: now, .. })
+            | (Last::Error { digest: was, .. }, Last::Error { digest: now, .. }) => was == now,
+            (was, now) => was == now,
+        };
         entry.view.last = last;
-        Some((at, answer))
+        (!same).then_some((at, answer))
     }
 }

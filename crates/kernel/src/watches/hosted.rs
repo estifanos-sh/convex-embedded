@@ -85,8 +85,16 @@ enum Last {
     #[default]
     None,
     Unloaded,
-    Value(Digest),
-    Error(Digest),
+    /// docs/spec/queries/watches.yaml, Reconnected, Holds
+    Value {
+        digest: Digest,
+        connected: bool,
+    },
+    /// docs/spec/queries/watches.yaml, Reconnected, Holds
+    Error {
+        digest: Digest,
+        connected: bool,
+    },
 }
 
 /// docs/spec/runtime/dispatch.yaml, Served; docs/spec/queries/watches.yaml, Holds
@@ -135,8 +143,6 @@ pub(super) struct View {
     /// docs/spec/runtime/dispatch.yaml, Served
     healing: bool,
     last: Last,
-    /// docs/spec/runtime/dispatch.yaml, Served; docs/spec/queries/watches.yaml, Reconnected, Holds
-    connected: bool,
     ran: Ran,
     /// docs/spec/runtime/dispatch.yaml, Pinned
     pub(super) ends: crate::handlers::Ends,
@@ -223,7 +229,6 @@ impl View {
             faulted: None,
             healing: false,
             last: Last::None,
-            connected: false,
             ran: Ran::Answered,
             ends: crate::handlers::Ends::Unpinned,
             seam,
@@ -283,7 +288,13 @@ impl View {
 
     /// docs/spec/queries/watches.yaml, Reconnected
     const fn offline(&self) -> bool {
-        !self.connected && matches!(self.last, Last::Value(_))
+        matches!(
+            self.last,
+            Last::Value {
+                connected: false,
+                ..
+            }
+        )
     }
 
     pub(super) fn unnamed(&mut self) -> Vec<Arc<str>> {

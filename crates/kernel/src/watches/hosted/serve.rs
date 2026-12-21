@@ -467,7 +467,7 @@ impl Watches {
                     && self
                         .watched
                         .get(&watch)
-                        .is_some_and(|entry| matches!(entry.view.last, Last::Value(_))) =>
+                        .is_some_and(|entry| matches!(entry.view.last, Last::Value { .. })) =>
                 {
                     Served::Kept
                 }
