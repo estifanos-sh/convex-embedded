@@ -4273,6 +4273,7 @@ impl Rooms {
             Act::Gather => {
                 self.withheld = Default::default();
                 for at in 0..DEVICES {
+                    self.world.foreground(at)?;
                     if !self.online(at) {
                         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                         peer.online = true;
