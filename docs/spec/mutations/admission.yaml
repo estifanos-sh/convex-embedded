@@ -152,7 +152,12 @@ Resend:
     sent: a replay is answered from the receipt its seed holds, as a stub and Asked are, and one at
     an unfiled counter runs as any record, one whose receipt holds another seed,
     another record, `taken` (sync/reclaim.yaml, Taken), and one at or below the acknowledged
-    counter `acked`, which retired its receipt, `acked`. A held field's minted rows are no part
+    counter `acked`, which retired its receipt, `acked`. The deployment takes the `replayed` mark
+    as the push states it, for no push names which of its root's writers its store retired (a
+    recovered store's newest writer may have pushed nothing yet), and a false mark gains nothing:
+    it only answers a counter its writer already filed, from that counter's own receipt and under
+    the seed that receipt holds, so it never runs a record, never answers another call's receipt,
+    and never reaches past the writer the push is bound to (Bound). A held field's minted rows are no part
     of the claim; one resent with rows minted again is answered as Reminted says. A writer keeps its receipts in pages by counter range, each within Convex's 1,024 fields and 1 MiB a document, beside its admission naming its next counter: each call patches the page of its record's counter with its outcome and the admission with the next (sync/push.yaml, Behind), and a resend of a filed counter is answered from that page, so a writer's documents grow only with the receipts `acked` has not covered, which leave as it covers them (Retired), never with the records it pushed (principles.Cost). A receipt keeps its
     inserted rows as one string, each insert's hosted id at its ordinal's place joined by `,`, and
     no verdict of a collaborative field, which the settle decides and the push never answers
