@@ -40,6 +40,7 @@ import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
 import type { Homes, Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Echo, Watch } from "../../../../docs/spec/sync/pages.yaml";
+import type { Looked } from "../../../../docs/spec/fields/sealed.yaml";
 import type {
   Collected,
   Hold,
@@ -78,6 +79,11 @@ const pullRequestValidator = () =>
     v.object({
       kind: v.literal("resolve"),
       rows: v.array(v.object({ table: v.string(), lineage: v.string() })),
+    }),
+    /** {@link Looked} */
+    v.object({
+      kind: v.literal("lookup"),
+      rows: v.array(v.object({ table: v.string(), rowId: v.string() })),
     }),
     /** {@link Owed}, {@link Hold} */
     v.object({
@@ -165,6 +171,8 @@ const pullReturnsValidator = () =>
     }),
     v.object({ contracts: v.record(v.string(), v.string()), release: v.string() }),
     v.object({ named: v.array(v.union(v.string(), v.null())) }),
+    /** {@link Looked} */
+    v.object({ looked: v.array(v.union(v.string(), v.null())) }),
     /** {@link Members} */
     v.object({
       principal: v.union(v.string(), v.null()),
@@ -222,6 +230,37 @@ export class Pull {
       },
       handler: async (ctx, { request }) => await this.read(ctx, request),
     });
+  }
+
+  /** {@link Looked} */
+  private async lookup(
+    ctx: GenericQueryCtx<GenericDataModel>,
+    rows: readonly { table: string; rowId: string }[],
+  ): Promise<{ looked: (string | null)[] }> {
+    const principal = await Principal.open(ctx);
+    const held = await Promise.all(
+      rows.map(async ({ table, rowId }) => {
+        const id = ctx.db.normalizeId(table, rowId);
+        return id !== null && (await ctx.db.get(id)) !== null;
+      }),
+    );
+    if (principal === undefined) return { looked: rows.map(() => null) };
+    const { component } = this.installation;
+    const lineages = await ctx.runQuery(component.fields.lineages, {
+      rows: rows.map(({ table, rowId }) => ({ table, id: rowId })),
+    });
+    return {
+      looked: await Promise.all(
+        rows.map(async ({ table, rowId }, at) => {
+          if (held[at] !== true) return null;
+          const seated = await ctx.runQuery(component.keyrings.find, {
+            principal: principal.name,
+            name: { table, row: rowId },
+          });
+          return seated.length === 0 ? null : (lineages[at] ?? null);
+        }),
+      ),
+    };
   }
 
   /** {@link Refused} */
@@ -318,6 +357,7 @@ export class Pull {
       };
     }
     if (args.kind === "follow") return await this.follow(ctx, args);
+    if (args.kind === "lookup") return await this.lookup(ctx, args.rows);
     if (args.kind === "status") {
       if (ReplicaWriter.decode(args.writer) === undefined)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a status read names no replica's writer");

@@ -81,9 +81,14 @@ pub(super) const STEPS: u32 = 24;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
-    /// `pages:create` in the space, its view opened at once as the demo's editor opens it.
+    /// `pages:create` in the space, its view opened at once as the demo's editor opens it; when
+    /// `foreign`, in a private space device `at` is no member of, named by the hosted id a stale
+    /// link carries, whose row its store never held: refused, never left waiting
+    /// (docs/spec/fields/sealed.yaml, Unkeyed). Only a planted row asks `foreign`.
     Page {
         at: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        foreign: bool,
     },
     /// `pages:create` in the space, its view left closed, as a page made from a list or a link.
     Draft {
@@ -394,6 +399,9 @@ impl Act {
 /// What a call's success makes of the world, applied once it settles returned: a call refused or
 /// failed changes nothing.
 enum Then {
+    /// A call naming a row no keyring seating the device roots: refused `EMBEDDED_UNHELD`
+    /// (docs/spec/fields/sealed.yaml, Looked).
+    Foreign,
     /// A page in `space`, the device's `alone` when private, its view opened on the device
     /// that made it when `view`.
     Page {
@@ -917,16 +925,18 @@ impl Rooms {
 
     /// Whether `answer` is an invite's, a link's or an approval's opening refused for the deployment
     /// being out of device `at`'s reach, as the spec has them refused `EMBEDDED_UNHELD` offline, which the demo
-    /// shows on its sheet (docs/spec/sync/keys.yaml, Texts, Invited).
+    /// shows on its sheet (docs/spec/sync/keys.yaml, Texts, Invited), or a [`Then::Foreign`] call's
+    /// refusal, `EMBEDDED_UNHELD` in reach or out (docs/spec/fields/sealed.yaml, Looked).
     fn offline(&self, at: usize, then: &Then, answer: &CoreAnswer) -> bool {
         let (CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) = answer else {
             return false;
         };
-        matches!(
-            then,
-            Then::Invited { .. } | Then::Unlocked | Then::Approved { .. }
-        ) && failure.code.as_deref() == Some("EMBEDDED_UNHELD")
-            && !self.reached(at)
+        failure.code.as_deref() == Some("EMBEDDED_UNHELD")
+            && (matches!(then, Then::Foreign)
+                || matches!(
+                    then,
+                    Then::Invited { .. } | Then::Unlocked | Then::Approved { .. }
+                ) && !self.reached(at))
     }
 
     /// What a call returned, or `None` where it was refused or failed, which a failed check
@@ -1210,6 +1220,10 @@ impl Rooms {
             | Then::Commented
             | Then::Reacted { .. }
             | Then::Visited { .. } => {}
+            Then::Foreign => self.failed.push((
+                "foreign",
+                format!("device {at} made a page in a space it is no member of"),
+            )),
         }
         Ok(())
     }
@@ -1426,6 +1440,24 @@ impl Rooms {
             .into_iter()
             .find(|row| Some(&row["space"]) == space.as_ref() && row["user"].as_str() == Some(user))
             .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned()))))
+    }
+
+    /// A private space the deployment holds that device `at`'s user is no member of, by its
+    /// hosted id.
+    fn foreign(&mut self, at: usize) -> Result<Option<Value>, String> {
+        let spaces = self.world.socket.rows("spaces")?;
+        for row in spaces {
+            if row["kind"].as_str() != Some("private") {
+                continue;
+            }
+            let Some(id) = row["_id"].as_str().map(|id| Value::String(id.to_owned())) else {
+                continue;
+            };
+            if self.membership(at, &id)?.is_none() {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
     }
 
     /// Each join page whose `invites:get` shows its invite runs `spaces:join`.
@@ -1651,7 +1683,24 @@ impl Rooms {
             self.closed.retain(|(_, closed)| *closed != block);
         }
         match *act {
-            Act::Page { at } | Act::Draft { at } => {
+            Act::Page { at, foreign: true } => {
+                let Some(space) = self.foreign(at)? else {
+                    return Ok(());
+                };
+                self.call(
+                    at,
+                    "pages:create",
+                    &object(&[
+                        ("space", space),
+                        ("parent", Value::Null),
+                        ("after", Value::Null),
+                        ("title", Value::String(String::new())),
+                    ]),
+                    false,
+                    Then::Foreign,
+                )?;
+            }
+            Act::Page { at, foreign: false } | Act::Draft { at } => {
                 self.call(
                     at,
                     "pages:create",
@@ -2467,7 +2516,9 @@ impl Rooms {
         let mut offered = Vec::new();
         let first = self.first(at);
         if self.pages.len() < PAGES {
-            offered.push((Act::Page { at }, 1));
+            offered.push((Act::Page { at, foreign: false }, 1));
+            // Offered unweighted: a draw never takes it, so a seed's history stays what it was.
+            offered.push((Act::Page { at, foreign: true }, 0));
             offered.push((Act::Draft { at }, 1));
             if first {
                 offered.push((Act::Space { at }, 1));

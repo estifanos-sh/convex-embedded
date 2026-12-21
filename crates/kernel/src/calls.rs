@@ -7,6 +7,7 @@ use storage::EmbeddedStore;
 use value::Value;
 
 use crate::broken::Broken;
+use crate::handlers::Unready;
 use crate::outbox::Outbox;
 
 /// docs/spec/runtime/kernel.yaml, Gated
@@ -29,6 +30,15 @@ enum Wait {
     Provider,
     Loaded,
     Deployment,
+}
+
+/// docs/spec/fields/sealed.yaml, Looked
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Unasked,
+    Asked,
+    Mapped,
+    Refused,
 }
 
 enum Verdict {
@@ -136,6 +146,8 @@ pub(crate) struct Calls {
     deferred: BTreeMap<u32, Ticket>,
     /// docs/spec/runtime/kernel.yaml, Loaded
     landed: bool,
+    /// docs/spec/fields/sealed.yaml, Looked
+    looked: BTreeMap<(String, String), Look>,
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
     untaken: BTreeSet<u32>,
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
@@ -162,6 +174,7 @@ impl Calls {
             loading: VecDeque::new(),
             deferred: BTreeMap::new(),
             landed: false,
+            looked: BTreeMap::new(),
             untaken: BTreeSet::new(),
             waited: Vec::new(),
             arrivals: 0,
@@ -381,6 +394,62 @@ impl Calls {
         loading.append(&mut self.loading);
         self.loading = loading;
         self.landed = true;
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/fields/sealed.yaml, Looked
+    pub(crate) fn parks(&mut self, loading: &Unready) -> bool {
+        let Unready::Unmapped(rows) = loading else {
+            return true;
+        };
+        if rows
+            .iter()
+            .any(|row| matches!(self.looked.get(row), Some(Look::Mapped | Look::Refused)))
+        {
+            return false;
+        }
+        for row in rows {
+            self.looked.entry(row.clone()).or_insert(Look::Unasked);
+        }
+        true
+    }
+
+    /// docs/spec/fields/sealed.yaml, Looked
+    pub(crate) fn unasked(&mut self) -> Vec<(String, String)> {
+        let mut rows = Vec::new();
+        for (row, looking) in &mut self.looked {
+            if *looking == Look::Unasked {
+                *looking = Look::Asked;
+                rows.push(row.clone());
+            }
+        }
+        rows
+    }
+
+    /// docs/spec/fields/sealed.yaml, Looked
+    pub(crate) fn looked(&mut self, rows: Vec<(String, String)>, mapped: &[bool]) {
+        for (row, mapped) in rows.into_iter().zip(mapped) {
+            let looking = if *mapped { Look::Mapped } else { Look::Refused };
+            self.looked.insert(row, looking);
+        }
+        self.landed |= !self.loading.is_empty();
+    }
+
+    /// docs/spec/fields/sealed.yaml, Looked
+    pub(crate) fn unlooked(&mut self, rows: Vec<(String, String)>) {
+        for row in rows {
+            if let Some(looking) = self.looked.get_mut(&row) {
+                *looking = Look::Unasked;
+            }
+        }
+    }
+
+    /// docs/spec/fields/sealed.yaml, Looked
+    pub(crate) fn judged(&mut self) {
+        self.looked
+            .retain(|_, looking| matches!(looking, Look::Unasked | Look::Asked));
+        if self.loading.is_empty() {
+            self.looked.clear();
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded

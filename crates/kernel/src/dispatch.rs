@@ -131,6 +131,7 @@ impl Core {
                 }
             }
         }
+        self.calls.judged();
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/keys.yaml, Added
@@ -180,7 +181,14 @@ impl Core {
                 .iter()
                 .find(|settled| settled.call == call)
                 .map(|settled| &settled.ran);
-            if ran.is_some_and(|ran| ran.loading) && self.waits() {
+            let loading = ran.and_then(|ran| ran.loading.as_ref());
+            if let Some(loading) = loading
+                && self.waits()
+                && self.calls.parks(loading)
+            {
+                if matches!(loading, crate::handlers::Unready::Unmapped(_)) {
+                    self.hosted.stir();
+                }
                 advanced.settled.retain(|settled| settled.call != call);
                 self.calls.load(call, request, arrival);
             } else if let Some(ran) = ran.filter(|ran| self.decides(&request, ran)) {

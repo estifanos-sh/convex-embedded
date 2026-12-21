@@ -400,9 +400,20 @@ impl Core {
                 (store, &mut self.outbox, &mut self.watches, &mut self.broken),
             );
         }
-        let report = client.report();
+        let (report, looked) = (client.report(), client.looked());
+        self.supervised(now, report, looked);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/fields/sealed.yaml, Looked
+    fn supervised(
+        &mut self,
+        now: Time,
+        report: crate::client::Report,
+        looked: Vec<crate::client::Looked>,
+    ) {
         let down = (report.tick.as_ref()).is_some_and(|tick| tick.connected == Some(false));
         self.reported(now, report);
+        self.looked(looked);
         if down {
             self.down(now);
         }

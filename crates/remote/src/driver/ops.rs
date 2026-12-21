@@ -60,6 +60,8 @@ pub(crate) enum Waiter {
     Resolve,
     /// docs/spec/sync/pages.yaml, Echo
     Unnamed,
+    /// docs/spec/fields/sealed.yaml, Looked
+    Lookup { call: u64, count: u32 },
     /// docs/spec/sync/peers.yaml, Members
     Directory,
     /// docs/spec/sync/keys.yaml, Held

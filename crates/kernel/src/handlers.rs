@@ -232,11 +232,18 @@ pub(crate) struct Ran {
     /// docs/spec/runtime/kernel.yaml, Validated
     pub(crate) value: Option<Value>,
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/disclosure.yaml, Unlanded; docs/spec/fields/sealed.yaml, Unkeyed
-    pub(crate) loading: bool,
+    pub(crate) loading: Option<Unready>,
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/mutations/online.yaml, Unheld
     pub(crate) unheld: bool,
     /// docs/spec/runtime/kernel.yaml, Decided
     pub(crate) members: bool,
+}
+
+/// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/disclosure.yaml, Unlanded; docs/spec/fields/sealed.yaml, Unkeyed
+pub(crate) enum Unready {
+    Unlanded,
+    /// docs/spec/fields/sealed.yaml, Looked
+    Unmapped(Vec<(String, String)>),
 }
 
 /// docs/spec/runtime/kernel.yaml, Recorded
@@ -245,7 +252,7 @@ struct Refused {
     /// docs/spec/runtime/kernel.yaml, Recorded
     unheld: bool,
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/sealed.yaml, Unkeyed
-    loading: bool,
+    loading: Option<Unready>,
 }
 
 impl From<Fault> for Refused {
@@ -253,7 +260,7 @@ impl From<Fault> for Refused {
         Self {
             fault,
             unheld: false,
-            loading: false,
+            loading: None,
         }
     }
 }
@@ -263,7 +270,7 @@ impl From<crate::sealer::Unsealed> for Refused {
         Self {
             fault: unsealed.failure,
             unheld: false,
-            loading: unsealed.loading,
+            loading: unsealed.loading.then_some(Unready::Unlanded),
         }
     }
 }
@@ -295,7 +302,7 @@ impl Ran {
             reads: None,
             commit: None,
             value: None,
-            loading: false,
+            loading: None,
             unheld: false,
             members: false,
         }
@@ -939,6 +946,7 @@ impl Handlers {
         if let Some(walk) = &declared.walk {
             let query = call.kind == Kind::Query;
             let mut unmapped = None;
+            let mut rows = Vec::new();
             let mut bind = |tables: &[String], id: &str| -> Result<Option<String>, StorageError> {
                 let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) else {
                     return Ok(None);
@@ -953,6 +961,7 @@ impl Handlers {
                 }
                 if !query {
                     unmapped.get_or_insert_with(|| tables.join(" or "));
+                    rows.extend(tables.iter().map(|table| (table.clone(), id.to_owned())));
                 }
                 Ok(None)
             };
@@ -972,7 +981,7 @@ impl Handlers {
                 return Err(Refused {
                     fault: authored(StorageError::Unheld(shown)),
                     unheld: true,
-                    loading: sealed,
+                    loading: sealed.then_some(Unready::Unmapped(rows)),
                 });
             }
         }
@@ -1149,9 +1158,8 @@ impl Handlers {
             if call.kind == Kind::Mutation {
                 cx.store.run().finish(RunFinish::Threw).ok();
             }
-            let loading = loading(cx.store, loads, &message);
             return Ran {
-                loading,
+                loading: loading(cx.store, loads, &message).then_some(Unready::Unlanded),
                 ..Ran::failed(message)
             };
         }
@@ -1313,7 +1321,7 @@ impl Handlers {
             reads: Some(reads),
             commit: None,
             value,
-            loading: false,
+            loading: None,
             unheld: false,
             members: false,
         }
@@ -1678,7 +1686,7 @@ impl Handlers {
             {
                 failure(cx);
                 return Ran {
-                    loading: true,
+                    loading: Some(Unready::Unlanded),
                     unheld: false,
                     ..Ran::done(Done::Threw(failed))
                 };
@@ -1712,7 +1720,7 @@ impl Handlers {
             Err(unsealed) => {
                 failure(cx);
                 return Ran {
-                    loading: unsealed.loading,
+                    loading: unsealed.loading.then_some(Unready::Unlanded),
                     ..Ran::threw(unsealed.failure, state.members)
                 };
             }
@@ -1797,7 +1805,7 @@ impl Handlers {
                 rendered,
             }),
             value: (!resolved).then_some(value),
-            loading: false,
+            loading: None,
             unheld: false,
             members: false,
         }

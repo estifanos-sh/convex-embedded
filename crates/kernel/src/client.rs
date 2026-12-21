@@ -29,17 +29,21 @@ pub(crate) enum Caller {
     Nobody,
     Identity,
     Host(u32),
+    /// docs/spec/fields/sealed.yaml, Looked
+    Lookup(u32),
 }
 
 impl Caller {
     const NOBODY: u64 = 1 << 32;
     const IDENTITY: u64 = (1 << 32) + 1;
+    const LOOKUP: u64 = 2 << 32;
 
     fn id(self) -> u64 {
         match self {
             Self::Host(call) => u64::from(call),
             Self::Nobody => Self::NOBODY,
             Self::Identity => Self::IDENTITY,
+            Self::Lookup(lookup) => Self::LOOKUP | u64::from(lookup),
         }
     }
 
@@ -48,6 +52,11 @@ impl Caller {
             (Ok(call), _) => Some(Self::Host(call)),
             (Err(_), Self::NOBODY) => Some(Self::Nobody),
             (Err(_), Self::IDENTITY) => Some(Self::Identity),
+            (Err(_), _) if id >> 32 == Self::LOOKUP >> 32 => {
+                u32::try_from(id & u64::from(u32::MAX))
+                    .ok()
+                    .map(Self::Lookup)
+            }
             (Err(_), _) => None,
         }
     }
@@ -69,6 +78,10 @@ pub(crate) struct Client {
     mutations: BTreeMap<u32, Asked>,
     /// docs/spec/runtime/kernel.yaml, Sessioned
     queries: BTreeMap<u32, (String, Option<u32>)>,
+    /// docs/spec/fields/sealed.yaml, Looked
+    lookups: BTreeMap<u32, Vec<(String, String)>>,
+    /// docs/spec/fields/sealed.yaml, Looked
+    looked: Vec<Looked>,
     report: Report,
 }
 
@@ -86,6 +99,9 @@ pub(crate) struct Report {
     pub(crate) logs: Vec<(Owner, remote::sync::Logged)>,
     pub(crate) answers: Vec<(String, String, CoreAnswer)>,
 }
+
+/// docs/spec/fields/sealed.yaml, Looked
+pub(crate) type Looked = (Vec<(String, String)>, Result<Answered, RemoteError>);
 
 /// docs/spec/runtime/kernel.yaml, Supervised
 pub(crate) enum Owner {
@@ -122,6 +138,7 @@ impl Read {
                 Answered::Tick(_)
                 | Answered::Action(_)
                 | Answered::Mutation(_)
+                | Answered::Looked(_)
                 | Answered::Unanswered { .. }
                 | Answered::Unbound
                 | Answered::Done,
@@ -189,6 +206,8 @@ impl Client {
             actions: BTreeMap::new(),
             mutations: BTreeMap::new(),
             queries: BTreeMap::new(),
+            lookups: BTreeMap::new(),
+            looked: Vec::new(),
             report: Report::default(),
         })
     }
@@ -292,6 +311,11 @@ impl Client {
         std::mem::take(&mut self.report)
     }
 
+    /// docs/spec/fields/sealed.yaml, Looked
+    pub(crate) fn looked(&mut self) -> Vec<Looked> {
+        std::mem::take(&mut self.looked)
+    }
+
     pub(crate) fn awake(&self, key: &str) -> bool {
         self.driver.awake(key)
     }
@@ -392,6 +416,19 @@ impl Client {
             call: Caller::Host(call).id(),
             command: Command::Action { path, args },
         });
+    }
+
+    /// docs/spec/fields/sealed.yaml, Looked
+    pub(crate) fn lookup(&mut self, rows: Vec<(String, String)>) {
+        let lookup = self
+            .lookups
+            .last_key_value()
+            .map_or_default(|(last, _)| last.wrapping_add(1));
+        self.wait(Input::Call {
+            call: Caller::Lookup(lookup).id(),
+            command: Command::Lookup { rows: rows.clone() },
+        });
+        self.lookups.insert(lookup, rows);
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned
@@ -818,6 +855,12 @@ impl Client {
                         });
                         return;
                     }
+                    Some(Caller::Lookup(lookup)) => {
+                        if let Some(rows) = self.lookups.remove(&lookup) {
+                            self.looked.push((rows, answer));
+                        }
+                        return;
+                    }
                     Some(Caller::Host(call)) => call,
                 };
                 if let Some(asked) = self.mutations.remove(&call) {
@@ -848,6 +891,10 @@ impl Client {
                         closed: state.closed(),
                     },
                 };
+                // docs/spec/fields/sealed.yaml, Looked
+                for rows in std::mem::take(&mut self.lookups).into_values() {
+                    self.looked.push((rows, Err(RemoteError::Closed)));
+                }
                 // docs/spec/runtime/kernel.yaml, Driven
                 for (_, socket, _) in self.frames.drain(..) {
                     outbox.effect(&CoreEffect::Taken { socket });

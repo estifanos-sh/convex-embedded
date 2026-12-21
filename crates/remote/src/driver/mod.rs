@@ -176,6 +176,8 @@ pub enum Command {
         receipt: Option<(String, String)>,
         forward: Option<Forward>,
     },
+    /// docs/spec/fields/sealed.yaml, Looked
+    Lookup { rows: Vec<(String, String)> },
     /// docs/spec/sync/remote.yaml, Called
     Subscribe {
         query: u64,
@@ -204,6 +206,8 @@ pub enum Answered {
     },
     /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`
     Unbound,
+    /// docs/spec/fields/sealed.yaml, Looked
+    Looked(Vec<Option<String>>),
     Done,
 }
 
@@ -1552,6 +1556,7 @@ impl RemoteDriver {
                     Err(error) => self.answer(call, Err(error)),
                 }
             }
+            Command::Lookup { rows } => self.lookup(call, rows)?,
             Command::Subscribe { query, path, args } => {
                 self.hosted
                     .subscribe(&mut self.session, *query, path, std::mem::take(args))?;
@@ -2024,6 +2029,66 @@ impl RemoteDriver {
         Ok(Next::Transition)
     }
 
+    /// docs/spec/fields/sealed.yaml, Looked
+    fn lookup(&mut self, call: u64, rows: &[(String, String)]) -> RemoteResult<()> {
+        let asked = rows
+            .iter()
+            .map(|(table, row)| {
+                crate::codec::Object::default()
+                    .text("table", table)
+                    .text("rowId", row)
+                    .finish()
+            })
+            .collect();
+        let args = crate::codec::Object::default()
+            .text("kind", "lookup")
+            .value("rows", Value::Array(asked))
+            .request();
+        let count = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+        self.session.query(
+            Waiter::Lookup { call, count },
+            crate::protocol::pull_function()?,
+            args,
+        )?;
+        Ok(())
+    }
+
+    /// docs/spec/fields/sealed.yaml, Looked
+    fn looked(
+        &mut self,
+        call: u64,
+        count: u32,
+        result: &FunctionResult,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
+        let FunctionResult::Value(value) = result else {
+            if let Some(error) = session::contract_failure(storage::WIRE_ENDPOINT_PULL, result) {
+                return Err(error);
+            }
+            let failure = session::function_result_error(storage::WIRE_ENDPOINT_PULL, result);
+            tick.diagnostic(failure.cause());
+            self.answer(call, Err(failure));
+            return Ok(());
+        };
+        let looked = crate::fields::Spans::exact(value.bytes(), "lookup answer", &["looked"])?
+            .array("looked")?;
+        if looked.len() != usize::try_from(count).unwrap_or(usize::MAX) {
+            return Err(RemoteError::protocol(
+                "a lookup answer names another count of rows",
+            ));
+        }
+        let named = looked
+            .into_iter()
+            .map(|named| match Value::decode(named) {
+                Ok(Value::String(lineage)) => Ok(Some(lineage)),
+                Ok(Value::Null) => Ok(None),
+                _ => Err(RemoteError::protocol("a lookup answer names a non-id")),
+            })
+            .collect::<RemoteResult<Vec<_>>>()?;
+        self.answer(call, Ok(Answered::Looked(named)));
+        Ok(())
+    }
+
     fn continued_step(waiter: Waiter, result: FunctionResult) -> Next {
         match waiter {
             Waiter::Identity { call } => Next::Adopt(call, result),
@@ -2082,6 +2147,7 @@ impl RemoteDriver {
                 self.pulls.feeds.opened(&mut self.session, open, result)?;
             }
             Waiter::Resolve | Waiter::Unnamed => {}
+            Waiter::Lookup { call, count } => self.looked(call, count, &result, tick)?,
             Waiter::Upload => {
                 let next = !self.replay.fenced();
                 tick.merge(self.uploads.answered(&mut self.session, result, next)?);

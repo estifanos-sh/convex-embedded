@@ -618,11 +618,62 @@ impl Core {
         let open = self.is_open();
         let deployed = self.deployed(now);
         if stirred {
+            self.send_lookups();
             self.send_actions(open, deployed);
             self.send_deferred(open, deployed);
             self.send_mutations(open, deployed);
         }
         self.send_queries(open, deployed);
+    }
+
+    /// docs/spec/fields/sealed.yaml, Looked
+    fn send_lookups(&mut self) {
+        if let ClientState::Active(client) = &mut self.client
+            && client.running()
+        {
+            let rows = self.calls.unasked();
+            if !rows.is_empty() {
+                client.lookup(rows);
+            }
+        }
+    }
+
+    /// docs/spec/fields/sealed.yaml, Looked
+    pub(crate) fn looked(&mut self, looked: Vec<crate::client::Looked>) {
+        for (rows, answer) in looked {
+            let named = match answer {
+                Ok(remote::Answered::Looked(named)) => named,
+                Err(RemoteError::Closed | RemoteError::Exited(_)) => {
+                    self.calls.unlooked(rows);
+                    self.hosted.stir();
+                    continue;
+                }
+                _ => vec![None; rows.len()],
+            };
+            let maps: Vec<storage::RemoteIdMap> = rows
+                .iter()
+                .zip(&named)
+                .filter_map(|((table, row), lineage)| {
+                    Some(storage::RemoteIdMap {
+                        table: table.clone(),
+                        server_document_id: row.clone(),
+                        local_document_id: lineage.clone()?,
+                    })
+                })
+                .collect();
+            let filed = self.stored(&mut |step| step.id().name(&maps).map(drop));
+            let mapped: Vec<bool> = named
+                .iter()
+                .map(|lineage| lineage.is_some() && filed.is_ok())
+                .collect();
+            if let Err(error) = filed {
+                self.outbox.effect(&binding::CoreEffect::Trace {
+                    span: "store.looked".to_owned(),
+                    failure: Failure::from(error),
+                });
+            }
+            self.calls.looked(rows, &mapped);
+        }
     }
 
     /// docs/spec/sync/hosted.yaml, Ids

@@ -340,7 +340,8 @@ Unkeyed:
     waits or refuses as this rule states instead. While the deployment is reachable it waits in
     memory, its plaintext held there as a call's arguments are while a field lands
     (fields/disclosure.yaml, Unlanded), and runs again at each event that moves what it waits on:
-    an answer of the device's keyrings or of the directory, the last page of a `Key`'s recipients
+    an answer of the device's keyrings or of the directory, the lookup of a hosted id it names that
+    the store maps to no row (Looked), the last page of a `Key`'s recipients
     read (sync/keys.yaml, Staged), the answer of an append this device owes, a held file's bytes landing, or reachability
     moving; a row this device inserted needs no push answer, since its keyring roots it by the id
     the device minted (sync/keys.yaml, Hosted). It refuses `EMBEDDED_UNHELD`, committing nothing, once the device is
@@ -357,6 +358,20 @@ Unkeyed:
     answer again, opened. Until the device key's slot answered, a read loads too, and the slot's
     answer delivers it.
   from: [Call, Delivered, errors/codes.Unheld, fields/disclosure.Unlanded, principles.Events]
+
+Looked:
+  rule: >-
+    A call whose sealed argument names a hosted id the store maps to no row waits on one
+    `embedded:pull` `lookup` of the rows its turn parks, every such call's rows in one, asked while
+    a session runs and answered row by row: the row's lineage where the row exists and a keyring
+    rooting it seats the caller's account, which the device files as the row's mapping before it
+    runs the call again, or `null` for every other row, one that does not exist and one whose
+    keyring does not seat the caller alike, so no caller learns whether a row it may not read
+    exists. A `null`, or a lineage whose mapping still leaves an id the call names unmapped,
+    refuses the call `EMBEDDED_UNHELD`, committing nothing, and the calls behind it run on; one
+    row's `null` refuses only the calls naming it. A lookup the deployment refuses refuses its rows
+    the same way, and one a socket's close left unanswered is asked again in the next session.
+  from: [Unkeyed, errors/codes.Unheld, principles.Authorization, principles.Cost, principles.Events]
 
 Blind:
   rule: >-
