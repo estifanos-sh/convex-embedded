@@ -4182,6 +4182,26 @@ impl Rooms {
                     }
                     self.refuse(at, false)?;
                     self.sent(at);
+                    // A stalled socket's inactivity close is a failed attempt, so a keys act
+                    // waiting on the deployment is refused offline before the redial answers
+                    // (docs/spec/sync/driver.yaml, Reach; docs/spec/sync/keys.yaml, Invited).
+                    if self.stalled(at) {
+                        for (_, _, _, excuse, then) in
+                            self.pending.iter_mut().filter(|pending| pending.0 == at)
+                        {
+                            if let (
+                                Excuse::None | Excuse::Taken,
+                                Then::Invited { .. }
+                                | Then::Unlocked
+                                | Then::Approved { .. }
+                                | Then::Recovered,
+                            ) = (*excuse, &*then)
+                            {
+                                *excuse =
+                                    Excuse::Either(UNHELD, "docs/spec/sync/driver.yaml, Reach");
+                            }
+                        }
+                    }
                     self.world.silence(at)?;
                 }
                 loop {

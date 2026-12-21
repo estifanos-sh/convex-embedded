@@ -2417,5 +2417,26 @@
     "entropy": 216,
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "a call made before its device signed out against a block another device's remove took kept its Taken excuse across the sign-out, so its answer was judged by the signed-out account; the sign-out excuses it as it does an unexcused call (docs/spec/sync/keys.yaml, Unlocked; Principle 6)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # _embedded/keys:invite: EMBEDDED_UNHELD the device's keys is not held on this device; its state has not been loaded",
+    "steps": [
+      {
+        "op": "stall",
+        "at": 0
+      },
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 174,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "b405 seed 174: quiet's silence closes the stalled socket, a failed attempt (docs/spec/sync/driver.yaml, Reach), so the waiting invite is refused UNHELD offline (docs/spec/sync/keys.yaml, Invited); the arm expected a return"
   }
 ]
