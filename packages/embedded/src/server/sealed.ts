@@ -7,6 +7,7 @@ import { readHeader, readNamed } from "../lib/sealed";
 import { Suite } from "../lib/suite";
 import { encodeValidator, sealedArguments } from "../schema/meta";
 import type { Capture } from "./capture";
+import type { Behind } from "../../../../docs/spec/storage/ids.md";
 import type {
   Audience,
   Call,
@@ -35,7 +36,7 @@ export class SealedArgs {
       }));
   }
 
-  /** {@link Redacted}, {@link Suited}, {@link Audience}, {@link Rooted} */
+  /** {@link Redacted}, {@link Suited}, {@link Audience}, {@link Rooted}, {@link Behind} */
   async ensure(capture: Capture, authored: Record<string, unknown>): Promise<void> {
     for (const { name, audience, inner } of this.#named) {
       const value = authored[name];
@@ -60,7 +61,8 @@ export class SealedArgs {
         if (invalid !== undefined) throw invalid;
         continue;
       }
-      const id = capture.normalizeId(validator.tableName, String(authored[audience]));
+      const { named } = await capture.lineages.bind({ named: authored[audience] });
+      const id = capture.normalizeId(validator.tableName, String(named));
       if (invalid === undefined) {
         await capture.argued(validator.tableName, id, refused);
         continue;

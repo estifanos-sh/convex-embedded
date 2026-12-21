@@ -212,6 +212,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               seeded?: { counter: number; nonce: string };
               status: null | { counter: number; through?: number };
             }
+          | {
+              kind: "refused";
+              refusal: "capabilityMissing" | "capabilityForeign";
+            }
         >,
         Name
       >;
