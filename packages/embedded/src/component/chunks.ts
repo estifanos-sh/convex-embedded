@@ -616,19 +616,23 @@ export const follow = query({
       identity: v.optional(v.string()),
       writer: v.optional(v.string()),
       rows: v.array(
-        v.array(
-          v.object({
-            field: v.string(),
-            upTo: v.optional(v.int64()),
-            cap: v.optional(v.string()),
-            kind: kindValidator(),
-            value: v.any(),
-            entry: v.optional(versionValidator()),
-            version: v.optional(versionValidator()),
-            /** docs/spec/sync/peers.yaml, Placed */
-            members: v.optional(v.array(v.string())),
-          }),
-        ),
+        v.object({
+          owner: v.object({ table: v.string(), rowId: v.string() }),
+          fields: v.array(
+            v.object({
+              field: v.string(),
+              name: v.string(),
+              upTo: v.optional(v.int64()),
+              cap: v.optional(v.string()),
+              kind: kindValidator(),
+              value: v.any(),
+              entry: v.optional(versionValidator()),
+              version: v.optional(versionValidator()),
+              /** docs/spec/sync/peers.yaml, Placed */
+              members: v.optional(v.array(v.string())),
+            }),
+          ),
+        }),
       ),
     };
   },
@@ -645,8 +649,9 @@ export const follow = query({
       const metrics = await meter.metrics();
       if (rows.length > 0 && Meter.short(metrics, costliest) !== undefined) break;
       const out = [];
-      for (const asked of row) {
-        const refusal = capabilities.refusal(args.identity, asked.field, asked.upTo, asked.cap);
+      for (const asked of row.fields) {
+        const owner = { ...row.owner, name: asked.name };
+        const refusal = capabilities.refusal(args.identity, owner, asked.upTo, asked.cap);
         if (refusal !== undefined) {
           out.push({ kind: "refused" as const, refusal });
           continue;

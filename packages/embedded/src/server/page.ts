@@ -9,7 +9,6 @@ import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { cursorValidator, tailedValidator } from "../component/sequenced/answers";
-import { Lineage } from "../component/sequenced/lineage";
 import { LOG_FIELD, logAffords } from "../component/sequenced/log";
 import { record } from "../lib/record";
 import type { Installation } from "./installation";
@@ -858,25 +857,21 @@ export class Page {
 
   /** {@link Fingerprint}, {@link Disclose}, {@link Caller} */
   private async answer(ctx: Reader, bounds: Bounds, { changes, files }: Answered) {
-    const fields: string[] = [];
-    for (const row of changes)
-      if (typeof row !== "string")
-        for (const field of row.merged ?? []) fields.push(Lineage.ref(row.table, row.rowId, field));
-    const upTo = fields.length === 0 ? 0n : ctx.meta.getSnapshotTs();
-    const identity = fields.length === 0 ? undefined : await bounds.identity(ctx);
-    const seal = fields.length === 0 ? undefined : await bounds.caps();
-    const caps = fields.map((field) => seal?.cap(identity, field, upTo));
-    let at = 0;
+    const capped = changes.some((row) => typeof row !== "string" && (row.merged?.length ?? 0) > 0);
+    const upTo = capped ? ctx.meta.getSnapshotTs() : 0n;
+    const identity = capped ? await bounds.identity(ctx) : undefined;
+    const seal = capped ? await bounds.caps() : undefined;
     return {
       changes: Paged.encode(
         changes.map((row) => {
           if (typeof row === "string") return row;
           const { merged, ...change } = row;
-          const held = (merged ?? []).flatMap((field) => {
-            const cap = caps[at++];
-            return cap === undefined ? [] : [{ field, cap, upTo }];
-          });
-          return { ...change, ...(held.length === 0 ? {} : { caps: held }) };
+          if (seal === undefined || merged === undefined || merged.length === 0) return change;
+          const sealing = seal.row(identity, row);
+          return {
+            ...change,
+            caps: merged.map((field) => ({ field, cap: sealing.field(field, upTo), upTo })),
+          };
         }),
       ),
       files: Paged.encode(files),

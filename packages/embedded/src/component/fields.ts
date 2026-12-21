@@ -909,7 +909,7 @@ export const seed = mutation({
     const writing = new Author(ctx.db, snapshot);
     const out = [];
     for (const { field, owner, cap, upTo, named, proof: handed } of writes) {
-      const held = capabilities.check(identity, field, upTo, cap);
+      const held = capabilities.check(identity, owner, upTo, cap);
       const proof =
         handed === undefined ? undefined : await proving(ctx.db, field, named, handed, snapshot);
       const seed = await logSeed(ctx.db, field, proof?.digest ?? named);
@@ -918,7 +918,7 @@ export const seed = mutation({
         if (seed !== undefined)
           out.push({
             field,
-            cap: capabilities.cap(identity, field, later),
+            cap: capabilities.cap(identity, owner, later),
             upTo: later,
             seeded: false,
           });
@@ -935,7 +935,7 @@ export const seed = mutation({
           snapshot,
         );
       const bound = seeded ? snapshot : later;
-      out.push({ field, cap: capabilities.cap(identity, field, bound), upTo: bound, seeded });
+      out.push({ field, cap: capabilities.cap(identity, owner, bound), upTo: bound, seeded });
     }
     return out;
   },

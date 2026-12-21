@@ -12,6 +12,9 @@ import type { Refused } from "../../../../../docs/spec/sync/reset.md";
 export const CAPABILITY_CODES = ["capabilityMissing", "capabilityForeign"] as const;
 export type CapabilityCode = (typeof CAPABILITY_CODES)[number];
 
+/** {@link Capability} */
+type Row = { readonly table: string; readonly rowId: string; readonly name: string };
+
 export type CapabilityRefusal = {
   code: "EMBEDDED_INVALID_ARGUMENT";
   refusal: CapabilityCode;
@@ -42,19 +45,19 @@ export class Capabilities {
     return this.secret;
   }
 
-  cap(identity: string | undefined, field: string, upTo: bigint): string {
-    return (this.#caps ??= new Seal(this.#secret.caps)).cap(identity, field, upTo);
+  cap(identity: string | undefined, row: Row, upTo: bigint): string {
+    return (this.#caps ??= new Seal(this.#secret.caps)).cap(identity, row, upTo);
   }
 
   refusal(
     identity: string | undefined,
-    field: string,
+    row: Row,
     upTo: bigint | undefined,
     cap: string | undefined,
   ): CapabilityCode | undefined {
     if (cap === undefined || upTo === undefined) return "capabilityMissing";
     if (this.secret === undefined) return "capabilityForeign";
-    const expected = this.cap(identity, field, upTo);
+    const expected = this.cap(identity, row, upTo);
     /** {@link Compared} */
     let difference = expected.length ^ cap.length;
     for (let at = 0; at < expected.length; at += 1)
@@ -64,11 +67,11 @@ export class Capabilities {
 
   check(
     identity: string | undefined,
-    field: string,
+    row: Row,
     upTo: bigint | undefined,
     cap: string | undefined,
   ): bigint {
-    const refusal = this.refusal(identity, field, upTo, cap);
+    const refusal = this.refusal(identity, row, upTo, cap);
     if (refusal !== undefined) throw new ConvexError(Capabilities.#refused(refusal));
     return upTo ?? 0n;
   }

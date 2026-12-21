@@ -124,18 +124,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           identity?: string;
-          rows: Array<
-            Array<{
+          rows: Array<{
+            fields: Array<{
               cap?: string;
               entry?: { counter: number; nonce: string };
               field: string;
               kind: any;
               members?: Array<string>;
+              name: string;
               upTo?: bigint;
               value: any;
               version?: { counter: number; nonce: string };
-            }>
-          >;
+            }>;
+            owner: { rowId: string; table: string };
+          }>;
           writer?: string;
         },
         {

@@ -342,7 +342,7 @@ const logged = async (
       });
     else if (refused === true) {
       const capabilities = await admissions.capabilities();
-      const disclosed = capabilities.refusal(args.identity, named.field, upTo, cap) === undefined;
+      const disclosed = capabilities.refusal(args.identity, named.owner, upTo, cap) === undefined;
       const row = await closed(at, named.field);
       await writing.refuse(named, row, args.seq, disclosed, tailed(named.field));
       committed.push({ field: named.field });

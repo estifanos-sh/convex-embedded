@@ -385,9 +385,10 @@ export class Pull {
     const load = this.installation.loads.of(reference);
     const asked: {
       spent: Partial<Usage>;
+      owner: { table: string; rowId: string };
       fields: {
         seed: string | undefined;
-        field: FunctionArgs<typeof reference>["rows"][number][number];
+        field: FunctionArgs<typeof reference>["rows"][number]["fields"][number];
       }[];
     }[] = [];
     let read: Partial<Usage> = {};
@@ -405,6 +406,7 @@ export class Pull {
       read = Meter.max(read, spent);
       asked.push({
         spent,
+        owner: { table, rowId },
         fields: fields.map(({ name, field, version, cap, upTo, seed, members }) => {
           const kind = HeldKind.decode(this.installation.kinds.get(table)?.get(name));
           if (kind === undefined)
@@ -422,6 +424,7 @@ export class Pull {
             seed,
             field: {
               field,
+              name,
               ...(upTo === undefined ? {} : { upTo }),
               ...(cap === undefined ? {} : { cap }),
               kind,
@@ -437,7 +440,7 @@ export class Pull {
     const answered = await ctx.runQuery(reference, {
       ...(identity === undefined ? {} : { identity }),
       writer: args.writer,
-      rows: asked.map(({ fields }) => fields.map(({ field }) => field)),
+      rows: asked.map(({ owner, fields }) => ({ owner, fields: fields.map(({ field }) => field) })),
     });
     let costliest: Partial<Usage> = {};
     const follow = answered.rows.map((answers, at) => {

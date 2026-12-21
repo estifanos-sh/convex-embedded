@@ -507,12 +507,13 @@ export class Call {
     for (const { table, rowId } of born) {
       const fields = this.installation.kinds.get(table);
       if (fields === undefined || fields.size === 0) continue;
+      const sealing = seal.row(this.#identity, { table, rowId });
       out.push({
         table,
         rowId,
         caps: [...fields.keys()].map((field) => ({
           field,
-          cap: seal.cap(this.#identity, Lineage.ref(table, rowId, field), upTo),
+          cap: sealing.field(field, upTo),
           upTo,
         })),
       });
