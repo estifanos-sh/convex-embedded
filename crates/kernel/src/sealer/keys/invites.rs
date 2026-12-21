@@ -268,6 +268,18 @@ impl Keys {
                 "keys.invite: this device's account is no member of the audience",
             );
         }
+        // docs/spec/sync/keys.yaml, Trusted
+        let vouched = self
+            .audiences
+            .get(name)
+            .and_then(|audience| audience.ring.log.as_ref())
+            .is_some_and(|log| self.vouched(name, log, &own, &|_, row| Some(row.to_owned())));
+        if !vouched {
+            return refused(
+                "EMBEDDED_INVALID_ARGUMENT",
+                "keys.invite: this device trusts the audience under a link alone",
+            );
+        }
         if minted.is_none() {
             let (url, drawn) = match self.resumed.remove(name) {
                 Some(resumed) => resumed,

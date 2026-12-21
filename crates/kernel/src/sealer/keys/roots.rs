@@ -489,7 +489,7 @@ impl Keys {
                 (_, Some(log)) => {
                     if !audience.ring.settled(log.length())
                         || (log.rooted(&audience_name(&name), &account).is_ok()
-                            && !self.trusted(&name, log, &account, &resolve))
+                            && !self.vouched(&name, log, &account, &resolve))
                     {
                         continue;
                     }

@@ -92,8 +92,8 @@ Trusted:
     every entry before it, its root among them: a log the deployment roots holds none, and is
     trusted only by a device holding a link the deployment phished to it naming that very log, which
     trusts that one room and vouches in it for nobody. It seals to an audience it trusts; it adds
-    to, removes from and takes a via pin from one it trusts under a direct or via pin, never a link
-    pin alone; one it does not trust opens the values sealed to it and seals none, refused
+    to, removes from, invites to and takes a via pin from one it trusts under a direct or via pin,
+    never a link pin alone; one it does not trust opens the values sealed to it and seals none, refused
     `EMBEDDED_UNHELD`, and adds or removes no member. A user has one root for life, and a device
     holds one root of a user, named by its root's signed entry: a direct pin wins over every other,
     the newest direct act replacing an older one; a via pin is used only where it fits, and where
@@ -603,8 +603,8 @@ Invited:
     opened and the joiner's device reads the text from its own location. The call answers
     `{ token, link }`, `link` the one its share carried, which the application may show on the
     device's own screen as a code to scan, refused `EMBEDDED_UNHELD` offline and
-    `EMBEDDED_INVALID_ARGUMENT` on a device its verified logs do not make a member or for a `url`
-    of another form, before anything is drawn or appended; the link is a secret as a code is,
+    `EMBEDDED_INVALID_ARGUMENT` on a device its verified logs do not make a member, or make one
+    trusting the audience under a link pin alone (Trusted), or for a `url` of another form, before anything is drawn or appended; the link is a secret as a code is,
     which the application never sends to its server, so a link goes out of band. The call answers
     its token and link once the log orders and this device verifies
     the `Invite`; until then every append of it signs the one seed it drew, so an `Invite` another

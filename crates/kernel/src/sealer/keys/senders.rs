@@ -107,10 +107,23 @@ impl Keys {
         account: &Digest,
         resolve: Resolve<'_>,
     ) -> bool {
+        log.admitted(account)
+            .is_some_and(|(by, _)| self.link_pins(name, by))
+            || self.vouched(name, log, account, resolve)
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
+    pub(super) fn vouched(
+        &self,
+        name: &(String, String),
+        log: &Log,
+        account: &Digest,
+        resolve: Resolve<'_>,
+    ) -> bool {
         let Some((by, _)) = log.admitted(account) else {
             return false;
         };
-        if by == account || self.link_pins(name, by) {
+        if by == account {
             return true;
         }
         let joined = self.owed.values().any(|owed| {

@@ -181,6 +181,10 @@ impl Keys {
         if removed.contains(&own) {
             return self.depart(name, &removed, owed);
         }
+        // docs/spec/sync/keys.yaml, Trusted
+        if !self.vouched(name, log, &own, &|_, row| Some(row.to_owned())) {
+            return Ok(false);
+        }
         self.rekey(entropy, name, &removed, vec![owed], None)
     }
 

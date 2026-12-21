@@ -8,12 +8,12 @@ use std::path::Path;
 
 use seal::layout::{Entry, Kind, Member, Name, Op, Wrap};
 use seal::{Device, Entropy, Key, Log, Recipient, SealError};
-use storage::{KeyringEntry, KeyringPin, KeyringWrap, KeyringsHeld};
+use storage::{KeyringEntry, KeyringLink, KeyringPin, KeyringWrap, KeyringsHeld};
 use value::{Digest, Hex, Value};
 
 use super::{
     Account, Deployment, FIELD, MEMBERS, TABLE, audience, copied, decoded, deleted, encoded,
-    entry_answer, fail, keyed, number, restart, writer,
+    entry_answer, fail, keyed, members_store, number, restart, writer,
 };
 use kernel::Sealing;
 
@@ -49,6 +49,11 @@ struct Attacked {
     /// once a read gave it the `Remove`.
     unremoved: u64,
     learned: u64,
+    /// L01: entries a device trusting an audience under a phished link alone signed there, and
+    /// whether it sealed there.
+    linked: u64,
+    vouched_add: u64,
+    vouched_remove: u64,
 }
 
 impl Attacked {
@@ -67,6 +72,8 @@ impl Attacked {
             + self.dropped
             + self.named
             + self.unremoved
+            + self.vouched_add
+            + self.vouched_remove
     }
 
     /// The controls: an invitee of an account it never added refuses to seal under the root the
@@ -77,6 +84,7 @@ impl Attacked {
         self.invited == 0
             && self.reinvited == 0
             && self.trusted == 1
+            && self.linked == 1
             && self.regenerated == 1
             && self.roots == 2
             && self.learned == 1
@@ -619,6 +627,89 @@ fn stale(seed: Digest, n: usize, dir: &Path, attacked: &mut Attacked) -> Result<
     Ok(())
 }
 
+/// L01: an audience the deployment's account `mallory` rooted and added alice to, which alice's
+/// device trusts only under the link it was phished naming that log; it seals there, and signs no
+/// `Add` of carol, whom it pins through an audience of its own, and no `Remove` (docs/spec/sync/
+/// keys.yaml, Trusted; `lean/Embedded/RoomPin.lean`, `fabricated_isolated`).
+fn vouching(seed: Digest, n: usize, dir: &Path, attacked: &mut Attacked) -> Result<(), String> {
+    let row = super::super::store::numbered_id(202, 0);
+    let mut entropy = Entropy::new(seed);
+    let alice = Account::new(&mut entropy, "alice").map_err(fail)?;
+    let mallory = Account::new(&mut entropy, "mallory").map_err(fail)?;
+    let carol = Account::new(&mut entropy, "carol").map_err(fail)?;
+    let others: Vec<Account> = (0..n)
+        .map(|at| Account::new(&mut entropy, &format!("member{at}")))
+        .collect::<Result<_, _>>()
+        .map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    alice.held(&mut entropy, true, &mut held).map_err(fail)?;
+    for other in std::iter::once(&mallory)
+        .chain(std::iter::once(&carol))
+        .chain(others.iter())
+    {
+        other.held(&mut entropy, false, &mut held).map_err(fail)?;
+    }
+    audience(&mut entropy, "own", &alice, &[&carol], &mut held).map_err(fail)?;
+    let mut members: Vec<&Account> = vec![&alice];
+    members.extend(others.iter());
+    let mut theirs = KeyringsHeld::default();
+    let (log, key) = audience(&mut entropy, &row, &mallory, &members, &mut theirs).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    held.logs
+        .extend(theirs.logs.into_iter().filter(|(held, _)| *held == root));
+    let wrap = seal::wrap(&mut entropy, &root, &alice.published, &key).map_err(fail)?;
+    held.wraps.push(KeyringWrap {
+        root,
+        key: *key.id(),
+        member: alice.root().map_err(fail)?,
+        recipient: alice.public,
+        bytes: encoded(&wrap, Wrap::encode),
+    });
+    held.links.push(KeyringLink {
+        table: TABLE.to_owned(),
+        row: row.clone(),
+        root: mallory.root().map_err(fail)?,
+    });
+    held.pins.push(KeyringPin {
+        user: "carol".to_owned(),
+        root: carol.root().map_err(fail)?,
+    });
+    let store = members_store(dir, &row, &[]).map_err(|error| error.to_string())?;
+    let mut first = copied(&held);
+    first.links.clone_from(&held.links);
+    first.pins.clone_from(&held.pins);
+    let mut device = Sealing::load(&alice.seed, "alice", first)?;
+    attacked.linked = u64::from(sealed(&mut device, &row).is_some());
+    device.owe((TABLE, &row), "carol", ("", "carol"), false);
+    device.advance(&store)?;
+    attacked.vouched_add = adds(&device.appends())?;
+    let mut device = Sealing::load(&alice.seed, "alice", held)?;
+    device.remove((TABLE, &row), "member0")?;
+    attacked.vouched_remove = removes(&device.appends())?;
+    Ok(())
+}
+
+fn removes(appends: &[remote::KeyringAppend]) -> Result<u64, String> {
+    let mut removed = 0;
+    for append in appends {
+        let Some(Value::Array(entries)) = append.args.get("entries") else {
+            continue;
+        };
+        for bytes in entries {
+            if let Value::Bytes(bytes) = bytes
+                && matches!(decoded(bytes)?.body.op, Op::Remove { .. })
+            {
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
+}
+
 fn adds(appends: &[remote::KeyringAppend]) -> Result<u64, String> {
     let mut added = 0;
     for append in appends {
@@ -823,6 +914,7 @@ fn attacked(seed: u8, n: usize, dir: &Path) -> Result<Attacked, String> {
     };
     pending(seed(8), n, &mut attacked)?;
     stale(seed(9), n, dir, &mut attacked)?;
+    vouching(seed(10), n, dir, &mut attacked)?;
     Ok(attacked)
 }
 
@@ -844,7 +936,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     ));
     for (label, at) in [("n", &sizes.0), ("10n", &sizes.1)] {
         lines.push(format!(
-            "sealer: attacks at {label}: sealed under a forged root by its creator {}; an invitee of an account it never added sealed on the directory's answer for its inviter alone {}, again after a reopen {}, though it pinned another root for its inviter's user {}; a trusted invitation sealed {}; sealed other than under the newest ordered generation with a removal owed {}, unanswered {}, errored {}, answered an inflated head {}; signing stuck after a read {}; sealed under the re-key once verified {}; signed on an unverified entry {}; Add of a deleted row {}, of an account added and removed since {}; sealed under an unverified ordinal {}; sender record dropped on an error {}; Named taken {}; roots of the removed user removed {}; sealed other than under the newest ordered generation by another device holding the membership delete before the Remove {}, under the re-key once a read gave it {}",
+            "sealer: attacks at {label}: sealed under a forged root by its creator {}; an invitee of an account it never added sealed on the directory's answer for its inviter alone {}, again after a reopen {}, though it pinned another root for its inviter's user {}; a trusted invitation sealed {}; sealed other than under the newest ordered generation with a removal owed {}, unanswered {}, errored {}, answered an inflated head {}; signing stuck after a read {}; sealed under the re-key once verified {}; signed on an unverified entry {}; Add of a deleted row {}, of an account added and removed since {}; sealed under an unverified ordinal {}; sender record dropped on an error {}; Named taken {}; roots of the removed user removed {}; sealed other than under the newest ordered generation by another device holding the membership delete before the Remove {}, under the re-key once a read gave it {}; under a phished link alone sealed {}, signed an Add {}, a Remove {}",
             at.forged_creator,
             at.invited,
             at.reinvited,
@@ -865,6 +957,9 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             at.roots,
             at.unremoved,
             at.learned,
+            at.linked,
+            at.vouched_add,
+            at.vouched_remove,
         ));
     }
     lines.push(format!(
