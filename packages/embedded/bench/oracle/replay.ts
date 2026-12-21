@@ -1138,6 +1138,26 @@ export class Replay {
               "read",
               `a follow under the page's capability answered body ${before} with nothing past its snapshot`,
             );
+          const unwritten = await follow(first, "rich");
+          if (unwritten !== "unstarted")
+            this.#fail(
+              "read",
+              `a follow under the page's capability answered rich, never started, ${unwritten}`,
+            );
+          const written = { marks: [], text: "outside" };
+          // An outside patch, as Convex's dashboard or a plain mutation writes it: no fold moves
+          // the field's control.
+          await this.#store.write(async (ctx) => {
+            await ctx.app.patch(App.TABLE, id, { rich: written });
+          });
+          const modeled = this.#model.get(key);
+          if (modeled !== undefined) this.#model.set(key, { ...modeled, rich: written });
+          const outside = await follow(first, "rich");
+          if (outside !== "renew")
+            this.#fail(
+              "read",
+              `a follow under the capability a page disclosed at its snapshot answered rich ${outside}, after an outside write moved it past that snapshot`,
+            );
           await this.#push([await this.#jot(key, ["body", "t1"], "late")]);
           await this.#settle();
           const after = await follow(first, "body");
