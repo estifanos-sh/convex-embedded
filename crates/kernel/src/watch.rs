@@ -187,6 +187,7 @@ impl Core {
         let deployed = self.configured();
         let result = failure.map_or(Ok(token), |failure| Err(failure.message));
         self.judged(|identity, stage| identity.token(provider, op, (result, deployed), stage));
+        self.renamed();
     }
 
     /// docs/spec/runtime/kernel.yaml, Driven

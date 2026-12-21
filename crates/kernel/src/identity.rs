@@ -14,7 +14,7 @@ use crate::outbox::Outbox;
 use crate::reads::Tally;
 use crate::watches::Watches;
 
-use self::token::Subject;
+pub(crate) use self::token::Subject;
 
 /// docs/spec/runtime/kernel.yaml, Admitted
 pub(crate) struct Stage<'a> {
@@ -209,9 +209,13 @@ impl Identity {
         let generation = entry.source.generation;
         self.claims.set(provider, fresh);
         gate(&mut self.claims, provider, Gate::Awaited, stage);
-        stage
-            .calls
-            .bind(provider, (stage.store, &mut *stage.broken), stage.outbox);
+        stage.calls.replaced(
+            provider,
+            !source,
+            &self.named(),
+            (stage.store, &mut *stage.broken),
+            stage.outbox,
+        );
         let rereads = stage.watches.reread(Some(provider), stage.outbox);
         stage.tally.reread(rereads);
         Some(generation)
@@ -231,9 +235,29 @@ impl Identity {
         outbox: &mut Outbox,
     ) -> bool {
         if self.providers.remove(&provider).is_some() {
-            calls.forget(provider, store, outbox);
+            calls.forget(provider, &self.named(), store, outbox);
         }
         self.claims.leave(provider)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated
+    pub(crate) fn named(&self) -> Vec<(u32, Subject)> {
+        self.providers
+            .iter()
+            .filter_map(|(provider, entry)| {
+                Some((*provider, entry.source.named.subject()?.clone()))
+            })
+            .collect()
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated
+    pub(crate) fn subject(&self, provider: u32) -> Option<Subject> {
+        self.providers
+            .get(&provider)?
+            .source
+            .named
+            .subject()
+            .cloned()
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted
@@ -308,11 +332,14 @@ impl Identity {
             Ok(None) => {
                 entry.source.named.refuse();
                 entry.state = State::SignedOut;
+                self.named_by(provider, None, stage);
             }
             Ok(Some(token)) => {
                 if let Named::Named { subject, .. } = &mut entry.source.named {
                     *subject = Subject::of(&token);
                 }
+                let subject = entry.source.named.subject().cloned();
+                self.named_by(provider, subject.as_ref(), stage);
                 self.judge(provider, deployed, stage);
             }
             Err(_) => {
@@ -322,6 +349,17 @@ impl Identity {
                 self.judge(provider, deployed, stage);
             }
         }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated
+    fn named_by(&self, provider: u32, subject: Option<&Subject>, stage: &mut Stage<'_>) {
+        stage.calls.named(
+            provider,
+            subject,
+            &self.named(),
+            (stage.store, &mut *stage.broken),
+            stage.outbox,
+        );
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/sync/replication.yaml, Unaccepted

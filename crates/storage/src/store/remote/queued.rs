@@ -144,7 +144,7 @@ impl Txn<'_> {
             }
             crate::outbox::Outcome::Forwarded(_)
             | crate::outbox::Outcome::Parked(_)
-            | crate::outbox::Outcome::Gated(_) => return Ok(()),
+            | crate::outbox::Outcome::Gated { .. } => return Ok(()),
         };
         let inserts: Vec<(&str, &str)> = call
             .inserts

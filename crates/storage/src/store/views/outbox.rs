@@ -202,14 +202,13 @@ impl Outbox<'_> {
         &self,
         mutation_id: &str,
         call: (&str, &Value),
-        receipt: Option<(String, String)>,
+        gated: &crate::outbox::Outcome,
     ) -> Result<(), StorageError> {
-        let gated = crate::outbox::Outcome::Gated(receipt);
         self.store.read(|txn| {
             txn.atomic(|| {
                 txn.driver
                     .outbox_stage(Frame::Settled(mutation_id.to_owned()))?;
-                txn.forward_queue(mutation_id, call, &gated)
+                txn.forward_queue(mutation_id, call, gated)
             })
         })
     }
@@ -313,7 +312,7 @@ impl Outbox<'_> {
                             continue;
                         };
                         match call.outcome {
-                            Outcome::Parked(_) | Outcome::Gated(_) => {
+                            Outcome::Parked(_) | Outcome::Gated { .. } => {
                                 requeued.loading.push(call);
                             }
                             _ => requeued.replays.push(call),
@@ -373,7 +372,7 @@ impl Outbox<'_> {
                 // docs/spec/storage/outbox.md, Claim, Reconcile
                 let claim = match &call.outcome {
                     Outcome::Run(claim) | Outcome::Answered(_, claim) => Some(*claim),
-                    Outcome::Forwarded(_) | Outcome::Parked(_) | Outcome::Gated(_) => None,
+                    Outcome::Forwarded(_) | Outcome::Parked(_) | Outcome::Gated { .. } => None,
                 };
                 let under = match claim {
                     Some(claim) => {
@@ -406,7 +405,7 @@ impl Outbox<'_> {
                         Outcome::Run(_)
                         | Outcome::Forwarded(_)
                         | Outcome::Parked(_)
-                        | Outcome::Gated(_) => None,
+                        | Outcome::Gated { .. } => None,
                     },
                 };
                 #[cfg(not(feature = "counters"))]

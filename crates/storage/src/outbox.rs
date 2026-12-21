@@ -30,7 +30,7 @@ use crate::push::Image;
 use crate::types::SealedImage;
 
 /// docs/spec/storage/outbox.md, Version
-const VERSION: u8 = 18;
+const VERSION: u8 = 19;
 /// docs/spec/storage/outbox.md, Records
 const SETTLED: u8 = 3;
 const SETTLED_TEXT: usize = "{\"settled\":[]}".len();
@@ -500,40 +500,7 @@ fn coded(
             }
         }
         sealed_write(out, sealed);
-        match outcome {
-            Outcome::Run(claim) => {
-                out.u64(0);
-                claim.write(out);
-            }
-            Outcome::Answered(receipt, claim) => {
-                out.u64(1);
-                claim.write(out);
-                out.str(&receipt.owner);
-                out.str(&receipt.mutation);
-                receipt.result.write(out);
-            }
-            Outcome::Parked(receipt) | Outcome::Gated(receipt) => {
-                let gated = matches!(outcome, Outcome::Gated(_));
-                out.u64(match (gated, receipt.is_some()) {
-                    (false, false) => 4,
-                    (false, true) => 5,
-                    (true, false) => 6,
-                    (true, true) => 7,
-                });
-                if let Some((mutation, owner)) = receipt {
-                    out.str(mutation);
-                    out.str(owner);
-                }
-            }
-            Outcome::Forwarded(forward) => {
-                out.u64(if forward.receipt.is_some() { 3 } else { 2 });
-                out.raw(&forward.replica);
-                if let Some((mutation, owner)) = &forward.receipt {
-                    out.str(mutation);
-                    out.str(owner);
-                }
-            }
-        }
+        outcome.write(out);
     };
     let mut measured = value::Writer::measure();
     write(&mut measured);
@@ -799,8 +766,14 @@ impl Called {
             }
             4 => Outcome::Parked(None),
             5 => Outcome::Parked(Some((input.str()?, input.str()?))),
-            6 => Outcome::Gated(None),
-            7 => Outcome::Gated(Some((input.str()?, input.str()?))),
+            tag @ (6 | 7) => Outcome::Gated {
+                receipt: if tag == 7 {
+                    Some((input.str()?, input.str()?))
+                } else {
+                    None
+                },
+                account: input.option(&mut |input| Ok((input.str()?, input.str()?)))?,
+            },
             kept => Outcome::Forwarded(Forward {
                 replica: input.array()?,
                 receipt: if kept == 3 {
@@ -5757,7 +5730,11 @@ pub enum Outcome {
     /// docs/spec/storage/outbox.md, Parked; docs/spec/runtime/tabs.yaml, Receipt
     Parked(Option<(String, String)>),
     /// docs/spec/storage/outbox.md, Parked; docs/spec/runtime/kernel.yaml, Gated
-    Gated(Option<(String, String)>),
+    Gated {
+        receipt: Option<(String, String)>,
+        /// docs/spec/runtime/kernel.yaml, Gated
+        account: Option<(String, String)>,
+    },
 }
 
 /// docs/spec/storage/outbox.md, Claim
@@ -5832,6 +5809,52 @@ impl Carried {
                 _ => Err(uncoded()),
             })
             .collect()
+    }
+}
+
+impl Outcome {
+    /// docs/spec/storage/outbox.md, Coded, Parked
+    fn write(&self, out: &mut value::Writer) {
+        match self {
+            Outcome::Run(claim) => {
+                out.u64(0);
+                claim.write(out);
+            }
+            Outcome::Answered(receipt, claim) => {
+                out.u64(1);
+                claim.write(out);
+                out.str(&receipt.owner);
+                out.str(&receipt.mutation);
+                receipt.result.write(out);
+            }
+            Outcome::Parked(receipt) | Outcome::Gated { receipt, .. } => {
+                let gated = matches!(self, Self::Gated { .. });
+                out.u64(match (gated, receipt.is_some()) {
+                    (false, false) => 4,
+                    (false, true) => 5,
+                    (true, false) => 6,
+                    (true, true) => 7,
+                });
+                if let Some((mutation, owner)) = receipt {
+                    out.str(mutation);
+                    out.str(owner);
+                }
+                if let Self::Gated { account, .. } = self {
+                    out.option(account.as_ref(), &mut |out, (issuer, subject)| {
+                        out.str(issuer);
+                        out.str(subject);
+                    });
+                }
+            }
+            Outcome::Forwarded(forward) => {
+                out.u64(if forward.receipt.is_some() { 3 } else { 2 });
+                out.raw(&forward.replica);
+                if let Some((mutation, owner)) = &forward.receipt {
+                    out.str(mutation);
+                    out.str(owner);
+                }
+            }
+        }
     }
 }
 

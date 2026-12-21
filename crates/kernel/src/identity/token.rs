@@ -20,6 +20,24 @@ impl Subject {
         })
     }
 
+    /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
+    pub(crate) const fn new(issuer: String, subject: String) -> Self {
+        Self { issuer, subject }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated
+    pub(crate) fn decode(identity: &Value) -> Option<Self> {
+        Some(Self {
+            issuer: identity.get("issuer")?.as_str()?.to_owned(),
+            subject: identity.get("subject")?.as_str()?.to_owned(),
+        })
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
+    pub(crate) fn record(&self) -> (String, String) {
+        (self.issuer.clone(), self.subject.clone())
+    }
+
     /// docs/spec/runtime/kernel.yaml, Admitted
     pub(crate) fn names(&self, identity: &Value) -> bool {
         identity.get("issuer").and_then(Value::as_str) == Some(self.issuer.as_str())

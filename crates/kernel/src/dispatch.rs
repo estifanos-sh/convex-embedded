@@ -118,7 +118,7 @@ impl Core {
             if ready.request.kind == CallKind::Mutation
                 && (self.calls.loading() || self.slot.unanswered(&self.store))
             {
-                self.load(ready.call, ready.request, ready.arrival, ready.waiter);
+                self.load(ready.call, ready.request, ready.arrival, ready.waiter, ready.account);
                 continue;
             }
             match ready.waiter.take() {
@@ -127,7 +127,7 @@ impl Core {
             }
             if self.notice() && self.carrying() {
                 for rest in served.by_ref() {
-                    self.carry_call(rest.call, rest.request);
+                    self.carry_call(rest.call, rest.request, rest.account);
                 }
             }
         }
@@ -146,6 +146,7 @@ impl Core {
             identity,
             partition,
             arrival,
+            account,
             ..
         } = ready;
         if request.kind == CallKind::Action
@@ -193,7 +194,7 @@ impl Core {
                 advanced
                     .settled
                     .retain(|settled| settled.runner != Runner::Call(call));
-                self.load(call, request, arrival, None);
+                self.load(call, request, arrival, None, account);
             } else if let Some(ran) = ran.filter(|ran| self.decides(&request, ran)) {
                 let refusal = match &ran.done {
                     _ if ran.unheld() => "unheld",
@@ -210,7 +211,7 @@ impl Core {
                 advanced
                     .settled
                     .retain(|settled| settled.runner != Runner::Call(call));
-                self.defer(call, request, arrival);
+                self.defer(call, request, arrival, account);
             }
         }
         self.absorb(now, advanced);
@@ -221,14 +222,16 @@ impl Core {
         &mut self,
         call: CallId,
         request: CallRequest,
-        arrival: Arrival,
+        arrival: crate::calls::Arrival,
         waiter: Option<Parked>,
+        account: Option<crate::calls::Account>,
     ) {
-        if self.outbox.waited(call).is_none() && !self.lay(call, &request, storage::Outcome::Parked)
+        if self.outbox.waited(call).is_none()
+            && !self.lay(call, &request, &storage::Outcome::Parked)
         {
             return;
         }
-        self.calls.load(call, request, arrival, waiter);
+        self.calls.load(call, request, arrival, waiter, account);
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited, Reopened
@@ -245,7 +248,7 @@ impl Core {
         &mut self,
         call: CallId,
         request: &CallRequest,
-        parked: fn(Option<(String, String)>) -> storage::Outcome,
+        parked: &dyn Fn(Option<(String, String)>) -> storage::Outcome,
     ) -> bool {
         let Some((durable, _)) = self
             .handlers
@@ -305,7 +308,13 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/mutations/online.yaml, Offline
-    fn defer(&mut self, call: CallId, request: CallRequest, arrival: crate::calls::Arrival) {
+    fn defer(
+        &mut self,
+        call: CallId,
+        request: CallRequest,
+        arrival: crate::calls::Arrival,
+        account: Option<crate::calls::Account>,
+    ) {
         let Some(args) = self.objected(call, &request) else {
             return;
         };
@@ -356,7 +365,7 @@ impl Core {
         );
         self.bar(call);
         self.outbox.forward(call, durable);
-        self.calls.defer(call, request, arrival);
+        self.calls.defer(call, request, arrival, account);
     }
 
     /// docs/spec/runtime/kernel.yaml, Dispatched

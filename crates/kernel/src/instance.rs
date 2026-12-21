@@ -89,21 +89,26 @@ impl Core {
             return;
         }
         let carried = self.calls.carry();
-        for (call, request) in carried.calls {
-            self.carry_call(call, request);
+        for (call, request, account) in carried.calls {
+            self.carry_call(call, request, account);
         }
         self.deferred.extend(carried.deferred);
         self.answer_waiters(now, carried.waiters);
     }
 
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/reset.md, Carried
-    pub(super) fn carry_call(&mut self, call: CallId, request: binding::CallRequest) {
+    pub(super) fn carry_call(
+        &mut self,
+        call: CallId,
+        request: binding::CallRequest,
+        account: Option<crate::calls::Account>,
+    ) {
         if request.job.is_some() {
             return self.refuse(call);
         }
-        match call {
-            CallId::Made(call) => self.carried.push(CoreInput::Call { call, request }),
-            CallId::Relaunched(_) => self.reloaded.push((call, request)),
+        match (call, account) {
+            (CallId::Made(call), None) => self.carried.push(CoreInput::Call { call, request }),
+            (call, account) => self.reloaded.push((call, request, account)),
         }
     }
 
@@ -114,10 +119,10 @@ impl Core {
                 self.refuse(CallId::Made(call));
             }
         }
-        for (call, _) in std::mem::take(&mut self.reloaded) {
+        for (call, ..) in std::mem::take(&mut self.reloaded) {
             self.refuse(call);
         }
-        for (call, _) in std::mem::take(&mut self.deferred) {
+        for (call, ..) in std::mem::take(&mut self.deferred) {
             self.refuse(call);
         }
     }
@@ -220,10 +225,10 @@ impl Core {
         for input in self.outbox.fan.reopened() {
             self.open_watch(input);
         }
-        for (call, request) in deferred {
-            self.calls.carried(call, request);
+        for (call, request, account) in deferred {
+            self.calls.carried(call, request, account);
         }
-        self.calls.reload(reloaded);
+        self.reseat(reloaded);
         for input in carried {
             self.order(input);
         }
@@ -244,6 +249,25 @@ impl Core {
         for call in flushes {
             self.outbox.stored(call, answer.clone());
         }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Reopened, Gated; docs/spec/sync/reset.md, Carried
+    fn reseat(&mut self, reloaded: Vec<crate::calls::Bound>) {
+        let (gated, reloaded): (Vec<_>, Vec<_>) = reloaded
+            .into_iter()
+            .partition(|(.., account)| account.is_some());
+        self.calls.reload(
+            reloaded
+                .into_iter()
+                .map(|(call, request, _)| (call, request))
+                .collect(),
+        );
+        self.calls.regate(
+            gated,
+            &self.identity.named(),
+            (&self.store, &mut self.broken),
+            &mut self.outbox,
+        );
     }
 
     /// docs/spec/runtime/kernel.yaml, Journaled

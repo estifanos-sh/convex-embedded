@@ -1021,7 +1021,7 @@ impl Core {
             self.outbox
                 .settle((&self.store, &mut self.broken), *call, answer.clone());
         }
-        self.deferred.retain(|(call, _)| !refused.contains(call));
+        self.deferred.retain(|(call, ..)| !refused.contains(call));
         self.hosted
             .placing
             .retain(|(_, placing)| !refused.contains(&placing.call()));

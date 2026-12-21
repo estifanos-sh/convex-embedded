@@ -235,6 +235,7 @@ impl Core {
         ) {
             self.idle();
         }
+        self.renamed();
         self.outbox
             .depart((&self.store, &mut self.broken), provider);
     }
@@ -438,7 +439,7 @@ impl Core {
                 .request(watch)
                 .or_else(|| self.hosted.request(watch))
             {
-                Some(request) => self.carry_call(call, request),
+                Some(request) => self.carry_call(call, request, None),
                 None => self.refuse(call),
             }
             self.watch(CoreInput::Unwatch { watch });

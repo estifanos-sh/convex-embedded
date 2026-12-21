@@ -261,9 +261,9 @@ pub struct Core {
     /// docs/spec/runtime/kernel.yaml, Loaded, Reopened
     carried: Vec<CoreInput<'static>>,
     /// docs/spec/runtime/kernel.yaml, Loaded, Reopened; docs/spec/storage/outbox.md, Parked
-    reloaded: Vec<(calls::CallId, binding::CallRequest)>,
+    reloaded: Vec<calls::Bound>,
     /// docs/spec/runtime/kernel.yaml, Loaded, Reopened
-    deferred: Vec<(calls::CallId, binding::CallRequest)>,
+    deferred: Vec<calls::Bound>,
     /// docs/spec/runtime/kernel.yaml, Dispatched
     unrouted: Vec<CoreInput<'static>>,
     /// docs/spec/sync/peers.yaml, Members
