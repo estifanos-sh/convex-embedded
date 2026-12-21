@@ -1374,24 +1374,34 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           fields: Array<{
+            bound?: bigint;
+            cap?: string;
             cursor: { seq: number; ts: bigint } | null;
             field: string;
             own?: string;
+            owner: { name: string; rowId: string; table: string };
             upTo?: bigint;
           }>;
+          identity?: string;
           room: { bytes: number; documents: number; ranges: number };
         },
-        Array<{
-          cursor: { seq: number; ts: bigint } | null;
-          diverged?: true;
-          field: string;
-          more: boolean;
-          named: Array<{ id: string; lineage: string; table: string }>;
-          prefix: number;
-          rows: Array<{ refused?: true; row: ArrayBuffer }>;
-          shown?: number;
-          upTo: bigint;
-        }>,
+        Array<
+          | {
+              cursor: { seq: number; ts: bigint } | null;
+              diverged?: true;
+              field: string;
+              more: boolean;
+              named: Array<{ id: string; lineage: string; table: string }>;
+              prefix: number;
+              rows: Array<{ refused?: true; row: ArrayBuffer }>;
+              shown?: number;
+              upTo: bigint;
+            }
+          | {
+              field: string;
+              refusal: "capabilityMissing" | "capabilityForeign";
+            }
+        >,
         Name
       >;
       unlogged: FunctionReference<
@@ -2544,14 +2554,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {},
-        { caps: ArrayBuffer; key: ArrayBuffer; mac: ArrayBuffer },
+        { caps: ArrayBuffer },
         Name
       >;
       span: FunctionReference<
         "query",
         "internal",
         {},
-        { caps: ArrayBuffer; key: ArrayBuffer; mac: ArrayBuffer },
+        { caps: ArrayBuffer },
         Name
       >;
     };

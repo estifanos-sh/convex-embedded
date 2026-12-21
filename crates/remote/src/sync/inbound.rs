@@ -239,6 +239,8 @@ struct Modified {
     log_lines: Option<Vec<String>>,
     error_message: Option<String>,
     error_data: Option<Value>,
+    /// docs/spec/queries/pagination.yaml, Journal
+    journal: Option<String>,
 }
 
 impl Modified {
@@ -249,6 +251,7 @@ impl Modified {
         "logLines",
         "errorMessage",
         "errorData",
+        "journal",
     ];
 
     const KINDS: Kind = Kind {
@@ -265,13 +268,13 @@ impl Modified {
                 query_id,
                 value: required(self.value)?,
                 log_lines,
-                journal: None,
+                journal: self.journal,
             },
             "QueryFailed" => StateModification::QueryFailed {
                 query_id,
                 error_message: required(self.error_message)?,
                 log_lines,
-                journal: None,
+                journal: self.journal,
                 error_data: self.error_data,
             },
             "QueryRemoved" => StateModification::QueryRemoved { query_id },
@@ -299,6 +302,7 @@ impl<'de> Visitor<'de> for Modified {
                 Some("logLines") => self.log_lines = fields.next_value()?,
                 Some("errorMessage") => self.error_message = fields.next_value()?,
                 Some("errorData") => self.error_data = Some(fields.next_value::<Settled>()?.0),
+                Some("journal") => self.journal = fields.next_value::<Option<String>>()?,
                 _ => {
                     fields.next_value::<IgnoredAny>()?;
                 }

@@ -14,6 +14,7 @@ import type { Value } from "convex/values";
 
 import { record, text } from "../../src/lib/record.ts";
 import { Passkey, type Tokens } from "./passkey.ts";
+import { Plug } from "./plug.ts";
 import { Split } from "./split.ts";
 
 type Args = Record<string, Value>;
@@ -61,7 +62,7 @@ class Device {
       ? await this.passkey.signIn(this.url, this.name)
       : undefined;
     const began = now();
-    const client = new ConvexEmbeddedClient(online ? this.url : undefined, {
+    const client = new ConvexEmbeddedClient(online ? plug.url : undefined, {
       application: this.application,
       path,
     });
@@ -381,6 +382,7 @@ if (
   name === undefined
 )
   throw new Error("usage: device.ts <application> <url> <passkey> <origin> <name>");
+const plug = await Plug.open(url);
 const device = new Device(application, url, new Passkey(passkey, origin), name);
 
 const handle = async (request: Record<string, unknown>): Promise<unknown> => {
@@ -438,6 +440,12 @@ const handle = async (request: Record<string, unknown>): Promise<unknown> => {
       return device.counters();
     case "state":
       return device.state();
+    case "unplug":
+      return plug.unplug();
+    case "replug":
+      return plug.replug();
+    case "journals":
+      return plug.journals;
     case "stall":
       return device.stall(request.stalled === true);
     case "close":

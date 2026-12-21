@@ -25,7 +25,7 @@ import { Watched } from "./watched";
 import type { Bases } from "./bases";
 import type { Added, Gone } from "../../../../docs/spec/sync/keys.yaml";
 import type { Installation } from "./installation";
-import type { Boundary, Measured, Minted, QueryRow, Start } from "./query";
+import type { Minted, QueryRow } from "./query";
 import { Bounds, type Keyring } from "./bounds";
 import { Ledger } from "./ledger";
 import type { Change, Digests } from "./digests";
@@ -43,7 +43,6 @@ import { HeldKind } from "./held";
 import { disclosedOf } from "./settles";
 import { Veiled } from "./veiled";
 import { Turn } from "./turn";
-import { Budget } from "./budget";
 import type { Usage } from "../lib/limit";
 import type { Views } from "./views";
 import type {
@@ -73,7 +72,7 @@ import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
-import type { Grown, Single } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Stands } from "./stands";
 import type { Miss } from "./missed";
@@ -191,60 +190,8 @@ export class Capture implements HostedWriter {
   readonly reads: Reads | undefined;
   /** {@link Page} */
   paged = { documentsRead: 0, bytesRead: 0, databaseQueries: 0 };
-  #seek:
-    | { kind: "idle" }
-    | { kind: "asked"; boundary: Boundary }
-    | { kind: "started"; start: Start };
-  #measure:
-    | { kind: "idle" }
-    | { kind: "asked"; boundary: Boundary }
-    | { kind: "measured"; measured: Measured };
-  /** {@link Grown} */
-  readonly room: number | undefined;
-  readonly tails: boolean;
   bounds: Bounds;
   minted: Minted[] = [];
-  /** {@link Single} */
-  #journaled = false;
-
-  seek(): Boundary | undefined {
-    if (this.#seek.kind !== "asked") return undefined;
-    const { boundary } = this.#seek;
-    this.#seek = { kind: "idle" };
-    return boundary;
-  }
-
-  start(start: Start): void {
-    this.#seek = { kind: "started", start };
-  }
-
-  get started(): Start | undefined {
-    return this.#seek.kind === "started" ? this.#seek.start : undefined;
-  }
-
-  measure(): Boundary | undefined {
-    if (this.#measure.kind !== "asked") return undefined;
-    const { boundary } = this.#measure;
-    this.#measure = { kind: "idle" };
-    return boundary;
-  }
-
-  count(measured: Measured): void {
-    this.#measure = { kind: "measured", measured };
-  }
-
-  get measured(): Measured | undefined {
-    return this.#measure.kind === "measured" ? this.#measure.measured : undefined;
-  }
-
-  journal(): void {
-    this.#journaled = true;
-  }
-
-  get journaled(): boolean {
-    return this.#journaled;
-  }
-
   #paged = false;
   readonly meter: Meter;
   readonly turn = new Turn(this);
@@ -258,19 +205,7 @@ export class Capture implements HostedWriter {
     paging = false,
     keys?: Keyring,
     readonly views?: Views,
-    asked: {
-      boundary?: Boundary;
-      measure?: Boundary;
-      room?: number;
-      tails: boolean;
-    } = { tails: false },
   ) {
-    this.#seek =
-      asked.boundary === undefined ? { kind: "idle" } : { kind: "asked", boundary: asked.boundary };
-    this.#measure =
-      asked.measure === undefined ? { kind: "idle" } : { kind: "asked", boundary: asked.measure };
-    this.room = asked.room;
-    this.tails = asked.tails;
     this.real = ctx.db;
     this.#ask = ctx;
     this.meter = new Meter(ctx);
@@ -281,11 +216,6 @@ export class Capture implements HostedWriter {
     this.tables = new Set([...installation.tableNames, ...installation.remoteTables]);
     this.#hosted = new Set(writes === undefined ? [] : installation.remoteTables);
     this.reads = paging && writes === undefined ? new Reads(installation.indexes) : undefined;
-  }
-
-  async walk(table: string): Promise<Budget> {
-    const fields = [...(this.installation.mergeFields.get(table)?.keys() ?? [])];
-    return await Budget.open(this.meter, this.room, fields, this.tails);
   }
 
   get placements(): Installation["placements"] {
@@ -322,11 +252,7 @@ export class Capture implements HostedWriter {
   query(table: string): ProjectedQuery | ReturnType<HostedReader["query"]> {
     if (this.#hosted.has(table)) return this.real.query(table);
     ensureReplicatedTable(this.installation.tableNames, table);
-    return new ProjectedQuery(this, table, {
-      kind: "initial",
-      inner: this.real.query(table),
-      make: () => this.real.query(table),
-    });
+    return new ProjectedQuery(this, table, { kind: "initial", inner: this.real.query(table) });
   }
 
   /** {@link Shortest} */
@@ -1210,23 +1136,22 @@ export class Capture implements HostedWriter {
     return this.#transaction.has(key) || this.#before.has(key) || this.ledger.plain(rowId);
   }
 
-  /** {@link Single} */
-  async scanned<T>(read: () => Promise<T>): Promise<T> {
-    if (this.writes === undefined) this.page();
-    return await read();
-  }
-
   async paginated(
     read: () => Promise<PaginationResult<GenericDocument>>,
   ): Promise<PaginationResult<GenericDocument>> {
     if (this.writes === undefined) this.page();
     const page = await read();
+    this.paged.databaseQueries += 1;
     for (const row of page.page) {
       this.paged.documentsRead += 1;
       this.paged.bytesRead += DocumentSize.value(row);
-      this.paged.databaseQueries += 1;
     }
     return page;
+  }
+
+  /** {@link Single} */
+  get paging(): boolean {
+    return this.#paged;
   }
 
   /** {@link Single} */

@@ -8,7 +8,7 @@ import type { Hosted, Refused } from "../../../../docs/spec/sync/reset.md";
 
 export const experimental_reuseContext = true;
 
-const keysValidator = () => v.object({ mac: v.bytes(), key: v.bytes(), caps: v.bytes() });
+const keysValidator = () => v.object({ caps: v.bytes() });
 
 /** {@link Sealed}, {@link Hosted} */
 export const span = query({
@@ -19,9 +19,9 @@ export const span = query({
     return keysValidator();
   },
   handler: async (ctx) => {
-    const keys = (await Secret.find(ctx.db))?.span;
-    if (keys === undefined) throw Stamp.unsealed();
-    return keys;
+    const caps = (await Secret.find(ctx.db))?.caps;
+    if (caps === undefined) throw Stamp.unsealed();
+    return { caps: caps.slice().buffer };
   },
 });
 
@@ -35,8 +35,8 @@ export const page = query({
   },
   handler: async (ctx) => {
     await new Stamp(ctx.db).ensure();
-    const keys = (await Secret.find(ctx.db))?.span;
-    if (keys === undefined) throw Stamp.unsealed();
-    return keys;
+    const caps = (await Secret.find(ctx.db))?.caps;
+    if (caps === undefined) throw Stamp.unsealed();
+    return { caps: caps.slice().buffer };
   },
 });

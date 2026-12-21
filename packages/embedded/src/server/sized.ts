@@ -12,7 +12,6 @@ type Listed = ["changes", Answered["changes"][number]] | ["files", Answered["fil
 /** {@link Cost} */
 export class Sized {
   readonly #answered: Answered = {
-    prints: new ArrayBuffer(0),
     changes: [],
     files: [],
     resultHash: "",

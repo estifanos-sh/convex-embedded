@@ -1124,7 +1124,7 @@ impl Session {
         path: UdfPath,
         args: SerializedArgs,
     ) -> RemoteResult<SubscriberId> {
-        let subscriber = self.base.read_serialized(path, args);
+        let subscriber = self.base.read_serialized(path, args, None);
         self.ops.query(subscriber, waiter);
         self.need()?;
         Ok(subscriber)
@@ -1162,13 +1162,22 @@ impl Session {
     }
 
     /// docs/spec/sync/pages.yaml, Transport
+    /// docs/spec/queries/pagination.yaml, Journal, Reloaded
     pub(crate) fn page_read(
         &mut self,
         path: RemoteFunction,
         args: ConvexArgs,
+        journal: Option<String>,
     ) -> RemoteResult<SubscriberId> {
         self.said()?;
-        Ok(self.base.subscribe(path.into_udf_path(), args))
+        Ok(match journal {
+            None => self.base.subscribe(path.into_udf_path(), args),
+            journal => self.base.read_serialized(
+                path.into_udf_path(),
+                SyncClient::serialize(args),
+                journal,
+            ),
+        })
     }
 
     /// docs/spec/sync/remote.yaml, Linked

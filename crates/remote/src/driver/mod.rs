@@ -1458,7 +1458,6 @@ impl RemoteDriver {
         if result.is_ok() {
             self.session.follow(true)?;
         }
-        self.rows.connecting(&mut self.session)?;
         self.hosted.lost(&mut self.session);
         self.pushes.reopened(&mut self.session);
         match self.session.connected(socket, result) {
@@ -2685,7 +2684,10 @@ impl RemoteDriver {
     /// docs/spec/sync/pages.yaml, Untaken
     fn complete_write(&mut self, written: Written) -> RemoteResult<(RemoteTick, bool)> {
         let indeterminate = match &written {
-            Written::Other(result) => {
+            Written::Other(result)
+            | Written::Tail {
+                written: result, ..
+            } => {
                 matches!(result, Err(storage::StorageError::CommitIndeterminate(_)))
             }
             Written::Held(result) => {
@@ -2701,8 +2703,21 @@ impl RemoteDriver {
                     Ok(written) => *written,
                     Err(error) => return Ok((PullLane::refused(error)?, false)),
                 };
-                let (tick, _, moved) = self.written(written, 0, true)?;
+                let (tick, moved) = self.written(written, 0, true)?;
                 self.rows_fence_release();
+                return Ok((tick, moved));
+            }
+            Written::Tail {
+                page_id,
+                again,
+                written,
+            } => {
+                let written = match written {
+                    Ok(written) => *written,
+                    Err(error) => return Ok((PullLane::refused(error)?, false)),
+                };
+                let (tick, moved) = self.written(written, 0, true)?;
+                self.rows.tail_landed(&mut self.session, page_id, again)?;
                 return Ok((tick, moved));
             }
             Written::Held(result) => result?,
@@ -2733,11 +2748,10 @@ impl RemoteDriver {
                     let tracked = self.rows.tracks(&page.page_id);
                     let rewritten = !result.projection.committed.is_empty()
                         || (tracked && result.result_changed.is_some());
-                    let (landed, stood, fed) = self.written(result, page.pull_changes, !tracked)?;
+                    let (landed, fed) = self.written(result, page.pull_changes, !tracked)?;
                     tick.merge(landed);
                     moved |= fed;
-                    self.rows
-                        .landed(&page.page_id, page.read_at, generation, stood);
+                    self.rows.landed(&page.page_id, page.read_at, generation);
                     if rewritten {
                         self.rows.rewritten(&page.page_id);
                     }
@@ -2774,18 +2788,12 @@ impl RemoteDriver {
         mut written: storage::RemotePageWriteResult,
         pull_changes: usize,
         emit_result: bool,
-    ) -> RemoteResult<(RemoteTick, bool, bool)> {
+    ) -> RemoteResult<(RemoteTick, bool)> {
         self.rows.unprint(&written.projection.unprinted);
         let downloads = written.downloads;
         let fed = std::mem::take(&mut written.fed);
         let mut tick = PullLane::written(written, pull_changes, emit_result);
         let mut landed = false;
-        let stood = fed.iter().any(|(_, fed)| {
-            matches!(
-                fed,
-                storage::Fed::Wait(_) | storage::Fed::Applied { stalled: true, .. }
-            )
-        });
         for (at, fed) in fed {
             match fed {
                 storage::Fed::Wait(_) => self.rows.tails.park(&at),
@@ -2810,7 +2818,7 @@ impl RemoteDriver {
         if downloads {
             self.downloads.owe();
         }
-        Ok((tick, stood, landed))
+        Ok((tick, landed))
     }
 
     /// docs/spec/sync/remote.yaml, Turn

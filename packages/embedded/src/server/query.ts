@@ -37,8 +37,6 @@ import type { Queries } from "./queries";
 import { type Keyring } from "./bounds";
 import { Capture } from "./capture";
 import { Lineages } from "./lineage";
-import { boundaryValidator, readValidator } from "../component/pages";
-import type { Read } from "./reads";
 import { componentPath, installedPath, referencePath } from "./hosted";
 import { GET_SESSION } from "./session";
 import type { Installation } from "./installation";
@@ -91,9 +89,6 @@ export type Placements = Readonly<
     >
   >
 >;
-export type Boundary = Infer<ReturnType<typeof boundaryValidator>>;
-export type Start = Infer<ReturnType<typeof startValidator>>;
-export type Measured = Infer<ReturnType<typeof measuredValidator>>;
 
 /** {@link Unreturned} */
 export type QueryRow = Infer<ReturnType<typeof trackedRowValidator>>;
@@ -121,11 +116,6 @@ export const mintedValidator = () =>
   });
 export type Minted = Infer<ReturnType<typeof mintedValidator>>;
 
-export const startValidator = () =>
-  v.object({ cursor: v.union(v.string(), v.null()), near: v.bytes() });
-
-export const measuredValidator = () => v.object({ rows: v.number(), reached: v.boolean() });
-
 export const trackedRowValidator = () =>
   v.object({
     table: v.string(),
@@ -152,19 +142,13 @@ export const transportResultValidator = () =>
       bytes: v.optional(v.number()),
       continueCursor: v.union(v.string(), v.null()),
       isDone: v.boolean(),
-      reads: v.array(readValidator()),
-      start: v.optional(startValidator()),
-      measured: v.optional(measuredValidator()),
-      journaled: v.optional(v.literal(true)),
+      paged: v.optional(v.literal(true)),
     }),
     v.object({
       embeddedResult: v.literal("eligible"),
       result: v.any(),
       rows: v.array(trackedRowValidator()),
-      reads: v.array(readValidator()),
-      start: v.optional(startValidator()),
-      measured: v.optional(measuredValidator()),
-      journaled: v.optional(v.literal(true)),
+      paged: v.optional(v.literal(true)),
       minted: v.optional(v.array(mintedValidator())),
     }),
     v.object({
@@ -173,9 +157,7 @@ export const transportResultValidator = () =>
       data: v.optional(v.string()),
       /** docs/spec/errors/codes.yaml, Forged */
       embedded: v.optional(v.literal(true)),
-      reads: v.array(readValidator()),
-      /** docs/spec/queries/pagination.yaml, Single */
-      journaled: v.optional(v.literal(true)),
+      paged: v.optional(v.literal(true)),
     }),
     v.object({
       embeddedResult: v.literal("ineligible"),
@@ -256,13 +238,6 @@ export class QueryRun {
       undefined,
       transport !== undefined,
       transport?.keys,
-      undefined,
-      {
-        ...(transport?.boundary === undefined ? {} : { boundary: transport.boundary }),
-        ...(transport?.measure === undefined ? {} : { measure: transport.measure }),
-        ...(transport?.ask?.bytes === undefined ? {} : { room: transport.ask.bytes }),
-        tails: transport?.ask?.follows !== undefined,
-      },
     );
     const appCtx = {
       ...ctx,
@@ -303,10 +278,8 @@ export class QueryRun {
               }
               if (nested.embeddedResult === "answered")
                 throw hostedError("EMBEDDED_INVARIANT", "A nested query answered a page's read.");
-              capture.reads?.add(nested.reads);
-              if (nested.journaled === true) capture.journal();
               if (nested.embeddedResult === "refused") throw nestedRefusal(nested);
-              if (nested.reads.length > 0) capture.page();
+              if (nested.paged === true) capture.page();
               capture.add(nested.rows);
               capture.minted.push(...(nested.minted ?? []));
               return nested.result;
@@ -328,14 +301,6 @@ export class QueryRun {
       syscalls.close();
       clones.close();
     }
-  }
-
-  /** {@link Reduced} */
-  static discards(this: void, ran: Extract<Ran, { kind: "returned" }>, transport: QueryTransport) {
-    const { measured } = ran.capture;
-    if (transport.measure === undefined || measured === undefined) return false;
-    if (measured.rows === 0) return transport.ask?.past === true;
-    return measured.rows < (ran.capture.reads?.list().at(-1)?.page.rows ?? 0);
   }
 
   /** {@link PageLimits} */
@@ -395,18 +360,12 @@ export async function invokeQueryCapture(
   args: unknown,
   ask: Ask,
   queries: Queries,
-  boundary?: Boundary,
-  measure?: Boundary,
   keys?: Keyring,
 ): Promise<{
   answered?: Answered;
   continueCursor: string | null;
   isDone: boolean;
-  reads: Read[];
   refused?: Refused;
-  start?: Start;
-  measured?: Measured;
-  journaled?: true;
   bytes?: number;
 }> {
   const transport: QueryTransport = {
@@ -414,8 +373,6 @@ export async function invokeQueryCapture(
     stack: [],
     page: true,
     ask,
-    ...(boundary === undefined ? {} : { boundary }),
-    ...(measure === undefined ? {} : { measure }),
     ...(keys === undefined ? {} : { keys }),
   };
   const inline = queries.find(functionName);
@@ -432,9 +389,7 @@ export async function invokeQueryCapture(
     return {
       continueCursor: null,
       isDone: true,
-      reads: result.reads,
       refused: decodeRefused(result.message, result.data, result.embedded === true),
-      ...(result.journaled === undefined ? {} : { journaled: result.journaled }),
     };
   }
   if (result.embeddedResult === "eligible")

@@ -22,6 +22,12 @@ pub(crate) enum RemoteWrite {
     },
     /// docs/spec/sync/remote.yaml, Staged
     Result(Box<storage::RemotePageWrite>),
+    /// docs/spec/fields/feeds.yaml, Walked
+    Tail {
+        page_id: Arc<str>,
+        write: Box<storage::RemotePageWrite>,
+        again: bool,
+    },
     SubscriptionDelete,
     /// docs/spec/sync/remote.yaml, Staged
     Supersede {
@@ -45,6 +51,12 @@ pub(crate) enum Written {
     /// docs/spec/sync/pages.yaml, Untaken
     Held(Result<Vec<Unit>, storage::StorageError>),
     Other(Result<Box<storage::RemotePageWriteResult>, storage::StorageError>),
+    /// docs/spec/fields/feeds.yaml, Walked
+    Tail {
+        page_id: Arc<str>,
+        again: bool,
+        written: Result<Box<storage::RemotePageWriteResult>, storage::StorageError>,
+    },
 }
 
 /// docs/spec/sync/remote.yaml, Staged
@@ -163,17 +175,10 @@ impl PullLane {
                 server_document_id: change.row.id.clone(),
             })
             .collect();
-        let members = if let Some((removed, over)) = &page.removed {
-            storage::Membership::Changed {
-                removed: rows(removed),
-                over: std::sync::Arc::clone(over),
-            }
-        } else {
-            let hidden = withheld.iter().collect::<BTreeSet<_>>();
-            let mut whole: Vec<storage::RemoteMember> = rows(&page.members);
-            whole.retain(|member| !hidden.contains(member));
-            storage::Membership::Whole(whole)
-        };
+        let hidden = withheld.iter().collect::<BTreeSet<_>>();
+        let mut whole: Vec<storage::RemoteMember> = rows(&page.members);
+        whole.retain(|member| !hidden.contains(member));
+        let members = storage::Membership::Whole(whole);
         let pulled_at = session.clock.now_ms();
         // docs/spec/sync/remote.yaml, Staged
         let authoritative_at = page.read_at;
@@ -268,7 +273,7 @@ impl PullLane {
         };
         let result = match &pending.write {
             RemoteWrite::Held { .. } => return self.write_held(session),
-            RemoteWrite::Result(page) => session
+            RemoteWrite::Result(page) | RemoteWrite::Tail { write: page, .. } => session
                 .store
                 .step(Partition, |store| Ok(store.remote().page().write(&**page)))?,
             RemoteWrite::SubscriptionDelete => session.store.step(Partition, |store| {
@@ -289,9 +294,21 @@ impl PullLane {
             {
                 Err(error.into())
             }
-            result => {
+            written => {
+                let tail = match &pending.write {
+                    RemoteWrite::Tail { page_id, again, .. } => Some((Arc::clone(page_id), *again)),
+                    _ => None,
+                };
                 self.writes.next();
-                Ok(Some(Written::Other(result.map(Box::new))))
+                let written = written.map(Box::new);
+                Ok(Some(match tail {
+                    Some((page_id, again)) => Written::Tail {
+                        page_id,
+                        again,
+                        written,
+                    },
+                    None => Written::Other(written),
+                }))
             }
         }
     }

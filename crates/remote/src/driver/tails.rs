@@ -7,12 +7,76 @@ use std::sync::Arc;
 use storage::PageTail;
 
 use super::session::Session;
-use crate::{RemoteResult, page::Follows, pull::PullTail};
+use crate::{
+    RemoteResult,
+    codec::Object,
+    pull::PullTail,
+    sync::{FunctionResult, QueryId, SubscriberId, Value},
+};
+
+/// docs/spec/fields/feeds.yaml, Tail
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Follows {
+    pub(crate) table: String,
+    pub(crate) hosted: String,
+    pub(crate) name: String,
+    pub(crate) field: String,
+    pub(crate) grant: Option<(String, i64)>,
+    pub(crate) cursor: Option<storage::Cursor>,
+    pub(crate) own: Option<String>,
+    pub(crate) behind: bool,
+    pub(crate) up_to: Option<i64>,
+}
+
+impl Follows {
+    /// docs/spec/fields/feeds.yaml, Tail
+    pub(crate) fn value(&self) -> Value {
+        let cursor = self.cursor.map_or(Value::Null, |cursor| {
+            Object::default()
+                .value("ts", Value::Int64(cursor.ts))
+                .value(
+                    "seq",
+                    Value::Float64(crate::codec::Number::encode(cursor.seq)),
+                )
+                .finish()
+        });
+        let mut entry = Object::default()
+            .text("table", &self.table)
+            .text("rowId", &self.hosted)
+            .text("name", &self.name)
+            .text("field", &self.field)
+            .value("cursor", cursor);
+        if let Some((cap, up_to)) = &self.grant {
+            entry = entry.text("cap", cap).value("upTo", Value::Int64(*up_to));
+        }
+        if let Some(own) = &self.own {
+            entry = entry.text("own", own);
+        }
+        if let Some(bound) = self.up_to {
+            entry = entry.value("bound", Value::Int64(bound));
+        }
+        entry.finish()
+    }
+
+    /// docs/spec/fields/feeds.yaml, Tail
+    pub(crate) const fn asks(&self) -> bool {
+        self.behind || self.own.is_some() || self.up_to.is_some()
+    }
+}
 
 type Place = (String, String, String);
 
+/// docs/spec/fields/feeds.yaml, Tail
+struct Read {
+    subscriber_id: SubscriberId,
+    asked: BTreeMap<String, Follows>,
+}
+
 #[derive(Default)]
 pub(crate) struct Tails {
+    reads: BTreeMap<Arc<str>, Read>,
+    reading: BTreeSet<(QueryId, Arc<str>)>,
+    answered: BTreeSet<Arc<str>>,
     places: BTreeMap<String, Place>,
     references: BTreeMap<Place, String>,
     pages: BTreeMap<String, BTreeSet<Arc<str>>>,
@@ -30,7 +94,107 @@ pub(crate) struct Tails {
 }
 
 impl Tails {
-    pub(crate) fn follows(
+    /// docs/spec/fields/feeds.yaml, Tail
+    pub(crate) fn tail(
+        &mut self,
+        session: &mut Session,
+        page_id: &Arc<str>,
+        members: &[storage::RemotePrint],
+    ) -> RemoteResult<()> {
+        let asked = self
+            .follows(session, page_id, members)?
+            .into_iter()
+            .filter(Follows::asks)
+            .map(|follows| (follows.field.clone(), follows))
+            .collect::<BTreeMap<_, _>>();
+        if self
+            .reads
+            .get(page_id)
+            .is_some_and(|read| read.asked == asked)
+        {
+            return Ok(());
+        }
+        self.close(session, page_id);
+        if asked.is_empty() {
+            return Ok(());
+        }
+        let follows = Value::Array(asked.values().map(Follows::value).collect());
+        let subscriber_id = session.pull(
+            Object::default()
+                .text("kind", "tail")
+                .value("follows", follows)
+                .request(),
+        )?;
+        self.reading
+            .insert((subscriber_id.query(), Arc::clone(page_id)));
+        self.reads.insert(
+            Arc::clone(page_id),
+            Read {
+                subscriber_id,
+                asked,
+            },
+        );
+        Ok(())
+    }
+
+    /// docs/spec/fields/feeds.yaml, Tail
+    pub(crate) fn close(&mut self, session: &mut Session, page_id: &Arc<str>) {
+        if let Some(read) = self.reads.remove(page_id) {
+            session.base.unsubscribe(read.subscriber_id);
+            self.reading
+                .remove(&(read.subscriber_id.query(), Arc::clone(page_id)));
+        }
+        self.answered.remove(page_id);
+    }
+
+    /// docs/spec/fields/feeds.yaml, Tail
+    pub(crate) fn clear(&mut self, session: &mut Session) {
+        for read in std::mem::take(&mut self.reads).into_values() {
+            session.base.unsubscribe(read.subscriber_id);
+        }
+        self.reading.clear();
+        self.answered.clear();
+    }
+
+    /// docs/spec/fields/feeds.yaml, Tail
+    pub(crate) fn changed(&mut self, query: QueryId) {
+        let pages = self
+            .reading
+            .range((query, Arc::default())..)
+            .take_while(|(at, _)| *at == query)
+            .map(|(_, page_id)| Arc::clone(page_id));
+        self.answered.extend(pages);
+    }
+
+    /// docs/spec/fields/feeds.yaml, Tail, `CapabilityRefused`
+    pub(crate) fn answers(
+        &mut self,
+        session: &mut Session,
+    ) -> RemoteResult<Vec<(Arc<str>, Vec<PullTail>)>> {
+        let mut answers = Vec::new();
+        let mut asked = BTreeSet::new();
+        for page_id in std::mem::take(&mut self.answered) {
+            let Some(read) = self.reads.get(&page_id) else {
+                continue;
+            };
+            if !asked.insert(read.subscriber_id.query()) {
+                continue;
+            }
+            if !matches!(
+                session.base.latest_results().get(&read.subscriber_id),
+                Some(FunctionResult::Value(_))
+            ) {
+                continue;
+            }
+            let Some(FunctionResult::Value(value)) = session.base.lift(read.subscriber_id) else {
+                continue;
+            };
+            answers.push((page_id, PullTail::answered(value.shared().bytes())?));
+        }
+        Ok(answers)
+    }
+
+    fn follows(
         &mut self,
         session: &Session,
         page_id: &Arc<str>,
@@ -63,6 +227,7 @@ impl Tails {
         let mut follows = Vec::with_capacity(followed.len());
         let mut named = BTreeSet::new();
         for (field, own) in followed.into_iter().zip(own) {
+            let (table, name) = (field.place.0.clone(), field.place.2.clone());
             named.insert(field.reference.clone());
             let behind =
                 !self.read.contains(&field.reference) || self.behind.contains(&field.reference);
@@ -74,6 +239,10 @@ impl Tails {
                 .insert(field.place.clone(), field.reference.clone());
             self.places.insert(field.reference.clone(), field.place);
             follows.push(Follows {
+                table,
+                hosted: field.hosted,
+                name,
+                grant: field.grant,
                 field: field.reference,
                 cursor: field.cursor,
                 own,

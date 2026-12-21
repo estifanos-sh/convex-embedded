@@ -17,6 +17,10 @@ import {
 import { ReplicaWriter } from "../component/replicawriter";
 import { digest, versionValidator } from "../component/chunked/version";
 import { Lineage } from "../component/sequenced/lineage";
+import { cursorValidator, tailsValidator } from "../component/sequenced/answers";
+import { LOG_FIELD } from "../component/sequenced/log";
+import { LIMITS } from "../lib/limits";
+import type { CapabilityRefused, Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import { homeValidator, listedValidator } from "../component/listed";
 import type { Follow } from "../../../../docs/spec/fields/log.yaml";
 import { statusAnswerValidator } from "../component/status";
@@ -119,6 +123,23 @@ const pullRequestValidator = () =>
         }),
       ),
     }),
+    /** {@link Tail} */
+    v.object({
+      kind: v.literal("tail"),
+      follows: v.array(
+        v.object({
+          table: v.string(),
+          rowId: v.string(),
+          name: v.string(),
+          field: v.string(),
+          cap: v.optional(v.string()),
+          upTo: v.optional(v.int64()),
+          cursor: v.union(cursorValidator(), v.null()),
+          own: v.optional(v.string()),
+          bound: v.optional(v.int64()),
+        }),
+      ),
+    }),
     v.object({
       kind: v.literal("status"),
       writer: v.string(),
@@ -185,6 +206,8 @@ const pullReturnsValidator = () =>
       row: v.optional(v.union(v.literal("through"), v.literal("gone"), v.literal("wedged"))),
     }),
     v.object({ unlogged: v.array(v.number()) }),
+    /** {@link Tail} */
+    v.object({ tails: tailsValidator() }),
     v.object({
       cost: costValidator(),
       follow: v.array(
@@ -366,6 +389,7 @@ export class Pull {
       };
     }
     if (args.kind === "follow") return await this.follow(ctx, args);
+    if (args.kind === "tail") return await this.tail(ctx, args.follows);
     if (args.kind === "lookup") return await this.lookup(ctx, args.rows);
     if (args.kind === "status") {
       if (ReplicaWriter.decode(args.writer) === undefined)
@@ -382,6 +406,41 @@ export class Pull {
     return {
       markers: markers.map(({ _id, field, flipped }) => ({ id: _id, field, flipped })),
       ...admitted,
+    };
+  }
+
+  /** {@link Tail}, {@link CapabilityRefused} */
+  private async tail(
+    ctx: GenericQueryCtx<GenericDataModel>,
+    follows: Extract<Infer<ReturnType<typeof pullRequestValidator>>, { kind: "tail" }>["follows"],
+  ): Promise<Infer<ReturnType<typeof pullReturnsValidator>>> {
+    const identity = (await Principal.open(ctx))?.key;
+    const named = new Set<string>();
+    const fields = [];
+    for (const { table, rowId, name, field, ...entry } of follows) {
+      if (Lineage.ref(table, rowId, name) !== field)
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field ${field} is not ${table}.${name}`);
+      if (named.has(field)) continue;
+      named.add(field);
+      fields.push({ owner: { table, rowId, name }, field, ...entry });
+    }
+    const left = await new Meter(ctx).residual(
+      Meter.plus(Meter.CALL, {
+        documentsRead: LOG_FIELD.documents,
+        databaseQueries: LOG_FIELD.ranges,
+      }),
+    );
+    const room = {
+      bytes: left.bytesRead - LIMITS.documentBytes,
+      documents: left.documentsRead,
+      ranges: left.databaseQueries,
+    };
+    return {
+      tails: await ctx.runQuery(this.installation.component.fields.tails, {
+        ...(identity === undefined ? {} : { identity }),
+        fields,
+        room,
+      }),
     };
   }
 

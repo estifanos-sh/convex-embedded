@@ -33,12 +33,6 @@ impl Number {
 pub(crate) struct Object(::value::Object);
 
 impl Object {
-    /// docs/spec/sync/link.yaml, Written
-    #[must_use]
-    pub(crate) const fn of(fields: ::value::Object) -> Self {
-        Self(fields)
-    }
-
     #[must_use]
     pub(crate) fn value(mut self, name: &str, value: Value) -> Self {
         self.0.insert(name.to_owned(), value);
@@ -59,11 +53,6 @@ impl Object {
     #[must_use]
     pub(crate) fn finish(self) -> Value {
         Value::Object(self.0)
-    }
-
-    #[must_use]
-    pub(crate) fn fields(self) -> ::value::Object {
-        self.0
     }
 
     /// docs/spec/sync/link.yaml, Written

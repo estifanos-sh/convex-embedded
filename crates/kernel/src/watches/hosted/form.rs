@@ -65,7 +65,7 @@ impl Watches {
                 first.map(String::as_str)
             }
         };
-        // docs/spec/queries/pagination.yaml, Halves
+        // docs/spec/queries/pagination.yaml, Split
         if let Some(end) = &view.end {
             let apart = cursor
                 .as_ref()
@@ -87,7 +87,7 @@ impl Watches {
             asked.or_else(|| pinned.and_then(Cursor::decode)).as_ref(),
             touched,
         )?;
-        // docs/spec/queries/pagination.yaml, Halves
+        // docs/spec/queries/pagination.yaml, Split
         if let Some(slot) = view
             .end
             .as_ref()
@@ -147,7 +147,7 @@ impl Watches {
         }))
     }
 
-    /// docs/spec/queries/pagination.yaml, Halves; docs/spec/sync/pages.yaml, Forged
+    /// docs/spec/runtime/dispatch.yaml, Formed
     fn end_cursor(ended: &Boundary) -> Value {
         match ended {
             Boundary::Sealed(sealed) => Value::String(sealed.clone()),
@@ -232,7 +232,7 @@ impl Watches {
         let named = value::RowId::decode(row);
         let fields: Vec<String> = position.iter().map(|(field, _)| field.clone()).collect();
         let key = position.iter().map(|(_, col)| col.clone()).collect();
-        // docs/spec/queries/pagination.yaml, Seeked
+        // docs/spec/runtime/dispatch.yaml, Formed
         let key = match named.and_then(value::RowId::table) {
             Some(table) => stood(key, &fields, &mut |id| {
                 Ok::<_, StorageError>(step.doc().image(table, id)?.and_then(|row| match row {
@@ -246,7 +246,7 @@ impl Watches {
             touched.insert((table.to_owned(), row.clone()));
             match Self::hosted_id(step, table, id)? {
                 Some(convex_id) => convex_id,
-                // docs/spec/queries/pagination.yaml, Refused
+                // docs/spec/runtime/dispatch.yaml, Formed
                 None if !Self::pending(step, table, id)? => row.clone(),
                 None => return Ok(Boundary::Unmapped),
             }
@@ -405,11 +405,7 @@ impl Watches {
             if let Some(key) = key.as_deref().filter(|_| !reads.waiting) {
                 withheld = self.unreturned(step, (watch, reads), (key, lens), (own, archived))?;
             }
-            let split = self.split_from(watch, key.as_deref(), reads);
-            local = (own || archived || split)
-                && !withheld
-                && !reads.unpinned()
-                && !self.hides(&reads.set);
+            local = (own || archived) && !withheld && !reads.unpinned() && !self.hides(&reads.set);
         }
         // docs/spec/queries/watches.yaml, Named
         if reads.unreturned && !withheld && !self.online() {

@@ -66,15 +66,16 @@ transitions and loses nothing (`docs/spec/sync/frames.yaml`, Browser).
 
 ## The endpoints
 
-| Endpoint        | Kind            | What the driver asks                                                                                                                                                                                               |
-| --------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `embedded:push` | public mutation | a `batch` of records to replay; an upload's reservation (`upload`) and binding (`uploaded`); a held field's `open`; a deployment-decided mutation's `forward`; the device's `directory` row; a `reset`             |
-| `embedded:pull` | public query    | `identity` (the contract check) and `contract`; `open` and `rerun` of a page and its standing `rows` read; a held field's `chunks`, `status` and `markers`; `resolve`, `owed` and `unlogged` rows; the `directory` |
+| Endpoint        | Kind            | What the driver asks                                                                                                                                                                                   |
+| --------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `embedded:push` | public mutation | a `batch` of records to replay; an upload's reservation (`upload`) and binding (`uploaded`); a held field's `open`; a deployment-decided mutation's `forward`; the device's `directory` row; a `reset` |
+| `embedded:pull` | public query    | `identity` (the contract check) and `contract`; a followed field's `tail`; a held field's `chunks`, `status` and `markers`; `resolve`, `owed` and `unlogged` rows; the `directory`                     |
 
 They are built in `packages/embedded/src/server` (`push.ts`, `pull.ts`) and exported by
-the application. A page open is one `pull` query, whose answer lands the page under an id the
-device mints; the device watches it by a standing `rows` read of its span and runs it again by that span, so the deployment
-keeps no page.
+the application. A page's open is one call of its query's public `_embedded/read` entry with the
+query's own arguments, whose answer lands the page under an id the device mints; that open is the
+page's watch, which Convex runs again when a row it read changes, so the deployment keeps no
+page.
 
 ## A turn
 

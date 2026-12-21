@@ -1350,19 +1350,12 @@ export class Replay {
                 [Transport.ARGS]: { paginationOpts, fail: false },
               }),
             );
-          const rows = (answer: Value): number => {
-            let counted = 0;
-            for (const page of valueItems(valueField(answer, "pages")))
-              counted += valueItems(
-                valueField(valueField(page, "result") ?? null, "page") ?? [],
-              ).length;
-            return counted;
-          };
-          // docs/spec/sync/pages.yaml, Stand: the device sends back the sealed cursor it names.
+          const rows = (answer: Value): number =>
+            valueItems(valueField(valueField(answer, "result") ?? null, "page") ?? []).length;
+          // docs/spec/sync/pages.yaml, Stand: the device sends back the deployment cursor it names.
           const cursor = (answer: Value): string => {
-            const [last] = valueItems(valueField(answer, "pages")).slice(-1);
             const handed = valueText(
-              valueField(valueField(last ?? null, "result") ?? null, "continueCursor"),
+              valueField(valueField(answer, "result") ?? null, "continueCursor"),
             );
             const sealed: unknown = record(JSON.parse(handed))?.e;
             return typeof sealed === "string" ? sealed : "";
@@ -1543,8 +1536,7 @@ export class Replay {
                 [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, sibling },
               }),
             );
-            const [page] = valueItems(valueField(answer, "pages"));
-            return page ?? null;
+            return answer;
           };
           const within = await open(false);
           if (valueField(within, "result") === undefined)
@@ -1585,16 +1577,16 @@ export class Replay {
               [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, fail: true },
             }),
           );
-          const [page] = valueItems(valueField(answer, "pages"));
-          const code = valueField(page ?? null, "code");
-          const data = valueText(valueField(page ?? null, "data"));
+          const page = answer;
+          const code = valueField(page, "code");
+          const data = valueText(valueField(page, "data"));
           if (
             code !== undefined ||
             data !== JSON.stringify({ code: "EMBEDDED_COMMIT_INDETERMINATE" })
           )
             this.#fail(
               "refused",
-              `listed answered ${JSON.stringify(page ?? null, int64s).slice(0, 300)}, the application's error refused`,
+              `listed answered ${JSON.stringify(page, int64s).slice(0, 300)}, the application's error refused`,
             );
         });
         return undefined;
@@ -1779,18 +1771,17 @@ export class Replay {
               }),
             );
             const caps = new Map<string, { cap: string; upTo: bigint }>();
-            for (const each of valueItems(valueField(page, "pages")))
-              for (const changes of valueItems(valueField(each, "changes") ?? []))
-                for (const change of valueItems(changes))
-                  if (valueField(change, "rowId") === id)
-                    for (const held of valueItems(valueField(change, "caps") ?? [])) {
-                      const upTo = valueField(held, "upTo");
-                      if (typeof upTo === "bigint")
-                        caps.set(valueText(valueField(held, "field")), {
-                          cap: valueText(valueField(held, "cap")),
-                          upTo,
-                        });
-                    }
+            for (const changes of valueItems(valueField(page, "changes") ?? []))
+              for (const change of valueItems(changes))
+                if (valueField(change, "rowId") === id)
+                  for (const held of valueItems(valueField(change, "caps") ?? [])) {
+                    const upTo = valueField(held, "upTo");
+                    if (typeof upTo === "bigint")
+                      caps.set(valueText(valueField(held, "field")), {
+                        cap: valueText(valueField(held, "cap")),
+                        upTo,
+                      });
+                  }
             return caps;
           };
           const follow = async (

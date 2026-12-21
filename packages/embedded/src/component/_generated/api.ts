@@ -65,7 +65,6 @@ import type * as meter from "../meter.js";
 import type * as model from "../model.js";
 import type * as named from "../named.js";
 import type * as outcome from "../outcome.js";
-import type * as pages from "../pages.js";
 import type * as pass from "../pass.js";
 import type * as protocol from "../protocol.js";
 import type * as pushed from "../pushed.js";
@@ -201,7 +200,6 @@ const fullApi: ApiFromModules<{
   model: typeof model;
   named: typeof named;
   outcome: typeof outcome;
-  pages: typeof pages;
   pass: typeof pass;
   protocol: typeof protocol;
   pushed: typeof pushed;

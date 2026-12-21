@@ -19,6 +19,8 @@ struct LocalQuery {
     subscribers: u32,
     /// docs/spec/sync/link.yaml, Results
     issued: u32,
+    /// docs/spec/queries/pagination.yaml, Journal
+    journal: Option<String>,
 }
 
 /// docs/spec/sync/link.yaml, Requests
@@ -171,13 +173,19 @@ impl SyncClient {
         {
             return shared;
         }
-        let subscriber = self.read_serialized(path, args);
+        let subscriber = self.read_serialized(path, args, None);
         self.keys.insert(key, subscriber.0);
         subscriber
     }
 
     /// docs/spec/sync/link.yaml, Results
-    pub(crate) fn read_serialized(&mut self, path: UdfPath, args: SerializedArgs) -> SubscriberId {
+    /// docs/spec/queries/pagination.yaml, Journal, Reloaded
+    pub(crate) fn read_serialized(
+        &mut self,
+        path: UdfPath,
+        args: SerializedArgs,
+        journal: Option<String>,
+    ) -> SubscriberId {
         let path = self.interned(path);
         let id = self.next_query_id;
         self.next_query_id += 1;
@@ -185,6 +193,7 @@ impl SyncClient {
             query_id: id,
             udf_path: path.clone(),
             args: args.clone(),
+            journal: journal.clone(),
         }));
         self.queries.insert(
             id,
@@ -193,6 +202,7 @@ impl SyncClient {
                 args,
                 subscribers: 1,
                 issued: 0,
+                journal,
             },
         );
         let subscriber = SubscriberId(id, 0);
@@ -531,6 +541,7 @@ impl SyncClient {
                         query_id: *id,
                         udf_path: query.path.clone(),
                         args: query.args.clone(),
+                        journal: query.journal.clone(),
                     })
                 })
                 .collect(),
@@ -926,6 +937,19 @@ impl SyncClient {
         Ok(None)
     }
 
+    /// docs/spec/queries/pagination.yaml, Journal
+    fn journaled(&mut self, query_id: QueryId, journal: Option<String>) {
+        if let Some(query) = self.queries.get_mut(&query_id) {
+            query.journal = journal;
+        }
+    }
+
+    /// docs/spec/queries/pagination.yaml, Journal
+    #[must_use]
+    pub fn journal(&self, query_id: QueryId) -> Option<&str> {
+        self.queries.get(&query_id)?.journal.as_deref()
+    }
+
     /// docs/spec/sync/link.yaml, Results
     fn apply(&mut self, modification: StateModification) {
         let (query_id, result) = match modification {
@@ -933,9 +957,10 @@ impl SyncClient {
                 query_id,
                 value,
                 log_lines,
-                ..
+                journal,
             } => {
                 self.log_query(query_id, log_lines);
+                self.journaled(query_id, journal);
                 (query_id, FunctionResult::Value(value))
             }
             StateModification::QueryFailed {
@@ -943,9 +968,10 @@ impl SyncClient {
                 error_message,
                 error_data,
                 log_lines,
-                ..
+                journal,
             } => {
                 self.log_query(query_id, log_lines);
+                self.journaled(query_id, journal);
                 (
                     query_id,
                     match error_data {

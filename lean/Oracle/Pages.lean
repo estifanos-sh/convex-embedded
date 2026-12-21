@@ -6,17 +6,17 @@ import Oracle.Draw
 # `lake exe oracle pages`: a page's answer as an oracle
 
 `gen <seed> <n>` prints a trace of `n` pages' watch rounds, at most eight live at once: each event
-names a page and is drawn for the state the page stands in (its read on the deployment, its answer
-seen and fetched on the device, the fence reached, its watch subscribed again, its open landed, its
+names a page and is drawn for the state the page stands in (its open answered on the deployment,
+its answer seen and fetched on the device, the fence reached, its watch subscribed again, its
 re-run answered, its write landed, untaken, discarded or refused), and now and then one the state
 does not take, which changes nothing. `check <trace>` steps each page's `Embedded.Pages.State` and
 prints one line per event: the page, the state it steps to and the effects of the step.
 
-The trace: `domain`, `seed`, `n` and `ops`, each `["read", p, read]` (`read` one of `pieces`,
-`refused`, `owed`, `moved`, `whole`), `["see", p, seen]` (`off`, `taken`, `fenced`, `opened`,
-`names`), `["take", p, answer, names]` (`answer` one of `split`, `refused`, `stands`, `whole`; `names` one of `refused`, `refusal`, `held`, `other`),
-`["desync", p]`, `["reach", p]`, `["watch", p]`, `["lands", p]`, `["ran", p]`, `["land", p]`,
-`["untake", p]`, `["discard", p]` or `["refuse", p]`.
+The trace: `domain`, `seed`, `n` and `ops`, each `["read", p]`, `["see", p, seen]` (`off`,
+`taken`, `fenced`, `names`), `["take", p, answer, names]` (`answer` one of `refused`, `rows`;
+`names` one of `refused`, `refusal`, `held`, `other`), `["desync", p]`, `["reach", p]`,
+`["watch", p]`, `["ran", p]`, `["land", p]`, `["untake", p]`, `["discard", p]` or
+`["refuse", p]`.
 -/
 
 open Lean Embedded.Pages
@@ -24,45 +24,24 @@ open Lean Embedded.Pages
 namespace Oracle.Pages
 
 def answerName : Answer → String
-  | .split => "split"
   | .refused => "refused"
-  | .rows .stands => "stands"
-  | .rows .whole => "whole"
+  | .rows => "rows"
 
 def answerOf : String → Except String Answer
-  | "split" => .ok .split
   | "refused" => .ok .refused
-  | "stands" => .ok (.rows .stands)
-  | "whole" => .ok (.rows .whole)
+  | "rows" => .ok .rows
   | a => .error s!"no answer {a}"
-
-def readName : Read → String
-  | .pieces => "pieces"
-  | .refused => "refused"
-  | .owed => "owed"
-  | .moved => "moved"
-  | .whole => "whole"
-
-def readOf : String → Except String Read
-  | "pieces" => .ok .pieces
-  | "refused" => .ok .refused
-  | "owed" => .ok .owed
-  | "moved" => .ok .moved
-  | "whole" => .ok .whole
-  | r => .error s!"no read {r}"
 
 def seenName : Seen → String
   | .off => "off"
   | .taken => "taken"
   | .fenced => "fenced"
-  | .opened => "opened"
   | .names => "names"
 
 def seenOf : String → Except String Seen
   | "off" => .ok .off
   | "taken" => .ok .taken
   | "fenced" => .ok .fenced
-  | "opened" => .ok .opened
   | "names" => .ok .names
   | s => .error s!"no sight {s}"
 
@@ -85,18 +64,14 @@ def stateJson : State → Json
   | .fetched => "fetched"
   | .fenced => "fenced"
   | .rewatch => "rewatch"
-  | .reopened => "reopened"
   | .rerun => "rerun"
   | .desynced => "desynced"
   | .staged => "staged"
 
 def effectJson : Effect → Json
-  | .answer a => Json.arr #["answer", Json.str (answerName a)]
   | .rewatch => "rewatch"
   | .fence => "fence"
-  | .reopen => "reopen"
   | .unrefuse => "unrefuse"
-  | .unfollow => "unfollow"
   | .took => "took"
   | .lapse => "lapse"
   | .rerun => "rerun"
@@ -105,8 +80,7 @@ def effectJson : Effect → Json
   | .stands => "stands"
   | .report => "report"
   | .settle => "settle"
-  | .take .stood => Json.arr #["take", "stood"]
-  | .take .asked => Json.arr #["take", "asked"]
+  | .take => "take"
   | .watch => "watch"
   | .stage => "stage"
   | .stood => "stood"
@@ -115,13 +89,12 @@ def effectJson : Effect → Json
   | .refusal => "refusal"
 
 def opJson (p : Nat) : Event → Json
-  | .read r => Json.arr #["read", toJson p, Json.str (readName r)]
+  | .read => Json.arr #["read", toJson p]
   | .see s => Json.arr #["see", toJson p, Json.str (seenName s)]
   | .take a n => Json.arr #["take", toJson p, Json.str (answerName a), Json.str (namesName n)]
   | .desync => Json.arr #["desync", toJson p]
   | .reach => Json.arr #["reach", toJson p]
   | .watch => Json.arr #["watch", toJson p]
-  | .lands => Json.arr #["lands", toJson p]
   | .ran => Json.arr #["ran", toJson p]
   | .land => Json.arr #["land", toJson p]
   | .untake => Json.arr #["untake", toJson p]
@@ -134,7 +107,7 @@ def opOf (j : Json) : Except String (Nat × Event) := do
   let p ← (at_ 1).getNat?
   let kind ← (at_ 0).getStr?
   let e : Event ← match kind with
-    | "read" => do let r ← readOf (← (at_ 2).getStr?); pure (Event.read r)
+    | "read" => pure Event.read
     | "see" => do let s ← seenOf (← (at_ 2).getStr?); pure (Event.see s)
     | "take" => do
       let x ← answerOf (← (at_ 2).getStr?)
@@ -143,7 +116,6 @@ def opOf (j : Json) : Except String (Nat × Event) := do
     | "desync" => pure Event.desync
     | "reach" => pure Event.reach
     | "watch" => pure Event.watch
-    | "lands" => pure Event.lands
     | "ran" => pure Event.ran
     | "land" => pure Event.land
     | "untake" => pure Event.untake
@@ -160,10 +132,9 @@ def line (i p : Nat) (s : State) (fx : List Effect) : Json :=
 
 def LIVE : Nat := 8
 
-/-- A page's state, the answer its last read built, and the events it has taken. -/
+/-- A page's state and the events it has taken. -/
 structure Page where
   state : State := .watched
-  answer : Answer := .split
   events : Nat := 0
 
 structure Gen where
@@ -180,52 +151,46 @@ def Gen.pick {α : Type} (g : Gen) (xs : Array α) (default : α) : Gen × α :=
   let (g, x) := g.below xs.size
   (g, xs.getD x default)
 
-def reads : Array Read :=
-  #[.pieces, .refused, .owed, .moved, .whole, .whole, .whole, .whole]
-
 def sights : Array Seen :=
-  #[.off, .taken, .fenced, .opened, .names, .names, .names, .names, .names]
+  #[.off, .taken, .fenced, .names, .names, .names, .names, .names]
 
-def answers : Array Answer := #[.split, .refused, .rows .stands, .rows .whole]
+def answers : Array Answer := #[.refused, .rows, .rows, .rows]
 
 def namings : Array Names := #[.refused, .refusal, .held, .held, .other, .other, .other]
 
 /-- Any event, for a state that may not take it. -/
 def Gen.any (g : Gen) : Gen × Event :=
-  let (g, k) := g.below 12
+  let (g, k) := g.below 11
   match k with
-  | 0 => let (g, r) := g.pick reads .whole; (g, .read r)
+  | 0 => (g, .read)
   | 1 => let (g, s) := g.pick sights .names; (g, .see s)
   | 2 =>
-    let (g, a) := g.pick answers .split
+    let (g, a) := g.pick answers .rows
     let (g, n) := g.pick namings .other
     (g, .take a n)
   | 3 => (g, .desync)
   | 4 => (g, .reach)
   | 5 => (g, .watch)
-  | 6 => (g, .lands)
-  | 7 => (g, .ran)
-  | 8 => (g, .land)
-  | 9 => (g, .untake)
-  | 10 => (g, .discard)
+  | 6 => (g, .ran)
+  | 7 => (g, .land)
+  | 8 => (g, .untake)
+  | 9 => (g, .discard)
   | _ => (g, .refuse)
 
-/-- An event drawn for `p`, now and then one it does not take: a fetched answer is mostly the one
-its read built. -/
+/-- An event drawn for `p`, now and then one it does not take. -/
 def Gen.event (g : Gen) (p : Page) : Gen × Event :=
   let (g, r) := g.below 100
   if r < 6 then g.any else
   match p.state with
-  | .watched => let (g, x) := g.pick reads .whole; (g, .read x)
+  | .watched => (g, .read)
   | .answered => let (g, s) := g.pick sights .names; (g, .see s)
   | .fetched =>
     if r < 10 then (g, .desync) else
-    let (g, a) := if r < 80 then (g, p.answer) else g.pick answers .split
+    let (g, a) := g.pick answers .rows
     let (g, n) := g.pick namings .other
     (g, .take a n)
   | .fenced => (g, .reach)
   | .rewatch => (g, .watch)
-  | .reopened => if r < 60 then (g, .lands) else (g, .watch)
   | .rerun => (g, .ran)
   | .desynced => if r < 50 then (g, .discard) else (g, .refuse)
   | .staged =>
@@ -235,10 +200,7 @@ def Gen.event (g : Gen) (p : Page) : Gen × Event :=
 def Gen.run (g : Gen) (p : Nat) (e : Event) : Gen :=
   let page := g.pages.getD p {}
   let s := (step page.state e).1
-  let answer := match e with
-    | .read r => r.answer
-    | _ => page.answer
-  let page := { state := s, answer, events := page.events + 1 : Page }
+  let page := { state := s, events := page.events + 1 : Page }
   let leaves := s == .watched && page.events ≥ 12 && (g.d.s / 65536) % 2 == 0
   { g with pages := g.pages.set! p page, ops := g.ops.push (opJson p e),
            live := if leaves then g.live.erase p else g.live }

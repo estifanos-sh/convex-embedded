@@ -91,7 +91,7 @@ Complete:
     are no fresher than the store: a row only an older copy discloses, deleted since by the
     deployment, stands there until a page holding it is answered again, as every offline read of the
     store answers it.
-  from: [Pin, Sent, Halves, queries/watches.Online, sync/pages.Stand]
+  from: [Pin, Sent, queries/watches.Online, sync/pages.Stand]
 
 Taken:
   rule: >-
@@ -115,24 +115,6 @@ Sent:
     A page's subscription carries the journal its watch last answered, never an end of the
     device's own, and the deployment's page ends where that journal pins it (Journal).
   from: [Journal]
-
-Halves:
-  rule: >-
-    A page the hook splits is two watches, each the query at `{ numItems, cursor, endCursor }`, and a
-    half's hosted subscription carries its `endCursor` as the pinned end, so the deployment's copy
-    runs to it as the device's run does, never only its first `numItems` rows: the subscription's
-    `endCursor` is that pin sealed, or none beside a pin naming a row, never the device's own
-    cursor, which no deployment sealed (sync/pages.yaml, Forged), and a half whose end names a row
-    the deployment does not hold yet waits for it (storage/ids.md, Behind). Online, until its
-    own copy lands, a half answers by its run of the store while a page of its query it lies
-    within answers the session's latest transition: one starting at or before its start whose end
-    lies at or past its end, in the read's order. That page's copy landed whole, so the store holds
-    every row of the half's range at that version and the run is the deployment's answer at it,
-    never a stand-in; its own copy landing is a newer version. A half no such page covers, a run
-    reading a row the store lacks or withholds, or a half past every held page's end, loads as
-    any page does (queries/watches.yaml, Online), so the hook swaps a split in as soon as Convex's
-    hook would and never waits on the halves' own copies to see rows it already shows.
-  from: [Sent, queries/watches.Online, principles.Convex, principles.Deterministic]
 
 Position:
   rule: >-
@@ -227,9 +209,12 @@ Single:
 Split:
   rule: >-
     A page Convex's `paginate` marks `SplitRecommended` or `SplitRequired` answers that
-    `pageStatus` and its `splitCursor` as Convex's does, and the hook splits it into halves (Halves),
-    on that answer, never on a clock.
-  from: [Grown, Halves, principles.Events]
+    `pageStatus` and its `splitCursor` as Convex's does, and the hook splits it into two pages, each
+    the query at `{ numItems, cursor, endCursor }`, on that answer, never on a clock. A half's
+    subscription carries its `endCursor` as the pinned end, so the deployment's copy runs to it as
+    the device's run does, and a half answers as any page does, once its own copy lands (queries/watches.yaml,
+    Online), while the hook keeps the page it split until both halves answer, as Convex's does.
+  from: [Grown, Sent, queries/watches.Online, principles.Events]
 
 Grown:
   rule: >-
@@ -245,10 +230,9 @@ Asked:
   rule: >-
     No run asks for more rows than the device's count has left, every run of a pinned page asks
     for the whole count, and every run passes the `endCursor` the application's `paginationOpts`
-    name, where its span holds no end of its own, so a page
-    opened with an `endCursor` answers every row up to it and ends at it, its `continueCursor`
+    name, where its journal pins no end (Journal), so a page opened with an `endCursor` answers every row up to it and ends at it, its `continueCursor`
     that `endCursor` whichever rows before it were deleted or moved, as Convex answers it.
-  from: [principles.Convex]
+  from: [Journal, principles.Convex]
 
 Answered:
   rule: >-

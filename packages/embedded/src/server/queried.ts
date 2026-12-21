@@ -15,7 +15,6 @@ import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { Answer, askValidator, type Answered } from "./answer";
 import { keysValidator } from "./bounds";
-import { boundaryValidator } from "../component/pages";
 import { Crossed } from "./crossed";
 import { componentIdentity, QueryRun, transportResultValidator } from "./query";
 import { Transport } from "./transport";
@@ -31,10 +30,6 @@ const transportValidator = () =>
     installation: v.string(),
     stack: v.array(v.string()),
     page: v.optional(v.boolean()),
-    /** docs/spec/queries/pagination.yaml, Seeked */
-    boundary: v.optional(boundaryValidator()),
-    /** docs/spec/queries/pagination.yaml, Position */
-    measure: v.optional(boundaryValidator()),
     keys: v.optional(keysValidator()),
     /** docs/spec/sync/pages.yaml, Reduced */
     ask: v.optional(askValidator()),
@@ -95,11 +90,7 @@ export class Queried {
     const stack = [...transport.stack, name];
     let ran = await this.run.carried(ctx, authored, transport, stack);
     let answered: { answered: Answered; bytes: number } | undefined;
-    if (
-      ran.kind === "returned" &&
-      transport.ask !== undefined &&
-      !QueryRun.discards(ran, transport)
-    ) {
+    if (ran.kind === "returned" && transport.ask !== undefined) {
       try {
         const rows = ran.capture.read(ran.value);
         const returned = Answer.disclosed(ran.value, rows);
@@ -128,8 +119,7 @@ export class Queried {
         message: disclosed.message,
         ...kept,
         ...(embedded || kept.embedded === true ? { embedded: true as const } : {}),
-        reads: ran.capture?.reads?.list() ?? [],
-        ...(ran.capture?.journaled === true ? { journaled: true as const } : {}),
+        ...(ran.capture?.paging === true ? { paged: true as const } : {}),
       };
     }
     const { capture } = ran;
@@ -140,20 +130,14 @@ export class Queried {
         ...(answered === undefined ? {} : answered),
         continueCursor: typeof result?.continueCursor === "string" ? result.continueCursor : null,
         isDone: result?.isDone !== false,
-        reads: capture.reads?.list() ?? [],
-        ...(capture.started === undefined ? {} : { start: capture.started }),
-        ...(capture.measured === undefined ? {} : { measured: capture.measured }),
-        ...(capture.journaled ? { journaled: true as const } : {}),
+        ...(capture.paging ? { paged: true as const } : {}),
       };
     }
     return {
       embeddedResult: "eligible",
       result: ran.value,
       rows: capture.read(ran.value),
-      reads: capture.reads?.list() ?? [],
-      ...(capture.started === undefined ? {} : { start: capture.started }),
-      ...(capture.measured === undefined ? {} : { measured: capture.measured }),
-      ...(capture.journaled ? { journaled: true as const } : {}),
+      ...(capture.paging ? { paged: true as const } : {}),
       ...(capture.minted.length === 0 ? {} : { minted: capture.minted }),
     };
   }

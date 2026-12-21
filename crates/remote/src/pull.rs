@@ -354,22 +354,6 @@ pub struct PullMember {
     pub id: std::sync::Arc<str>,
 }
 
-impl PullMember {
-    /// docs/spec/sync/pages.yaml, Lean
-    pub(crate) fn decode_all(items: Vec<&[u8]>) -> RemoteResult<Vec<Self>> {
-        items
-            .into_iter()
-            .map(|value| {
-                let fields = Spans::open(value, "page member")?;
-                Ok(Self {
-                    table: fields.string("table")?.into(),
-                    id: fields.string("rowId")?.into(),
-                })
-            })
-            .collect()
-    }
-}
-
 /// docs/spec/sync/pages.yaml, Projected, Lean
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullResult {
@@ -379,14 +363,6 @@ pub struct PullResult {
     pub hash: Option<String>,
     /// docs/spec/sync/pages.yaml, Unreturned
     pub withheld: bool,
-}
-
-/// docs/spec/sync/pages.yaml, Projected, Lean
-#[derive(Debug, Clone, PartialEq)]
-pub enum PullPart {
-    Whole(PullResult),
-    /// docs/spec/sync/pages.yaml, Projected, Lean
-    Stands,
 }
 
 /// docs/spec/sync/pages.yaml, Projected
@@ -448,35 +424,18 @@ fn keys(value: Option<&[u8]>) -> RemoteResult<Vec<String>> {
     })
 }
 
-/// docs/spec/sync/pages.yaml, Fingerprint
-pub(crate) enum Listed<'a> {
-    Members(Option<Vec<PullMember>>),
-    /// docs/spec/sync/pages.yaml, Lean, Unchanged
-    Prints(
-        Vec<u8>,
-        &'a std::sync::Arc<[storage::RemotePrint]>,
-        Option<&'a str>,
-    ),
-}
-
 /// docs/spec/sync/pages.yaml, Lean, Applied
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullPage {
     /// docs/spec/sync/pages.yaml, Lean, Applied
     pub members: Vec<PullMember>,
-    /// docs/spec/sync/pages.yaml, Lean
-    pub removed: Option<(Vec<PullMember>, std::sync::Arc<[storage::RemotePrint]>)>,
-    /// docs/spec/sync/pages.yaml, Lean
-    pub prints: Option<Vec<u8>>,
     pub changes: Vec<PullChange>,
     /// docs/spec/files/hosted.yaml, Rows
     pub files: Vec<storage::RemoteFile>,
-    pub result: Option<PullPart>,
+    pub result: Option<PullResult>,
     /// docs/spec/sync/pages.yaml, Lean, Applied
     pub read_at: Option<Timestamp>,
     pub seam: Option<Value>,
-    /// docs/spec/fields/feeds.yaml, Tail
-    pub tails: Vec<PullTail>,
 }
 
 /// docs/spec/fields/feeds.yaml, Tail
@@ -491,7 +450,22 @@ pub struct PullTail {
 }
 
 impl PullTail {
-    pub(crate) fn decode(value: &[u8]) -> RemoteResult<Self> {
+    /// docs/spec/fields/feeds.yaml, Tail, `CapabilityRefused`
+    pub(crate) fn answered(value: &[u8]) -> RemoteResult<Vec<Self>> {
+        let answer = Spans::exact(value, "tail answer", &["tails"])?;
+        let mut tails = Vec::new();
+        for entry in answer.array("tails")? {
+            if Spans::open(entry, "page tail")?
+                .optional("refusal")
+                .is_none()
+            {
+                tails.push(Self::decode(entry)?);
+            }
+        }
+        Ok(tails)
+    }
+
+    fn decode(value: &[u8]) -> RemoteResult<Self> {
         let tail = Spans::exact(
             value,
             "page tail",
@@ -543,9 +517,8 @@ impl PullPage {
             table: member.table.to_string(),
             server_document_id: member.id.to_string(),
         };
-        let removed = self.removed.iter().flat_map(|(removed, _)| removed);
         if unlanded {
-            return self.members.iter().chain(removed).map(member).collect();
+            return self.members.iter().map(member).collect();
         }
         self.changes
             .iter()
@@ -553,130 +526,17 @@ impl PullPage {
                 table: change.row.table.clone(),
                 server_document_id: change.row.id.clone(),
             })
-            .chain(removed.map(member))
             .collect()
     }
 
     /// docs/spec/sync/pages.yaml, Lean
-    fn listed(
-        changes: &[PullChange],
-        prints: &[u8],
-        held: &[storage::RemotePrint],
-    ) -> RemoteResult<(Vec<PullMember>, Vec<PullMember>)> {
-        let carried = changes
-            .iter()
-            .map(|change| (change.fingerprint.print, change))
-            .collect::<BTreeMap<_, _>>();
-        let rows = changes
-            .iter()
-            .map(|change| (change.row.table.as_str(), change.row.id.as_str()))
-            .collect::<std::collections::BTreeSet<_>>();
-        let mut tables = Names::default();
-        let mut kept = vec![false; held.len()];
-        let mut members = Vec::with_capacity(prints.len() / 8);
-        for print in prints.as_chunks::<8>().0 {
-            let found = carried.get(print);
-            if let Some(change) = found {
-                members.push(PullMember {
-                    table: tables.name(0, &change.row.table),
-                    id: change.row.id.as_str().into(),
-                });
-                continue;
-            }
-            let at = held
-                .binary_search_by(|row| row.print.cmp(print))
-                .map_err(|_| unheld(*print))?;
-            let row = held
-                .get(at)
-                .ok_or_else(|| RemoteError::protocol("a held row out of range"))?;
-            if let Some(kept) = kept.get_mut(at) {
-                *kept = true;
-            }
-            members.push(PullMember {
-                table: std::sync::Arc::clone(&row.table),
-                id: std::sync::Arc::clone(&row.id),
-            });
-        }
-        let removed = held
-            .iter()
-            .zip(kept)
-            .filter(|(row, kept)| !kept && !rows.contains(&(&*row.table, &*row.id)))
-            .map(|(row, _)| PullMember {
-                table: std::sync::Arc::clone(&row.table),
-                id: std::sync::Arc::clone(&row.id),
-            })
-            .collect();
-        Ok((members, removed))
-    }
-
-    /// docs/spec/sync/pages.yaml, Lean
-    pub(crate) fn against(
-        &mut self,
-        held: &std::sync::Arc<[storage::RemotePrint]>,
-        part: Option<&str>,
-    ) -> RemoteResult<()> {
-        let carried = self
-            .changes
-            .iter()
-            .map(|change| {
-                (
-                    (change.row.table.as_str(), change.row.id.as_str()),
-                    change.fingerprint.print,
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
-        let mut prints = Vec::with_capacity(self.members.len() * 8);
-        for member in &self.members {
-            let print = carried
-                .get(&(&*member.table, &*member.id))
-                .ok_or_else(|| RemoteError::protocol("an open's member carries no row"))?;
-            prints.extend_from_slice(print);
-        }
-        self.changes.retain(|change| {
-            held.binary_search_by(|row| row.print.cmp(&change.fingerprint.print))
-                .is_err()
-        });
-        let files = self
-            .changes
-            .iter()
-            .flat_map(|change| change.files.iter().map(String::as_str))
-            .collect::<std::collections::BTreeSet<_>>();
-        self.files
-            .retain(|file| files.contains(file.storage_id.as_str()));
-        let (members, removed) = Self::listed(&self.changes, &prints, held)?;
-        self.members = members;
-        self.removed = Some((removed, std::sync::Arc::clone(held)));
-        self.prints = Some(prints);
-        if let Some(PullPart::Whole(result)) = &self.result
-            && part.is_some()
-            && result.hash.as_deref() == part
-        {
-            self.result = Some(PullPart::Stands);
-        }
-        Ok(())
-    }
-
-    /// docs/spec/sync/pages.yaml, Lean, Unchanged
-    fn unheld(
+    pub(crate) fn fields(
         fields: &Spans<'_>,
         answer: &Shared,
-        listed: &Listed<'_>,
-    ) -> RemoteResult<(Vec<PullChange>, Vec<storage::RemoteFile>)> {
-        let held = match listed {
-            Listed::Prints(_, held, _) => Some(*held),
-            Listed::Members(_) => None,
-        };
-        let holds = |print: &[u8; 8]| {
-            held.is_some_and(|held| held.binary_search_by(|row| row.print.cmp(print)).is_ok())
-        };
-        let mut changes = fields.pages("changes")?;
-        if let Listed::Prints(prints, ..) = listed
-            && prints.len() == changes.len() * 8
-        {
-            let mut listed = prints.as_chunks::<8>().0.iter();
-            changes.retain(|_| listed.next().is_none_or(|print| !holds(print)));
-        }
-        let changes = changes
+        seam: Option<Value>,
+    ) -> RemoteResult<Self> {
+        let changes = fields
+            .pages("changes")?
             .into_iter()
             .map(Change::decode)
             .collect::<RemoteResult<Vec<_>>>()?;
@@ -685,100 +545,53 @@ impl PullPage {
         let changes = changes
             .into_iter()
             .zip(hashes)
-            .filter(|(_, (_, print))| !holds(&print.print))
             .map(|(change, hashed)| PullChange::decode(change, answer, hashed))
             .collect::<RemoteResult<Vec<_>>>()?;
-        let mut files = files
+        let files = files
             .into_iter()
             .map(PullFile::decode)
             .collect::<RemoteResult<Vec<_>>>()?;
-        if held.is_some() {
-            let named = changes
-                .iter()
-                .flat_map(|change| change.files.iter().map(String::as_str))
-                .collect::<std::collections::BTreeSet<_>>();
-            files.retain(|file| named.contains(file.storage_id.as_str()));
-        }
-        Ok((changes, files))
-    }
-
-    /// docs/spec/sync/pages.yaml, Lean
-    pub(crate) fn fields(
-        fields: &Spans<'_>,
-        answer: &Shared,
-        listed: Listed<'_>,
-        seam: Option<Value>,
-    ) -> RemoteResult<Self> {
-        let (changes, files) = Self::unheld(fields, answer, &listed)?;
-        let part = match &listed {
-            Listed::Prints(_, _, part) => *part,
-            Listed::Members(_) => None,
-        };
         let mut tables = Names::default();
-        let carried = |change: &PullChange| PullMember {
-            table: tables.name(0, &change.row.table),
-            id: change.row.id.as_str().into(),
+        let members = changes
+            .iter()
+            .map(|change| PullMember {
+                table: tables.name(0, &change.row.table),
+                id: change.row.id.as_str().into(),
+            })
+            .collect::<Vec<_>>();
+        let Some(skeleton) = fields.present("result") else {
+            return Err(RemoteError::protocol("an open's page carries no result"));
         };
-        let stands = matches!(listed, Listed::Prints(..));
-        let (members, removed, prints) = match listed {
-            Listed::Members(Some(members)) => (members, None, None),
-            Listed::Members(None) => (changes.iter().map(carried).collect(), None, None),
-            Listed::Prints(prints, held, _) => {
-                let (members, removed) = Self::listed(&changes, &prints, held)?;
-                (
-                    members,
-                    Some((removed, std::sync::Arc::clone(held))),
-                    Some(prints),
-                )
-            }
-        };
-        let standing = part.is_some() && fields.optional_string("resultHash")?.as_deref() == part;
-        let result = match fields.present("result") {
-            Some(_) if standing => PullPart::Stands,
-            Some(skeleton) => {
-                let skeleton =
-                    Value::decode(skeleton).map_err(|_| fields.invalid("result", "a value"))?;
-                let keys = keys(fields.present("resultKeys"))?;
-                let rows = match fields.present("resultRows") {
-                    Some(rows) => {
-                        let items =
-                            usize::try_from(fields.optional_count("resultItems")?.unwrap_or(0))
-                                .map_err(|_| fields.invalid("resultItems", "a count"))?;
-                        let Some(items) = members.get(..items) else {
-                            return Err(RemoteError::protocol(
-                                "a result names more items than its page's members",
-                            ));
-                        };
-                        let mut paged = PullResultRow::paged(&skeleton, items, &keys);
-                        paged.extend(PullResultRow::decode_all(rows)?);
-                        paged
-                    }
-                    None => PullResultRow::paged(&skeleton, &members, &keys),
+        let skeleton = Value::decode(skeleton).map_err(|_| fields.invalid("result", "a value"))?;
+        let keys = keys(fields.present("resultKeys"))?;
+        let rows = match fields.present("resultRows") {
+            Some(rows) => {
+                let items = usize::try_from(fields.optional_count("resultItems")?.unwrap_or(0))
+                    .map_err(|_| fields.invalid("resultItems", "a count"))?;
+                let Some(items) = members.get(..items) else {
+                    return Err(RemoteError::protocol(
+                        "a result names more items than its page's members",
+                    ));
                 };
-                PullPart::Whole(PullResult {
-                    skeleton,
-                    rows,
-                    hash: Some(fields.string("resultHash")?),
-                    withheld: fields.optional_boolean("withheld")? == Some(true),
-                })
+                let mut paged = PullResultRow::paged(&skeleton, items, &keys);
+                paged.extend(PullResultRow::decode_all(rows)?);
+                paged
             }
-            None if stands => PullPart::Stands,
-            None => {
-                return Err(RemoteError::protocol(
-                    "an open's or re-run's page carries no result",
-                ));
-            }
+            None => PullResultRow::paged(&skeleton, &members, &keys),
+        };
+        let result = PullResult {
+            skeleton,
+            rows,
+            hash: Some(fields.string("resultHash")?),
+            withheld: fields.optional_boolean("withheld")? == Some(true),
         };
         Ok(Self {
             members,
-            removed,
-            prints,
             changes,
             files,
             result: Some(result),
             read_at: None,
             seam,
-            tails: Vec::new(),
         })
     }
 }
@@ -825,18 +638,6 @@ impl PullFile {
         let count = fields.count(name)?;
         i64::try_from(count).map_err(|_| fields.invalid(name, "a count within i64"))
     }
-}
-
-/// docs/spec/queries/watches.yaml, `StoreRefused`
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn unheld(print: [u8; 8]) -> RemoteError {
-    RemoteError::Storage(storage::StorageError::Desync {
-        table: "fingerprint".to_owned(),
-        row_id: Hex::encode(&print),
-        lacks: "held row",
-    })
 }
 
 /// docs/spec/sync/link.yaml, Decoded

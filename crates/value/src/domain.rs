@@ -184,8 +184,6 @@ impl Keyed {
     pub const BASE_TOKEN: Self = Self::new(b"convex-embedded/ledger/base-token\0");
     /// A capability's seal.
     pub const CAPABILITY: Self = Self::new(b"convex-embedded/identity/capability\0");
-    /// A page's sealed span bounds: their keys and nonces.
-    pub const SPAN: Self = Self::new(b"convex-embedded/sync/span\0");
     /// A draw of the sealing stream.
     pub const SEAL_DRAW: Self = Self::new(b"convex-embedded/seal/draw\0");
     /// The sealing stream's next secret, which replaces the one it is keyed by.
@@ -197,7 +195,6 @@ impl Keyed {
         ("DEVICE_ENTROPY", Self::DEVICE_ENTROPY),
         ("BASE_TOKEN", Self::BASE_TOKEN),
         ("CAPABILITY", Self::CAPABILITY),
-        ("SPAN", Self::SPAN),
         ("SEAL_DRAW", Self::SEAL_DRAW),
         ("SEAL_RATCHET", Self::SEAL_RATCHET),
     ];

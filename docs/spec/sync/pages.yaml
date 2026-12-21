@@ -41,7 +41,7 @@ Watch:
     as its own open with its own Convex arguments (Owed), and a field's tail is its own read under
     the field's capability, never a page's (fields/feeds.yaml, Tail). Each answer is the run's
     whole result at its snapshot, as a Convex query's is (Stateless): every row in page order,
-    whole as an open's (Lean), a withheld row as Withholds says, or `split`. The device names each
+    whole as an open's (Lean), a withheld row as Withholds says. The device names each
     row's fingerprint and lands the answer against its store, writing only the rows whose
     fingerprints differ (Unchanged). An answer lands once its transition is past the device's own pushes' fence: Convex
     holds every result of a transition valid at the version it reaches and transitions only
@@ -151,18 +151,10 @@ Stand:
       Sealed,
       Unreturned,
       queries/watches.Upgraded,
-      queries/pagination.Halves,
+      queries/pagination.Split,
       principles.Authorization,
       principles.Deterministic,
     ]
-
-Forged:
-  rule: >-
-    A bound or cursor under the deployment's key id that does not open, or opens to no position,
-    was not sealed by the deployment: it is refused `EMBEDDED_INVALID_ARGUMENT` as Convex refuses
-    a cursor it cannot decrypt, a refused page answer the device reports (Withheld), never a
-    mismatch whose watch loads until a reset no deployment will make.
-  from: [Sealed, principles.Typed, principles.Events]
 
 Fingerprint:
   rule: >-
@@ -339,13 +331,15 @@ Order:
     The lane's re-runs go one at a time. A query's read goes on the wire in the turn the query
     arrives, one read an entry and every entry waiting in one frame, as Convex's client subscribes
     its queries, beside them and beside every such read already on the wire, whose answer it never
-    waits for: a later page whose predecessor has not landed opens past its cursor's row, unless a
-    pending page of its query may yet hold that row. A later page's open names the cursor its
-    predecessor's read answered, reading no state of a replica's, so an edit to one page never runs
-    the next page's open again. So a
+    waits for: a later page whose cursor is a deployment cursor opens with it, as Convex's client
+    does, once no pending page of its query may yet end there; one whose cursor is a device cursor
+    names a row the deployment cannot seek (Sealed), so it waits until a page of its query ending
+    at that row lands and hands the deployment cursor it opens with. A later page's open names the
+    cursor its predecessor's read answered, reading no state of a replica's, so an edit to one page
+    never runs the next page's open again. So a
     query asked while another opens costs its own round trips alone, and a list loaded a page at a
     time costs one round trip a page.
-  from: [Stateless, principles.Events]
+  from: [Stateless, Sealed, principles.Events]
 
 Alone:
   rule: >-

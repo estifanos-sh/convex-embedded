@@ -750,6 +750,9 @@ impl Stand {
 pub struct Followed {
     pub reference: String,
     pub place: (String, String, String),
+    /// docs/spec/fields/feeds.yaml, Tail
+    pub hosted: String,
+    pub grant: Option<(String, i64)>,
     pub cursor: Option<Cursor>,
     /// docs/spec/fields/log.yaml, Reread
     pub owed: bool,

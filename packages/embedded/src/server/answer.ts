@@ -10,10 +10,8 @@ import { Value } from "../client/value";
 import { Writer } from "../lib/writer";
 import { unbase64 } from "../lib/base64";
 import { Hex } from "../lib/digest";
-import { Lineage } from "../component/sequenced/lineage";
 import { Domain } from "../lib/domain";
 import { hashValue } from "../lib/hash";
-import { Prints } from "../lib/prints";
 import { record } from "../lib/record";
 import { refusal } from "../runtime/context/values";
 import { Embedded, inlineFields } from "../schema/embedded";
@@ -22,7 +20,6 @@ import { pointerPart } from "../schema/id";
 import { memberKey } from "./capture";
 import { pagedValidator } from "./paged";
 import type { Installation } from "./installation";
-import { KnownPrints } from "./known";
 import { Position } from "./position";
 import { Sized } from "./sized";
 import { WithheldRow } from "./withheld";
@@ -36,7 +33,6 @@ import type {
   Reduced,
   Stand,
   Unreturned,
-  Watch,
   Withholds,
 } from "../../../../docs/spec/sync/pages.yaml";
 import type { Digest } from "../../../../docs/spec/files/storage.yaml";
@@ -114,13 +110,6 @@ export const resultPartValidator = () =>
 /** {@link Reduced} */
 export const askValidator = () =>
   v.object({
-    known: v.bytes(),
-    whole: v.boolean(),
-    result: v.optional(v.string()),
-    past: v.optional(v.literal(true)),
-    bytes: v.optional(v.number()),
-    prints: v.optional(v.literal(false)),
-    follows: v.optional(v.array(v.string())),
     /** {@link Scope} */
     scoped: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
   });
@@ -129,8 +118,6 @@ export type Ask = Infer<ReturnType<typeof askValidator>>;
 /** {@link Reduced}, {@link Tail} */
 export const answeredValidator = () =>
   v.object({
-    prints: v.bytes(),
-    members: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
     changes: v.array(
       v.union(
         v.object({
@@ -143,7 +130,6 @@ export const answeredValidator = () =>
     files: v.array(pageFileValidator()),
     part: v.optional(resultPartValidator()),
     resultHash: v.string(),
-    followed: v.optional(v.array(v.string())),
   });
 export type Answered = Infer<ReturnType<typeof answeredValidator>>;
 
@@ -218,72 +204,27 @@ export class Answer {
     const crossed = refusal(value);
     if (crossed !== undefined) throw crossed;
     const stored = new Map<string, StoredFile | null>();
-    const known = new KnownPrints(ask.known);
-    const printing = ask.prints !== false;
-    const prints = new Uint8Array(printing ? rows.length * 8 : 0);
-    const printed = new DataView(prints.buffer);
-    const hashes = new Prints();
     const sent: Sent[] = [];
     const none: string[] = [];
     const scoped = new Set((ask.scoped ?? []).map(({ table, rowId }) => memberKey(table, rowId)));
     const part = resultPart(value, rows, returned, minted);
     const sized = new Sized(this.ctx.meta);
-    await sized.set("prints", prints.buffer);
     await sized.set("resultHash", part.resultHash);
-    if (part.resultHash !== ask.result) await sized.set("part", Answer.#part(value, rows, part));
+    await sized.set("part", Answer.#part(value, rows, part));
     const send = async (held: Sent) => {
       await sized.add("changes", Answer.#change(held));
       sent.push(held);
     };
-    for (let at = 0; at < rows.length; at += 1) {
-      const row = rows[at];
-      if (row === undefined) continue;
-      if (!returned.has(row)) {
-        if (printing) prints.set(hashes.withheld(row.table, row.rowId), at * 8);
-        if (!printing || ask.whole || !known.has(printed, at * 8))
-          await send({ row, files: none, text: WithheldRow.encode(row.table, row.rowId) });
-        continue;
-      }
-      const files = await this.#stored(row, stored);
-      const units = this.#units(row, scoped);
-      if (!printing) {
-        await send({ row, files, units });
-        continue;
-      }
-      const print = hashes.member(
-        row.table,
-        row.rowId,
-        hashes.plain(
-          row.embedded === undefined ? row.fields : { ...row.fields, embedded: row.embedded },
-        ),
-        [],
-        files.map((id): [string, string | null] => {
-          const file = stored.get(id) ?? null;
-          return [id, file === null ? null : Answer.#sha256(file)];
-        }),
-        units,
-      );
-      prints.set(print, at * 8);
-      if (!known.has(printed, at * 8)) await send({ row, files, units });
+    for (const row of rows) {
+      if (!returned.has(row))
+        await send({ row, files: none, text: WithheldRow.encode(row.table, row.rowId) });
+      else
+        await send({
+          row,
+          files: await this.#stored(row, stored),
+          units: this.#units(row, scoped),
+        });
     }
-    if (ask.follows !== undefined) {
-      const follows = new Set(ask.follows);
-      await sized.set(
-        "followed",
-        rows.flatMap((row) =>
-          !returned.has(row)
-            ? []
-            : row.mergeFields
-                .map((field) => Lineage.ref(row.table, row.rowId, field))
-                .filter((ref) => follows.has(ref)),
-        ),
-      );
-    }
-    if (ask.whole && sent.length !== rows.length)
-      await sized.set(
-        "members",
-        rows.map(({ table, rowId }) => ({ table, rowId })),
-      );
     await this.#files(sent, stored, sized);
     return { answered: sized.answered, bytes: sized.bytes };
   }
@@ -320,26 +261,6 @@ export class Answer {
   }
 
   /** {@link Withholds} */
-  /** {@link Watch} */
-  static kept(this: void, answered: Answered, known: KnownPrints): Answered {
-    const prints = new DataView(answered.prints);
-    const changes = answered.changes.filter(
-      (change, at) => typeof change === "string" || !known.has(prints, at * 8),
-    );
-    if (changes.length === answered.changes.length) return answered;
-    const named = new Set(
-      changes.flatMap((change) => (typeof change === "string" ? [] : (change.files ?? []))),
-    );
-    return {
-      ...answered,
-      members: answered.changes.map((change) => {
-        const { table, rowId } = typeof change === "string" ? WithheldRow.decode(change) : change;
-        return { table, rowId };
-      }),
-      changes,
-      files: answered.files.filter(({ storageId }) => named.has(storageId)),
-    };
-  }
 
   /** {@link Union} */
   async #stored(row: QueryRow, stored: Map<string, StoredFile | null>): Promise<string[]> {
@@ -488,10 +409,7 @@ function stood(skeleton: unknown, rows: readonly QueryRow[], minted: readonly Mi
         cursor,
         record(row) === undefined
           ? undefined
-          : new Position(
-              fields.map((field) => fieldValue(row, field)),
-              true,
-            ),
+          : new Position(fields.map((field) => fieldValue(row, field))),
       ),
     );
   }

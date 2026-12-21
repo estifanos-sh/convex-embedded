@@ -202,3 +202,13 @@ export const tailedValidator = () =>
     ...feedValidator().fields,
     upTo: v.int64(),
   });
+
+/** docs/spec/fields/feeds.yaml, CapabilityRefused */
+export const refusedTailValidator = () =>
+  v.object({
+    field: v.string(),
+    refusal: v.union(v.literal("capabilityMissing"), v.literal("capabilityForeign")),
+  });
+
+/** docs/spec/fields/feeds.yaml, Tail */
+export const tailsValidator = () => v.array(v.union(tailedValidator(), refusedTailValidator()));

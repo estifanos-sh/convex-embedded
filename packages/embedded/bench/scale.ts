@@ -1060,7 +1060,7 @@ const split = (event: Record<string, unknown>): Record<string, number> => {
 /**
  * While a web space grows (its bulk fill and its seed, plain Convex's list held beside the demo's):
  * each side's runs, the documents they read and the most one run read, and the runs that failed.
- * The held page splits as plain Convex's hook does (queries/pagination.yaml, Halves), so red where
+ * The held page splits as plain Convex's hook does (queries/pagination.yaml, Split), so red where
  * one pull run reads more than twice what plain's most expensive run does, or any fails; red where,
  * between one fill and the next, the held list's most expensive page read is more than twice
  * plain's, or the first held read after the first fill reads less than half of plain's, which
@@ -2253,15 +2253,18 @@ const devicesAxis = async (size: number): Promise<void> => {
       }),
     ),
   );
-  // One untimed change every device shows first: opening the list has each device read its space's
-  // keyrings and read the page again once they land, which the first change would otherwise wait on.
+  // The first change after open, every device showing it before the timed ones: a page's open is
+  // its watch (docs/spec/sync/pages.yaml, Watch), so it costs one read of the page a device.
   const settled = devices.map((one) => one.until("pages", `Settled ${size}`));
-  await hosted.mutation("pages:editTitle", {
-    space: id,
-    id: seeded.ids[0] ?? "",
-    title: `Settled ${size}`,
+  await timed(`devices ${size} first change`, async () => {
+    await hosted.mutation("pages:editTitle", {
+      space: id,
+      id: seeded.ids[0] ?? "",
+      title: `Settled ${size}`,
+    });
+    await Promise.all(settled);
   });
-  await Promise.all(settled);
+  opened.push(size);
   const latencies: number[] = [];
   await timed(`devices ${size} remote`, async () => {
     for (let at = 0; at < SAMPLES; at++) {
@@ -2276,6 +2279,41 @@ const devicesAxis = async (size: number): Promise<void> => {
       for (const ended of await Promise.all(shown)) latencies.push(ended - began);
     }
   });
+  // docs/spec/sync/pages.yaml, Pinned: a device whose socket drops subscribes its page again with the
+  // journal Convex handed it, so a page edited past its end meanwhile moves in above and the end
+  // stays, as Convex's own client's page does.
+  const [one] = devices;
+  if (one !== undefined) {
+    const ended = (answer: unknown): string | undefined => {
+      const page = record(answer)?.page;
+      return Array.isArray(page) ? text(record(page.at(-1))?._id) : undefined;
+    };
+    const end = ended(await one.ask("read", { tag: "pages" }));
+    const moved = `Reconnected ${size}`;
+    const shown = one.until("pages", moved);
+    await one.ask("unplug");
+    await hosted.mutation("pages:editTitle", {
+      space: id,
+      id: seeded.ids[seeded.ids.length - 1] ?? "",
+      title: moved,
+    });
+    await one.ask("replug");
+    await shown;
+    const journals = await one.ask("journals");
+    const kept = ended(await one.ask("read", { tag: "pages" }));
+    const carried = Array.isArray(journals) && journals.length > 0 && journals.every(Boolean);
+    report({
+      axis: "devices",
+      size,
+      operation: "reconnect: the page subscribed again with its journal keeps its end",
+      counted: { subscribed: Array.isArray(journals) ? journals.length : 0 },
+      ...(carried && kept === end
+        ? {}
+        : {
+            red: `journal ${carried ? "carried" : "not carried"}, end ${kept === end ? "kept" : `moved from ${end} to ${kept}`}`,
+          }),
+    });
+  }
   const rss = await Promise.all(devices.map(memory));
   report({
     axis: "devices",
@@ -2818,6 +2856,34 @@ const absorbAxis = async (size: number): Promise<void> => {
   absorbed.push({ size, refused });
 };
 
+/** The devices axis's sizes, each with its first change after open timed. */
+const opened: number[] = [];
+
+/** Each devices size's first change after open: the page reads a device, red above one. */
+const openedRows = (events: readonly Record<string, unknown>[]): void => {
+  for (const size of opened) {
+    const found = windows.find((one) => one.name === `devices ${size} first change`);
+    if (found === undefined) continue;
+    const reads = events.filter(
+      (each) =>
+        text(each.identifier) === "_embedded/read/pages:list" &&
+        typeof each.timestamp === "number" &&
+        found.first <= each.timestamp &&
+        each.timestamp <= found.last,
+    ).length;
+    const perDevice = Math.round((reads / size) * 100) / 100;
+    report({
+      axis: "devices",
+      size,
+      operation: "first change after open: page reads a device",
+      counted: { reads, perDevice },
+      ...(perDevice > 1
+        ? { red: `${perDevice} reads a device, where its open is its one watch` }
+        : {}),
+    });
+  }
+};
+
 /** Each absorb size's row: each side's user time a child and documents read, from `events`. */
 const absorbedRows = (events: readonly Record<string, unknown>[]): void => {
   for (const { size, refused } of absorbed) {
@@ -2920,6 +2986,7 @@ try {
   stampedRows(completions);
   grownRows(completions);
   absorbedRows(completions);
+  openedRows(completions);
   for (const [row, { window, units }] of counting) {
     const found = windows.find((one) => one.name === window);
     if (found === undefined) continue;

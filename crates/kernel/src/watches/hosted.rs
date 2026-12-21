@@ -128,7 +128,7 @@ pub(super) struct View {
     hosted: bool,
     /// docs/spec/runtime/dispatch.yaml, Formed
     cursor: Result<Option<Box<(String, Cursor)>>, ()>,
-    /// docs/spec/runtime/dispatch.yaml, Pinned; docs/spec/queries/pagination.yaml, Halves
+    /// docs/spec/runtime/dispatch.yaml, Pinned; docs/spec/queries/pagination.yaml, Split
     end: Option<Box<(String, Cursor)>>,
     described: Option<Described>,
     /// docs/spec/runtime/dispatch.yaml, Readback
@@ -147,7 +147,7 @@ pub(super) struct View {
     /// docs/spec/runtime/dispatch.yaml, Pinned
     pub(super) ends: crate::handlers::Ends,
     seam: Option<String>,
-    /// docs/spec/queries/pagination.yaml, Halves
+    /// docs/spec/queries/pagination.yaml, Split
     half: Option<(String, String)>,
     id: String,
     /// docs/spec/runtime/dispatch.yaml, Formed

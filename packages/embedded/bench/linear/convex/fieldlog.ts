@@ -10,7 +10,6 @@ import {
 import { v } from "convex/values";
 
 import { components } from "./mount";
-import { LOG_PAGE } from "../../../src/component/sequenced/log";
 import { Writer } from "../../../src/sequence/writer";
 import { Row } from "../../../src/sequence/fold/row";
 import { Frontier } from "../../../src/sequence/fold/frontier";
@@ -71,16 +70,4 @@ export const below = query({
         inserting: [],
       })
     ).fields[0]?.below === true,
-});
-
-/** A field's log past `cursor`, one tail as a `rows` read's follow reads it, bound by `upTo`. */
-export const tail = query({
-  args: { field: v.string(), cursor: v.any(), upTo: v.optional(v.int64()) },
-  handler: async (ctx, { field, cursor, upTo }) => {
-    const [read] = await ctx.runQuery(components.embedded.fields.tails, {
-      fields: [{ field, cursor, ...(upTo === undefined ? {} : { upTo }) }],
-      room: LOG_PAGE,
-    });
-    return read ?? null;
-  },
 });

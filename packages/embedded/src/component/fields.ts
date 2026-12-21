@@ -25,8 +25,9 @@ import { unitValidator, writtenValidator } from "../schema/embedded";
 import { Stamp } from "./stamp";
 import { Keyrings } from "./keyring";
 import { hostedFields, hostedFieldValidator, hostingFieldValidator } from "./chunks";
-import { cursorValidator, tailedValidator } from "./sequenced/answers";
+import { cursorValidator, tailsValidator } from "./sequenced/answers";
 import { Capabilities } from "./sequenced/capabilities";
+import { ConvexReads } from "./chunked/reads";
 import { Collect } from "./sequenced/collect";
 import { type Begun, Controls, type Key } from "./sequenced/controls";
 import { Lines, type Logs } from "./sequenced/lines";
@@ -100,7 +101,7 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Compared } from "../../../../docs/spec/fields/cost.yaml";
-import type { Tail as TailLaw } from "../../../../docs/spec/fields/feeds.yaml";
+import type { CapabilityRefused, Tail as TailLaw } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Carried, Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Calls, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
@@ -1789,32 +1790,50 @@ export const wedge = mutation({
   },
 });
 
-/** {@link TailLaw}: the tails of the fields a page's run returned, bound by its snapshot or each field's `upTo`. */
+/** {@link TailLaw}, {@link CapabilityRefused} */
 export const tails = query({
   get args() {
     return {
+      identity: v.optional(v.string()),
       fields: v.array(
         v.object({
+          owner: v.object({ table: v.string(), rowId: v.string(), name: v.string() }),
           field: v.string(),
+          cap: v.optional(v.string()),
+          upTo: v.optional(v.int64()),
           cursor: v.union(cursorValidator(), v.null()),
           own: v.optional(v.string()),
-          upTo: v.optional(v.int64()),
+          bound: v.optional(v.int64()),
         }),
       ),
       room: v.object({ bytes: v.number(), documents: v.number(), ranges: v.number() }),
     };
   },
   get returns() {
-    return v.array(tailedValidator());
+    return tailsValidator();
   },
-  handler: async (ctx, { fields, room }) => {
-    const snapshot = ctx.meta.getSnapshotTs();
+  handler: async (ctx, { identity, fields, room }) => {
+    const capabilities = await Capabilities.open(ctx.db);
+    const reads = new ConvexReads(ctx);
     const lineage = new Lineage(ctx.db);
     let left = logWithin(room);
     let stopped = false;
-    const out: Infer<ReturnType<typeof tailedValidator>>[] = [];
-    for (const { field, cursor, own, upTo: bound } of fields) {
-      const upTo = bound !== undefined && bound < snapshot ? bound : snapshot;
+    const out: Infer<ReturnType<typeof tailsValidator>> = [];
+    for (const { owner, field, cap, upTo: capped, cursor, own, bound } of fields) {
+      /** {@link CapabilityRefused} */
+      const checked = await capabilities.bound(reads, identity, owner, {
+        field,
+        cap,
+        upTo: capped,
+      });
+      if (checked.kind === "refused" || capped === undefined) {
+        out.push({
+          field,
+          refusal: checked.kind === "refused" ? checked.refusal : "capabilityMissing",
+        });
+        continue;
+      }
+      const upTo = bound !== undefined && bound < capped ? bound : capped;
       stopped ||= !logAffords(left);
       if (stopped) {
         out.push({ field, rows: [], prefix: 0, cursor, more: true, named: [], upTo });

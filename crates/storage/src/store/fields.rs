@@ -2270,8 +2270,11 @@ impl Txn<'_> {
                 };
                 let owed = self.fields_owed(&place)?.is_some();
                 let pending = owed || self.fields_recorded(&place)?;
+                let grant = self.fields_grant(&place.0, &place.1, &place.2)?;
                 out.push(Followed {
                     reference: super::reference(table, hosted, &def.field),
+                    hosted: (*hosted).to_owned(),
+                    grant,
                     place,
                     cursor: meta.cursor,
                     owed,

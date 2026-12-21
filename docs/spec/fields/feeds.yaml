@@ -9,7 +9,7 @@ Disclose:
 
 Piece:
   rule: >-
-    A split's half (queries/pagination.yaml, Halves) names the rows it took over from the page it split from without their
+    A split's half (queries/pagination.yaml, Split) names the rows it took over from the page it split from without their
     manifests or files, and discloses and holds of each what that page disclosed and held, stored
     with the row in its write ahead of the page's own: a field or file a row the half holds still
     reads stays held when the page lets the row go.

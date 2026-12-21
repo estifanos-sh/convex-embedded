@@ -10,6 +10,8 @@ pub struct Query {
     pub query_id: QueryId,
     pub udf_path: UdfPath,
     pub args: SerializedArgs,
+    /// docs/spec/queries/pagination.yaml, Journal
+    pub journal: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,6 +107,10 @@ impl ClientMessage {
                             Self::string(&mut out, query.udf_path.get());
                             out.push_str(r#","args":"#);
                             query.args.write(&mut out);
+                            if let Some(journal) = &query.journal {
+                                out.push_str(r#","journal":"#);
+                                Self::string(&mut out, journal);
+                            }
                             out.push('}');
                         }
                         QuerySetModification::Remove { query_id } => {
@@ -157,7 +163,10 @@ impl ClientMessage {
                     .iter()
                     .map(|modification| match modification {
                         QuerySetModification::Add(query) => {
-                            FIXED + query.udf_path.get().len() + query.args.len()
+                            FIXED
+                                + query.udf_path.get().len()
+                                + query.args.len()
+                                + query.journal.as_ref().map_or_default(String::len)
                         }
                         QuerySetModification::Remove { .. } => FIXED,
                     })
