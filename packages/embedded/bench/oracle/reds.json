@@ -3506,5 +3506,52 @@
     "entropy": 236,
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "a relaunched device seated its rooms at the load, while the shared space's audience was kept, and seated them again only when a keep wrote a log, wrap or sender record: the audience its answers came to need stayed unseated, so it refused the offline member's link as unseated (identity) and never showed its split (docs/spec/sync/sealer.yaml, Needed; docs/spec/sync/peers.yaml, Room)"
+  },
+  {
+    "side": "oracle",
+    "class": "local | device # shows a block device # removed by blocks:remove amid offline, refused out of the deployment's reach",
+    "steps": [
+      {
+        "op": "sample",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "gather"
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "remove",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": true
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "entropy": 0,
+    "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+    "cause": "a device out of the deployment's reach holding a co-member's unsettled delete frame relaunches: nothing it holds names the space but that frame, so the space is not needed, its room is not seated and the device shows the removed block (docs/spec/sync/sealer.yaml, Needed)"
   }
 ]
