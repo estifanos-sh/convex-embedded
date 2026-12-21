@@ -664,6 +664,9 @@ impl RemoteDriver {
         let (borne, appends): (Vec<_>, Vec<_>) = appends
             .into_iter()
             .partition(|append| append.carried.is_some());
+        if reloaded {
+            self.session.borne.reload();
+        }
         let parked = !borne.is_empty();
         for append in borne {
             self.session.borne.park(append);

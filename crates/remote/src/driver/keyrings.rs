@@ -114,6 +114,12 @@ impl Borne {
             .collect()
     }
 
+    /// docs/spec/sync/keys.yaml, Borne
+    pub(crate) fn reload(&mut self) {
+        let flying = &self.flying;
+        self.parked.retain(|id, _| flying.contains(id));
+    }
+
     pub(crate) fn fly(&mut self, ids: impl IntoIterator<Item = u64>) {
         self.flying.extend(ids);
     }

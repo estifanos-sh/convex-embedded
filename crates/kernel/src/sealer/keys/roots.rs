@@ -1,5 +1,6 @@
 //! docs/spec/sync/keys.yaml, Rooted, Recovery
 
+use std::collections::BTreeSet;
 use std::ops::Bound;
 
 use storage::StorageError;
@@ -721,23 +722,27 @@ pub(crate) fn unfiled_row(
 /// docs/spec/sync/keys.yaml, Borne
 pub(crate) fn queued(
     store: &storage::Step<'_>,
-    (table, row): &(String, String),
+    inserted: &mut Option<BTreeSet<(String, String)>>,
+    carrier: &(String, String),
 ) -> Result<bool, StorageError> {
-    if !unfiled_row(store, table, row)? {
+    if !unfiled_row(store, &carrier.0, &carrier.1)? {
         return Ok(false);
     }
+    if let Some(inserted) = inserted {
+        return Ok(inserted.contains(carrier));
+    }
     let envelope = store.remote().envelope();
+    let mut scanned = BTreeSet::new();
     let mut previous: Option<i64> = None;
     while let Some(queued) = envelope.whole(previous.map_or(Bound::Unbounded, Bound::Excluded))? {
-        if queued
-            .push
-            .inserts
-            .iter()
-            .any(|insert| insert.table == *table && insert.local_id == *row)
-        {
-            return Ok(true);
-        }
+        scanned.extend(
+            queued
+                .push
+                .inserts
+                .iter()
+                .map(|insert| (insert.table.clone(), insert.local_id.clone())),
+        );
         previous = Some(queued.push.commit_seq);
     }
-    Ok(false)
+    Ok(inserted.insert(scanned).contains(carrier))
 }

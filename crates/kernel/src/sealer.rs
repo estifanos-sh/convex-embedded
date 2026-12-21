@@ -758,12 +758,12 @@ impl Sealer {
     pub(crate) fn inserted(
         &self,
         call: &storage::Carried,
-        moved: bool,
+        settled: storage::Settled,
         inserted: &mut BTreeMap<String, BTreeMap<String, Inserted>>,
     ) {
         for (table, id) in &call.inserts {
             let row = match self.keyed_image(&call.images, (table, id)) {
-                Some(_) if moved => Inserted::Moved,
+                Some(_) if settled == storage::Settled::Moved => Inserted::Moved,
                 Some(true) => Inserted::Keyed,
                 Some(false) => Inserted::Keyless,
                 None => continue,
@@ -777,6 +777,11 @@ impl Sealer {
 
     /// docs/spec/sync/keys.yaml, Borne
     fn unrooted(&self, store: &storage::Step<'_>) -> Result<Option<u64>, storage::StorageError> {
+        let prepared = self
+            .unsent
+            .as_ref()
+            .filter(|unsent| self.stood.as_deref() == Some(unsent.partition()))
+            .map_or_default(Unsent::carriers);
         let envelope = store.remote().envelope();
         let mut previous: Option<i64> = None;
         while let Some(queued) =
@@ -787,6 +792,7 @@ impl Sealer {
                     .readers
                     .values()
                     .any(|readers| readers.table == insert.table)
+                    && !prepared.contains(&(insert.table.as_str(), insert.local_id.as_str()))
                     && keys::unfiled_row(store, &insert.table, &insert.local_id)?
                 {
                     return Ok(Some(queued.push.counter));

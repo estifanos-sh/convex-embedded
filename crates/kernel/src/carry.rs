@@ -60,7 +60,7 @@ enum Landed {
     Carried(Requeued),
     Done,
     /// docs/spec/storage/outbox.md, Replay
-    Replayed(bool),
+    Replayed(storage::Settled),
     /// docs/spec/storage/outbox.md, Forwarded, Reconcile
     Placed(storage::Forward, storage::Forwarded),
     Opened(Option<Box<Opened>>),
@@ -456,10 +456,10 @@ impl Core {
                     Carry::Replay(replaying)
                 }
             }
-            (Carry::Replay(mut replaying), Landed::Replayed(moved)) => {
+            (Carry::Replay(mut replaying), Landed::Replayed(settled)) => {
                 self.replication.owe();
                 if let Some(call) = replaying.left.pop_front() {
-                    (self.outbox.sealer).inserted(&call, moved, &mut replaying.inserted);
+                    (self.outbox.sealer).inserted(&call, settled, &mut replaying.inserted);
                 }
                 if replaying.left.is_empty() {
                     Carry::Land
@@ -734,7 +734,7 @@ fn carried(
             let moved = waiting.sealer.moved(step, call, &replaying.inserted)?;
             outbox
                 .replay(handlers.replayed(call, moved)?)
-                .map(|()| Landed::Replayed(moved))
+                .map(Landed::Replayed)
         }
         Carry::Land => {
             outbox.carried()?;

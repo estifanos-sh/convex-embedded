@@ -324,6 +324,7 @@ impl Keys {
         answers: &[remote::KeyringAnswer],
     ) -> Result<BTreeSet<Digest>, StorageError> {
         let mut unqueued = BTreeSet::new();
+        let mut inserted = None;
         for answer in answers {
             let remote::KeyringAnswer::Read { key, .. } = answer else {
                 continue;
@@ -332,7 +333,7 @@ impl Keys {
                 continue;
             };
             if let Some(carrier) = self.borne.get(&root)
-                && !super::roots::queued(store, carrier)?
+                && !super::roots::queued(store, &mut inserted, carrier)?
             {
                 unqueued.insert(root);
             }

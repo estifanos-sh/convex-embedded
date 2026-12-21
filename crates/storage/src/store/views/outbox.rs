@@ -42,6 +42,15 @@ pub struct Replayed {
     pub moved: bool,
 }
 
+/// docs/spec/storage/outbox.md, Reconcile, Replay
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Settled {
+    Unreplayed,
+    Claimed,
+    Renamed,
+    Moved,
+}
+
 /// docs/spec/storage/outbox.md, Restored
 pub struct Opened {
     items: Items,
@@ -348,23 +357,37 @@ impl Outbox<'_> {
         })
     }
 
+    /// docs/spec/sync/keys.yaml, Borne
+    pub fn inserted(&self) -> Result<std::collections::BTreeSet<(String, String)>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read().as_ref().to_owned();
+            txn.driver.outbox_read(&mut |outbox| {
+                let mut inserted = std::collections::BTreeSet::new();
+                for id in outbox.ids(&identity)? {
+                    inserted.extend(outbox.read(&id)?.into_iter().flat_map(|call| call.inserts));
+                }
+                Ok(inserted)
+            })
+        })
+    }
+
     /// docs/spec/storage/ids.md, Renamed; docs/spec/storage/outbox.md, Validator, Decided
     #[expect(
         clippy::too_many_lines,
         reason = "docs/spec/storage/outbox.md, Reconcile"
     )]
-    pub fn replay(&self, replayed: Replayed) -> Result<(), StorageError> {
+    pub fn replay(&self, replayed: Replayed) -> Result<Settled, StorageError> {
         self.store.read(|txn| {
-            let recorded = txn.atomic(|| {
+            let (recorded, settled) = txn.atomic(|| {
                 // docs/spec/storage/outbox.md, Reconcile
                 if txn.queued_push_held(&replayed.id)?.is_some() {
-                    return Ok(None);
+                    return Ok((None, Settled::Unreplayed));
                 }
                 let Some(call) = txn
                     .driver
                     .outbox_read(&mut |outbox| outbox.read(&replayed.id))?
                 else {
-                    return Ok(None);
+                    return Ok((None, Settled::Unreplayed));
                 };
                 if call.inserts.len() != replayed.inserts.len() {
                     return Err(StorageError::Unsatisfiable(
@@ -484,16 +507,18 @@ impl Outbox<'_> {
                     mutation_result_commit_ts: false,
                 };
                 let committed = txn.commit_batch(&mut batch, options)?;
-                match under {
+                let settled = match under {
                     Under::Claimed(claim) => {
                         txn.replica_replayed(&claim, committed.commit_seq)?;
+                        Settled::Claimed
                     }
                     Under::Current if replayed.moved => {
                         txn.replay_moved(&replayed.id, committed.commit_seq, now_ms)?;
+                        Settled::Moved
                     }
-                    Under::Current => {}
-                }
-                Ok(Some(recorded))
+                    Under::Current => Settled::Renamed,
+                };
+                Ok((Some(recorded), settled))
             })?;
             #[cfg(feature = "counters")]
             if let Some(recorded) = recorded
@@ -505,7 +530,7 @@ impl Outbox<'_> {
             }
             #[cfg(not(feature = "counters"))]
             let _ = recorded;
-            Ok(())
+            Ok(settled)
         })
     }
 }
