@@ -170,6 +170,12 @@ impl Socket {
         Ok(answer["chains"].as_array().cloned().unwrap_or_default())
     }
 
+    /// The point read of each of `ids` refused in every later lookup run.
+    pub(super) fn unlook(&mut self, ids: &[&str]) -> Result<(), String> {
+        self.line(&serde_json::json!({ "unlook": ids }).to_string())
+            .map(drop)
+    }
+
     /// Each forward a device core sent that the deployment refused so far, in order: its seat,
     /// mutation id, function, arguments and code.
     pub(super) fn refused(&mut self) -> Result<Vec<serde_json::Value>, String> {

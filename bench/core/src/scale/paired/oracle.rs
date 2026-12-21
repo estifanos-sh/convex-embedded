@@ -1095,6 +1095,10 @@ pub(super) enum Placed {
     /// The co-member's space device `at` joined, which it seals into as a member
     /// (docs/spec/sync/keys.yaml, Join).
     Joined,
+    /// A foreign space, under a parent page of another whose read the deployment refuses: one
+    /// call naming two rows its store never held, one refused alone and the other answered
+    /// (docs/spec/fields/sealed.yaml, Looked).
+    Foreigners,
 }
 
 impl Placed {
@@ -1441,6 +1445,8 @@ pub(super) struct Rooms {
     /// one its device refuses once no caller is left keeps a `rejected` revision of its own,
     /// which no refusal of the deployment's names (docs/spec/mutations/revisions.yaml, Called).
     went: BTreeMap<(usize, String), usize>,
+    /// The foreign spaces a page call named, so the next names another while one is left.
+    foreigners: Vec<Value>,
     /// The purges devices ran since the last quiet, each `(device, page)`.
     archived: Vec<(usize, usize)>,
     /// What only each device's store holds, read at the last quiet: the `rejected` revisions of
@@ -1604,6 +1610,7 @@ impl Rooms {
             inside: Default::default(),
             joining: Vec::new(),
             orphaned: Vec::new(),
+            foreigners: Vec::new(),
             went: BTreeMap::new(),
             archived: Vec::new(),
             kept: Default::default(),
@@ -3241,6 +3248,7 @@ impl Rooms {
     /// hosted id.
     fn foreign(&mut self, at: usize) -> Result<Option<Value>, String> {
         let spaces = self.world.socket.rows("spaces")?;
+        let mut first = None;
         for row in spaces {
             if row["kind"].as_str() != Some("private") {
                 continue;
@@ -3248,11 +3256,16 @@ impl Rooms {
             let Some(id) = row["_id"].as_str().map(|id| Value::String(id.to_owned())) else {
                 continue;
             };
-            if self.membership(at, &id)?.is_none() {
+            if self.membership(at, &id)?.is_some() {
+                continue;
+            }
+            if !self.foreigners.contains(&id) {
+                self.foreigners.push(id.clone());
                 return Ok(Some(id));
             }
+            first.get_or_insert(id);
         }
-        Ok(None)
+        Ok(first)
     }
 
     /// Each join page whose `invites:get` shows its invite runs `spaces:join`.
@@ -3669,6 +3682,41 @@ impl Rooms {
                     &object(&[
                         ("space", space),
                         ("parent", Value::Null),
+                        ("after", Value::Null),
+                        ("title", Value::String(String::new())),
+                    ]),
+                    false,
+                    Then::Foreign,
+                )?;
+            }
+            Act::Page {
+                at,
+                into: Placed::Foreigners,
+            } => {
+                let (Some(space), Some(other)) = (self.foreign(at)?, self.foreign(at)?) else {
+                    self.untaken(act, "no foreign space to name");
+                    return Ok(());
+                };
+                let parent = self
+                    .world
+                    .socket
+                    .rows("pages")?
+                    .into_iter()
+                    .find(|page| page["space"].as_str() == other.as_str())
+                    .and_then(|page| page["_id"].as_str().map(|id| Value::String(id.to_owned())));
+                let Some(parent) = parent.filter(|_| space != other) else {
+                    self.untaken(act, "no page of a second foreign space to name");
+                    return Ok(());
+                };
+                if let Value::String(id) = &parent {
+                    self.world.socket.unlook(&[id])?;
+                }
+                self.call(
+                    at,
+                    "pages:create",
+                    &object(&[
+                        ("space", space),
+                        ("parent", parent),
                         ("after", Value::Null),
                         ("title", Value::String(String::new())),
                     ]),
@@ -6001,6 +6049,13 @@ impl Rooms {
                 },
                 0,
             ));
+            offered.push((
+                Act::Page {
+                    at,
+                    into: Placed::Foreigners,
+                },
+                0,
+            ));
             if self.inside.get(at).is_some_and(Option::is_some) {
                 offered.push((
                     Act::Page {
@@ -6678,6 +6733,27 @@ impl Rooms {
                 format!(
                     "the deployment holds {held} untrashed pages of the {made} made and {} whose app went before they settled",
                     self.orphaned.len()
+                ),
+            ));
+        }
+        // docs/spec/fields/sealed.yaml, Looked
+        let lookups = self.world.socket.pulls("lookup")?;
+        let count = |key: &str| lookups[key].as_u64().unwrap_or_default();
+        if count("failed") > 0 {
+            self.failed.push((
+                "looked",
+                format!(
+                    "{} lookup runs failed with the rows beside a refused one",
+                    count("failed")
+                ),
+            ));
+        } else if count("gets") > count("named") {
+            self.failed.push((
+                "looked",
+                format!(
+                    "lookup runs read {} points for {} rows",
+                    count("gets"),
+                    count("named")
                 ),
             ));
         }

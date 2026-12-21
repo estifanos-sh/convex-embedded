@@ -58,7 +58,7 @@
  * the subject it ran as (`{"frames": [], "applied": [{seat, path, subject}]}`, {@link
  * Socket.applied}); `{"pulls": true}` each query's runs
  * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, most, failed, gets,
- * read, components, invalidated, diverged}}, "handed": {seat: {kind: bytes}}}`, `diverged` the runs that
+ * named, read, components, invalidated, diverged}}, "handed": {seat: {kind: bytes}}}`, `diverged` the runs that
  * answered it, `handed` the bytes of the values each seated session was handed);
  * `{"rows": table}` the documents the table holds (`{"frames": [], "rows": [doc]}`);
  * `{"written": true}` the bytes every
@@ -67,6 +67,7 @@
  * text of a row wedged as a fold failing past one record leaves it (`{"wedge": {table, id, name}}`),
  * the stamp's contract rotated so a reset begins (`{"rotate": true}`), and every later patch of some
  * rows refused as the application's validator refuses a value (`{"refuse": {table, ids}}`,
+ * the point read of some rows refused in every later lookup run (`{"unlook": [id]}`),
  * `{"refuse": null}` to stop), and every table kept as `convex export` writes it (`{"snapshot":
  * true}`), each answered no frames; every table replaced by the kept ones (`{"restore": true}`, as
  * `convex import --replace-all` of the export does), answered with the core's session's transition
@@ -367,6 +368,8 @@ class Socket {
   #held = false;
   /** The path every mutation of which fails untyped, run or not. */
   #failing: string | undefined;
+  /** The ids whose point read every later lookup run refuses. */
+  #unlooked = new Set<string>();
   /** The limit's code the core's socket closes with at its next mutation, which never runs. */
   #closing: string | undefined;
   /**
@@ -414,7 +417,7 @@ class Socket {
    * it, its function and the subject it ran as, `null` signed out. */
   readonly applied: { seat: number; path: string; subject: string | null }[] = [];
   /** Each pull kind's runs, the index ranges and point reads they spent and their component
-   * calls, the most index ranges one run spent and the runs that failed. */
+   * calls, the rows its lookups named, the most index ranges one run spent and the runs that failed. */
   readonly pulls = new Map<
     string,
     {
@@ -423,6 +426,7 @@ class Socket {
       most: number;
       failed: number;
       gets: number;
+      named: number;
       read: number;
       components: number;
       invalidated: number;
@@ -540,6 +544,7 @@ class Socket {
     const at = this.#store.now;
     let diverged = false;
     let failed = false;
+    if (kind === "lookup") this.#store.unread = this.#unlooked;
     try {
       const value = convexToJson(
         Registry.value(await this.#registry.query(query.udfPath, query.args)),
@@ -568,6 +573,7 @@ class Socket {
         most: 0,
         failed: 0,
         gets: 0,
+        named: 0,
         read: 0,
         components: 0,
         invalidated: 0,
@@ -581,6 +587,9 @@ class Socket {
       if (diverged) held.diverged += 1;
       held.ranges += this.#store.counted.ranges - before.ranges;
       held.gets += this.#store.counted.gets - before.gets;
+      const rows: unknown = Reflect.get(Object(request), "rows");
+      held.named += Array.isArray(rows) ? rows.length : 0;
+      this.#store.unread = undefined;
       held.read += this.#store.counted.read - before.read;
       this.pulls.set(kind, held);
     }
@@ -1149,6 +1158,12 @@ class Socket {
   /** Every later patch of `table`'s rows `ids` refused as the application's validator refuses a
    * value, or none once `rows` is absent: a held text's settle then flips the write it folds, a
    * rich text's wedges its field (docs/spec/fields/log.yaml, Wedged). */
+  /** Refuses the point read of each of `ids` in every later lookup run. */
+  unlook(ids: readonly string[]): string[] {
+    for (const id of ids) this.#unlooked.add(id);
+    return [];
+  }
+
   refuse(rows: { table: string; ids: readonly string[] } | undefined): string[] {
     this.#store.validator =
       rows === undefined
@@ -1243,6 +1258,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   const stamp: unknown = Reflect.get(Object(asked), "stamp");
   const wedged: unknown = Reflect.get(Object(asked), "wedge");
   const refused: unknown = Reflect.get(Object(asked), "refuse");
+  const unlooked: unknown = Reflect.get(Object(asked), "unlook");
+  if (Array.isArray(unlooked)) {
+    process.stdout.write(`${JSON.stringify({ frames: socket.unlook(unlooked.map(String)) })}\n`);
+    continue;
+  }
   const text = (from: unknown, name: string): string => String(Reflect.get(Object(from), name));
   if (wedged !== undefined) {
     await socket.wedge(text(wedged, "table"), text(wedged, "id"), text(wedged, "name"));

@@ -651,6 +651,8 @@ class Txn {
       this.versions.meter("gets", 1);
       const name = id === undefined ? this.#owner(table) : table;
       const key = id ?? table;
+      if (this.versions.unread?.has(key) === true)
+        throw new Error(`a read of ${key} the deployment refused`);
       this.interval(`${name}\0_id\0${key}`);
       this.reads.push({ table: name, id: key, by: this.versions.by, site: Versions.site() });
       const held = this.table(name).get(key);
@@ -851,6 +853,8 @@ export class Versions implements HostedIds {
   /** Where set, the application's schema as a patch meets it: Convex's words refusing `doc`, which
    * the patch throws, or none; or a fault the patch throws as it is. */
   validator: ((table: string, doc: Doc) => string | Error | undefined) | undefined;
+  /** Where set, the ids whose point read throws, as a read the deployment refuses. */
+  unread: ReadonlySet<string> | undefined;
   /** What the last committed write spent. */
   spent: Readonly<Used> | undefined;
   /** What the last committed write read and wrote, by table. */
