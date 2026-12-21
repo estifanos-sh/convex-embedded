@@ -363,6 +363,32 @@ impl Socket {
         self.exchange(r#"{"release":true}"#).map(drop)
     }
 
+    /// Whether `wire` sends an `Authenticate` on the seated session's open socket.
+    pub(super) fn authenticates(&self, wire: &[CoreEffect]) -> bool {
+        wire.iter().any(|effect| {
+            matches!(effect, CoreEffect::Send { socket, message }
+                if *socket == self.current
+                    && serde_json::from_str::<serde_json::Value>(message)
+                        .is_ok_and(|frame| frame["type"] == "Authenticate"))
+        })
+    }
+
+    /// Hands the core's session an `AuthError` no token update attempted, at its identity version.
+    pub(super) fn lapse(&mut self, driven: &mut Driven) -> Result<(), String> {
+        let socket = self.current;
+        let frames = self.exchange(r#"{"lapse":true}"#)?;
+        self.deliver(
+            driven,
+            frames
+                .into_iter()
+                .map(|text| CoreInput::Frame {
+                    socket,
+                    text: text.into(),
+                })
+                .collect(),
+        )
+    }
+
     /// Moves the stamp's contract to one no device holds, so the next round trip begins a reset.
     pub(super) fn rotate(&mut self) -> Result<(), String> {
         self.exchange(r#"{"rotate":true}"#).map(drop)

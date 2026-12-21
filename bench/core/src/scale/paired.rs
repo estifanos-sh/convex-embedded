@@ -116,6 +116,16 @@ enum Keychain {
     Refused,
 }
 
+/// Whether the deployment holds the device's session token as lapsed (docs/spec/sync/auth/switch.yaml,
+/// Stale).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lapse {
+    Valid,
+    /// Lapsed ([`oracle::Act::Lapse`]): reported, no token update of its causing, as the core's
+    /// next `Authenticate` on its open socket reaches the deployment, ahead of its answer.
+    Due,
+}
+
 /// One device: its core, the host's slots and endpoint, and what the host saw.
 struct Peer {
     user: &'static str,
@@ -173,6 +183,7 @@ struct Peer {
     /// The token the host answers the core's auth with; none while it is empty, as a host whose
     /// source is signed out answers none.
     token: String,
+    lapse: Lapse,
     /// The routes the device's rooms report: none once no room seats it.
     rooms: usize,
     /// The slot reads the host holds unanswered, each `(op, name, count)`, while it holds any: a
@@ -221,6 +232,7 @@ impl Peer {
             reach: String::new(),
             traces: Vec::new(),
             token: token(user),
+            lapse: Lapse::Valid,
             rooms: 0,
             unanswered: None,
             seats: Vec::new(),
@@ -593,6 +605,10 @@ impl World {
                 }
                 peer.driven.wire = wire;
                 self.socket.seat(peer.session);
+                if peer.lapse == Lapse::Due && self.socket.authenticates(&peer.driven.wire) {
+                    peer.lapse = Lapse::Valid;
+                    self.socket.lapse(&mut peer.driven)?;
+                }
                 match &mut self.late {
                     Some((slow, kind, kept)) if *slow == at => {
                         let kind = *kind;

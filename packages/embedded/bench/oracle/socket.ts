@@ -1101,6 +1101,20 @@ class Socket {
     );
   }
 
+  /** The session's token lapsed, as Convex's sync worker reports a token whose validity ends
+   * mid-session: an `AuthError` at the session's identity version that no token update attempted
+   * (docs/spec/sync/auth/switch.yaml, Stale). */
+  lapse(): string[] {
+    return [
+      JSON.stringify({
+        type: "AuthError",
+        error: "Could not verify token claim: the token has expired",
+        baseVersion: this.#session.identity,
+        authUpdateAttempted: false,
+      }),
+    ];
+  }
+
   /** The stamp's contract rotated: the next `contracts:reset` begins a reset of the state. */
   async rotate(): Promise<string[]> {
     await this.#store.write(async (ctx) => {
@@ -1356,7 +1370,9 @@ for await (const line of createInterface({ input: process.stdin })) {
                       ? await socket.moved()
                       : Reflect.get(Object(asked), "elapse") === true
                         ? await socket.elapse()
-                        : socket.connect();
+                        : Reflect.get(Object(asked), "lapse") === true
+                          ? socket.lapse()
+                          : socket.connect();
   const closed = socket.closed;
   socket.closed = undefined;
   process.stdout.write(

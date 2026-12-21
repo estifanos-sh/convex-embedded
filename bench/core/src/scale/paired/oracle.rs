@@ -550,11 +550,17 @@ pub(super) enum Act {
         at: usize,
         page: usize,
     },
+    /// Device `at`'s session token lapses: the deployment reports it, no token update of its
+    /// causing, as the core's next `Authenticate` crosses it, a report the core takes as nothing
+    /// while that newer token awaits confirmation (docs/spec/sync/auth/switch.yaml, Stale).
+    Lapse {
+        at: usize,
+    },
 }
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 77;
+    pub(super) const KINDS: usize = 78;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -636,6 +642,7 @@ impl Act {
             Self::Rotate => 74,
             Self::Save { .. } => 75,
             Self::Revert { .. } => 76,
+            Self::Lapse { .. } => 77,
         }
     }
 }
@@ -4407,6 +4414,9 @@ impl Rooms {
                 self.collect()?;
                 self.local();
             }
+            Act::Lapse { at } => {
+                self.world.peers.get_mut(at).ok_or("no such device")?.lapse = super::Lapse::Due;
+            }
             Act::Moved { at } => {
                 self.late(at)?;
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
@@ -5586,6 +5596,14 @@ impl Rooms {
             choices.extend(self.faults(at));
             if online {
                 choices.push((Act::Moved { at }, 2));
+                if self
+                    .world
+                    .peers
+                    .get(at)
+                    .is_some_and(|peer| peer.lapse == super::Lapse::Valid)
+                {
+                    choices.push((Act::Lapse { at }, 1));
+                }
                 choices.push((Act::Reconnect { at }, 1));
                 if !self.stalled(at) {
                     choices.push((Act::Stall { at }, 1));
