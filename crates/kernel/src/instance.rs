@@ -84,7 +84,7 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Reopened
-    pub(crate) fn carry_calls(&mut self) {
+    pub(crate) fn carry_calls(&mut self, now: Time) {
         if !self.carrying() {
             return;
         }
@@ -93,6 +93,7 @@ impl Core {
             self.carry_call(call, request);
         }
         self.deferred.extend(carried.deferred);
+        self.answer_waiters(now, carried.waiters);
     }
 
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/reset.md, Carried

@@ -355,6 +355,14 @@ pub(crate) struct Parked {
 }
 
 impl Parked {
+    /// docs/spec/runtime/kernel.yaml, Awaited, Reopened
+    pub(crate) fn ended(self, failure: Failure) -> Self {
+        Self {
+            failure: Box::new(failure),
+            ..self
+        }
+    }
+
     /// docs/spec/storage/outbox.md, Parked
     pub(crate) fn refused(&self) -> binding::CoreAnswer {
         binding::CoreAnswer::Threw {
@@ -2202,9 +2210,9 @@ impl Handlers {
         let Some(mut active) = self.runs.remove(&run) else {
             return Ok(Vec::new());
         };
-        let requests = cx.step(|cx| self.completed(cx, &mut active.state, effect, answer))?;
+        let requests = cx.step(|cx| self.completed(cx, &mut active.state, effect, answer));
         self.runs.insert(run, active);
-        Ok(requests)
+        requests
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited

@@ -221,17 +221,20 @@ impl Core {
     #[cold]
     #[optimize(size)]
     #[inline(never)]
-    pub(super) fn refuse_calls(&mut self) {
+    pub(super) fn refuse_calls(&mut self, now: Time) {
         let refused = failed(&self.refused().into());
-        let (served, _) = self.calls.serve(
+        let (served, waiters) = self.calls.serve(
             Some(&refused),
             (&self.store, &mut self.broken),
             &mut self.outbox,
         );
+        let mut waiters = waiters;
         for ready in served {
             self.outbox
                 .settle((&self.store, &mut self.broken), ready.call, refused.clone());
+            waiters.extend(ready.waiter);
         }
+        self.answer_waiters(now, waiters);
     }
 
     /// docs/spec/sync/peers.yaml, Released
@@ -645,7 +648,7 @@ impl Core {
         }
         // docs/spec/storage/end.md, Unknown
         if self.broke() {
-            self.refuse_calls();
+            self.refuse_calls(now);
         }
         // docs/spec/runtime/kernel.yaml, Broken, Owes
         let outbox = &mut self.outbox;

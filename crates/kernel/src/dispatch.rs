@@ -103,27 +103,25 @@ impl Core {
         self.land(now);
         self.notice();
         if !self.is_open() && self.carrying() {
-            return self.carry_calls();
+            return self.carry_calls(now);
         }
         let refused = (!self.is_open()).then(|| crate::failed(&self.refused().into()));
-        let (served, refused) = self.calls.serve(
+        let (served, waiters) = self.calls.serve(
             refused.as_ref(),
             (&self.store, &mut self.broken),
             &mut self.outbox,
         );
-        for (_, parked) in refused {
-            self.handled(now, |handlers, cx| handlers.refuse(cx, parked));
-        }
+        self.answer_waiters(now, waiters);
         let mut served = served.into_iter();
-        while let Some(ready) = served.next() {
+        while let Some(mut ready) = served.next() {
             // docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/durability.md, Marker
             if ready.request.kind == CallKind::Mutation
                 && (self.calls.loading() || self.slot.unanswered(&self.store))
             {
-                self.load(ready.call, ready.request, ready.arrival);
+                self.load(ready.call, ready.request, ready.arrival, ready.waiter);
                 continue;
             }
-            match self.calls.continued(ready.call) {
+            match ready.waiter.take() {
                 Some(parked) => self.continued(now, ready, parked),
                 None => self.run_call(now, ready),
             }
@@ -148,6 +146,7 @@ impl Core {
             identity,
             partition,
             arrival,
+            ..
         } = ready;
         if request.kind == CallKind::Action
             && self
@@ -194,7 +193,7 @@ impl Core {
                 advanced
                     .settled
                     .retain(|settled| settled.runner != Runner::Call(call));
-                self.load(call, request, arrival);
+                self.load(call, request, arrival, None);
             } else if let Some(ran) = ran.filter(|ran| self.decides(&request, ran)) {
                 let refusal = match &ran.done {
                     _ if ran.unheld() => "unheld",
@@ -218,12 +217,27 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
-    fn load(&mut self, call: CallId, request: CallRequest, arrival: crate::calls::Arrival) {
+    fn load(
+        &mut self,
+        call: CallId,
+        request: CallRequest,
+        arrival: Arrival,
+        waiter: Option<Parked>,
+    ) {
         if self.outbox.waited(call).is_none() && !self.lay(call, &request, storage::Outcome::Parked)
         {
             return;
         }
-        self.calls.load(call, request, arrival);
+        self.calls.load(call, request, arrival, waiter);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Awaited, Reopened
+    pub(crate) fn answer_waiters(&mut self, now: Time, waiters: Vec<Parked>) {
+        let failure = binding::Failure::from(self.refused());
+        for parked in waiters {
+            let parked = parked.ended(failure.clone());
+            self.handled(now, |handlers, cx| handlers.refuse(cx, parked));
+        }
     }
 
     /// docs/spec/storage/outbox.md, Parked; docs/spec/runtime/kernel.yaml, Loaded, Gated

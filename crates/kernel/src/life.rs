@@ -120,7 +120,7 @@ impl Core {
             self.closes();
         }
         self.client = ClientState::default();
-        self.refuse_calls();
+        self.refuse_calls(now);
         self.send_hosted(now);
         self.fence();
         while matches!(self.phase, Phase::Fenced(_)) {

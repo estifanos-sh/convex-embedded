@@ -65,11 +65,13 @@ pub(crate) enum CallId {
     Made(u32),
 }
 
-/// docs/spec/runtime/kernel.yaml, Gated
+/// docs/spec/runtime/kernel.yaml, Gated, Awaited
 struct Ticket {
     call: CallId,
     request: CallRequest,
     arrival: Arrival,
+    /// docs/spec/runtime/kernel.yaml, Awaited, Loaded
+    waiter: Option<Parked>,
 }
 
 /// docs/spec/runtime/kernel.yaml, Gated
@@ -143,6 +145,8 @@ pub(crate) struct Ready {
     pub(crate) identity: Option<Value>,
     pub(crate) partition: String,
     pub(crate) arrival: Arrival,
+    /// docs/spec/runtime/kernel.yaml, Awaited, Loaded
+    pub(crate) waiter: Option<Parked>,
 }
 
 /// docs/spec/runtime/kernel.yaml, Gated
@@ -150,6 +154,8 @@ pub(crate) struct Ready {
 pub(crate) struct Carried {
     pub(crate) calls: Vec<(CallId, CallRequest)>,
     pub(crate) deferred: Vec<(CallId, CallRequest)>,
+    /// docs/spec/runtime/kernel.yaml, Awaited
+    pub(crate) waiters: Vec<Parked>,
 }
 
 pub(crate) struct Calls {
@@ -172,8 +178,6 @@ pub(crate) struct Calls {
     deferred: BTreeMap<CallId, Ticket>,
     /// docs/spec/runtime/kernel.yaml, Loaded
     landed: bool,
-    /// docs/spec/runtime/kernel.yaml, Awaited, Loaded
-    nested: BTreeMap<CallId, Parked>,
     /// docs/spec/fields/sealed.yaml, Looked
     looked: BTreeMap<(String, String), Look>,
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
@@ -206,7 +210,6 @@ impl Calls {
             loading: VecDeque::new(),
             deferred: BTreeMap::new(),
             landed: false,
-            nested: BTreeMap::new(),
             looked: BTreeMap::new(),
             untaken: BTreeSet::new(),
             waited: Vec::new(),
@@ -241,6 +244,7 @@ impl Calls {
                             call: CallId::Made(call),
                             request,
                             arrival,
+                            waiter: None,
                         },
                         (store, &mut *broken),
                         outbox,
@@ -266,7 +270,8 @@ impl Calls {
         refused: Option<&CoreAnswer>,
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
-    ) -> (Vec<Ready>, Vec<(CallId, Parked)>) {
+    ) -> (Vec<Ready>, Vec<Parked>) {
+        let mut waiters = Vec::new();
         if let Some(refused) = refused {
             self.unload();
             for waiting in self
@@ -278,6 +283,7 @@ impl Calls {
                 .chain(std::mem::take(&mut self.deferred).into_values())
             {
                 outbox.settle((store, &mut *broken), waiting.call, refused.clone());
+                waiters.extend(waiting.waiter);
             }
         }
         let landed = std::mem::take(&mut self.landed);
@@ -289,12 +295,7 @@ impl Calls {
             }
             self.ready.extend(arrived);
         }
-        let nested = if refused.is_some() {
-            std::mem::take(&mut self.nested).into_iter().collect()
-        } else {
-            Vec::new()
-        };
-        (std::mem::take(&mut self.ready), nested)
+        (std::mem::take(&mut self.ready), waiters)
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited, Loaded; docs/spec/storage/outbox.md, Parked
@@ -305,13 +306,7 @@ impl Calls {
         arrival: Arrival,
         parked: Parked,
     ) {
-        self.load(call, request, arrival);
-        self.nested.insert(call, parked);
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Awaited, Loaded
-    pub(crate) fn continued(&mut self, call: CallId) -> Option<Parked> {
-        self.nested.remove(&call)
+        self.load(call, request, arrival, Some(parked));
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/reset.md, Carried
@@ -326,20 +321,26 @@ impl Calls {
                 call: ready.call,
                 request: ready.request,
                 arrival: ready.arrival,
+                waiter: ready.waiter,
             }))
             .collect();
         calls.sort_unstable_by_key(|waiting| waiting.arrival);
         let mut deferred: Vec<Ticket> = std::mem::take(&mut self.deferred).into_values().collect();
         deferred.sort_unstable_by_key(|waiting| waiting.arrival);
+        let mut waiters = Vec::new();
         Carried {
             calls: calls
                 .into_iter()
-                .map(|waiting| (waiting.call, waiting.request))
+                .map(|waiting| {
+                    waiters.extend(waiting.waiter);
+                    (waiting.call, waiting.request)
+                })
                 .collect(),
             deferred: deferred
                 .into_iter()
                 .map(|waiting| (waiting.call, waiting.request))
                 .collect(),
+            waiters,
         }
     }
 
@@ -376,15 +377,21 @@ impl Calls {
             && self.ready.is_empty()
             && self.loading.is_empty()
             && self.deferred.is_empty()
-            && self.nested.is_empty()
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded
-    pub(crate) fn load(&mut self, call: CallId, request: CallRequest, arrival: Arrival) {
+    pub(crate) fn load(
+        &mut self,
+        call: CallId,
+        request: CallRequest,
+        arrival: Arrival,
+        waiter: Option<Parked>,
+    ) {
         self.loading.push_back(Ticket {
             call,
             request,
             arrival,
+            waiter,
         });
         self.wait(call, Wait::Loaded);
     }
@@ -414,6 +421,7 @@ impl Calls {
                 call,
                 request,
                 arrival,
+                waiter: None,
             },
         );
         self.wait(call, Wait::Deployment);
@@ -501,7 +509,7 @@ impl Calls {
             let looking = if *mapped { Look::Mapped } else { Look::Refused };
             self.looked.insert(row, looking);
         }
-        self.landed |= !self.loading.is_empty() || !self.nested.is_empty();
+        self.landed |= !self.loading.is_empty();
     }
 
     /// docs/spec/fields/sealed.yaml, Looked
@@ -517,7 +525,7 @@ impl Calls {
     pub(crate) fn judged(&mut self) {
         self.looked
             .retain(|_, looking| matches!(looking, Look::Unasked | Look::Asked));
-        if self.loading.is_empty() && self.nested.is_empty() {
+        if self.loading.is_empty() {
             self.looked.clear();
         }
     }
@@ -534,6 +542,7 @@ impl Calls {
                 call,
                 request,
                 arrival: (Origin::Relaunched, self.relaunched),
+                waiter: None,
             });
         }
         loading.append(&mut self.loading);
@@ -554,6 +563,7 @@ impl Calls {
                 call,
                 request,
                 arrival: (Origin::Relaunched, self.relaunched),
+                waiter: None,
             });
         }
         if let Some(provider) = self.bound {
@@ -596,7 +606,7 @@ impl Calls {
 
     /// docs/spec/runtime/kernel.yaml, Loaded
     pub(crate) fn landed(&mut self) {
-        self.landed |= !self.loading.is_empty() || !self.nested.is_empty();
+        self.landed |= !self.loading.is_empty();
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded
@@ -739,6 +749,7 @@ impl Calls {
                 identity: self.identity(),
                 partition: self.stands.key.clone(),
                 arrival: waiting.arrival,
+                waiter: waiting.waiter,
             }),
             Verdict::Wait(provider) => {
                 let call = waiting.call;
@@ -785,7 +796,7 @@ impl Untaken {
             let call = CallId::Made(made);
             self.calls.untaken.insert(call);
             self.calls
-                .load(call, Self::request(), (Origin::Made, u64::from(made)));
+                .load(call, Self::request(), (Origin::Made, u64::from(made)), None);
             self.calls.took(&[]);
         }
         self.calls.visits
@@ -796,7 +807,7 @@ impl Untaken {
         for made in 1..=self.count {
             let arrival = self.calls.made();
             self.calls
-                .load(CallId::Made(made), Self::request(), arrival);
+                .load(CallId::Made(made), Self::request(), arrival, None);
         }
         self.calls
             .reload(vec![(CallId::Relaunched(1), Self::request())]);
