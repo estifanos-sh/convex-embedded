@@ -440,7 +440,7 @@ impl Core {
     }
 
     /// docs/spec/errors/codes.yaml, Storage
-    fn unstored(&mut self, call: u32, error: storage::StorageError) {
+    pub(crate) fn unstored(&mut self, call: u32, error: storage::StorageError) {
         self.outbox.settle(
             (&self.store, &mut self.broken),
             call,

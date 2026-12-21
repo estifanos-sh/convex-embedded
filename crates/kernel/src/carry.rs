@@ -190,17 +190,18 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
     fn regate(&mut self) {
-        let gated: Vec<(String, binding::CallRequest)> = self
+        let gated: Vec<(u32, String, binding::CallRequest)> = self
             .calls
             .gated()
             .filter_map(|(call, request)| {
                 self.outbox
                     .waited(call)
-                    .map(|durable| (durable.to_owned(), request.clone()))
+                    .map(|durable| (call, durable.to_owned(), request.clone()))
             })
             .collect();
-        for (durable, request) in gated {
-            let Ok(args) = value::Value::decode(&request.args) else {
+        for (call, durable, request) in gated {
+            let Some(args) = self.objected(call, &request) else {
+                self.calls.unblock(call);
                 continue;
             };
             let receipt = request.replay.as_ref().map(crate::hosted::kept);
@@ -208,10 +209,8 @@ impl Core {
                 step.outbox()
                     .regate(&durable, (&request.name, &args), receipt.clone())
             }) {
-                self.outbox.effect(&binding::CoreEffect::Trace {
-                    span: "store.regate".to_owned(),
-                    failure: binding::Failure::from(error),
-                });
+                self.calls.unblock(call);
+                self.unstored(call, error);
             }
         }
     }

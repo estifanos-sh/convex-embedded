@@ -331,11 +331,10 @@ impl Outbox {
                 Tracked::Called => None,
                 Tracked::Forwarded(durable) | Tracked::Reopened(durable) => Some(durable),
                 // docs/spec/storage/outbox.md, Parked
-                Tracked::Parked(durable) | Tracked::Reparked(durable) => matches!(
-                    answer,
-                    CoreAnswer::Threw { .. } | CoreAnswer::Failed { .. } | CoreAnswer::Left
-                )
-                .then_some(durable),
+                Tracked::Parked(durable) | Tracked::Reparked(durable) => {
+                    matches!(answer, CoreAnswer::Threw { .. } | CoreAnswer::Failed { .. })
+                        .then_some(durable)
+                }
             };
             // docs/spec/mutations/online.yaml, Offline
             if let Some(durable) = durable {
@@ -454,6 +453,16 @@ impl Outbox {
     /// docs/spec/storage/outbox.md, Parked, Reconcile
     pub(crate) fn relaid(&mut self, call: u32, durable: String) {
         self.tracked.insert(call, Tracked::Reparked(durable));
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/storage/outbox.md, Parked
+    pub(crate) fn unwait(&mut self, call: u32, answer: CoreAnswer) {
+        let Some(Tracked::Parked(durable)) = self.tracked.get(&call) else {
+            return;
+        };
+        self.tracked
+            .insert(call, Tracked::Reparked(durable.clone()));
+        self.forwarded(call, answer, false);
     }
 
     /// docs/spec/storage/outbox.md, Parked; docs/spec/mutations/online.yaml, Offline

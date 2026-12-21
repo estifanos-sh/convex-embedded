@@ -91,6 +91,10 @@ impl Blocked {
         {
             return;
         }
+        self.remove(call);
+    }
+
+    fn remove(&mut self, call: u32) {
         if let Some(place) = self.places.remove(&call) {
             self.by_provider.remove(&place);
         }
@@ -546,6 +550,11 @@ impl Calls {
             .map(|waiting| (waiting.call, &waiting.request))
     }
 
+    /// docs/spec/storage/outbox.md, Parked
+    pub(crate) fn unblock(&mut self, call: u32) {
+        self.blocked.remove(call);
+    }
+
     /// docs/spec/runtime/kernel.yaml, Loaded
     pub(crate) fn landed(&mut self) {
         self.landed |= !self.loading.is_empty();
@@ -629,7 +638,16 @@ impl Calls {
         }
         self.changes = self.changes.wrapping_add(1);
         for waiting in self.blocked.take(provider) {
-            self.arrive(waiting, (store, &mut *broken), outbox);
+            if outbox.waited(waiting.call).is_some() {
+                self.unbound.push(waiting);
+            } else {
+                self.arrive(waiting, (store, &mut *broken), outbox);
+            }
+        }
+        if !self.unbound.is_empty()
+            && let Some(&next) = self.gates.keys().next()
+        {
+            self.bind(next, (store, broken), outbox);
         }
     }
 
@@ -689,7 +707,13 @@ impl Calls {
                 self.wait(call, Wait::Provider);
             }
             Verdict::Left => outbox.settle((store, &mut *broken), waiting.call, CoreAnswer::Left),
-            Verdict::Offline => outbox.settle((store, &mut *broken), waiting.call, offline()),
+            Verdict::Offline => match crate::provider_of(&waiting.request.stand) {
+                Some(provider) if outbox.waited(waiting.call).is_some() => {
+                    outbox.unwait(waiting.call, offline());
+                    self.blocked.push(provider, waiting);
+                }
+                _ => outbox.settle((store, &mut *broken), waiting.call, offline()),
+            },
         }
     }
 }

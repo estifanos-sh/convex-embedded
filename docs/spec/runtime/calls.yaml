@@ -321,8 +321,8 @@ Providers:
     `source`), answered once taken: the core reads its token, admits the identity it names, and
     reports `identity`. `fresh`: the application set it now, or the page held the replication
     session before its leader or worker was replaced; a source carried to a new leader otherwise is
-    not. `retire`: the client is gone, and what waited on it is left; once no client that replicates
-    is left, replication stops. `provider`: The number the core gave a client that arrived.
+    not. `retire`: the client is gone, and what waited on it is left but for its laid calls
+    (runtime/kernel.yaml, Gated); once no client that replicates is left, replication stops. `provider`: The number the core gave a client that arrived.
     `identity`: The identity a token provider's `onChange` reports: `authenticated` when it names an
     identity, once per source the application set. `holder`: The provider the replication session
     takes its tokens from now, none while no client that replicates has set one.

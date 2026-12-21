@@ -171,7 +171,9 @@ Gated:
     since, to the first token provider the host sets, whose admission it then waits for and runs
     as, as it would have run as its own provider's. That admission may be another account than the
     one signed in before the relaunch; the mutation checks access again as every mutation does. A
-    provider the host retires answers its waiting calls as left, which settles a laid one.
+    provider the host retires answers its waiting calls as left but for the laid ones, which bind at
+    once to a live provider, or to the next the host sets while none is: a laid call ends only by
+    its own run's verdict or by a refusal it keeps as a `rejected` revision.
   from: [Admitted, runtime/calls.Call, principles.Authorization, principles.NoLoss]
 
 Loaded:
@@ -412,13 +414,14 @@ Admitted:
     first `set` or `clear`, with no deployment a provider naming another identity refusing every call
     `EMBEDDED_OFFLINE` and every watch made as it answering that refusal, since no event can admit it
     (a signed-in store starts no replication session, sync/replication.yaml, Identity); a host's
-    stop judges every provider awaiting the deployment so, its waiting calls then refused, and a
-    start judges each such provider the deployment's to accept again. A set source and `clear` withdraw what the one before admitted at once: calls and uploads wait and
+    stop judges every provider awaiting the deployment so, its waiting calls then answered
+    `EMBEDDED_OFFLINE`, a laid one keeping its lay for that provider's next admission (Gated), and
+    a start judges each such provider the deployment's to accept again. A set source and `clear` withdraw what the one before admitted at once: calls and uploads wait and
     watches load until the next identity is admitted, none running as the old identity or in its
-    partition, and `clear` admits signed out at once, offline. A waiting call has written nothing:
-    a call is a write from its run's commit to the outbox, and until then its caller's promise is
-    its only holder, so a restart ends an unrun call with its caller, as Convex's own client drops
-    a mutation it never sent, and nothing was ever answered applied. A set source's token is read, a token
+    partition, and `clear` admits signed out at once, offline. A waiting replicated
+    mutation is laid in the outbox before it waits (Gated, Loaded), so a restart keeps it and an
+    open puts it back to wait, though Convex's own client drops a mutation it never sent; a waiting
+    call no outbox holds ends with its caller at a restart, and nothing was ever answered applied. A set source's token is read, a token
     null and null again after a forced refresh naming no one, as Convex's client judges it. The
     identity the store already holds is admitted offline, recognised by the `iss` and `sub` the
     token claims, unverified and never used to accept a new one; any other is the deployment's to
