@@ -6,7 +6,7 @@
 //! The world is the notes demo where it ships: three real kernel cores over the demo's pack, on
 //! file-backed stores, signed in to its deployment's own functions in process (`socket.mjs notes`),
 //! Alice's shared space with Bob seated in its room ([`spaced::space`]) and Alice's second device
-//! signed in locked beside them, which her first approves, links played in process. Every event between them is a choice the driver makes, never an order the
+//! signed in locked beside them, which her first approves, and Carol's first launch, links played in process. Every event between them is a choice the driver makes, never an order the
 //! world fixes: a device's host turn (its socket exchanged with the deployment, its host effects
 //! answered, its frames sent), the frames and link events its co-member sent taken, whole or one
 //! stream's next, a link lost with what was in flight on it, the deployment's answers to the
@@ -23,6 +23,9 @@
 //!   failed (Principle 5);
 //! - **agreed**: a page view, one release of one client, lists each block once, and the same
 //!   blocks in its outline and its blocks page;
+//! - **launched**: Carol's first call, a space created in the turn her fresh device signs in while
+//!   its keys load, returns and the deployment holds her membership (docs/spec/sync/keys.yaml,
+//!   Added);
 //!
 //! and at `quiet`, every device online and the world settled: **settled**, every call a device not
 //! stalled made has settled; **lost**, the deployment holds every
@@ -48,7 +51,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Stand};
+use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Stand};
 use serde::{Deserialize, Serialize};
 use value::Value;
 
@@ -77,7 +80,8 @@ pub(super) const STEPS: u32 = 24;
 
 /// One step. Per device: 43 kinds, `reauth` as either account and `rewind` late or not, but none
 /// of an account's own (`space`, `role`, `invite`, `join`, `leave`) on Alice's second; Alice's
-/// `sample` and her sample comment's `react`, `quiet`, `gather` and `elapse`: 135 actions.
+/// `sample` and her sample comment's `react`, `quiet`, `gather`, `elapse` and `launch`: 136
+/// actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -289,6 +293,9 @@ pub(super) enum Act {
     Approve {
         at: usize,
     },
+    /// Carol, a new account, launches the demo on a fresh device and creates a space in the turn
+    /// she signs in, as a sign-up that makes a note at once (docs/spec/sync/keys.yaml, Added).
+    Launch,
     /// The frames and link events device `at`'s co-member sent it, taken.
     Take {
         at: usize,
@@ -340,7 +347,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 47;
+    pub(super) const KINDS: usize = 48;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -392,6 +399,7 @@ impl Act {
             Self::Rewind { .. } => 44,
             Self::Recover { .. } => 45,
             Self::Approve { .. } => 46,
+            Self::Launch => 47,
         }
     }
 }
@@ -646,6 +654,9 @@ pub(super) struct Rooms {
     closed: Vec<(usize, usize)>,
     /// Each device's Trash screen, while it is open: its `pages:trashed` watch.
     trashes: [Option<u32>; DEVICES],
+    /// The demo's pack and the directory of the devices' stores, where a launched device opens.
+    pack: String,
+    dir: PathBuf,
 }
 
 impl Rooms {
@@ -724,6 +735,8 @@ impl Rooms {
             typed: Vec::new(),
             closed: Vec::new(),
             trashes: Default::default(),
+            pack: pack.to_owned(),
+            dir: dir.to_path_buf(),
         };
         for at in 0..SECOND {
             rooms.view(at, 0)?;
@@ -1417,6 +1430,68 @@ impl Rooms {
             .is_some_and(|(_, role)| role == "owner")
     }
 
+    /// Carol's first launch: her fresh device signs in, and in that same turn, before its keys load,
+    /// creates a space; once the world settles the create returned and the deployment holds her
+    /// membership (**launched**, docs/spec/sync/keys.yaml, Added). Her device then stays in the
+    /// world, taking its turns, with no step of its own.
+    fn launch(&mut self) -> Result<(), String> {
+        let mut carol = Peer::new(
+            "carol",
+            4,
+            Driven::apart(&self.pack, &self.dir.join("carol"))?,
+        );
+        carol.boot()?;
+        let call = carol.driven.next_call();
+        // Made after `setAuth`, the call waits for the identity it admits
+        // (docs/spec/runtime/client.yaml, Signed).
+        carol.driven.drive(vec![CoreInput::Call {
+            call,
+            request: CallRequest {
+                stand: Stand::Provider {
+                    provider: carol.provider,
+                },
+                ..request(
+                    CallKind::Mutation,
+                    "spaces:create",
+                    &object(&[
+                        ("kind", Value::String("private".to_owned())),
+                        ("name", Value::String("Carol's".to_owned())),
+                    ]),
+                )
+            },
+        }])?;
+        self.world.peers.push(carol);
+        let settled = self.world.settle();
+        let answer = self
+            .world
+            .peers
+            .get_mut(DEVICES)
+            .and_then(|carol| carol.driven.settled(call));
+        let held = self
+            .world
+            .socket
+            .rows("members")?
+            .iter()
+            .any(|row| row["user"] == "carol");
+        if !(settled.is_ok() && matches!(answer, Some(CoreAnswer::Returned { .. })) && held) {
+            self.failed.push((
+                "launched",
+                format!(
+                    "carol created a space in the turn her fresh device signed in: {}; the deployment holds her membership {held}\n  {}",
+                    match &answer {
+                        Some(CoreAnswer::Returned { .. }) => "returned".to_owned(),
+                        Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
+                            format!("{} {}", failure.code.as_deref().unwrap_or_default(), failure.message)
+                        }
+                        _ => "never settled".to_owned(),
+                    },
+                    settled.err().unwrap_or_default(),
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// The deployment's `members` row of device `at` in `space`.
     /// A device names a space by the lineage it files the row under, the deployment's rows by its
     /// hosted id (docs/spec/storage/ids.md, First).
@@ -1911,6 +1986,7 @@ impl Rooms {
                 )?;
             }
             Act::Elapse => self.world.socket.elapse()?,
+            Act::Launch => self.launch()?,
             Act::Trashes { at, open } => self.trashes(at, open)?,
             Act::Block { at, page } => {
                 let Some(id) = self.named(at, page) else {
@@ -2597,6 +2673,9 @@ impl Rooms {
             .any(|made| matches!(made.bin, Bin::In | Bin::Either))
         {
             choices.push((Act::Elapse, 1));
+        }
+        if self.world.peers.len() == DEVICES {
+            choices.push((Act::Launch, 1));
         }
         for at in 0..DEVICES {
             let online = self.online(at);
