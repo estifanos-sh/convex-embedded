@@ -2344,8 +2344,7 @@ impl RemoteDriver {
 
     fn flush(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         let mismatched = self.session.ops.mismatched;
-        self.keyrings
-            .closed(std::mem::take(&mut self.session.ended));
+        self.keyrings.closed(self.session.socket());
         if !mismatched && !self.authenticating() {
             self.directory.turn(&mut self.session)?;
             self.keyrings.turn(&mut self.session)?;
