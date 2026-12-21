@@ -54,8 +54,9 @@ Buffer:
   rule: >-
     A writer appends to one growing buffer, kept between messages and emptied back to a length, so
     a codec that builds an encoding from parts writes each into it. Text is encoded in place behind
-    its byte length, a byte reserved a UTF-16 unit and three only for each unit that did not fit,
-    the prefix moving forward only when the encoding needs a wider one. A buffer in memory another
+    its byte length, which one pass over its UTF-16 units counts before a second writes its UTF-8, a
+    lone surrogate as U+FFFD as `TextEncoder` writes it, and no host encoder is called a string:
+    Convex's isolate answers each such call across its runtime. A buffer in memory another
     party moves, a WebAssembly module's that growing detaches, is asked for again once its view
     reads empty, and a writer holding a secret zeroes it where it lies.
   from: [Encoded, principles.Cost]
@@ -71,12 +72,12 @@ Canonical:
 
 Hashed:
   rule: >-
-    SHA-256, HMAC-SHA256 (RFC 2104) and the UTF-8 of hashed text (a lone surrogate as U+FFFD) run
-    in plain synchronous JavaScript, so every host hashes alike; a hash's state between whole blocks is kept, a keyed hash's pads and domain absorbed
+    SHA-256, HMAC-SHA256 (RFC 2104) and the UTF-8 of hashed text, the writer's (Buffer), run in
+    plain synchronous JavaScript, so every host hashes alike; a hash's state between whole blocks is kept, a keyed hash's pads and domain absorbed
     once serve every message under its key, and a hash started again keeps its buffers. Each
     64-bit word is held as an pair of int32 halves, which V8 keeps unboxed, and a part crossing a block is
     copied byte by byte, allocating no view. The one spelling of a digest is lowercase hex.
-  from: [Canonical, sync/contracts.Hasher, principles.Cost]
+  from: [Canonical, Buffer, sync/contracts.Hasher, principles.Cost]
 
 Revision:
   rule: >-

@@ -5,6 +5,7 @@ import { Domain } from "../../lib/domain";
 import { LIMITS } from "../../lib/limits";
 import { Minted } from "../../lib/minted";
 import { Pointer } from "../../lib/pointer";
+import { Writer } from "../../lib/writer";
 import type { Kind } from "../../sequence/schema";
 import type { Doc, QueryCtx } from "../server";
 import type { Cut } from "./cut";
@@ -39,7 +40,7 @@ export class Lineage {
 
   /** {@link FieldRef} */
   static ref(this: void, table: string, lineage: string, field: string): string {
-    const parts = [table, lineage, field].map((part) => new TextEncoder().encode(part));
+    const parts = [table, lineage, field].map((part) => Writer.utf8(part));
     const body = new Uint8Array(parts.reduce((sum, part) => sum + 4 + part.length, 0));
     const view = new DataView(body.buffer);
     let at = 0;

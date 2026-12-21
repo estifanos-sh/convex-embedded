@@ -8,7 +8,6 @@ import type { Buffer, Encoded, Integers, Names } from "../../../../docs/spec/run
 import type { Failure } from "../../../../docs/spec/errors/names.yaml";
 import type { Protocol } from "../../../../docs/spec/runtime/calls.yaml";
 
-const encoder = new TextEncoder();
 const TWO_POW_32 = 2 ** 32;
 const MIN_INT64 = -(2n ** 63n);
 const MAX_INT64 = 2n ** 63n - 1n;
@@ -231,34 +230,80 @@ export class Writer {
 
   /** {@link Buffer} */
   str(value: string): void {
-    let at = this.at;
-    const width = Writer.width(value.length);
-    const start = at + width;
-    this.reserve(width + value.length);
-    let read = 0;
-    let written = 0;
-    for (;;) {
-      const into = encoder.encodeInto(
-        read === 0 ? value : value.slice(read),
-        this.buffer.subarray(start + written),
-      );
-      read += into.read;
-      written += into.written;
-      if (read === value.length) break;
-      this.at = start + written;
-      this.reserve((value.length - read) * 3);
-    }
-    const wider = Writer.width(written) - width;
-    if (wider > 0) {
-      this.at = start + written;
-      this.reserve(wider);
-      this.buffer.copyWithin(start + wider, start, start + written);
-    }
+    const length = Writer.#counted(value);
+    this.reserve(Writer.width(length) + length);
     const buffer = this.buffer;
-    let rest = written;
+    let at = this.at;
+    let rest = length;
     for (; rest >= 0x80; rest = Math.floor(rest / 0x80)) buffer[at++] = (rest % 0x80) | 0x80;
     buffer[at++] = rest;
-    this.at = at + written;
+    this.at = this.#text(value, at);
+  }
+
+  /** {@link Buffer} */
+  utf8(value: string): void {
+    this.reserve(Writer.#counted(value));
+    this.at = this.#text(value, this.at);
+  }
+
+  /** {@link Buffer} */
+  static utf8(value: string): Uint8Array<ArrayBuffer> {
+    const out = new Writer(Writer.#counted(value));
+    out.utf8(value);
+    return out.finish();
+  }
+
+  /** {@link Buffer} */
+  static #counted(this: void, value: string): number {
+    let bytes = value.length;
+    for (let index = 0; index < value.length; index++) {
+      const code = value.charCodeAt(index);
+      if (code < 0x80) continue;
+      if (code < 0x800) bytes += 1;
+      else if (Writer.#paired(value, index)) {
+        bytes += 2;
+        index++;
+      } else bytes += 2;
+    }
+    return bytes;
+  }
+
+  static #paired(this: void, value: string, index: number): boolean {
+    const code = value.charCodeAt(index);
+    const next = index + 1 < value.length ? value.charCodeAt(index + 1) : 0;
+    return code >= 0xd800 && code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
+  }
+
+  /** {@link Buffer} */
+  #text(value: string, from: number): number {
+    const buffer = this.buffer;
+    let at = from;
+    for (let index = 0; index < value.length; index++) {
+      let code = value.charCodeAt(index);
+      if (code < 0x80) {
+        buffer[at++] = code;
+        continue;
+      }
+      if (code < 0x800) {
+        buffer[at++] = 0xc0 | (code >>> 6);
+        buffer[at++] = 0x80 | (code & 0x3f);
+        continue;
+      }
+      if (Writer.#paired(value, index)) {
+        code = 0x10000 + ((code - 0xd800) << 10) + (value.charCodeAt(index + 1) - 0xdc00);
+        index++;
+        buffer[at++] = 0xf0 | (code >>> 18);
+        buffer[at++] = 0x80 | ((code >>> 12) & 0x3f);
+        buffer[at++] = 0x80 | ((code >>> 6) & 0x3f);
+        buffer[at++] = 0x80 | (code & 0x3f);
+        continue;
+      }
+      if (code >= 0xd800 && code <= 0xdfff) code = 0xfffd;
+      buffer[at++] = 0xe0 | (code >>> 12);
+      buffer[at++] = 0x80 | ((code >>> 6) & 0x3f);
+      buffer[at++] = 0x80 | (code & 0x3f);
+    }
+    return at;
   }
 
   /** {@link Integers} */

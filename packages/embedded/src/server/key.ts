@@ -2,6 +2,7 @@ import { CommitTsPlaceholder } from "convex/values";
 
 import { hostedError } from "../lib/error";
 import { record } from "../lib/record";
+import { Writer } from "../lib/writer";
 import type { Sorted } from "../../../../docs/spec/runtime/client.yaml";
 
 const TAG = {
@@ -65,7 +66,7 @@ export class IndexKey {
     else if (typeof value === "boolean") this.#bytes.push(TAG.boolean, value ? 1 : 0);
     else if (typeof value === "string") {
       this.#bytes.push(TAG.string);
-      this.#escaped(new TextEncoder().encode(value));
+      this.#escaped(Writer.utf8(value));
     } else if (value instanceof ArrayBuffer) {
       this.#bytes.push(TAG.bytes);
       this.#escaped(new Uint8Array(value));
@@ -80,7 +81,7 @@ export class IndexKey {
       this.#bytes.push(TAG.object);
       for (const key of Object.keys(fields).sort()) {
         this.#bytes.push(TAG.string);
-        this.#escaped(new TextEncoder().encode(key));
+        this.#escaped(Writer.utf8(key));
         this.#value(fields[key]);
       }
       this.#bytes.push(TAG.end);
