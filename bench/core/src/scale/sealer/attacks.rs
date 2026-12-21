@@ -37,6 +37,9 @@ struct Attacked {
     since: u64,
     misnamed: u64,
     dropped: u64,
+    /// A sender record an append's error answered, sent again on a read's answer before any append
+    /// was taken (docs/spec/sync/keys.yaml, Ordered).
+    dormant: u64,
     named: u64,
     roots: u64,
     /// docs/spec/fields/sealed.yaml, Unkeyed: online seals made before the answer they need, that
@@ -91,6 +94,7 @@ impl Attacked {
             + self.since
             + self.misnamed
             + self.dropped
+            + self.dormant
             + self.named
             + self.unremoved
             + self.readded
@@ -1287,6 +1291,36 @@ fn dropped(seed: Digest, n: usize) -> Result<u64, String> {
     Ok(u64::from(senders(&device.appends()) == 0))
 }
 
+/// N8: the same refused sender record waits through a read's answer for the deployment's next taken
+/// append (docs/spec/sync/keys.yaml, Ordered).
+fn dormant(seed: Digest, n: usize) -> Result<u64, String> {
+    let mut vault = vault(seed, "dormant", n)?;
+    let mut device = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
+    device.remove((TABLE, "dormant"), "member0")?;
+    vault.deployment.appended(&mut device);
+    if sealed(&mut device, "dormant") != Some(1) {
+        return Ok(1);
+    }
+    let appends = device.appends();
+    if senders(&appends) == 0 {
+        return Ok(1);
+    }
+    device.answer(
+        appends
+            .iter()
+            .map(|append| remote::KeyringAnswer::Appended {
+                id: append.id,
+                result: Err(remote::KeyringRefusal::plain("expired".to_owned())),
+            })
+            .collect(),
+    );
+    device.answer(vec![remote::KeyringAnswer::Read {
+        key: "unasked".to_owned(),
+        result: Ok(Value::Null),
+    }]);
+    Ok(u64::from(senders(&device.appends()) > 0))
+}
+
 /// N2: a member's `Named` entry at the head, which no device writes, taken into the log.
 fn named(seed: Digest, n: usize) -> Result<u64, String> {
     let mut vault = vault(seed, "named", n)?;
@@ -1449,6 +1483,7 @@ fn attacked(seed: u8, n: usize, dir: &Path) -> Result<Attacked, String> {
         unverified: unverified(seed(3), n)?,
         misnamed: misnamed(seed(4), n)?,
         dropped: dropped(seed(5), n)?,
+        dormant: dormant(seed(11), n)?,
         named: named(seed(6), n)?,
         roots: roots(seed(7), n)?,
         waited: u64::from(invitee.waited),
@@ -1481,7 +1516,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     ));
     for (label, at) in [("n", &sizes.0), ("10n", &sizes.1)] {
         lines.push(format!(
-            "sealer: attacks at {label}: sealed under a forged root by its creator {}; an invitee of an account it never added sealed on the directory's answer for its inviter alone {}, again after a reopen {}, though it pinned another root for its inviter's user {}; a trusted invitation sealed {}; sealed other than under the newest ordered generation with a removal owed {}, unanswered {}, errored {}, answered an inflated head {}; signing stuck after a read {}; sealed under the re-key once verified {}; signed on an unverified entry {}; Add of a deleted row {}, of an account added and removed since {}; sealed under an unverified ordinal {}; sender record dropped on an error {}; Named taken {}; roots of the removed user removed {}; sealed other than under the newest ordered generation by another device holding the membership delete before the Remove {}, under the re-key once a read gave it {}; under a phished link alone sealed {}, after a reopen once its `Joined` paid it {}, on its successor {}, signed an Add {}, a Remove {}; on its successor once its inviter removed and re-added it there, sealed {}; under a link to an Invite its log admitted it by none, sealed {}; to another row's log re-appending that Invite, sealed {}; to a keyed log admitting it by an Add, sealed {}; to a root its user's direct pin superseded, sealed {}; Joined signed for a link its room never admitted it under {}, for the one it did {}; of two joins of one keyed room under two Invites, its losing join or link kept, or its winning link dropped, {}",
+            "sealer: attacks at {label}: sealed under a forged root by its creator {}; an invitee of an account it never added sealed on the directory's answer for its inviter alone {}, again after a reopen {}, though it pinned another root for its inviter's user {}; a trusted invitation sealed {}; sealed other than under the newest ordered generation with a removal owed {}, unanswered {}, errored {}, answered an inflated head {}; signing stuck after a read {}; sealed under the re-key once verified {}; signed on an unverified entry {}; Add of a deleted row {}, of an account added and removed since {}; sealed under an unverified ordinal {}; sender record dropped on an error {}, sent again on a read's answer {}; Named taken {}; roots of the removed user removed {}; sealed other than under the newest ordered generation by another device holding the membership delete before the Remove {}, under the re-key once a read gave it {}; under a phished link alone sealed {}, after a reopen once its `Joined` paid it {}, on its successor {}, signed an Add {}, a Remove {}; on its successor once its inviter removed and re-added it there, sealed {}; under a link to an Invite its log admitted it by none, sealed {}; to another row's log re-appending that Invite, sealed {}; to a keyed log admitting it by an Add, sealed {}; to a root its user's direct pin superseded, sealed {}; Joined signed for a link its room never admitted it under {}, for the one it did {}; of two joins of one keyed room under two Invites, its losing join or link kept, or its winning link dropped, {}",
             at.forged_creator,
             at.invited,
             at.reinvited,
@@ -1498,6 +1533,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             at.since,
             at.misnamed,
             at.dropped,
+            at.dormant,
             at.named,
             at.roots,
             at.unremoved,
