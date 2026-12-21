@@ -103,7 +103,7 @@ const SLACK = 2;
  * The run's `gate` lines (the gate runner reads them, `bench/runner/scale.ts`): each operation
  * measured at two or more sizes of an axis, each of its counts per operation at the smallest size
  * and at the largest, red where it grows more than twofold and by at least {@link SLACK}
- * (Principle 8); and one verdict that no row was red or failed.
+ * (Principle 8); and one red verdict for each operation a row of which was red or failed.
  */
 const gates = (measured: readonly Row[]): object[] => {
   const lines: object[] = [];
@@ -147,12 +147,18 @@ const gates = (measured: readonly Row[]): object[] => {
       (row) => `${row.operation} at ${row.size}: ${row.counted?.embeddedCallsPerRun} a run`,
     ),
   });
-  const red = measured.filter((row) => row.red !== undefined);
-  lines.push({
-    gate: "enterprise rows",
-    pass: red.length === 0,
-    red: red.map((row) => `${row.axis} ${row.size} ${row.operation}: ${row.red}`),
-  });
+  // Each operation's red rows are one verdict gate, so `bench/oracle/reds.json` can list one alone.
+  const red = new Map<string, Row[]>();
+  for (const row of measured.filter((each) => each.red !== undefined)) {
+    const gate = `${row.axis} ${row.operation}`;
+    red.set(gate, [...(red.get(gate) ?? []), row]);
+  }
+  for (const [gate, reds] of red)
+    lines.push({
+      gate,
+      pass: false,
+      red: reds.map((row) => `${row.size}: ${row.red}`),
+    });
   return lines;
 };
 
@@ -972,6 +978,69 @@ const split = (event: Record<string, unknown>): Record<string, number> => {
   }
   add("js after", start + Number(event.executionTime) * 1000 - free);
   return out;
+};
+
+/**
+ * While a web space grows (its bulk fill and its seed, plain Convex's list held beside the demo's):
+ * each side's runs, the documents they read and the most one run read, and the runs that failed.
+ * The held page splits as plain Convex's hook does (queries/pagination.yaml, Halves), so red where
+ * one `embedded:pull` run reads more than twice what plain's most expensive run does, or any fails.
+ */
+const grownRows = (events: readonly Record<string, unknown>[]): void => {
+  const sizes = new Map<string, Window[]>();
+  for (const window of windows) {
+    const size = /^web (\d+) grow$/.exec(window.name)?.[1];
+    if (size !== undefined) sizes.set(size, [...(sizes.get(size) ?? []), window]);
+  }
+  for (const [size, grown] of sizes) {
+    const side = (name: string) => {
+      const runs = events.filter(
+        (event) =>
+          text(event.identifier) === name &&
+          typeof event.timestamp === "number" &&
+          grown.some(
+            (window) =>
+              typeof event.timestamp === "number" &&
+              window.first <= event.timestamp &&
+              event.timestamp <= window.last + 5,
+          ),
+      );
+      const docs = runs.map((event) => {
+        const usage = event.usageStats;
+        return typeof usage === "object" && usage !== null && "databaseReadDocuments" in usage
+          ? Number(usage.databaseReadDocuments)
+          : 0;
+      });
+      return {
+        runs: runs.length,
+        docs: docs.reduce((a, b) => a + b, 0),
+        most: Math.max(0, ...docs),
+        failed: runs.filter((event) => event.error !== undefined && event.error !== null).length,
+      };
+    };
+    const held = side("embedded:pull");
+    const plain = side("plain:list");
+    const over = plain.runs > 0 && held.most > 2 * plain.most;
+    report({
+      axis: "web",
+      size: Number(size),
+      operation: "grow: the held list's pulls beside plain Convex's list",
+      counted: {
+        pulls: held.runs,
+        pullDocs: held.docs,
+        pullMost: held.most,
+        pullsFailed: held.failed,
+        plainRuns: plain.runs,
+        plainDocs: plain.docs,
+        plainMost: plain.most,
+      },
+      ...(held.failed > 0 || over
+        ? {
+            red: `${held.failed} pulls failed, the most one read ${held.most} where plain's read ${plain.most}`,
+          }
+        : {}),
+    });
+  }
 };
 
 const stampedRows = (events: readonly Record<string, unknown>[]): void => {
@@ -2133,17 +2202,15 @@ const webAxis = async (size: number): Promise<void> => {
   }
   await rooted(id, "keyless");
   const filled = values.bulk ? Math.max(0, size - SAMPLES) : 0;
-  // `PLAIN_HELD=1`: plain Convex holds the same list through the fill, as the demo's tab does.
-  if (process.env.PLAIN_HELD === "1") {
-    const plain = await plainOpen(browsing.passkey);
-    await plain.cli(
-      "open",
-      `${plain.origin}/?convex=${encodeURIComponent(backend.url)}#/space/${encodeURIComponent(id)}`,
-    );
-    await plain.cli("reload");
-  }
-  await timed(`web ${size} fill`, () => fill(id, filled));
-  const seeded = await timed(`web ${size} seed`, () =>
+  // Plain Convex holds the same list while the space grows, as the demo's tab does.
+  const plain = await plainOpen(browsing.passkey);
+  await plain.cli(
+    "open",
+    `${plain.origin}/?convex=${encodeURIComponent(backend.url)}#/space/${encodeURIComponent(id)}`,
+  );
+  await plain.cli("reload");
+  await timed(`web ${size} grow`, () => fill(id, filled));
+  const seeded = await timed(`web ${size} grow`, () =>
     seedPages(id, size - filled, filled, writer),
   );
   if (seeded.refused !== undefined) console.log(`web ${size}: refused at ${seeded.refused}`);
@@ -2451,18 +2518,18 @@ try {
   await new Promise((resolve) => setTimeout(resolve, Functions.SETTLE_MS));
   await logs.close();
   const functions = new Functions(logPath, windows, new Map(), new Map());
-  stampedRows(
-    readFileSync(logPath, "utf8")
-      .split("\n")
-      .flatMap((line) => {
-        try {
-          const event = record(JSON.parse(line));
-          return event?.kind === "Completion" ? [event] : [];
-        } catch {
-          return [];
-        }
-      }),
-  );
+  const completions = readFileSync(logPath, "utf8")
+    .split("\n")
+    .flatMap((line) => {
+      try {
+        const event = record(JSON.parse(line));
+        return event?.kind === "Completion" ? [event] : [];
+      } catch {
+        return [];
+      }
+    });
+  stampedRows(completions);
+  grownRows(completions);
   for (const [row, { window, units }] of counting) {
     const found = windows.find((one) => one.name === window);
     if (found === undefined) continue;
