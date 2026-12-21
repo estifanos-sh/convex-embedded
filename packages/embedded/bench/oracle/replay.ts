@@ -631,29 +631,31 @@ export class Replay {
                 `${name} answered ${code} ${refusal} carrying ${JSON.stringify(data ?? null)}, the application's ${JSON.stringify(FORGED)} rejected`,
               );
           }
-          this.#counter += 1;
-          const key = this.#key();
-          await this.#push([
-            this.#sent(
-              "opened",
-              { key },
-              this.#counter,
-              key,
-              true,
-              [],
-              this.#local(),
-              () => undefined,
-            ),
-          ]);
-          const opened = valueText(valueField(this.#opened ?? null, "code"));
-          const cause = valueText(
-            valueField(valueField(this.#opened ?? null, "data") ?? null, "code"),
-          );
-          if (opened !== "EMBEDDED_REJECTED" || cause !== "EMBEDDED_UNHELD")
-            this.#fail(
-              "refused",
-              `opened answered ${opened} carrying ${cause}, not the EMBEDDED_UNHELD of a ctx.open result no device sealed`,
+          for (const nested of [false, true]) {
+            this.#counter += 1;
+            const key = this.#key();
+            await this.#push([
+              this.#sent(
+                "opened",
+                { key, nested },
+                this.#counter,
+                key,
+                true,
+                [],
+                this.#local(),
+                () => undefined,
+              ),
+            ]);
+            const opened = valueText(valueField(this.#opened ?? null, "code"));
+            const cause = valueText(
+              valueField(valueField(this.#opened ?? null, "data") ?? null, "code"),
             );
+            if (opened !== "EMBEDDED_REJECTED" || cause !== "EMBEDDED_UNHELD")
+              this.#fail(
+                "refused",
+                `opened${nested ? " nested" : ""} answered ${opened} carrying ${cause}, not the EMBEDDED_UNHELD of a ctx.open result no device sealed`,
+              );
+          }
         });
         return undefined;
       } catch (error) {

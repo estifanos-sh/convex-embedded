@@ -203,7 +203,7 @@ const schema = defineEmbeddedSchema({
     tasks: v.optional(e.tree(v.object({ t: e.text() }))),
     grid: v.optional(e.list(v.array(v.array(v.int64())))),
     label: v.optional(v.string()),
-    opened: v.optional(v.bytes()),
+    opened: v.optional(v.union(v.bytes(), v.object({ at: v.bytes() }))),
   }).index("by_key", ["key"]),
   blocks: replicatedTable({
     key: v.string(),
@@ -697,10 +697,10 @@ const notes = {
     },
   }),
   opened: replicated.mutation({
-    args: { key: v.string() },
-    handler: async (ctx, { key }) => {
-      const opened = await ctx.open([new ArrayBuffer(1)], ([held]) => held);
-      await ctx.db.insert("notes", { key, ...FIRST, opened });
+    args: { key: v.string(), nested: v.boolean() },
+    handler: async (ctx, { key, nested }) => {
+      const at = await ctx.open([new ArrayBuffer(1)], ([held]) => held);
+      await ctx.db.insert("notes", { key, ...FIRST, opened: nested ? { at } : at });
       return null;
     },
   }),
