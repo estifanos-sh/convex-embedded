@@ -47,7 +47,8 @@ pub fn put(store: &EmbeddedStore, mutation: &str, at: usize) -> Result<i64, Stor
 /// docs/spec/sync/pages.yaml, Rejected: `n` rows each inserted, then deleted, by two queued
 /// mutations; the insert settles applied with no answer naming its row, and the delete is refused.
 /// The rows whose refusal settles showing the plain field the insert wrote, the deployment's
-/// answer advanced by it, before any page answers the row.
+/// answer advanced by it, before any page answers the row. The refused delete keeps a `rejected`
+/// revision, so its store holds the revisions table every store schema does.
 pub fn unheaded(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let path = fresh(dir, &format!("scale-unheaded-{n}"));
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
@@ -59,7 +60,7 @@ pub fn unheaded(dir: &Path, n: usize) -> Result<u64, StorageError> {
         crate::KEY,
         inputs.now,
     )?;
-    store.migration().prepare(&notes())?;
+    store.migration().prepare(&keeping())?;
     store.outbox().carried()?;
     let mut settled = 0;
     for at in 0..n {

@@ -5,3 +5,6 @@
 - 22:37Z b452 queue: torn-answer-3 210103d5, rot-sealed eca03726 (STORE_ENDED accepted), outbox-bench 33f6bbc9
 - 22:38Z torn-answer-3 OUT of b452 (E2 FIX -> disclosure torn-answer-4; scan gap also on main flush path)
 - 22:39Z rot-sealed OUT of b452 (E2 FIX: format rotation into 19 on account-binding-3; gap via rotate-kept-2). b452 = outbox-bench 33f6bbc9
+- 22:45Z b453 queue: follow-upto-2 30c1ace9 (Astra LAND)
+- 22:46Z b453 queue += sized 6f7aca87
+- 22:48Z b453: sized now 6f643294
