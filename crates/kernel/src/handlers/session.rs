@@ -51,6 +51,8 @@ pub(crate) struct Session<'a, 'e> {
     /// docs/spec/fields/disclosure.yaml, Accessors
     handed: Option<(Handed, &'static str)>,
     failure: Option<Fault>,
+    /// docs/spec/mutations/replay.yaml, Deployment
+    frame: usize,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Port
@@ -298,6 +300,7 @@ impl<'a, 'e> Session<'a, 'e> {
             row: Vec::new(),
             handed: None,
             failure: None,
+            frame: 0,
         }
     }
 
@@ -323,7 +326,7 @@ impl<'a, 'e> Session<'a, 'e> {
         if self.state.device {
             return unsupported(&format!("Local functions cannot access {what}."));
         }
-        if !self.state.mutation {
+        if !self.state.mutation || self.querying() {
             return unsupported(&format!("Replicated functions cannot access {what}."));
         }
         self.state.forwarded = true;
@@ -337,17 +340,21 @@ impl<'a, 'e> Session<'a, 'e> {
     #[optimize(size)]
     #[inline(never)]
     fn sign_jwt(&mut self) -> Fault {
-        let query = self
-            .state
-            .top()
-            .and_then(|frame| self.env.registry.get(canonical(&frame.name)))
-            .is_some_and(|function| function.kind == runtime::Kind::Query);
-        if query {
+        if self.querying() {
             return invalid(
                 "signJwt() can't be called from a query. Call it from a mutation or action.",
             );
         }
         self.deployment("signJwt(), the deployment's key")
+    }
+
+    /// docs/spec/mutations/replay.yaml, Deployment
+    fn querying(&self) -> bool {
+        self.state
+            .frames
+            .get(self.frame)
+            .and_then(|frame| self.env.registry.get(canonical(&frame.name)))
+            .is_some_and(|function| function.kind == runtime::Kind::Query)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Reached
@@ -434,6 +441,8 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     fn op(&mut self, op: u32, argument: &Value, document: &[u8]) -> Result<Reply, Fault> {
+        let top = self.state.frames.len().saturating_sub(1);
+        self.frame = count(argument.get("frame")).map_or(top, |at| at.min(top));
         let Some((scope, mutation)) = self.framed(argument) else {
             let embedded = self
                 .state

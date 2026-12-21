@@ -42,6 +42,7 @@ import { GET_SESSION } from "./session";
 import type { Installation } from "./installation";
 import { Transport } from "./transport";
 import { Clones } from "./clones";
+import { Syscalls } from "./syscalls";
 import { Meter } from "../component/meter";
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
@@ -298,7 +299,9 @@ export class QueryRun {
       ),
     };
     const clones = new Clones();
+    const syscalls = new Syscalls();
     clones.open();
+    syscalls.open();
     try {
       const value = await this.handler(appCtx, await capture.lineages.bind(Value.clone(authored)));
       if (from !== undefined) QueryRun.#held(from, await meter.used(), capture.paged);
@@ -307,6 +310,7 @@ export class QueryRun {
       /** {@link RefusalCodes} */
       return { kind: "thrown", error: (await meter.refuse(thrown)) ?? thrown, capture };
     } finally {
+      syscalls.close();
       clones.close();
     }
   }

@@ -178,8 +178,9 @@ globals and Convex's errors for what Convex refuses. Four differences are delibe
   Auth's `getSession` is answered on the device), `createFunctionHandle` or `log.audit` (whose log
   is the deployment's) commits nothing on the device and the deployment runs the call, as with
   `signJwt`: offline it waits, and a device-only client refuses it `EMBEDDED_UNHELD`. A replicated
-  query or a local function that calls one is refused `EMBEDDED_UNSUPPORTED`, at build time where
-  its own code spells it. A `v.function()` argument or field holds a handle the deployment
+  query, one a mutation calls included, or a local function that calls one is refused
+  `EMBEDDED_UNSUPPORTED`, on the device and on the deployment alike, at build time where its own
+  code spells it. A `v.function()` argument or field holds a handle the deployment
   minted, checked as Convex checks it: its shape, never its `fnType`, `args` or `returns`.
 - **No environment variables.** A deployment's secrets never ship to a device: `process.env`
   reads every valid name as `undefined` there, and refuses an invalid one with Convex's error. A replicated function's run on the deployment reads

@@ -32,13 +32,11 @@ Jwt:
 
 Syscalls:
   rule: >-
-    A device refuses every syscall convex-js makes outside `ctx` but `signJwt` (Jwt),
-    `createFunctionHandle` and `log.audit` (mutations/replay.yaml, Deployment): `getServiceToken`
-    and `getServiceUrl` answer in an action with the deployment's service credentials, which never
-    ship to a device, and the deployment's run answers as Convex does. One a device run reaches
-    throws `EMBEDDED_UNSUPPORTED`, an error the engine builds, so no application forges that code
-    (errors/codes.yaml, Forged).
-  from: [principles.Convex, principles.Typed]
+    convex-js's syscalls outside `ctx` reach a device run through `Convex.asyncSyscall`, which
+    answers those mutations/replay.yaml, Deployment names as it says; every other, and `syscall` and
+    `jsSyscall`, throws `EMBEDDED_UNSUPPORTED`, an error the engine builds, so no application forges
+    that code (errors/codes.yaml, Forged).
+  from: [principles.Convex, principles.Typed, mutations/replay.Deployment]
 
 Bundled:
   rule: >-
