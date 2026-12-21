@@ -34,6 +34,10 @@ enum Close {
     /// The deployment flagged the run, so it refuses the pay, and Bob's device crashes while it
     /// waits.
     Refused,
+    /// Bob's store is found corrupt while the pay waits, and reopens.
+    Corrupted,
+    /// Bob's store's next durable sync fails while the pay waits, and it reopens.
+    Unsynced,
 }
 
 /// What Bob's device pushed, and what it kept of the secret.
@@ -44,15 +48,18 @@ struct Pushed {
     ids: Vec<String>,
     /// The codes of the secret's `rejected` revisions his device holds.
     rejected: Vec<String>,
+    /// Whether the action's caller heard its answer once the world was quiet.
+    answered: bool,
 }
 
-fn drive(world: &mut World, kind: CallKind, name: &str, args: &Value) -> Result<(), String> {
+fn drive(world: &mut World, kind: CallKind, name: &str, args: &Value) -> Result<u32, String> {
     let peer = world.peers.get_mut(1).ok_or("no bob")?;
     let call = peer.driven.next_call();
     peer.driven.drive(vec![CoreInput::Call {
         call,
         request: request(kind, name, args),
-    }])
+    }])?;
+    Ok(call)
 }
 
 fn text(value: &str) -> Value {
@@ -85,7 +92,48 @@ fn pushes(world: &mut World) -> (Vec<String>, Vec<String>) {
     (order, ids)
 }
 
-fn measured(pack: &str, program: &str, dir: &Path, close: Close) -> Result<Pushed, String> {
+/// Bob's device ended as `close` says while the pay waits, and the world settled: whether the
+/// action's caller heard its answer before any relaunch took the host's calls away.
+fn closed(world: &mut World, close: Close, action: u32) -> Result<bool, String> {
+    let heard = |world: &mut World| -> Result<bool, String> {
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        Ok(peer.driven.settled(action).is_some())
+    };
+    let answered = match close {
+        Close::Corrupted | Close::Unsynced => {
+            let peer = world.peers.get_mut(1).ok_or("no bob")?;
+            if close == Close::Corrupted {
+                peer.driven.corrupted();
+            } else {
+                peer.driven.unsynced();
+            }
+            peer.driven.drive(Vec::new())?;
+            if !peer.driven.ended {
+                world.settle()?;
+            }
+            let answered = heard(world)?;
+            if world.peers.get(1).is_some_and(|peer| peer.driven.ended) {
+                world.restart_between(1, true, &|_| Ok(()))?;
+            }
+            answered
+        }
+        Close::Crashed | Close::Refused => {
+            world.relaunched(1, true, &mut |driven| driven.relaunch_crashed(true))?;
+            false
+        }
+        Close::Kept => {
+            world.settle()?;
+            let answered = heard(world)?;
+            world.restart_between(1, true, &|_| Ok(()))?;
+            answered
+        }
+    };
+    world.settle()?;
+    Ok(answered)
+}
+
+/// The bench deployment in process with Alice's and Bob's devices booted and settled.
+fn booted(pack: &str, program: &str, dir: &Path) -> Result<World, String> {
     let mut world = World {
         socket: Socket::open(program)?,
         peers: Vec::new(),
@@ -100,14 +148,19 @@ fn measured(pack: &str, program: &str, dir: &Path, close: Close) -> Result<Pushe
         sent: BTreeMap::new(),
         late: None,
     };
+    for (user, name) in [(1, "alice"), (2, "bob")] {
+        let mut peer = Peer::new(name, user, Driven::apart(pack, &dir.join(name))?);
+        peer.token = token(name);
+        peer.boot()?;
+        world.peers.push(peer);
+    }
+    world.settle()?;
+    Ok(world)
+}
+
+fn measured(pack: &str, program: &str, dir: &Path, close: Close) -> Result<Pushed, String> {
+    let mut world = booted(pack, program, dir)?;
     let ran = (|| -> Result<Pushed, String> {
-        for (user, name) in [(1, "alice"), (2, "bob")] {
-            let mut peer = Peer::new(name, user, Driven::apart(pack, &dir.join(name))?);
-            peer.token = token(name);
-            peer.boot()?;
-            world.peers.push(peer);
-        }
-        world.settle()?;
         if close == Close::Refused {
             world.call(
                 0,
@@ -141,7 +194,7 @@ fn measured(pack: &str, program: &str, dir: &Path, close: Close) -> Result<Pushe
             CoreInput::Network { online: false },
             CoreInput::Network { online: true },
         ])?;
-        drive(
+        let action = drive(
             &mut world,
             CallKind::Action,
             "local/spreads:repay",
@@ -158,13 +211,7 @@ fn measured(pack: &str, program: &str, dir: &Path, close: Close) -> Result<Pushe
             "spreads:seed",
             &object(&[("run", text(LATER)), ("n", Value::Float64(1.0))]),
         )?;
-        if close != Close::Kept {
-            world.relaunched(1, true, &mut |driven| driven.relaunch_crashed(true))?;
-        }
-        world.settle()?;
-        if close == Close::Kept {
-            world.restart_between(1, true, &|_| Ok(()))?;
-        }
+        let answered = closed(&mut world, close, action)?;
         let (order, ids) = pushes(&mut world);
         let history = world.call(
             1,
@@ -182,6 +229,7 @@ fn measured(pack: &str, program: &str, dir: &Path, close: Close) -> Result<Pushe
             order,
             ids,
             rejected,
+            answered,
         })
     })();
     world.socket.close();
@@ -197,27 +245,40 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness").join("parked"),
         PathBuf::from,
     );
-    let runs = [Close::Kept, Close::Crashed, Close::Refused].map(|close| {
+    let runs = [
+        Close::Kept,
+        Close::Crashed,
+        Close::Refused,
+        Close::Corrupted,
+        Close::Unsynced,
+    ]
+    .map(|close| {
         let at = dir.join(match close {
             Close::Kept => "kept",
             Close::Crashed => "crashed",
             Close::Refused => "refused",
+            Close::Corrupted => "corrupted",
+            Close::Unsynced => "unsynced",
         });
         let measured = measured(pack, program, &at, close);
         std::fs::remove_dir_all(&at).ok();
         measured
     });
-    let [kept, crashed, refused] = match runs {
-        [Ok(kept), Ok(crashed), Ok(refused)] => [kept, crashed, refused],
-        [Err(error), _, _] | [_, Err(error), _] | [_, _, Err(error)] => {
+    let [kept, crashed, refused, corrupted, unsynced] = runs.map(|run| {
+        run.unwrap_or_else(|error| {
             eprintln!("parked: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let shown = |pushed: &Pushed| serde_json::json!({ "order": pushed.order, "ids": pushed.ids, "rejected": pushed.rejected });
+            Pushed {
+                order: Vec::new(),
+                ids: Vec::new(),
+                rejected: Vec::new(),
+                answered: false,
+            }
+        })
+    });
+    let shown = |pushed: &Pushed| serde_json::json!({ "order": pushed.order, "ids": pushed.ids, "rejected": pushed.rejected, "answered": pushed.answered });
     println!(
         "parked {}",
-        serde_json::json!({ "kept": shown(&kept), "crashed": shown(&crashed), "refused": shown(&refused) })
+        serde_json::json!({ "kept": shown(&kept), "crashed": shown(&crashed), "refused": shown(&refused), "corrupted": shown(&corrupted), "unsynced": shown(&unsynced) })
     );
     let overtaken = |pushed: &Pushed| {
         let waited = pushed.order.iter().position(|function| function == REPAID);
@@ -247,6 +308,11 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             "rejected revisions of a waiting write refused after its action ended",
             refused.rejected.len() as u64,
             1,
+        ),
+        (
+            "actions waiting on a write unanswered once a reopen quieted",
+            u64::from(!corrupted.answered) + u64::from(!unsynced.answered),
+            0,
         ),
     ]
     .map(|(name, count, bound)| {
