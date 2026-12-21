@@ -798,6 +798,21 @@ export class Growth {
     return { pairs: 0, failed: 1 };
   }
 
+  /** docs/spec/fields/disclosure.yaml, Capability: a follow under a page's capability answers
+   * nothing its snapshot did not cover ({@link Replay.disclosed}). */
+  static async disclosed(
+    this: void,
+    _found: (red: Red) => void,
+    print: (line: string) => void,
+  ): Promise<{ pairs: number; failed: number }> {
+    const failure = await new Replay(SEED).disclosed();
+    if (failure === undefined) return { pairs: 0, failed: 0 };
+    print(
+      `growth: RED deployment disclosed: ${failure.check}: ${failure.message}; replay: sweep disclosed`,
+    );
+    return { pairs: 0, failed: 1 };
+  }
+
   /** docs/spec/queries/pagination.yaml, Asked: an open whose `endCursor` ends past its
    * `numItems` answered every row to that cursor, as Convex answers it; and
    * docs/spec/runtime/limits/transactions.yaml, Query: a page read after its handler's own index
@@ -991,6 +1006,8 @@ export class Growth {
       reds += echoed.failed;
       const argued = await Growth.argued(report, print);
       reds += argued.failed;
+      const disclosed = await Growth.disclosed(report, print);
+      reds += disclosed.failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const units = await Growth.units(report);

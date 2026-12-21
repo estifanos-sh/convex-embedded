@@ -1058,6 +1058,109 @@ export class Replay {
     }
   }
 
+  /** docs/spec/fields/disclosure.yaml, Capability: a page of `listed` discloses a row's held
+   * fields under `{cap, upTo}`, the started `body` and the absent `t1` alike. A follow under that
+   * capability answers `body` and `t1` unstarted while nothing past `upTo` moved them; once a
+   * `jot` changed `body` and added `t1` after the page ran, it answers neither field's state, as
+   * a device whose access ended reads nothing past its last page, and a fresh page's capability
+   * reads them. */
+  async disclosed(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          const key = this.#key();
+          this.#counter += 1;
+          await this.#push([
+            this.#sent("insert", { key }, this.#counter, key, false, [], this.#local(), (rows) => {
+              rows.set(key, { ...EMPTY, key });
+            }),
+          ]);
+          await this.#settle();
+          await this.#push([await this.#jot(key, ["body"], "seen")]);
+          await this.#settle();
+          const id = this.#ids.get(key);
+          if (id === undefined) this.#fail("threw", "the insert answered no hosted id");
+          const disclose = async (): Promise<Map<string, { cap: string; upTo: bigint }>> => {
+            const page = Registry.value(
+              await this.#registry.query(`${Transport.READS}/notes:listed`, {
+                [Transport.READ]: { kind: "open" },
+                [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, fail: false },
+              }),
+            );
+            const caps = new Map<string, { cap: string; upTo: bigint }>();
+            for (const each of valueItems(valueField(page, "pages")))
+              for (const changes of valueItems(valueField(each, "changes") ?? []))
+                for (const change of valueItems(changes))
+                  if (valueField(change, "rowId") === id)
+                    for (const held of valueItems(valueField(change, "caps") ?? [])) {
+                      const upTo = valueField(held, "upTo");
+                      if (typeof upTo === "bigint")
+                        caps.set(valueText(valueField(held, "field")), {
+                          cap: valueText(valueField(held, "cap")),
+                          upTo,
+                        });
+                    }
+            return caps;
+          };
+          const follow = async (
+            caps: ReadonlyMap<string, { cap: string; upTo: bigint }>,
+            name: string,
+          ): Promise<string> => {
+            const handed = caps.get(name);
+            if (handed === undefined) this.#fail("read", `the page disclosed no ${name}`);
+            const answer = Registry.value(
+              await this.#registry.query("embedded:pull", {
+                request: {
+                  kind: "follow",
+                  writer: WRITER,
+                  rows: [
+                    {
+                      table: App.TABLE,
+                      rowId: id,
+                      fields: [{ name, field: Lineage.ref(App.TABLE, id, name), ...handed }],
+                    },
+                  ],
+                },
+              }),
+            );
+            const [row] = valueItems(valueField(answer, "follow"));
+            const [field] = valueItems(row ?? null);
+            return valueText(valueField(field ?? null, "kind"));
+          };
+          const first = await disclose();
+          const before = [await follow(first, "body"), await follow(first, "t1")];
+          if (before[0] !== "started" || before[1] !== "unstarted")
+            this.#fail(
+              "read",
+              `a follow under the page's capability answered body ${before[0]} and t1 ${before[1]} with nothing past its snapshot`,
+            );
+          await this.#push([await this.#jot(key, ["body", "t1"], "late")]);
+          await this.#settle();
+          const after = [await follow(first, "body"), await follow(first, "t1")];
+          if (after.some((kind) => kind !== "renew"))
+            this.#fail(
+              "read",
+              `a follow under the capability a page disclosed at its snapshot answered body ${after[0]} and t1 ${after[1]}, after body changed and t1 was added past that snapshot`,
+            );
+          const fresh = await disclose();
+          const renewed = [await follow(fresh, "body"), await follow(fresh, "t1")];
+          if (renewed.some((kind) => kind !== "started"))
+            this.#fail(
+              "read",
+              `a follow under a fresh page's capability answered body ${renewed[0]} and t1 ${renewed[1]}`,
+            );
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
   /** The deployment's `notes` row of `key`. */
   #row(key: string): Doc {
     const doc = this.#store.docs(this.#store.scoped(App.TABLE)).find((each) => each.key === key);
