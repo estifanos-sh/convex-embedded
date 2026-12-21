@@ -47,7 +47,6 @@ const SETTLE: &str = "_embedded/transport/_settle:";
 const SPACE: u32 = 11;
 const PAGE: u32 = 12;
 const BLOCKS: u32 = 13;
-const OUTLINE: u32 = 14;
 const MEMBERS: u32 = 15;
 const LISTED: u32 = 16;
 const SPACES: u32 = 18;
@@ -396,7 +395,7 @@ pub(super) fn id(socket: &mut Socket, table: &str, at: usize) -> Result<Value, S
         .ok_or_else(|| format!("the deployment holds no {table} row {at}"))
 }
 
-/// The demo's page view on device `at`: the space, the page, its blocks and its outline.
+/// The demo's page view on device `at`: the space, the page and its blocks.
 fn watch(world: &mut World, at: usize, space: &Value, page: &Value) -> Result<(), String> {
     let peer = world.peers.get_mut(at).ok_or("no such device")?;
     let provider = peer.provider;
@@ -413,7 +412,6 @@ fn watch(world: &mut World, at: usize, space: &Value, page: &Value) -> Result<()
                 ("paginationOpts", opts),
             ]),
         ),
-        (OUTLINE, "pages:outline", object(&[("id", page.clone())])),
     ];
     peer.driven.drive(
         watches

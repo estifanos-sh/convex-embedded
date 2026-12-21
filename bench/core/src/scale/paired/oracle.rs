@@ -22,8 +22,8 @@
 //!   transaction (Principle 1);
 //! - **written**: a write the demo makes to a page or block its device shows is never refused or
 //!   failed (Principle 5);
-//! - **agreed**: a page view, one release of one client, lists each block once, and the same
-//!   blocks in its outline and its blocks page; **landed**, so at the end of every core turn;
+//! - **agreed**: a page view, one release of one client, lists each block once across its levels,
+//!   each level in its index's order; **landed**, so at the end of every core turn;
 //! - **kept**: once quiet, each device still holds every `rejected` revision of a page, the
 //!   rejected revision of a block its page showed newest unless a newer stands over it, and every
 //!   pin its store alone held at the last quiet, whatever emptied the store between
@@ -46,7 +46,7 @@
 //! **keyed**, the deployment holds a keyring of every private space (docs/spec/sync/keys.yaml,
 //! Borne); **retired**, no forwarded
 //! call's receipt its writer acknowledged; **online**, each device's open view shows
-//! its page, and its blocks as the deployment holds them; **answered**, each view of a room page
+//! its page, and its blocks as the deployment holds them, every level of its body in order; **answered**, each view of a room page
 //! shows what the deployment answers another client of its user; **kept**, no view shows a block
 //! the deployment does not hold; **refused**, a device whose role change the deployment refused
 //! shows it on its Members sheet (`members:refused`); **archived**, a device whose purge the
@@ -56,7 +56,8 @@
 //! joined it and the deployment holds its membership, whatever it left before; **removed**, a
 //! device its co-member removed from a space holds no membership of it at the deployment. At `gather`, every
 //! device's network up and the deployment refusing each, the world settled between the devices
-//! alone: **local**, each shows every block another made out of the deployment's reach.
+//! alone: **local**, each shows every block another made out of the deployment's reach, and none
+//! another removed there.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -640,16 +641,25 @@ enum Bin {
     Gone,
 }
 
-/// A device's view of a page: its `pages:get` watch, its first `pages:blocks` page (its
-/// `spaces:get`, `pages:outline` and `rev:newest` the three ids after it), and each later blocks
-/// page it loaded,
-/// in order, as the demo's editor loads every page while the last can load more
-/// (`demos/notes/lib/editor.ts`).
+/// A device's view of a page: its `pages:get` watch, its first `pages:blocks` page of the top
+/// level (its `spaces:get` and `rev:newest` the two ids after it), and each level of the page's
+/// body it reads, as the demo's editor reads a level a page at a time while its last page can
+/// load more, the top level first and then the children of each block whose `nested` is set
+/// (`demos/notes/lib/editor.ts`): the parent's id as the view lists it, null at the top, beside
+/// the level's pages in order.
 #[derive(Clone)]
 struct View {
     get: u32,
     blocks: u32,
-    more: Vec<u32>,
+    levels: Vec<(Value, Vec<u32>)>,
+}
+
+/// One level of a view, as its device released it: its rows in order, and whether its last page
+/// answered that none follow.
+struct Level {
+    parent: Value,
+    rows: Vec<Value>,
+    whole: bool,
 }
 
 struct Block {
@@ -657,7 +667,9 @@ struct Block {
     key: String,
     /// The text the demo's editor shows of the block on each device, as it last typed it.
     text: [String; DEVICES],
-    removed: bool,
+    /// The device whose call removed it, that call, and what that device met around it, as
+    /// `made` records its making.
+    removed: Option<Made>,
     /// The block it was split from: a removal of that one, landing first, refuses the split.
     from: Option<usize>,
     /// The device whose call made it in this history, that call, and what that device met from
@@ -805,7 +817,7 @@ impl Rooms {
                 page: 0,
                 key,
                 text: Default::default(),
-                removed: false,
+                removed: None,
                 from: None,
                 made: None,
             });
@@ -943,7 +955,7 @@ impl Rooms {
         for made in self
             .blocks
             .iter_mut()
-            .filter_map(|block| block.made.as_mut())
+            .flat_map(|block| block.made.iter_mut().chain(block.removed.iter_mut()))
             .filter(|made| made.by == at)
         {
             if made.since == Since::Unsent {
@@ -954,21 +966,24 @@ impl Rooms {
 
     /// What the devices, quiet between themselves with the deployment out of reach, must show:
     /// each block one made unsent and still lists, every other lists too wherever its view of the
-    /// block's page shows the page (**local**, docs/spec/sync/peers.yaml, Room; Principle 4).
+    /// block's page shows the page, and each one removed unsent and no longer lists, none lists
+    /// there (**local**, docs/spec/sync/peers.yaml, Room; Principle 4).
     fn local(&mut self) {
         for (block, made) in self.blocks.iter().enumerate() {
-            let Some(by) = made.made.as_ref().filter(|by| by.since == Since::Unsent) else {
-                continue;
+            let (by, lists) = match (&made.made, &made.removed) {
+                (_, Some(removed)) => (removed, false),
+                (Some(making), None) => (making, true),
+                (None, None) => continue,
             };
             let page = self.pages.get(made.page);
-            if made.removed
+            if by.since != Since::Unsent
                 || page.is_none_or(|page| page.bin != Bin::Out || page.alone.is_some())
-                || self.listed(by.by, block).is_none()
+                || self.listed(by.by, block).is_some() != lists
             {
                 continue;
             }
             for at in (0..DEVICES).filter(|at| *at != by.by) {
-                if self.shows(at, made.page) && self.listed(at, block).is_none() {
+                if self.shows(at, made.page) && self.listed(at, block).is_some() != lists {
                     // A device no link can reach, its host's endpoint closed, is one defect; a
                     // frame lost between two that can link is another.
                     let closed = [at, by.by].iter().any(|end| {
@@ -980,8 +995,10 @@ impl Rooms {
                     self.failed.push((
                         "local",
                         format!(
-                            "device {at} does not show a block device {} made by {} amid {} out of the deployment's reach{}",
+                            "device {at} {} a block device {} {} by {} amid {} out of the deployment's reach{}",
+                            if lists { "does not show" } else { "shows" },
                             by.by,
+                            if lists { "made" } else { "removed" },
                             by.call,
                             if by.amid.is_empty() {
                                 "nothing".to_owned()
@@ -1309,7 +1326,7 @@ impl Rooms {
                     page,
                     key,
                     text,
-                    removed: false,
+                    removed: None,
                     made: Some(Made {
                         by: at,
                         call: if from.is_some() {
@@ -1336,8 +1353,18 @@ impl Rooms {
                 }
             }
             Then::Remove { block } => {
+                let removed = Made {
+                    by: at,
+                    call: "blocks:remove",
+                    amid: self.episodes.get(at).cloned().unwrap_or_default(),
+                    since: if self.reached(at) {
+                        Since::Sent
+                    } else {
+                        Since::Unsent
+                    },
+                };
                 if let Some(made) = self.blocks.get_mut(block) {
-                    made.removed = true;
+                    made.removed = Some(removed);
                 }
             }
             Then::Pinned { page } => {
@@ -1475,16 +1502,16 @@ impl Rooms {
         Ok(())
     }
 
-    /// The demo's page view of `page` on device `at`: its space, the page, its blocks and its
-    /// outline, as `spaced`'s `watch` opens them; the view keeps the first two watches' ids, and
-    /// the other two follow them.
+    /// The demo's page view of `page` on device `at`: its space, the page, its top level of
+    /// blocks and its newest revision, as `spaced`'s `watch` opens the first three; the view keeps
+    /// the first two watches' ids, and the other two follow them.
     fn view(&mut self, at: usize, page: usize) -> Result<(), String> {
         let Some(id) = self.pages.get(page).map(|page| page.id.clone()) else {
             return Ok(());
         };
         let space = self.place(page);
         let (get, blocks) = (self.watches, self.watches + 1);
-        self.watches += 5;
+        self.watches += 4;
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         let provider = peer.provider;
         let opts = object(&[("numItems", Value::Float64(PAGED)), ("cursor", Value::Null)]);
@@ -1518,16 +1545,6 @@ impl Rooms {
             CoreInput::Watch {
                 watch: blocks + 2,
                 provider,
-                request: request(
-                    CallKind::Query,
-                    "pages:outline",
-                    &object(&[("id", id.clone())]),
-                ),
-                hosted: true,
-            },
-            CoreInput::Watch {
-                watch: blocks + 3,
-                provider,
                 request: request(CallKind::Query, "rev:newest", &object(&[("id", id)])),
                 hosted: true,
             },
@@ -1540,7 +1557,7 @@ impl Rooms {
             *view = Some(View {
                 get,
                 blocks,
-                more: Vec::new(),
+                levels: vec![(Value::Null, vec![blocks])],
             });
         }
         let space = self.place(page);
@@ -1872,66 +1889,117 @@ impl Rooms {
         else {
             return Ok(());
         };
-        let Some(View { get, blocks, more }) = view.take() else {
+        let Some(View {
+            get,
+            blocks,
+            levels,
+        }) = view.take()
+        else {
             return Ok(());
         };
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         peer.driven.drive(
-            [get, blocks, blocks + 1, blocks + 2, blocks + 3]
+            [get, blocks + 1, blocks + 2]
                 .into_iter()
-                .chain(more)
+                .chain(levels.into_iter().flat_map(|(_, pages)| pages))
                 .map(|watch| CoreInput::Unwatch { watch })
                 .collect(),
         )
     }
 
-    /// Each view whose last blocks page answered that more follow loads the next, from the
-    /// cursor it answered, as the demo's editor calls `loadMore` while the list can load more.
+    /// Each level of a view whose last page answered that more follow loads the next, from the
+    /// cursor it answered, as the demo's editor calls `loadMore` while the list can load more, and
+    /// each block a level lists with `nested` set has its children read, as the editor reads them.
     fn load(&mut self) -> Result<(), String> {
         for page in 0..self.pages.len() {
             for at in 0..DEVICES {
                 let Some(view) = self.pages[page].views[at].as_ref() else {
                     continue;
                 };
-                let last = view.more.last().copied().unwrap_or(view.blocks);
-                let Some(CoreAnswer::Returned { value }) = self.answer(at, last) else {
-                    continue;
-                };
-                let Ok(Value::Object(answered)) = Value::decode(value) else {
-                    continue;
-                };
-                if answered.get("isDone") != Some(&Value::Boolean(false)) {
-                    continue;
+                let mut asks: Vec<(Option<usize>, Value, Value)> = Vec::new();
+                for (level, (_, pages)) in view.levels.iter().enumerate() {
+                    for (index, watch) in pages.iter().enumerate() {
+                        let Some((rows, next)) = self.answered_page(at, *watch, usize::MAX) else {
+                            continue;
+                        };
+                        if index + 1 == pages.len()
+                            && let Some(cursor) = next
+                        {
+                            asks.push((Some(level), view.levels[level].0.clone(), cursor));
+                        }
+                        for row in rows {
+                            let Value::Object(row) = row else {
+                                continue;
+                            };
+                            let Some(id) = row.get("_id") else {
+                                continue;
+                            };
+                            if row.get("nested") == Some(&Value::Boolean(true))
+                                && !view.levels.iter().any(|(parent, _)| parent == id)
+                                && !asks.iter().any(|(_, parent, _)| parent == id)
+                            {
+                                asks.push((None, id.clone(), Value::Null));
+                            }
+                        }
+                    }
                 }
-                let Some(cursor) = answered.get("continueCursor").cloned() else {
-                    continue;
-                };
                 let id = self.pages[page].id.clone();
-                let watch = self.watches;
-                self.watches += 1;
-                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
-                let provider = peer.provider;
-                let opts = object(&[("numItems", Value::Float64(PAGED)), ("cursor", cursor)]);
-                peer.driven.drive(vec![CoreInput::Watch {
-                    watch,
-                    provider,
-                    request: request(
-                        CallKind::Query,
-                        "pages:blocks",
-                        &object(&[
-                            ("id", id),
-                            ("parent", Value::Null),
-                            ("paginationOpts", opts),
-                        ]),
-                    ),
-                    hosted: true,
-                }])?;
-                if let Some(view) = self.pages[page].views[at].as_mut() {
-                    view.more.push(watch);
+                for (level, parent, cursor) in asks {
+                    let watch = self.watches;
+                    self.watches += 1;
+                    let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                    let provider = peer.provider;
+                    let opts = object(&[("numItems", Value::Float64(PAGED)), ("cursor", cursor)]);
+                    peer.driven.drive(vec![CoreInput::Watch {
+                        watch,
+                        provider,
+                        request: request(
+                            CallKind::Query,
+                            "pages:blocks",
+                            &object(&[
+                                ("id", id.clone()),
+                                ("parent", parent.clone()),
+                                ("paginationOpts", opts),
+                            ]),
+                        ),
+                        hosted: true,
+                    }])?;
+                    let Some(view) = self.pages[page].views[at].as_mut() else {
+                        continue;
+                    };
+                    match level.and_then(|level| view.levels.get_mut(level)) {
+                        Some((_, pages)) => pages.push(watch),
+                        None => view.levels.push((parent, vec![watch])),
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    /// The rows a `pages:blocks` page device `at` watches as `watch` listed once its first `upto`
+    /// publications went out, and the cursor its next page loads from while more follow: `None`
+    /// while it returned no page.
+    fn answered_page(
+        &self,
+        at: usize,
+        watch: u32,
+        upto: usize,
+    ) -> Option<(Vec<Value>, Option<Value>)> {
+        let CoreAnswer::Returned { value } = self.released(at, watch, upto)? else {
+            return None;
+        };
+        let Ok(Value::Object(mut answered)) = Value::decode(value) else {
+            return None;
+        };
+        let Some(Value::Array(rows)) = answered.remove("page") else {
+            return None;
+        };
+        let next = match answered.remove("isDone") {
+            Some(Value::Boolean(false)) => answered.remove("continueCursor"),
+            _ => None,
+        };
+        Some((rows, next))
     }
 
     /// The last answer device `at`'s core published to subscriber `watch`.
@@ -1961,30 +2029,45 @@ impl Rooms {
         }
     }
 
-    /// The blocks device `at`'s view of `page` lists, every page it loaded in order: `None` until
-    /// its first page answered.
+    /// The blocks device `at`'s view of `page` lists, every level and every page it loaded in
+    /// order: `None` until its first page answered.
     fn paged(&self, at: usize, page: usize, upto: usize) -> Option<Vec<Value>> {
+        self.answered_page(
+            at,
+            self.pages.get(page)?.views.get(at)?.as_ref()?.blocks,
+            upto,
+        )?;
+        Some(
+            self.levels(at, page, upto)?
+                .into_iter()
+                .flat_map(|level| level.rows)
+                .collect(),
+        )
+    }
+
+    /// Each level device `at`'s view of `page` reads, as its core had released them after its
+    /// first `upto` publications: a level still loading a page lists the prefix it loaded
+    /// (docs/spec/queries/pagination.yaml, Provisional), and is whole once every page answered and
+    /// the last answered that none follow.
+    fn levels(&self, at: usize, page: usize, upto: usize) -> Option<Vec<Level>> {
         let view = self.pages.get(page)?.views.get(at)?.as_ref()?;
-        let mut rows = Vec::new();
-        for (loaded, watch) in std::iter::once(view.blocks)
-            .chain(view.more.iter().copied())
-            .enumerate()
-        {
-            let answered = match self.released(at, watch, upto) {
-                Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
-                _ => None,
-            };
-            match answered {
-                Some(Value::Object(mut answered)) => {
-                    if let Some(Value::Array(page)) = answered.remove("page") {
-                        rows.extend(page);
-                    }
-                }
-                _ if loaded == 0 => return None,
-                _ => {}
+        let mut levels = Vec::with_capacity(view.levels.len());
+        for (parent, pages) in &view.levels {
+            let (mut rows, mut answered, mut done) = (Vec::new(), true, false);
+            for watch in pages {
+                let page = self.answered_page(at, *watch, upto);
+                answered &= page.is_some();
+                done = page.as_ref().is_some_and(|(_, next)| next.is_none());
+                rows.extend(page.map_or_default(|(rows, _)| rows));
             }
+            let whole = answered && done;
+            levels.push(Level {
+                parent: parent.clone(),
+                rows,
+                whole,
+            });
         }
-        Some(rows)
+        Some(levels)
     }
 
     /// Whether device `at`'s view of `page` shows the page.
@@ -2129,7 +2212,7 @@ impl Rooms {
                         page: made,
                         key,
                         text: std::array::from_fn(|_| text.clone()),
-                        removed: false,
+                        removed: None,
                         from: None,
                         made: None,
                     });
@@ -2790,7 +2873,7 @@ impl Rooms {
                 for made in self
                     .blocks
                     .iter_mut()
-                    .filter_map(|block| block.made.as_mut())
+                    .flat_map(|block| block.made.iter_mut().chain(block.removed.iter_mut()))
                 {
                     made.since = Since::Quieted;
                 }
@@ -3001,7 +3084,7 @@ impl Rooms {
         for made in self
             .blocks
             .iter_mut()
-            .filter_map(|block| block.made.as_mut())
+            .flat_map(|block| block.made.iter_mut().chain(block.removed.iter_mut()))
         {
             if made.by == at && made.since != Since::Quieted {
                 made.amid.insert(event);
@@ -3380,7 +3463,7 @@ impl Rooms {
                 .get(page)
                 .filter(|made| made.bin != Bin::Gone)
                 .and_then(|made| made.views[at].as_ref())
-                .map(|view| view.blocks + 3)
+                .map(|view| view.blocks + 2)
             else {
                 continue;
             };
@@ -3421,7 +3504,7 @@ impl Rooms {
                 .pages
                 .get(made.page)
                 .and_then(|page| page.views[at].as_ref())
-                .map(|view| view.blocks + 3)
+                .map(|view| view.blocks + 2)
                 .and_then(|newest| match self.answer(at, newest) {
                     Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
                     _ => None,
@@ -3777,14 +3860,29 @@ impl Rooms {
                 }
             }
         }
+        for page in 0..self.pages.len() {
+            for at in 0..DEVICES {
+                let made = &self.pages[page];
+                if made.views[at].is_none()
+                    || made.bin != Bin::Out
+                    || !self.shows(at, page)
+                    || self.stalled(at)
+                {
+                    continue;
+                }
+                if let Some(found) = self.bodied((at, page), &pages, &blocks) {
+                    self.failed.push(("online", found));
+                }
+            }
+        }
         self.copied()
     }
 
     /// Each open view of a quiet world shows what the deployment answers another client of the
     /// account its device is signed in to asking the same query, as the canonical encoding writes both (**answered**,
-    /// Principle 4: online, an answer is the deployment's copy): the page, its space and its
-    /// outline, of the room's pages. The in-process deployment pages no other client, so
-    /// `pages:blocks` is held by **online** instead, and a private space's sealed fields answer
+    /// Principle 4: online, an answer is the deployment's copy): the page and its space, of the
+    /// room's pages. The in-process deployment pages no other client, so `pages:blocks` is held
+    /// by **online** instead, and a private space's sealed fields answer
     /// another client as envelopes, so its pages are held by **lost** and **online**.
     fn copied(&mut self) -> Result<(), String> {
         for page in 0..self.pages.len() {
@@ -3803,13 +3901,12 @@ impl Rooms {
                 }
                 let id = made.id.clone();
                 let asked = [
-                    (get, "pages:get", object(&[("id", id.clone())])),
+                    (get, "pages:get", object(&[("id", id)])),
                     (
                         listed + 1,
                         "spaces:get",
                         object(&[("id", self.place(page))]),
                     ),
-                    (listed + 2, "pages:outline", object(&[("id", id)])),
                 ];
                 for (watch, name, args) in asked {
                     let shown = match self.answer(at, watch) {
@@ -3981,7 +4078,7 @@ impl Rooms {
     fn gone(&self, block: usize) -> bool {
         let mut at = Some(block);
         while let Some(made) = at.and_then(|block| self.blocks.get(block)) {
-            if made.removed {
+            if made.removed.is_some() {
                 return true;
             }
             at = made.from;
@@ -4035,50 +4132,12 @@ impl Rooms {
     }
 
     /// Whether device `at`'s view of `page`, one release of one client, lists each block once
-    /// and the same blocks in its outline and its blocks page (docs/spec/queries/watches.yaml,
-    /// Landed; docs/spec/queries/pagination.yaml, Provisional), as its core had released it after
-    /// its first `upto` publications: what it found where not.
+    /// across every level and page it loaded, and each level in the order its index keeps it, by
+    /// `order` and then `_creationTime` (docs/spec/queries/watches.yaml, Landed;
+    /// docs/spec/queries/pagination.yaml, Provisional), as its core had released it after its first
+    /// `upto` publications: what it found where not.
     fn agreed(&self, at: usize, page: usize, upto: usize) -> Option<String> {
-        let view = self.pages.get(page)?.views.get(at)?.as_ref()?;
-        // A view still loading a page lists the prefix it loaded beside a whole outline
-        // (docs/spec/queries/pagination.yaml, Provisional).
-        if view
-            .more
-            .iter()
-            .any(|watch| self.released(at, *watch, upto).is_none())
-        {
-            return None;
-        }
-        let listed = view.blocks;
-        let Value::Array(orders) = (match self.released(at, listed + 2, upto)? {
-            CoreAnswer::Returned { value } => Value::decode(value).ok()?,
-            _ => return None,
-        }) else {
-            return None;
-        };
-        let rows = self.paged(at, page, upto)?;
-        let text = |value: &Value| match value {
-            Value::String(text) => Some(text.clone()),
-            _ => None,
-        };
-        let outlined: Vec<String> = orders
-            .iter()
-            .filter_map(|order| match order {
-                Value::Object(order) => order.get("blocks"),
-                _ => None,
-            })
-            .flat_map(|blocks| match blocks {
-                Value::Array(ids) => ids.iter().filter_map(text).collect(),
-                _ => Vec::new(),
-            })
-            .collect();
-        let paged: Vec<String> = rows
-            .iter()
-            .filter_map(|row| match row {
-                Value::Object(row) => row.get("_id").and_then(text),
-                _ => None,
-            })
-            .collect();
+        let levels = self.levels(at, page, upto)?;
         // The device's reach keys the class: a release torn online and one torn offline are
         // two defects.
         let reach = if self.reached(at) {
@@ -4086,17 +4145,125 @@ impl Rooms {
         } else {
             "out of the deployment's reach"
         };
-        let once = |ids: &[String]| ids.iter().collect::<BTreeSet<_>>().len() == ids.len();
-        if !once(&outlined) || !once(&paged) {
-            return Some(format!(
-                "device {at} {reach} lists a block of page {page} twice\n  outline {outlined:?}, blocks {paged:?}"
-            ));
+        let field = |row: &Value, name: &str| match row {
+            Value::Object(row) => row.get(name).cloned(),
+            _ => None,
+        };
+        let ids: Vec<Option<Value>> = levels
+            .iter()
+            .flat_map(|level| level.rows.iter().map(|row| field(row, "key")))
+            .collect();
+        let mut seen = Vec::with_capacity(ids.len());
+        for id in &ids {
+            if seen.contains(&id) {
+                return Some(format!(
+                    "device {at} {reach} lists a block of page {page} twice\n  {id:?} in {ids:?}"
+                ));
+            }
+            seen.push(id);
         }
-        let (outlined, paged): (BTreeSet<_>, BTreeSet<_>) =
-            (outlined.into_iter().collect(), paged.into_iter().collect());
-        (outlined != paged).then(|| {
+        for level in &levels {
+            let placed: Vec<(String, f64)> = level
+                .rows
+                .iter()
+                .map(|row| {
+                    let order = match field(row, "order") {
+                        Some(Value::String(order)) => order,
+                        _ => String::new(),
+                    };
+                    let created = match field(row, "_creationTime") {
+                        Some(Value::Float64(created)) => created,
+                        _ => f64::NAN,
+                    };
+                    (order, created)
+                })
+                .collect();
+            let ordered = placed.windows(2).all(|pair| {
+                pair[0].0 < pair[1].0 || (pair[0].0 == pair[1].0 && pair[0].1 < pair[1].1)
+            });
+            if !ordered {
+                return Some(format!(
+                    "device {at} {reach} lists a level of page {page} out of its order\n  under {:?}: {placed:?}",
+                    level.parent
+                ));
+            }
+        }
+        None
+    }
+
+    /// Whether device `at`'s whole view of `page` lists its body as the deployment holds it once
+    /// the world is quiet: every level the deployment holds under a block the view lists, each in
+    /// its index's order, each block by its key and text (Principle 4: online, an answer is the
+    /// deployment's copy). Silent while a level the view reads is not whole.
+    fn bodied(
+        &self,
+        (at, page): (usize, usize),
+        pages: &[serde_json::Value],
+        rows: &[serde_json::Value],
+    ) -> Option<String> {
+        let levels = self.levels(at, page, usize::MAX)?;
+        if levels.iter().any(|level| !level.whole) {
+            return None;
+        }
+        let made = self.pages.get(page)?;
+        let id = made.id.as_str()?;
+        let hosted = pages
+            .iter()
+            .find(|row| {
+                row["_id"].as_str() == Some(id) || row["embedded"]["lineage"].as_str() == Some(id)
+            })?
+            .get("_id")?
+            .clone();
+        let mut held: Vec<&serde_json::Value> =
+            rows.iter().filter(|row| row["page"] == hosted).collect();
+        held.sort_by(|a, b| {
+            let created =
+                |row: &serde_json::Value| row["_creationTime"].as_f64().unwrap_or_default();
+            a["order"]
+                .as_str()
+                .cmp(&b["order"].as_str())
+                .then(created(a).total_cmp(&created(b)))
+        });
+        let mut deployed = Vec::new();
+        body(&mut deployed, (0, None), &|parent: Option<&str>| {
+            held.iter()
+                .filter(|row| row["parent"].as_str() == parent)
+                .map(|row| {
+                    (
+                        row["key"].as_str().map(str::to_owned),
+                        row["text"].as_str().map(str::to_owned),
+                        row["_id"].as_str().map(str::to_owned),
+                    )
+                })
+                .collect()
+        });
+        let text = |row: &Value, name: &str| match row {
+            Value::Object(row) => match row.get(name) {
+                Some(Value::String(text)) => Some(text.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let mut shown = Vec::new();
+        body(&mut shown, (0, None), &|parent: Option<&str>| {
+            levels
+                .iter()
+                .find(|level| match (&level.parent, parent) {
+                    (Value::Null, None) => true,
+                    (Value::String(id), Some(parent)) => id == parent,
+                    _ => false,
+                })
+                .map_or_default(|level| {
+                    level
+                        .rows
+                        .iter()
+                        .map(|row| (text(row, "key"), text(row, "text"), text(row, "_id")))
+                        .collect()
+                })
+        });
+        (shown != deployed).then(|| {
             format!(
-                "device {at} {reach} shows an outline of page {page} listing other blocks than its blocks page\n  outline {outlined:?}, blocks {paged:?}"
+                "device {at} shows page {page}'s body other than the deployment holds it\n  shows {shown:?}\n  the deployment holds {deployed:?}"
             )
         })
     }
@@ -4274,6 +4441,24 @@ fn heads(inbox: &[CoreInput<'static>]) -> impl Iterator<Item = usize> {
 }
 
 /// The object in `value` whose `key` is `key`.
+/// A block a level lists: its key, text and id.
+type Listed = (Option<String>, Option<String>, Option<String>);
+
+/// A page's body under `parent` (the top level for `None`) in reading order into `out`: each
+/// block at its `depth` by its key and text, its children after it, as `level` lists them.
+fn body(
+    out: &mut Vec<(usize, Option<String>, Option<String>)>,
+    (depth, parent): (usize, Option<&str>),
+    level: &dyn Fn(Option<&str>) -> Vec<Listed>,
+) {
+    for (key, text, id) in level(parent) {
+        out.push((depth, key, text));
+        if let Some(id) = id {
+            body(out, (depth + 1, Some(&id)), level);
+        }
+    }
+}
+
 fn keyed<'a>(value: &'a Value, key: &str) -> Option<&'a Object> {
     match value {
         Value::Object(fields) => {

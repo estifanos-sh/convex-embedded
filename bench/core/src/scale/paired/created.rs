@@ -8,7 +8,7 @@
 //! New page from the device that created the space, and from a second device of hers that holds
 //! the space only as the deployment sent it. Each press calls `pages:create` as `Workspace.create`
 //! does and opens the page's view over the id it returned (`pages:get`, `pages:edited`,
-//! `pages:blocks`, `pages:outline`, `rev:newest`, and the space's `members:list`).
+//! `pages:blocks`, `rev:newest`, and the space's `members:list`).
 //!
 //! Gated, each before the deployment is handed a frame: the call settles in the very turn its
 //! call starts, no sync-thread fence taken before it, with the page's id, since its device run
@@ -301,10 +301,9 @@ fn pressed(
                     ("paginationOpts", paged(64.0)),
                 ]),
             ),
-            (base + 3, "pages:outline", object(&[("id", page.clone())])),
-            (base + 4, "rev:newest", object(&[("id", page)])),
+            (base + 3, "rev:newest", object(&[("id", page)])),
             (
-                base + 5,
+                base + 4,
                 "members:list",
                 paginated(&[("space", space.clone())]),
             ),

@@ -306,32 +306,6 @@
   },
   {
     "side": "planted",
-    "class": "agreed | device # reaching the deployment shows an outline of page # listing other blocks than its blocks page",
-    "steps": [
-      {
-        "op": "paste",
-        "at": 0,
-        "page": 0
-      },
-      {
-        "op": "block",
-        "at": 1,
-        "page": 0
-      },
-      {
-        "op": "serve",
-        "at": 1
-      },
-      {
-        "op": "moved",
-        "at": 0
-      }
-    ],
-    "owner": "oracle (T-01a29263-1ba9)",
-    "cause": "71a7fdc1: a client's release is held while a subscribed page catches up (crates/kernel/src/watches.rs, PageBehind): reverted, a page past the first of its list publishes behind the outline"
-  },
-  {
-    "side": "planted",
     "class": "written | device # comments:edit: EMBEDDED_UNHELD comments.body of # is not held on this device; its state has not been loaded",
     "steps": [
       {
@@ -1802,5 +1776,52 @@
     ],
     "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
     "cause": "a delete frames in the room of the row as its author's own write set it, the row the commit read before it deleted (docs/spec/sync/peers.yaml, Projected): a block inserted offline has no answered row, so before this its offline remove framed nowhere and the room kept the block (crates/storage/src/store/order.rs, Stood)"
+  },
+  {
+    "side": "planted",
+    "class": "local | device # shows a block device # removed by blocks:remove amid offline, refused out of the deployment's reach",
+    "steps": [
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "remove",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "d775d37a: a deleted row is judged by the row as it stood, so its delete frames in its one room (crates/kernel/src/rooms/placed.rs, ours; crates/storage/src/store/overlay.rs, room_states): reverted, the co-member out of the deployment's reach keeps showing the block"
+  },
+  {
+    "side": "planted",
+    "class": "local | device # shows a block device # removed by blocks:remove amid offline, refused out of the deployment's reach",
+    "steps": [
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "remove",
+        "at": 0,
+        "block": 2
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "8dea1341: a delete frames in the room of the row as its commit read it (crates/storage/src/store/order.rs, Stood; crates/remote/src/link/room/traffic.rs, concerned): reverted, a delete beside a fresh insert frames in no room the co-member holds"
   }
 ]
