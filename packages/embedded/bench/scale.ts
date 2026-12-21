@@ -444,6 +444,7 @@ let tokens: Tokens = await passkey.signIn(backend.url, USER);
 
 class Hosted {
   private client = new ConvexHttpClient(backend.url, { logger: false });
+  private socket: ConvexClient | undefined;
   private tokens: Tokens;
   constructor(signed: Tokens) {
     this.tokens = signed;
@@ -462,6 +463,21 @@ class Hosted {
       await this.refresh();
       return await this.client.query(makeFunctionReference<"query">(name), args);
     }
+  }
+
+  /** A watch of `name` as this session: `answered` takes each answer the deployment sends. */
+  watch(name: string, args: Record<string, Value>, answered: (value: unknown) => void): () => void {
+    this.socket ??= this.signedSocket();
+    return this.socket.onUpdate(makeFunctionReference<"query">(name), args, answered);
+  }
+
+  private signedSocket(): ConvexClient {
+    const socket = new ConvexClient(backend.url, { logger: false });
+    socket.setAuth(async ({ forceRefreshToken }) => {
+      if (forceRefreshToken) await this.refresh();
+      return this.tokens.access;
+    });
+    return socket;
   }
 
   async mutation(name: string, args: Record<string, Value>): Promise<unknown> {
@@ -685,6 +701,28 @@ const named = async (
     through.set(client, cursor);
   }
 };
+
+/**
+ * The deployment's id of the caller's space named `name`, once its push lands: a watch of the page
+ * of `spaces:list` that {@link named} last stopped at, where a space the caller makes is listed.
+ */
+const madeSpace = (writer: Hosted, name: string): Promise<string> =>
+  new Promise((resolve) => {
+    const stop = writer.watch(
+      "spaces:list",
+      { paginationOpts: { numItems: PAGE, cursor: through.get(writer) ?? null } },
+      (listed) => {
+        const page = record(listed)?.page;
+        for (const row of Array.isArray(page) ? page : []) {
+          const id = text(record(record(row)?.space)?._id);
+          if (text(record(record(row)?.name)?.name) !== name || id === undefined) continue;
+          stop();
+          resolve(id);
+          return;
+        }
+      },
+    );
+  });
 
 /** The id of the caller's newest space: the last row of `spaces:list`'s last page. */
 const newest = async (client: {
@@ -2127,6 +2165,11 @@ let plainWeb: Web | undefined;
 const ROWS = `(document.querySelector(".max-w-3xl.flex-col")?.children.length ?? 0)`;
 const SCROLLER = `document.querySelector(".max-w-3xl.flex-col").parentElement`;
 const SIDEBAR = `document.querySelector('[data-sidebar="content"]')`;
+/**
+ * The control that opens New space, by its accessible name as `find role button` reads it: the
+ * sidebar's own before the first space, the home's icon button from then on.
+ */
+const NEW_SPACE = `[...document.querySelectorAll("button")].some((button) => (button.getAttribute("aria-label") ?? button.textContent ?? "").trim() === "New space")`;
 
 /**
  * A list as `page` shows it: scrolled to its end page by page, each next page's rows timed, then
@@ -2184,22 +2227,18 @@ const webAxis = async (size: number): Promise<void> => {
     const passkey = new Passkey(join(scratch, "web.passkey"), ORIGIN);
     const signed = await passkey.signIn(backend.url, "web");
     await web.signIn(backend.url, signed.access, signed.refresh);
-    await web.until(`document.body.innerText.includes("New space")`, 60_000);
+    await web.until(NEW_SPACE);
     // Its own session: Convex Auth spends a refresh token once, and the page refreshes its own.
     browsing = { web, hosted: new Hosted(await passkey.signIn(backend.url, "web")), passkey };
   }
   const { web, hosted: writer } = browsing;
   const name = `Web ${size}`;
   await web.cli("open", `${web.origin}/`);
-  await web.until(`document.body.innerText.includes("New space")`);
+  await web.until(NEW_SPACE);
   await web.cli("find", "role", "button", "click", "--name", "New space");
   await web.cli("fill", "#space-name", name);
   await web.cli("find", "role", "button", "click", "--name", "Create space");
-  let id: string | undefined;
-  while (id === undefined) {
-    id = await named(writer, name).catch(() => undefined);
-    if (id === undefined) await new Promise((resolve) => setTimeout(resolve, 200));
-  }
+  const id = await madeSpace(writer, name);
   await rooted(id, "keyless");
   const filled = values.bulk ? Math.max(0, size - SAMPLES) : 0;
   // Plain Convex holds the same list while the space grows, as the demo's tab does.

@@ -146,16 +146,20 @@ export class Web {
     await this.cli("reload");
   }
 
-  /** Waits in the page until `condition` (an expression) holds: the ms since navigation then. */
-  until(condition: string, limit = 600_000): Promise<number> {
-    return this.eval<number>(`new Promise((resolve, reject) => {
-      const began = performance.now();
-      const check = () => {
-        if (${condition}) resolve(performance.now());
-        else if (performance.now() - began > ${limit}) reject(new Error("timed out: " + ${JSON.stringify(condition)}));
-        else requestAnimationFrame(check);
-      };
-      check();
+  /**
+   * Waits in the page until `condition` (an expression over the DOM) holds, checked as the DOM
+   * changes: the ms since navigation at the frame that shows it.
+   */
+  until(condition: string): Promise<number> {
+    return this.eval<number>(`new Promise((resolve) => {
+      const shown = () => requestAnimationFrame(() => resolve(performance.now()));
+      if (${condition}) return shown();
+      const observer = new MutationObserver(() => {
+        if (!(${condition})) return;
+        observer.disconnect();
+        shown();
+      });
+      observer.observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
     })`);
   }
 
