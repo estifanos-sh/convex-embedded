@@ -12,6 +12,7 @@ import {
 import type { Usage } from "../lib/limit";
 import { Meter } from "./meter";
 import { Reaper } from "./reaper";
+import { Stamp } from "./stamp";
 import { internalMutation, mutation, query } from "./server";
 import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Appended, Invited, Retained } from "../../../../docs/spec/sync/keys.yaml";
@@ -26,7 +27,10 @@ export const append = mutation({
   get returns() {
     return headValidator();
   },
-  handler: async (ctx, call) => (await Keyrings.open(ctx)).append(ctx, call),
+  handler: async (ctx, call) => {
+    await Stamp.admit(ctx);
+    return await new Keyrings(ctx).append(ctx, call);
+  },
 });
 
 /** {@link Retained} */
@@ -78,8 +82,10 @@ export const join = mutation({
   get returns() {
     return joinedValidator();
   },
-  handler: async (ctx, { principal, ...join }) =>
-    (await Keyrings.open(ctx)).join(ctx, principal, join),
+  handler: async (ctx, { principal, ...join }) => {
+    await Stamp.admit(ctx);
+    return await new Keyrings(ctx).join(ctx, principal, join);
+  },
 });
 
 /** docs/spec/sync/remote.yaml, Keyrings */
