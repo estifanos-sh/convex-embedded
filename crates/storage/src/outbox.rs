@@ -2993,6 +2993,8 @@ pub struct Outbox {
     pieces: Vec<(usize, Piece<'static>)>,
     records: Vec<(usize, usize, Taken<'static>)>,
     /// docs/spec/storage/end.md, Sync
+    scanned: (u64, u64),
+    /// docs/spec/storage/end.md, Sync
     #[cfg(feature = "counters")]
     fault: Fault,
 }
@@ -3393,6 +3395,11 @@ impl Outbox {
     }
 
     /// docs/spec/storage/end.md, Sync
+    pub(crate) const fn reaches(&self, laid: (u64, u64)) -> bool {
+        self.scanned.0 == laid.0 && self.scanned.1 >= laid.1
+    }
+
+    /// docs/spec/storage/end.md, Sync
     pub(crate) const fn laid(&self) -> (u64, u64) {
         (self.epoch, self.end)
     }
@@ -3447,8 +3454,8 @@ impl Outbox {
             outbox.current = index;
             outbox.epoch = header.epoch;
             outbox.region = (header.region, header.sum);
-            outbox.end = scanned.end;
-            outbox.started = scanned.end;
+            (outbox.end, outbox.started) = (scanned.end, scanned.end);
+            outbox.scanned = (header.epoch, scanned.end);
             outbox.held = size;
             outbox.index = scanned.index;
             outbox.index.rows.hold();
@@ -3580,6 +3587,7 @@ impl Outbox {
             piece: Vec::new(),
             pieces: Vec::new(),
             records: Vec::new(),
+            scanned: (0, 0),
             #[cfg(feature = "counters")]
             fault: Fault::Sound,
         }

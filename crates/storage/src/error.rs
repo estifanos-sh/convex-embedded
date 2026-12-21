@@ -200,6 +200,18 @@ impl StorageError {
         Self::CommitIndeterminate(Box::new(Self::Engine(lsm::Error::Withdrawn)))
     }
 
+    /// docs/spec/storage/end.md, Sync
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    #[must_use]
+    pub fn unlaid() -> Self {
+        Self::Engine(lsm::Error::Io {
+            file: "outbox".to_owned(),
+            detail: "a durable sync failed and the disk lost the writes it covered; none of them was applied".to_owned(),
+        })
+    }
+
     /// docs/spec/storage/end.md, Corrupt; docs/spec/storage/layout.md, Emptied
     #[cold]
     #[optimize(size)]

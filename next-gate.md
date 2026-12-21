@@ -1,0 +1,2 @@
+- 22:16Z queued: parked-fix a90a97eb (fix 2: a7b1296b plant + a90a97eb fix; lane gates green, no oracle) after b449
+- 22:19Z queued: fail 7acb712c (oracle Fail/Mend). held: sessions-hosts 686cb7ad on sessions. E1 v1 queued-written-2 FIX -> sealing (queued-written-3)

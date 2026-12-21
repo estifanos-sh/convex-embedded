@@ -596,6 +596,11 @@ impl EmbeddedStore {
         self.driver.outbox.lock().laid()
     }
 
+    /// docs/spec/storage/end.md, Sync
+    pub fn reaches(&self, laid: (u64, u64)) -> bool {
+        self.driver.outbox.lock().reaches(laid)
+    }
+
     /// docs/spec/storage/lifecycle.yaml, Stepped; docs/spec/storage/end.md, Panic, Corrupt
     pub fn step(
         &self,

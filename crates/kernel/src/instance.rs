@@ -173,6 +173,7 @@ impl Core {
             fresh.landings = std::mem::take(&mut self.landings);
         }
         fresh.hosted.carry(&mut self.hosted);
+        fresh.unread = self.unread.take();
         let owed = self.owed_install();
         #[cfg(unix)]
         if let Some(op) = self.install.unplace().and_then(|served| served.op()) {
@@ -191,6 +192,7 @@ impl Core {
         let (providers, unclaimed, sets, hidden, inputs) = journal.replay(owed, emptied, active);
         fresh.journal = journal;
         *self = fresh;
+
         for (provider, hosted) in providers {
             let mut stage = stage(
                 (&self.store, &mut self.broken),
@@ -223,6 +225,23 @@ impl Core {
         self.calls.reload(reloaded);
         for input in carried {
             self.order(input);
+        }
+    }
+
+    /// docs/spec/storage/end.md, Sync
+    pub(super) fn settle_unread(&mut self) {
+        let Some(crate::Unread { flushes, laid }) = self.unread.take() else {
+            return;
+        };
+        let answer = if self.store.ended() {
+            failed(&indeterminate().into())
+        } else if self.store.reaches(laid) {
+            crate::done(Ok(()))
+        } else {
+            failed(&StorageError::unlaid().into())
+        };
+        for call in flushes {
+            self.outbox.stored(call, answer.clone());
         }
     }
 

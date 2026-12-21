@@ -248,6 +248,8 @@ pub struct Core {
     budgets: step::Budgets,
     /// docs/spec/runtime/kernel.yaml, Recorded
     landings: VecDeque<dispatch::Tail>,
+    /// docs/spec/storage/end.md, Sync
+    unread: Option<Unread>,
     /// docs/spec/runtime/kernel.yaml, Fenced
     receipts: receipts::Receipts,
     asked: Asked,
@@ -292,6 +294,12 @@ impl Drop for Opened {
     fn drop(&mut self) {
         zeroize::Zeroize::zeroize(&mut self.key);
     }
+}
+
+/// docs/spec/storage/end.md, Sync
+struct Unread {
+    flushes: Vec<u32>,
+    laid: (u64, u64),
 }
 
 /// docs/spec/runtime/kernel.yaml, Stored
@@ -532,6 +540,7 @@ impl Core {
             broken,
             budgets: step::Budgets::default(),
             landings: VecDeque::new(),
+            unread: None,
             receipts: receipts::Receipts::default(),
             asked: Asked::default(),
             phase: Phase::Open,

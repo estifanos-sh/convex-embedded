@@ -176,7 +176,9 @@ Storage:
     its error's `data.refusal` and carried as the binding's `refusal` alike, so an app can tell running
     out of space from any other storage failure; it is still a failure a retry may clear once space
     is freed. A commit whose write the disk refused answers it at its call once the outbox has cut
-    what the write laid (storage/outbox.md, Withdrawn). A refusal no retry clears takes the code
+    what the write laid (storage/outbox.md, Withdrawn), and a flush whose sync failed once the
+    reopened store found the frames it covered lost (storage/end.md, Sync). A refusal no retry
+    clears takes the code
     whose meaning it has: a Keychain access group the entitlements do not grant is the client's
     option refused, `Argument`; input that does not decode takes its boundary's code and a store
     record that does not decode ends the store, `Store` (storage/end.md, Failed, Corrupt).

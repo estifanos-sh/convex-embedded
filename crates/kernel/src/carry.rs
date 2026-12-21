@@ -496,8 +496,18 @@ impl Core {
                 Phase::Fenced(_) => Ok(()),
                 Phase::Closed(_) => Err(self.refused()),
                 Phase::Open | Phase::Halted(_) => self.edge(),
+            };
+            // docs/spec/storage/end.md, Sync
+            if matches!(answer, Err(StorageError::CommitIndeterminate(_))) && self.store.ended() {
+                let laid = self.store.laid();
+                let unread = self.unread.get_or_insert_with(|| crate::Unread {
+                    flushes: Vec::new(),
+                    laid,
+                });
+                unread.flushes.append(&mut self.asked.flushes);
+                return;
             }
-            .map_err(Failure::from);
+            let answer = answer.map_err(Failure::from);
             for call in std::mem::take(&mut self.asked.flushes) {
                 self.outbox.stored(call, done(answer.clone()));
             }
@@ -567,9 +577,11 @@ impl Core {
                     // docs/spec/mutations/online.yaml, Offline
                     self.coordinate();
                     self.reopen(now, emptied);
+                    self.settle_unread();
                     return Decided::Landed(Step::Busy);
                 }
                 self.refuse_carried();
+                self.settle_unread();
                 self.release_landings(stop.ended());
                 if stop.ended() {
                     self.outbox.pay_all(
