@@ -408,6 +408,33 @@ impl World {
         Ok(asked)
     }
 
+    /// Device `at`'s stalled socket, which the deployment sends no transition, closed by its
+    /// core's own inactivity clock and dialed again: the device's clock moved to each wake it asked
+    /// until a fresh socket ends the stall (docs/spec/sync/remote.yaml, Clocked; Principle 3).
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a wake is a whole millisecond past one this clock handed the core"
+    )]
+    fn silence(&mut self, at: usize) -> Result<(), String> {
+        loop {
+            let peer = self.peers.get_mut(at).ok_or("no such device")?;
+            if !self.socket.stalled.contains(&peer.session) {
+                return Ok(());
+            }
+            let Some(wake) = peer
+                .driven
+                .wake
+                .filter(|wake| *wake > f64::from(peer.driven.step))
+            else {
+                return Err(format!("{}: a stalled socket asked no wake", peer.user));
+            };
+            peer.driven.step = (wake.ceil() as u32).saturating_sub(1);
+            peer.driven.drive(Vec::new())?;
+            self.settle()?;
+        }
+    }
+
     /// Device `at`'s socket and host effects answered once: whether it asked for anything.
     #[expect(
         clippy::too_many_lines,

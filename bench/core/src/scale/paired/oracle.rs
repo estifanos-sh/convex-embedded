@@ -37,8 +37,8 @@
 //! - **stopped**: once a device's host stops replication and the world settles, every call it
 //!   made has settled (docs/spec/runtime/kernel.yaml, Loaded);
 //!
-//! and at `quiet`, every device online and the world settled: **settled**, every call a device not
-//! stalled made has settled; **lost**, the deployment holds every
+//! and at `quiet`, every device online and the world settled: **settled**, every call a device
+//! made has settled, a stalled socket closed by its core's inactivity clock and dialed again first; **lost**, the deployment holds every
 //! page and block a device made and still holds, and every reaction and visit called but
 //! one a restart ended unrun (docs/spec/runtime/kernel.yaml, Admitted);
 //! **twice**, no reaction, visit or room page more than was called (docs/spec/storage/outbox.md,
@@ -3101,6 +3101,7 @@ impl Rooms {
                     }
                     self.refuse(at, false)?;
                     self.sent(at);
+                    self.world.silence(at)?;
                 }
                 loop {
                     self.world.settle()?;
@@ -3178,7 +3179,7 @@ impl Rooms {
     fn kept(&mut self) -> Result<(), String> {
         let opened = self.revisit()?;
         for at in 0..DEVICES {
-            if self.stalled(at) || self.locks[at] != Lock::Open {
+            if self.locks[at] != Lock::Open {
                 continue;
             }
             for page in 0..self.pages.len() {
@@ -3275,7 +3276,7 @@ impl Rooms {
     fn revisit(&mut self) -> Result<Vec<(usize, usize)>, String> {
         let mut opened = Vec::new();
         for at in 0..DEVICES {
-            if self.stalled(at) || self.locks[at] != Lock::Open {
+            if self.locks[at] != Lock::Open {
                 continue;
             }
             for (page, before) in &self.kept[at] {
@@ -3720,8 +3721,8 @@ impl Rooms {
     /// What a quiet world must show: the deployment holds every page and block made and not
     /// taken away, and every reaction called (**lost**) and no more (**twice**), and each device shows each page it views, and each block of it as
     /// the deployment holds it (**online**), and no block the deployment does not hold (**kept**).
-    /// A stalled device's queries do not move, as a Convex client's on that socket do not, so
-    /// only **lost** reads it.
+    /// A stalled socket is closed by its core's inactivity clock and dialed again before the
+    /// world settles, so every check reads every device.
     #[expect(
         clippy::too_many_lines,
         reason = "one quiet world: each check is its own loop"
@@ -3782,9 +3783,6 @@ impl Rooms {
             else {
                 continue;
             };
-            if self.stalled(at) {
-                continue;
-            }
             let shown = match self.answer(at, newest) {
                 Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
                 _ => None,
@@ -3805,7 +3803,7 @@ impl Rooms {
             let Some(made) = self.blocks.get(block) else {
                 continue;
             };
-            if self.gone(block) || self.trashed(made.page) || self.stalled(at) {
+            if self.gone(block) || self.trashed(made.page) {
                 continue;
             }
             let text = rows
@@ -3834,31 +3832,23 @@ impl Rooms {
                 ));
             }
         }
-        // A call that never settles is a write lost to its caller (Principle 5); a stalled
-        // device's may wait on the transition its socket is never sent.
+        // A call that never settles is a write lost to its caller (Principle 5).
         for (at, _, name, ..) in &self.pending {
-            if !self.stalled(*at) {
-                self.failed.push((
-                    "settled",
-                    format!("device {at} {name} never settled once the world is quiet"),
-                ));
-            }
+            self.failed.push((
+                "settled",
+                format!("device {at} {name} never settled once the world is quiet"),
+            ));
         }
         for (at, watch, _) in &self.joining {
-            if !self.stalled(*at) {
-                self.failed.push((
-                    "joined",
-                    format!(
-                        "device {at}'s join page shows {:?} once the world is quiet",
-                        self.answer(*at, *watch)
-                    ),
-                ));
-            }
+            self.failed.push((
+                "joined",
+                format!(
+                    "device {at}'s join page shows {:?} once the world is quiet",
+                    self.answer(*at, *watch)
+                ),
+            ));
         }
         for at in 0..DEVICES {
-            if self.stalled(at) {
-                continue;
-            }
             if let Some(asked) = self.asked.get(at).copied().flatten() {
                 let co = self.co(at);
                 let user = self.world.peers.get(co).ok_or("no such device")?.user;
@@ -4028,15 +4018,6 @@ impl Rooms {
         let pages = self.world.socket.rows("pages")?;
         let counters = self.world.socket.rows("shardedCounter/counters")?;
         for (id, &made) in &self.visited {
-            // A stalled device's visit may wait on the transition its socket is never sent, as
-            // **settled** excuses it: it lands once that socket reopens, never twice.
-            let waiting = self
-                .pending
-                .iter()
-                .filter(|(at, .., then)| {
-                    self.stalled(*at) && matches!(then, Then::Visited { page } if page == id)
-                })
-                .count();
             if !pages
                 .iter()
                 .any(|row| row["_id"].as_str() == Some(id.as_str()))
@@ -4049,9 +4030,7 @@ impl Rooms {
                 .filter_map(|row| row["value"].as_f64())
                 .fold(0.0, |sum, value| sum + value);
             let unrun = self.unrun.get(id).copied().unwrap_or_default();
-            let fewest = f64::from(made)
-                - f64::from(u32::try_from(waiting).unwrap_or(made))
-                - f64::from(unrun);
+            let fewest = f64::from(made) - f64::from(unrun);
             if held > f64::from(made) + 0.5 || held < fewest - 0.5 {
                 self.failed.push((
                     if held > f64::from(made) {
@@ -4118,7 +4097,7 @@ impl Rooms {
         }
         for (page, made) in self.pages.iter().enumerate() {
             for at in 0..DEVICES {
-                if made.views[at].is_none() || made.bin != Bin::Out || self.stalled(at) {
+                if made.views[at].is_none() || made.bin != Bin::Out {
                     continue;
                 }
                 if !self.shows(at, page) {
@@ -4138,7 +4117,7 @@ impl Rooms {
                 .find(|row| row["key"].as_str() == Some(&made.key))
             else {
                 for at in 0..DEVICES {
-                    if self.listed(at, block).is_some() && !self.stalled(at) {
+                    if self.listed(at, block).is_some() {
                         self.failed.push((
                             "kept",
                             format!(
@@ -4151,10 +4130,7 @@ impl Rooms {
                 continue;
             };
             for at in 0..DEVICES {
-                if self.pages[made.page].views[at].is_none()
-                    || !self.shows(at, made.page)
-                    || self.stalled(at)
-                {
+                if self.pages[made.page].views[at].is_none() || !self.shows(at, made.page) {
                     continue;
                 }
                 let shown = self
@@ -4178,11 +4154,7 @@ impl Rooms {
         for page in 0..self.pages.len() {
             for at in 0..DEVICES {
                 let made = &self.pages[page];
-                if made.views[at].is_none()
-                    || made.bin != Bin::Out
-                    || !self.shows(at, page)
-                    || self.stalled(at)
-                {
+                if made.views[at].is_none() || made.bin != Bin::Out || !self.shows(at, page) {
                     continue;
                 }
                 if let Some(found) = self.bodied((at, page), &pages, &blocks) {
@@ -4211,7 +4183,7 @@ impl Rooms {
                     continue;
                 };
                 let made = &self.pages[page];
-                if made.bin != Bin::Out || made.alone.is_some() || self.stalled(at) {
+                if made.bin != Bin::Out || made.alone.is_some() {
                     continue;
                 }
                 let id = made.id.clone();
