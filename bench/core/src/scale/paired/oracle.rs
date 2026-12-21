@@ -443,6 +443,18 @@ pub(super) enum Act {
     Crash {
         at: usize,
     },
+    /// A second tab of device `at`'s app opens on its core: its own token provider arrives and
+    /// signs in, and the tab inserts a block in `page` as that provider before its admission
+    /// (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked).
+    Tab {
+        at: usize,
+        page: usize,
+    },
+    /// Device `at`'s second tab closes: its host retires its provider, whose laid calls the core
+    /// keeps and runs as the next live provider's (docs/spec/runtime/kernel.yaml, Gated).
+    Retire {
+        at: usize,
+    },
     /// Both online, every turn taken until the world is quiet.
     Quiet,
     /// The deployment's clock reaches its next scheduled job's time, as the trash's retention
@@ -517,6 +529,8 @@ impl Act {
             Self::Expire { .. } => 57,
             Self::Signout { .. } => 58,
             Self::Unslot { .. } => 59,
+            Self::Tab { .. } => 60,
+            Self::Retire { .. } => 61,
             Self::Drag { .. } => 62,
             Self::Late { .. } => 63,
         }
@@ -842,6 +856,8 @@ pub(super) struct Rooms {
     /// Each device's admissions counted as its Signout act signed it in again, while that sign-in
     /// is not admitted.
     signing: [Option<u32>; DEVICES],
+    /// Each device's second tab while it is open: its provider and the block insert it made.
+    tabs: [Option<(u32, u32)>; DEVICES],
     /// Every check that failed, its name and what it found.
     failed: Vec<(&'static str, String)>,
     watches: u32,
@@ -992,6 +1008,7 @@ impl Rooms {
             unrun: std::collections::BTreeMap::new(),
             pending: Vec::new(),
             signing: [None; DEVICES],
+            tabs: [None; DEVICES],
             failed: Vec::new(),
             watches: WATCHES,
             calls: 0,
@@ -1317,6 +1334,12 @@ impl Rooms {
                     failure.message
                 ),
             ));
+        } else if code == Some("EMBEDDED_OFFLINE")
+            && matches!(then, Then::Block { .. })
+            && self.own(at)
+        {
+            // docs/spec/runtime/kernel.yaml, Admitted
+            self.made(at, then, Value::Null)?;
         }
         Ok(None)
     }
@@ -2863,6 +2886,78 @@ impl Rooms {
                     },
                 )?;
             }
+            Act::Tab { at, page } => {
+                let Some(id) = self.named(at, page) else {
+                    self.untaken(act, "its device names no such page");
+                    return Ok(());
+                };
+                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                let arrive = peer.driven.next_call();
+                peer.driven.drive(vec![CoreInput::Arrive {
+                    call: arrive,
+                    hosted: true,
+                }])?;
+                let Some(CoreAnswer::Provider { provider }) = peer.driven.settled(arrive) else {
+                    return Err(format!("device {at}: arrive numbered no provider"));
+                };
+                let call = peer.driven.next_call();
+                peer.driven.drive(vec![CoreInput::Auth {
+                    call,
+                    provider,
+                    source: true,
+                    fresh: true,
+                }])?;
+                let first = std::mem::replace(&mut peer.provider, provider);
+                let before = self.pending.len();
+                let key = self.key();
+                let made = self.call(
+                    at,
+                    "blocks:insert",
+                    &object(&[
+                        ("space", self.place(page)),
+                        ("page", id),
+                        ("parent", Value::Null),
+                        ("after", Value::Null),
+                        ("key", Value::String(key.clone())),
+                        ("type", Value::String("paragraph".to_owned())),
+                        ("props", object(&[])),
+                        ("text", Value::String(String::new())),
+                    ]),
+                    self.trashed(page),
+                    Then::Block {
+                        page,
+                        key,
+                        text: String::new(),
+                        from: None,
+                        pasted: false,
+                    },
+                );
+                self.world
+                    .peers
+                    .get_mut(at)
+                    .ok_or("no such device")?
+                    .provider = first;
+                made?;
+                let inserted = self.pending.get(before).map_or(0, |pending| pending.1);
+                self.tabs[at] = Some((provider, inserted));
+            }
+            Act::Retire { at } => {
+                let Some((provider, inserted)) = self.tabs[at].take() else {
+                    self.untaken(act, "its device has no second tab open");
+                    return Ok(());
+                };
+                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                peer.driven.drive(vec![CoreInput::Retire { provider }])?;
+                // docs/spec/runtime/kernel.yaml, Gated
+                if let Some(index) = self
+                    .pending
+                    .iter()
+                    .position(|(device, call, ..)| *device == at && *call == inserted)
+                {
+                    let (_, _, _, _, then) = self.pending.remove(index);
+                    self.made(at, then, Value::Null)?;
+                }
+            }
             Act::Paste { at, page } => {
                 let Some(id) = self.named(at, page) else {
                     self.untaken(act, "its device names no such page");
@@ -3370,6 +3465,7 @@ impl Rooms {
                 }
                 self.pending.retain(|(device, ..)| *device != at);
                 self.joining.retain(|(device, ..)| *device != at);
+                self.tabs[at] = None;
                 let open: Vec<usize> = (0..self.pages.len())
                     .filter(|page| self.pages[*page].views[at].is_some())
                     .collect();
@@ -3917,6 +4013,9 @@ impl Rooms {
         choices.push((Act::Expire { at }, 1));
         choices.push((Act::Signout { at }, 1));
         choices.push((Act::Unslot { at }, 1));
+        if self.tabs[at].is_some() {
+            choices.push((Act::Retire { at }, 1));
+        }
         choices
     }
 
@@ -3955,6 +4054,9 @@ impl Rooms {
             }
             if self.drawn() < BLOCKS {
                 offered.push((Act::Block { at, page }, 1));
+                if self.tabs[at].is_none() {
+                    offered.push((Act::Tab { at, page }, 1));
+                }
             }
         }
         offered
