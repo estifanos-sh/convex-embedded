@@ -18,6 +18,7 @@ export class Transport {
   static readonly MODULE = WIRE_SURFACE.transport;
   static readonly KEY = "__embeddedTransport";
   static readonly FIELD = "embeddedTransport";
+  static readonly ARGS = "args";
   /** {@link TransportLaw} */
   static readonly READS = WIRE_SURFACE.read.module;
   /** {@link TransportLaw} */

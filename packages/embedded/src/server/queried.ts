@@ -68,14 +68,14 @@ export class Queried {
     const { run } = this;
     return internalQueryGeneric({
       get args() {
-        return run.beside(Transport.FIELD, transportValidator());
+        return run.within(Transport.FIELD, transportValidator());
       },
       handler: async (
         called: GenericQueryCtx<GenericDataModel>,
         {
           [Transport.FIELD]: transport,
-          ...authored
-        }: Record<string, unknown> & { [Transport.FIELD]: QueryTransport },
+          [Transport.ARGS]: authored,
+        }: { [Transport.FIELD]: QueryTransport; [Transport.ARGS]: Record<string, unknown> },
       ): Promise<unknown> =>
         Crossed.encode(transportResultValidator(), await this.#handle(called, transport, authored)),
     });

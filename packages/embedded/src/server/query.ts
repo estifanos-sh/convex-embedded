@@ -190,9 +190,8 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   if (args !== undefined && args.kind !== "object") {
     throw new EmbeddedDefinitionError("Embedded query arguments must be an object validator.");
   }
-  for (const reserved of [Transport.FIELD, Transport.READ])
-    if (args !== undefined && Object.hasOwn(args.fields, reserved))
-      throw new EmbeddedDefinitionError(`Embedded query argument ${reserved} is reserved.`);
+  if (args !== undefined && Object.hasOwn(args.fields, Transport.READ))
+    throw new EmbeddedDefinitionError(`Embedded query argument ${Transport.READ} is reserved.`);
   const run = new QueryRun(installation, definition.handler as QueryHandler, args);
   const registered = base({
     ...(args === undefined ? {} : { args }),
@@ -221,6 +220,11 @@ export class QueryRun {
     /** {@link Arguments} */
     readonly args: QueryArgs | undefined,
   ) {}
+
+  /** {@link Arguments} */
+  within(field: string, validator: GenericValidator): GenericValidator {
+    return v.object({ [field]: validator, [Transport.ARGS]: this.args ?? v.any() });
+  }
 
   /** {@link Arguments} */
   beside(field: string, validator: GenericValidator): GenericValidator {
@@ -459,13 +463,7 @@ function withTransport(args: unknown, transport: QueryTransport): Record<string,
   if (typeof args !== "object" || args === null || Array.isArray(args)) {
     throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Embedded query arguments must be an object.");
   }
-  if (Object.hasOwn(args, Transport.FIELD)) {
-    throw hostedError(
-      "EMBEDDED_INVALID_ARGUMENT",
-      `Embedded query argument ${Transport.FIELD} is reserved.`,
-    );
-  }
-  return { ...args, [Transport.FIELD]: transport };
+  return { [Transport.FIELD]: transport, [Transport.ARGS]: args };
 }
 
 export function componentIdentity(component: EmbeddedComponent): string {

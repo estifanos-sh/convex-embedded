@@ -11,6 +11,7 @@ import { DocumentSize } from "../lib/size";
 import { cursorValidator, tailedValidator } from "../component/sequenced/answers";
 import { LOG_FIELD, logAffords } from "../component/sequenced/log";
 import { record } from "../lib/record";
+import { Paginated } from "./paginated";
 import type { Installation } from "./installation";
 import { KnownPrints } from "./known";
 import { Answer, pageRowsValidator, resultPartValidator, type Answered, type Ask } from "./answer";
@@ -310,15 +311,9 @@ export class Page {
     const args = record(request.args);
     if (args === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Embedded page arguments must be an object.");
-    const pagination = record(args.paginationOpts);
+    const pagination = Paginated.decode(args);
     const numItems = pagination?.numItems;
-    const cursor = typeof pagination?.cursor === "string" ? pagination.cursor : null;
-    if (
-      pagination !== undefined &&
-      (typeof numItems !== "number" || !Number.isSafeInteger(numItems) || numItems < 1)
-    ) {
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "An embedded page reads at least one item.");
-    }
+    const cursor = pagination?.cursor ?? null;
     const before =
       cursor === null || request.after === undefined ? undefined : await bounds.open(request.after);
     const near = before?.edge ?? undefined;
@@ -508,7 +503,7 @@ export class Page {
         run,
       };
     }
-    const asked = record(span.args.paginationOpts)?.numItems;
+    const asked = Paginated.decode(span.args)?.numItems;
     // docs/spec/queries/pagination.yaml, Asked
     const numItems =
       typeof asked === "number" ? Math.min(asked, Math.max(rows ?? asked, 1)) : undefined;
@@ -751,7 +746,7 @@ export class Page {
         ? { past: true as const }
         : {}),
     };
-    const pagination = record(span.args.paginationOpts);
+    const pagination = Paginated.decode(span.args)?.opts;
     const { endCursor: asked, ...options } = pagination ?? {};
     // docs/spec/queries/pagination.yaml, Asked
     const endCursor = span.end?.endCursor ?? asked;
@@ -764,7 +759,7 @@ export class Page {
               ...options,
               cursor: span.cursor,
               numItems: numItems ?? options.numItems,
-              ...(typeof endCursor === "string" ? { endCursor } : {}),
+              ...(endCursor === undefined ? {} : { endCursor }),
             },
           };
     const { answered, reads, refused, start, measured, journaled, bytes, continueCursor, isDone } =
