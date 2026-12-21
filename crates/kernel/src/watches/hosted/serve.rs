@@ -119,11 +119,11 @@ impl Watches {
         }
     }
 
-    /// docs/spec/queries/watches.yaml, Unreturned; docs/spec/mutations/revisions.yaml, Own
+    /// docs/spec/queries/watches.yaml, Unreturned, Upgraded; docs/spec/mutations/revisions.yaml, Own
     pub(super) fn unreturned(
         &mut self,
         step: &storage::Step<'_>,
-        watch: Watch,
+        (watch, reads): (Watch, &Reads),
         (key, lens): (&str, &Lens<'_>),
         (own, archived): (bool, bool),
     ) -> Result<bool, StorageError> {
@@ -139,12 +139,22 @@ impl Watches {
         if !kept(step, view, key, spans)? {
             return Ok(false);
         }
-        let Some(kept) = view.retained.as_mut().filter(|kept| kept.entry.withheld) else {
+        let Some(kept) = view.retained.as_mut() else {
             return Ok(false);
         };
         let awake = |page: &str| lens.client.is_some_and(|client| client.awake(page));
         let live: Option<&dyn Fn(&str) -> bool> = (online && !archived).then_some(&awake);
-        kept.withheld = step.result().withheld(&kept.entry.key, live)?;
+        let read: Vec<(&str, &str)> = if live.is_some() && lens.client.is_some() {
+            reads
+                .set
+                .docs
+                .iter()
+                .flat_map(|(table, ids)| ids.iter().map(move |id| (table.as_str(), &**id)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        kept.withheld = step.result().withheld(&kept.entry.key, &read, live)?;
         if !kept.withheld {
             return Ok(false);
         }
@@ -279,7 +289,7 @@ impl Watches {
             return Ok(Ok(Landed::Run(true)));
         };
         let (own, archived) = self.own(step, watch, reads, (Some(&key), lens))?;
-        let withheld = self.unreturned(step, watch, (&key, lens), (own, archived))?;
+        let withheld = self.unreturned(step, (watch, reads), (&key, lens), (own, archived))?;
         if (own || archived) && !withheld && !reads.unpinned() {
             return Ok(Ok(Landed::Run(true)));
         }

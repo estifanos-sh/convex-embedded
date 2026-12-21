@@ -180,10 +180,22 @@ impl Txn<'_> {
     pub(crate) fn result_withheld(
         &self,
         key: &str,
+        read: &[(&str, &str)],
         live: Option<&dyn Fn(&str) -> bool>,
     ) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
+            for &(table, local_id) in read {
+                let Some(head) = keys.projection_read(&identity, table, local_id)? else {
+                    continue;
+                };
+                let server = head.server_document_id.as_str();
+                if !keys.membership_row_held(&identity, table, server, live)?
+                    && keys.membership_row_held(&identity, table, server, None)?
+                {
+                    return Ok(true);
+                }
+            }
             for subscription in keys.result_withheld(&identity, key)? {
                 let Some(page) = keys.membership_page(&identity, &subscription)? else {
                     return Ok(true);

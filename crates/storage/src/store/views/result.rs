@@ -20,9 +20,10 @@ impl Results<'_> {
     pub fn withheld(
         &self,
         key: &str,
+        read: &[(&str, &str)],
         live: Option<&dyn Fn(&str) -> bool>,
     ) -> Result<bool, StorageError> {
-        self.store.read(|txn| txn.result_withheld(key, live))
+        self.store.read(|txn| txn.result_withheld(key, read, live))
     }
 
     pub fn latest(&self, prefix: &str, except: &str) -> Result<Option<String>, StorageError> {

@@ -18,6 +18,8 @@ pub mod order;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod outbox;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod returned;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod seal;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod search;

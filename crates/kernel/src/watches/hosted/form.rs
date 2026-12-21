@@ -403,7 +403,7 @@ impl Watches {
                 self.own(step, watch, reads, (key.as_deref(), lens))?
             };
             if let Some(key) = key.as_deref().filter(|_| !reads.waiting) {
-                withheld = self.unreturned(step, watch, (key, lens), (own, archived))?;
+                withheld = self.unreturned(step, (watch, reads), (key, lens), (own, archived))?;
             }
             let split = self.split_from(watch, key.as_deref(), reads);
             local = (own || archived || split)

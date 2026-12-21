@@ -10,7 +10,7 @@
 use std::process::ExitCode;
 
 use bench_store::scale::{
-    cipher, lsm, memtable, misheld, order, outbox, seal, search, store, tails, vector,
+    cipher, lsm, memtable, misheld, order, outbox, returned, seal, search, store, tails, vector,
 };
 use bench_store::twin;
 use bench_trace::{lines, stores, verdict};
@@ -78,11 +78,12 @@ fn scale(args: &[String]) -> ExitCode {
         Some("lsm") => lsm::run(),
         Some("memtable") => memtable::run(),
         Some("misheld") => misheld::run(),
+        Some("returned") => returned::run(),
         Some("tails") => tails::run(),
         Some("outbox") => outbox::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: bench-store scale ingest | idle | cipher | search | order | seal | lsm | memtable | misheld | outbox | tails"
+                "usage: bench-store scale ingest | idle | cipher | search | order | seal | lsm | memtable | misheld | returned | outbox | tails"
             );
             ExitCode::FAILURE
         }

@@ -197,12 +197,16 @@ Upgraded:
     result every withheld member of which a held page returns reads as any other query's: it runs
     again offline, it is covered, and a device's own write reads back in it. Online only a page a
     scope written this session names counts, never a dormant one (sync/pages.yaml, CatchUp), whose
-    row no feed or watch keeps current: a result whose withheld member only dormant pages return is
-    withheld, so it answers the deployment's copy, loading until it lands; offline the store,
-    dormant pages included, is the device's whole truth, as it is online for a run that read a
-    refused write's revision (mutations/revisions.yaml, Own). Its last such page dropped and the row
-    released, the result is withheld again at its next run. Whether it is withheld is asked at each
-    run, one probe of a member's memberships, ending at the first member no counted page returns.
+    row no feed or watch keeps current: a result is withheld while a withheld member of it is one no
+    counted page returns, or a row its run read is one pages list and no counted page returns, as
+    a row a page in use dropped while only dormant pages list it (sync/pages.yaml, Closed), so
+    it answers the deployment's copy, loading until it lands (principles.Deterministic); offline
+    the store, dormant pages included, is the device's whole truth, so a row it holds is returned,
+    as it is online for a run that read a refused write's revision (mutations/revisions.yaml, Own).
+    Its last such page dropped and the row released, the result is withheld again at its next run.
+    Whether it is withheld is asked at each run, one probe of a row's memberships for each row it
+    stands on, and a second of a read row no counted page returns, ending at the first such row
+    (principles.Cost).
   from:
     [
       sync/pages.Held,
