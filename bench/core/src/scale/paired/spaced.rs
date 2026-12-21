@@ -165,6 +165,7 @@ const CALLS: &str = "a push and a settle each make exactly one component call (m
 const CUT: &str = "F3: a member whose socket the deployment refuses while its network stays up shows a co-member's new page in its watched page list, from its store (sync/status.yaml, States; queries/watches.yaml, Connected)";
 const SEALED: &str = "a private space's name, a page's title and a block's text each reach the deployment sealed from the one mutation that writes it, and its creator's other device reads the title (fields/sealed.yaml, Call, Blind, Opened)";
 const LANDED: &str = "every keystroke of both members lands at depths 1, 19 and 1000";
+const ARGUED: &str = "S1: an insert carrying a sealed argument (comments:create, its body sealed to the space its space argument names) makes exactly one component call a push: the push names that audience's root by lineage, so the run asks none (fields/sealed.yaml, Rooted; mutations/replay.yaml, Admitted)";
 const COMMENTED: &str = "C1: a member's reaction to a comment, a write through the comments package, makes exactly one component call a push and a settle, as the same write inline does, and the deployment counts every member's; a draft kept offline through the package's device half survives a relaunch, pushes nothing, and its send pushes once and leaves none (storage/component/tables.md, Crossed; runtime/local.yaml, Device)";
 const PLACED: &str = "P1: a member's write to a co-member's block waits for the block's held field, never pushed keyed on a seed while no answer reached it, and lands merged once one does (storage/ids.md, Settled; fields/log.yaml, Unlanded)";
 
@@ -351,6 +352,16 @@ fn components(into: &mut BTreeMap<String, u64>, called: &serde_json::Value) -> u
         total += count(n);
     }
     total
+}
+
+/// Each of `ops`' component calls, and all of them by name.
+fn crossings(ops: &[serde_json::Value]) -> (Vec<u64>, BTreeMap<String, u64>) {
+    let mut crossed = BTreeMap::new();
+    let each = ops
+        .iter()
+        .map(|op| components(&mut crossed, &op["crossed"]))
+        .collect();
+    (each, crossed)
 }
 
 /// The first row of `table` whose `field` names `id`.
@@ -1030,11 +1041,12 @@ fn placed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
 /// and both return: every push and settle that return makes crosses into the component exactly
 /// once, as an inline write does, and the deployment counts both reactions
 /// (storage/component/tables.md, Crossed).
-fn commented(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+fn commented(pack: &str, program: &str, dir: &Path) -> Result<(bool, bool), String> {
     let dir = dir.join("commented");
     let (mut world, space, _) = space(pack, program, &dir, 0)?;
-    let ran = (|| -> Result<bool, String> {
+    let ran = (|| -> Result<(bool, bool), String> {
         let page = within(&mut world.socket, "pages", "space", &space)?;
+        let before = world.socket.pushes()?.len();
         world.call(
             0,
             CallKind::Mutation,
@@ -1046,6 +1058,13 @@ fn commented(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
             ]),
         )?;
         world.settle()?;
+        let inserted = world.socket.pushes()?.split_off(before);
+        let (each, crossed) = crossings(&inserted);
+        println!(
+            "argued {}",
+            serde_json::json!({ "pushes": inserted.len(), "component calls each": each, "by name": crossed })
+        );
+        let argued = each == [1];
         let comment = within(&mut world.socket, "comments", "space", &space)?;
         let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", Value::Null)]);
         for peer in &mut world.peers {
@@ -1094,12 +1113,7 @@ fn commented(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
                     .is_some_and(|name| name.starts_with(SETTLE))
             })
             .collect();
-        let mut crossed = BTreeMap::new();
-        let each: Vec<u64> = pushes
-            .iter()
-            .chain(&settles)
-            .map(|op| components(&mut crossed, &op["crossed"]))
-            .collect();
+        let (each, crossed) = crossings(&[pushes.as_slice(), settles.as_slice()].concat());
         let reactions = world
             .socket
             .rows("comments")?
@@ -1113,10 +1127,13 @@ fn commented(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         let page = within(&mut world.socket, "pages", "space", &space)?;
         let drafted = drafted(&mut world, &space, &page);
         println!("drafted {}", drafted.1);
-        Ok(!pushes.is_empty()
-            && each.iter().all(|calls| *calls == 1)
-            && reactions == Some(2)
-            && drafted.0)
+        Ok((
+            !pushes.is_empty()
+                && each.iter().all(|calls| *calls == 1)
+                && reactions == Some(2)
+                && drafted.0,
+            argued,
+        ))
     })();
     world.socket.close();
     std::fs::remove_dir_all(&dir).ok();
@@ -1174,11 +1191,7 @@ fn drafted(world: &mut World, space: &Value, page: &Value) -> (bool, serde_json:
         keep(world, "")?;
         world.settle()?;
         let sent = world.socket.pushes()?.split_off(before);
-        let mut crossed = BTreeMap::new();
-        let each: Vec<u64> = sent
-            .iter()
-            .map(|push| components(&mut crossed, &push["crossed"]))
-            .collect();
+        let (each, crossed) = crossings(&sent);
         let after = shown(world)?;
         let held = relaunched == Value::String(typed)
             && returned == 0
@@ -1518,8 +1531,8 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let commented = match commented(pack, program, &dir) {
-        Ok(commented) => commented,
+    let (commented, argued) = match commented(pack, program, &dir) {
+        Ok(both) => both,
         Err(error) => {
             eprintln!("commented: {error}");
             return ExitCode::FAILURE;
@@ -1586,10 +1599,12 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         (SEALED, sealed),
         (PLACED, placed),
         (COMMENTED, commented),
+        (ARGUED, argued),
     ] {
         println!("gate {}", serde_json::json!({ "gate": gate, "pass": pass }));
     }
-    if documents && conflicts && calls && landed && shown && sealed && placed && commented {
+    if documents && conflicts && calls && landed && shown && sealed && placed && commented && argued
+    {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

@@ -80,7 +80,10 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
     __embeddedPlacement: "replicated" as const,
     [Transport.KEY]: run,
   });
-  return Object.defineProperty(described, "__embeddedDeclared", { get: () => declared.kinds });
+  return Object.defineProperties(described, {
+    __embeddedDeclared: { get: () => declared.kinds },
+    __embeddedAudiences: { get: () => declared.sealed.audiences },
+  });
 }
 
 /** {@link Write}, {@link Faithful} */

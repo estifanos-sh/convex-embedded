@@ -120,7 +120,7 @@ export class Call {
       steps: await Call.#steps(records),
       places: Paged.encode(await this.#places(records)),
       rows: Paged.encode(handed),
-      audiences: this.#audiences(handed),
+      audiences: await this.#audiences(handed, records),
       ...(this.installation.kinds.size > 0 ? { caps: true as const } : {}),
     };
     const crossed = await ctx.runMutation(this.installation.component.fields.push, {
@@ -263,9 +263,13 @@ export class Call {
   }
 
   /** {@link Rooted} */
-  #audiences(rows: readonly HandedRow[]): { table: string; row: string }[] {
-    const { sealed, placements } = this.installation;
+  async #audiences(
+    rows: readonly HandedRow[],
+    records: readonly Crossed[],
+  ): Promise<{ table: string; row: string }[]> {
+    const { sealed, placements, manifest } = this.installation;
     const named = new Map<string, { table: string; row: string }>();
+    const held = new Set<string>();
     for (const { table, row } of rows) {
       const { refs } = Embedded.decode(row);
       for (const field of sealed.get(table) ?? []) {
@@ -273,7 +277,20 @@ export class Call {
         if (typeof audience !== "string" || placements.keyed[field.table] === undefined) continue;
         if (this.ctx.db.normalizeId(field.table, audience) === null) continue;
         const lineage = refs[`/${field.audience}`] ?? audience;
+        held.add(`${field.table}\u0000${audience}`);
         named.set(`${field.table}\u0000${lineage}`, { table: field.table, row: lineage });
+      }
+    }
+    for (const { pushed } of records) {
+      const [moduleId = "", exportName = "default"] = pushed.functionName.split(":");
+      const audiences = manifest?.[moduleId]?.[exportName]?.audiences ?? {};
+      for (const [argument, table] of Object.entries(audiences)) {
+        const value: unknown = Reflect.get(Object(pushed.args), argument);
+        if (typeof value !== "string" || placements.keyed[table] === undefined) continue;
+        const id = this.ctx.db.normalizeId(table, value);
+        if (id === null || held.has(`${table}\u0000${id}`)) continue;
+        const lineage = await this.#lineages.lineage(table, id);
+        named.set(`${table}\u0000${lineage}`, { table, row: lineage });
       }
     }
     return [...named.values()];

@@ -54,6 +54,7 @@ import type { Arguments, Unplaced, RefusalCodes } from "../../../../docs/spec/qu
 import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/reset.md";
 import type { Replicas, Bound } from "../../../../docs/spec/mutations/revisions.yaml";
+import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 
 type TransactionLimits = { bytesRead: number; databaseQueries: number; documentsRead: number };
 
@@ -72,6 +73,8 @@ export type FunctionManifest = Record<
       kind: "query" | "mutation" | "action";
       placement: "replicated" | "remote";
       visibility: "public" | "internal";
+      /** {@link Rooted} */
+      audiences?: Readonly<Record<string, string>>;
     }
   >
 >;
@@ -79,7 +82,10 @@ export type Placements = Readonly<
   Record<
     string,
     Readonly<
-      Record<string, Pick<FunctionManifest[string][string], "kind" | "placement" | "visibility">>
+      Record<
+        string,
+        Pick<FunctionManifest[string][string], "kind" | "placement" | "visibility" | "audiences">
+      >
     >
   >
 >;

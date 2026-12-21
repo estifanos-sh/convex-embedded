@@ -36,6 +36,16 @@ export class SealedArgs {
       }));
   }
 
+  /** {@link Rooted} */
+  get audiences(): Readonly<Record<string, string>> {
+    const audiences: Record<string, string> = {};
+    for (const { audience } of this.#named) {
+      const validator = this.fields[audience];
+      if (validator?.kind === "id") audiences[audience] = validator.tableName;
+    }
+    return audiences;
+  }
+
   /** {@link Redacted}, {@link Suited}, {@link Audience}, {@link Rooted}, {@link Behind} */
   async ensure(capture: Capture, authored: Record<string, unknown>): Promise<void> {
     for (const { name, audience, inner } of this.#named) {

@@ -11,12 +11,15 @@ import type { EmbeddedSchemaAnalysis } from "../schema/define";
 import type { Project } from "./project";
 import { Resolver } from "./resolver";
 import type { Evaluated, Stripped } from "../../../../docs/spec/runtime/bundler.yaml";
+import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 
 /** {@link Evaluated} */
 export interface Registration {
   kind: "query" | "mutation" | "action";
   placement: "replicated" | "remote";
   visibility: "public" | "internal";
+  /** {@link Rooted} */
+  audiences?: Record<string, string>;
 }
 
 /** {@link Evaluated} */
@@ -111,10 +114,20 @@ function workerMain(): void {
     const declared = field("__embeddedPlacement");
     if (declared === "transport") return undefined;
     const placement = declared === "replicated" ? "replicated" : "remote";
+    const audiences: unknown = field("__embeddedAudiences");
+    const named =
+      typeof audiences === "object" && audiences !== null
+        ? Object.fromEntries(
+            Object.entries(audiences).filter(
+              (entry): entry is [string, string] => typeof entry[1] === "string",
+            ),
+          )
+        : {};
     return {
       kind,
       placement,
       visibility: field("isInternal") === true ? "internal" : "public",
+      ...(Object.keys(named).length === 0 ? {} : { audiences: named }),
     };
   };
   // docs/spec/runtime/bundler.yaml, Stripped
