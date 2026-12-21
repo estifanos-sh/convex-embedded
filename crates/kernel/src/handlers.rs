@@ -1746,13 +1746,14 @@ impl Handlers {
             read: state.tracker.rows(),
         };
         let scheduled = !effects.schedules.is_empty() || !effects.cancels.is_empty();
+        let removed = !effects.cancels.is_empty() || !effects.file_deletes.is_empty();
         let systems = system_rows(&effects);
         let commit_ts = pending(&value);
         let (store, rooms) = (cx.store, &mut *cx.rooms);
         let mut projected = None;
         let framing = rooms.framing();
         let project: &mut storage::room::Projector<'_> = &mut |event, mutation, written| {
-            projected = Some(rooms.committed(event, (mutation, written))?);
+            projected = Some(rooms.committed(event, (mutation, written), removed)?);
             Ok(())
         };
         let finished = store.run().projected(

@@ -538,6 +538,7 @@ export class Replays {
           run.schedules.list().length === 0 &&
           run.uploads.list().length === 0 &&
           pushed.files.length === 0 &&
+          run.removed === 0 &&
           (pushed.held ?? []).length === 0 &&
           verdicts.length === 0 &&
           ![...capture.ledger.rows()].some(({ deleted }) => deleted),

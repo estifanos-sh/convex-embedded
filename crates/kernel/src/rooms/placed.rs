@@ -11,6 +11,7 @@ impl Rooms {
         &mut self,
         event: &storage::room::Event<'_, '_>,
         (mutation, written): (&str, storage::Writes),
+        removed: bool,
     ) -> Result<(Moved, Delta), StorageError> {
         if !self.framing() {
             return Ok((Moved::default(), Delta::default()));
@@ -19,7 +20,7 @@ impl Rooms {
             return Ok((Moved::default(), Delta::default()));
         };
         let replica = event.writer(push.commit_seq)?;
-        self.projected(event, (&push, &written), replica)
+        self.projected(event, (&push, &written), replica, removed)
     }
 
     /// docs/spec/sync/peers.yaml, Projected
@@ -28,6 +29,7 @@ impl Rooms {
         event: &storage::room::Event<'_, '_>,
         (push, written): (&storage::push::Push, &storage::Writes),
         replica: [u8; 16],
+        removed: bool,
     ) -> Result<(Moved, Delta), StorageError> {
         self.reported = None;
         let Some(seed) = &self.seed else {
@@ -48,7 +50,8 @@ impl Rooms {
         let record = (push, written, held.as_slice());
         let mut ranked = Vec::new();
         // docs/spec/sync/peers.yaml, Ranked, Superseded
-        let whole = !push.inserts.is_empty()
+        let whole = removed
+            || !push.inserts.is_empty()
             || !push.local_schedules.is_empty()
             || push.uploads > 0
             || !push.files.is_empty()

@@ -669,11 +669,12 @@ theorem render_view_of (k : RoomOrder.Known Nat) (S : List (RoomOrder.Frame Nat)
     (hb : (k.cell c).content = .val (e.base c))
     (hs : (e.shown.filter (·.row == c)).map (·.val) =
       ((RoomOrder.wsort (RoomOrder.writesAt k c (RoomOrder.placed k S c))).filter (fun w => aboveF (k.cell c).floor w.k)).map wval)
-    (ho : e.own.filter (·.1 == c) = []) (hn : S.Nodup) :
+    (ho : e.own.filter (·.1 == c) = []) (hn : S.Nodup)
+    (hg : RoomOrder.ground k S c = k.cell c) :
     (RoomOrder.view k S c).content = .val (e.render c) := by
   have hsort := RoomOrder.sorted_wsort _ (RoomOrder.placed_distinct (k := k) hn c)
   unfold RoomOrder.view
-  rw [fold_sorted_last _ _ hsort hr]
+  rw [hg, fold_sorted_last _ _ hsort hr]
   unfold End.render
   rw [ho]
   simp only [List.getLast?_nil]
@@ -770,7 +771,8 @@ def toW (x : FCell) : RoomOrder.W Nat := ⟨x.k, .reset (.val x.val)⟩
 
 /-- **The render is the view.** An end whose held cells are in rank order, as every run keeps them
 (`run_sorted`), and whose shown cells on a row are the placed resets above the answer's floor, in
-any order, with no own write on the row, renders the content `RoomOrder.view` folds. -/
+any order, with no own write on the row and no whole record placed on it (`End` models plain
+rows), renders the content `RoomOrder.view` folds. -/
 theorem render_view (k : RoomOrder.Known Nat) (S : List (RoomOrder.Frame Nat)) (c : Nat) (e : End)
     (hr : ∀ w ∈ RoomOrder.wsort (RoomOrder.writesAt k c (RoomOrder.placed k S c)),
       ∃ v, w.act = .reset (.val v))
@@ -778,7 +780,8 @@ theorem render_view (k : RoomOrder.Known Nat) (S : List (RoomOrder.Frame Nat)) (
     (hs : ((e.shown.filter (·.row == c)).map toW).Perm
       ((RoomOrder.wsort (RoomOrder.writesAt k c (RoomOrder.placed k S c))).filter
         (fun w => aboveF (k.cell c).floor w.k)))
-    (ho : e.own.filter (·.1 == c) = []) (hn : S.Nodup) :
+    (ho : e.own.filter (·.1 == c) = []) (hn : S.Nodup)
+    (hg : RoomOrder.ground k S c = k.cell c) :
     (RoomOrder.view k S c).content = .val (e.render c) := by
   have h1 : RoomOrder.Sorted ((e.shown.filter (·.row == c)).map toW) := by
     unfold RoomOrder.Sorted
@@ -788,7 +791,7 @@ theorem render_view (k : RoomOrder.Known Nat) (S : List (RoomOrder.Frame Nat)) (
       (RoomOrder.placed k S c))).filter (fun w => aboveF (k.cell c).floor w.k)) :=
     (RoomOrder.sorted_wsort _ (RoomOrder.placed_distinct (k := k) hn c)).filter _
   have heq := RoomOrder.eq_of_perm_sorted hs h1 h2
-  apply render_view_of k S c e hr hb _ ho hn
+  refine render_view_of k S c e hr hb ?_ ho hn hg
   rw [← heq, List.map_map]
   rfl
 

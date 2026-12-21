@@ -347,12 +347,20 @@ def Frame.at (c : Nat) (f : Frame V) : List (W V) :=
 
 variable [DecidableEq V]
 
+/-- A frame's body writes a count. -/
+def Frame.counts (f : Frame V) : Bool :=
+  f.writes.any fun p => match p.2 with
+    | .sum _ => true
+    | .reset _ => false
+
 /-- Self-contained: past the bound, more than two references, a reference to its own chain other
-than its previous turn, or a reference of a later removal count than its own anchor. -/
+than its previous turn, a reference of a later removal count than its own anchor, or a header
+stating its record is not whole over a body that writes a count. -/
 def Frame.malformed (f : Frame V) : Bool :=
   decide (B < f.depth) || decide (2 < f.refs.length) ||
     f.refs.any (fun r => r.author == f.author && r.turn + 1 != f.turn) ||
-    f.refs.any (fun r => decide (f.rem < r.rem))
+    f.refs.any (fun r => decide (f.rem < r.rem)) ||
+    (!f.whole && f.counts)
 
 /-- A proof against `f`'s chain at `f`'s turn: `f` is malformed, another frame of its chain holds
 its turn (a fork), or it names a held header by digest with a reference that is not that header's
@@ -430,9 +438,19 @@ def placed (k : Known V) (S : List (Frame V)) (c : Nat) : List (Frame V) :=
 
 def writesAt (k : Known V) (c : Nat) (P : List (Frame V)) : List (W V) := P.flatMap (Frame.live k c)
 
+def W.isReset (w : W V) : Bool := !w.isSum
+
+/-- The answer a cell's placed writes fold over: its landed cell, its floor dropped where a placed
+whole frame resets it, for the deployment commits a whole record after everything the answer
+holds, so its reset stands over the source until decided, whatever its rank (`Cell::standing`). -/
+def ground (k : Known V) (S : List (Frame V)) (c : Nat) : Cell V :=
+  if (placed k S c).any (fun f => f.whole && (f.at c).any W.isReset) then
+    { k.cell c with floor := none }
+  else k.cell c
+
 /-- The offline view of a cell: placed writes sorted by rank, folded over the answer. -/
 def view (k : Known V) (S : List (Frame V)) (c : Nat) : Cell V :=
-  (wsort (writesAt k c (placed k S c))).foldl step (k.cell c)
+  (wsort (writesAt k c (placed k S c))).foldl step (ground k S c)
 
 def Same (S T : List (Frame V)) : Prop := ∀ f, f ∈ S ↔ f ∈ T
 
@@ -578,8 +596,12 @@ read or arrival history enters; the record floor is a function of the answer and
 fold is sorted, so no arrival-order hypothesis is needed, sums and resets alike. -/
 theorem agree (k : Known V) (S T : List (Frame V)) (hs : S.Nodup) (ht : T.Nodup)
     (h : Same S T) (c : Nat) : view k S c = view k T c := by
+  have hg : ground k S c = ground k T c := by
+    unfold ground
+    rw [(placed_perm hs ht h k c).any_eq]
   unfold view writesAt
-  rw [wsort_perm ((placed_perm hs ht h k c).flatMap_right (Frame.live k c)) (placed_distinct hs c)]
+  rw [hg, wsort_perm ((placed_perm hs ht h k c).flatMap_right (Frame.live k c))
+    (placed_distinct hs c)]
 
 /-- What an end holds after frames arrive in a given order, each held once. -/
 def hold (fs : List (Frame V)) : List (Frame V) :=
@@ -645,7 +667,7 @@ theorem holds_answer (k : Known V) (S : List (Frame V)) (c : Nat)
     rw [List.filter_eq_nil_iff]
     intro f hf
     simp [h f hf]
-  simp [view, this, writesAt, wsort]
+  simp [view, ground, this, writesAt, wsort]
 
 /-- No answer: nothing decided, nothing landed. -/
 def none0 : Known Nat := Known.one ⟨fun _ => {}, fun _ => 0⟩
@@ -698,7 +720,7 @@ theorem named_deeper (f g : Frame V) (r : Ref) (hr : r ∈ f.refs) (ht : r.true 
 theorem refs_rem_le {f : Frame V} (hw : f.malformed = false) : ∀ r ∈ f.refs, r.rem ≤ f.rem := by
   intro r hr
   simp only [Frame.malformed, Bool.or_eq_false_iff] at hw
-  have h := List.any_eq_false.1 hw.2 r hr
+  have h := List.any_eq_false.1 hw.1.2 r hr
   simp only [decide_eq_true_eq] at h
   omega
 
@@ -767,13 +789,19 @@ theorem lie_convicts (k : Known V) (S : List (Frame V)) (f g : Frame V) (r : Ref
   simp [proof, this]
 
 /-- **Malformed convicts.** A header past the bound, with more than two references, naming its own
-chain other than its previous turn, or naming a later removal count than its anchor, is a proof by
-itself. -/
+chain other than its previous turn, naming a later removal count than its anchor, or stating its
+record is not whole over a body that writes a count, is a proof by itself. -/
 theorem malformed_convicts (k : Known V) (S : List (Frame V)) (f : Frame V) (hf : f ∈ S)
     (hm : f.malformed = true) :
     convicted S f.who = true ∧ ∀ h ∈ S, h.who = f.who →
       f.turn ≤ h.turn → ∀ c, h ∉ placed k S c :=
   proof_cuts k S f hf (by simp [proof, hm])
+
+/-- **Unwhole convicts.** A header stating its record is not whole, so that the record floor could
+absorb it, over a body that writes a count, which the deployment commits whole, convicts. -/
+theorem unwhole_convicts (k : Known V) (S : List (Frame V)) (f : Frame V) (hf : f ∈ S)
+    (hw : f.whole = false) (hc : f.counts = true) : convicted S f.who = true :=
+  (malformed_convicts k S f hf (by simp [Frame.malformed, hw, hc])).1
 
 /-- The reserved room author of a synthesized source, the deployment's reference to a write no
 room frame made: no member's room author, whose places start at 1 (review 5, N3). -/
@@ -1157,7 +1185,14 @@ theorem counter_exact (U D S : List (Frame V)) (base : Int) (fl : Option Key)
     (hcut : ∀ f ∈ S, cut S f.who f.turn = false) :
     (view (Known.one (folded base fl D)) S 0).content =
       .count (base + tot 0 D + tot 0 (S.filter (fun f => !decide (f ∈ D)))) := by
+  have hg : ground (Known.one (folded base fl D)) S 0 = (Known.one (folded base fl D)).cell 0 := by
+    unfold ground
+    rw [if_neg]
+    simp only [List.any_eq_true, Bool.and_eq_true, not_exists, not_and]
+    intro f hf _ w hw
+    simp [W.isReset, hsum f (List.mem_filter.1 hf).1 w hw]
   unfold view
+  rw [hg]
   rw [placed_mark U D S 0 _ rfl hSU ho hcut]
   have hP : ∀ f ∈ S.filter (fun f => !decide (f ∈ D)), ∀ w ∈ f.at 0, w.isSum = true :=
     fun f hf => hsum f (List.mem_filter.1 hf).1
@@ -1189,7 +1224,7 @@ theorem p4_history_free (kA kB : Known V) (hs : kA.snap = kB.snap) (hr : kA.reje
     (hm : kA.removed = kB.removed) (S : List (Frame V)) (c : Nat) : view kA S c = view kB S c := by
   cases kA; cases kB; simp only at hs hr hm; subst hs hr hm; rfl
 
-def x2 : Frame Nat := ⟨r0, 8, 1, 501, 0, [], [(0, .sum 1)], false⟩
+def x2 : Frame Nat := ⟨r0, 8, 1, 501, 0, [], [(0, .sum 1)], true⟩
 def oldS : Snap Nat := ⟨fun _ => ⟨.count 10, none⟩, fun a => if a.2 == 8 then 1 else 0⟩
 def newS : Snap Nat := ⟨fun _ => ⟨.count 11, none⟩, fun a => if a.2 == 8 then 2 else 0⟩
 def mixed : Known Nat := ⟨fun c => if c == 0 then oldS else newS, fun _ => false, fun _ => false⟩
@@ -1207,10 +1242,10 @@ A plain row two principals wrote is a unit of two account scopes; `agree`, `agre
 one room. Here they are run on such a unit: author 3 of account 5 and author 3 of account 6, one
 turn each, the first folded by the unit's render. -/
 
-def xA : Frame Nat := ⟨.account 5, 3, 0, 601, 0, [], [(0, .sum 1)], false⟩
-def xB : Frame Nat := ⟨.account 6, 3, 0, 602, 0, [], [(0, .sum 1)], false⟩
+def xA : Frame Nat := ⟨.account 5, 3, 0, 601, 0, [], [(0, .sum 1)], true⟩
+def xB : Frame Nat := ⟨.account 6, 3, 0, 602, 0, [], [(0, .sum 1)], true⟩
 /-- A second frame of `xA`'s device at its turn: a fork in the account scope. -/
-def xA' : Frame Nat := ⟨.account 5, 3, 0, 603, 0, [], [(0, .sum 2)], false⟩
+def xA' : Frame Nat := ⟨.account 5, 3, 0, 603, 0, [], [(0, .sum 2)], true⟩
 def scopedS : Snap Nat :=
   ⟨fun _ => ⟨.count 11, none⟩, fun a => if a == (.account 5, 3) then 1 else 0⟩
 /-- What `scopedS` was before the render took `xA` in. -/
@@ -1494,8 +1529,8 @@ theorem record_whole (k : Known V) (S : List (Frame V)) (s t : Nat) (x y : Frame
   have hpre := who_ord (placed_turns hx (placed_ok hy).1 hne)
   obtain ⟨wy, hwy, vy, hay⟩ := yxs
   obtain ⟨wx, hwx, vx, hax⟩ := xt
-  obtain ⟨fs, hfs, hns⟩ := fold_above _ (k.cell s) wy vy (mem_fold hy hya hwy) hay
-  obtain ⟨ft, hft, hnt⟩ := fold_above _ (k.cell t) wx vx (mem_fold hx hxa hwx) hax
+  obtain ⟨fs, hfs, hns⟩ := fold_above _ (ground k S s) wy vy (mem_fold hy hya hwy) hay
+  obtain ⟨ft, hft, hnt⟩ := fold_above _ (ground k S t) wx vx (mem_fold hx hxa hwx) hax
   unfold view at hsx hty
   rw [hsx] at hfs
   rw [hty] at hft
@@ -1591,7 +1626,19 @@ theorem departed_unrendered (k : Known V) (S : List (Frame V)) (c : Nat)
     (gone : List (Frame V)) (hg : ∀ f ∈ gone, f.at c = [])
     (hc : ∀ a t, cut (S ++ gone) a t = cut S a t) :
     view k (S ++ gone) c = view k S c := by
-  unfold view writesAt placed
+  have hgr : ground k (S ++ gone) c = ground k S c := by
+    unfold ground placed
+    rw [List.filter_append, List.any_append]
+    have : (List.filter (fun f => !k.decides c f && !cut (S ++ gone) f.who f.turn) gone).any
+        (fun f => f.whole && (f.at c).any W.isReset) = false := by
+      rw [List.any_eq_false]
+      intro f hf
+      simp [hg f (List.mem_filter.1 hf).1]
+    rw [this, Bool.or_false]
+    simp only [hc]
+  unfold view
+  rw [hgr]
+  unfold writesAt placed
   rw [List.filter_append, List.flatMap_append]
   have : (List.filter (fun f => !k.decides c f && !cut (S ++ gone) f.who f.turn)
       gone).flatMap (Frame.live k c) = [] := by
@@ -1616,7 +1663,7 @@ theorem moved_own_wins (k : Known V) (S : List (Frame V)) (arr ed : Frame V) (r 
     (view k S ce).floor ≠ some (arr.key i) := by
   intro hv
   obtain ⟨w, hwm, v, ha⟩ := hre
-  obtain ⟨fl, hfl, hn⟩ := fold_above _ (k.cell ce) w v (mem_fold hed hea hwm) ha
+  obtain ⟨fl, hfl, hn⟩ := fold_above _ (ground k S ce) w v (mem_fold hed hea hwm) ha
   unfold view at hv
   rw [hv] at hfl
   cases hfl
@@ -1683,11 +1730,23 @@ theorem cap_refused :
 
 /-- repair, `sum_under_floor_blocked`: an undecided increment ranked below the answer's source
 adds, since under design A it commits after everything the answer holds. -/
-def s1 : Frame Nat := ⟨r0, 7, 0, 80, 0, [], [(0, .sum 5)], false⟩
+def s1 : Frame Nat := ⟨r0, 7, 0, 80, 0, [], [(0, .sum 5)], true⟩
 def ansCount : Known Nat :=
   Known.one ⟨fun _ => ⟨.count 1, some (c9'.key 0)⟩, fun a => if a.2 == 9 then 1 else 0⟩
 
 theorem sum_adds : (view ansCount [s1] 0).content = .count 6 := by decide
+
+/-- A whole record's reset ranked beneath the answer's source stands over it until decided, as
+`Cell::standing` takes it; the same reset under a header stating its record is not whole is
+absorbed by the record floor. -/
+def ansVal : Known Nat :=
+  Known.one ⟨fun _ => ⟨.val 9, some (c9'.key 0)⟩, fun a => if a.2 == 9 then 1 else 0⟩
+def wUnder : Frame Nat := ⟨r0, 7, 0, 81, 0, [], [(0, .reset (.val 4))], true⟩
+def pUnder : Frame Nat := ⟨r0, 7, 0, 82, 0, [], [(0, .reset (.val 4))], false⟩
+
+theorem whole_under_source :
+    (view ansVal [wUnder] 0).content = .val 4 ∧ (view ansVal [pUnder] 0).content = .val 9 := by
+  decide
 
 /-- minimal M1, `saturated_reverts`: Ana's "review" stands at a stamp's cap (`2^53 - 1`, here a
 depth); Ben places it and writes "done" naming it. The depth is unbounded below `B`, so "done"

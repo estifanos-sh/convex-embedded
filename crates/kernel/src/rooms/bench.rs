@@ -279,7 +279,7 @@ impl Bench {
         let rooms = &mut self.rooms;
         let (moved, landing) = store
             .rooms()
-            .event(|event| rooms.projected(event, (push, written), replica))?;
+            .event(|event| rooms.projected(event, (push, written), replica, false))?;
         rooms.publish(landing);
         self.moved.join(moved);
         Ok(())
@@ -294,7 +294,7 @@ impl Bench {
     ) {
         let rooms = &mut self.rooms;
         let rolled = store.rooms().event(|event| {
-            drop(rooms.projected(event, (push, written), replica)?);
+            drop(rooms.projected(event, (push, written), replica, false)?);
             Err::<(), _>(rolled())
         });
         drop(rolled);
