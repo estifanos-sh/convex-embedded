@@ -3331,11 +3331,28 @@ impl Rooms {
             .unwrap_or(at)
     }
 
-    /// Device `at`'s account's other device that is not locked, which can approve it.
+    /// Device `at`'s account's other device that is not locked, which can approve it: both signed
+    /// in as their own account, since a device a `reauth` signed in as the co-member's stands in
+    /// that account's partition, which holds no keys of the request's account
+    /// (docs/spec/sync/auth/switch.yaml, `PartitionedLane`; docs/spec/sync/keys.yaml, Approved).
     fn twin(&self, at: usize) -> Option<usize> {
+        if !self.own(at) {
+            return None;
+        }
         (0..DEVICES).find(|other| {
-            *other != at && self.user(*other) == self.user(at) && self.locks[*other] == Lock::Open
+            *other != at
+                && self.user(*other) == self.user(at)
+                && self.locks[*other] == Lock::Open
+                && self.own(*other)
         })
+    }
+
+    /// Whether device `at` is signed in as its own account.
+    fn own(&self, at: usize) -> bool {
+        self.world
+            .peers
+            .get(at)
+            .is_some_and(|peer| peer.token == super::token(peer.user))
     }
 
     /// Whether device `at` is its account's first device, the one whose screens share its spaces
