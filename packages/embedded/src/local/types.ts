@@ -4,6 +4,8 @@ import type {
   DefaultArgsForOptionalValidator,
   DefaultFunctionArgs,
   FunctionReference,
+  GenericDatabaseReader,
+  GenericDatabaseWriter,
   GenericDataModel,
   ReturnValueForOptionalValidator,
   StorageWriter,
@@ -17,19 +19,27 @@ import type {
   MutationCtx as RuntimeMutationCtx,
   QueryCtx as RuntimeQueryCtx,
 } from "../client/functions";
+import type { Sandboxed } from "../../../../docs/spec/runtime/bundler.yaml";
 import type { Action, Device, Mutation, Query } from "../../../../docs/spec/runtime/local.yaml";
+
+/** {@link Sandboxed} */
+type Members<T> = Pick<T, keyof T>;
 
 /** {@link Query} */
 export type LocalQueryCtx<DataModel extends GenericDataModel> = Omit<
   RuntimeQueryCtx<DataModel>,
-  "storage"
->;
+  "db" | "storage"
+> & { db: Members<GenericDatabaseReader<DataModel>> };
 
 /** {@link Mutation} */
 export type LocalMutationCtx<DataModel extends GenericDataModel> = Omit<
   RuntimeMutationCtx<DataModel>,
-  "scheduler" | "storage"
-> & { scheduler: ActionScheduler; storage: StorageWriter };
+  "db" | "scheduler" | "storage"
+> & {
+  db: Members<GenericDatabaseWriter<DataModel>>;
+  scheduler: ActionScheduler;
+  storage: StorageWriter;
+};
 
 /** {@link Action} */
 export type LocalActionCtx<DataModel extends GenericDataModel> = RuntimeActionCtx<DataModel>;
