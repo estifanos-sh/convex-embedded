@@ -20,3 +20,5 @@
 - 23:33Z b457 queue: finding-4 2bb3f664 (4 commits; Astra reviewing)
 - 23:34Z finding-4 OUT (Astra FIX: stand by partition; wake matching)
 - 23:36Z protocol-a dcf4fff2 + protocol-a-driver 9950bce3 -> Astra re-check, gate after b456
+- 23:46Z queue: dormant-read 0b3444dc (Astra reviewing)
+- 23:47Z dormant-read OUT (Astra FIX: probe before guards)

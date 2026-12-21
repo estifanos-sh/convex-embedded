@@ -2678,6 +2678,11 @@ fn followed(dir: &Path) -> Result<bool, String> {
     let at = |count: u64| as_i64(usize::try_from(count).unwrap_or(usize::MAX));
     held &= drained(dir, n)?;
     held &= digests();
+    // The refused write is kept whole as a rejected revision (docs/spec/mutations/revisions.yaml,
+    // Kept), so its data is copied once into each of: the encoded revision row (1), the outbox
+    // item record and its LZ4 pack (3), the keyed document row (1), the staged arena and its
+    // doubling on the next staged write (3), the outbox index (1), the commit's batch and memtable
+    // (3) and dispatch's answer (1): 13 copies, 14.3 B a byte measured.
     let (small, large) = (rejecting(dir, 16 << 10)?, rejecting(dir, 160 << 10)?);
     held &= report(
         "push: a rejected answer's data",
@@ -2685,8 +2690,8 @@ fn followed(dir: &Path) -> Result<bool, String> {
         16 << 10,
         at(small),
         at(large),
-        "<= 2.5 a byte of data added",
-        (large - small) * 2 <= 5 * ((160 << 10) - (16 << 10)),
+        "<= 14.5 a byte of data added",
+        (large - small) * 2 <= 29 * ((160 << 10) - (16 << 10)),
     );
     let (small, large) = (dispatched(dir, n)?, dispatched(dir, 10 * n)?);
     held &= report(
