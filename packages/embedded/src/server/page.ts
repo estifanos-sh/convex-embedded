@@ -24,10 +24,10 @@ import {
   unplaced,
 } from "./query";
 import { Bounds } from "./bounds";
+import type { Queries } from "./queries";
 import { Budget } from "./budget";
 import { Paged, pagedValidator } from "./paged";
 import { Pages, type Read } from "./pages";
-import { Principal } from "./principal";
 import type { Line, Results } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Reread } from "../../../../docs/spec/fields/log.yaml";
 import type { Disclose, Tail } from "../../../../docs/spec/fields/feeds.yaml";
@@ -242,6 +242,14 @@ export class Page {
   static readonly #UNASKED = new ArrayBuffer(0);
 
   constructor(private readonly installation: Installation) {}
+
+  /** {@link Reduced} */
+  private get queries(): Queries {
+    const { queries } = this.installation;
+    if (queries === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "A page's read ran where defineEmbedded is not.");
+    return queries;
+  }
 
   /** {@link Results} */
   private static async carried(
@@ -741,12 +749,12 @@ export class Page {
           };
     const { answered, reads, refused, start, measured, journaled, bytes, continueCursor, isDone } =
       await invokeQueryCapture(
-        ctx,
+        bounds.observe(ctx),
         this.installation.component,
         span.query,
         args,
         ask,
-        await new Meter(ctx).residual(Meter.CALL),
+        this.queries,
         span.boundary,
         measure,
         await bounds.ring(),
@@ -834,10 +842,9 @@ export class Page {
       if (typeof row !== "string")
         for (const field of row.merged ?? []) fields.push(Lineage.ref(row.table, row.rowId, field));
     const upTo = fields.length === 0 ? 0n : ctx.meta.getSnapshotTs();
-    const identity = fields.length === 0 ? undefined : (await Principal.open(ctx))?.key;
-    const caps = await Promise.all(
-      fields.map(async (field) => await bounds.cap(identity, field, upTo)),
-    );
+    const identity = fields.length === 0 ? undefined : await bounds.identity(ctx);
+    const seal = fields.length === 0 ? undefined : await bounds.caps();
+    const caps = fields.map((field) => seal?.cap(identity, field, upTo));
     let at = 0;
     return {
       changes: Paged.encode(

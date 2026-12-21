@@ -29,6 +29,8 @@ import type { Appended, Unlocked } from "../../../../docs/spec/sync/keys.yaml";
 
 const SOURCE_EXTENSION = /\.([mc]?)(?:tsx?|jsx?)$/;
 const SETTLE = "_settle";
+/** docs/spec/sync/pages.yaml, Reduced */
+const MODULES = "_modules";
 /** {@link Written} {@link Analysis} */
 const ANALYSIS = "schema";
 /** {@link Appended} */
@@ -200,6 +202,18 @@ ${exported.join("\n\n")}
 `,
       );
     }
+    const at = path.join(this.project.transportDir, `${MODULES}.ts`);
+    const imported = this.#replicated().flatMap((moduleId, index) => {
+      const file = this.graph.modules[moduleId];
+      return file === undefined ? [] : [{ moduleId, name: `$m${index}`, file }];
+    });
+    sources.set(
+      at,
+      `${HEADER}
+${imported.map(({ name, file }) => `import * as ${name} from "${Generated.#specifier(at, file)}";\n`).join("")}
+export const modules = {${imported.map(({ moduleId, name }) => `\n  ${key(moduleId)}: ${name},`).join("")}${imported.length === 0 ? "" : "\n"}};
+`,
+    );
     return sources;
   }
 
@@ -379,10 +393,11 @@ ${CONTEXTS}${literal(contexts, 0, CONTEXTS.length)};
         throw new EmbeddedDefinitionError(
           `the replicated module ${reserved} would generate its builders where the generated ${reserved} lives: rename it`,
         );
-    if (modules.includes(SETTLE))
-      throw new EmbeddedDefinitionError(
-        `the replicated module ${SETTLE} would generate its transport where a field's settle lives (${Transport.MODULE}): rename it`,
-      );
+    for (const reserved of [SETTLE, MODULES])
+      if (modules.includes(reserved))
+        throw new EmbeddedDefinitionError(
+          `the replicated module ${reserved} would generate its transport where the generated ${reserved} lives (${Transport.MODULE}): rename it`,
+        );
     return modules;
   }
 

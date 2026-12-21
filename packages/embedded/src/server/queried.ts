@@ -21,7 +21,7 @@ import { componentIdentity, QueryRun, transportResultValidator } from "./query";
 import { Transport } from "./transport";
 import type { Results } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Replaced } from "../../../../docs/spec/errors/redaction.yaml";
-import type { Transport as TransportLaw } from "../../../../docs/spec/sync/pages.yaml";
+import type { Reduced, Transport as TransportLaw } from "../../../../docs/spec/sync/pages.yaml";
 
 export type QueryTransport = Infer<ReturnType<typeof transportValidator>>;
 export type QueryTransportResult = Infer<ReturnType<typeof transportResultValidator>>;
@@ -38,6 +38,8 @@ const transportValidator = () =>
     keys: v.optional(keysValidator()),
     /** docs/spec/sync/pages.yaml, Reduced */
     ask: v.optional(askValidator()),
+    /** docs/spec/sync/pages.yaml, Reduced */
+    validate: v.optional(v.literal(true)),
   });
 
 /** {@link TransportLaw} */
@@ -45,7 +47,24 @@ export class Queried {
   constructor(
     private readonly run: QueryRun,
     private readonly visibility: "public" | "internal",
+    private readonly name?: string,
   ) {}
+
+  /** {@link Reduced} */
+  async inline(
+    called: GenericQueryCtx<GenericDataModel>,
+    transport: QueryTransport,
+    authored: Record<string, unknown>,
+  ): Promise<QueryTransportResult> {
+    const { meta } = called;
+    const getTransactionMetrics = async () =>
+      Meter.less(await meta.getTransactionMetrics(), Meter.CALL);
+    return await this.#handle(
+      { ...called, meta: { ...meta, getTransactionMetrics } },
+      transport,
+      authored,
+    );
+  }
 
   registered(): RegisteredQuery<"internal", Record<string, unknown>, unknown> {
     const { args } = this.run;
@@ -60,7 +79,12 @@ export class Queried {
           ...authored
         }: Record<string, unknown> & { [Transport.FIELD]: QueryTransport },
       ): Promise<unknown> =>
-        Crossed.encode(transportResultValidator(), await this.#handle(called, transport, authored)),
+        transport.validate === true
+          ? null
+          : Crossed.encode(
+              transportResultValidator(),
+              await this.#handle(called, transport, authored),
+            ),
     });
   }
 
@@ -70,7 +94,7 @@ export class Queried {
     authored: Record<string, unknown>,
   ): Promise<QueryTransportResult> {
     const { installation } = this.run;
-    const ctx = Transport.ctx(Meter.guard(called, installation.loads), this.visibility);
+    const ctx = Transport.ctx(Meter.guard(called, installation.loads), this.visibility, this.name);
     const { name } = await ctx.meta.getFunctionMetadata();
     if (transport.stack.includes(name)) return ineligible("cycle");
     if (componentIdentity(installation.component) !== transport.installation)

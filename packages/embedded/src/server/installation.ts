@@ -3,6 +3,7 @@ import type { EmbeddedSchemaPlacements, StoreTables } from "../schema/define";
 import type { SealedFieldDef, TableDef } from "../storage/types";
 import type { EmbeddedComponent, MergeFields } from "./define";
 import { Lookup } from "./lookup";
+import type { Queries } from "./queries";
 import type { Placements } from "./query";
 import { Walk } from "../schema/id";
 import type { Kind } from "../sequence/schema";
@@ -110,6 +111,8 @@ export class Installation {
   readonly component: EmbeddedComponent;
   readonly manifest: Placements | undefined;
   readonly loads: Loads;
+  /** docs/spec/sync/pages.yaml, Reduced */
+  readonly queries: Queries | undefined;
   readonly #schema: Analyzed;
   #derived: Derived | undefined;
 
@@ -118,15 +121,18 @@ export class Installation {
     manifest,
     schema,
     contexts,
+    queries,
   }: {
     component: EmbeddedComponent;
     manifest?: Placements | undefined;
     schema: Analyzed;
     contexts?: Readonly<Record<string, number>> | undefined;
+    queries?: Queries | undefined;
   }) {
     this.component = component;
     this.manifest = manifest;
     this.loads = contexts === undefined ? Loads.NONE : new Loads(contexts);
+    this.queries = queries;
     this.#schema = schema;
   }
 

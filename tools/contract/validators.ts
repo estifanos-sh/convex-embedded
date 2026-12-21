@@ -10,7 +10,7 @@ const packageRoot = resolve(root);
 const endpoints: string[] = JSON.parse(endpointsJson);
 
 interface Server {
-  defineEmbedded: (options: { component: object; schema: unknown }) => object;
+  defineEmbedded: (options: { component: object; modules: object; schema: unknown }) => object;
 }
 
 interface Schema {
@@ -30,7 +30,7 @@ const { defineEmbedded } = await load<Server>("src/server.ts");
 const { defineEmbeddedSchema } = await load<Schema>("src/schema.ts");
 
 // The endpoints' validators do not depend on the component or the application's tables.
-const embedded = defineEmbedded({ component: {}, schema: defineEmbeddedSchema({}) });
+const embedded = defineEmbedded({ component: {}, modules: {}, schema: defineEmbeddedSchema({}) });
 
 const exported = (endpoint: string, part: "exportArgs" | "exportReturns"): string => {
   const registered: unknown = Reflect.get(embedded, endpoint);

@@ -33,6 +33,7 @@ import { Value } from "../client/value";
 import { answeredValidator, type Answered, type Ask } from "./answer";
 import { Crossed } from "./crossed";
 import type { QueryTransport, QueryTransportResult } from "./queried";
+import type { Queries } from "./queries";
 import { type Keyring } from "./bounds";
 import { Capture } from "./capture";
 import { Lineages } from "./lineage";
@@ -378,7 +379,7 @@ export async function invokeQueryCapture(
   functionName: string,
   args: unknown,
   ask: Ask,
-  limits: TransactionLimits,
+  queries: Queries,
   boundary?: Boundary,
   measure?: Boundary,
   keys?: Keyring,
@@ -393,29 +394,35 @@ export async function invokeQueryCapture(
   journaled?: true;
   bytes?: number;
 }> {
-  const installation = componentIdentity(component);
-  let returned: unknown;
+  const transport: QueryTransport = {
+    installation: componentIdentity(component),
+    stack: [],
+    page: true,
+    ask,
+    ...(boundary === undefined ? {} : { boundary }),
+    ...(measure === undefined ? {} : { measure }),
+    ...(keys === undefined ? {} : { keys }),
+  };
+  const inline = queries.find(functionName);
+  if (inline === undefined)
+    throw hostedError(
+      "EMBEDDED_INVARIANT",
+      `${functionName} is placed but defineEmbedded's modules hold no such query.`,
+    );
+  let result: QueryTransportResult;
   try {
-    returned = await runQuery(
+    /** {@link Reduced} */
+    await runQuery(
       ctx,
       new Transport(functionName).reference<"query">(),
-      withTransport(args, {
-        installation,
-        stack: [],
-        page: true,
-        ask,
-        ...(boundary === undefined ? {} : { boundary }),
-        ...(measure === undefined ? {} : { measure }),
-        ...(keys === undefined ? {} : { keys }),
-      }),
-      { transactionLimits: limits },
+      withTransport(args, { ...transport, validate: true }),
     );
+    result = await inline.inline(ctx, transport, record(args) ?? {});
   } catch (thrown) {
     const refused = argumentRefused(thrown);
     if (refused === undefined) throw thrown;
     return { continueCursor: null, isDone: true, reads: [], refused };
   }
-  const result = transported(returned);
   if (result.embeddedResult === "ineligible") {
     throw ineligibleQuery(`${result.reason}.`);
   }

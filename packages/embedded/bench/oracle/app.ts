@@ -275,7 +275,15 @@ const manifest = {
     ]),
   ),
 };
-const embedded = defineEmbedded({ component, manifest: { notes: manifest.notes }, schema });
+const embedded = defineEmbedded({
+  component,
+  manifest: { notes: manifest.notes },
+  schema,
+  // docs/spec/sync/pages.yaml, Reduced
+  get modules(): Readonly<Record<string, Readonly<Record<string, unknown>>>> {
+    return { [MODULE]: notes };
+  },
+});
 const { replicated, revisions } = embedded;
 const history = revisions("notes");
 

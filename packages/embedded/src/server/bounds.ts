@@ -1,5 +1,13 @@
 import { ConvexError, type Infer, v } from "convex/values";
-import type { GenericDataModel, GenericQueryCtx } from "convex/server";
+import type {
+  AdvancedRunQueryOptions,
+  ArgsAndOptions,
+  FunctionReference,
+  FunctionReference_future,
+  FunctionReturnType,
+  GenericDataModel,
+  GenericQueryCtx,
+} from "convex/server";
 
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_PROTOCOL_MISMATCH } from "../contract/wire";
 import { base64, unbase64 } from "../lib/base64";
@@ -9,7 +17,11 @@ import { Keyed } from "../lib/domain";
 import { hostedError } from "../lib/error";
 import type { EmbeddedComponent } from "./define";
 import { Position } from "./position";
-import type { Forged, Sealed } from "../../../../docs/spec/sync/pages.yaml";
+import { referencePath } from "./hosted";
+import { Principal } from "./principal";
+import { GET_SESSION } from "./session";
+import type { Caller, Forged, Sealed } from "../../../../docs/spec/sync/pages.yaml";
+import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 
 interface Bounded {
   lo?: ArrayBuffer | undefined;
@@ -34,6 +46,7 @@ const TAG = 16;
 
 /** {@link Sealed} */
 export class Bounds {
+  readonly #sessions = new Map<string, Promise<unknown>>();
   #keys: Promise<Keys> | undefined;
   #ring: Promise<Keyring> | undefined;
 
@@ -53,8 +66,37 @@ export class Bounds {
     return { ...span, ...(await this.#each(span, async (bound) => await this.#open(bound))) };
   }
 
-  async cap(identity: string | undefined, field: string, upTo: bigint): Promise<string> {
-    return (await this.read()).caps.cap(identity, field, upTo);
+  /** {@link Caller} */
+  observe<Ctx extends Pick<GenericQueryCtx<GenericDataModel>, "runQuery">>(ctx: Ctx): Ctx {
+    const sessions = this.#sessions;
+    const named = referencePath(GET_SESSION);
+    const runQuery = <
+      Query extends
+        | FunctionReference<"query", "public" | "internal">
+        | FunctionReference_future<"query", "public" | "internal">,
+    >(
+      query: Query,
+      ...args: ArgsAndOptions<Query, AdvancedRunQueryOptions>
+    ): Promise<FunctionReturnType<Query>> => {
+      const answer = ctx.runQuery(query, ...args);
+      const session: unknown = Reflect.get(Object(args[0]), "sessionId");
+      if (args[1] === undefined && typeof session === "string" && referencePath(query) === named)
+        sessions.set(session, answer);
+      return answer;
+    };
+    return { ...ctx, runQuery };
+  }
+
+  /** {@link Caller} */
+  async identity(
+    ctx: Pick<GenericQueryCtx<GenericDataModel>, "auth" | "runQuery">,
+  ): Promise<string | undefined> {
+    return (await Principal.open(ctx, this.#sessions))?.key;
+  }
+
+  /** {@link Capability} */
+  async caps(): Promise<Seal> {
+    return (await this.read()).caps;
   }
 
   async cursor(position: Position): Promise<string> {

@@ -129,6 +129,7 @@ import { defineEmbedded } from "@estifanos-sh/convex-embedded/server";
 
 import { components } from "./_generated/api";
 import { embeddedManifest } from "./_embedded/contract";
+import { modules } from "./_embedded/transport/_modules";
 import schema from "./schema";
 
 export const experimental_reuseContext = true;
@@ -136,6 +137,7 @@ export const experimental_reuseContext = true;
 const embedded = defineEmbedded({
   component: components.embedded,
   manifest: embeddedManifest,
+  modules,
   schema,
 });
 
@@ -145,9 +147,10 @@ export const { push, pull, admit } = embedded;
 Devices replicate through `embedded:push` and `embedded:pull`, so the module is
 `convex/embedded.ts` and exports `push` and `pull` under these names; a relay you run admits
 devices through `embedded:admit` ([Running a relay](../features/peers.md#running-a-relay)). Its manifest
-names every function a device may run, which a device's write or page names.
-`convex/_embedded/contract.ts` does not exist yet: the bundler writes it in step 9. Commit it, and
-never edit it by hand.
+names every function a device may run, which a device's write or page names, and its modules are
+the replicated modules whose queries `embedded:pull` runs in its own transaction.
+`convex/_embedded/contract.ts` and `convex/_embedded/transport/_modules.ts` do not exist yet: the
+bundler writes them in step 9. Commit them, and never edit them by hand.
 
 **5. Write functions.** `replicated.query` and `replicated.mutation` take a Convex definition and
 run on the device, against its store, and on the deployment, which runs a device's mutation again
