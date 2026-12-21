@@ -164,6 +164,12 @@ impl Socket {
         Ok(answer["pushes"].as_array().cloned().unwrap_or_default())
     }
 
+    /// Each writer a retire step ran for while another of its writer waited, so far.
+    pub(super) fn chains(&mut self) -> Result<Vec<serde_json::Value>, String> {
+        let answer = self.line(r#"{"chains":true}"#)?;
+        Ok(answer["chains"].as_array().cloned().unwrap_or_default())
+    }
+
     /// Each scheduled job the deployment ran so far, in commit order, with its calls and documents.
     pub(super) fn settles(&mut self) -> Result<Vec<serde_json::Value>, String> {
         let answer = self.line(r#"{"settles":true}"#)?;
@@ -319,6 +325,18 @@ impl Socket {
             self.queued.extend(inputs);
             Ok(())
         }
+    }
+
+    /// Holds the deployment's scheduler, so each job a mutation schedules waits, as Convex's
+    /// scheduler lags its commit, until [`Self::release`].
+    pub(super) fn hold(&mut self) -> Result<(), String> {
+        self.exchange(r#"{"hold":true}"#).map(drop)
+    }
+
+    /// Runs every job the held scheduler kept waiting, each as another client's commit, which a
+    /// core's session is handed by [`Self::moved`].
+    pub(super) fn release(&mut self) -> Result<(), String> {
+        self.exchange(r#"{"release":true}"#).map(drop)
     }
 
     /// Moves the deployment's clock to its next scheduled job's time, running each job then due

@@ -47,7 +47,8 @@
 //! Twice);
 //! **keyed**, the deployment holds a keyring of every private space (docs/spec/sync/keys.yaml,
 //! Borne); **retired**, no forwarded
-//! call's receipt its writer acknowledged; **online**, each device's open view shows
+//! call's receipt its writer acknowledged, and no writer's receipts collected by two passes at
+//! once (docs/spec/mutations/admission.yaml, Retired); **online**, each device's open view shows
 //! its page, and its blocks as the deployment holds them, every level of its body in order; **answered**, each view of a room page
 //! shows what the deployment answers another client of its user; **kept**, no view shows a block
 //! the deployment does not hold; **refused**, a device whose role change the deployment refused
@@ -101,7 +102,7 @@ pub(super) const STEPS: u32 = 24;
 /// One step. Per device: 56 kinds, `reauth` as either account, `open` split or not, and `rewind`
 /// and `withhold` of either kind, but none of an account's own (`space`, `role`, `invite`, `join`,
 /// `leave`, `expel`, `intrude`) on Alice's second; Alice's `sample` and her sample comment's
-/// `react`, `quiet`, `gather`, `elapse` and `launch`: 179 actions.
+/// `react`, `quiet`, `gather`, `elapse`, `lag` and `launch`: 180 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -487,11 +488,14 @@ pub(super) enum Act {
     /// The deployment's clock reaches its next scheduled job's time, as the trash's retention
     /// passes: each job then due runs (`pages.expire` among them).
     Elapse,
+    /// The deployment's scheduler lags its commits, as Convex's does: each job a mutation
+    /// schedules waits until the next quiet runs it.
+    Lag,
 }
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 68;
+    pub(super) const KINDS: usize = 69;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -564,6 +568,7 @@ impl Act {
             Self::Unsync { .. } => 65,
             Self::Background { .. } => 66,
             Self::Foreground { .. } => 67,
+            Self::Lag => 68,
         }
     }
 }
@@ -885,6 +890,14 @@ fn laid(name: &str) -> bool {
     !name.starts_with("_embedded/") && !name.starts_with("local/")
 }
 
+/// Whether the deployment's scheduler runs each job its mutation schedules at once, or lags its
+/// commits until the next quiet ([`Act::Lag`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scheduler {
+    Prompt,
+    Lagged,
+}
+
 /// Where a page stands in the trash, as the calls that returned left it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Bin {
@@ -1056,6 +1069,7 @@ pub(super) struct Rooms {
     /// Each room page [`Act::Visit`] visited, by the deployment's id: the visits called, each once
     /// as it is called, as [`Self::reacted`] counts.
     visited: std::collections::BTreeMap<String, u32>,
+    scheduler: Scheduler,
     /// Each reaction and visit a restart may have ended unrun, by the id it counts: one called
     /// behind another call of its device still pending then, which waits unrun behind it, where a
     /// reaction or visit the deployment decides waits apart with nothing behind it
@@ -1114,6 +1128,10 @@ pub(super) struct Rooms {
 }
 
 impl Rooms {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one field a piece of the model's state"
+    )]
     pub(super) fn open(
         pack: &str,
         program: &str,
@@ -1183,6 +1201,7 @@ impl Rooms {
             attempts: [Attempt::Answered; DEVICES],
             reacted: std::collections::BTreeMap::new(),
             visited: std::collections::BTreeMap::new(),
+            scheduler: Scheduler::Prompt,
             unrun: std::collections::BTreeMap::new(),
             pending: Vec::new(),
             signing: [None; DEVICES],
@@ -3298,6 +3317,10 @@ impl Rooms {
                 )?;
             }
             Act::Elapse => self.world.socket.elapse()?,
+            Act::Lag => {
+                self.world.socket.hold()?;
+                self.scheduler = Scheduler::Lagged;
+            }
             Act::Launch => self.launch()?,
             Act::Unmark { at } => {
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
@@ -4061,9 +4084,15 @@ impl Rooms {
                     self.settle()?;
                     let issued = (self.watches, self.calls, self.seated.len());
                     self.collect()?;
-                    if (self.watches, self.calls, self.seated.len()) == issued {
+                    if (self.watches, self.calls, self.seated.len()) != issued {
+                        continue;
+                    }
+                    // The jobs a lagging scheduler kept run once the world settled behind them.
+                    if self.scheduler == Scheduler::Prompt {
                         break;
                     }
+                    self.world.socket.release()?;
+                    self.scheduler = Scheduler::Prompt;
                 }
                 self.quiet()?;
                 self.kept()?;
@@ -4703,6 +4732,7 @@ impl Rooms {
         {
             choices.push((Act::Elapse, 1));
         }
+        choices.extend((self.scheduler == Scheduler::Prompt).then_some((Act::Lag, 1)));
         if self.world.peers.len() == DEVICES {
             choices.push((Act::Launch, 1));
         }
@@ -5169,6 +5199,12 @@ impl Rooms {
                     ),
                 ));
             }
+        }
+        for writer in self.world.socket.chains()? {
+            self.failed.push((
+                "retired",
+                format!("writer {writer}'s receipts went by two collection passes at once"),
+            ));
         }
         for (block, made) in self.blocks.iter().enumerate() {
             let held = blocks

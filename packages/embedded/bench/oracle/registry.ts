@@ -49,6 +49,8 @@ export interface Op {
 const CHILD = "_reference/childComponent/";
 const COMPONENT = `${CHILD}embedded/`;
 const JOBS = "_scheduled_functions";
+/** docs/spec/mutations/admission.yaml, Retired */
+const RETIRING = "steps:retire";
 /** Where an application's transports are, and its embedded component's modules, as the build
  * names each module's context (`src/bundler/contexts.ts`). */
 const TRANSPORT = "_embedded/transport/";
@@ -81,6 +83,9 @@ export class Registry {
   readonly #handlers = new Map<string, Handler>();
   /** The jobs {@link drain} ran, by name. */
   readonly ran = new Map<string, number>();
+  /** Each writer a retire step ran for while another of its writer waited: two collection passes
+   * at once (docs/spec/mutations/admission.yaml, Retired). */
+  readonly chains: string[] = [];
   /** The job {@link step} ran last, by name, and its `_scheduled_functions` document. */
   last: string | undefined;
   job: string | undefined;
@@ -509,6 +514,9 @@ export class Registry {
     const { run } = this.#handler(Registry.reference(name));
     const marker: unknown = Reflect.get(Object(next.args), "marker");
     const from = this.#passed(marker);
+    const writer: unknown = Reflect.get(Object(next.args), "writer");
+    if (name === RETIRING && this.#retiring(writer).some(({ _id }) => _id !== next._id))
+      this.chains.push(String(writer));
     this.ran.set(name, (this.ran.get(name) ?? 0) + 1);
     this.last = name;
     this.job = next._id;
@@ -569,24 +577,31 @@ export class Registry {
   }
 
   /** The counters a retire step `args` names passed: up to where the step it scheduled resumes,
-   * else its whole acknowledgement; none for another job (docs/spec/mutations/admission.yaml,
-   * Retired). */
+   * else its writer's whole acknowledgement; none for another job
+   * (docs/spec/mutations/admission.yaml, Retired). */
   #retired(args: unknown): number {
     const writer: unknown = Reflect.get(Object(args), "writer");
     const after: unknown = Reflect.get(Object(args), "after");
-    const acked: unknown = Reflect.get(Object(args), "acked");
-    if (typeof writer !== "string" || typeof after !== "number" || typeof acked !== "number")
-      return 0;
-    const resumed: unknown = this.store
+    if (typeof writer !== "string" || typeof after !== "number") return 0;
+    const resumed: unknown = Reflect.get(Object(this.#retiring(writer)[0]?.args), "after");
+    const acked: unknown = this.store
+      .docs("admissions")
+      .find((row) => row.writer === writer)?.acked;
+    return (
+      (typeof resumed === "number" ? resumed : typeof acked === "number" ? acked : after) - after
+    );
+  }
+
+  /** The retire steps of `writer` pending. */
+  #retiring(writer: unknown): Doc[] {
+    return this.store
       .docs(JOBS)
-      .map(({ args: scheduled, state }) => ({ scheduled: Object(scheduled), state: Object(state) }))
-      .find(
-        ({ scheduled, state }) =>
-          Reflect.get(state, "kind") === "pending" &&
-          Reflect.get(scheduled, "writer") === writer &&
-          Reflect.get(scheduled, "acked") === acked,
-      )?.scheduled.after;
-    return (typeof resumed === "number" ? resumed : acked) - after;
+      .filter(
+        ({ name, args, state }) =>
+          name === RETIRING &&
+          Reflect.get(Object(state), "kind") === "pending" &&
+          Reflect.get(Object(args), "writer") === writer,
+      );
   }
 
   #next(): Doc | undefined {

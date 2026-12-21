@@ -20,7 +20,7 @@
  * One JSON line in on stdin a frame the core sent (`{"frame": text}`), a mutation another client
  * sends over a session of its own (`{"other": text}`), the scheduler held (`{"hold": true}`: each
  * job a mutation schedules waits, as Convex's scheduler lags its commit) or released (`{"release":
- * true}`: every waiting job run, each answered to the core's session with a transition), the
+ * true}`: every waiting job run as another client's commit), the
  * deployment's clock moved to its next scheduled job's time (`{"elapse": true}`: a job scheduled
  * after a delay waits for it, each then due run as another client's commit), another
  * client's commits handed to the core's session unasked (`{"moved": true}`: one transition), every
@@ -50,7 +50,8 @@
  * "pushes": [{calls, components, reads, read, written, tabled, sent, answered, segments, push,
  * settle}]}`, {@link Socket.pushes}); `{"settles": true}` each scheduled job run, its calls and
  * documents (`{"frames": [], "settles": [{name, calls, components, reads, read, written,
- * tabled}]}`); `{"pulls": true}` each query's runs
+ * tabled}]}`); `{"chains": true}` each writer a retire step ran for while another of its writer
+ * waited (`{"frames": [], "chains": [writer]}`); `{"pulls": true}` each query's runs
  * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, most, failed, gets,
  * read, components, invalidated, diverged}}, "handed": {seat: {kind: bytes}}}`, `diverged` the runs that
  * answered it, `handed` the bytes of the values each seated session was handed);
@@ -835,10 +836,11 @@ class Socket {
     return [];
   }
 
-  /** The scheduler released: each waiting job run, answered to the core's session. */
+  /** The scheduler released: each waiting job run as another client's commit, which reaches a
+   * core's session by `moved`. */
   async release(): Promise<string[]> {
     this.#held = false;
-    return await this.#jobs(true, true);
+    return await this.#jobs(false, true);
   }
 
   /** The deployment's clock moved to its next scheduled job's time: each job then due run, unless
@@ -1034,6 +1036,11 @@ class Socket {
     return Object.fromEntries(this.#registry.ran);
   }
 
+  /** {@link Registry.chains} */
+  get chains(): readonly string[] {
+    return this.#registry.chains;
+  }
+
   /** The scheduled jobs run so far, the documents they read and wrote, all told and by name, and
    * those a release ran that conflicted, by name. */
   get jobs(): {
@@ -1145,6 +1152,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "settles") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], settles: socket.settles })}\n`);
+    continue;
+  }
+  if (Reflect.get(Object(asked), "chains") === true) {
+    process.stdout.write(`${JSON.stringify({ frames: [], chains: socket.chains })}\n`);
     continue;
   }
   if (Reflect.get(Object(asked), "pushes") === true) {
