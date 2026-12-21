@@ -814,15 +814,6 @@
     "cause": "a block inserted into a sample page whose space's audience the device has not yet answered is refused EMBEDDED_UNHELD"
   },
   {
-    "side": "device",
-    "kind": "text",
-    "axis": "history",
-    "op": "refuse",
-    "counter": "file bytes",
-    "growth": 25,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
     "side": "planted",
     "class": "twice | the deployment counts # reactions to a comment of the # made",
     "steps": [
