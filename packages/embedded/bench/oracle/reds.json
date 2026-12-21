@@ -2658,5 +2658,29 @@
     ],
     "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
     "cause": "a page device 1 made offline in the space it joined, pushed after its co-member expelled it, is refused by the app's own pages:create (ConvexError NOT_FOUND, Principle 6) and kept as a rejected revision (Principle 5); lost counted a kept refusal only when its code began EMBEDDED_, and read it back through the app's rev:newest, which the same access check now refuses, so it counted the page lost. A kept refusal now counts whatever its code, and a page in a space its device was expelled from counts as kept, its view excused from online. The excuse stands: the create ran on the device and wrote its row, so its refusal is a revision of that row, which rev:unsaved's call revisions do not list (docs/spec/mutations/revisions.yaml, Called)"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no keyring a member this device trusts admitted it to of audience spaces.#",
+    "steps": [
+      {
+        "op": "empty",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "retype",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 71,
+    "owner": "sealing (trust after an emptied store; tape from durable-calls T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "the blocks:type form of the pages:create row above: a keystroke on a store emptied since it joined is refused for the trust the emptied store lost (oracle lane sweep seed 71); it holds with rift/joined-sealed-3 and rift/trust-plants"
   }
 ]
