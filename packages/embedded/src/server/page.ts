@@ -726,7 +726,9 @@ export class Page {
         : {}),
     };
     const pagination = record(span.args.paginationOpts);
-    const { endCursor: _asked, ...options } = pagination ?? {};
+    const { endCursor: asked, ...options } = pagination ?? {};
+    // docs/spec/queries/pagination.yaml, Asked
+    const endCursor = span.end?.endCursor ?? asked;
     const args =
       pagination === undefined
         ? span.args
@@ -736,7 +738,7 @@ export class Page {
               ...options,
               cursor: span.cursor,
               numItems: numItems ?? options.numItems,
-              ...(span.end === undefined ? {} : { endCursor: span.end.endCursor }),
+              ...(typeof endCursor === "string" ? { endCursor } : {}),
             },
           };
     const { answered, reads, refused, start, measured, journaled, bytes, continueCursor, isDone } =

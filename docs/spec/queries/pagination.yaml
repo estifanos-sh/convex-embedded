@@ -274,7 +274,9 @@ Grown:
 
 Asked:
   rule: >-
-    Every run of a page's query asks for the device's count, pinned or not.
+    Every run of a page's query asks for the device's count, pinned or not, and the `endCursor`
+    the application's `paginationOpts` name, where its span holds no end of its own, so a page
+    opened with an `endCursor` answers every row up to it, as Convex answers it.
   from: [principles.Convex]
 
 Answered:

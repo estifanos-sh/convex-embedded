@@ -72,6 +72,8 @@ const GROWN = 600_000;
  * far its value falls short of it or passes it. */
 const ROOM = 1_048_576;
 const MARGIN = 4096;
+/** docs/spec/queries/pagination.yaml, Asked: the rows an `ended` open's page spans. */
+const ENDED = 6;
 /** The most job runs one settle takes before it is no settle. */
 const JOBS = 400;
 
@@ -676,6 +678,99 @@ export class Replay {
                 );
             }
           }
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/queries/pagination.yaml, Asked: an open of `listed` whose `paginationOpts` carry an
+   * `endCursor` past `numItems` rows, answered every row up to that cursor, as Convex's own run of
+   * those arguments answers them. */
+  async ended(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          for (let at = 0; at < ENDED; at += 1) {
+            const key = this.#key();
+            this.#counter += 1;
+            await this.#push([
+              this.#sent(
+                "insert",
+                { key },
+                this.#counter,
+                key,
+                false,
+                [],
+                this.#local(),
+                (rows) => {
+                  rows.set(key, { ...EMPTY, key });
+                },
+              ),
+            ]);
+          }
+          await this.#settle();
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          const open = async (paginationOpts: Record<string, Value>) =>
+            Registry.value(
+              await this.#registry.query("embedded:pull", {
+                request: {
+                  kind: "open",
+                  functionName: "notes:listed",
+                  args: { paginationOpts, fail: false },
+                },
+              }),
+            );
+          const rows = (answer: Value): number => {
+            let counted = 0;
+            for (const page of valueItems(valueField(answer, "pages")))
+              counted += valueItems(
+                valueField(valueField(page, "result") ?? null, "page") ?? [],
+              ).length;
+            return counted;
+          };
+          // docs/spec/sync/pages.yaml, Stand: the device sends back the sealed cursor it names.
+          const cursor = (answer: Value): string => {
+            const [last] = valueItems(valueField(answer, "pages")).slice(-1);
+            const handed = valueText(
+              valueField(valueField(last ?? null, "result") ?? null, "continueCursor"),
+            );
+            const sealed: unknown = record(JSON.parse(handed))?.e;
+            return typeof sealed === "string" ? sealed : "";
+          };
+          const first = await open({ numItems: ENDED - 1, cursor: null });
+          const plain = Registry.value(
+            await this.#registry.query("notes:listed", {
+              paginationOpts: { numItems: ENDED - 1, cursor: null },
+              fail: false,
+            }),
+          );
+          const convex = valueItems(
+            valueField(
+              Registry.value(
+                await this.#registry.query("notes:listed", {
+                  paginationOpts: {
+                    numItems: 1,
+                    cursor: null,
+                    endCursor: valueText(valueField(plain, "continueCursor")),
+                  },
+                  fail: false,
+                }),
+              ),
+              "page",
+            ),
+          ).length;
+          const pulled = rows(await open({ numItems: 1, cursor: null, endCursor: cursor(first) }));
+          if (rows(first) !== ENDED - 1 || convex !== ENDED - 1 || pulled !== convex)
+            this.#fail(
+              "refused",
+              `an open whose endCursor ends ${rows(first)} rows in answered ${pulled} rows where Convex answers ${convex}`,
+            );
         });
         return undefined;
       } catch (error) {
