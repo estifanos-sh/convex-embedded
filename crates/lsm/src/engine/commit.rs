@@ -170,6 +170,8 @@ impl Engine {
         };
         let stepped = self.stepped(&mut work, phase, budget);
         let mut state = self.state()?;
+        let stepped = stepped
+            .and_then(|done| Ok((done, self.sort(&mut state, budget.saturating_sub(done))?)));
         let result = match stepped {
             Err(Error::Indeterminate) => {
                 self.end(&mut state);
@@ -180,7 +182,7 @@ impl Engine {
                 state.asked = state.asked.fail();
                 Err(error)
             }
-            Ok(done) => {
+            Ok((done, sorted)) => {
                 state.debt = state.debt.saturating_sub(done as u64);
                 if state.stage != Stage::Open
                     && state.frozen.is_none()
@@ -194,13 +196,33 @@ impl Engine {
                     self.cache.clear();
                 }
                 Ok(Step {
-                    work: done,
+                    work: done + sorted,
                     remaining: self.pending(&state),
                 })
             }
         };
         self.sweep(&mut state);
         result
+    }
+
+    /// docs/spec/storage/segments.md, Sorted
+    fn sort(&self, state: &mut State, budget: usize) -> Result<usize, Error> {
+        let left = state.live.drafting();
+        if state.stage != Stage::Open || left == 0 || budget == 0 {
+            return Ok(0);
+        }
+        match state.sort(budget as u64, self.options.filtered) {
+            Ok(sorted) => {
+                if sorted {
+                    self.publish(state);
+                }
+                Ok(usize::try_from(left - state.live.drafting()).unwrap_or(usize::MAX))
+            }
+            Err(error) => {
+                self.end(state);
+                Err(error.sorted())
+            }
+        }
     }
 
     /// docs/spec/storage/lifecycle.yaml, Asked
@@ -239,7 +261,12 @@ impl Engine {
         } else {
             0
         };
-        called + Self::owed(state) + u64::from(Self::clearing(state))
+        let drafting = if state.stage == Stage::Open {
+            state.live.drafting()
+        } else {
+            0
+        };
+        called + Self::owed(state) + u64::from(Self::clearing(state)) + drafting
     }
 
     pub(super) fn stored(state: &State) -> Stored {

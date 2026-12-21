@@ -162,7 +162,7 @@ commit, and a fresh memtable takes the next commits; reads search the fresh memt
 one, then the run. Each later commit then pays its share of sorting the sealed memtable into the run,
 the sort's work left spread over the bytes the fresh memtable may still take before it holds as many
 as the sealed one (as a commit's debt is paced, storage/maintenance.md, Debt), at least one entry, so
-no commit pays for the sort whole and the sort ends before the next is due. A sort that ends inside a commit lets that commit seal the next memtable. A version a reader pins holds the sealed memtable as it lies; the sort under way stays with the live log, and a seal makes nothing a share will lay. A sort merges the run's
+no commit pays for the sort whole and the sort ends before the next is due. A sort under way is work under way (storage/maintenance.md, Called): a step its fold and merges leave budget in spends the rest on the sort, so once commits stop, the idle steps that follow finish it and the run replaces the sealed memtable, and a commit after them pays its share of what is left. A sort that ends inside a commit lets that commit seal the next memtable. A version a reader pins holds the sealed memtable as it lies; the sort under way stays with the live log, and a seal makes nothing a share will lay. A sort merges the run's
 entries and the
 memtable's newest versions, the memtable's winning a key both hold, an entry its log's range
 deletions hide left out, a deletion of the memtable's left out where it hides nothing below the log

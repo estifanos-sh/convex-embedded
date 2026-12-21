@@ -3607,6 +3607,7 @@ fn subscribed(dir: &Path, n: usize) -> Result<Subscribed, String> {
     let mut deployment = entered(store, entropy, n)?;
     deployment.drain()?;
     deployment.moved()?;
+    maintained(&deployment.store)?;
     let whole = HEAP.thread().live;
     deployment.shed();
     let live = HEAP.thread().live - before;
@@ -3632,6 +3633,23 @@ fn subscribed(dir: &Path, n: usize) -> Result<Subscribed, String> {
     let [keys, versions, logged] = [0, 1, 2].map(|at| (written[at] - counted[at]) * 100 / per);
     let records = [keys, versions, logged, commits];
     Ok((live / per, harness, parts, memtable, records))
+}
+
+/// The steps the kernel's exchanges run once the wire is quiet, until one answers `Idle`
+/// (docs/spec/storage/maintenance.md, Unit).
+fn maintained(store: &EmbeddedStore) -> Result<(), String> {
+    let maintenance = store.maintenance();
+    loop {
+        let due = maintenance.due();
+        let owes = if due > 0 {
+            maintenance.step(due).map(|step| step.owes())
+        } else {
+            maintenance.idle()
+        };
+        if !owes.map_err(|error| error.to_string())? {
+            return Ok(());
+        }
+    }
 }
 
 /// What `n` held subscriptions keep through a schema change (docs/spec/storage/migration.md,

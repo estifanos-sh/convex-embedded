@@ -209,17 +209,13 @@ impl Mem {
         below: &mut Below<'_>,
     ) -> Result<(), Error> {
         let held = self.memtable.held();
-        if let Some(Sealed::Drafted(sealed, _, draft)) = &mut self.sealed {
+        if let Some(Sealed::Drafted(sealed, _, draft)) = &self.sealed {
             let room = sealed.held().saturating_sub(before) as u64;
             let part = held.saturating_sub(before) as u64;
             let budget = crate::engine::Engine::share(draft.left(), part, room).max(1);
-            let Some(sorted) =
-                draft.advance(sealed, self.sorted.as_deref(), &self.ranges, below, budget)?
-            else {
+            if !self.sort(budget, below)? {
                 return Ok(());
-            };
-            self.sorted = Some(Arc::new(sorted));
-            self.sealed = None;
+            }
         }
         let sorted = self.sorted.as_deref().map_or_default(Sorted::held);
         if self.sealed.is_some() || self.memtable.is_empty() || held < sorted {
@@ -230,6 +226,29 @@ impl Mem {
         let draft = Draft::new(&sealed, self.sorted.as_deref(), stamp);
         self.sealed = Some(Sealed::Drafted(sealed, pierced, Box::new(draft)));
         Ok(())
+    }
+
+    /// docs/spec/storage/segments.md, Sorted
+    pub(crate) fn sort(&mut self, budget: u64, below: &mut Below<'_>) -> Result<bool, Error> {
+        let Some(Sealed::Drafted(sealed, _, draft)) = &mut self.sealed else {
+            return Ok(false);
+        };
+        let Some(sorted) =
+            draft.advance(sealed, self.sorted.as_deref(), &self.ranges, below, budget)?
+        else {
+            return Ok(false);
+        };
+        self.sorted = Some(Arc::new(sorted));
+        self.sealed = None;
+        Ok(true)
+    }
+
+    /// docs/spec/storage/maintenance.md, Owed
+    pub(crate) fn drafting(&self) -> u64 {
+        match &self.sealed {
+            Some(Sealed::Drafted(_, _, draft)) => draft.left(),
+            Some(Sealed::Held(..)) | None => 0,
+        }
     }
 
     /// docs/spec/storage/segments.md, Sorted

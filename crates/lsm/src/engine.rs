@@ -324,6 +324,13 @@ impl State {
         let mut below = Below::new(frozen, &self.segments, filtered);
         self.live.settle(before, self.stamp, &mut below)
     }
+
+    /// docs/spec/storage/segments.md, Sorted
+    fn sort(&mut self, budget: u64, filtered: fn(&[u8]) -> bool) -> Result<bool, Error> {
+        let frozen = self.frozen.as_ref().map(|frozen| &frozen.mem);
+        let mut below = Below::new(frozen, &self.segments, filtered);
+        self.live.sort(budget, &mut below)
+    }
 }
 
 impl Engine {

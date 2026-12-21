@@ -66,7 +66,8 @@ with its receipt, schedules and push in one transaction.
 ## Called
 
 Only a log past its backlog, a close or a clear (storage/segments.md, Clear) calls for a fold; an idle wake
-never creates work, the counts of what commits and scans left dead do.
+never creates work, the counts of what commits and scans left dead do. The live log's sort under way is work
+under way too (storage/segments.md, Sorted), which no commit's debt counts.
 
 ## Zeros
 
