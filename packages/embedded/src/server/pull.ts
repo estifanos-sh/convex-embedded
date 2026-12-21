@@ -33,6 +33,7 @@ import { entryOf, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import type { Installation } from "./installation";
 import { Principal } from "./principal";
+import { Embedded } from "../schema/embedded";
 import { Relays } from "./relays";
 import type { Said } from "../../../../docs/spec/sync/contracts.yaml";
 import type { Envelope, Serves } from "../../../../docs/spec/sync/upgrade.yaml";
@@ -237,26 +238,26 @@ export class Pull {
     rows: readonly { table: string; rowId: string }[],
   ): Promise<{ looked: (string | null)[] }> {
     const principal = await Principal.open(ctx);
-    const held = await Promise.all(
+    // docs/spec/fields/lineage.yaml, Inline
+    const lineages = await Promise.all(
       rows.map(async ({ table, rowId }) => {
         const id = ctx.db.normalizeId(table, rowId);
-        return id !== null && (await ctx.db.get(id)) !== null;
+        const row = id === null ? null : await ctx.db.get(id);
+        return row === null ? null : (Embedded.decode(row).lineage ?? rowId);
       }),
     );
     if (principal === undefined) return { looked: rows.map(() => null) };
     const { component } = this.installation;
-    const lineages = await ctx.runQuery(component.fields.lineages, {
-      rows: rows.map(({ table, rowId }) => ({ table, id: rowId })),
-    });
     return {
       looked: await Promise.all(
-        rows.map(async ({ table, rowId }, at) => {
-          if (held[at] !== true) return null;
+        rows.map(async ({ table }, at) => {
+          const lineage = lineages[at] ?? null;
+          if (lineage === null) return null;
           const seated = await ctx.runQuery(component.keyrings.find, {
             principal: principal.name,
-            name: { table, row: rowId },
+            name: { table, row: lineage },
           });
-          return seated.length === 0 ? null : (lineages[at] ?? null);
+          return seated.length === 0 ? null : lineage;
         }),
       ),
     };

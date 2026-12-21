@@ -271,7 +271,9 @@ impl Core {
             && !request.internal
             && request.job.is_none()
             && self.handlers.as_ref().is_some_and(|handlers| {
-                handlers.replicated(&request.name) && !handlers.seals(&request.name, &request.args)
+                handlers.replicated(&request.name)
+                    && (matches!(ran.unready, Some(crate::handlers::Unready::Unheld))
+                        || !handlers.seals(&request.name, &request.args))
             })
     }
 

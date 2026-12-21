@@ -1012,14 +1012,15 @@ impl Handlers {
                 let shown = format!(
                     "mutation argument references a hosted {tables} id that is not disclosed locally"
                 );
-                // docs/spec/fields/sealed.yaml, Unkeyed
-                let sealed = match &args {
-                    Value::Object(object) => declared
-                        .sealed
-                        .iter()
-                        .any(|arg| object.get(&arg.name).is_some()),
-                    _ => false,
-                };
+                // docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/mutations/online.yaml, Unheld
+                let sealed = declared
+                    .sealed
+                    .iter()
+                    .any(|arg| args.get(&arg.name).is_some())
+                    && !cx
+                        .sealer
+                        .keyless_arguments(store, &declared.sealed, &args)
+                        .map_err(Refused::from)?;
                 return Err(Refused {
                     fault: authored(StorageError::Unheld(shown)),
                     unready: Some(if sealed {

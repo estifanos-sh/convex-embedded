@@ -1563,7 +1563,73 @@ impl Sealer {
         let Some(row) = named(store, &argument.table, row).map_err(Failure::from)? else {
             return Ok(false);
         };
+        // docs/spec/fields/lineage.yaml, Pair
+        let row = match RowId::decode(&row) {
+            Some(id @ RowId::Hosted { .. }) => store
+                .id()
+                .lineage(&argument.table, id)
+                .map_err(Failure::from)?,
+            _ => row,
+        };
         self.keyless_row(store, (&argument.table, &row))
+    }
+
+    /// docs/spec/mutations/online.yaml, Unheld; docs/spec/fields/sealed.yaml, Unkeyed, Looked
+    pub(crate) fn keyless_arguments(
+        &mut self,
+        store: &storage::Step<'_>,
+        sealed: &[crate::handlers::SealedArg],
+        args: &Value,
+    ) -> Result<bool, Unsealed> {
+        let Value::Object(object) = args else {
+            return Ok(false);
+        };
+        for arg in sealed {
+            if object.get(&arg.name).is_none() {
+                continue;
+            }
+            let (table, placed) = match &arg.veil {
+                crate::handlers::Veil::Field(table, field) => {
+                    let Some(declared) = self
+                        .fields
+                        .get(table)
+                        .and_then(|fields| fields.iter().find(|held| held.name == *field))
+                    else {
+                        return Ok(false);
+                    };
+                    (declared.table.clone(), (table.clone(), field.clone()))
+                }
+                crate::handlers::Veil::Argument {
+                    table: Some(table),
+                    place,
+                    ..
+                } => (table.clone(), place.clone()),
+                crate::handlers::Veil::Argument { table: None, .. } => return Ok(false),
+            };
+            let Some(row) = object.get(&arg.audience).and_then(Value::as_str) else {
+                return Ok(false);
+            };
+            let known = match RowId::decode(row) {
+                Some(id @ RowId::Hosted { .. }) => {
+                    !matches!(
+                        store.id().resolve(&table, id).map_err(Failure::from)?,
+                        storage::Locus::Unbound { .. }
+                    ) || store.id().lineage(&table, id).map_err(Failure::from)? != row
+                }
+                Some(_) => true,
+                None => false,
+            };
+            let argument = kept::Argument {
+                name: arg.name.clone(),
+                audience: Some(row.to_owned()),
+                table,
+                placed,
+            };
+            if !known || !self.keyless_argument(store, &argument)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// docs/spec/fields/sealed.yaml, Audience, Unkeyed
