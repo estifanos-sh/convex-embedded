@@ -478,9 +478,10 @@ export const lock = replicated.internalMutation({
 });
 
 /**
- * `count` top-level paragraphs after the last block of `page`, the `at`th keyed `<prefix><at>` and
- * holding `text` with its number: the scale harness's bulk seed of a long page, `count` sized by
- * its caller to stay inside Convex's per-transaction write limits.
+ * `count` paragraphs after the last block of `page` under the block keyed `under` (the top level
+ * when absent), the `at`th keyed `<prefix><at>` and holding `text` with its number: the scale
+ * harness's bulk seed of a long page or of one block's children, `count` sized by its caller to
+ * stay inside Convex's per-transaction write limits.
  */
 export const appended = replicated.internalMutation({
   args: {
@@ -489,23 +490,36 @@ export const appended = replicated.internalMutation({
     count: v.number(),
     prefix: v.string(),
     text: v.string(),
+    under: v.optional(v.string()),
   },
   returns: v.null(),
-  handler: async (ctx, { page, from, count, prefix, text }) => {
+  handler: async (ctx, { page, from, count, prefix, text, under }) => {
     const held = await ctx.db.get(page);
     if (held === null) return null;
-    const last = await ctx.db
-      .query("blocks")
-      .withIndex("by_page_and_parent_and_order", (q) => q.eq("page", page).eq("parent", undefined))
-      .order("desc")
-      .first();
-    let order = last?.order ?? null;
+    const parent =
+      under === undefined
+        ? undefined
+        : (
+            await ctx.db
+              .query("blocks")
+              .withIndex("by_key", (q) => q.eq("key", under))
+              .unique()
+          )?._id;
+    let order =
+      (
+        await ctx.db
+          .query("blocks")
+          .withIndex("by_page_and_parent_and_order", (q) => q.eq("page", page).eq("parent", parent))
+          .order("desc")
+          .first()
+      )?.order ?? null;
     for (let at = from; at < from + count; at++) {
       order = between(order, null);
       const typed = `Paragraph ${at}: ${text}`;
       await ctx.db.insert("blocks", {
         space: held.space,
         page,
+        parent,
         order,
         key: `${prefix}${at}`,
         type: "paragraph",

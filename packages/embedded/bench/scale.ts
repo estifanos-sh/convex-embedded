@@ -26,6 +26,8 @@
 //                           transaction, rather than a create or insert a call
 //   --devices 5,50          devices holding one space while another writes
 //   --web 300,3000          pages in a space the web demo shows, scrolls and adds to
+//   --absorb 4000           children of a block `blocks:merge` moves into its sibling, beside
+//                           plain Convex's same walk (`plain:absorb`)
 //   --samples 50            creates, keystrokes and remote changes measured a size
 //   --out target/bench/scale  where the report goes
 import { spawn, type ChildProcess } from "node:child_process";
@@ -78,6 +80,7 @@ const { values } = parseArgs({
     bulk: { type: "boolean", default: false },
     devices: { type: "string", default: "5,50" },
     web: { type: "string", default: "300,3000" },
+    absorb: { type: "string", default: "4000" },
     samples: { type: "string", default: "50" },
     keep: { type: "boolean", default: false },
     out: { type: "string", default: "target/bench/scale" },
@@ -87,7 +90,8 @@ const { values } = parseArgs({
 const OUT = join(ROOT, values.out);
 const sizes = (list: string): number[] => list.split(",").map(Number);
 const axes = new Set(values.axes.split(","));
-if (values.axes === "pages,blocks,history,spaces,devices") axes.add("web");
+if (values.axes === "pages,blocks,history,spaces,devices")
+  for (const axis of ["web", "absorb"]) axes.add(axis);
 const SAMPLES = Number(values.samples);
 /** `SPLIT=1`: the pages axis holds pages:list as `usePaginatedQuery` does, split when it grows. */
 const SPLITTING = process.env.SPLIT === "1";
@@ -346,6 +350,33 @@ export const list = query({
       )
       .order("desc")
       .paginate(paginationOpts);
+  },
+});
+
+// blocks.ts's absorb as plain Convex runs it: \`block\`'s children follow \`into\`'s own, one patch
+// of their plain \`parent\` and \`order\` a child, and \`block\` leaves the page.
+export const absorb = mutation({
+  args: { block: v.string(), into: v.string() },
+  handler: async (ctx, { block: taken, into: kept }) => {
+    const named = (key: string) =>
+      ctx.db.query("blocks").withIndex("by_key", (q) => q.eq("key", key)).unique();
+    const [block, into] = [await named(taken), await named(kept)];
+    if (block === null || into === null) throw new Error("NOT_FOUND");
+    await member(ctx, block.space, "editor");
+    const level = (parent: typeof block._id) =>
+      ctx.db
+        .query("blocks")
+        .withIndex("by_page_and_parent_and_order", (q) =>
+          q.eq("page", block.page).eq("parent", parent),
+        );
+    const left = await level(block._id).collect();
+    let low = (await level(into._id).order("desc").first())?.order ?? null;
+    for (const child of left) {
+      low = between(low, null);
+      await ctx.db.patch(child._id, { parent: into._id, order: low });
+    }
+    await ctx.db.delete(block._id);
+    return null;
   },
 });
 `,
@@ -1465,6 +1496,24 @@ const paragraph = (at: number): string =>
 /** Blocks one `samples:appended` transaction writes. */
 const APPENDED = 500;
 
+/** `count` paragraphs keyed `<prefix><from>` on, through the internal `samples:appended`. */
+const appended = async (args: {
+  page: string;
+  from: number;
+  count: number;
+  prefix: string;
+  text: string;
+  under?: string;
+}): Promise<void> => {
+  const answer = await fetch(`${backend.url}/api/mutation`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Convex ${backend.key}` },
+    body: JSON.stringify({ path: "samples:appended", args, format: "json" }),
+  });
+  const body = record(await answer.json());
+  if (body?.status !== "success") throw new Error(`samples:appended: ${JSON.stringify(body)}`);
+};
+
 /**
  * One page of `size` blocks: opening it, scrolling it 64 blocks a page, another writer's edit shown,
  * typing, inserting at its end and pasting into it.
@@ -1481,25 +1530,14 @@ const blocksAxis = async (size: number): Promise<void> => {
   const keys: string[] = [];
   const bulk = values.bulk ? Math.max(0, size - SAMPLES) : 0;
   const prefix = `${crypto.randomUUID()}-`;
-  for (let at = 0; at < bulk; at += APPENDED) {
-    const answer = await fetch(`${backend.url}/api/mutation`, {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Convex ${backend.key}` },
-      body: JSON.stringify({
-        path: "samples:appended",
-        args: {
-          page,
-          from: at,
-          count: Math.min(APPENDED, bulk - at),
-          prefix,
-          text: "the quick brown fox jumps over the lazy dog ".repeat(4),
-        },
-        format: "json",
-      }),
+  for (let at = 0; at < bulk; at += APPENDED)
+    await appended({
+      page,
+      from: at,
+      count: Math.min(APPENDED, bulk - at),
+      prefix,
+      text: "the quick brown fox jumps over the lazy dog ".repeat(4),
     });
-    const body = record(await answer.json());
-    if (body?.status !== "success") throw new Error(`samples:appended: ${JSON.stringify(body)}`);
-  }
   for (let at = 0; at < bulk; at++) keys.push(`${prefix}${at}`);
   after = keys.at(-1) ?? null;
   await timed(`blocks ${size} seed`, async () => {
@@ -2548,6 +2586,108 @@ const heapAxis = async (size: number): Promise<void> => {
   await reader.ask("release");
 };
 
+/** Each absorb size's merge: refused, with Convex's message, or applied. */
+const absorbed: { size: number; refused: string | undefined }[] = [];
+
+/**
+ * A block with `size` children merged into its sibling by `blocks:merge`, one write a child, and
+ * the same walk as plain Convex runs it (`plain:absorb`) over a page seeded alike. Red where the
+ * merge is refused: a merge inside Convex's per-transaction limits (1 s of execution among them)
+ * applies, as plain Convex's does; the rows are read from the function log ({@link absorbedRows}).
+ */
+const absorbAxis = async (size: number): Promise<void> => {
+  const owner = await writing();
+  const seeded = async (title: string): Promise<{ kept: string; taken: string }> => {
+    const id = await space(owner, `${title} ${size}`);
+    const page = text(
+      await hosted.mutation("pages:create", { space: id, parent: null, after: null, title }),
+    );
+    if (page === undefined) throw new Error("no page");
+    const [kept, taken] = [crypto.randomUUID(), crypto.randomUUID()];
+    for (const [key, after] of [
+      [kept, null],
+      [taken, kept],
+    ] as const)
+      await hosted.mutation("blocks:insert", {
+        space: id,
+        page,
+        parent: null,
+        after,
+        key,
+        type: "paragraph",
+        props: {},
+        text: key,
+      });
+    const prefix = `${crypto.randomUUID()}-`;
+    for (let at = 0; at < size; at += APPENDED)
+      await appended({
+        page,
+        from: at,
+        count: Math.min(APPENDED, size - at),
+        prefix,
+        text: "child",
+        under: taken,
+      });
+    return { kept, taken };
+  };
+  const [demo, plain] = [await seeded("Absorb"), await seeded("Plain absorb")];
+  let refused: string | undefined;
+  await timed(`absorb ${size}`, async () => {
+    try {
+      await hosted.mutation("blocks:merge", { block: demo.taken, into: demo.kept });
+    } catch (error) {
+      refused = String(error).replace(/\s+/g, " ").slice(0, 300);
+    }
+  });
+  await timed(`absorb ${size} plain`, () =>
+    hosted.mutation("plain:absorb", { block: plain.taken, into: plain.kept }),
+  );
+  absorbed.push({ size, refused });
+};
+
+/** Each absorb size's row: each side's user time a child and documents read, from `events`. */
+const absorbedRows = (events: readonly Record<string, unknown>[]): void => {
+  for (const { size, refused } of absorbed) {
+    const run = (window: string, name: string) => {
+      const found = windows.find((one) => one.name === window);
+      const event = events.find(
+        (each) =>
+          text(each.identifier) === name &&
+          typeof each.timestamp === "number" &&
+          found !== undefined &&
+          found.first <= each.timestamp &&
+          each.timestamp <= found.last + 5,
+      );
+      const usage = record(event?.usageStats);
+      return {
+        user: Number(event?.userExecutionTime),
+        reads: Number(usage?.databaseReadDocuments),
+      };
+    };
+    const [merge, plain] = [
+      run(`absorb ${size}`, "blocks:merge"),
+      run(`absorb ${size} plain`, "plain:absorb"),
+    ];
+    const perChild = (seconds: number): number => Math.round((seconds * 1e6) / size) / 1000;
+    report({
+      axis: "absorb",
+      size,
+      operation: "blocks:merge inside Convex's 1 s, beside plain Convex's walk",
+      counted: {
+        userMsPerChild: perChild(merge.user),
+        plainUserMsPerChild: perChild(plain.user),
+        docsRead: merge.reads,
+        plainDocsRead: plain.reads,
+      },
+      ...(refused === undefined
+        ? {}
+        : {
+            red: `refused after ${merge.user} s of user time and ${merge.reads} reads (${refused}), where plain Convex's walk ran in ${plain.user} s`,
+          }),
+    });
+  }
+};
+
 const AXES: Record<string, [string, (size: number) => Promise<void>]> = {
   heap: [process.env.HEAP ?? "1000,10000", heapAxis],
   fresh: [process.env.FRESH ?? "20", freshAxis],
@@ -2557,6 +2697,7 @@ const AXES: Record<string, [string, (size: number) => Promise<void>]> = {
   spaces: [values.spaces, spacesAxis],
   devices: [values.devices, devicesAxis],
   web: [values.web, webAxis],
+  absorb: [values.absorb, absorbAxis],
 };
 
 try {
@@ -2605,6 +2746,7 @@ try {
     });
   stampedRows(completions);
   grownRows(completions);
+  absorbedRows(completions);
   for (const [row, { window, units }] of counting) {
     const found = windows.find((one) => one.name === window);
     if (found === undefined) continue;
