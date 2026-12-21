@@ -1926,5 +1926,59 @@
     "entropy": 188,
     "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "a host's stop answered a laid call EMBEDDED_OFFLINE, gated on its provider's admission (crates/kernel/src/calls.rs, arrive) or forwarded at or past its barrier with no deployment configured (crates/kernel/src/hosted.rs, send_deferred, unsent), while it stayed laid or the deployment already held it, so a refused promise's mutation applied; a laid call now waits on unanswered across a stop, as Convex's client keeps a mutation pending offline (docs/spec/runtime/kernel.yaml, Admitted; docs/spec/mutations/online.yaml, Offline)"
+  },
+  {
+    "side": "oracle",
+    "class": "online | device # shows no page # once the world is quiet",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 0,
+        "other": true
+      },
+      {
+        "op": "sample",
+        "at": 0
+      },
+      {
+        "op": "backup",
+        "at": 0
+      },
+      {
+        "op": "rewind",
+        "at": 0,
+        "late": true
+      }
+    ],
+    "entropy": 142,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a sample page device 0 made signed in as another account answers its view NOT_FOUND once the world is quiet ([reauth 0 other, sample 0, quiet] alone does too); the excuse 615ab0381 narrowed had skipped every page whose maker stood in another partition; cause not yet traced"
+  },
+  {
+    "side": "oracle",
+    "class": "online | device # shows no page # once the world is quiet",
+    "steps": [
+      {
+        "op": "sample",
+        "at": 0
+      },
+      {
+        "op": "backup",
+        "at": 2
+      },
+      {
+        "op": "reauth",
+        "at": 0,
+        "other": true
+      },
+      {
+        "op": "rewind",
+        "at": 2,
+        "late": true
+      }
+    ],
+    "entropy": 184,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "device 0 signed in as another account views the sample page it made as its own, which that account cannot reach, so the deployment's NOT_FOUND is Convex's answer and the check that it shows the page is the oracle's to narrow (docs/spec/sync/auth/partitions.yaml, Unpushed)"
   }
 ]
