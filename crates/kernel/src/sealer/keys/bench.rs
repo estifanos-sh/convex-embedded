@@ -109,8 +109,8 @@ impl Bench {
     }
 
     /// docs/spec/sync/sealer.yaml, Needed
-    pub fn attached(&mut self) {
-        self.keys.attached();
+    pub fn restarted(&mut self) -> bool {
+        self.answer(vec![remote::KeyringAnswer::Restarted])
     }
 
     /// docs/spec/fields/sealed.yaml, Audience

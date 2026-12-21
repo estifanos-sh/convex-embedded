@@ -439,6 +439,14 @@ impl Session {
         matches!(self.link, Link::Open { .. })
     }
 
+    /// docs/spec/sync/remote.yaml, Keyrings
+    pub(crate) const fn socket(&self) -> Option<OpId> {
+        match self.link {
+            Link::Open { socket, .. } | Link::Dialed { socket, .. } => Some(socket),
+            Link::Token { .. } | Link::Down(_) | Link::Ended => None,
+        }
+    }
+
     /// docs/spec/sync/remote.yaml, Linked
     pub(crate) const fn linked(&self) -> bool {
         matches!(self.link, Link::Open { .. } | Link::Dialed { .. })

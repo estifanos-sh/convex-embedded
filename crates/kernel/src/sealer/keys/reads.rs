@@ -161,7 +161,7 @@ impl Keys {
     }
 
     /// docs/spec/sync/sealer.yaml, Needed
-    pub(crate) fn attached(&mut self) {
+    pub(super) fn restarted(&mut self) {
         if !self.audiences.values().any(|held| held.need == Need::Read) {
             return;
         }
@@ -173,7 +173,7 @@ impl Keys {
     }
 
     /// docs/spec/sync/sealer.yaml, Needed
-    pub(super) fn answered_in_session(&mut self, root: &Digest) {
+    pub(super) fn answered_in_session(&mut self, root: &Digest) -> bool {
         if let Some(name) = self.roots.get(root)
             && self
                 .audiences
@@ -181,8 +181,9 @@ impl Keys {
                 .is_some_and(|held| held.needed() && held.root() == Some(*root))
             && let Some(seated) = self.audiences.get_mut(name)
         {
-            seated.need = Need::Read;
+            return std::mem::replace(&mut seated.need, Need::Read) != Need::Read;
         }
+        false
     }
 
     /// docs/spec/sync/sealer.yaml, Asked
@@ -432,6 +433,7 @@ impl Keys {
                     moved |= self.append_answered(id, result.as_ref());
                 }
                 remote::KeyringAnswer::Unanswered { id } => moved |= self.unanswered(id),
+                remote::KeyringAnswer::Restarted => self.restarted(),
                 remote::KeyringAnswer::Read {
                     key,
                     result: Err(refusal),
@@ -626,16 +628,14 @@ impl Keys {
                     return true;
                 }
                 // docs/spec/sync/keys.yaml, Appended; docs/spec/sync/peers.yaml, Room
-                if kind == "entries" {
-                    self.answered_in_session(&root);
-                }
+                let read = kind == "entries" && self.answered_in_session(&root);
                 let removed = kind == "entries"
                     && refusal
                         .removed
                         .as_ref()
                         .is_some_and(|removed| self.entries_answered(root, removed));
                 let Some(audience) = self.audience(&root) else {
-                    return removed;
+                    return removed || read;
                 };
                 audience.failed = true;
                 if !audience.wrap.answered() {

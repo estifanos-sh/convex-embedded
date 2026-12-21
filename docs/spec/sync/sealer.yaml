@@ -151,8 +151,10 @@ Needed:
     audiences its session's answers name, never every one the store holds (principles.Cost).
     Online, a run sealing or writing keyless to a needed audience waits until that audience's
     entries read has answered its current root whole, every entry through the length the answer
-    names verified and none refused, since the session's identity read last answered, an event
-    its answer ends (fields/sealed.yaml, Unkeyed), unless this device signed its root and holds the
+    names verified and none refused, since the last restart the driver kept (sync/remote.yaml,
+    Keyrings): the socket or identity it came over ending, an event its answer over the next one
+    ends (fields/sealed.yaml, Unkeyed); a succession that seats the audience's next root is read
+    afresh too (sync/keys.yaml, Succeeded), unless this device signed its root and holds the
     whole log (sync/keys.yaml, Hosted), so no device seals to a member a log it stopped reading has
     since removed; offline it seals against the kept log. Online is the host's network state as the
     core was last told it (sync/remote.yaml, Retried), never that a client runs: a core opened

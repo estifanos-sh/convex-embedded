@@ -12,12 +12,13 @@ use super::{Account, Deployment, TABLE, copied, encoded, fail, number};
 use kernel::Sealing;
 
 /// What the cases counted, each 0 or 1. The faults: an online seal made while the answer of its
-/// audience's log stopped short of the length it named; one made after the session attached again
-/// and before that session's answer; a keyless write let through online before its audience's
-/// answer. The controls: each waited first, and went once the whole answer came.
+/// audience's log stopped short of the length it named; one made after the session's socket or
+/// identity ended and before the next one's answer; one left waiting on an answer taken after that
+/// end; a keyless write let through online before its audience's answer. The controls: each waited first, and went once the whole answer came.
 struct Needed {
     gapped: u64,
     stale: u64,
+    joined: u64,
     unkeyed: u64,
     controls: [bool; 5],
 }
@@ -83,10 +84,15 @@ fn needed(seed: Digest) -> Result<Needed, String> {
     let mut device = Sealing::load(&vaulted.owner.seed, "owner", copied(&vaulted.held))?;
     waits(&mut device, "attached");
     vaulted.deployment.served(&mut device);
-    device.attached();
+    device.restarted();
     let stale = !waits(&mut device, "attached");
     vaulted.deployment.served(&mut device);
     let again = !waits(&mut device, "attached");
+    let mut device = Sealing::load(&vaulted.owner.seed, "owner", copied(&vaulted.held))?;
+    waits(&mut device, "attached");
+    device.restarted();
+    vaulted.deployment.served(&mut device);
+    let joined = waits(&mut device, "attached");
 
     let mut entropy = Entropy::new([seed[0] ^ 2; 32]);
     let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
@@ -100,6 +106,7 @@ fn needed(seed: Digest) -> Result<Needed, String> {
     Ok(Needed {
         gapped: u64::from(gapped),
         stale: u64::from(stale),
+        joined: u64::from(joined),
         unkeyed: u64::from(unkeyed),
         controls: [asked, whole, read, again, plain],
     })
@@ -107,7 +114,7 @@ fn needed(seed: Digest) -> Result<Needed, String> {
 
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let at = needed([90; 32])?;
-    let faults = at.gapped + at.stale + at.unkeyed;
+    let faults = at.gapped + at.stale + at.joined + at.unkeyed;
     let held = faults == 0 && at.controls.iter().all(|control| *control);
     lines.push(super::super::gate(
         "sealer: an online sealed call before its audience is read whole in the session",
@@ -120,8 +127,8 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     ));
     let [asked, whole, read, again, plain] = at.controls.map(u64::from);
     lines.push(format!(
-        "sealer: needed audiences: sealed though its log's answer stopped short {}, after the session attached again before its answer {}, a keyless write let through before its answer {}; waited first {asked}, sealed once read whole {whole}, sealed once read {read}, sealed once read again {again}, keyless once read {plain}",
-        at.gapped, at.stale, at.unkeyed,
+        "sealer: needed audiences: sealed though its log's answer stopped short {}, after its socket or identity ended before the next answer {}, waiting on an answer taken after that end {}, a keyless write let through before its answer {}; waited first {asked}, sealed once read whole {whole}, sealed once read {read}, sealed once read again {again}, keyless once read {plain}",
+        at.gapped, at.stale, at.joined, at.unkeyed,
     ));
     Ok(held)
 }

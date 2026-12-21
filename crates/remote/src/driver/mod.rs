@@ -1579,6 +1579,7 @@ impl RemoteDriver {
         self.pause();
         self.session.base.pause();
         self.reader = call;
+        self.keyrings.restarted();
         for replaced in self.session.authenticate(call, provider)? {
             self.answer(replaced, Err(RemoteError::Closed));
         }
@@ -1677,6 +1678,7 @@ impl RemoteDriver {
         self.hosted.ended(&mut self.session);
         let mut sent = self.session.ops.keyrings();
         sent.extend(self.session.borne.ended());
+        self.keyrings.restarted();
         self.keyrings.ended(sent);
         let mismatched =
             matches!(&ended, Err(exit) if matches!(exit.ending, crate::Halt::Mismatch(_)));
@@ -2270,6 +2272,7 @@ impl RemoteDriver {
 
     fn flush(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         let mismatched = self.session.ops.mismatched;
+        self.keyrings.linked(self.session.socket());
         if !mismatched && !self.authenticating() {
             self.directory.turn(&mut self.session)?;
             self.keyrings.turn(&mut self.session)?;

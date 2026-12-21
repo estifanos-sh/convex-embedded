@@ -112,7 +112,7 @@ impl Unsent {
             let (id, kept) = match answer {
                 KeyringAnswer::Appended { id, result } => (id, result.is_ok()),
                 KeyringAnswer::Unanswered { id } => (id, false),
-                KeyringAnswer::Read { .. } => continue,
+                KeyringAnswer::Read { .. } | KeyringAnswer::Restarted => continue,
             };
             if let Some((record, bytes)) = self.sending.remove(id) {
                 if kept {

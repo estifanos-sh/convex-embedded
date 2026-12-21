@@ -472,9 +472,7 @@ impl Keys {
         }
         let moved = named || kept > 0 || stopped || (stalled && ring.behind <= ring.length());
         let named = ring.name().cloned();
-        if whole {
-            self.answered_in_session(&root);
-        }
+        let moved = whole && self.answered_in_session(&root) || moved;
         let Some(Name::Account { user }) = named else {
             return moved;
         };

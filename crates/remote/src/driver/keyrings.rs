@@ -6,7 +6,7 @@ use crate::RemoteResult;
 use crate::config::RemoteFunction;
 use crate::sync::{FunctionResult, SubscriberId, Value};
 
-use super::ops::Waiter;
+use super::ops::{OpId, Waiter};
 use super::session::Session;
 
 /// docs/spec/sync/remote.yaml, Keyrings
@@ -39,6 +39,8 @@ pub enum KeyringAnswer {
     },
     /// docs/spec/sync/remote.yaml, Ended
     Unanswered { id: u64 },
+    /// docs/spec/sync/remote.yaml, Keyrings; docs/spec/sync/sealer.yaml, Needed
+    Restarted,
 }
 
 /// docs/spec/sync/keys.yaml, Unlocked, Appended
@@ -144,6 +146,7 @@ pub(crate) struct Keyrings {
     gone: Vec<SubscriberId>,
     appends: Vec<KeyringAppend>,
     answers: Vec<KeyringAnswer>,
+    socket: Option<OpId>,
 }
 
 fn result(result: &FunctionResult) -> Result<Value, KeyringRefusal> {
@@ -198,6 +201,24 @@ impl Keyrings {
         }
         self.appends.extend(appends);
         true
+    }
+
+    /// docs/spec/sync/remote.yaml, Keyrings; docs/spec/sync/sealer.yaml, Needed
+    pub(crate) fn linked(&mut self, socket: Option<OpId>) {
+        if self.socket.is_some() && self.socket != socket {
+            self.restarted();
+        }
+        self.socket = socket;
+    }
+
+    /// docs/spec/sync/remote.yaml, Keyrings; docs/spec/sync/sealer.yaml, Needed
+    pub(crate) fn restarted(&mut self) {
+        self.socket = None;
+        for held in self.reads.values_mut() {
+            self.gone.extend(held.id.take());
+            held.taken = None;
+        }
+        self.answers.push(KeyringAnswer::Restarted);
     }
 
     /// docs/spec/sync/remote.yaml, Keyrings

@@ -383,8 +383,12 @@ Keyrings:
     The keyring reads the core wants held are subscribed by key at the next turn: one it no longer
     names is dropped, and one whose arguments moved subscribed afresh. Each answer and each signed
     append's answer is kept until the core takes them, and a refusal carries the code its
-    `ConvexError` data names, so the keys answer it typed.
-  from: [sync/keys.Held, principles.Typed]
+    `ConvexError` data names, so the keys answer it typed. When the socket the answers came over
+    closes, or the session's identity is replaced or the session ends, the driver keeps a restart
+    after every answer it kept and subscribes each read afresh, so the core takes the restart
+    before any answer of the next socket or identity and every read is answered again over it,
+    even one whose result did not change (sync/sealer.yaml, Needed).
+  from: [sync/keys.Held, sync/sealer.Needed, principles.Typed, principles.Events]
 
 Listed:
   rule: >-
