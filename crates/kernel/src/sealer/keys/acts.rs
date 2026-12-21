@@ -516,7 +516,11 @@ impl Keys {
             .map(|account| account.root)
             .filter(|_| self.unlocked())
         else {
-            return Err(unknown());
+            // docs/spec/sync/keys.yaml, Unlocked
+            return Err(match self.stated() {
+                None => Moved::Waits,
+                Some(_) => unknown(),
+            });
         };
         if !request.names(&own) {
             return Err(refused(
