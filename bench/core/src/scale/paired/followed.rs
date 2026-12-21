@@ -15,6 +15,11 @@
 //! with the second row's capabilities forged, the shared read answers: that row refused alone and
 //! its sibling answered (fields/feeds.yaml, `CapabilityRefused`).
 //!
+//! Bob types into his block of the shared page both hold open: his follow, under the capability his
+//! page handed before the write, answers `renew` and asks again under the page's later one, whose
+//! answer carries the block's state. Gated: a field answered `renew`, a follow added after it
+//! answered state, and Alice's view shows the text (fields/feeds.yaml, Renewed).
+//!
 //! Alice holds one list page of the pages the deployment seeded, in two parts. The whole-page part,
 //! at 300 and 1000 rows, writes every title as it stands in one turn: once every row holds a write
 //! the device opens the page again and its first follow asks every row's title whole in one
@@ -507,6 +512,98 @@ fn forged(pack: &str, program: &str, dir: &Path) -> Result<[usize; 3], String> {
     ran
 }
 
+/// Bob types into his block of the shared page both members hold open. Its fold writes the block's
+/// row, so his page runs again and hands a later capability while his follow of the block, under
+/// the one it went with, answers `renew`; he asks again under the later one, and that answer
+/// carries the block's state (fields/feeds.yaml, Renewed). Over Bob's frames: the fields his
+/// follows answered `renew`, the follows he added after the first, and their answers carrying
+/// state; and whether Alice's view of the page shows his text.
+fn renewed(pack: &str, program: &str, dir: &Path) -> Result<([usize; 3], bool), String> {
+    let (mut world, space, blocks) = super::spaced::space(pack, program, &dir.join("renewed"), 0)?;
+    let ran = (|| -> Result<([usize; 3], bool), String> {
+        let page = super::spaced::within(&mut world.socket, "pages", "space", &space)?;
+        world.socket.heard = Some(Vec::new());
+        world.socket.hearing = Some(super::spaced::BOB);
+        let [_, block] = &blocks;
+        world.call(
+            1,
+            CallKind::Mutation,
+            "blocks:type",
+            &typing(&space, block, "", "renewed"),
+        )?;
+        world.settle()?;
+        let counted = renewals(world.socket.heard.as_deref().unwrap_or_default());
+        let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", Value::Null)]);
+        let shown = world.call(
+            0,
+            CallKind::Query,
+            "pages:blocks",
+            &object(&[
+                ("id", page),
+                ("parent", Value::Null),
+                ("paginationOpts", opts),
+            ]),
+        )?;
+        let landed = shown
+            .get("page")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|row| {
+                row.get("key") == Some(block)
+                    && row.get("text").and_then(Value::as_str) == Some("renewed")
+            });
+        Ok((counted, landed))
+    })();
+    world.socket.close();
+    ran
+}
+
+/// Over `heard`, the fields `follow` answers named `renew`, the `follow` reads added after the
+/// first such answer, and those reads' answers carrying a field's state.
+fn renewals(heard: &[String]) -> [usize; 3] {
+    let mut follows = BTreeSet::new();
+    let mut after = BTreeSet::new();
+    let (mut renews, mut asked, mut carried) = (0, 0, 0);
+    for text in heard {
+        let Ok(frame) = serde_json::from_str::<serde_json::Value>(text) else {
+            continue;
+        };
+        for change in frame["modifications"].as_array().into_iter().flatten() {
+            let Some(query) = change["queryId"].as_u64() else {
+                continue;
+            };
+            match change["type"].as_str() {
+                Some("Add") if change["args"][0]["request"]["kind"] == "follow" => {
+                    follows.insert(query);
+                    if renews > 0 {
+                        after.insert(query);
+                        asked += 1;
+                    }
+                }
+                Some("QueryUpdated") if follows.contains(&query) => {
+                    for field in change["value"]["follow"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .flat_map(|row| row.as_array().into_iter().flatten())
+                    {
+                        match field["kind"].as_str() {
+                            Some("renew") => renews += 1,
+                            Some("started" | "followed") if after.contains(&query) => {
+                                carried += 1;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    [renews, asked, carried]
+}
+
 /// Over `heard`, the `follow` reads failed whole, their rows refused alone, and the rows answered
 /// in an answer that refused another.
 fn answered(heard: &[String]) -> [usize; 3] {
@@ -588,6 +685,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             counted,
             shared(pack, program, &dir)?,
             forged(pack, program, &dir)?,
+            renewed(pack, program, &dir)?,
             WHOLE
                 .iter()
                 .map(|n| (*n, true))
@@ -597,13 +695,14 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         ))
     });
     std::fs::remove_dir_all(&dir).ok();
-    let (counted, edited, [failed, refused, beside], steps) = match outcome {
-        Ok(counted) => counted,
-        Err(error) => {
-            eprintln!("RED followed: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let (counted, edited, [failed, refused, beside], ([renews, asked, carried], landed), steps) =
+        match outcome {
+            Ok(counted) => counted,
+            Err(error) => {
+                eprintln!("RED followed: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
     let total = |open: &Open| open.len();
     let rows = |open: &Open| named(open).len();
     for (created, open) in &counted {
@@ -625,6 +724,11 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         serde_json::json!({ "forged": "the shared follow's second row", "follows failed whole": failed, "rows refused alone": refused, "rows answered beside a refused one": beside })
     );
     let alone = failed == 0 && refused >= 1 && beside >= 1;
+    println!(
+        "followed {}",
+        serde_json::json!({ "typed": "bob's block of the page both hold", "fields answered renew": renews, "follows asked after a renew": asked, "their answers carrying state": carried, "alice shows bob's text": landed })
+    );
+    let renewal = renews >= 1 && asked >= 1 && carried >= 1 && landed;
     for step in &steps {
         println!(
             "followed {}",
@@ -651,16 +755,16 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
                 && many.read * few.paged.max(1) <= 2 * few.read * many.paged.max(1)
         })
     });
-    let pass = steady && reopened && single && alone && whole && linear;
+    let pass = steady && reopened && single && alone && renewal && whole && linear;
     println!(
         "gate {}",
-        serde_json::json!({ "gate": "the follow reads a device holds open track the rows its held queries return, not the rows it created, a reopened device follows none of the rows its lists return, a re-followed row leaves its page's read, one row's refused capability refuses that row alone, a page's first follow answers every row of a page whose every title was written in bounded steps of one crossing each whose work a row stays within 2x from 300 to 1000 rows, a follow's work a write stays within 2x from 300 to 3000 rows, and a retitle's follow documents read keep within 2x their ratio to the documents the page query's own rerun reads (sync/driver.yaml, Follow; fields/feeds.yaml, CapabilityRefused)", "pass": pass })
+        serde_json::json!({ "gate": "the follow reads a device holds open track the rows its held queries return, not the rows it created, a reopened device follows none of the rows its lists return, a re-followed row leaves its page's read, one row's refused capability refuses that row alone, a follow a write renewed asks again under the page's later capability and lands the write, a page's first follow answers every row of a page whose every title was written in bounded steps of one crossing each whose work a row stays within 2x from 300 to 1000 rows, a follow's work a write stays within 2x from 300 to 3000 rows, and a retitle's follow documents read keep within 2x their ratio to the documents the page query's own rerun reads (sync/driver.yaml, Follow; fields/feeds.yaml, CapabilityRefused, Renewed)", "pass": pass })
     );
     if pass {
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RED followed: open follows stayed steady with creates: {steady}; a reopen followed no returned row: {reopened}; a shared read formed ({widest} rows) and no row two open follows named after its edits ({doubled}): {single}; a forged row refused alone ({failed} failed whole, {refused} refused, {beside} answered beside): {alone}; every row of a whole page's first follow answered, no run failed, each run one crossing, its work a row within 2x from {} to {} rows: {whole}; a follow's work a write, and a retitle's follow documents read against its page query's rerun's, within 2x from {} to {} rows, no run failed, each run one crossing: {linear}",
+            "RED followed: open follows stayed steady with creates: {steady}; a reopen followed no returned row: {reopened}; a shared read formed ({widest} rows) and no row two open follows named after its edits ({doubled}): {single}; a forged row refused alone ({failed} failed whole, {refused} refused, {beside} answered beside): {alone}; a renewed follow asked again and landed bob's text ({renews} renewed, {asked} asked after, {carried} carried state, shown {landed}): {renewal}; every row of a whole page's first follow answered, no run failed, each run one crossing, its work a row within 2x from {} to {} rows: {whole}; a follow's work a write, and a retitle's follow documents read against its page query's rerun's, within 2x from {} to {} rows, no run failed, each run one crossing: {linear}",
             WHOLE[0], WHOLE[1], STEPPED[0], STEPPED[2]
         );
         ExitCode::FAILURE
