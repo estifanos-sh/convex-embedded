@@ -19,6 +19,7 @@ mod schema;
 pub mod shared;
 pub mod tree;
 mod values;
+pub mod windows;
 
 pub use diff::{Base, Diff, Prose};
 pub use error::Error;

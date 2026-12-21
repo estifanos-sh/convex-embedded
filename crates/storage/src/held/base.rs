@@ -1,7 +1,6 @@
 //! docs/spec/fields/base.yaml, Device; docs/spec/fields/kinds.yaml, Diff
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use sequence::Change;
 use sequence::Diff;
 use value::Value;
 
@@ -255,71 +254,54 @@ impl Chars {
         landed + committed
     }
 
-    fn edit(&self, argument: &str, version: u64, client: u32) -> Result<Edit, StorageError> {
+    /// docs/spec/fields/kinds.yaml, Diff
+    fn edits(&self, argument: &str, version: u64, client: u32) -> Result<Vec<Edit>, StorageError> {
         let unseen = self.unseen(version, client);
-        let len = if unseen.none() {
-            usize::try_from(self.view.tree.total().shown).map_err(|_| lost("length"))?
-        } else {
-            self.runs(&unseen, false)
-                .map(|(text, _)| text.chars().count())
-                .sum()
-        };
-        let changes = Diff::text_changes(
-            (
-                len,
-                self.runs(&unseen, false).map(|(text, _)| text),
-                self.runs(&unseen, true).map(|(text, _)| text),
-            ),
-            argument,
-        )
-        .map_err(crate::fields::engine)?;
-        let (mut from, mut to, mut text) = (0, 0, String::new());
-        for change in changes {
-            match change {
-                Change::Delete { rank, len } => {
-                    from = rank as usize;
-                    to = rank as usize + len as usize;
-                }
-                Change::Insert {
-                    rank,
-                    text: inserted,
-                } => {
-                    from = rank as usize;
-                    to = to.max(from);
-                    text = inserted;
-                }
-                _ => return Err(lost("a text diff's change")),
-            }
-        }
-        let mut edit = Edit {
-            after: None,
-            struck: Vec::new(),
-            text,
-        };
-        if from == to && edit.text.is_empty() {
-            return Ok(edit);
-        }
-        let mut rank = 0;
+        let windows = Diff::text_windows(self.runs(&unseen, false).map(|(text, _)| text), argument)
+            .map_err(crate::fields::engine)?;
+        let written: Vec<char> = argument.chars().collect();
+        let mut edits: Vec<Edit> = windows
+            .iter()
+            .map(|window| Edit {
+                after: None,
+                struck: Vec::new(),
+                text: written
+                    .get(window.at..window.end())
+                    .unwrap_or_default()
+                    .iter()
+                    .collect(),
+            })
+            .collect();
+        let (mut rank, mut open) = (0, 0);
         for (run, first) in self.runs(&unseen, false) {
-            if rank >= to && (from == 0 || edit.after.is_some()) {
+            if open >= windows.len() {
                 break;
             }
             let chars = run.chars().count();
             let at = |rank_of: usize| first + u32::try_from(rank_of - rank).unwrap_or(u32::MAX);
-            if let Some(before) = from
-                .checked_sub(1)
-                .filter(|before| (rank..rank + chars).contains(before))
-            {
-                edit.after = Some(at(before));
-            }
-            let (lo, hi) = (from.max(rank), to.min(rank + chars));
-            if lo < hi {
-                edit.struck
-                    .push((at(lo), u32::try_from(hi - lo).map_err(|_| lost("length"))?));
+            for (window, edit) in windows.iter().zip(edits.iter_mut()).skip(open) {
+                if window.from > rank + chars {
+                    break;
+                }
+                if let Some(before) = window
+                    .from
+                    .checked_sub(1)
+                    .filter(|before| (rank..rank + chars).contains(before))
+                {
+                    edit.after = Some(at(before));
+                }
+                let (lo, hi) = (window.from.max(rank), window.to.min(rank + chars));
+                if lo < hi {
+                    edit.struck
+                        .push((at(lo), u32::try_from(hi - lo).map_err(|_| lost("length"))?));
+                }
             }
             rank += chars;
+            while windows.get(open).is_some_and(|window| window.to <= rank) {
+                open += 1;
+            }
         }
-        Ok(edit)
+        Ok(edits)
     }
 
     /// docs/spec/fields/base.yaml, Device
@@ -330,17 +312,22 @@ impl Chars {
         client: u32,
         mutation: Mutation,
     ) -> Result<Option<i64>, StorageError> {
-        let edit = self.edit(text(argument)?, version, client)?;
-        if edit.struck.is_empty() && edit.text.is_empty() {
+        let edits = self.edits(text(argument)?, version, client)?;
+        if edits.is_empty() {
             return Ok(None);
         }
-        fits(edit.text.chars().count())?;
-        self.view.room(edit.text.chars().count())?;
+        let mut chars = 0;
+        for edit in &edits {
+            let len = edit.text.chars().count();
+            fits(len)?;
+            chars += len;
+        }
+        self.view.room(chars)?;
         let (counter, mut record) = self.commit(client, mutation);
-        for (handle, len) in &edit.struck {
+        for (handle, len) in edits.iter().flat_map(|edit| &edit.struck) {
             self.strike_cells(&mut record, *handle, *len)?;
         }
-        if !edit.text.is_empty() {
+        for edit in edits.iter().filter(|edit| !edit.text.is_empty()) {
             let after = edit.after;
             let items = match after {
                 None => 0,

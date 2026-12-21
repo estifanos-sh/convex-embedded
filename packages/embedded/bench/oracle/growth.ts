@@ -361,13 +361,11 @@ export class Growth {
       take({ t: "push", d: 0, stale: 0 }, "push");
       take({ t: "hosted", pick: neutral(kind, writes++), at: random.next(), stale: 0 }, "hosted");
       // docs/spec/fields/log.yaml, Intervals; docs/spec/fields/kinds.yaml, Diff
-      if (kind !== "text") {
-        const near = random.next() / 4;
-        take(
-          { t: "hosted", pick: neutral(kind, writes++), at: near, stale: 0, also: 1 - near },
-          "hosted:far",
-        );
-      }
+      const near = random.next() / 4;
+      take(
+        { t: "hosted", pick: neutral(kind, writes++), at: near, stale: 0, also: 1 - near },
+        "hosted:far",
+      );
       take({ t: "settle" }, "settle");
       take({ t: "sync", d: 0 }, "sync");
       take({ t: "refuse", d: 0, pick: neutral(kind, writes++), at: refused.next() }, "refuse");

@@ -7,6 +7,7 @@ use rustc_hash::FxHashMap;
 use value::{Object, Reader, Refusal, Value, Writer as Bytes};
 
 use crate::error::Error;
+use crate::windows::{Piece, Windows};
 
 use super::codec::Chunk;
 use super::op::Op;
@@ -34,12 +35,26 @@ impl Shown {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct Frame {
-    pub prefix: usize,
-    pub kept: usize,
-    pub chars: usize,
-    pub inserted: Option<Span>,
+/// docs/spec/fields/kinds.yaml, Diff
+pub type Frame = Windows<Option<Span>>;
+
+/// docs/spec/fields/kinds.yaml, Diff
+fn keys(frame: &Frame, view: &Text, from: usize, to: usize) -> Vec<Span> {
+    let mut out = Vec::new();
+    frame.shown(from, to, &mut |piece| match piece {
+        Piece::Kept { from, to } => out.extend(view.spans(from, to)),
+        Piece::Inserted {
+            cut: Some(inserted),
+            off,
+            len,
+        } => out.push(Span {
+            run: super::key::Run::clone(&inserted.run),
+            off: inserted.off + super::text::count(off),
+            len,
+        }),
+        Piece::Inserted { cut: None, .. } => {}
+    });
+    out
 }
 
 type Stretches = Vec<(usize, usize, Value)>;
@@ -174,55 +189,43 @@ struct Held<'a> {
     chunks: &'a [&'a Chunk],
     values: &'a [&'a Values],
     frame: &'a Frame,
-    old: usize,
-    side: Side,
     chunk: usize,
     base: usize,
     at: usize,
-    sorted: Vec<&'a Stretch>,
-}
-
-/// docs/spec/fields/kinds.yaml, Diff
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Side {
-    Prefix,
-    Kept,
+    pieces: Vec<(usize, usize, &'a Stretch)>,
 }
 
 impl<'a> Held<'a> {
-    fn new(
-        chunks: &'a [&'a Chunk],
-        values: &'a [&'a Values],
-        frame: &'a Frame,
-        old: usize,
-    ) -> Self {
+    fn new(chunks: &'a [&'a Chunk], values: &'a [&'a Values], frame: &'a Frame) -> Self {
         let mut held = Self {
             chunks,
             values,
             frame,
-            old,
-            side: Side::Prefix,
             chunk: 0,
             base: 0,
             at: 0,
-            sorted: Vec::new(),
+            pieces: Vec::new(),
         };
         held.fill();
         held
     }
 
+    /// docs/spec/fields/kinds.yaml, Diff
     fn fill(&mut self) {
-        self.sorted.clear();
+        self.pieces.clear();
         self.at = 0;
+        let (frame, base, pieces) = (self.frame, self.base, &mut self.pieces);
         if let Some(chunk) = self.chunks.get(self.chunk) {
-            self.sorted.extend(
-                chunk
-                    .marks
-                    .stretches
-                    .iter()
-                    .filter(|stretch| stretch.len > 0),
-            );
-            self.sorted.sort_unstable_by_key(|stretch| stretch.start);
+            for stretch in chunk
+                .marks
+                .stretches
+                .iter()
+                .filter(|stretch| stretch.len > 0)
+            {
+                let (start, end) = (base + stretch.start as usize, base + stretch.end() as usize);
+                frame.kept(start, end, &mut |from, to| pieces.push((from, to, stretch)));
+            }
+            pieces.sort_by_key(|piece| piece.0);
         }
     }
 
@@ -236,51 +239,21 @@ impl<'a> Held<'a> {
         self.fill();
     }
 
-    /// docs/spec/fields/kinds.yaml, Diff
-    fn kept(&mut self) {
-        self.side = Side::Kept;
-        while let Some(before) = self.chunk.checked_sub(1).and_then(|at| self.chunks.get(at)) {
-            if self.base <= self.frame.kept {
-                break;
-            }
-            self.base -= before.text.chars();
-            self.chunk -= 1;
-        }
-        self.fill();
-    }
-
     fn next(&mut self) -> Result<Option<(usize, usize, &'a str, &'a Value)>, Error> {
         loop {
-            if self.chunk >= self.chunks.len()
-                || (self.side == Side::Prefix && self.base >= self.frame.prefix)
-            {
-                if self.side == Side::Kept {
-                    return Ok(None);
-                }
-                self.kept();
-                continue;
+            if let Some(&(from, to, stretch)) = self.pieces.get(self.at) {
+                self.at += 1;
+                return Ok(Some((
+                    from,
+                    to,
+                    &stretch.key,
+                    lookup(self.values, stretch.id)?,
+                )));
             }
-            let Some(&stretch) = self.sorted.get(self.at) else {
-                self.step();
-                continue;
-            };
-            self.at += 1;
-            let start = self.base + stretch.start as usize;
-            let end = self.base + stretch.end() as usize;
-            let (from, to) = match self.side {
-                Side::Prefix if start < self.frame.prefix => (start, end.min(self.frame.prefix)),
-                Side::Kept if end > self.frame.kept => {
-                    let shift = |at: usize| at + self.frame.chars - self.old;
-                    (shift(start.max(self.frame.kept)), shift(end))
-                }
-                Side::Prefix | Side::Kept => continue,
-            };
-            return Ok(Some((
-                from,
-                to,
-                &stretch.key,
-                lookup(self.values, stretch.id)?,
-            )));
+            if self.chunk >= self.chunks.len() {
+                return Ok(None);
+            }
+            self.step();
         }
     }
 }
@@ -309,7 +282,7 @@ impl Track<'_> {
             self.ops.push(Op::Mark {
                 key: self.key.to_owned(),
                 value: value.cloned(),
-                spans: keys_of(view, frame, from, at),
+                spans: keys(frame, view, from, at),
             });
             self.run = None;
         }
@@ -446,8 +419,8 @@ pub fn diff<'a>(
     frame: &'a Frame,
     written: &'a [Value],
 ) -> Result<Vec<Op>, Error> {
-    let mut held = Held::new(chunks, values, frame, view.chars());
-    let mut written = Written::new(written, frame.chars)?;
+    let mut held = Held::new(chunks, values, frame);
+    let mut written = Written::new(written, frame.new)?;
     let (mut next_held, mut next_written) = (held.next()?, written.next()?);
     let mut sweep = Sweep::default();
     loop {
@@ -490,33 +463,6 @@ pub fn diff<'a>(
     let mut tracks = sweep.tracks;
     tracks.sort_unstable_by(|a, b| a.key.cmp(b.key));
     Ok(tracks.into_iter().flat_map(|track| track.ops).collect())
-}
-
-fn keys_of(view: &Text, frame: &Frame, from: usize, to: usize) -> Vec<Span> {
-    let old = view.chars();
-    let len = frame.inserted.as_ref().map_or_default(|span| span.len);
-    let end = frame.prefix + len;
-    let mut out = Vec::new();
-    if from < frame.prefix {
-        out.extend(view.spans(from, to.min(frame.prefix)));
-    }
-    if let Some(inserted) = &frame.inserted
-        && to > frame.prefix
-        && from < end
-    {
-        let lo = from.max(frame.prefix);
-        let hi = to.min(end);
-        out.push(Span {
-            run: super::key::Run::clone(&inserted.run),
-            off: inserted.off + super::text::count(lo - frame.prefix),
-            len: hi - lo,
-        });
-    }
-    if to > end {
-        let back = |at: usize| at + old - frame.chars;
-        out.extend(view.spans(back(from.max(end)), back(to)));
-    }
-    out
 }
 
 #[derive(Clone, Debug, PartialEq)]

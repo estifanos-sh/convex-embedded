@@ -35,6 +35,7 @@ import { KeyMap, type Moved } from "./map";
 import { KeyMaps } from "./keymaps";
 import { type Frame, Marks, type Stretch } from "./marks";
 import { type Counter, mintRun } from "./mint";
+import { type Window, Windows, windows } from "../windows";
 import type { Op } from "./op";
 import { type Entry, Router } from "./router";
 import { Seats } from "./seats";
@@ -1726,12 +1727,13 @@ export class Fold {
     counter: Counter,
     born = false,
     news: [ItemId, Value][] = [],
+    cut?: readonly Window[],
   ): Op[] {
     switch (kind.kind) {
       case "text": {
         if (typeof written !== "string")
           throw new EmbeddedInvalidArgumentError("a text's value is a string");
-        return Fold.#text(Fold.#joined(view), written, author, tie, counter, view.router)[0];
+        return Fold.#text(Fold.#joined(view), written, author, tie, counter, view.router, cut)[0];
       }
       case "rich": {
         const [text, marks] = Marks.written(written);
@@ -1780,6 +1782,7 @@ export class Fold {
     return written;
   }
 
+  /** {@link Diff} */
   static #text(
     view: Text,
     written: string,
@@ -1787,98 +1790,41 @@ export class Fold {
     tie: Tie,
     counter: Counter,
     router: Router,
+    cut?: readonly Window[],
   ): [Op[], Frame] {
-    const [prefix, before] = Fold.#prefix(view, written);
-    const old = view.chars;
-    let now = 0;
-    for (const _ of written) now += 1;
-    const [suffix, after] = Fold.#suffix(view, written, Math.min(old, now) - prefix);
-    const ops: Op[] = [];
-    const spans = view.spans(prefix, old - suffix);
-    if (spans.length > 0) ops.push({ kind: "delete", spans });
-    const middle = written.slice(before, written.length - after);
-    let inserted: Span | undefined;
-    if (middle.length > 0) {
-      const left = prefix > 0 ? view.at(prefix - 1) : undefined;
-      const right = view.at(old - suffix);
-      const len = now - suffix - prefix;
-      const { run, off } = mintRun(
-        left === undefined ? undefined : Key.char(left.run, left.off),
-        right === undefined ? undefined : Key.char(right.run, right.off),
-        len,
-        author,
-        tie,
-        counter,
-        router,
-      );
-      inserted = { run, off, len };
-      ops.push({ kind: "insert", spans: [inserted], text: middle });
-    }
-    return [ops, { prefix, kept: old - suffix, chars: now, inserted }];
-  }
-
-  static #prefix(view: Text, written: string): readonly [number, number] {
-    let [chars, units] = [0, 0];
-    for (const seg of view.segs) {
-      const text = seg.text;
-      let same = 0;
-      while (same < text.length && text.charCodeAt(same) === written.charCodeAt(units + same))
-        same += 1;
-      if (same === text.length && units + same <= written.length) {
-        chars += seg.len;
-        units += same;
-        continue;
+    const base = view.segs.flatMap((seg) => Array.from(seg.text));
+    const now = Array.from(written);
+    const [spans, inserts, cuts]: [Span[], Op[], (readonly [Window, Span | undefined])[]] = [
+      [],
+      [],
+      [],
+    ];
+    for (const window of cut ?? windows(base, now)) {
+      spans.push(...view.spans(window.from, window.to));
+      let inserted: Span | undefined;
+      if (window.len > 0) {
+        const left = window.from > 0 ? view.at(window.from - 1) : undefined;
+        const right = view.at(window.to);
+        const { run, off } = mintRun(
+          left === undefined ? undefined : Key.char(left.run, left.off),
+          right === undefined ? undefined : Key.char(right.run, right.off),
+          window.len,
+          author,
+          tie,
+          counter,
+          router,
+        );
+        inserted = { run, off, len: window.len };
+        inserts.push({
+          kind: "insert",
+          spans: [inserted],
+          text: now.slice(window.at, window.at + window.len).join(""),
+        });
       }
-      if (same > 0 && Fold.#high(text.charCodeAt(same - 1))) same -= 1;
-      chars += Fold.#points(text, 0, same);
-      units += same;
-      break;
+      cuts.push([window, inserted]);
     }
-    return [chars, units];
-  }
-
-  static #suffix(view: Text, written: string, most: number): readonly [number, number] {
-    let [chars, units] = [0, 0];
-    for (let index = view.segs.length - 1; index >= 0; index--) {
-      const text = view.segs[index]?.text ?? "";
-      const end = written.length - units;
-      let same = 0;
-      while (
-        same < text.length &&
-        same < end &&
-        text.charCodeAt(text.length - 1 - same) === written.charCodeAt(end - 1 - same)
-      )
-        same += 1;
-      const whole = same === text.length;
-      if (same > 0 && same < text.length && Fold.#high(text.charCodeAt(text.length - 1 - same)))
-        same -= 1;
-      const n = Fold.#points(text, text.length - same, text.length);
-      if (chars + n >= most) {
-        let [take, cut] = [most - chars, text.length];
-        while (take > 0) {
-          cut -= cut >= 2 && Fold.#high(text.charCodeAt(cut - 2)) ? 2 : 1;
-          take -= 1;
-        }
-        return [most, units + text.length - cut];
-      }
-      chars += n;
-      units += same;
-      if (!whole) break;
-    }
-    return [chars, units];
-  }
-
-  static #high(this: void, unit: number): boolean {
-    return unit >= 0xd800 && unit <= 0xdbff;
-  }
-
-  static #points(this: void, text: string, from: number, to: number): number {
-    let n = 0;
-    for (let at = from; at < to; at++) {
-      const unit = text.charCodeAt(at);
-      if (unit < 0xdc00 || unit > 0xdfff) n += 1;
-    }
-    return n;
+    const ops: Op[] = spans.length > 0 ? [{ kind: "delete", spans }, ...inserts] : inserts;
+    return [ops, new Windows(base.length, now.length, cuts)];
   }
 }
 

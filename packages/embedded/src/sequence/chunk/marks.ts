@@ -10,6 +10,7 @@ import type { Op } from "./op";
 import { type Span, type Text } from "./text";
 import { compareScalars, countScalars } from "./scalars";
 import { Valued } from "./valued";
+import type { Windows } from "../windows";
 import type { Values as MarkValues } from "./values";
 import type { Marks as Covered } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Diff, Rich } from "../../../../../docs/spec/fields/kinds.yaml";
@@ -46,12 +47,8 @@ export interface Shown {
   readonly value: Value;
 }
 
-export interface Frame {
-  readonly prefix: number;
-  readonly kept: number;
-  readonly chars: number;
-  readonly inserted: Span | undefined;
-}
+/** {@link Diff} */
+export type Frame = Windows<Span | undefined>;
 
 export type Stretches = (readonly [number, number, Value])[];
 
@@ -155,7 +152,7 @@ export class Marks {
     frame: Frame,
     written: readonly Shown[],
   ): Op[] {
-    const held = Marks.#held(chunks, values, frame, view.chars);
+    const held = Marks.#held(chunks, values, frame);
     const marks = Marks.#ordered(written);
     let [nextHeld, nextWritten] = [held.next(), marks.next()];
     const named = new Map<string, Track>();
@@ -213,50 +210,22 @@ export class Marks {
     chunks: readonly Chunk[],
     values: readonly MarkValues[],
     frame: Frame,
-    old: number,
   ): Generator<readonly [number, number, string, Value]> {
-    const shift = frame.chars - old;
-    let [at, base] = [0, 0];
-    for (let chunk = chunks[at]; chunk !== undefined && base < frame.prefix; chunk = chunks[at]) {
-      for (const stretch of Marks.#sorted(chunk)) {
-        const start = base + stretch.start;
-        if (start < frame.prefix)
-          yield [
-            start,
-            Math.min(start + stretch.len, frame.prefix),
-            stretch.key,
-            Valued.lookup(values, stretch.id),
-          ];
-      }
+    let base = 0;
+    for (const chunk of chunks) {
+      const pieces: (readonly [number, number, Stretch])[] = [];
+      for (const stretch of chunk.marks.stretches)
+        if (stretch.len > 0)
+          for (const [from, to] of frame.kept(
+            base + stretch.start,
+            base + stretch.start + stretch.len,
+          ))
+            pieces.push([from, to, stretch]);
+      pieces.sort((a, b) => a[0] - b[0]);
+      for (const [from, to, stretch] of pieces)
+        yield [from, to, stretch.key, Valued.lookup(values, stretch.id)];
       base += chunk.text.chars;
-      at += 1;
     }
-    for (let before = chunks[at - 1]; before !== undefined && base > frame.kept;) {
-      base -= before.text.chars;
-      at -= 1;
-      before = chunks[at - 1];
-    }
-    for (let chunk = chunks[at]; chunk !== undefined; chunk = chunks[at]) {
-      for (const stretch of Marks.#sorted(chunk)) {
-        const start = base + stretch.start;
-        const end = start + stretch.len;
-        if (end > frame.kept)
-          yield [
-            Math.max(start, frame.kept) + shift,
-            end + shift,
-            stretch.key,
-            Valued.lookup(values, stretch.id),
-          ];
-      }
-      base += chunk.text.chars;
-      at += 1;
-    }
-  }
-
-  static #sorted(chunk: Chunk): Stretch[] {
-    return chunk.marks.stretches
-      .filter((stretch) => stretch.len > 0)
-      .sort((a, b) => a.start - b.start);
   }
 
   /** {@link Diff} */
@@ -327,18 +296,12 @@ export class Marks {
   }
 
   static #keys(view: Text, frame: Frame, [from, to]: readonly [number, number, unknown]): Span[] {
-    const shift = frame.chars - view.chars;
-    const inserted = frame.inserted;
-    const end = frame.prefix + (inserted?.len ?? 0);
-    const out: Span[] = [];
-    if (from < frame.prefix) out.push(...view.spans(from, Math.min(to, frame.prefix)));
-    if (inserted !== undefined && to > frame.prefix && from < end) {
-      const lo = Math.max(from, frame.prefix);
-      const hi = Math.min(to, end);
-      out.push({ run: inserted.run, off: inserted.off + lo - frame.prefix, len: hi - lo });
-    }
-    if (to > end) out.push(...view.spans(Math.max(from, end) - shift, to - shift));
-    return out;
+    return frame.shown(from, to).flatMap((piece): Span[] => {
+      if (piece.kind === "kept") return view.spans(piece.from, piece.to);
+      return piece.cut === undefined
+        ? []
+        : [{ run: piece.cut.run, off: piece.cut.off + piece.off, len: piece.len }];
+    });
   }
 
   open(at: number, n: number): Marks {

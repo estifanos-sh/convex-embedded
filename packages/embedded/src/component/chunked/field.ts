@@ -44,6 +44,7 @@ import { type Nested, State } from "./state";
 import { type Fields, type Reads, housed, stored } from "./store";
 import { writerTie } from "./records";
 import { type Hunk, Runs } from "./runs";
+import { windows as cuts } from "../../sequence/windows";
 import { Snapshot } from "./snapshot";
 import { Subtrees } from "./subtrees";
 import { FIRST, UNFOLDED, digest, reseeded } from "./version";
@@ -1263,7 +1264,12 @@ export class Field {
     const hunks =
       Array.isArray(old) && Array.isArray(now)
         ? runs.changed(old.map(Field.#keyOf), now.map(Field.#keyOf))
-        : [runs.hull];
+        : typeof old === "string" && typeof now === "string"
+          ? cuts(Array.from(old), Array.from(now)).map((window) => ({
+              old: [window.from, window.to] as const,
+              now: [window.at, window.at + window.len] as const,
+            }))
+          : [runs.hull];
     const windows: Window[] = [];
     for (const hunk of hunks) {
       const covering = this.#covering(part, Math.max(0, hunk.old[0] - 1), hunk.old[1] + 1);
@@ -1303,16 +1309,25 @@ export class Field {
         slots: [],
         values: part.container.named(chunks),
       };
+      const at = start + first.now[0] - first.old[0];
       ops.push(
         ...Fold.ops(
           kind,
           view,
-          units.part(start + first.now[0] - first.old[0], end + final.now[1] - final.old[1]),
+          units.part(at, end + final.now[1] - final.old[1]),
           author,
           tie,
           counter,
           false,
           items.news,
+          typeof now === "string"
+            ? window.hunks.map((hunk) => ({
+                from: hunk.old[0] - start,
+                to: hunk.old[1] - start,
+                at: hunk.now[0] - at,
+                len: hunk.now[1] - hunk.now[0],
+              }))
+            : undefined,
         ),
       );
     }

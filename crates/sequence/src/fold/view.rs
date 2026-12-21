@@ -27,23 +27,12 @@ struct Shown<'a> {
     holds: &'a Holds<'a>,
     seen: &'a Seen,
     rich: bool,
-    scalars: OnceCell<usize>,
     read: Cell<u64>,
 }
 
 impl Prose for Shown<'_> {
-    fn scalars(&self) -> usize {
-        *self
-            .scalars
-            .get_or_init(|| self.text.visibles(self.rows, self.seen, &self.read))
-    }
-
     fn ahead(&self) -> Box<dyn Iterator<Item = char> + '_> {
         Box::new(self.text.ahead(self.rows, self.seen, &self.read))
-    }
-
-    fn behind(&self) -> Box<dyn Iterator<Item = char> + '_> {
-        Box::new(self.text.behind(self.rows, self.seen, &self.read))
     }
 
     fn marks(&self) -> Result<Vec<Rendered>, Error> {
@@ -165,7 +154,6 @@ impl Base for View<'_> {
             holds: self.holds,
             seen: self.seen,
             rich: matches!(Kind::at(self.kind, path), Some(Kind::Rich)),
-            scalars: OnceCell::new(),
             read: Cell::new(0),
         }) as &dyn Prose)
     }

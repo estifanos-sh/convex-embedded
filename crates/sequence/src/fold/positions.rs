@@ -698,14 +698,6 @@ impl Positions {
             .flat_map(|run| (run.first..run.first + run.len).map(|node| (node, run.shown)))
     }
 
-    pub(super) fn behind(&self) -> impl Iterator<Item = (u32, bool)> + '_ {
-        self.order.spans_rev().flat_map(|run| {
-            (run.first..run.first + run.len)
-                .rev()
-                .map(|node| (node, run.shown))
-        })
-    }
-
     pub(super) fn shown(&self) -> u64 {
         self.order.total().shown
     }

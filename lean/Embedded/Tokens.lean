@@ -25,8 +25,8 @@ An object's nested containers (`partKinds`) are each a flat model of their own k
 
 A text written plainly has no identity but its characters: the next adoption
 (docs/spec/fields/log.yaml, Adopted) takes the head's render to the row's text by the text diff
-(docs/spec/fields/kinds.yaml, Diff: prefix and suffix trimmed, the window deleted and inserted),
-so every character in the window stands again as a new token.
+(docs/spec/fields/kinds.yaml, Diff: each window deleted and inserted), so every character in a
+window stands again as a new token.
 
 A `Slot` journals each change under the write that owns it, so a write refused after it
 committed is rebuilt out: the model from its seed, every other change replayed in order.

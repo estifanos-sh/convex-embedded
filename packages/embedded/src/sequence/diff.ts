@@ -17,7 +17,7 @@ import {
   kindAt,
   plainKind,
 } from "./schema";
-import { advance, scalars, type Text } from "./text/delta";
+import { advance, type Text } from "./text/delta";
 import {
   compareBytes,
   compareStrings,
@@ -29,6 +29,7 @@ import {
   valueText,
 } from "./values";
 import { Member } from "./leaf";
+import { type Window, Windows, windows } from "./windows";
 import type { Leaf } from "./leaf";
 import type { Diff as DiffLaw, Omitted, Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Removed } from "../../../../docs/spec/fields/log.yaml";
@@ -301,9 +302,6 @@ function plain(item: Kind | undefined, tree: boolean, value: Value): Value {
   return out;
 }
 
-const HIGH = 0xd800;
-const LOW = 0xdc00;
-
 class Covers {
   readonly runs: [Id, number][] = [];
 
@@ -315,160 +313,25 @@ class Covers {
   }
 }
 
-function before(text: string, end: number): readonly [number, number] {
-  const low = text.charCodeAt(end - 1);
-  if (low >= LOW && low <= 0xdfff && end >= 2) {
-    const high = text.charCodeAt(end - 2);
-    if (high >= HIGH && high < LOW) return [text.codePointAt(end - 2) ?? low, 2];
-  }
-  return [low, 1];
-}
-
-function count(text: string, from: number, to: number): number {
-  let out = 0;
-  for (let at = from; at < to; at++) {
-    const code = text.charCodeAt(at);
-    if (code >= HIGH && code < LOW && at + 1 < to) {
-      const next = text.charCodeAt(at + 1);
-      if (next >= LOW && next <= 0xdfff) at++;
-    }
-    out++;
-  }
-  return out;
-}
-
-const leading = (unit: number): boolean => unit >= HIGH && unit < LOW;
-const trailing = (unit: number): boolean => unit >= LOW && unit <= 0xdfff;
-
-class Trim {
-  readonly old: number;
-  readonly fresh: number;
-  readonly prefix: number;
-  readonly suffix: number;
-  readonly from: number;
-  readonly to: number;
-
-  constructor(base: string, written: string) {
-    let prefix = 0;
-    let at = 0;
-    let from = 0;
-    while (at < base.length && from < written.length) {
-      const held = base.codePointAt(at) ?? 0;
-      if (held !== written.codePointAt(from)) break;
-      const width = held > 0xffff ? 2 : 1;
-      at += width;
-      from += width;
-      prefix++;
-    }
-    let suffix = 0;
-    let end = base.length;
-    let to = written.length;
-    while (end > at && to > from) {
-      const [held, width] = before(base, end);
-      const [wrote, size] = before(written, to);
-      if (held !== wrote) break;
-      end -= width;
-      to -= size;
-      suffix++;
-    }
-    const shared = prefix + suffix;
-    this.old = shared + count(base, at, end);
-    this.fresh = shared + count(written, from, to);
-    this.prefix = prefix;
-    this.suffix = suffix;
-    this.from = from;
-    this.to = to;
-  }
-
-  changes(written: string): Change[] {
-    const changes: Change[] = [];
-    const removed = this.old - this.prefix - this.suffix;
-    if (removed > 0) changes.push({ kind: "delete", rank: this.prefix, len: removed });
-    if (this.to > this.from)
-      changes.push({ kind: "insert", rank: this.prefix, text: written.slice(this.from, this.to) });
-    return changes;
-  }
-}
-
-class Hunk {
-  readonly prefix: number;
-  readonly suffix: number;
-  readonly rank: number;
-  readonly removed: number;
-  readonly inserted: number;
-  readonly after: number;
-
-  constructor(base: string, written: string) {
-    let prefix = 0;
-    let rank = 0;
-    let previous = NaN;
-    let ahead = NaN;
-    let unit = written.length > 0 ? written.charCodeAt(0) : NaN;
-    while (prefix < base.length && prefix < written.length && base.charCodeAt(prefix) === unit) {
-      const next = prefix + 1 < written.length ? written.charCodeAt(prefix + 1) : NaN;
-      if (!(trailing(unit) && leading(previous))) rank++;
-      ahead = previous;
-      previous = unit;
-      unit = next;
-      prefix++;
-    }
-    if (prefix > 0 && leading(previous)) {
-      rank--;
-      prefix--;
-      unit = previous;
-      previous = ahead;
-    }
-    let suffix = 0;
-    let after = 0;
-    let following = NaN;
-    let behind = NaN;
-    let last = written.length > prefix ? written.charCodeAt(written.length - 1) : NaN;
-    while (
-      suffix < base.length - prefix &&
-      suffix < written.length - prefix &&
-      base.charCodeAt(base.length - 1 - suffix) === last
-    ) {
-      const at = written.length - 2 - suffix;
-      const next = at >= 0 ? written.charCodeAt(at) : NaN;
-      if (!(trailing(last) && leading(next))) after++;
-      behind = following;
-      following = last;
-      last = next;
-      suffix++;
-    }
-    if (suffix > 0 && trailing(following)) {
-      if (!leading(last)) after--;
-      suffix--;
-      last = following;
-      following = behind;
-    }
-    const to = written.length - suffix;
-    let inserted = 0;
-    for (let at = prefix, prior = previous, held = unit; at < to; at++) {
-      const next = at + 1 < to ? written.charCodeAt(at + 1) : following;
-      if (!(trailing(held) && leading(prior) && at > prefix)) inserted++;
-      prior = held;
-      held = next;
-    }
-    this.prefix = prefix;
-    this.suffix = suffix;
-    this.rank = rank;
-    this.removed = scalars(base, prefix, base.length - suffix);
-    this.inserted = inserted;
-    this.after = after;
-  }
-
-  changes(written: string): Text[] {
-    const changes: Text[] = [];
-    if (this.removed > 0) changes.push({ kind: "delete", rank: this.rank, len: this.removed });
-    if (written.length - this.suffix > this.prefix)
+/** {@link DiffLaw} */
+function cut(base: string, written: string): [Windows<number>, Text[]] {
+  const [old, now] = [Array.from(base), Array.from(written)];
+  const changes: Text[] = [];
+  const cuts: [Window, number][] = [];
+  let minted = 0;
+  for (const window of windows(old, now)) {
+    if (window.to > window.from)
+      changes.push({ kind: "delete", rank: window.at, len: window.to - window.from });
+    if (window.len > 0)
       changes.push({
         kind: "insert",
-        rank: this.rank,
-        text: written.slice(this.prefix, written.length - this.suffix),
+        rank: window.at,
+        text: now.slice(window.at, window.at + window.len).join(""),
       });
-    return changes;
+    cuts.push([window, minted]);
+    minted += window.len;
   }
+  return [new Windows(old.length, now.length, cuts), changes];
 }
 
 type Stretch = readonly [number, number, Value];
@@ -589,7 +452,7 @@ export class Diff {
   /** {@link DiffLaw} */
   static textChanges(base: string, written: string): Text[] {
     checkText(written);
-    return new Hunk(base, written).changes(written);
+    return cut(base, written)[1];
   }
 
   /** {@link DiffLaw} */
@@ -599,12 +462,8 @@ export class Diff {
     if (valueObject(written) === undefined)
       throw new EmbeddedInvalidArgumentError("a rich text's value is { text, marks }");
     const text = valueText(valueField(written, "text"));
-    const hunk = new Hunk(valueText(valueField(base ?? {}, "text")), text);
-    const changes: Change[] = hunk.changes(text);
-    const old = hunk.rank + hunk.removed + hunk.after;
-    const fresh = hunk.rank + hunk.inserted + hunk.after;
-    const prefix = changes.length > 0 ? hunk.rank : old;
-    const suffix = old - prefix - hunk.removed;
+    const [windows, texts] = cut(valueText(valueField(base ?? {}, "text")), text);
+    const changes: Change[] = texts;
     const held = valueItems(valueField(base ?? {}, "marks")).flatMap((mark): Rendered[] => {
       const fields = valueObject(mark);
       return fields === undefined
@@ -618,27 +477,23 @@ export class Diff {
             ],
           ];
     });
-    for (const [from, to, key, value] of Diff.#marked([old, fresh, prefix, suffix], held, written))
+    for (const [from, to, key, value] of Diff.#marked(windows, held, written))
       changes.push({ kind: "mark", from, to, key, value, covers: [] });
     return changes;
   }
 
   /** {@link DiffLaw} */
   static #marked(
-    [old, fresh, prefix, suffix]: readonly [number, number, number, number],
+    windows: Windows<number>,
     held: readonly Rendered[],
     written: Value,
   ): [number, number, string, Value | undefined][] {
+    const fresh = windows.fresh;
     const shown = new Map<string, Stretch[]>();
-    const kept = old - suffix;
-    const shift = fresh - old;
     for (const [from, to, key, value] of held) {
       let stretches = shown.get(key);
       if (stretches === undefined) shown.set(key, (stretches = []));
-      if (from < prefix && from < Math.min(to, prefix))
-        stretches.push([from, Math.min(to, prefix), value]);
-      if (to > kept && Math.max(from, kept) < to)
-        stretches.push([Math.max(from, kept) + shift, to + shift, value]);
+      for (const [lo, hi] of windows.kept(from, to)) stretches.push([lo, hi, value]);
     }
     const marks = new Map<string, (readonly [number, number, Value, number])[]>();
     valueItems(valueField(written, "marks")).forEach((mark, order) => {
@@ -717,10 +572,7 @@ export class Diff {
       case "text":
         if (typeof written !== "string")
           throw new EmbeddedInvalidArgumentError("a text field's value is a string");
-        for (const change of new Trim(
-          fresh ? "" : (base.text(path)?.render() ?? ""),
-          written,
-        ).changes(written))
+        for (const change of cut(fresh ? "" : (base.text(path)?.render() ?? ""), written)[1])
           this.#push(path, change);
         return;
       case "rich":
@@ -854,30 +706,17 @@ export class Diff {
     if (valueObject(written) === undefined)
       throw new EmbeddedInvalidArgumentError("a rich text's value is { text, marks }");
     const text = valueText(valueField(written, "text"));
-    const trim = new Trim(base?.render() ?? "", text);
+    const [windows, changes] = cut(base?.render() ?? "", text);
     const first = this.clock;
-    for (const change of trim.changes(text)) this.#push(path, change);
+    for (const change of changes) this.#push(path, change);
     const held: readonly Rendered[] = base?.rich?.render() ?? [];
-    const { old, fresh, prefix, suffix } = trim;
-    const inserted = fresh - prefix - suffix;
-    const kept = fresh - suffix;
-    for (const [from, to, key, value] of Diff.#marked(
-      [old, fresh, prefix, suffix],
-      held,
-      written,
-    )) {
+    for (const [from, to, key, value] of Diff.#marked(windows, held, written)) {
       const covers = new Covers();
-      if (base !== undefined && from < prefix)
-        for (const [id, len] of base.order.pieces(from, Math.min(to, prefix))) covers.push(id, len);
-      const low = Math.max(from, prefix);
-      const high = Math.min(to, prefix + inserted);
-      if (low < high) covers.push(new Id(this.writer, first + low - prefix), high - low);
-      if (base !== undefined && to > kept)
-        for (const [id, len] of base.order.pieces(
-          Math.max(from, kept) + old - fresh,
-          to + old - fresh,
-        ))
-          covers.push(id, len);
+      for (const piece of windows.shown(from, to))
+        if (piece.kind === "inserted")
+          covers.push(new Id(this.writer, first + piece.cut + piece.off), piece.len);
+        else if (base !== undefined)
+          for (const [id, len] of base.order.pieces(piece.from, piece.to)) covers.push(id, len);
       this.#push(path, { kind: "mark", from, to, key, value, covers: covers.runs });
     }
   }

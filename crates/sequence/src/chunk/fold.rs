@@ -1508,6 +1508,7 @@ pub(super) fn listed(
     }
 }
 
+/// docs/spec/fields/kinds.yaml, Diff
 fn text_diff(
     view: &Text,
     written: &str,
@@ -1515,109 +1516,51 @@ fn text_diff(
     counter: &mut i64,
     router: &Router,
 ) -> Result<(Vec<Op>, Frame), Error> {
-    let (prefix, before) = common_prefix(view, written);
-    let old = view.chars();
-    let new = written.chars().count();
-    let (suffix, after) = common_suffix(view, written, old.min(new) - prefix);
+    let base: Vec<char> = view.segs.iter().flat_map(|seg| seg.text.chars()).collect();
+    let now: Vec<char> = written.chars().collect();
+    let (mut spans, mut inserts, mut cuts) = (Vec::new(), Vec::new(), Vec::new());
+    for window in crate::windows::windows(&base, &now) {
+        spans.extend(view.spans(window.from, window.to));
+        let mut inserted = None;
+        if window.len > 0 {
+            let left = window.from.checked_sub(1).and_then(|index| view.at(index));
+            let right = view.at(window.to);
+            let left_key = left.as_ref().map(|span| Key::char(&span.run, span.off));
+            let right_key = right.as_ref().map(|span| Key::char(&span.run, span.off));
+            let Minted { run, off } = mint(
+                left_key.as_ref(),
+                right_key.as_ref(),
+                window.len,
+                author,
+                counter,
+                router,
+            )?;
+            let span = Span {
+                run,
+                off,
+                len: window.len,
+            };
+            inserts.push(Op::Insert {
+                spans: vec![span.clone()],
+                text: now
+                    .get(window.at..window.end())
+                    .unwrap_or_default()
+                    .iter()
+                    .collect(),
+            });
+            inserted = Some(span);
+        }
+        cuts.push((window, inserted));
+    }
     let mut ops = Vec::new();
-    let spans = view.spans(prefix, old - suffix);
     if !spans.is_empty() {
         ops.push(Op::Delete { spans });
     }
-    let middle = written
-        .get(before..written.len() - after)
-        .unwrap_or_default()
-        .to_owned();
-    let mut inserted = None;
-    if !middle.is_empty() {
-        let left = prefix.checked_sub(1).and_then(|index| view.at(index));
-        let right = view.at(old - suffix);
-        let left_key = left.as_ref().map(|span| Key::char(&span.run, span.off));
-        let right_key = right.as_ref().map(|span| Key::char(&span.run, span.off));
-        let len = middle.chars().count();
-        let Minted { run, off } = mint(
-            left_key.as_ref(),
-            right_key.as_ref(),
-            len,
-            author,
-            counter,
-            router,
-        )?;
-        let span = Span { run, off, len };
-        inserted = Some(span.clone());
-        ops.push(Op::Insert {
-            spans: vec![span],
-            text: middle,
-        });
-    }
+    ops.extend(inserts);
     let frame = Frame {
-        prefix,
-        kept: old - suffix,
-        chars: new,
-        inserted,
+        old: base.len(),
+        new: now.len(),
+        cuts,
     };
     Ok((ops, frame))
-}
-
-fn common_prefix(view: &Text, written: &str) -> (usize, usize) {
-    let (mut chars, mut bytes) = (0, 0);
-    let rest = written.as_bytes();
-    for seg in &view.segs {
-        let ahead = rest.get(bytes..).unwrap_or_default();
-        let mut same = seg
-            .text
-            .bytes()
-            .zip(ahead)
-            .take_while(|(a, b)| a == *b)
-            .count();
-        if same == seg.text.len() {
-            chars += seg.len;
-            bytes += same;
-            continue;
-        }
-        while !seg.text.is_char_boundary(same) {
-            same -= 1;
-        }
-        chars += seg.text.get(..same).unwrap_or_default().chars().count();
-        bytes += same;
-        break;
-    }
-    (chars, bytes)
-}
-
-fn common_suffix(view: &Text, written: &str, most: usize) -> (usize, usize) {
-    let (mut chars, mut bytes) = (0, 0);
-    let rest = written.as_bytes();
-    for seg in view.segs.iter().rev() {
-        let behind = rest.get(..rest.len() - bytes).unwrap_or_default();
-        let mut same = seg
-            .text
-            .bytes()
-            .rev()
-            .zip(behind.iter().rev())
-            .take_while(|(a, b)| a == *b)
-            .count();
-        let whole = same == seg.text.len();
-        while !seg.text.is_char_boundary(seg.text.len() - same) {
-            same -= 1;
-        }
-        let tail = seg.text.get(seg.text.len() - same..).unwrap_or_default();
-        let n = if whole { seg.len } else { tail.chars().count() };
-        if chars + n >= most {
-            let take = most - chars;
-            let cut = tail
-                .char_indices()
-                .rev()
-                .nth(take.wrapping_sub(1))
-                .map_or(tail.len(), |(at, _)| at);
-            let kept = if take == 0 { 0 } else { tail.len() - cut };
-            return (most, bytes + kept);
-        }
-        chars += n;
-        bytes += same;
-        if !whole {
-            break;
-        }
-    }
-    (chars, bytes)
 }

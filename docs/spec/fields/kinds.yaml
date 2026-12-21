@@ -21,8 +21,14 @@ Scalars:
 Diff:
   rule: |-
     A write authors the diff of the written value against its base `B`:
-    - `text` (a string): prefix and suffix trimmed; the window is a `Delete` of the base's scalars
-      then an `Insert` of the value's, at the prefix's rank.
+    - `text` (a string): prefix and suffix trimmed; between them the value is read left to right
+      as the longest runs the base's middle holds, each at its earliest occurrence, and of those
+      the chain in base order holding the most scalars (the earliest run on a tie) keeps its
+      characters; each gap between kept runs, its own prefix and suffix trimmed, is a window: a
+      `Delete` of the base's scalars then an `Insert` of the value's, at its left neighbour's
+      rank. Two far edits are two windows, and the characters between them keep their identity,
+      so a concurrent write among them stands. One suffix automaton of the base's middle and one
+      ordered chain over the runs find the windows in O(n log n).
     - `text` with marks (`{ text, marks: { from, to, key, value }[] }`): the text diff, then per key
       each maximal run whose written mark differs from what renders after it (the base's marks on
       kept characters, none on inserted ones): a `Mark` of the value, or none (retracting), over a

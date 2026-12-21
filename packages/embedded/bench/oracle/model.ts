@@ -23,9 +23,9 @@
  *
  * A text written plainly (outside the replicated functions) has no identity but its characters:
  * the next adoption (a settle or a hosted run, docs/spec/fields/log.yaml, Adopted) takes the head's
- * render to the row's text by the text diff (docs/spec/fields/kinds.yaml, Diff: prefix and suffix
- * trimmed, the window deleted and inserted), so every character in the window stands again as a
- * new token, and a concurrent write naming an old one meets it deleted.
+ * render to the row's text by the text diff (docs/spec/fields/kinds.yaml, Diff: each window deleted
+ * and inserted), so every character in a window stands again as a new token, and a concurrent
+ * write naming an old one meets it deleted.
  */
 
 import { Rows } from "./rows";
@@ -205,41 +205,38 @@ export class Model {
     }
     const old = this.#rendered;
     const next = Array.from(plain.text);
-    let prefix = 0;
-    while (
-      prefix < old.length &&
-      prefix < next.length &&
-      this.#shown(old[prefix] ?? "") === next[prefix]
-    )
-      prefix += 1;
-    let suffix = 0;
-    while (
-      suffix < old.length - prefix &&
-      suffix < next.length - prefix &&
-      this.#shown(old[old.length - 1 - suffix] ?? "") === next[next.length - 1 - suffix]
-    )
-      suffix += 1;
     this.#index = undefined;
     const out = new Set<string>();
-    for (const token of old.slice(prefix, old.length - suffix)) {
-      const held = this.#tokens.get(token);
-      if (held === undefined || !held.present) continue;
-      this.#present(token, false);
-      out.add(token);
+    const [minted, order]: [string[], string[]] = [[], []];
+    let kept = 0;
+    for (const window of windows(
+      old.map((token) => this.#shown(token)),
+      next,
+    )) {
+      order.push(...old.slice(kept, window.from));
+      for (const token of old.slice(window.from, window.to)) {
+        const held = this.#tokens.get(token);
+        if (held === undefined || !held.present) continue;
+        this.#present(token, false);
+        out.add(token);
+      }
+      const tokens = next.slice(window.at, window.at + window.len).map((shown) => {
+        if (plain.fresh.has(shown)) return shown;
+        this.#reminted += 1;
+        return `${shown}#${this.#reminted}`;
+      });
+      this.apply({
+        op: "insert",
+        tokens,
+        after: old[window.from - 1] ?? null,
+        before: old[window.to] ?? null,
+      });
+      minted.push(...tokens);
+      order.push(...tokens);
+      kept = window.to;
     }
-    const tokens = next.slice(prefix, next.length - suffix).map((shown) => {
-      if (plain.fresh.has(shown)) return shown;
-      this.#reminted += 1;
-      return `${shown}#${this.#reminted}`;
-    });
-    this.apply({
-      op: "insert",
-      tokens,
-      after: old[prefix - 1] ?? null,
-      before: old[old.length - suffix] ?? null,
-    });
-    const order = [...old.slice(0, prefix), ...tokens, ...old.slice(old.length - suffix)];
-    this.#adopted = { text: plain.text, minted: tokens, out, order };
+    order.push(...old.slice(kept));
+    this.#adopted = { text: plain.text, minted, out, order };
   }
 
   /** The adoption through version `upto`, logged by the row of a view that took it: it stands, and
@@ -399,3 +396,85 @@ const show = (tokens: readonly string[]): string =>
     .slice(0, 6)
     .map((token) => JSON.stringify(token))
     .join(", ") + (tokens.length > 6 ? ", ..." : "");
+
+/** docs/spec/fields/kinds.yaml, Diff: the rule read plainly, apart from the engine's automaton. */
+function windows(
+  old: readonly string[],
+  next: readonly string[],
+): { from: number; to: number; at: number; len: number }[] {
+  const trim = (a: readonly string[], b: readonly string[]): [number, number] => {
+    let head = 0;
+    while (head < a.length && head < b.length && a[head] === b[head]) head += 1;
+    let tail = 0;
+    while (
+      tail < Math.min(a.length, b.length) - head &&
+      a[a.length - 1 - tail] === b[b.length - 1 - tail]
+    )
+      tail += 1;
+    return [head, tail];
+  };
+  const [prefix, suffix] = trim(old, next);
+  const base = old.slice(prefix, old.length - suffix);
+  const now = next.slice(prefix, next.length - suffix);
+  if (base.length === 0 || now.length === 0)
+    return base.length === 0 && now.length === 0
+      ? []
+      : [{ from: prefix, to: old.length - suffix, at: prefix, len: now.length }];
+  const joined = base.join("");
+  const unit: number[] = [];
+  base.forEach((ch, at) => {
+    for (let index = 0; index < ch.length; index += 1) unit.push(at);
+  });
+  const phrases: { at: number; base: number; len: number }[] = [];
+  for (let at = 0; at < now.length;) {
+    let [lo, hi] = [0, now.length - at];
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (joined.includes(now.slice(at, at + mid).join(""))) lo = mid;
+      else hi = mid - 1;
+    }
+    if (lo === 0) {
+      at += 1;
+      continue;
+    }
+    const start = unit[joined.indexOf(now.slice(at, at + lo).join(""))] ?? 0;
+    phrases.push({ at, base: start, len: lo });
+    at += lo;
+  }
+  const best: [number, number][] = [];
+  phrases.forEach((phrase, index) => {
+    let found: [number, number] = [0, -1];
+    for (let before = 0; before < index; before += 1) {
+      const held = phrases[before];
+      const score = best[before]?.[0] ?? 0;
+      if (held !== undefined && held.base + held.len <= phrase.base && score > found[0])
+        found = [score, before];
+    }
+    best.push([found[0] + phrase.len, found[1]]);
+  });
+  let last = -1;
+  best.forEach(([score], index) => {
+    if (score > (best[last]?.[0] ?? 0)) last = index;
+  });
+  const chain: { at: number; base: number; len: number }[] = [];
+  for (let at = last; at >= 0; at = best[at]?.[1] ?? -1) {
+    const phrase = phrases[at];
+    if (phrase !== undefined) chain.unshift(phrase);
+  }
+  const out: { from: number; to: number; at: number; len: number }[] = [];
+  let [was, is] = [0, 0];
+  for (const phrase of [...chain, { at: now.length, base: base.length, len: 0 }]) {
+    const gap = [base.slice(was, phrase.base), now.slice(is, phrase.at)] as const;
+    const [head, tail] = trim(gap[0], gap[1]);
+    if (head + tail < Math.max(gap[0].length, gap[1].length))
+      out.push({
+        from: prefix + was + head,
+        to: prefix + phrase.base - tail,
+        at: prefix + is + head,
+        len: gap[1].length - head - tail,
+      });
+    was = phrase.base + phrase.len;
+    is = phrase.at + phrase.len;
+  }
+  return out;
+}

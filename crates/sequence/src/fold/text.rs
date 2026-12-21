@@ -1281,19 +1281,6 @@ impl Text {
             .map(move |(node, _)| scalars.get(node))
     }
 
-    pub(super) fn behind<'s>(
-        &'s self,
-        rows: &'s Rows,
-        seen: &'s Seen,
-        read: &'s Cell<u64>,
-    ) -> impl Iterator<Item = char> + 's {
-        let mut scalars = self.scalars.reader();
-        self.pos
-            .behind()
-            .filter(|&(node, shown)| self.visible_at(rows, seen, read, node, shown))
-            .map(move |(node, _)| scalars.get(node))
-    }
-
     fn visible_at(
         &self,
         rows: &Rows,
@@ -1307,14 +1294,6 @@ impl Text {
             shown
         } else {
             self.visible(rows, seen, node)
-        }
-    }
-
-    pub(super) fn visibles(&self, rows: &Rows, seen: &Seen, read: &Cell<u64>) -> usize {
-        if seen.whole() {
-            usize::try_from(self.pos.shown()).unwrap_or(usize::MAX)
-        } else {
-            self.ahead(rows, seen, read).count()
         }
     }
 
