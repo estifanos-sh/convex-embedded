@@ -223,13 +223,17 @@ impl Core {
     #[inline(never)]
     pub(super) fn refuse_calls(&mut self) {
         let refused = failed(&self.refused().into());
-        for ready in self.calls.serve(
+        let (served, nested) = self.calls.serve(
             Some(&refused),
             (&self.store, &mut self.broken),
             &mut self.outbox,
-        ) {
+        );
+        for ready in served {
             self.outbox
                 .settle((&self.store, &mut self.broken), ready.call, refused.clone());
+        }
+        for parked in nested {
+            self.calls.nest(parked);
         }
     }
 

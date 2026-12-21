@@ -36,6 +36,7 @@ pub(crate) struct Env<'a> {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Port
+#[derive(Clone)]
 pub(crate) struct Requested {
     pub(crate) effect: Effect,
     pub(crate) op: u32,

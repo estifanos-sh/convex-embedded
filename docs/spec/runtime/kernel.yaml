@@ -352,11 +352,13 @@ Awaited:
     An action runs until it settles or awaits an effect: the core performs what it can itself, an
     action's `setTimeout` sleeps until its wall time wakes it, and a `fetch` waits for the host's
     answer by the id it named. Its `runQuery`, `runMutation` and `runAction` are calls of its own as
-    the identity and in the partition it began in; `ctx.storage.store` stages and publishes its bytes
+    the identity and in the partition it began in: a replicated `runMutation` refused on what the
+    device has not reached waits and runs again as a mutation that waits so does (Loaded), and the
+    action waits on its answer; `ctx.storage.store` stages and publishes its bytes
     as one file, and `ctx.storage.get` answers a file's bytes and type or `null`. No call's answer
     waits for the commits of the mutations it ran, and an action the engine cannot carry on ends
     with that failure (runtime/handlers.yaml, Action).
-  from: [runtime/handlers.Action, principles.Events]
+  from: [runtime/handlers.Action, Loaded, principles.Events]
 
 Mapped:
   rule: >-

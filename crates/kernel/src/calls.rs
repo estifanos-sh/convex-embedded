@@ -7,7 +7,7 @@ use storage::EmbeddedStore;
 use value::Value;
 
 use crate::broken::Broken;
-use crate::handlers::Unready;
+use crate::handlers::{Parked, Unready};
 use crate::outbox::Outbox;
 
 /// docs/spec/runtime/kernel.yaml, Gated
@@ -172,6 +172,8 @@ pub(crate) struct Calls {
     deferred: BTreeMap<CallId, Ticket>,
     /// docs/spec/runtime/kernel.yaml, Loaded
     landed: bool,
+    /// docs/spec/runtime/kernel.yaml, Awaited, Loaded
+    nested: Vec<Parked>,
     /// docs/spec/fields/sealed.yaml, Looked
     looked: BTreeMap<(String, String), Look>,
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
@@ -204,6 +206,7 @@ impl Calls {
             loading: VecDeque::new(),
             deferred: BTreeMap::new(),
             landed: false,
+            nested: Vec::new(),
             looked: BTreeMap::new(),
             untaken: BTreeSet::new(),
             waited: Vec::new(),
@@ -263,7 +266,7 @@ impl Calls {
         refused: Option<&CoreAnswer>,
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
-    ) -> Vec<Ready> {
+    ) -> (Vec<Ready>, Vec<Parked>) {
         if let Some(refused) = refused {
             self.unload();
             for waiting in self
@@ -277,7 +280,8 @@ impl Calls {
                 outbox.settle((store, &mut *broken), waiting.call, refused.clone());
             }
         }
-        if std::mem::take(&mut self.landed) && !self.loading.is_empty() {
+        let landed = std::mem::take(&mut self.landed);
+        if landed && !self.loading.is_empty() {
             self.unload();
             let arrived = std::mem::take(&mut self.ready);
             for waiting in std::mem::take(&mut self.loading) {
@@ -285,7 +289,17 @@ impl Calls {
             }
             self.ready.extend(arrived);
         }
-        std::mem::take(&mut self.ready)
+        let nested = if landed || refused.is_some() {
+            std::mem::take(&mut self.nested)
+        } else {
+            Vec::new()
+        };
+        (std::mem::take(&mut self.ready), nested)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Awaited, Loaded
+    pub(crate) fn nest(&mut self, parked: Parked) {
+        self.nested.push(parked);
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/reset.md, Carried
@@ -350,6 +364,7 @@ impl Calls {
             && self.ready.is_empty()
             && self.loading.is_empty()
             && self.deferred.is_empty()
+            && self.nested.is_empty()
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded
@@ -474,7 +489,7 @@ impl Calls {
             let looking = if *mapped { Look::Mapped } else { Look::Refused };
             self.looked.insert(row, looking);
         }
-        self.landed |= !self.loading.is_empty();
+        self.landed |= !self.loading.is_empty() || !self.nested.is_empty();
     }
 
     /// docs/spec/fields/sealed.yaml, Looked
@@ -490,7 +505,7 @@ impl Calls {
     pub(crate) fn judged(&mut self) {
         self.looked
             .retain(|_, looking| matches!(looking, Look::Unasked | Look::Asked));
-        if self.loading.is_empty() {
+        if self.loading.is_empty() && self.nested.is_empty() {
             self.looked.clear();
         }
     }
@@ -569,7 +584,7 @@ impl Calls {
 
     /// docs/spec/runtime/kernel.yaml, Loaded
     pub(crate) fn landed(&mut self) {
-        self.landed |= !self.loading.is_empty();
+        self.landed |= !self.loading.is_empty() || !self.nested.is_empty();
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded

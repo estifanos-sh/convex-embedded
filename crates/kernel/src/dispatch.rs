@@ -106,14 +106,15 @@ impl Core {
             return self.carry_calls();
         }
         let refused = (!self.is_open()).then(|| crate::failed(&self.refused().into()));
-        let mut served = self
-            .calls
-            .serve(
-                refused.as_ref(),
-                (&self.store, &mut self.broken),
-                &mut self.outbox,
-            )
-            .into_iter();
+        let (served, nested) = self.calls.serve(
+            refused.as_ref(),
+            (&self.store, &mut self.broken),
+            &mut self.outbox,
+        );
+        for parked in nested {
+            self.handled(now, |handlers, cx| handlers.rerun(cx, parked));
+        }
+        let mut served = served.into_iter();
         while let Some(ready) = served.next() {
             // docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/durability.md, Marker
             if ready.request.kind == CallKind::Mutation
@@ -516,6 +517,7 @@ impl Core {
         let Advanced {
             settled,
             waits,
+            parked,
             commits,
         } = advanced;
         for commit in commits {
@@ -528,6 +530,38 @@ impl Core {
             self.settled(now, settled.runner, settled.ran);
         }
         self.land(now);
+        for parked in parked {
+            if self.is_open() && self.waits() && self.calls.parks(&parked.loading) {
+                if matches!(parked.loading, crate::handlers::Unready::Unmapped(_)) {
+                    self.hosted.stir();
+                }
+                self.calls.nest(parked);
+            } else {
+                self.handled(now, |handlers, cx| handlers.refuse(cx, parked));
+            }
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Awaited
+    fn handled(
+        &mut self,
+        now: Time,
+        work: impl FnOnce(&mut Handlers, &mut Context<'_, storage::EmbeddedStore>) -> Advanced,
+    ) {
+        let Some(handlers) = self.handlers.as_mut() else {
+            return;
+        };
+        let mut cx = Context {
+            store: &*self.store,
+            urls: &mut self.urls,
+            now,
+            standing: self.calls.partition(),
+            sealer: &mut self.outbox.sealer,
+            sealing: &mut self.sealing,
+            rooms: &mut self.peers.rooms,
+        };
+        let advanced = work(handlers, &mut cx);
+        self.absorb(now, advanced);
     }
 
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
@@ -690,38 +724,14 @@ impl Core {
             ))
             .into()),
         };
-        let Some(handlers) = self.handlers.as_mut() else {
-            return;
-        };
-        let mut cx = Context {
-            store: &*self.store,
-            urls: &mut self.urls,
-            now,
-            standing: self.calls.partition(),
-            sealer: &mut self.outbox.sealer,
-            sealing: &mut self.sealing,
-            rooms: &mut self.peers.rooms,
-        };
-        let advanced = handlers.complete(&mut cx, run, effect, &answer);
-        self.absorb(now, advanced);
+        self.handled(now, |handlers, cx| {
+            handlers.complete(cx, run, effect, &answer)
+        });
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited
     pub(crate) fn wake_actions(&mut self, now: Time) {
-        let Some(handlers) = self.handlers.as_mut() else {
-            return;
-        };
-        let mut cx = Context {
-            store: &*self.store,
-            urls: &mut self.urls,
-            now,
-            standing: self.calls.partition(),
-            sealer: &mut self.outbox.sealer,
-            sealing: &mut self.sealing,
-            rooms: &mut self.peers.rooms,
-        };
-        let advanced = handlers.wake_due(&mut cx);
-        self.absorb(now, advanced);
+        self.handled(now, Handlers::wake_due);
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched

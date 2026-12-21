@@ -343,6 +343,14 @@ pub(crate) struct Wait {
     pub(crate) request: Value,
 }
 
+/// docs/spec/runtime/kernel.yaml, Awaited, Loaded
+pub(crate) struct Parked {
+    run: u64,
+    request: Requested,
+    pub(crate) loading: Unready,
+    failure: Fault,
+}
+
 /// docs/spec/runtime/kernel.yaml, Dispatched
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Runner {
@@ -369,6 +377,8 @@ pub(crate) struct Settled {
 pub(crate) struct Advanced {
     pub(crate) settled: Vec<Settled>,
     pub(crate) waits: Vec<Wait>,
+    /// docs/spec/runtime/kernel.yaml, Loaded
+    pub(crate) parked: Vec<Parked>,
     /// docs/spec/runtime/kernel.yaml, Awaited
     pub(crate) commits: Vec<Commit>,
 }
@@ -1997,6 +2007,8 @@ enum Performed {
     Wait(Wait),
     /// docs/spec/runtime/kernel.yaml, Awaited
     Asleep,
+    /// docs/spec/runtime/kernel.yaml, Loaded
+    Parked(Parked),
 }
 
 impl Handlers {
@@ -2096,6 +2108,7 @@ impl Handlers {
             };
             match self.perform(cx, run, &request, out) {
                 Performed::Wait(wait) => out.waits.push(wait),
+                Performed::Parked(parked) => out.parked.push(parked),
                 Performed::Asleep => {}
                 Performed::Now(answer) => match self.resume(cx, run, request.effect, &answer) {
                     Ok(more) => queue.extend(more),
@@ -2289,7 +2302,7 @@ impl Handlers {
                 self.sleeping.insert(run, effect, until);
                 Performed::Asleep
             }
-            2 => Performed::Now(self.call_effect(cx, run, argument, out)),
+            2 => self.call_effect(cx, run, request, out),
             3 => Performed::Now(
                 cx.step(|cx| self.schedule_effect(cx, run, argument, out))
                     .map_err(Rejected::from),
@@ -2325,17 +2338,18 @@ impl Handlers {
         &mut self,
         cx: &mut Context<'_, EmbeddedStore>,
         run: u64,
-        argument: &Value,
+        request: &Requested,
         out: &mut Advanced,
-    ) -> Result<Value, Rejected> {
+    ) -> Performed {
+        let argument = &request.argument;
         let Some(active) = self.runs.get(&run) else {
-            return Ok(Value::Null);
+            return Performed::Now(Ok(Value::Null));
         };
         if cx.standing != active.state.partition {
-            return Err(fault(
+            return Performed::Now(Err(fault(
                 "EMBEDDED_RUNTIME",
                 "The store moved to another identity partition while this work ran; it was not applied.",
-            ).into());
+            ).into()));
         }
         let kind = match text(argument, "kind") {
             Some("mutation") => Kind::Mutation,
@@ -2343,11 +2357,11 @@ impl Handlers {
             _ => Kind::Query,
         };
         let Some(named) = text(argument, "name") else {
-            return Err(fault(
+            return Performed::Now(Err(fault(
                 "EMBEDDED_UNSUPPORTED",
                 "Unsupported component function reference: a call names a function by its path.",
             )
-            .into());
+            .into()));
         };
         let name = canonical(named).to_owned();
         let args = argument
@@ -2386,31 +2400,70 @@ impl Handlers {
             options,
         };
         if kind == Kind::Action {
-            return Err(fault(
+            return Performed::Now(Err(fault(
                 "EMBEDDED_UNSUPPORTED",
                 "A device action does not run another action yet.",
             )
-            .into());
+            .into()));
         }
+        let replicated = call.options.push.is_some();
         let mut ran = self.sync(cx, &call, None);
         if let Some(commit) = ran.commit.take() {
             out.commits.push(commit);
         }
-        let mut value = match ran.done {
+        let value = match ran.done {
             Done::Returned(bytes) => match ran.value {
-                Some(value) => value,
+                Some(value) => Ok(value),
                 None => Value::decode(&bytes)
-                    .map_err(|_| fault("EMBEDDED_INVARIANT", "a call answered no value"))?,
+                    .map_err(|_| fault("EMBEDDED_INVARIANT", "a call answered no value").into()),
             },
-            Done::Threw(failure) | Done::Failed(failure) => return Err(failure.into()),
-            Done::Unread(error) => return Err(authored(error).into()),
-            Done::Refused(reason) => return Err(authored(reason.error()).into()),
+            Done::Threw(failure) | Done::Failed(failure) => match ran.unready {
+                // docs/spec/runtime/kernel.yaml, Loaded
+                Some(loading @ (Unready::Unlanded | Unready::Unmapped(_))) if replicated => {
+                    return Performed::Parked(Parked {
+                        run,
+                        request: request.clone(),
+                        loading,
+                        failure,
+                    });
+                }
+                _ => Err(failure.into()),
+            },
+            Done::Unread(error) => Err(authored(error).into()),
+            Done::Refused(reason) => Err(authored(reason.error()).into()),
         };
-        if cx.sealer.sealing() {
-            cx.step(|cx| Ok(cx.sealer.open(cx.store, &mut value)))?
-                .map_err(|failure| Rejected::from(Box::new(failure)))?;
-        }
-        Ok(value)
+        Performed::Now(value.and_then(|mut value| {
+            if cx.sealer.sealing() {
+                cx.step(|cx| Ok(cx.sealer.open(cx.store, &mut value)))?
+                    .map_err(|failure| Rejected::from(Box::new(failure)))?;
+            }
+            Ok(value)
+        }))
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Loaded
+    pub(crate) fn rerun(
+        &mut self,
+        cx: &mut Context<'_, EmbeddedStore>,
+        parked: Parked,
+    ) -> Advanced {
+        let mut out = Advanced::default();
+        self.drive(cx, parked.run, vec![parked.request], &mut out);
+        out
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Loaded
+    pub(crate) fn refuse(
+        &mut self,
+        cx: &mut Context<'_, EmbeddedStore>,
+        parked: Parked,
+    ) -> Advanced {
+        self.complete(
+            cx,
+            parked.run,
+            parked.request.effect.0,
+            &Err(Rejected(parked.failure)),
+        )
     }
 
     fn schedule_effect(
