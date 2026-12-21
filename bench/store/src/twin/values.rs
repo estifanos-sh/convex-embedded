@@ -392,7 +392,14 @@ impl Tokens {
                 let chars: Vec<char> = (0..size)
                     .flat_map(|_| self.mint(kind).chars().collect::<Vec<_>>())
                     .collect();
-                written(&chars, &vec![None; chars.len()])
+                let marked: Vec<Option<f64>> = chars
+                    .iter()
+                    .map(|_| {
+                        self.next += 1;
+                        Some(self.next as f64)
+                    })
+                    .collect();
+                written(&chars, &marked)
             }
             Kind::Paper => {
                 let mut out = object(Some(&self.seed(Kind::Map, size, false)));
