@@ -1586,5 +1586,202 @@
     ],
     "owner": "components (T-01a295ba-02a3-7355-a6d5-53f31f623dff)",
     "cause": "a reaction called behind an invite still waiting for its keys waits unrun behind it, and a restart ends an unrun call with its caller as Convex drops a mutation it never sent (docs/spec/runtime/kernel.yaml, Loaded, Admitted): the oracle counted it made at its call, so without unrun it reports the deployment lost it"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # blocks:insert: EMBEDDED_UNHELD this device holds no keyring a member this device trusts admitted it to of audience spaces.#",
+    "steps": [
+      {
+        "op": "empty",
+        "at": 1
+      },
+      {
+        "op": "approve",
+        "at": 2
+      },
+      {
+        "op": "block",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 2,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "Alice's first device approves her second while Bob's store is emptied, and Bob's next block in the room is refused for want of a keyring a member he trusts admitted him to (seed 2)"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # pages:create: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
+    "steps": [
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "draft",
+        "at": 0
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "entropy": 120,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "with Alice's second device signed in, her first relaunched makes a page in the room out of the deployment's reach and is refused for want of the audience's answer (seed 120); without the second device the same steps hold"
+  },
+  {
+    "side": "oracle",
+    "class": "act | alice _embedded/keys:state: never settled",
+    "steps": [
+      {
+        "op": "gather"
+      },
+      {
+        "op": "relaunch",
+        "at": 2
+      },
+      {
+        "op": "approve",
+        "at": 2
+      }
+    ],
+    "entropy": 68,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "Alice's second device, never approved and relaunched out of the deployment's reach, answers no keys state: its locked screen loads forever (seed 68)"
+  },
+  {
+    "side": "oracle",
+    "class": "settled | device # blocks:type never settled once the world is quiet",
+    "steps": [
+      {
+        "op": "sample",
+        "at": 0
+      },
+      {
+        "op": "open",
+        "at": 2,
+        "page": 1
+      },
+      {
+        "op": "approve",
+        "at": 2
+      },
+      {
+        "op": "retype",
+        "at": 2,
+        "block": 2
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 148,
+    "owner": "held fields (T-01a291cc-c644-760d-a1e0-a9306eb31b1f)",
+    "cause": "Alice's second device opens a sample page while locked, is approved, and a paste over a block's text never settles (seed 148)"
+  },
+  {
+    "side": "oracle",
+    "class": "lost | the deployment holds # untrashed pages of the # made",
+    "steps": [
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "approve",
+        "at": 2
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "crash",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "refuse",
+        "at": 0,
+        "refused": true
+      },
+      {
+        "op": "draft",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "take",
+        "at": 2
+      },
+      {
+        "op": "serve",
+        "at": 2
+      },
+      {
+        "op": "take",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "take",
+        "at": 2
+      },
+      {
+        "op": "serve",
+        "at": 2
+      },
+      {
+        "op": "take",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "take",
+        "at": 2
+      },
+      {
+        "op": "serve",
+        "at": 2
+      },
+      {
+        "op": "take",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "take",
+        "at": 2
+      },
+      {
+        "op": "serve",
+        "at": 2
+      },
+      {
+        "op": "take",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 0,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "after a power cut, Alice's first device, refused by the deployment, makes a page her second device carries (docs/spec/sync/peers.yaml, Carried): the deployment answers the carried record rejected, no code, and the page is lost"
   }
 ]

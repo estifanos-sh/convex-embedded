@@ -3,10 +3,10 @@
 //! class shrunk and printed with its replay, and the classes `reds.json` lists replayed from their
 //! steps (`tape.rs`).
 //!
-//! The world is the notes demo where it ships: two accounts' real kernel cores over the demo's
-//! pack, on file-backed stores, signed in to its deployment's own functions in process
-//! (`socket.mjs notes`), Alice's shared space with Bob seated in its room, links played in process
-//! ([`spaced::space`]). Every event between them is a choice the driver makes, never an order the
+//! The world is the notes demo where it ships: three real kernel cores over the demo's pack, on
+//! file-backed stores, signed in to its deployment's own functions in process (`socket.mjs notes`),
+//! Alice's shared space with Bob seated in its room ([`spaced::space`]) and Alice's second device
+//! signed in locked beside them, which her first approves, links played in process. Every event between them is a choice the driver makes, never an order the
 //! world fixes: a device's host turn (its socket exchanged with the deployment, its host effects
 //! answered, its frames sent), the frames and link events its co-member sent taken, whole or one
 //! stream's next, a link lost with what was in flight on it, the deployment's answers to the
@@ -24,11 +24,12 @@
 //! - **agreed**: a page view, one release of one client, lists each block once, and the same
 //!   blocks in its outline and its blocks page;
 //!
-//! and at `quiet`, both devices online and the world settled: **settled**, every call a device not
+//! and at `quiet`, every device online and the world settled: **settled**, every call a device not
 //! stalled made has settled; **lost**, the deployment holds every
-//! page and block either device made and still holds, and every reaction and visit called but
+//! page and block a device made and still holds, and every reaction and visit called but
 //! one a restart ended unrun (docs/spec/runtime/kernel.yaml, Admitted);
-//! **twice**, no reaction or visit more than was called (docs/spec/storage/outbox.md, Twice);
+//! **twice**, no reaction, visit or room page more than was called (docs/spec/storage/outbox.md,
+//! Twice);
 //! **keyed**, the deployment holds a keyring of every private space (docs/spec/sync/keys.yaml,
 //! Borne); **retired**, no forwarded
 //! call's receipt its writer acknowledged; **online**, each device's open view shows
@@ -39,9 +40,9 @@
 //! deployment refused shows it on its page view's `rev:newest`; **closed**, a keystroke in flight
 //! when its device's app closed is in the deployment's text, or refused on that view's
 //! `rev:newest`, unless a later rewrite of its block took it; **joined**, a link a device opened
-//! joined it and the deployment holds its membership, whatever it left before. At `gather`, both
-//! devices' networks up and the deployment refusing both, the world settled between the two
-//! alone: **local**, each shows every block the other made out of the deployment's reach.
+//! joined it and the deployment holds its membership, whatever it left before. At `gather`, every
+//! device's network up and the deployment refusing each, the world settled between the devices
+//! alone: **local**, each shows every block another made out of the deployment's reach.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -51,7 +52,7 @@ use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Stand};
 use serde::{Deserialize, Serialize};
 use value::Value;
 
-use super::{Socket, World, object, request};
+use super::{Driven, Peer, Socket, World, object, request};
 
 mod tape;
 
@@ -68,12 +69,15 @@ const PASTED: u32 = 64;
 const BURST: usize = 3;
 /// The sample pages of Alice's the world can open, with their blocks.
 const SAMPLES: usize = 2;
-const DEVICES: usize = 2;
+/// Alice's second device, which signs in locked beside her first and Bob's.
+const SECOND: usize = 2;
+const DEVICES: usize = 3;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 42 kinds, `reauth` as either account, `rewind` late or not, Alice's
-/// `sample` and her sample comment's `react`, `quiet`, `gather` and `elapse`: 93 actions.
+/// One step. Per device: 43 kinds, `reauth` as either account and `rewind` late or not, but none
+/// of an account's own (`space`, `role`, `invite`, `join`, `leave`) on Alice's second; Alice's
+/// `sample` and her sample comment's `react`, `quiet`, `gather` and `elapse`: 135 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -275,6 +279,11 @@ pub(super) enum Act {
     Recover {
         at: usize,
     },
+    /// Device `at`, locked, approved from its account's other device, which opens the request
+    /// `at`'s locked screen shows (`keys:unlock`; docs/spec/sync/keys.yaml, Approved).
+    Approve {
+        at: usize,
+    },
     /// The frames and link events device `at`'s co-member sent it, taken.
     Take {
         at: usize,
@@ -291,8 +300,8 @@ pub(super) enum Act {
         at: usize,
         refused: bool,
     },
-    /// The deployment out of both devices' reach, their networks up: every turn and link taken
-    /// until the world is quiet between the two devices alone.
+    /// The deployment out of every device's reach, their networks up: every turn and link taken
+    /// until the world is quiet between the devices alone.
     Gather,
     /// `spaces:create` of a private space, which seals its name at the call's commit and roots
     /// its keyring, then `pages:create` in it the moment it returns, before the deployment
@@ -326,7 +335,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 46;
+    pub(super) const KINDS: usize = 47;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -377,6 +386,7 @@ impl Act {
             Self::Backup { .. } => 43,
             Self::Rewind { .. } => 44,
             Self::Recover { .. } => 45,
+            Self::Approve { .. } => 46,
         }
     }
 }
@@ -458,6 +468,10 @@ enum Then {
     Unlocked,
     /// A locked device unlocked by its recovery code.
     Recovered,
+    /// Device `at`, locked, approved by the device that called.
+    Approved {
+        at: usize,
+    },
     /// The device a member of the space its join returned.
     Joined,
     /// The device out of the space it joined.
@@ -478,6 +492,19 @@ struct Page {
     bin: Bin,
     /// Whether a paste went into it: one a page, each crossing a page of its list.
     pasted: bool,
+}
+
+/// Whether a device's keys load (docs/spec/sync/keys.yaml, Slot, Recovery, Approved).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lock {
+    Open,
+    /// Locked since its rewind, a device its account's log does not name: its synced slot holds
+    /// the recovery code its locked screen shows ([`Act::Recover`]), or its account's other device
+    /// approves it ([`Act::Approve`]).
+    Rewound,
+    /// A new device its account's log does not name, its slot holding no recovery code: its
+    /// account's other device approves it ([`Act::Approve`]).
+    New,
 }
 
 /// Where a page stands in the trash, as the calls that returned left it.
@@ -569,10 +596,8 @@ pub(super) struct Rooms {
     plain: Value,
     /// Whether each device's store has a backup a rewind restores.
     backed: [bool; DEVICES],
-    /// Whether each device is locked since its rewind: a new device its account's log does not
-    /// name, which the recovery code its locked screen shows unlocks ([`Act::Recover`];
-    /// docs/spec/sync/keys.yaml, Slot, Recovery, Unlocked).
-    locked: [bool; DEVICES],
+    /// Whether each device's keys load, or it is a device its account's log does not name.
+    locks: [Lock; DEVICES],
     /// Each comment [`Act::React`] reacted to, by the deployment's id: the count the deployment
     /// held before the first, and the reactions called since, each once as it is called, since a
     /// relaunch keeps a call the deployment decides (docs/spec/mutations/online.yaml, Offline) and
@@ -600,6 +625,9 @@ pub(super) struct Rooms {
     /// The join pages open, each `(device, its invites:get watch, the token)`: the page runs
     /// `spaces:join` once it shows the invite, as every app's Join button does.
     joining: Vec<(usize, u32, Value)>,
+    /// The room's page creations whose app went before they settled, which this world never
+    /// learns the pages of: each lands once or is refused (docs/spec/storage/outbox.md, Twice).
+    orphaned: usize,
     /// The purges devices ran since the last quiet, each `(device, page)`.
     archived: Vec<(usize, usize)>,
     /// The keystrokes typing a `z` made since the last quiet, each `(device, block)`, and those
@@ -622,14 +650,18 @@ impl Rooms {
         drop(std::fs::remove_dir_all(dir));
         super::super::device::entropy_reset();
         let (mut world, space, held) = super::spaced::space(pack, program, dir, entropy)?;
+        let mut second = Peer::new("alice", 3, Driven::apart(pack, &dir.join("alice-second"))?);
+        second.boot()?;
+        world.peers.push(second);
+        world.settle()?;
         let first = super::spaced::within(&mut world.socket, "pages", "space", &space)?;
         let pages = vec![Page {
             id: first,
             space: space.clone(),
             alone: None,
-            views: [None, None],
-            title: [String::new(), String::new()],
-            seen: [true; DEVICES],
+            views: Default::default(),
+            title: Default::default(),
+            seen: std::array::from_fn(|at| at != SECOND),
             bin: Bin::Out,
             pasted: false,
         }];
@@ -641,7 +673,7 @@ impl Rooms {
             blocks.push(Block {
                 page: 0,
                 key,
-                text: [String::new(), String::new()],
+                text: Default::default(),
                 removed: false,
                 from: None,
                 made: None,
@@ -651,20 +683,20 @@ impl Rooms {
         let plain = samples
             .first()
             .map_or(Value::Null, |(page, _)| page.space.clone());
-        let seated = (0..DEVICES).map(|at| (at, space.clone())).collect();
+        let seated = (0..SECOND).map(|at| (at, space.clone())).collect();
         let mut rooms = Self {
             world,
             space,
             pages,
             blocks,
             samples,
-            episodes: [BTreeSet::new(), BTreeSet::new()],
+            episodes: Default::default(),
             seated,
             seating: Vec::new(),
-            withheld: [Vec::new(), Vec::new()],
+            withheld: Default::default(),
             plain,
             backed: [false; DEVICES],
-            locked: [false; DEVICES],
+            locks: std::array::from_fn(|at| if at == SECOND { Lock::New } else { Lock::Open }),
             reacted: std::collections::BTreeMap::new(),
             visited: std::collections::BTreeMap::new(),
             unrun: std::collections::BTreeMap::new(),
@@ -674,17 +706,18 @@ impl Rooms {
             calls: 0,
             keys: 0,
             sheets: [0; DEVICES],
-            asked: [None, None],
-            shared: [None, None],
+            asked: Default::default(),
+            shared: Default::default(),
             links: Vec::new(),
-            inside: [None, None],
+            inside: Default::default(),
             joining: Vec::new(),
+            orphaned: 0,
             archived: Vec::new(),
             typed: Vec::new(),
             closed: Vec::new(),
-            trashes: [None, None],
+            trashes: Default::default(),
         };
-        for at in 0..DEVICES {
+        for at in 0..SECOND {
             rooms.view(at, 0)?;
             rooms.sheet(at)?;
         }
@@ -748,8 +781,8 @@ impl Rooms {
         }
     }
 
-    /// What the two devices, quiet between themselves with the deployment out of reach, must show:
-    /// each block one made unsent and still lists, the other lists too wherever its view of the
+    /// What the devices, quiet between themselves with the deployment out of reach, must show:
+    /// each block one made unsent and still lists, every other lists too wherever its view of the
     /// block's page shows the page (**local**, docs/spec/sync/peers.yaml, Room; Principle 4).
     fn local(&mut self) {
         for (block, made) in self.blocks.iter().enumerate() {
@@ -882,15 +915,17 @@ impl Rooms {
         }
     }
 
-    /// Whether `answer` is an invite's or a link's opening refused for the deployment being out of
-    /// device `at`'s reach, as the spec has them refused `EMBEDDED_UNHELD` offline, which the demo
+    /// Whether `answer` is an invite's, a link's or an approval's opening refused for the deployment
+    /// being out of device `at`'s reach, as the spec has them refused `EMBEDDED_UNHELD` offline, which the demo
     /// shows on its sheet (docs/spec/sync/keys.yaml, Texts, Invited).
     fn offline(&self, at: usize, then: &Then, answer: &CoreAnswer) -> bool {
         let (CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) = answer else {
             return false;
         };
-        matches!(then, Then::Invited { .. } | Then::Unlocked)
-            && failure.code.as_deref() == Some("EMBEDDED_UNHELD")
+        matches!(
+            then,
+            Then::Invited { .. } | Then::Unlocked | Then::Approved { .. }
+        ) && failure.code.as_deref() == Some("EMBEDDED_UNHELD")
             && !self.reached(at)
     }
 
@@ -960,8 +995,8 @@ impl Rooms {
                     id: value,
                     space,
                     alone,
-                    views: [None, None],
-                    title: [String::new(), String::new()],
+                    views: Default::default(),
+                    title: Default::default(),
                     seen,
                     bin: Bin::Out,
                     pasted: false,
@@ -1023,7 +1058,7 @@ impl Rooms {
                 text: shown,
                 from,
             } => {
-                let mut text = [String::new(), String::new()];
+                let mut text: [String; DEVICES] = Default::default();
                 if let Some(text) = text.get_mut(at) {
                     *text = shown;
                 }
@@ -1100,8 +1135,9 @@ impl Rooms {
                     Then::Offered { link },
                 )?;
             }
-            Then::Offered { link } => self.links.push(((at + 1) % DEVICES, link)),
-            Then::Recovered => self.locked[at] = false,
+            Then::Offered { link } => self.links.push((self.co(at), link)),
+            Then::Recovered => self.locks[at] = Lock::Open,
+            Then::Approved { at } => self.locks[at] = Lock::Open,
             Then::Unlocked => {
                 // A link the device opens joins it whatever it left before (docs/spec/sync/keys.yaml,
                 // Invited, Unlock).
@@ -1672,7 +1708,7 @@ impl Rooms {
                     self.blocks.push(Block {
                         page: made,
                         key,
-                        text: [text, String::new()],
+                        text: std::array::from_fn(|_| text.clone()),
                         removed: false,
                         from: None,
                         made: None,
@@ -1695,7 +1731,7 @@ impl Rooms {
             Act::Role { at } => {
                 // The sheet offers the co-member the role they do not hold, to an owner alone.
                 let Some((id, held)) = self
-                    .listed_member(at, (at + 1) % DEVICES)
+                    .listed_member(at, self.co(at))
                     .filter(|_| self.owner(at))
                 else {
                     return Ok(());
@@ -1965,7 +2001,7 @@ impl Rooms {
                 let user = self
                     .world
                     .peers
-                    .get(if other { DEVICES - 1 - at } else { at })
+                    .get(if other { self.co(at) } else { at })
                     .ok_or("no such device")?
                     .user;
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
@@ -2055,7 +2091,7 @@ impl Rooms {
             Act::Cut { at } => self.cut(at),
             Act::Refuse { at, refused } => self.refuse(at, refused)?,
             Act::Gather => {
-                self.withheld = [Vec::new(), Vec::new()];
+                self.withheld = Default::default();
                 for at in 0..DEVICES {
                     if !self.online(at) {
                         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
@@ -2113,11 +2149,19 @@ impl Rooms {
                     }
                 })?;
                 self.backed[at] |= backed;
-                self.locked[at] |= rewound;
+                if rewound && self.locks[at] == Lock::Open {
+                    self.locks[at] = Lock::Rewound;
+                }
                 // The app's process went with its core: its calls answer no one, and it opens
                 // its views again as it reopens its screens.
                 // docs/spec/mutations/online.yaml, Offline
                 for (device, _, _, _, then) in &self.pending {
+                    if let Then::Page { space, .. } = then
+                        && *device == at
+                        && *space == self.space
+                    {
+                        self.orphaned += 1;
+                    }
                     let (Then::Trash { page } | Then::Restore { page } | Then::Purge { page }) =
                         *then
                     else {
@@ -2162,19 +2206,17 @@ impl Rooms {
                     .collect();
                 for page in open {
                     self.pages[page].views[at] = None;
-                    if !self.locked[at] || self.pages[page].alone.is_some() {
+                    if self.locks[at] == Lock::Open || self.pages[page].alone.is_some() {
                         self.view(at, page)?;
                     }
                 }
-                if self.locked[at] {
-                    if let Some(trash) = self.trashes.get_mut(at) {
-                        *trash = None;
-                    }
-                } else {
+                if self.locks[at] == Lock::Open {
                     self.sheet(at)?;
                     if self.trashes.get(at).is_some_and(Option::is_some) {
                         self.trashes(at, true)?;
                     }
+                } else if let Some(trash) = self.trashes.get_mut(at) {
+                    *trash = None;
                 }
             }
             Act::Recover { at } => {
@@ -2192,6 +2234,26 @@ impl Rooms {
                     &object(&[("value", code)]),
                     false,
                     Then::Recovered,
+                )?;
+            }
+            Act::Approve { at } => {
+                let Some(by) = self.twin(at) else {
+                    return Ok(());
+                };
+                let state =
+                    self.world
+                        .call(at, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
+                // A screen still loading shows no request to approve.
+                let Some(asked) = state.get("request").and_then(Value::as_str) else {
+                    return Ok(());
+                };
+                let asked = Value::String(asked.to_owned());
+                self.call(
+                    by,
+                    "_embedded/keys:unlock",
+                    &object(&[("value", asked)]),
+                    false,
+                    Then::Approved { at },
                 )?;
             }
             Act::Quiet => {
@@ -2220,8 +2282,8 @@ impl Rooms {
                     }
                 }
                 self.quiet()?;
-                self.episodes = [BTreeSet::new(), BTreeSet::new()];
-                self.asked = [None, None];
+                self.episodes = Default::default();
+                self.asked = Default::default();
                 for made in self
                     .blocks
                     .iter_mut()
@@ -2346,7 +2408,7 @@ impl Rooms {
         if self.inviting(at) {
             return offered;
         }
-        let other = (at + 1) % DEVICES;
+        let other = self.co(at);
         if self.inside.get(other).is_some_and(Option::is_none)
             && !self.inviting(other)
             && !self.links.iter().any(|(to, _)| *to == other)
@@ -2367,21 +2429,46 @@ impl Rooms {
         offered
     }
 
+    /// The acts device `at`'s locked screen offers, which makes nothing in a space: the recovery
+    /// code its synced slot holds typed, once its slot has answered, or an approval from its
+    /// account's other device.
+    fn locked(&self, at: usize) -> Vec<(Act, u32)> {
+        let mut offered = Vec::new();
+        if self.locks[at] == Lock::Rewound
+            && self
+                .world
+                .peers
+                .get(at)
+                .is_some_and(|peer| peer.unanswered.is_none())
+        {
+            offered.push((Act::Recover { at }, 1));
+        }
+        if self.twin(at).is_some() {
+            offered.push((Act::Approve { at }, 1));
+        }
+        offered
+    }
+
     /// The acts device `at`'s screens of its spaces offer now: a page made, a space made, a role
     /// changed, the trash opened or closed, and its shares.
     fn spaced(&self, at: usize) -> Vec<(Act, u32)> {
         let mut offered = Vec::new();
+        let first = self.first(at);
         if self.pages.len() < PAGES {
             offered.push((Act::Page { at }, 1));
             offered.push((Act::Draft { at }, 1));
-            offered.push((Act::Space { at }, 1));
+            if first {
+                offered.push((Act::Space { at }, 1));
+            }
         }
-        if self.owner(at) {
+        if first && self.owner(at) {
             offered.push((Act::Role { at }, 1));
         }
         let open = self.trashes.get(at).is_some_and(Option::is_some);
         offered.push((Act::Trashes { at, open: !open }, 1));
-        offered.extend(self.shares(at));
+        if first {
+            offered.extend(self.shares(at));
+        }
         offered
     }
 
@@ -2391,7 +2478,7 @@ impl Rooms {
     /// Audience).
     fn opens(&self, at: usize, page: usize) -> bool {
         self.member(at, page)
-            && (!self.locked[at]
+            && (self.locks[at] == Lock::Open
                 || self
                     .pages
                     .get(page)
@@ -2509,18 +2596,10 @@ impl Rooms {
             }
             choices.push((Act::Reauth { at, other: false }, 1));
             choices.push((Act::Reauth { at, other: true }, 1));
-            // Locked since its rewind, the device's screens make nothing in a space.
-            if self.locked[at] {
-                if self
-                    .world
-                    .peers
-                    .get(at)
-                    .is_some_and(|peer| peer.unanswered.is_none())
-                {
-                    choices.push((Act::Recover { at }, 1));
-                }
-            } else {
+            if self.locks[at] == Lock::Open {
                 choices.extend(self.spaced(at));
+            } else {
+                choices.extend(self.locked(at));
             }
             choices.extend(self.paging(at));
             for block in 0..self.blocks.len() {
@@ -2553,7 +2632,7 @@ impl Rooms {
         // A device locked since its rewind shows the recovery code its synced slot holds once
         // the world is quiet (docs/spec/sync/keys.yaml, Recovery, Unlocked).
         for at in 0..DEVICES {
-            if !self.locked[at] {
+            if self.locks[at] != Lock::Rewound {
                 continue;
             }
             let state =
@@ -2683,7 +2762,7 @@ impl Rooms {
                 continue;
             }
             if let Some(asked) = self.asked.get(at).copied().flatten() {
-                let co = (at + 1) % DEVICES;
+                let co = self.co(at);
                 let user = self.world.peers.get(co).ok_or("no such device")?.user;
                 let room = super::spaced::json(&self.space);
                 let held = self
@@ -2747,6 +2826,14 @@ impl Rooms {
             self.failed.push((
                 "lost",
                 format!("the deployment holds {held} untrashed pages of the {made} made"),
+            ));
+        } else if held > made + self.orphaned {
+            self.failed.push((
+                "twice",
+                format!(
+                    "the deployment holds {held} untrashed pages of the {made} made and {} whose app went before they settled",
+                    self.orphaned
+                ),
             ));
         }
         // docs/spec/sync/keys.yaml, Borne
@@ -3066,9 +3153,36 @@ impl Rooms {
 
     /// Whether page `page` is device `at`'s: the room's are both members', a sample Alice's.
     fn member(&self, at: usize, page: usize) -> bool {
-        self.pages
-            .get(page)
-            .is_some_and(|made| made.alone.is_none_or(|alone| alone == at))
+        self.pages.get(page).is_some_and(|made| {
+            made.alone
+                .is_none_or(|alone| self.user(alone) == self.user(at))
+        })
+    }
+
+    /// The account device `at` is signed in to.
+    fn user(&self, at: usize) -> Option<&'static str> {
+        self.world.peers.get(at).map(|peer| peer.user)
+    }
+
+    /// Device `at`'s co-member: the first device of the room's other account.
+    fn co(&self, at: usize) -> usize {
+        (0..DEVICES)
+            .find(|other| self.user(*other) != self.user(at))
+            .unwrap_or(at)
+    }
+
+    /// Device `at`'s account's other device that is not locked, which can approve it.
+    fn twin(&self, at: usize) -> Option<usize> {
+        (0..DEVICES).find(|other| {
+            *other != at && self.user(*other) == self.user(at) && self.locks[*other] == Lock::Open
+        })
+    }
+
+    /// Whether device `at` is its account's first device, the one whose screens share its spaces
+    /// and change roles in them: the world keeps one account's invites, joins and asked roles
+    /// once.
+    fn first(&self, at: usize) -> bool {
+        self.co(self.co(at)) == at
     }
 
     /// Whether the deployment sends device `at`'s socket no transitions.
@@ -3234,9 +3348,15 @@ fn samples(socket: &mut Socket, space: &Value) -> Result<Vec<Sample>, String> {
                 id: Value::String(id.to_owned()),
                 space: Value::String(at.to_owned()),
                 alone: Some(0),
-                views: [None, None],
-                title: [title.to_owned(), String::new()],
-                seen: [true, false],
+                views: Default::default(),
+                title: std::array::from_fn(|at| {
+                    if at == 0 {
+                        title.to_owned()
+                    } else {
+                        String::new()
+                    }
+                }),
+                seen: std::array::from_fn(|at| at == 0),
                 bin: Bin::Out,
                 pasted: false,
             },
