@@ -1416,7 +1416,7 @@ Unlanded:
     no query (principles.Convex). At the record's place, a record whose seed is the control's folds
     as one keyed on the field's first state; one whose seed the control does not hold, a landing or
     an outside write having moved the field since the value the device seeded from, runs at head as
-    plain Convex and is kept as a revision (fields/merge.yaml, Head), for the deployment keeps no
+    plain Convex, on the arguments it was sent, and is kept as a revision (fields/merge.yaml, Head), for the deployment keeps no
     state its head moved past. Where the head still renders that value nothing landed since, and
     the run at head compiles exactly the device's edits, an item it moved moving
     (fields/kinds.yaml, Diff).

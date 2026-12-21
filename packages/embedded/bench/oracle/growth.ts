@@ -177,16 +177,16 @@ export interface Red {
 }
 
 /** A red the integrator listed in `reds.json`: the row its owner's lane deletes when it fixes it,
- * and the growth it stood at. */
-interface Listed {
+ * and what it stands within: the growth it stood at, or, for a red from none, the count a op at
+ * the larger size (`most`), since a growth from none is no number. */
+type Listed = {
   readonly side: string;
   readonly kind: string;
   readonly axis: string;
   readonly op: string;
   readonly counter: string;
-  readonly growth: number;
   readonly owner: string;
-}
+} & ({ readonly growth: number } | { readonly most: number });
 
 /** A failure class listed in `reds.json`: not a growth row. */
 interface Classed {
@@ -252,7 +252,11 @@ class Baseline {
     );
     if (row === undefined) return undefined;
     this.#seen.add(row);
-    return Math.round(red.growth * 10) / 10 <= row.growth ? row : undefined;
+    const within =
+      "most" in row
+        ? red.growth === Number.POSITIVE_INFINITY && red.big <= row.most
+        : Math.round(red.growth * 10) / 10 <= row.growth;
+    return within ? row : undefined;
   }
 
   /** The rows of `kinds` on `axes` the sweep found no red for, but where `failed` names the
@@ -272,7 +276,8 @@ class Baseline {
   }
 
   static line(this: void, row: Listed): string {
-    return `${row.side} ${row.kind} ${row.axis} ${row.op} ${row.counter} (owner ${row.owner}, listed at ${row.growth}x)`;
+    const bound = "most" in row ? `at most ${row.most} a op from none` : `${row.growth}x`;
+    return `${row.side} ${row.kind} ${row.axis} ${row.op} ${row.counter} (owner ${row.owner}, listed at ${bound})`;
   }
 }
 

@@ -517,7 +517,7 @@ export class Push {
         rowId: held.rowId,
         name: held.name,
         ...(Push.#stored(holding, read) ? {} : { read }),
-        ...(held.argument === undefined ? {} : { argument: held.argument, expected }),
+        ...(held.argument === undefined || unkeyed ? {} : { argument: held.argument, expected }),
         digest: Push.#digest(holding, expected),
         ...(unminted === undefined ? {} : { unminted: digest(unminted) }),
         ...(spelled === expected ? {} : { spelled: digest(spelled) }),

@@ -646,8 +646,16 @@ struct Listed {
     axis: String,
     op: String,
     counter: String,
-    growth: f64,
+    bound: Bound,
     owner: String,
+}
+
+/// What a listed red stands within: its growth, or, for a red from none, the count a op at the
+/// larger size (`most`), since a growth from none is no number.
+#[derive(Clone, Copy)]
+enum Bound {
+    Growth(f64),
+    Most(f64),
 }
 
 /// The listed reds: growth rows, and the twin's failure classes (rows naming a `class`).
@@ -677,7 +685,10 @@ impl Baseline {
                     axis: text(row, "axis")?,
                     op: text(row, "op")?,
                     counter: text(row, "counter")?,
-                    growth: row.get("growth")?.as_f64()?,
+                    bound: match row.get("most") {
+                        Some(most) => Bound::Most(most.as_f64()?),
+                        None => Bound::Growth(row.get("growth")?.as_f64()?),
+                    },
                     owner: text(row, "owner")?,
                 })
             })
@@ -690,7 +701,7 @@ impl Baseline {
 
     /// The row a red of `kind`, `axis`, `op` and `counter` at `growth` stands within, or none
     /// where it fails: unlisted, or worse than listed.
-    fn within(&mut self, red: [&str; 4], growth: f64) -> Option<&Listed> {
+    fn within(&mut self, red: [&str; 4], judged: &Judged) -> Option<&Listed> {
         let at = self.listed.iter().position(|row| {
             [
                 row.kind.as_str(),
@@ -702,13 +713,10 @@ impl Baseline {
         if let Some(seen) = self.seen.get_mut(at) {
             *seen = true;
         }
-        // A red from 0 is listed at `f64::MAX`, the most a JSON number holds.
-        let growth = if growth.is_finite() {
-            (growth * 10.0).round() / 10.0
-        } else {
-            f64::MAX
-        };
-        self.listed.get(at).filter(|row| growth <= row.growth)
+        self.listed.get(at).filter(|row| match row.bound {
+            Bound::Growth(growth) => (judged.growth * 10.0).round() / 10.0 <= growth,
+            Bound::Most(most) => judged.growth.is_infinite() && judged.big <= most,
+        })
     }
 
     /// Prints each row of a (kind, axis) `swept` that found no red, but where `failed` names it,
@@ -731,8 +739,16 @@ impl Baseline {
 
     fn line(row: &Listed) -> String {
         format!(
-            "device {} {} {} {} (owner {}, listed at {}x)",
-            row.kind, row.axis, row.op, row.counter, row.owner, row.growth
+            "device {} {} {} {} (owner {}, listed at {})",
+            row.kind,
+            row.axis,
+            row.op,
+            row.counter,
+            row.owner,
+            match row.bound {
+                Bound::Growth(growth) => format!("{growth}x"),
+                Bound::Most(most) => format!("at most {most} a op from none"),
+            }
         )
     }
 }
@@ -756,7 +772,7 @@ fn report(
     judged: &Judged,
 ) -> bool {
     let within = baseline
-        .within([kind, axis.name(), op, counter], judged.growth)
+        .within([kind, axis.name(), op, counter], judged)
         .map(Baseline::line);
     println!(
         "growth: {} device {} {} {op} {counter}: {} a op -> {} ({} a unit; units {} -> {}); seed {SEED}, replay: twin growth {} {}{}",
