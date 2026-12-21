@@ -9,12 +9,17 @@ inductive State where
 
 inductive Input where
   | Refused
+  | Resumed
   deriving DecidableEq, Repr
 
 inductive Step : State → Input → State → Prop where
   | Fresh_Refused_Renewal :
       Step .Fresh .Refused .Renewal
+  | Fresh_Resumed_Renewal :
+      Step .Fresh .Resumed .Renewal
   | Renewal_Refused_Renewal :
       Step .Renewal .Refused .Renewal
+  | Renewal_Resumed_Renewal :
+      Step .Renewal .Resumed .Renewal
 
 end Spec.sync.driver.Dial

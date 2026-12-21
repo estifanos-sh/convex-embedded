@@ -32,6 +32,9 @@ impl Core {
     pub fn resume(&mut self) -> Result<(), StorageError> {
         self.store.resume()?;
         self.notice();
+        if let ClientState::Active(client) = &mut self.client {
+            client.resumed();
+        }
         Ok(())
     }
 

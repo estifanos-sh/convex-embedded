@@ -20,6 +20,7 @@ inductive Input where
   | Connected (socket : Nat)
   | Closed (socket : Nat)
   | Refused
+  | Resumed
   | Close
   deriving DecidableEq, Repr
 
@@ -54,6 +55,12 @@ inductive Step : State → Input → State → Prop where
       Step (.Dialed s_socket s_dial) (.Closed i_socket) (.Down t_why)
   | Dialed_Network_Down {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {t_why : Spec.sync.driver.Down.State} :
       Step (.Dialed s_socket s_dial) .Network (.Down t_why)
+  | Dialed_Resumed_Token {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {t_op : Nat} {t_dial : Spec.sync.driver.Dial.State} :
+      Step (.Dialed s_socket s_dial) .Resumed (.Token t_op t_dial)
+  | Dialed_Resumed_Dialed {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {t_socket : Nat} {t_dial : Spec.sync.driver.Dial.State} :
+      Step (.Dialed s_socket s_dial) .Resumed (.Dialed t_socket t_dial)
+  | Dialed_Resumed_Down {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {t_why : Spec.sync.driver.Down.State} :
+      Step (.Dialed s_socket s_dial) .Resumed (.Down t_why)
   | Dialed_Close_Ended {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} :
       Step (.Dialed s_socket s_dial) .Close .Ended
   | Open_Closed_Down {s_socket : Nat} {s_answered : (Option Nat)} {i_socket : Nat} {t_why : Spec.sync.driver.Down.State} :
@@ -64,6 +71,12 @@ inductive Step : State → Input → State → Prop where
       Step (.Open s_socket s_answered) .Refused (.Dialed t_socket t_dial)
   | Open_Refused_Down {s_socket : Nat} {s_answered : (Option Nat)} {t_why : Spec.sync.driver.Down.State} :
       Step (.Open s_socket s_answered) .Refused (.Down t_why)
+  | Open_Resumed_Token {s_socket : Nat} {s_answered : (Option Nat)} {t_op : Nat} {t_dial : Spec.sync.driver.Dial.State} :
+      Step (.Open s_socket s_answered) .Resumed (.Token t_op t_dial)
+  | Open_Resumed_Dialed {s_socket : Nat} {s_answered : (Option Nat)} {t_socket : Nat} {t_dial : Spec.sync.driver.Dial.State} :
+      Step (.Open s_socket s_answered) .Resumed (.Dialed t_socket t_dial)
+  | Open_Resumed_Down {s_socket : Nat} {s_answered : (Option Nat)} {t_why : Spec.sync.driver.Down.State} :
+      Step (.Open s_socket s_answered) .Resumed (.Down t_why)
   | Open_Network_Down {s_socket : Nat} {s_answered : (Option Nat)} {t_why : Spec.sync.driver.Down.State} :
       Step (.Open s_socket s_answered) .Network (.Down t_why)
   | Open_Close_Ended {s_socket : Nat} {s_answered : (Option Nat)} :

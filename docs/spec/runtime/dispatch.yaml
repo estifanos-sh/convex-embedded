@@ -340,8 +340,7 @@ Reach:
   rule: >-
     A watch reads the deployment's copy while its store replicates and the deployment is reachable
     as the replication supervisor derives it: reachable from a client's start, since no event has
-    yet said otherwise, and while its link renews a token the deployment refused
-    (sync/driver.yaml, Dial); lost while the session's socket is otherwise lost and the network up,
+    yet said otherwise, and while its link renews (sync/driver.yaml, Dial); lost while the session's socket is otherwise lost and the network up,
     where watches read the store; offline; or failed by a pull diagnostic, a second failed attempt
     in a row or a replication ended or stopped, whose failure every watch reading the copy answers.
     Writes count the deployment in reach while it is reachable or lost and no attempt has failed

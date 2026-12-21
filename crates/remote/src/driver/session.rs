@@ -754,6 +754,17 @@ impl Session {
         Ok(())
     }
 
+    /// docs/spec/sync/driver.yaml, Link, Dial; docs/spec/storage/owner.yaml, Suspended
+    pub(crate) fn resumed(&mut self) -> RemoteResult<()> {
+        if matches!(self.link, Link::Open { .. } | Link::Dialed { .. }) {
+            self.restart("suspended".to_owned(), Close::Client, End::Offline);
+            if matches!(self.link, Link::Down(Down::Failed(_))) {
+                self.begin(Dial::Renewal)?;
+            }
+        }
+        Ok(())
+    }
+
     /// docs/spec/sync/remote.yaml, Linked
     pub(crate) fn network(&mut self, up: bool) -> RemoteResult<()> {
         self.ops.reconnect.network(up);

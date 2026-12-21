@@ -576,6 +576,11 @@ impl Client {
         self.wait(input);
     }
 
+    /// docs/spec/storage/owner.yaml, Suspended
+    pub(crate) fn resumed(&mut self) {
+        self.wait(Input::Resumed);
+    }
+
     /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) fn scope(&mut self, scope: RemoteScope) {
         self.wait(Input::Call {

@@ -248,6 +248,8 @@ pub enum Input<'a> {
     },
     /// docs/spec/sync/remote.yaml, Clocked
     Network(bool),
+    /// docs/spec/sync/driver.yaml, Link; docs/spec/storage/owner.yaml, Suspended
+    Resumed,
 }
 
 /// docs/spec/sync/remote.yaml, Turn
@@ -1351,6 +1353,7 @@ impl RemoteDriver {
                 }
             }
             Input::Network(up) => self.reach(up, tick)?,
+            Input::Resumed => self.session.resumed()?,
         }
         Ok(())
     }
