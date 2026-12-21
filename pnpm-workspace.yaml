@@ -153,4 +153,5 @@ minimumReleaseAgeExclude:
 # TransformStream write released by read() resolves when the readable side is cancelled in the
 # same turn (`npm-packages/pnpm-workspace.yaml` in convex-backend). It goes when Convex's does.
 patchedDependencies:
+  "@tanstack/redact@0.3.1": patches/@tanstack__redact@0.3.1.patch
   web-streams-polyfill@3.3.3: patches/web-streams-polyfill@3.3.3.patch

@@ -218,6 +218,7 @@ overrides:
   '@react-native/metro-config': 0.88.1
 
 patchedDependencies:
+  '@tanstack/redact@0.3.1': a2e3aa3b04c82126e4b3930e0300b63b0672f88cd7081e2e9c9033c640ae3996
   web-streams-polyfill@3.3.3: cbfa473653854ba514d2c41aea6020bba0902268e8a7a4efea191c642c039db6
 
 importers:
@@ -425,7 +426,7 @@ importers:
         version: 4.3.5(@voidzero-dev/vite-plus-core@8.3.8001(@types/node@26.6.7)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))
       '@tanstack/redact':
         specifier: 'catalog:'
-        version: 0.3.1(@voidzero-dev/vite-plus-core@8.3.8001(@types/node@26.6.7)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))
+        version: 0.3.1(patch_hash=a2e3aa3b04c82126e4b3930e0300b63b0672f88cd7081e2e9c9033c640ae3996)(@voidzero-dev/vite-plus-core@8.3.8001(@types/node@26.6.7)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))
       '@types/react':
         specifier: 'catalog:'
         version: 19.3.1
@@ -9228,7 +9229,7 @@ snapshots:
     optionalDependencies:
       '@types/react': 19.3.1
 
-  '@tanstack/redact@0.3.1(@voidzero-dev/vite-plus-core@8.3.8001(@types/node@26.6.7)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))':
+  '@tanstack/redact@0.3.1(patch_hash=a2e3aa3b04c82126e4b3930e0300b63b0672f88cd7081e2e9c9033c640ae3996)(@voidzero-dev/vite-plus-core@8.3.8001(@types/node@26.6.7)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))':
     dependencies:
       '@jridgewell/remapping': 2.3.5
       acorn: 8.19.0

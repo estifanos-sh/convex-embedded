@@ -1,0 +1,436 @@
+diff --git a/dist/dom/commit.d.ts b/dist/dom/commit.d.ts
+index 32962741e7e5e1e795b8490c5ccbd60c13cc13bf..764733db0a10d6b5fbcb71af9c23206ed82f6a15 100644
+--- a/dist/dom/commit.d.ts
++++ b/dist/dom/commit.d.ts
+@@ -8,6 +8,8 @@ export declare let currentCommit: CommitPlan | null;
+ declare let placementHook: (parents: Iterable<Fiber>) => void;
+ export declare function setCommitPlacementHook(hook: typeof placementHook): void;
+ export declare function checkpointCommit(fiber?: Fiber): number;
++export declare function touchFiber(fiber: Fiber): void;
++export declare function touchRetained(fiber: Fiber): void;
+ export declare function commitBeforeMutation(plan: CommitPlan): void;
+ export declare function queueBeforeMutation(work: () => void): void;
+ export declare function onCommitFailure(work: () => void): void;
+diff --git a/dist/dom/commit.js b/dist/dom/commit.js
+index fd35e7fc4dd56a60d1bacd4559ad1c83a0996435..6f9b71d48776b32a8a6c4f26b89f98f9c5b9c6d1 100644
+--- a/dist/dom/commit.js
++++ b/dist/dom/commit.js
+@@ -7,11 +7,13 @@ let activeCommit = null;
+ let reusableCommit;
+ let checkpointHook;
+ let placementHook;
+-const createCommit = () => ({ q: [[], [], [], [], [], []], c: [], b: 0, m: false });
++let checkpointEpoch = 0;
++const createCommit = () => ({ q: [[], [], [], [], [], []], c: [], k: [], b: 0, m: false });
+ function clearCommit(plan) {
+   for (const queue of plan.q)
+     queue.length = 0;
+   plan.c.length = 0;
++  plan.k.length = 0;
+ }
+ function setCommitPlacementHook(hook) {
+   placementHook = hook;
+@@ -21,11 +23,30 @@ function checkpointCommit(fiber) {
+     return -1;
+   const checkpoint = currentCommit.c.length;
+   currentCommit.c.push(currentCommit.q.map((queue) => queue.length));
++  currentCommit.k.push(fiber ? [++checkpointEpoch, fiber] : currentCommit.k[checkpoint - 1] ?? null);
+   if (fiber)
+-    walkRetained(fiber, rememberFiber);
++    touchFiber(fiber);
+   checkpointHook?.();
+   return checkpoint;
+ }
++function touchFiber(fiber) {
++  const newest = currentCommit?.k[currentCommit.k.length - 1];
++  if (!newest || fiber.ck === newest[0])
++    return;
++  fiber.ck = newest[0];
++  rememberFiber(fiber);
++}
++function touchRetained(fiber) {
++  const newest = currentCommit?.k[currentCommit.k.length - 1];
++  if (!newest || fiber.ck === newest[0])
++    return;
++  for (let parent = fiber; parent; parent = parent.p) {
++    if (parent === newest[1]) {
++      touchFiber(fiber);
++      return;
++    }
++  }
++}
+ function commitBeforeMutation(plan) {
+   const queue = plan.q[0];
+   while (plan.b < queue.length)
+@@ -76,6 +97,7 @@ function rewindCommit(checkpoint) {
+     queue.length = lengths[index];
+   });
+   currentCommit.c.length = checkpoint;
++  currentCommit.k.length = checkpoint;
+ }
+ function queuePlacement(parent) {
+   if (!currentCommit) {
+@@ -232,6 +254,8 @@ export {
+   rememberChildList,
+   rewindCommit,
+   setCommitCheckpointHook,
+-  setCommitPlacementHook
++  setCommitPlacementHook,
++  touchFiber,
++  touchRetained
+ };
+ //# sourceMappingURL=commit.js.map
+diff --git a/dist/dom/dispatcher.js b/dist/dom/dispatcher.js
+index 5015fb139629055b8e2461cf0c8617eee29b6f3f..70599b54957b7bfbd0b7a740a7a5b201a83a3323 100644
+--- a/dist/dom/dispatcher.js
++++ b/dist/dom/dispatcher.js
+@@ -10,7 +10,7 @@ import { REACT_RECOVERABLE_TYPE } from "../core/browser.js";
+ import { isRefreshing, finishRefresh, resolveRefreshType } from "./refresh.js";
+ import { formState, idleFormStatus, actionInitialState } from "../react/form-state.js";
+ import { transitionScope } from "../react/hooks.js";
+-import { queueCommitEffects } from "./commit.js";
++import { queueCommitEffects, touchRetained } from "./commit.js";
+ import { q as queueTransition, r as reduceTransition, v as deferValue } from "./features/suspense-runtime/index.js";
+ import { devToolsDispatcher, wrapDevToolsRender } from "./devtools.js";
+ ReactSharedInternals.X = (action) => {
+@@ -37,6 +37,7 @@ function initializeReducer(hook, fiber, initialArg, init, eager) {
+   hook.q = (action) => {
+     if (fiber.u || fiber.pd)
+       return;
++    touchRetained(fiber);
+     if (queueTransition?.(hook, fiber, action))
+       return;
+     if (eager && ReactSharedInternals.F !== fiber && !hook.c) {
+@@ -184,6 +185,7 @@ const DISPATCHER = {
+     const hook = nextHook(), fiber = getCurrentFiber();
+     const queue = hook.q ||= { p: 0, f: false, e: void 0 };
+     hook.c ||= (fn) => {
++      touchRetained(fiber);
+       const scope = transitionScope(() => runAction(fn, fiber.r, (scope2) => {
+         scope2.n = void 0;
+         queue.p++;
+@@ -328,6 +330,7 @@ const DISPATCHER = {
+     hook.c ||= (payload) => {
+       if (queue.f || fiber.u || fiber.pd)
+         return;
++      touchRetained(fiber);
+       const invoke = queue.a, scope = ReactSharedInternals.B;
+       if (scope) {
+         queue.p++;
+@@ -380,6 +383,7 @@ const DISPATCHER = {
+         const scope = ReactSharedInternals.B;
+         if (!scope?.p || fiber.u || fiber.pd)
+           return;
++        touchRetained(fiber);
+         hook.s = [...hook.s, [scope, action]];
+         scope.l.add(update);
+         update();
+diff --git a/dist/dom/features/context/full.js b/dist/dom/features/context/full.js
+index 460c2eb4f284717dc75cde98787a28360294d31c..ecf264ceecec8154667fe23b653ab8cc307660ff 100644
+--- a/dist/dom/features/context/full.js
++++ b/dist/dom/features/context/full.js
+@@ -1,6 +1,7 @@
+ import { isFunction } from "../../../core/functions.js";
+ import { REACT_CONTEXT_TYPE, REACT_PROVIDER_TYPE, REACT_CONSUMER_TYPE } from "../../../react/index.js";
+ import { installRenderer, registerTypeMatcher, installCapability, reconcileRaw, renderNode } from "../../reconcile.js";
++import { touchRetained } from "../../commit.js";
+ let changingProviders = 0;
+ function contextValue(fiber, ctx) {
+   let p = fiber.p;
+@@ -24,8 +25,10 @@ function realReadContext(fiber, ctx) {
+   while (p) {
+     if (p.t === 6 && p.type._context === ctx)
+       break;
+-    if (p.t === 11 && p.b?.f !== child)
++    if (p.t === 11 && p.b?.f !== child) {
++      touchRetained(p);
+       remember(p, ctx, value);
++    }
+     child = p;
+     p = p.p;
+   }
+diff --git a/dist/dom/features/suspense/full.js b/dist/dom/features/suspense/full.js
+index 1449439b96862749a1d5b3df098e21791274e5df..a87ff5d5c2e2df476054006e8b9f4a87eb44134f 100644
+--- a/dist/dom/features/suspense/full.js
++++ b/dist/dom/features/suspense/full.js
+@@ -1,6 +1,6 @@
+ import { a as transitionRender } from "../suspense-runtime/index.js";
+ import { cleanupEffect } from "../../dispatcher.js";
+-import { checkpointCommit, rewindCommit, queueMutation } from "../../commit.js";
++import { checkpointCommit, rewindCommit, queueMutation, touchRetained } from "../../commit.js";
+ import { REACT_SUSPENSE_TYPE, ReactSharedInternals, startTransition } from "../../../react/index.js";
+ import { createFiber } from "../../../core/index.js";
+ import { disconnectClass, inSuspensePrimary, setRetainedFlag, walkRetained } from "../../retained-effects.js";
+@@ -86,6 +86,7 @@ function hideRootHostDoms(fiber, out) {
+   }
+ }
+ function setUpdateBoundary(fiber, boundary) {
++  touchRetained(fiber);
+   fiber.su = boundary ?? null;
+   const primary = fiber.t === 11 && fiber.b?.p ? fiber : boundary;
+   for (let child = fiber.c; child; child = child.s)
+diff --git a/dist/dom/reconcile.js b/dist/dom/reconcile.js
+index c91b3da5752d5f8f5b482dcb2a040ac3af031381..212ff994a84ecaa91cf7fa859353c09216efd69d 100644
+--- a/dist/dom/reconcile.js
++++ b/dist/dom/reconcile.js
+@@ -894,6 +894,7 @@ function renderHost(fiber) {
+   fiber.m = props;
+ }
+ function renderNode(fiber) {
++  touchFiber(fiber);
+   fiber.bs = false;
+   if (process.env.NODE_ENV !== "production") {
+     if (needsRefreshRemount(fiber))
+@@ -979,6 +980,8 @@ function reconcile(parent, newChildren) {
+         remaining.delete(key);
+       }
+     }
++    if (match)
++      touchFiber(match);
+     const fiber = match ?? fiberFromChild(child, parent);
+     if (match) {
+       if (isString(child))
+@@ -1133,6 +1136,7 @@ function handleSuspended(fiber, thenable) {
+ function scheduleUpdate(fiber) {
+   if (fiber.u || fiber.pd)
+     return;
++  touchRetained(fiber);
+   if (process.env.NODE_ENV !== "production")
+     markDevToolsUpdate(fiber);
+   fiber.bt = !!ReactSharedInternals.T && (!fiber.g || !!fiber.bt);
+@@ -1144,6 +1148,7 @@ function scheduleUpdate(fiber) {
+     return;
+   while (fiber.su) {
+     fiber = fiber.su;
++    touchRetained(fiber);
+     fiber.b.u = true;
+     fiber.g = true;
+   }
+@@ -1214,7 +1219,7 @@ function applyHostProps(el, props, prev, isSvg, isInput, isTextarea, deferValue)
+ function renderFiber(fiber, _domParent, _anchor) {
+   renderNode(fiber);
+ }
+-import { currentCommit, commitSynchronously, queueMutation, queueText, queueCommitEffects, setCommitCheckpointHook, onCommitRollback, onCommitFailure, checkpointCommit, rewindCommit, rememberChildList, queuePlacement, setCommitPlacementHook } from "./commit.js";
++import { currentCommit, commitSynchronously, queueMutation, queueText, queueCommitEffects, setCommitCheckpointHook, onCommitRollback, onCommitFailure, checkpointCommit, rewindCommit, rememberChildList, queuePlacement, setCommitPlacementHook, touchFiber, touchRetained } from "./commit.js";
+ import { isFunction, isReservedProp, isThenable as isThenable2 } from "../core/functions.js";
+ import { renderWithDevTools, rememberDevToolsFiber, markDevToolsUpdate, invokeDevToolsCallback } from "./devtools.js";
+ import { measureDevToolsLayout, wrapDevToolsLayout, wrapDevToolsPassive } from "./devtools-effects.js";
+diff --git a/src/core/internal.ts b/src/core/internal.ts
+index f07850388f360f442634c05d32fc0b8ea0257e53..569a2fd0a554f2f7caff0f8928b5fdd1b602afd6 100644
+--- a/src/core/internal.ts
++++ b/src/core/internal.ts
+@@ -31,6 +31,7 @@ export interface Effect {
+ }
+ export interface Fiber {
+     br?: boolean; // This boundary is rendering its error recovery tree.
++    ck?: number; // Epoch of the newest checkpoint that remembered this fiber.
+     ix?: number; // Logical child position, including empty slots.
+     t: FiberTag; // Tag.
+     type: any;
+diff --git a/src/dom/commit.ts b/src/dom/commit.ts
+index 3da3f7d6e3ce4a882a69109099d3ab5872aa9d6d..826b2ea2fa5f8ea38e2130f25b77956dbdc4832a 100644
+--- a/src/dom/commit.ts
++++ b/src/dom/commit.ts
+@@ -5,6 +5,7 @@ import { setProp } from './dom';
+ export interface CommitPlan {
+     q: any[][]; // Before-mutation, mutation, effect, rollback, failure, and placement queues.
+     c: number[][]; // Queue lengths saved at each rollback checkpoint.
++    k: ([number, Fiber] | null)[]; // Each checkpoint's epoch and fiber, or the newest one before it.
+     b: number; // Next before-mutation callback, including reentrant commits.
+     m: boolean; // Mutation phase has started, preventing duplicate commits.
+ }
+@@ -13,11 +14,13 @@ let activeCommit: CommitPlan | null = null;
+ let reusableCommit: CommitPlan | undefined;
+ let checkpointHook: (() => void) | undefined;
+ let placementHook: (parents: Iterable<Fiber>) => void;
+-const createCommit = (): CommitPlan => ({ q: [[], [], [], [], [], []], c: [], b: 0, m: false });
++let checkpointEpoch = 0;
++const createCommit = (): CommitPlan => ({ q: [[], [], [], [], [], []], c: [], k: [], b: 0, m: false });
+ function clearCommit(plan: CommitPlan): void {
+     for (const queue of plan.q)
+         queue.length = 0;
+     plan.c.length = 0;
++    plan.k.length = 0;
+ }
+ export function setCommitPlacementHook(hook: typeof placementHook): void { placementHook = hook; }
+ export function checkpointCommit(fiber?: Fiber): number {
+@@ -25,11 +28,35 @@ export function checkpointCommit(fiber?: Fiber): number {
+         return -1;
+     const checkpoint = currentCommit.c.length;
+     currentCommit.c.push(currentCommit.q.map(queue => queue.length));
++    // A checkpoint remembers a fiber when the render first touches it, not the
++    // whole retained subtree up front: only touched fibers can need restoring.
++    currentCommit.k.push(fiber ? [++checkpointEpoch, fiber] : currentCommit.k[checkpoint - 1] ?? null);
+     if (fiber)
+-        walkRetained(fiber, rememberFiber);
++        touchFiber(fiber);
+     checkpointHook?.();
+     return checkpoint;
+ }
++// Call before a render writes to an existing fiber.
++export function touchFiber(fiber: Fiber): void {
++    const newest = currentCommit?.k[currentCommit.k.length - 1];
++    if (!newest || fiber.ck === newest[0])
++        return;
++    fiber.ck = newest[0];
++    rememberFiber(fiber);
++}
++// Call before writing to a fiber the render may not own; only fibers inside
++// the newest checkpoint's subtree roll back with it.
++export function touchRetained(fiber: Fiber): void {
++    const newest = currentCommit?.k[currentCommit.k.length - 1];
++    if (!newest || fiber.ck === newest[0])
++        return;
++    for (let parent: Fiber | null = fiber; parent; parent = parent.p) {
++        if (parent === newest[1]) {
++            touchFiber(fiber);
++            return;
++        }
++    }
++}
+ export function commitBeforeMutation(plan: CommitPlan): void {
+     const queue = plan.q[0]!;
+     while (plan.b < queue.length)
+@@ -78,6 +105,7 @@ export function rewindCommit(checkpoint: number): void {
+         undo[index]!();
+     currentCommit.q.forEach((queue, index) => { queue.length = lengths[index]!; });
+     currentCommit.c.length = checkpoint;
++    currentCommit.k.length = checkpoint;
+ }
+ export function queuePlacement(parent: Fiber): void {
+     if (!currentCommit) {
+diff --git a/src/dom/dispatcher.ts b/src/dom/dispatcher.ts
+index dac1d0a7069b931dd322a24e957c63e56986a1c9..9a2e80e3c3f9abd7f91d68823c4c50a300b8ae4f 100644
+--- a/src/dom/dispatcher.ts
++++ b/src/dom/dispatcher.ts
+@@ -11,7 +11,7 @@ import { REACT_RECOVERABLE_TYPE } from '../core/browser';
+ import { isRefreshing, finishRefresh, resolveRefreshType } from './refresh';
+ import { formState, idleFormStatus, actionInitialState } from '../react/form-state';
+ import { transitionScope } from '../react/hooks';
+-import { queueCommitEffects } from './commit';
++import { queueCommitEffects, touchRetained } from './commit';
+ import { q as queueTransition, r as reduceTransition, v as deferValue } from './features/suspense-runtime';
+ import { devToolsDispatcher, wrapDevToolsRender } from './devtools';
+ // The renderer owns action lifetimes, including calls through another copy
+@@ -40,6 +40,7 @@ function initializeReducer(hook: Hook, fiber: Fiber, initialArg: any, init: ((ar
+     hook.q = (action: any) => {
+         if (fiber.u || fiber.pd)
+             return;
++        touchRetained(fiber);
+         if (queueTransition?.(hook, fiber, action))
+             return;
+         if (eager && ReactSharedInternals.F !== fiber && !hook.c) {
+@@ -205,6 +206,7 @@ const DISPATCHER = {
+         const hook = nextHook(), fiber = getCurrentFiber();
+         const queue = hook.q ||= { p: 0, f: false, e: undefined };
+         hook.c ||= (fn: () => void) => {
++            touchRetained(fiber);
+             const scope = transitionScope(() => runAction(fn, fiber.r, scope => {
+                 scope.n = undefined;
+                 queue.p++;
+@@ -364,6 +366,7 @@ const DISPATCHER = {
+         hook.c ||= (payload: P) => {
+             if (queue.f || fiber.u || fiber.pd)
+                 return;
++            touchRetained(fiber);
+             const invoke = queue.a, scope = ReactSharedInternals.B;
+             if (scope) {
+                 queue.p++;
+@@ -420,6 +423,7 @@ const DISPATCHER = {
+                 const scope = ReactSharedInternals.B;
+                 if (!scope?.p || fiber.u || fiber.pd)
+                     return;
++                touchRetained(fiber);
+                 hook.s = [...hook.s, [scope, action]];
+                 scope.l.add(update);
+                 update();
+diff --git a/src/dom/features/context/full.ts b/src/dom/features/context/full.ts
+index 4c96bbf5feaba17543d817c39347543d3b11e00f..16a905f77b57be92513078edf9da2623785fc6c2 100644
+--- a/src/dom/features/context/full.ts
++++ b/src/dom/features/context/full.ts
+@@ -2,6 +2,7 @@ import { isFunction } from '../../../core/functions';
+ import { FiberTag, type Fiber } from '../../../core';
+ import { REACT_CONTEXT_TYPE, REACT_PROVIDER_TYPE, REACT_CONSUMER_TYPE } from '../../../react';
+ import { installRenderer, registerTypeMatcher, installCapability, reconcileRaw, childrenToArray, renderNode, getHostParent, } from '../../reconcile';
++import { touchRetained } from '../../commit';
+ let changingProviders = 0;
+ function contextValue(fiber: Fiber, ctx: any): any {
+     let p: Fiber | null = fiber.p;
+@@ -27,8 +28,10 @@ function realReadContext(fiber: Fiber, ctx: any): any {
+     while (p) {
+         if (p.t === FiberTag.Provider && p.type._context === ctx)
+             break;
+-        if (p.t === FiberTag.Suspense && p.b?.f !== child)
++        if (p.t === FiberTag.Suspense && p.b?.f !== child) {
++            touchRetained(p);
+             remember(p, ctx, value);
++        }
+         child = p;
+         p = p.p;
+     }
+diff --git a/src/dom/features/suspense/full.ts b/src/dom/features/suspense/full.ts
+index b4f805d9eb5825c804b68bea7f49e2130889f940..923ae46c4c63a4edc2a3040ff44e3e5d9bf87447 100644
+--- a/src/dom/features/suspense/full.ts
++++ b/src/dom/features/suspense/full.ts
+@@ -1,6 +1,6 @@
+ import { a as transitionRender } from '../suspense-runtime';
+ import { cleanupEffect } from '../../dispatcher';
+-import { checkpointCommit, rewindCommit, queueMutation, onCommitFailure } from '../../commit';
++import { checkpointCommit, rewindCommit, queueMutation, onCommitFailure, touchRetained } from '../../commit';
+ import { REACT_SUSPENSE_TYPE, ReactSharedInternals, startTransition } from '../../../react';
+ import { FiberTag, createFiber, type Fiber } from '../../../core';
+ import { disconnectClass, inSuspensePrimary, setRetainedFlag, walkRetained } from '../../retained-effects';
+@@ -120,6 +120,7 @@ function hideRootHostDoms(fiber: Fiber, out: Array<[
+     }
+ }
+ function setUpdateBoundary(fiber: Fiber, boundary: Fiber | null | undefined): void {
++    touchRetained(fiber);
+     fiber.su = boundary ?? null;
+     const primary = fiber.t === FiberTag.Suspense && fiber.b?.p ? fiber : boundary;
+     for (let child = fiber.c; child; child = child.s)
+diff --git a/src/dom/reconcile.ts b/src/dom/reconcile.ts
+index c6d651361a16bad29fd35e9316f51abbd4505472..23b65bf42d952683b1dfb81644fb97f1c72f96a3 100644
+--- a/src/dom/reconcile.ts
++++ b/src/dom/reconcile.ts
+@@ -1036,6 +1036,7 @@ function renderHost(fiber: Fiber): void {
+     // dy cleared at rerender start; leaving true lets mid-render schedule persist
+ }
+ export function renderNode(fiber: Fiber): void {
++    touchFiber(fiber);
+     fiber.bs = false;
+     if (process.env.NODE_ENV !== 'production') {
+         if (needsRefreshRemount(fiber))
+@@ -1129,6 +1130,8 @@ export function reconcile(parent: Fiber, newChildren: NormalizedChild[]): void {
+                 remaining.delete(key);
+             }
+         }
++        if (match)
++            touchFiber(match);
+         const fiber = match ?? fiberFromChild(child, parent);
+         if (match) {
+             if (isString(child)) fiber.v = child;
+@@ -1309,6 +1312,7 @@ export function scheduleUpdate(fiber: Fiber): void {
+     // old .p's DOM (which stays reachable via the stale pointer).
+     if (fiber.u || fiber.pd)
+         return;
++    touchRetained(fiber);
+     if (process.env.NODE_ENV !== 'production') markDevToolsUpdate(fiber);
+     fiber.bt = !!ReactSharedInternals.T && (!fiber.g || !!fiber.bt);
+     fiber.g = true;
+@@ -1322,6 +1326,7 @@ export function scheduleUpdate(fiber: Fiber): void {
+     // against the older props preserved by the failed attempt.
+     while (fiber.su) {
+         fiber = fiber.su;
++        touchRetained(fiber);
+         fiber.b.u = true;
+         fiber.g = true;
+     }
+@@ -1396,7 +1401,7 @@ function applyHostProps(el: Element, props: any, prev: any, isSvg: boolean, isIn
+         syncTextareaValue(el as HTMLTextAreaElement, props, mounting);
+ }
+ export function renderFiber(fiber: Fiber, _domParent: Node, _anchor: Node | null): void { renderNode(fiber); }
+-import { currentCommit, commitSynchronously, queueMutation, queueText, queueCommitEffects, setCommitCheckpointHook, onCommitRollback, onCommitFailure, checkpointCommit, rewindCommit, rememberChildList, queuePlacement, setCommitPlacementHook } from './commit';
++import { currentCommit, commitSynchronously, queueMutation, queueText, queueCommitEffects, setCommitCheckpointHook, onCommitRollback, onCommitFailure, checkpointCommit, rewindCommit, rememberChildList, queuePlacement, setCommitPlacementHook, touchFiber, touchRetained } from './commit';
+ import { isFunction, isReservedProp, isThenable } from '../core/functions';
+ import { renderWithDevTools, rememberDevToolsFiber, markDevToolsUpdate, invokeDevToolsCallback } from './devtools';
+ import { measureDevToolsLayout, wrapDevToolsLayout, wrapDevToolsPassive } from './devtools-effects';
