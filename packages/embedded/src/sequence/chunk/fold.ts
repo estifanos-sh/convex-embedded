@@ -1737,7 +1737,7 @@ export class Fold {
         const [text, marks] = Marks.written(written);
         const joined = Fold.#joined(view);
         const [ops, frame] = Fold.#text(joined, text, author, tie, counter, view.router);
-        return [...ops, ...Marks.diff(joined, Marks.shown(view.chunks, view.values), frame, marks)];
+        return [...ops, ...Marks.diff(joined, view.chunks, view.values, frame, marks)];
       }
       case "list": {
         const identity = Fold.#identity(kind.item);

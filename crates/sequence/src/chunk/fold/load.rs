@@ -1,6 +1,5 @@
 use super::super::codec::Chunk;
 use super::super::key::{El, Inc, resolve};
-use super::super::marks::spelled;
 use super::super::op::Op;
 use super::super::text::Span;
 use super::super::values::Entry;
@@ -109,7 +108,6 @@ impl Fold<'_> {
         value: &Value,
         pieces: &[Span],
     ) -> Result<u32, Error> {
-        let wanted = spelled(value);
         for piece in pieces {
             self.held(&piece.run)?;
             let chunk = self
@@ -117,7 +115,7 @@ impl Fold<'_> {
                 .get(&inc_of(&piece.run)?)
                 .ok_or_else(|| Error::mismatch("a chunk the fold read"))?;
             for id in chunk.touching(&self.router, piece, key)? {
-                if spelled(self.named(id)?) == wanted {
+                if self.named(id)?.same(value) {
                     return Ok(id);
                 }
             }

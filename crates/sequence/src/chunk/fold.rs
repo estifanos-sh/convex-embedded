@@ -1452,10 +1452,11 @@ fn ops_of<'w>(
             let (mut ops, frame) = text_diff(&joined, text, author, counter, view.router)?;
             ops.extend(marks::diff(
                 &joined,
-                &marks::shown(view.chunks, view.values)?,
+                view.chunks,
+                view.values,
                 &frame,
-                &marks,
-            ));
+                marks,
+            )?);
             Ok(ops)
         }
         Kind::List(item) => {

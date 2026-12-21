@@ -26,7 +26,10 @@ Diff:
     - `text` with marks (`{ text, marks: { from, to, key, value }[] }`): the text diff, then per key
       each maximal run whose written mark differs from what renders after it (the base's marks on
       kept characters, none on inserted ones): a `Mark` of the value, or none (retracting), over a
-      framed range.
+      framed range. The written mark latest in the array renders where two of a key overlap. One
+      walk over the base's kept marks and the written ones in position order finds the runs, each
+      value compared where it lies, so a write whose marks lie in position order, as a rendered
+      value's do, allocates for the runs it authors, never for the marks it reads.
     - `count` (a number): a `Count` of value minus base, an integer (`EMBEDDED_INVALID_ARGUMENT`
       otherwise); none when equal.
     - `set` (an array): `Remove` of dropped members, then `Add` of new ones, by Convex's index key,

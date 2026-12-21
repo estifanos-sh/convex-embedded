@@ -60,6 +60,33 @@ impl Value {
         Self::walk(&mut Reader::new(bytes), 0, false)
     }
 
+    /// docs/spec/runtime/value.yaml, Encoded
+    #[must_use]
+    pub fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Null, Self::Null) | (Self::CommitTs, Self::CommitTs) => true,
+            (Self::Int64(a), Self::Int64(b)) => a == b,
+            (Self::Float64(a), Self::Float64(b)) => {
+                (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
+            }
+            (Self::Boolean(a), Self::Boolean(b)) => a == b,
+            (Self::String(a), Self::String(b)) => {
+                a == b || Minted::decode(a).is_some_and(|id| Minted::decode(b) == Some(id))
+            }
+            (Self::Bytes(a), Self::Bytes(b)) => a == b,
+            (Self::Array(a), Self::Array(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.same(b))
+            }
+            (Self::Object(a), Self::Object(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .zip(b.iter())
+                        .all(|((x, a), (y, b))| x == y && a.same(b))
+            }
+            _ => false,
+        }
+    }
+
     pub fn write(&self, out: &mut Writer) {
         match self {
             Self::Null => out.byte(Tag::NULL),

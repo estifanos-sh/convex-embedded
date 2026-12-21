@@ -1,8 +1,9 @@
 //! docs/spec/fields/log.yaml, Valued
 
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use value::{Object, Reader, Refusal, Value, Writer as Bytes};
 
 use crate::error::Error;
@@ -72,39 +73,6 @@ fn unit(value: Option<&Value>) -> Result<usize, Error> {
     ))
 }
 
-fn equal(a: Option<&Value>, b: Option<&Value>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => spelled(a) == spelled(b),
-        (None, None) => true,
-        _ => false,
-    }
-}
-
-struct Cursor<'a> {
-    stretches: &'a [(usize, usize, Value)],
-    at: usize,
-}
-
-impl<'a> Cursor<'a> {
-    const fn new(stretches: &'a [(usize, usize, Value)]) -> Self {
-        Self { stretches, at: 0 }
-    }
-
-    fn at(&mut self, position: usize) -> Option<&'a Value> {
-        while self
-            .stretches
-            .get(self.at)
-            .is_some_and(|stretch| stretch.1 <= position)
-        {
-            self.at += 1;
-        }
-        self.stretches
-            .get(self.at)
-            .filter(|stretch| stretch.0 <= position)
-            .map(|stretch| &stretch.2)
-    }
-}
-
 pub fn shown(chunks: &[&Chunk], values: &[&Values]) -> Result<Vec<Shown>, Error> {
     let mut keyed: BTreeMap<&str, Stretches> = BTreeMap::new();
     let mut base = 0;
@@ -129,7 +97,7 @@ pub fn shown(chunks: &[&Chunk], values: &[&Values]) -> Result<Vec<Shown>, Error>
         for (from, to, value) in held {
             if let Some(run) = last.as_mut()
                 && run.1 == from
-                && equal(Some(&run.2), Some(&value))
+                && run.2.same(&value)
             {
                 run.1 = to;
                 continue;
@@ -158,145 +126,370 @@ pub fn shown(chunks: &[&Chunk], values: &[&Values]) -> Result<Vec<Shown>, Error>
 }
 
 /// docs/spec/fields/kinds.yaml, Rich
-pub fn written(value: &Value) -> Result<(&str, Vec<Shown>), Error> {
+pub fn written(value: &Value) -> Result<(&str, &[Value]), Error> {
     let Some(Value::String(text)) = value.get("text") else {
         return Err(unshaped("a rich text's value is { text, marks }"));
     };
-    let chars = text.chars().count();
     let marks = match value.get("marks") {
         None => &[][..],
         Some(Value::Array(marks)) => marks.as_slice(),
         Some(_) => return Err(unshaped("a rich text's marks are an array")),
     };
-    let mut out = Vec::with_capacity(marks.len());
+    let chars = text.chars().count();
     for mark in marks {
+        Mark::read(mark, chars)?;
+    }
+    Ok((text, marks))
+}
+
+static NULL: Value = Value::Null;
+
+/// docs/spec/fields/kinds.yaml, Diff
+#[derive(Clone, Copy)]
+struct Mark<'a> {
+    from: usize,
+    key: &'a str,
+    to: usize,
+    value: &'a Value,
+}
+
+impl<'a> Mark<'a> {
+    fn read(mark: &'a Value, chars: usize) -> Result<Self, Error> {
         let Some(Value::String(key)) = mark.get("key") else {
             return Err(unshaped("a mark is { from, to, key, value }"));
         };
         let from = unit(mark.get("from"))?;
         let to = unit(mark.get("to"))?.min(chars);
-        out.push(Shown {
+        Ok(Self {
             from,
-            key: key.clone(),
+            key,
             to,
-            value: mark.get("value").cloned().unwrap_or(Value::Null),
-        });
+            value: mark.get("value").unwrap_or(&NULL),
+        })
     }
-    Ok((text, out))
+}
+
+/// docs/spec/fields/kinds.yaml, Diff
+struct Held<'a> {
+    chunks: &'a [&'a Chunk],
+    values: &'a [&'a Values],
+    frame: &'a Frame,
+    old: usize,
+    side: Side,
+    chunk: usize,
+    base: usize,
+    at: usize,
+    sorted: Vec<&'a Stretch>,
+}
+
+/// docs/spec/fields/kinds.yaml, Diff
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Prefix,
+    Kept,
+}
+
+impl<'a> Held<'a> {
+    fn new(
+        chunks: &'a [&'a Chunk],
+        values: &'a [&'a Values],
+        frame: &'a Frame,
+        old: usize,
+    ) -> Self {
+        let mut held = Self {
+            chunks,
+            values,
+            frame,
+            old,
+            side: Side::Prefix,
+            chunk: 0,
+            base: 0,
+            at: 0,
+            sorted: Vec::new(),
+        };
+        held.fill();
+        held
+    }
+
+    fn fill(&mut self) {
+        self.sorted.clear();
+        self.at = 0;
+        if let Some(chunk) = self.chunks.get(self.chunk) {
+            self.sorted.extend(
+                chunk
+                    .marks
+                    .stretches
+                    .iter()
+                    .filter(|stretch| stretch.len > 0),
+            );
+            self.sorted.sort_unstable_by_key(|stretch| stretch.start);
+        }
+    }
+
+    fn step(&mut self) {
+        let chars = self
+            .chunks
+            .get(self.chunk)
+            .map_or_default(|chunk| chunk.text.chars());
+        self.base += chars;
+        self.chunk += 1;
+        self.fill();
+    }
+
+    /// docs/spec/fields/kinds.yaml, Diff
+    fn kept(&mut self) {
+        self.side = Side::Kept;
+        while let Some(before) = self.chunk.checked_sub(1).and_then(|at| self.chunks.get(at)) {
+            if self.base <= self.frame.kept {
+                break;
+            }
+            self.base -= before.text.chars();
+            self.chunk -= 1;
+        }
+        self.fill();
+    }
+
+    fn next(&mut self) -> Result<Option<(usize, usize, &'a str, &'a Value)>, Error> {
+        loop {
+            if self.chunk >= self.chunks.len()
+                || (self.side == Side::Prefix && self.base >= self.frame.prefix)
+            {
+                if self.side == Side::Kept {
+                    return Ok(None);
+                }
+                self.kept();
+                continue;
+            }
+            let Some(&stretch) = self.sorted.get(self.at) else {
+                self.step();
+                continue;
+            };
+            self.at += 1;
+            let start = self.base + stretch.start as usize;
+            let end = self.base + stretch.end() as usize;
+            let (from, to) = match self.side {
+                Side::Prefix if start < self.frame.prefix => (start, end.min(self.frame.prefix)),
+                Side::Kept if end > self.frame.kept => {
+                    let shift = |at: usize| at + self.frame.chars - self.old;
+                    (shift(start.max(self.frame.kept)), shift(end))
+                }
+                Side::Prefix | Side::Kept => continue,
+            };
+            return Ok(Some((
+                from,
+                to,
+                &stretch.key,
+                lookup(self.values, stretch.id)?,
+            )));
+        }
+    }
+}
+
+/// docs/spec/fields/kinds.yaml, Diff
+struct Track<'a> {
+    key: &'a str,
+    has: Option<(usize, &'a Value)>,
+    want: Vec<(usize, usize, &'a Value)>,
+    run: Option<(usize, Option<&'a Value>)>,
+    ops: Vec<Op>,
+}
+
+impl Track<'_> {
+    fn settle(&mut self, at: usize, view: &Text, frame: &Frame) {
+        let want = self
+            .want
+            .iter()
+            .max_by_key(|open| open.0)
+            .map(|open| open.2);
+        let differs = !same(want, self.has.map(|has| has.1));
+        if let Some((from, value)) = self.run {
+            if differs && same(value, want) {
+                return;
+            }
+            self.ops.push(Op::Mark {
+                key: self.key.to_owned(),
+                value: value.cloned(),
+                spans: keys_of(view, frame, from, at),
+            });
+            self.run = None;
+        }
+        if differs {
+            self.run = Some((at, want));
+        }
+    }
+}
+
+fn same(a: Option<&Value>, b: Option<&Value>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.same(b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// docs/spec/fields/kinds.yaml, Diff
+struct Written<'a> {
+    marks: &'a [Value],
+    chars: usize,
+    order: Vec<usize>,
+    next: usize,
+}
+
+impl<'a> Written<'a> {
+    fn new(marks: &'a [Value], chars: usize) -> Result<Self, Error> {
+        let mut written = Self {
+            marks,
+            chars,
+            order: Vec::new(),
+            next: 0,
+        };
+        let mut last = 0;
+        for mark in marks {
+            let from = Mark::read(mark, chars)?.from;
+            if from < last {
+                written.order.extend(0..marks.len());
+                let from = |at: &usize| {
+                    marks
+                        .get(*at)
+                        .and_then(|mark| Mark::read(mark, chars).ok())
+                        .map_or_default(|mark| mark.from)
+                };
+                written.order.sort_by_key(from);
+                break;
+            }
+            last = from;
+        }
+        Ok(written)
+    }
+
+    fn next(&mut self) -> Result<Option<(usize, Mark<'a>)>, Error> {
+        let at = if self.order.is_empty() {
+            self.next
+        } else {
+            self.order
+                .get(self.next)
+                .copied()
+                .unwrap_or(self.marks.len())
+        };
+        self.next += 1;
+        self.marks
+            .get(at)
+            .map(|mark| Ok((at, Mark::read(mark, self.chars)?)))
+            .transpose()
+    }
+}
+
+/// docs/spec/fields/kinds.yaml, Diff
+#[derive(Default)]
+struct Sweep<'a> {
+    tracks: Vec<Track<'a>>,
+    named: FxHashMap<&'a str, usize>,
+    ends: BinaryHeap<Reverse<(usize, usize)>>,
+    dirty: Vec<usize>,
+}
+
+impl<'a> Sweep<'a> {
+    fn track(&mut self, key: &'a str) -> Option<&mut Track<'a>> {
+        let tracks = &mut self.tracks;
+        let index = *self.named.entry(key).or_insert_with(|| {
+            tracks.push(Track {
+                key,
+                has: None,
+                want: Vec::new(),
+                run: None,
+                ops: Vec::new(),
+            });
+            tracks.len() - 1
+        });
+        self.dirty.push(index);
+        self.tracks.get_mut(index)
+    }
+
+    fn opened(&mut self, key: &'a str, to: usize) {
+        if let Some(&index) = self.named.get(key) {
+            self.ends.push(Reverse((to, index)));
+        }
+    }
+
+    fn ended(&mut self, at: usize) {
+        while let Some(&Reverse((end, index))) = self.ends.peek()
+            && end == at
+        {
+            self.ends.pop();
+            if let Some(track) = self.tracks.get_mut(index) {
+                if track.has.is_some_and(|has| has.0 == at) {
+                    track.has = None;
+                }
+                track.want.retain(|open| open.1 != at);
+                self.dirty.push(index);
+            }
+        }
+    }
+
+    fn settle(&mut self, at: usize, view: &Text, frame: &Frame) {
+        self.dirty.sort_unstable();
+        self.dirty.dedup();
+        for &index in &self.dirty {
+            if let Some(track) = self.tracks.get_mut(index) {
+                track.settle(at, view, frame);
+            }
+        }
+        self.dirty.clear();
+    }
 }
 
 /// docs/spec/fields/kinds.yaml, Diff; docs/spec/fields/conflicts.yaml, Marks
-#[must_use]
-pub fn diff(view: &Text, held: &[Shown], frame: &Frame, written: &[Shown]) -> Vec<Op> {
-    let old = view.chars();
-    let mut after: BTreeMap<&str, Stretches> = BTreeMap::new();
-    let mut want: BTreeMap<&str, Vec<&Shown>> = BTreeMap::new();
-    for mark in held {
-        let stretches = after.entry(&mark.key).or_default();
-        if mark.from < frame.prefix {
-            stretches.push((mark.from, mark.to.min(frame.prefix), mark.value.clone()));
-        }
-        if mark.to > frame.kept {
-            stretches.push((
-                mark.from.max(frame.kept) + frame.chars - old,
-                mark.to + frame.chars - old,
-                mark.value.clone(),
-            ));
-        }
-    }
-    for mark in written {
-        want.entry(&mark.key).or_default().push(mark);
-    }
-    let keys: BTreeSet<&str> = after.keys().chain(want.keys()).copied().collect();
-    let mut ops = Vec::new();
-    for key in keys {
-        let has = after.remove(key).unwrap_or_default();
-        let wants = painted(want.get(key).map_or(&[][..], Vec::as_slice));
-        let mut cuts: Vec<usize> = vec![0, frame.chars];
-        for stretch in has.iter().chain(&wants) {
-            cuts.push(stretch.0);
-            cuts.push(stretch.1);
-        }
-        cuts.sort_unstable();
-        cuts.dedup();
-        let (mut has_at, mut want_at) = (Cursor::new(&has), Cursor::new(&wants));
-        let mut run: Option<(usize, usize, Option<&Value>)> = None;
-        let mut flush = |run: &mut Option<(usize, usize, Option<&Value>)>| {
-            if let Some((from, to, value)) = run.take() {
-                ops.push(Op::Mark {
-                    key: key.to_owned(),
-                    value: value.cloned(),
-                    spans: keys_of(view, frame, from, to),
-                });
-            }
+pub fn diff<'a>(
+    view: &Text,
+    chunks: &'a [&'a Chunk],
+    values: &'a [&'a Values],
+    frame: &'a Frame,
+    written: &'a [Value],
+) -> Result<Vec<Op>, Error> {
+    let mut held = Held::new(chunks, values, frame, view.chars());
+    let mut written = Written::new(written, frame.chars)?;
+    let (mut next_held, mut next_written) = (held.next()?, written.next()?);
+    let mut sweep = Sweep::default();
+    loop {
+        let at = [
+            next_held.map(|held| held.0),
+            next_written.map(|(_, mark)| mark.from),
+            sweep.ends.peek().map(|end| end.0.0),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        let Some(at) = at else {
+            break;
         };
-        for pair in cuts.windows(2) {
-            let &[from, to] = pair else {
-                continue;
-            };
-            let value = want_at.at(from);
-            if equal(value, has_at.at(from)) {
-                flush(&mut run);
-            } else if let Some(open) = run
-                .as_mut()
-                .filter(|open| open.1 == from && equal(open.2, value))
-            {
-                open.1 = to;
-            } else {
-                flush(&mut run);
-                run = Some((from, to, value));
-            }
-        }
-        flush(&mut run);
-    }
-    ops
-}
-
-fn painted(marks: &[&Shown]) -> Stretches {
-    let mut ends: Vec<(usize, usize, bool)> = Vec::with_capacity(marks.len() * 2);
-    for (order, mark) in marks.iter().enumerate() {
-        if mark.from < mark.to {
-            ends.push((mark.from, order, true));
-            ends.push((mark.to, order, false));
-        }
-    }
-    ends.sort_by_key(|end| end.0);
-    let mut open: FxHashSet<usize> = FxHashSet::default();
-    let mut heap: BinaryHeap<usize> = BinaryHeap::new();
-    let mut out: Stretches = Vec::new();
-    let mut at = 0;
-    while let Some(&(position, _, _)) = ends.get(at) {
-        while let Some(&(here, order, opens)) = ends.get(at) {
-            if here != position {
-                break;
-            }
-            if opens {
-                open.insert(order);
-                heap.push(order);
-            } else {
-                open.remove(&order);
-            }
-            at += 1;
-        }
-        while heap.peek().is_some_and(|top| !open.contains(top)) {
-            heap.pop();
-        }
-        let (Some(&top), Some(&(next, _, _))) = (heap.peek(), ends.get(at)) else {
-            continue;
-        };
-        let value = marks
-            .get(top)
-            .map_or(Value::Null, |mark| mark.value.clone());
-        if let Some(last) = out.last_mut()
-            && last.1 == position
-            && equal(Some(&last.2), Some(&value))
+        sweep.ended(at);
+        while let Some((from, to, key, value)) = next_held
+            && from == at
         {
-            last.1 = next;
-            continue;
+            if from < to {
+                if let Some(track) = sweep.track(key) {
+                    track.has = Some((to, value));
+                }
+                sweep.opened(key, to);
+            }
+            next_held = held.next()?;
         }
-        out.push((position, next, value));
+        while let Some((index, mark)) = next_written
+            && mark.from == at
+        {
+            if mark.from < mark.to {
+                if let Some(track) = sweep.track(mark.key) {
+                    track.want.push((index, mark.to, mark.value));
+                }
+                sweep.opened(mark.key, mark.to);
+            }
+            next_written = written.next()?;
+        }
+        sweep.settle(at, view, frame);
     }
-    out
+    let mut tracks = sweep.tracks;
+    tracks.sort_unstable_by(|a, b| a.key.cmp(b.key));
+    Ok(tracks.into_iter().flat_map(|track| track.ops).collect())
 }
 
 fn keys_of(view: &Text, frame: &Frame, from: usize, to: usize) -> Vec<Span> {
@@ -347,12 +540,6 @@ pub struct Marks {
 
 fn position(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
-}
-
-pub(super) fn spelled(value: &Value) -> Vec<u8> {
-    let mut out = Bytes::new();
-    value.write(&mut out);
-    out.finish()
 }
 
 impl Marks {

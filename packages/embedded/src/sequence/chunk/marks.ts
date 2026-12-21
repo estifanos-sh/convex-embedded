@@ -66,17 +66,16 @@ const unit = (value: Value | undefined): number => {
 const equal = (a: Value | undefined, b: Value | undefined): boolean =>
   a === undefined || b === undefined ? a === b : bytes(spelled(a), spelled(b)) === 0;
 
-class Cursor {
-  #at = 0;
-
-  constructor(readonly stretches: Stretches) {}
-
-  at(position: number): Value | undefined {
-    while ((this.stretches[this.#at]?.[1] ?? Number.POSITIVE_INFINITY) <= position) this.#at += 1;
-    const stretch = this.stretches[this.#at];
-    return stretch !== undefined && stretch[0] <= position ? stretch[2] : undefined;
-  }
+/** {@link Diff} */
+interface Track {
+  readonly key: string;
+  has: readonly [number, Value] | undefined;
+  want: (readonly [number, number, Value])[];
+  run: readonly [number, Value | undefined] | undefined;
+  readonly ops: Op[];
 }
+
+type End = readonly [number, Track];
 
 interface Merged {
   start: number;
@@ -151,115 +150,180 @@ export class Marks {
   static diff(
     this: void,
     view: Text,
-    held: readonly Shown[],
+    chunks: readonly Chunk[],
+    values: readonly MarkValues[],
     frame: Frame,
     written: readonly Shown[],
   ): Op[] {
-    const shift = frame.chars - view.chars;
-    const after = new Map<string, Stretches>();
-    const want = new Map<string, Shown[]>();
-    for (const mark of held) {
-      let stretches = after.get(mark.key);
-      if (stretches === undefined) after.set(mark.key, (stretches = []));
-      if (mark.from < frame.prefix)
-        stretches.push([mark.from, Math.min(mark.to, frame.prefix), mark.value]);
-      if (mark.to > frame.kept)
-        stretches.push([Math.max(mark.from, frame.kept) + shift, mark.to + shift, mark.value]);
-    }
-    for (const mark of written) {
-      let marks = want.get(mark.key);
-      if (marks === undefined) want.set(mark.key, (marks = []));
-      marks.push(mark);
-    }
-    const keys = [...new Set([...after.keys(), ...want.keys()])].sort(compareScalars);
-    const ops: Op[] = [];
-    for (const key of keys) {
-      const has = after.get(key) ?? [];
-      const wants = Marks.#painted(want.get(key) ?? []);
-      const cuts = new Set<number>([0, frame.chars]);
-      for (const [from, to] of [...has, ...wants]) {
-        cuts.add(from);
-        cuts.add(to);
+    const held = Marks.#held(chunks, values, frame, view.chars);
+    const marks = Marks.#ordered(written);
+    let [nextHeld, nextWritten] = [held.next(), marks.next()];
+    const named = new Map<string, Track>();
+    const ends: End[] = [];
+    const dirty = new Set<Track>();
+    const track = (key: string): Track => {
+      let found = named.get(key);
+      if (found === undefined)
+        named.set(key, (found = { key, has: undefined, want: [], run: undefined, ops: [] }));
+      dirty.add(found);
+      return found;
+    };
+    for (;;) {
+      const at = Math.min(
+        nextHeld.done === true ? Number.POSITIVE_INFINITY : nextHeld.value[0],
+        nextWritten.done === true ? Number.POSITIVE_INFINITY : nextWritten.value[1].from,
+        ends[0]?.[0] ?? Number.POSITIVE_INFINITY,
+      );
+      if (at === Number.POSITIVE_INFINITY) break;
+      for (let end = ends[0]; end !== undefined && end[0] === at; end = ends[0]) {
+        const ended = Marks.#pop(ends);
+        if (ended === undefined) break;
+        if (ended.has?.[0] === at) ended.has = undefined;
+        ended.want = ended.want.filter((open) => open[1] !== at);
+        dirty.add(ended);
       }
-      const sorted = [...cuts].sort((a, b) => a - b);
-      const [hasAt, wantAt] = [new Cursor(has), new Cursor(wants)];
-      let run: [number, number, Value | undefined] | undefined;
-      const flush = (): void => {
-        if (run !== undefined)
-          ops.push({ kind: "mark", key, value: run[2], spans: Marks.#keys(view, frame, run) });
-        run = undefined;
-      };
-      for (let at = 0; at + 1 < sorted.length; at++) {
-        const from = sorted[at] ?? 0;
-        const to = sorted[at + 1] ?? 0;
-        const value = wantAt.at(from);
-        if (equal(value, hasAt.at(from))) flush();
-        else if (run !== undefined && run[1] === from && equal(run[2], value)) run[1] = to;
-        else {
-          flush();
-          run = [from, to, value];
+      while (nextHeld.done !== true && nextHeld.value[0] === at) {
+        const [from, to, key, value] = nextHeld.value;
+        if (from < to) {
+          const found = track(key);
+          found.has = [to, value];
+          Marks.#push(ends, [to, found]);
         }
+        nextHeld = held.next();
       }
-      flush();
+      while (nextWritten.done !== true && nextWritten.value[1].from === at) {
+        const [index, mark] = nextWritten.value;
+        if (mark.from < mark.to) {
+          const found = track(mark.key);
+          found.want.push([index, mark.to, mark.value]);
+          Marks.#push(ends, [mark.to, found]);
+        }
+        nextWritten = marks.next();
+      }
+      for (const found of dirty) Marks.#settle(found, at, view, frame);
+      dirty.clear();
     }
-    return ops;
+    return [...named.values()]
+      .sort((a, b) => compareScalars(a.key, b.key))
+      .flatMap((found) => found.ops);
   }
 
-  static #painted(marks: readonly Shown[]): Stretches {
-    const ends: (readonly [number, number])[] = [];
-    marks.forEach((mark, order) => {
-      if (mark.from < mark.to) ends.push([mark.from, order], [mark.to, -1 - order]);
-    });
-    ends.sort((a, b) => a[0] - b[0]);
-    const open = new Set<number>();
-    const heap: number[] = [];
-    const out: Stretches = [];
-    let at = 0;
-    while (at < ends.length) {
-      const position = ends[at]?.[0] ?? 0;
-      for (; at < ends.length && ends[at]?.[0] === position; at++) {
-        const order = ends[at]?.[1] ?? 0;
-        if (order >= 0) {
-          open.add(order);
-          Marks.#push(heap, order);
-        } else open.delete(-1 - order);
+  /** {@link Diff} */
+  static *#held(
+    chunks: readonly Chunk[],
+    values: readonly MarkValues[],
+    frame: Frame,
+    old: number,
+  ): Generator<readonly [number, number, string, Value]> {
+    const shift = frame.chars - old;
+    let [at, base] = [0, 0];
+    for (let chunk = chunks[at]; chunk !== undefined && base < frame.prefix; chunk = chunks[at]) {
+      for (const stretch of Marks.#sorted(chunk)) {
+        const start = base + stretch.start;
+        if (start < frame.prefix)
+          yield [
+            start,
+            Math.min(start + stretch.len, frame.prefix),
+            stretch.key,
+            Valued.lookup(values, stretch.id),
+          ];
       }
-      while (heap.length > 0 && !open.has(heap[0] ?? 0)) Marks.#pop(heap);
-      const top = heap[0];
-      const next = ends[at]?.[0];
-      if (top === undefined || next === undefined) continue;
-      const value = marks[top]?.value ?? null;
-      const last = out[out.length - 1];
-      if (last !== undefined && last[1] === position && equal(last[2], value))
-        out[out.length - 1] = [last[0], next, value];
-      else out.push([position, next, value]);
+      base += chunk.text.chars;
+      at += 1;
     }
-    return out;
+    for (let before = chunks[at - 1]; before !== undefined && base > frame.kept;) {
+      base -= before.text.chars;
+      at -= 1;
+      before = chunks[at - 1];
+    }
+    for (let chunk = chunks[at]; chunk !== undefined; chunk = chunks[at]) {
+      for (const stretch of Marks.#sorted(chunk)) {
+        const start = base + stretch.start;
+        const end = start + stretch.len;
+        if (end > frame.kept)
+          yield [
+            Math.max(start, frame.kept) + shift,
+            end + shift,
+            stretch.key,
+            Valued.lookup(values, stretch.id),
+          ];
+      }
+      base += chunk.text.chars;
+      at += 1;
+    }
   }
 
-  static #push(heap: number[], order: number): void {
-    heap.push(order);
+  static #sorted(chunk: Chunk): Stretch[] {
+    return chunk.marks.stretches
+      .filter((stretch) => stretch.len > 0)
+      .sort((a, b) => a.start - b.start);
+  }
+
+  /** {@link Diff} */
+  static *#ordered(marks: readonly Shown[]): Generator<readonly [number, Shown]> {
+    let order: number[] | undefined;
+    let last = 0;
+    for (const mark of marks) {
+      if (mark.from < last) {
+        order = marks
+          .map((_, at) => at)
+          .sort((a, b) => (marks[a]?.from ?? 0) - (marks[b]?.from ?? 0));
+        break;
+      }
+      last = mark.from;
+    }
+    for (let next = 0; next < marks.length; next++) {
+      const at = order === undefined ? next : (order[next] ?? marks.length);
+      const mark = marks[at];
+      if (mark !== undefined) yield [at, mark];
+    }
+  }
+
+  static #settle(track: Track, at: number, view: Text, frame: Frame): void {
+    let top: readonly [number, number, Value] | undefined;
+    for (const open of track.want) if (top === undefined || open[0] > top[0]) top = open;
+    const want = top?.[2];
+    const differs = !equal(want, track.has?.[1]);
+    if (track.run !== undefined) {
+      if (differs && equal(track.run[1], want)) return;
+      track.ops.push({
+        kind: "mark",
+        key: track.key,
+        value: track.run[1],
+        spans: Marks.#keys(view, frame, [track.run[0], at, undefined]),
+      });
+      track.run = undefined;
+    }
+    if (differs) track.run = [at, want];
+  }
+
+  static #push(heap: End[], end: End): void {
+    heap.push(end);
     for (let at = heap.length - 1; at > 0;) {
       const up = (at - 1) >> 1;
-      if ((heap[up] ?? 0) >= (heap[at] ?? 0)) break;
-      [heap[up], heap[at]] = [heap[at] ?? 0, heap[up] ?? 0];
+      const [parent, child] = [heap[up], heap[at]];
+      if (parent === undefined || child === undefined || parent[0] <= child[0]) break;
+      [heap[up], heap[at]] = [child, parent];
       at = up;
     }
   }
 
-  static #pop(heap: number[]): void {
+  static #pop(heap: End[]): Track | undefined {
+    const top = heap[0];
     const last = heap.pop();
-    if (last === undefined || heap.length === 0) return;
+    if (last === undefined || heap.length === 0) return top?.[1];
     heap[0] = last;
     for (let at = 0; ;) {
       const left = 2 * at + 1;
-      let top = at;
-      if (left < heap.length && (heap[left] ?? 0) > (heap[top] ?? 0)) top = left;
-      if (left + 1 < heap.length && (heap[left + 1] ?? 0) > (heap[top] ?? 0)) top = left + 1;
-      if (top === at) return;
-      [heap[top], heap[at]] = [heap[at] ?? 0, heap[top] ?? 0];
-      at = top;
+      let low = at;
+      if ((heap[left]?.[0] ?? Number.POSITIVE_INFINITY) < (heap[low]?.[0] ?? 0)) low = left;
+      if ((heap[left + 1]?.[0] ?? Number.POSITIVE_INFINITY) < (heap[low]?.[0] ?? 0)) low = left + 1;
+      const [here, below] = [heap[at], heap[low]];
+      if (low === at || here === undefined || below === undefined) break;
+      [heap[at], heap[low]] = [below, here];
+      at = low;
     }
+    return top?.[1];
   }
 
   static #keys(view: Text, frame: Frame, [from, to]: readonly [number, number, unknown]): Span[] {
