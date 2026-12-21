@@ -2203,17 +2203,14 @@ const devicesAxis = async (size: number): Promise<void> => {
   await timed(`devices ${size} remote`, async () => {
     for (let at = 0; at < SAMPLES; at++) {
       const needle = `Fan ${size}-${at}`;
-      const shown = devices.map((one) => one.until("pages", needle));
+      const shown = devices.map((one) => one.until("pages", needle).then(() => performance.now()));
       const began = performance.now();
       await hosted.mutation("pages:editTitle", {
         space: id,
         id: seeded.ids[at % seeded.ids.length] ?? "",
         title: needle,
       });
-      for (const each of shown) {
-        await each;
-        latencies.push(performance.now() - began);
-      }
+      for (const ended of await Promise.all(shown)) latencies.push(ended - began);
     }
   });
   const rss = await Promise.all(devices.map(memory));
@@ -2235,18 +2232,29 @@ const devicesAxis = async (size: number): Promise<void> => {
         signed = (await Passkey.refreshed(backend.url, signed.refresh)) ?? signed;
       return signed.access;
     });
-    let listed = "";
-    const waiting: Array<() => void> = [];
+    let held: { kind: "listed"; listed: string } | { kind: "failed"; error: Error } = {
+      kind: "listed",
+      listed: "",
+    };
+    const waiting: { done: () => void; failed: (error: Error) => void }[] = [];
     client.onUpdate(
       makeFunctionReference<"query">("pages:list"),
       { space: id, paginationOpts: { numItems: PAGE, cursor: null } },
       (page: unknown) => {
-        listed = JSON.stringify(page);
-        for (const each of waiting.splice(0)) each();
+        held = { kind: "listed", listed: JSON.stringify(page) };
+        for (const each of waiting.splice(0)) each.done();
+      },
+      (error) => {
+        held = { kind: "failed", error };
+        for (const each of waiting.splice(0)) each.failed(error);
       },
     );
     const shown = async (needle: string): Promise<void> => {
-      while (!listed.includes(needle)) await new Promise<void>((done) => waiting.push(done));
+      for (;;) {
+        if (held.kind === "failed") throw held.error;
+        if (held.listed.includes(needle)) return;
+        await new Promise<void>((done, failed) => waiting.push({ done, failed }));
+      }
     };
     await shown(`"page"`);
     plains.push({ client, shown });
@@ -2255,17 +2263,14 @@ const devicesAxis = async (size: number): Promise<void> => {
   await timed(`devices ${size} plain`, async () => {
     for (let at = 0; at < SAMPLES; at++) {
       const needle = `Plain ${size}-${at}`;
-      const shown = plains.map((one) => one.shown(needle));
+      const shown = plains.map((one) => one.shown(needle).then(() => performance.now()));
       const began = performance.now();
       await hosted.mutation("pages:editTitle", {
         space: id,
         id: seeded.ids[at % seeded.ids.length] ?? "",
         title: needle,
       });
-      for (const each of shown) {
-        await each;
-        plainLatencies.push(performance.now() - began);
-      }
+      for (const ended of await Promise.all(shown)) plainLatencies.push(ended - began);
     }
   });
   const plain = spread(plainLatencies);
