@@ -1098,10 +1098,12 @@ impl Rooms {
     /// Whether `answer` is an invite's, a link's or an approval's opening refused for the deployment
     /// being out of device `at`'s reach, as the spec has them refused `EMBEDDED_UNHELD` offline, which the demo
     /// shows on its sheet (docs/spec/sync/keys.yaml, Texts, Invited), or a [`Then::Foreign`] call's
-    /// refusal, `EMBEDDED_UNHELD` in reach or out (docs/spec/fields/sealed.yaml, Looked), or a
-    /// space created on a device a reauth has since signed in as another account, whose keys can
-    /// not come, or a leave from such a device, which holds no row of its own membership there and
-    /// so forwards its delete (docs/spec/sync/keys.yaml, Added).
+    /// refusal, `EMBEDDED_UNHELD` in reach or out (docs/spec/fields/sealed.yaml, Looked), or any
+    /// write from a device a reauth has signed in as another account, whose keys of that account
+    /// stand locked: a space it creates, whose keys can not come, a leave, which holds no row of its
+    /// own membership there and so forwards its delete (docs/spec/sync/keys.yaml, Added), and a
+    /// write in a space, since that account's log admits no key of this device
+    /// (docs/spec/sync/keys.yaml, Unlocked; docs/spec/fields/sealed.yaml, Unkeyed).
     fn offline(&self, at: usize, then: &Then, answer: &CoreAnswer) -> bool {
         let (CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) = answer else {
             return false;
@@ -1123,7 +1125,7 @@ impl Rooms {
         }
         failure.code.as_deref() == Some("EMBEDDED_UNHELD")
             && (matches!(then, Then::Foreign)
-                || matches!(then, Then::Space) && !self.own(at)
+                || !self.own(at)
                 || self.replication.get(at) == Some(&Replication::Stopped)
                 || matches!(
                     then,
