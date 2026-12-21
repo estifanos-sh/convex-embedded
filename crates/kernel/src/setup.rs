@@ -3,6 +3,7 @@
 use storage::{MigrationStep, StorageError, StoreSchema, Target};
 
 use crate::handlers::Root;
+use crate::journal::Asker;
 use crate::sealer::Sealer;
 
 /// docs/spec/runtime/kernel.yaml, Installed; docs/spec/runtime/handlers.yaml, Touched
@@ -29,7 +30,7 @@ impl Checked {
 
 pub struct Setup {
     /// docs/spec/storage/migration.md, Install
-    pub(crate) call: u32,
+    pub(crate) call: Asker,
     pub(crate) root: Root,
     /// docs/spec/runtime/kernel.yaml, Installed
     checked: Checked,
@@ -64,7 +65,7 @@ pub enum Unit {
 impl Setup {
     /// docs/spec/storage/migration.md, Install
     pub(crate) fn new(
-        call: u32,
+        call: Asker,
         root: Root,
         schema: StoreSchema,
         checked: Checked,

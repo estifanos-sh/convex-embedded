@@ -1,8 +1,7 @@
 //! docs/spec/runtime/kernel.yaml, Installed
 
-use crate::calls::CallId;
 use crate::handlers::{Handlers, Root};
-use crate::journal::{Refused, Replaced};
+use crate::journal::{Asker, Install, Refused, Replaced};
 use crate::setup::{Checked, Setup, Unit};
 use binding::{CoreAnswer, CoreInput, Failure};
 use storage::StorageError;
@@ -15,16 +14,6 @@ use super::{Core, IDLE, Step, failed, handlers, installing, sealer};
 impl Core {
     /// docs/spec/runtime/kernel.yaml, Installed
     pub(super) fn install_input(&mut self, now: Time, input: CoreInput) {
-        if let CoreInput::Install { call, .. } = input
-            && self.owed_install().is_some()
-        {
-            return self.outbox.settle(
-                (&self.store, &mut self.broken),
-                CallId::Made(call),
-                failed(&installing()),
-            );
-        }
-        self.journal.installed(&input);
         if let CoreInput::Install {
             call,
             root,
@@ -34,13 +23,40 @@ impl Core {
             cache,
         } = input
         {
-            self.installs(
+            self.reinstall(
                 now,
-                call,
-                Root::new(root, icu, key.as_deref(), cache),
-                files,
+                Install {
+                    call: Asker::Host(call),
+                    root,
+                    files,
+                    icu,
+                    key,
+                    cache,
+                },
             );
         }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Installed, Journaled
+    pub(super) fn reinstall(&mut self, now: Time, install: Install) {
+        if self.owed_install().is_some() {
+            return self.answer(install.call, failed(&installing()));
+        }
+        self.journal.installed(install.clone());
+        let Install {
+            call,
+            root,
+            files,
+            icu,
+            key,
+            cache,
+        } = install;
+        self.installs(
+            now,
+            call,
+            Root::new(root, icu, key.as_deref(), cache),
+            files,
+        );
     }
 
     /// docs/spec/runtime/kernel.yaml, Installed
@@ -54,7 +70,7 @@ impl Core {
     pub(super) fn installs(
         &mut self,
         now: Time,
-        call: u32,
+        call: Asker,
         root: Result<Root, Failure>,
         files: Vec<binding::PackFile>,
     ) {
@@ -81,7 +97,7 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Installed
-    pub(crate) fn install(&mut self, now: Time, call: u32, root: Root) {
+    pub(crate) fn install(&mut self, now: Time, call: Asker, root: Root) {
         let (opened, recorded) = match self.tried(now, &root) {
             Ok(tried) => tried,
             Err(failure) => return self.install_refused(now, call, &failure),
@@ -117,7 +133,7 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Installed
-    pub(super) fn owed_install(&self) -> Option<u32> {
+    pub(super) fn owed_install(&self) -> Option<Asker> {
         let placing = cfg_select! {
             unix => self.served.as_ref().map(served::Served::call),
             _ => None,
@@ -131,7 +147,7 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Installed
-    pub(super) fn installed(&mut self, now: Time, call: u32, root: &Root, checked: Checked) {
+    pub(super) fn installed(&mut self, now: Time, call: Asker, root: &Root, checked: Checked) {
         let options = self.options().cloned();
         match Handlers::open(root, &mut self.entropy, options.as_ref()) {
             Ok(handlers) => {
@@ -151,11 +167,7 @@ impl Core {
                     Err(error) => {
                         self.carry();
                         let error = error.unwrap_or(StorageError::Ended);
-                        return self.outbox.settle(
-                            (&self.store, &mut self.broken),
-                            CallId::Made(call),
-                            failed(&error.into()),
-                        );
+                        return self.answer(call, failed(&error.into()));
                     }
                 };
                 if let Replaced::Placed { before } = self.journal.serves(call, generation) {
@@ -173,11 +185,7 @@ impl Core {
                     }
                 }
                 self.carry();
-                self.outbox.settle(
-                    (&self.store, &mut self.broken),
-                    CallId::Made(call),
-                    CoreAnswer::Done,
-                );
+                self.answer(call, CoreAnswer::Done);
             }
             Err(failure) => {
                 self.carry();
@@ -226,12 +234,8 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Installed; docs/spec/storage/end.md, Reopen
-    pub(super) fn install_refused(&mut self, now: Time, call: u32, failure: &Failure) {
-        self.outbox.settle(
-            (&self.store, &mut self.broken),
-            CallId::Made(call),
-            failed(failure),
-        );
+    pub(super) fn install_refused(&mut self, now: Time, call: Asker, failure: &Failure) {
+        self.answer(call, failed(failure));
         let mut active = Ok(None);
         let read = crate::broken::Broken::held(self.own(
             crate::broken::Asked::Somebody,
@@ -246,9 +250,9 @@ impl Core {
             Refused::Unserved => {}
             Refused::Serves => {
                 if self.handlers.is_none()
-                    && let Some(input) = self.journal.again()
+                    && let Some(install) = self.journal.again()
                 {
-                    self.install_input(now, input);
+                    self.reinstall(now, install);
                 }
             }
             Refused::Moved => self.handlers = None,

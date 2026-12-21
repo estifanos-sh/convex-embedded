@@ -343,8 +343,25 @@ pub(crate) struct Wait {
     pub(crate) request: Value,
 }
 
+/// docs/spec/runtime/kernel.yaml, Dispatched
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Runner {
+    Call(CallId),
+    Job,
+    Watch,
+}
+
+impl Runner {
+    pub(crate) const fn call(self) -> Option<CallId> {
+        match self {
+            Self::Call(call) => Some(call),
+            Self::Job | Self::Watch => None,
+        }
+    }
+}
+
 pub(crate) struct Settled {
-    pub(crate) call: CallId,
+    pub(crate) runner: Runner,
     pub(crate) ran: Ran,
 }
 
@@ -358,7 +375,7 @@ pub(crate) struct Advanced {
 
 /// docs/spec/runtime/kernel.yaml, Awaited
 struct Active {
-    call: CallId,
+    runner: Runner,
     state: State,
 }
 
@@ -1040,16 +1057,16 @@ impl Handlers {
     pub(crate) fn call(
         &mut self,
         cx: &mut Context<'_, EmbeddedStore>,
-        id: CallId,
+        runner: Runner,
         call: &Call<'_>,
         given: Option<Value>,
     ) -> Advanced {
         let mut out = Advanced::default();
         if call.kind == Kind::Action {
-            self.start_action(cx, id, call, &mut out);
+            self.start_action(cx, runner, call, &mut out);
         } else {
             let ran = self.sync(cx, call, given);
-            out.settled.push(Settled { call: id, ran });
+            out.settled.push(Settled { runner, ran });
         }
         out
     }
@@ -1988,17 +2005,17 @@ impl Handlers {
     fn start_action(
         &mut self,
         cx: &mut Context<'_, EmbeddedStore>,
-        id: CallId,
+        runner: Runner,
         call: &Call<'_>,
         out: &mut Advanced,
     ) {
         match cx.step(|cx| self.open_action(cx, call)) {
             Err(message) => out.settled.push(Settled {
-                call: id,
+                runner,
                 ran: Ran::failed(message),
             }),
             Ok((run, state, requests)) => {
-                self.runs.insert(run, Active { call: id, state });
+                self.runs.insert(run, Active { runner, state });
                 self.drive(cx, run, requests, out);
             }
         }
@@ -2096,7 +2113,7 @@ impl Handlers {
     fn fail(&mut self, run: u64, failure: Fault, out: &mut Advanced) {
         if let Some(active) = self.runs.remove(&run) {
             out.settled.push(Settled {
-                call: active.call,
+                runner: active.runner,
                 ran: Ran::failed(failure),
             });
         }
@@ -2126,7 +2143,7 @@ impl Handlers {
             )),
         };
         out.settled.push(Settled {
-            call: active.call,
+            runner: active.runner,
             ran: Ran::done(done),
         });
     }

@@ -5,17 +5,29 @@ use std::collections::BTreeMap;
 use binding::{CoreInput, PackFile, RemoteOptions};
 use storage::StorageError;
 
-/// docs/spec/runtime/kernel.yaml, Dispatched
-pub(crate) const REPLAYED: u32 = u32::MAX - 2;
+/// docs/spec/runtime/kernel.yaml, Journaled, Dispatched
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asker {
+    Host(u32),
+    Replayed,
+}
 
 /// docs/spec/runtime/kernel.yaml, Journaled
-struct Install {
-    call: u32,
-    root: String,
-    files: Vec<PackFile>,
-    icu: Option<String>,
-    key: Option<String>,
-    cache: Option<String>,
+#[derive(Clone)]
+pub(crate) struct Install {
+    pub(crate) call: Asker,
+    pub(crate) root: String,
+    pub(crate) files: Vec<PackFile>,
+    pub(crate) icu: Option<String>,
+    pub(crate) key: Option<String>,
+    pub(crate) cache: Option<String>,
+}
+
+/// docs/spec/runtime/kernel.yaml, Journaled
+pub(crate) enum Replayed {
+    Install(Install),
+    Jobs(bool),
+    Start(RemoteOptions),
 }
 
 /// docs/spec/runtime/kernel.yaml, Journaled
@@ -67,7 +79,7 @@ pub(crate) type Replay = (
     Vec<u32>,
     Vec<(u32, bool, bool, u32)>,
     Vec<u32>,
-    Vec<CoreInput<'static>>,
+    Vec<Replayed>,
 );
 
 impl Journal {
@@ -75,36 +87,24 @@ impl Journal {
     pub(crate) fn note(&mut self, input: &CoreInput<'_>) {
         match input {
             CoreInput::Jobs { local } => self.jobs = Some(*local),
-            CoreInput::Start { options, .. } => self.start = Some(options.clone()),
+            CoreInput::Start { options, .. } => self.started(options),
             CoreInput::Stop { .. } => self.start = None,
             _ => {}
         }
     }
 
     /// docs/spec/runtime/kernel.yaml, Journaled
-    pub(crate) fn installed(&mut self, input: &CoreInput<'_>) {
-        if let CoreInput::Install {
-            call,
-            root,
-            files,
-            icu,
-            key,
-            cache,
-        } = input
-        {
-            self.install = Some(Install {
-                call: *call,
-                root: root.clone(),
-                files: files.clone(),
-                icu: icu.clone(),
-                key: key.clone(),
-                cache: cache.clone(),
-            });
-        }
+    pub(crate) fn started(&mut self, options: &RemoteOptions) {
+        self.start = Some(options.clone());
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Journaled
+    pub(crate) fn installed(&mut self, install: Install) {
+        self.install = Some(install);
     }
 
     /// docs/spec/runtime/kernel.yaml, Journaled; docs/spec/runtime/pack/place.yaml, Kept
-    pub(crate) fn serves(&mut self, call: u32, generation: Option<i64>) -> Replaced {
+    pub(crate) fn serves(&mut self, call: Asker, generation: Option<i64>) -> Replaced {
         let Some(install) = self.install.take_if(|install| install.call == call) else {
             return Replaced::Unplaced;
         };
@@ -125,7 +125,7 @@ impl Journal {
     /// docs/spec/runtime/kernel.yaml, Journaled
     pub(crate) fn refused(
         &mut self,
-        call: u32,
+        call: Asker,
         active: Result<Option<i64>, StorageError>,
     ) -> Refused {
         if self
@@ -148,10 +148,11 @@ impl Journal {
     }
 
     /// docs/spec/runtime/kernel.yaml, Journaled
-    pub(crate) fn again(&mut self) -> Option<CoreInput<'static>> {
-        self.serving
-            .take()
-            .map(|serving| serving.install.input(REPLAYED))
+    pub(crate) fn again(&mut self) -> Option<Install> {
+        self.serving.take().map(|serving| Install {
+            call: Asker::Replayed,
+            ..serving.install
+        })
     }
 
     pub(crate) fn arrived(&mut self, provider: u32, hosted: bool) {
@@ -211,7 +212,7 @@ impl Journal {
     /// docs/spec/runtime/kernel.yaml, Journaled; docs/spec/storage/end.md, Reopen
     pub(crate) fn replay(
         &mut self,
-        owed: Option<u32>,
+        owed: Option<Asker>,
         emptied: bool,
         active: Result<Option<i64>, StorageError>,
     ) -> Replay {
@@ -233,21 +234,22 @@ impl Journal {
         inputs.extend(match install {
             Some(install) if owed == Some(install.call) => {
                 self.serving = serving.take();
-                let call = install.call;
-                Some(install.input(call))
+                Some(Replayed::Install(install))
             }
             _ => serving
                 .filter(|serving| active.is_ok_and(|active| active == serving.generation))
-                .map(|serving| serving.install.input(REPLAYED)),
+                .map(|serving| {
+                    Replayed::Install(Install {
+                        call: Asker::Replayed,
+                        ..serving.install
+                    })
+                }),
         });
         if let Some(local) = jobs {
-            inputs.push(CoreInput::Jobs { local });
+            inputs.push(Replayed::Jobs(local));
         }
         if let Some(options) = start {
-            inputs.push(CoreInput::Start {
-                call: REPLAYED,
-                options,
-            });
+            inputs.push(Replayed::Start(options));
         }
         let mut stamped = hidden
             .iter()
@@ -266,19 +268,5 @@ impl Journal {
             stamped.into_iter().map(|(_, provider)| provider).collect(),
             inputs,
         )
-    }
-}
-
-impl Install {
-    /// docs/spec/runtime/kernel.yaml, Journaled
-    fn input(self, call: u32) -> CoreInput<'static> {
-        CoreInput::Install {
-            call,
-            root: self.root,
-            files: self.files,
-            icu: self.icu,
-            key: self.key,
-            cache: self.cache,
-        }
     }
 }

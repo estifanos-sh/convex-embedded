@@ -597,6 +597,14 @@ impl Core {
             .settle((&self.store, &mut self.broken), call, answer);
     }
 
+    /// docs/spec/runtime/kernel.yaml, Journaled; docs/spec/storage/outbox.md, Reconcile
+    pub(crate) fn answer(&mut self, asker: journal::Asker, answer: CoreAnswer) {
+        match asker {
+            journal::Asker::Host(call) => self.settle(calls::CallId::Made(call), answer),
+            journal::Asker::Replayed => self.outbox.reopened(answer),
+        }
+    }
+
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Stopped
     #[cold]
     #[optimize(size)]

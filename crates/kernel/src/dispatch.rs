@@ -13,8 +13,8 @@ use crate::calls::{CallId, Calls, Ready};
 use crate::client::Client;
 use crate::fan::FIRST;
 use crate::handlers::{
-    Advanced, Call, Commit, Context, Done, Handlers, Options, Pins, Push, Pushed, Ran, Reads, Wait,
-    system_row,
+    Advanced, Call, Commit, Context, Done, Handlers, Options, Pins, Push, Pushed, Ran, Reads,
+    Runner, Wait, system_row,
 };
 use crate::outbox::On;
 use crate::schedule::Outcome;
@@ -22,9 +22,7 @@ use crate::watches::{Lens, Watches, Withheld};
 use storage::{Owed, StorageError};
 
 /// docs/spec/runtime/kernel.yaml, Dispatched
-const JOB: CallId = CallId::Made(u32::MAX);
 /// docs/spec/runtime/kernel.yaml, Dispatched
-const WATCH: CallId = CallId::Made(u32::MAX - 1);
 fn kind_of(kind: CallKind) -> Kind {
     match kind {
         CallKind::Query => Kind::Query,
@@ -168,7 +166,7 @@ impl Core {
         }
         let mut advanced = self.start_call(
             now,
-            call,
+            Runner::Call(call),
             &request,
             identity,
             partition,
@@ -179,7 +177,7 @@ impl Core {
             let ran = advanced
                 .settled
                 .iter()
-                .find(|settled| settled.call == call)
+                .find(|settled| settled.runner == Runner::Call(call))
                 .map(|settled| &settled.ran);
             let loading = ran.and_then(|ran| ran.loading.as_ref());
             let parks = loading.is_some_and(|loading| self.waits() && self.calls.parks(loading));
@@ -191,7 +189,9 @@ impl Core {
                 if parks && matches!(loading, Some(crate::handlers::Unready::Unmapped(_))) {
                     self.hosted.stir();
                 }
-                advanced.settled.retain(|settled| settled.call != call);
+                advanced
+                    .settled
+                    .retain(|settled| settled.runner != Runner::Call(call));
                 self.load(call, request, arrival);
             } else if let Some(ran) = ran.filter(|ran| self.decides(&request, ran)) {
                 let refusal = match &ran.done {
@@ -206,7 +206,9 @@ impl Core {
                 if let Some(mut trace) = self.outbox.traced() {
                     trace.forwarded(call, refusal);
                 }
-                advanced.settled.retain(|settled| settled.call != call);
+                advanced
+                    .settled
+                    .retain(|settled| settled.runner != Runner::Call(call));
                 self.defer(call, request, arrival);
             }
         }
@@ -458,7 +460,7 @@ impl Core {
     fn start_call(
         &mut self,
         now: Time,
-        call: CallId,
+        runner: Runner,
         request: &CallRequest,
         identity: Option<Value>,
         partition: String,
@@ -466,22 +468,25 @@ impl Core {
         given: Option<Value>,
     ) -> Advanced {
         let Some(handlers) = self.handlers.as_mut() else {
-            return unready(call);
+            return unready(runner);
         };
         let token = self.session_token.clone().filter(|_| identity.is_some());
         let push = if request.kind == CallKind::Mutation && request.job.is_none() {
-            handlers
-                .push(&request.name)
-                .map(|(minted, push)| match self.outbox.waited(call) {
+            handlers.push(&request.name).map(|(minted, push)| {
+                match runner.call().and_then(|call| self.outbox.waited(call)) {
                     Some(waited) => (Pushed::Parked(waited.to_owned()), push),
                     None => (Pushed::Minted(minted), push),
-                })
+                }
+            })
         } else {
             None
         };
-        if let (Some((mutation_id, _)), Some(provider), None) =
-            (&push, crate::provider_of(&request.stand), &request.replay)
-        {
+        if let (Some((mutation_id, _)), Some(provider), None, Some(call)) = (
+            &push,
+            crate::provider_of(&request.stand),
+            &request.replay,
+            runner.call(),
+        ) {
             self.authoring
                 .insert(call, (mutation_id.id().to_owned(), provider));
         }
@@ -497,7 +502,7 @@ impl Core {
         };
         handlers.call(
             &mut cx,
-            call,
+            runner,
             &Call {
                 name: &request.name,
                 kind: kind_of(request.kind),
@@ -522,7 +527,7 @@ impl Core {
             self.wait(&wait);
         }
         for settled in settled {
-            self.settled(now, settled.call, settled.ran);
+            self.settled(now, settled.runner, settled.ran);
         }
         self.land(now);
     }
@@ -639,14 +644,18 @@ impl Core {
         });
     }
 
-    fn settled(&mut self, now: Time, call: CallId, mut ran: Ran) {
-        if call == JOB {
-            if let Some(commit) = ran.commit.take() {
-                self.landings.push_back(Tail::new(commit, None));
+    fn settled(&mut self, now: Time, runner: Runner, mut ran: Ran) {
+        let call = match runner {
+            Runner::Call(call) => call,
+            Runner::Job => {
+                if let Some(commit) = ran.commit.take() {
+                    self.landings.push_back(Tail::new(commit, None));
+                }
+                return self.job_ended(now, ran);
             }
-            self.job_ended(now, ran);
-            return;
-        }
+            // docs/spec/runtime/kernel.yaml, Watched
+            Runner::Watch => return,
+        };
         let Ran { done, commit, .. } = ran;
         if let Some((mutation, provider)) = self.authoring.remove(&call)
             && commit.is_some()
@@ -731,7 +740,7 @@ impl Core {
                 let partition = self.calls.partition().to_owned();
                 let mut advanced = self.start_call(
                     now,
-                    WATCH,
+                    Runner::Watch,
                     &due.request,
                     identity,
                     partition,
@@ -817,7 +826,7 @@ impl Core {
         let identity = self.calls.identity();
         let advanced = self.start_call(
             now,
-            JOB,
+            Runner::Job,
             &request,
             identity,
             partition,
@@ -954,10 +963,10 @@ fn not_object() -> CoreAnswer {
     }
 }
 
-fn unready(call: CallId) -> Advanced {
+fn unready(runner: Runner) -> Advanced {
     let mut advanced = Advanced::default();
     advanced.settled.push(crate::handlers::Settled {
-        call,
+        runner,
         ran: Ran::unready(),
     });
     advanced

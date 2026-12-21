@@ -14,6 +14,7 @@ use value::{Entropy, Time};
 
 use crate::calls::CallId;
 use crate::client::{Caller, Client, Negotiation, Owner, Read, Report, exited};
+use crate::journal::Asker;
 use crate::watches::Reach;
 use crate::{ClientState, Core, done, failed};
 
@@ -250,18 +251,14 @@ fn unopened(client: Client, operations: &mut remote::Operations) -> Failure {
 impl Core {
     /// docs/spec/runtime/kernel.yaml, Supervised
     #[inline(never)]
-    pub(crate) fn start(&mut self, call: u32, options: RemoteOptions) {
+    pub(crate) fn start(&mut self, call: Asker, options: RemoteOptions) {
         if !self.is_open() {
-            return self.refuse(CallId::Made(call));
+            return self.answer(call, failed(&self.refused().into()));
         }
         let config = match RemoteConfig::try_from(options.clone()) {
             Ok(config) => config,
             Err(failure) => {
-                return self.outbox.settle(
-                    (&self.store, &mut self.broken),
-                    CallId::Made(call),
-                    failed(&failure),
-                );
+                return self.answer(call, failed(&failure));
             }
         };
         if let Some(Err(failure)) = self
@@ -269,18 +266,10 @@ impl Core {
             .as_ref()
             .map(|handlers| handlers.skew(&options))
         {
-            return self.outbox.settle(
-                (&self.store, &mut self.broken),
-                CallId::Made(call),
-                failed(&failure),
-            );
+            return self.answer(call, failed(&failure));
         }
         if let Err(failure) = self.outbox.sealer.label(&options.label) {
-            return self.outbox.settle(
-                (&self.store, &mut self.broken),
-                CallId::Made(call),
-                failed(&failure),
-            );
+            return self.answer(call, failed(&failure));
         }
         self.slot.deploy(config.deployment_url.origin().to_owned());
         self.replication.terminal = None;
@@ -294,11 +283,7 @@ impl Core {
             self.rejudge();
             self.restart();
         }
-        self.outbox.settle(
-            (&self.store, &mut self.broken),
-            CallId::Made(call),
-            CoreAnswer::Done,
-        );
+        self.answer(call, CoreAnswer::Done);
     }
 
     /// docs/spec/sync/replication.yaml, Terminal

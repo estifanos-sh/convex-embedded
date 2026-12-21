@@ -1,6 +1,7 @@
 //! docs/spec/runtime/kernel.yaml, Fenced
 
 use crate::calls::CallId;
+use crate::journal::Asker;
 use crate::outbox::{Ended, On};
 use crate::receipts::Receipt;
 use crate::scope::{Attachment, Claim};
@@ -284,7 +285,7 @@ impl Core {
     pub(super) fn take(&mut self, now: Time, input: CoreInput) {
         self.journal.note(&input);
         match input {
-            CoreInput::Start { call, options } => self.start(call, options),
+            CoreInput::Start { call, options } => self.start(Asker::Host(call), options),
             CoreInput::Stop { call } => self.stop(call),
             CoreInput::Flush { call }
             | CoreInput::Reset { call }

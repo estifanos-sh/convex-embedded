@@ -5,15 +5,15 @@ use std::collections::VecDeque;
 use binding::{CoreEffect, Failure, PackFile};
 use remote::Lent;
 
-use crate::calls::CallId;
 use crate::handlers::{Root, refused};
+use crate::journal::Asker;
 use crate::{Core, Time, failed, operations};
 
 /// docs/spec/runtime/kernel.yaml, Installed
 const CHUNK: u32 = 64 * 1024;
 
 pub(crate) struct Served {
-    call: u32,
+    call: Asker,
     root: Root,
     install: pack::Install,
     /// docs/spec/runtime/kernel.yaml, Installed
@@ -34,7 +34,7 @@ struct Current {
 
 impl Served {
     /// docs/spec/runtime/kernel.yaml, Installed
-    pub(crate) const fn call(&self) -> u32 {
+    pub(crate) const fn call(&self) -> Asker {
         self.call
     }
 
@@ -45,7 +45,7 @@ impl Served {
 
 impl Core {
     /// docs/spec/runtime/kernel.yaml, Installed
-    pub(crate) fn pack(&mut self, now: Time, call: u32, root: Root, files: Vec<PackFile>) {
+    pub(crate) fn pack(&mut self, now: Time, call: Asker, root: Root, files: Vec<PackFile>) {
         let path = std::path::Path::new(&root.manifest);
         let manifest = path
             .file_name()
@@ -221,9 +221,8 @@ impl Core {
             if let Some(op) = served.op() {
                 operations(&mut self.client).release(op);
             }
-            self.outbox.settle(
-                (&self.store, &mut self.broken),
-                CallId::Made(served.call),
+            self.answer(
+                served.call,
                 failed(&Failure::from(storage::StorageError::Closed)),
             );
         }

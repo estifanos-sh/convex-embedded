@@ -9,6 +9,7 @@ use value::Time;
 use super::operations;
 use super::{ClientState, Core, IDLE, Phase, Phased, Step, dispatch, failed, indeterminate, stage};
 use crate::calls::CallId;
+use crate::journal::{Asker, Replayed};
 
 impl Core {
     /// docs/spec/runtime/kernel.yaml, Installed
@@ -26,11 +27,7 @@ impl Core {
         ));
         // docs/spec/storage/close.md, Settled
         let error = took.err().flatten().unwrap_or(StorageError::Closed);
-        self.outbox.settle(
-            (&self.store, &mut self.broken),
-            CallId::Made(setup.call),
-            failed(&error.into()),
-        );
+        self.answer(setup.call, failed(&error.into()));
     }
 
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Corrupt
@@ -214,9 +211,7 @@ impl Core {
         for provider in hidden {
             self.show(provider, false);
         }
-        for input in inputs {
-            self.take(now, input);
-        }
+        self.replayed(now, inputs);
         // docs/spec/runtime/kernel.yaml, Subscribed
         for input in self.outbox.fan.reopened() {
             self.open_watch(input);
@@ -227,6 +222,20 @@ impl Core {
         self.calls.reload(reloaded);
         for input in carried {
             self.order(input);
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Journaled
+    fn replayed(&mut self, now: Time, inputs: Vec<Replayed>) {
+        for replayed in inputs {
+            match replayed {
+                Replayed::Install(install) => self.reinstall(now, install),
+                Replayed::Jobs(local) => self.take(now, CoreInput::Jobs { local }),
+                Replayed::Start(options) => {
+                    self.journal.started(&options);
+                    self.start(Asker::Replayed, options);
+                }
+            }
         }
     }
 

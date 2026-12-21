@@ -9,7 +9,6 @@ use crate::broken::Broken;
 use crate::calls::CallId;
 use crate::edits;
 use crate::fan::{FIRST, Fan, Named};
-use crate::journal::REPLAYED;
 use crate::sealer::{Sealer, Withheld};
 use crate::spans::{Spans, Trace};
 
@@ -307,10 +306,6 @@ impl Outbox {
         call: CallId,
         answer: CoreAnswer,
     ) {
-        if call == CallId::Made(REPLAYED) {
-            self.delivered(call, answer);
-            return;
-        }
         let Some(Withheld::Settle { answer, .. }) = self
             .sealer
             .deliver((store, &mut *broken), Withheld::Settle { call, answer })
@@ -322,9 +317,6 @@ impl Outbox {
 
     /// docs/spec/runtime/kernel.yaml, Released
     fn delivered(&mut self, call: CallId, answer: CoreAnswer) {
-        if call == CallId::Made(REPLAYED) {
-            return self.reopened(answer);
-        }
         let tracked = self.tracked.remove(&call);
         let reopened = matches!(tracked, Some(Tracked::Reopened(_) | Tracked::Reparked(_)));
         if let Some(tracked) = tracked {
@@ -381,7 +373,7 @@ impl Outbox {
     }
 
     /// docs/spec/storage/outbox.md, Reconcile
-    fn reopened(&mut self, answer: CoreAnswer) {
+    pub(crate) fn reopened(&mut self, answer: CoreAnswer) {
         if let CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure } = answer {
             CoreEffect::Trace {
                 span: "store.reopen".to_owned(),
