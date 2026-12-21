@@ -9,12 +9,12 @@ use value::{Time, Value};
 
 use crate::Core;
 use crate::broken::Took;
-use crate::calls::{CallId, Calls, Ready};
+use crate::calls::{Arrival, CallId, Calls, Ready};
 use crate::client::Client;
 use crate::fan::FIRST;
 use crate::handlers::{
-    Advanced, Call, Commit, Context, Done, Handlers, Options, Pins, Push, Pushed, Ran, Reads,
-    Runner, Wait, system_row,
+    Advanced, Call, Commit, Context, Done, Handlers, Options, Parked, Pins, Push, Pushed, Ran,
+    Reads, Rerun, Runner, Wait, system_row,
 };
 use crate::outbox::On;
 use crate::schedule::Outcome;
@@ -106,13 +106,13 @@ impl Core {
             return self.carry_calls();
         }
         let refused = (!self.is_open()).then(|| crate::failed(&self.refused().into()));
-        let (served, nested) = self.calls.serve(
+        let (served, refused) = self.calls.serve(
             refused.as_ref(),
             (&self.store, &mut self.broken),
             &mut self.outbox,
         );
-        for parked in nested {
-            self.handled(now, |handlers, cx| handlers.rerun(cx, parked));
+        for (_, parked) in refused {
+            self.handled(now, |handlers, cx| handlers.refuse(cx, parked));
         }
         let mut served = served.into_iter();
         while let Some(ready) = served.next() {
@@ -123,7 +123,10 @@ impl Core {
                 self.load(ready.call, ready.request, ready.arrival);
                 continue;
             }
-            self.run_call(now, ready);
+            match self.calls.continued(ready.call) {
+                Some(parked) => self.continued(now, ready, parked),
+                None => self.run_call(now, ready),
+            }
             if self.notice() && self.carrying() {
                 for rest in served.by_ref() {
                     self.carry_call(rest.call, rest.request);
@@ -238,14 +241,24 @@ impl Core {
         else {
             return true;
         };
+        let parked = parked(request.replay.as_ref().map(crate::hosted::kept));
+        self.lay_under(call, request, durable, &parked)
+    }
+
+    /// docs/spec/storage/outbox.md, Parked
+    fn lay_under(
+        &mut self,
+        call: CallId,
+        request: &CallRequest,
+        durable: String,
+        parked: &storage::Outcome,
+    ) -> bool {
         let Some(args) = self.objected(call, request) else {
             return false;
         };
-        let parked = parked(request.replay.as_ref().map(crate::hosted::kept));
-        if let Err(error) = self.stored(&mut |step| {
-            step.outbox()
-                .wait(&durable, (&request.name, &args), &parked)
-        }) {
+        if let Err(error) =
+            self.stored(&mut |step| step.outbox().wait(&durable, (&request.name, &args), parked))
+        {
             self.unstored(call, error);
             return false;
         }
@@ -533,14 +546,62 @@ impl Core {
         }
         self.land(now);
         for parked in parked {
-            if self.is_open() && self.waits() && self.calls.parks(&parked.loading) {
-                if matches!(parked.loading, crate::handlers::Unready::Unmapped(_)) {
-                    self.hosted.stir();
-                }
-                self.calls.nest(parked);
-            } else {
-                self.handled(now, |handlers, cx| handlers.refuse(cx, parked));
+            self.park(now, parked, None);
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Awaited, Loaded; docs/spec/storage/outbox.md, Parked
+    fn park(&mut self, now: Time, parked: Parked, ticket: Option<(CallId, CallRequest, Arrival)>) {
+        if !(self.is_open() && self.waits() && self.calls.parks(&parked.loading)) {
+            if let Some((call, ..)) = ticket {
+                self.outbox
+                    .settle((&self.store, &mut self.broken), call, parked.refused());
             }
+            return self.handled(now, |handlers, cx| handlers.refuse(cx, parked));
+        }
+        if matches!(parked.loading, crate::handlers::Unready::Unmapped(_)) {
+            self.hosted.stir();
+        }
+        let Some((call, request, arrival)) = ticket.or_else(|| self.laid(&parked)) else {
+            return self.handled(now, |handlers, cx| handlers.refuse(cx, parked));
+        };
+        self.calls.nest(call, request, arrival, parked);
+    }
+
+    /// docs/spec/storage/outbox.md, Parked
+    fn laid(&mut self, parked: &Parked) -> Option<(CallId, CallRequest, Arrival)> {
+        let call = self.hosted.relaunched();
+        let request = CallRequest {
+            kind: CallKind::Mutation,
+            name: parked.name.clone(),
+            args: parked.args.clone(),
+            stand: Stand::Any,
+            internal: true,
+            replay: None,
+            job: None,
+            landed: None,
+        };
+        let durable = parked.mutation.clone();
+        self.lay_under(call, &request, durable, &storage::Outcome::Parked(None))
+            .then(|| (call, request, self.calls.made()))
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
+    fn continued(&mut self, now: Time, ready: Ready, parked: Parked) {
+        match self.handled_with(now, |handlers, cx| handlers.rerun(cx, parked)) {
+            Some(Rerun::Parked(parked)) => {
+                self.park(
+                    now,
+                    parked,
+                    Some((ready.call, ready.request, ready.arrival)),
+                );
+            }
+            Some(Rerun::Answered(answer)) => {
+                self.outbox
+                    .settle((&self.store, &mut self.broken), ready.call, answer);
+            }
+            Some(Rerun::Ended) => self.run_call(now, ready),
+            None => {}
         }
     }
 
@@ -550,9 +611,16 @@ impl Core {
         now: Time,
         work: impl FnOnce(&mut Handlers, &mut Context<'_, storage::EmbeddedStore>) -> Advanced,
     ) {
-        let Some(handlers) = self.handlers.as_mut() else {
-            return;
-        };
+        self.handled_with(now, |handlers, cx| (work(handlers, cx), ()));
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Awaited
+    fn handled_with<T>(
+        &mut self,
+        now: Time,
+        work: impl FnOnce(&mut Handlers, &mut Context<'_, storage::EmbeddedStore>) -> (Advanced, T),
+    ) -> Option<T> {
+        let handlers = self.handlers.as_mut()?;
         let mut cx = Context {
             store: &*self.store,
             urls: &mut self.urls,
@@ -562,8 +630,9 @@ impl Core {
             sealing: &mut self.sealing,
             rooms: &mut self.peers.rooms,
         };
-        let advanced = work(handlers, &mut cx);
+        let (advanced, worked) = work(handlers, &mut cx);
         self.absorb(now, advanced);
+        Some(worked)
     }
 
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took

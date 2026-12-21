@@ -7,8 +7,13 @@ import * as $app from "../../vaults.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "vaults").register(["remove"]);
+const $transports = new Transports($app, "vaults").register([
+  "create",
+  "history",
+  "remove",
+  "repay",
+]);
 
-export const { remove } = $transports;
+export const { create, history, remove, repay } = $transports;
 
 export const embeddedRun = new Transports($app, "vaults").runs();

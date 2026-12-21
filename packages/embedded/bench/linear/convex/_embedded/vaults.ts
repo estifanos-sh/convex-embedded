@@ -21,6 +21,6 @@ export const { replicated, revisions } = new Module<typeof schema>({
   analysis,
   contexts,
   manifest: {
-    vaults: { remove: "mutation" },
+    vaults: { create: "mutation", history: "query", remove: "mutation", repay: "mutation" },
   },
 });

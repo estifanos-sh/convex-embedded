@@ -343,12 +343,31 @@ pub(crate) struct Wait {
     pub(crate) request: Value,
 }
 
-/// docs/spec/runtime/kernel.yaml, Awaited, Loaded
+/// docs/spec/runtime/kernel.yaml, Awaited, Loaded; docs/spec/storage/outbox.md, Parked
 pub(crate) struct Parked {
     run: u64,
     request: Requested,
     pub(crate) loading: Unready,
     failure: Fault,
+    pub(crate) mutation: String,
+    pub(crate) name: String,
+    pub(crate) args: Vec<u8>,
+}
+
+impl Parked {
+    /// docs/spec/storage/outbox.md, Parked
+    pub(crate) fn refused(&self) -> binding::CoreAnswer {
+        binding::CoreAnswer::Threw {
+            failure: (*self.failure).clone(),
+        }
+    }
+}
+
+/// docs/spec/runtime/kernel.yaml, Loaded
+pub(crate) enum Rerun {
+    Parked(Parked),
+    Answered(binding::CoreAnswer),
+    Ended,
 }
 
 /// docs/spec/runtime/kernel.yaml, Dispatched
@@ -2007,6 +2026,12 @@ impl From<Fault> for Rejected {
     }
 }
 
+/// docs/spec/runtime/kernel.yaml, Awaited, Loaded
+enum Nested {
+    Answered(Result<Value, Rejected>),
+    Parked(Parked),
+}
+
 /// docs/spec/runtime/kernel.yaml, Awaited
 enum Performed {
     Now(Result<Value, Rejected>),
@@ -2308,7 +2333,10 @@ impl Handlers {
                 self.sleeping.insert(run, effect, until);
                 Performed::Asleep
             }
-            2 => self.call_effect(cx, run, request, out),
+            2 => match self.call_effect(cx, run, request, None, out) {
+                Nested::Answered(answer) => Performed::Now(answer),
+                Nested::Parked(parked) => Performed::Parked(parked),
+            },
             3 => Performed::Now(
                 cx.step(|cx| self.schedule_effect(cx, run, argument, out))
                     .map_err(Rejected::from),
@@ -2345,14 +2373,15 @@ impl Handlers {
         cx: &mut Context<'_, EmbeddedStore>,
         run: u64,
         request: &Requested,
+        waited: Option<String>,
         out: &mut Advanced,
-    ) -> Performed {
+    ) -> Nested {
         let argument = &request.argument;
         let Some(active) = self.runs.get(&run) else {
-            return Performed::Now(Ok(Value::Null));
+            return Nested::Answered(Ok(Value::Null));
         };
         if cx.standing != active.state.partition {
-            return Performed::Now(Err(fault(
+            return Nested::Answered(Err(fault(
                 "EMBEDDED_RUNTIME",
                 "The store moved to another identity partition while this work ran; it was not applied.",
             ).into()));
@@ -2363,7 +2392,7 @@ impl Handlers {
             _ => Kind::Query,
         };
         let Some(named) = text(argument, "name") else {
-            return Performed::Now(Err(fault(
+            return Nested::Answered(Err(fault(
                 "EMBEDDED_UNSUPPORTED",
                 "Unsupported component function reference: a call names a function by its path.",
             )
@@ -2380,25 +2409,14 @@ impl Handlers {
             active.state.partition.clone(),
             active.state.token.clone(),
         );
-        let placement = self.registry.get(&name).map(|function| function.placement);
-        let mut options = Options {
+        let options = Options {
             internal: true,
             partition,
             identity,
             token,
+            push: self.nested_push(kind, &name, waited),
             ..Options::default()
         };
-        if kind == Kind::Mutation && placement == Some(Placement::Replicated) {
-            let id = format!("action_{}", Hex::encode(&self.entropy.read()[..12]));
-            options.push = Some((
-                Pushed::Minted(id),
-                Push {
-                    function: name.clone(),
-                    schema_hash: self.schema_hash.clone(),
-                    module_graph_hash: self.module_graph_hash.clone(),
-                },
-            ));
-        }
         let call = Call {
             name: &name,
             kind,
@@ -2406,13 +2424,17 @@ impl Handlers {
             options,
         };
         if kind == Kind::Action {
-            return Performed::Now(Err(fault(
+            return Nested::Answered(Err(fault(
                 "EMBEDDED_UNSUPPORTED",
                 "A device action does not run another action yet.",
             )
             .into()));
         }
-        let replicated = call.options.push.is_some();
+        let mutation = call
+            .options
+            .push
+            .as_ref()
+            .map(|(pushed, _)| pushed.id().to_owned());
         let mut ran = self.sync(cx, &call, None);
         if let Some(commit) = ran.commit.take() {
             out.commits.push(commit);
@@ -2425,12 +2447,17 @@ impl Handlers {
             },
             Done::Threw(failure) | Done::Failed(failure) => match ran.unready {
                 // docs/spec/runtime/kernel.yaml, Loaded
-                Some(loading @ (Unready::Unlanded | Unready::Unmapped(_))) if replicated => {
-                    return Performed::Parked(Parked {
+                Some(loading @ (Unready::Unlanded | Unready::Unmapped(_)))
+                    if let Some(mutation) = mutation =>
+                {
+                    return Nested::Parked(Parked {
                         run,
                         request: request.clone(),
                         loading,
                         failure,
+                        mutation,
+                        name,
+                        args,
                     });
                 }
                 _ => Err(failure.into()),
@@ -2438,7 +2465,7 @@ impl Handlers {
             Done::Unread(error) => Err(authored(error).into()),
             Done::Refused(reason) => Err(authored(reason.error()).into()),
         };
-        Performed::Now(value.and_then(|mut value| {
+        Nested::Answered(value.and_then(|mut value| {
             if cx.sealer.sealing() {
                 cx.step(|cx| Ok(cx.sealer.open(cx.store, &mut value)))?
                     .map_err(|failure| Rejected::from(Box::new(failure)))?;
@@ -2447,15 +2474,69 @@ impl Handlers {
         }))
     }
 
-    /// docs/spec/runtime/kernel.yaml, Loaded
+    /// docs/spec/runtime/kernel.yaml, Awaited; docs/spec/storage/outbox.md, Parked
+    fn nested_push(
+        &mut self,
+        kind: Kind,
+        name: &str,
+        waited: Option<String>,
+    ) -> Option<(Pushed, Push)> {
+        let placement = self.registry.get(name).map(|function| function.placement);
+        if kind != Kind::Mutation || placement != Some(Placement::Replicated) {
+            return None;
+        }
+        let pushed = match waited {
+            Some(waited) => Pushed::Parked(waited),
+            None => Pushed::Minted(format!(
+                "action_{}",
+                Hex::encode(&self.entropy.read()[..12])
+            )),
+        };
+        Some((
+            pushed,
+            Push {
+                function: name.to_owned(),
+                schema_hash: self.schema_hash.clone(),
+                module_graph_hash: self.module_graph_hash.clone(),
+            },
+        ))
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
     pub(crate) fn rerun(
         &mut self,
         cx: &mut Context<'_, EmbeddedStore>,
         parked: Parked,
-    ) -> Advanced {
+    ) -> (Advanced, Rerun) {
         let mut out = Advanced::default();
-        self.drive(cx, parked.run, vec![parked.request], &mut out);
-        out
+        if !self.runs.contains_key(&parked.run) {
+            return (out, Rerun::Ended);
+        }
+        let Parked {
+            run,
+            request,
+            mutation,
+            ..
+        } = parked;
+        let rerun = match self.call_effect(cx, run, &request, Some(mutation), &mut out) {
+            Nested::Parked(parked) => Rerun::Parked(parked),
+            Nested::Answered(answer) => {
+                let answered = match &answer {
+                    Ok(value) => binding::CoreAnswer::Returned {
+                        value: value.encode(),
+                    },
+                    Err(Rejected(failure)) => binding::CoreAnswer::Threw {
+                        failure: (**failure).clone(),
+                    },
+                };
+                match self.resume(cx, run, request.effect, &answer) {
+                    Ok(more) => self.drive(cx, run, more, &mut out),
+                    Err(failure) => self.fail(run, failure, &mut out),
+                }
+                Rerun::Answered(answered)
+            }
+        };
+        (out, rerun)
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded

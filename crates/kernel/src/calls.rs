@@ -173,7 +173,7 @@ pub(crate) struct Calls {
     /// docs/spec/runtime/kernel.yaml, Loaded
     landed: bool,
     /// docs/spec/runtime/kernel.yaml, Awaited, Loaded
-    nested: Vec<Parked>,
+    nested: BTreeMap<CallId, Parked>,
     /// docs/spec/fields/sealed.yaml, Looked
     looked: BTreeMap<(String, String), Look>,
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
@@ -206,7 +206,7 @@ impl Calls {
             loading: VecDeque::new(),
             deferred: BTreeMap::new(),
             landed: false,
-            nested: Vec::new(),
+            nested: BTreeMap::new(),
             looked: BTreeMap::new(),
             untaken: BTreeSet::new(),
             waited: Vec::new(),
@@ -266,7 +266,7 @@ impl Calls {
         refused: Option<&CoreAnswer>,
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
-    ) -> (Vec<Ready>, Vec<Parked>) {
+    ) -> (Vec<Ready>, Vec<(CallId, Parked)>) {
         if let Some(refused) = refused {
             self.unload();
             for waiting in self
@@ -289,17 +289,29 @@ impl Calls {
             }
             self.ready.extend(arrived);
         }
-        let nested = if landed || refused.is_some() {
-            std::mem::take(&mut self.nested)
+        let nested = if refused.is_some() {
+            std::mem::take(&mut self.nested).into_iter().collect()
         } else {
             Vec::new()
         };
         (std::mem::take(&mut self.ready), nested)
     }
 
+    /// docs/spec/runtime/kernel.yaml, Awaited, Loaded; docs/spec/storage/outbox.md, Parked
+    pub(crate) fn nest(
+        &mut self,
+        call: CallId,
+        request: CallRequest,
+        arrival: Arrival,
+        parked: Parked,
+    ) {
+        self.load(call, request, arrival);
+        self.nested.insert(call, parked);
+    }
+
     /// docs/spec/runtime/kernel.yaml, Awaited, Loaded
-    pub(crate) fn nest(&mut self, parked: Parked) {
-        self.nested.push(parked);
+    pub(crate) fn continued(&mut self, call: CallId) -> Option<Parked> {
+        self.nested.remove(&call)
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/reset.md, Carried
@@ -414,7 +426,7 @@ impl Calls {
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated
-    fn made(&mut self) -> Arrival {
+    pub(crate) fn made(&mut self) -> Arrival {
         self.made += 1;
         (Origin::Made, self.made)
     }
