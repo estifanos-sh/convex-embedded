@@ -3,11 +3,12 @@
 use crate::error::StorageError;
 use crate::held::record::{Dot, Mutation, Place};
 use crate::held::session;
-use crate::held::view::lost;
+use crate::held::view::{inc_of, lost};
 use sequence::chunk::fold::{Content, Doc as Read};
 use sequence::chunk::key::Tie;
 use sequence::chunk::keyed;
 use sequence::chunk::op::Op;
+use sequence::chunk::text::Span;
 use sequence::{Kind, Writer};
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -87,6 +88,33 @@ impl Containers {
         }
         self.collect();
         true
+    }
+
+    /// docs/spec/fields/log.yaml, Reseeded
+    pub(super) fn unrouted(&mut self) -> Result<(), StorageError> {
+        let mut gone = Vec::new();
+        for (dot, record) in &self.foreign {
+            if record.room.is_none() {
+                continue;
+            }
+            'edits: for edited in &record.edits {
+                let Some(at) = self.slot_in(record, edited) else {
+                    continue;
+                };
+                let head = &self.at(at)?.head;
+                for span in edited.ops.iter().flat_map(keys) {
+                    let inc = inc_of(&span.run)?;
+                    if !head.router.holds(inc) && !head.maps.holds(inc) {
+                        gone.push(*dot);
+                        break 'edits;
+                    }
+                }
+            }
+        }
+        for dot in gone {
+            self.forget(dot);
+        }
+        Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Ranked
@@ -573,5 +601,18 @@ impl Containers {
                         .wrote_entry(at, &id, (self.rank_of(reader), reader))
                 })
         })
+    }
+}
+
+fn keys(op: &Op) -> &[Span] {
+    match op {
+        Op::Insert { spans, .. }
+        | Op::Put { spans, .. }
+        | Op::Nest { spans, .. }
+        | Op::Delete { spans }
+        | Op::Mark { spans, .. } => spans,
+        Op::Move { span, .. } | Op::Hang { span, .. } => std::slice::from_ref(span),
+        Op::Ahead(inner) => keys(inner),
+        Op::Drop { .. } | Op::Set { .. } | Op::Keyed { .. } => &[],
     }
 }

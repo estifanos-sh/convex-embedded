@@ -955,6 +955,7 @@ impl Containers {
         }
         self.retained.insert(self.sequence, landing);
         self.unsaved_landings.insert(self.sequence);
+        self.unrouted()?;
         self.collect();
         Ok(())
     }

@@ -35,7 +35,9 @@
 //! shows what the deployment answers another client of its user; **kept**, no view shows a block
 //! the deployment does not hold; **refused**, a device whose role change the deployment refused
 //! shows it on its Members sheet (`members:refused`); **archived**, a device whose purge the
-//! deployment refused shows it on its page view's `rev:newest`; **joined**, a link a device opened
+//! deployment refused shows it on its page view's `rev:newest`; **closed**, a keystroke in flight
+//! when its device's app closed is in the deployment's text, or refused on that view's
+//! `rev:newest`, unless a later rewrite of its block took it; **joined**, a link a device opened
 //! joined it and the deployment holds its membership, whatever it left before. At `gather`, both
 //! devices' networks up and the deployment refusing both, the world settled between the two
 //! alone: **local**, each shows every block the other made out of the deployment's reach.
@@ -584,6 +586,12 @@ pub(super) struct Rooms {
     joining: Vec<(usize, u32, Value)>,
     /// The purges devices ran since the last quiet, each `(device, page)`.
     archived: Vec<(usize, usize)>,
+    /// The keystrokes typing a `z` made since the last quiet, each `(device, block)`, and those
+    /// of them made before their device's app closed, with no rewrite of the block since: the
+    /// outbox sends each again, so once quiet the deployment's text holds a `z` or the device's
+    /// page view shows its refusal (**closed**).
+    typed: Vec<(usize, usize)>,
+    closed: Vec<(usize, usize)>,
     /// Each device's Trash screen, while it is open: its `pages:trashed` watch.
     trashes: [Option<u32>; DEVICES],
 }
@@ -655,6 +663,8 @@ impl Rooms {
             inside: [None, None],
             joining: Vec::new(),
             archived: Vec::new(),
+            typed: Vec::new(),
+            closed: Vec::new(),
             trashes: [None, None],
         };
         for at in 0..DEVICES {
@@ -1030,6 +1040,9 @@ impl Rooms {
                 });
             }
             Then::Typed { block, typed } => {
+                if typed.contains('z') {
+                    self.typed.push((at, block));
+                }
                 if let Some(text) = self.blocks.get_mut(block).and_then(|b| b.text.get_mut(at)) {
                     *text = typed;
                 }
@@ -1559,6 +1572,15 @@ impl Rooms {
                 lost.clear();
             }
         }
+        if let Act::Retype { block, .. }
+        | Act::Clear { block, .. }
+        | Act::Break { block, .. }
+        | Act::Split { block, .. }
+        | Act::Remove { block, .. } = *act
+        {
+            self.typed.retain(|(_, typed)| *typed != block);
+            self.closed.retain(|(_, closed)| *closed != block);
+        }
         match *act {
             Act::Page { at } | Act::Draft { at } => {
                 self.call(
@@ -2085,6 +2107,18 @@ impl Rooms {
                         };
                     }
                 }
+                for (device, _, _, _, then) in &self.pending {
+                    if let (true, Then::Typed { block, typed }) = (*device == at, then)
+                        && typed.contains('z')
+                    {
+                        self.closed.push((at, *block));
+                    }
+                }
+                let (closed, typed) = std::mem::take(&mut self.typed)
+                    .into_iter()
+                    .partition(|(device, _)| *device == at);
+                self.typed = typed;
+                self.closed.extend::<Vec<_>>(closed);
                 self.pending.retain(|(device, ..)| *device != at);
                 self.joining.retain(|(device, ..)| *device != at);
                 let open: Vec<usize> = (0..self.pages.len())
@@ -2548,6 +2582,42 @@ impl Rooms {
                     "archived",
                     format!(
                         "device {at}'s purge of page {page} was refused and its view's rev:newest shows {shown:?}"
+                    ),
+                ));
+            }
+        }
+        // docs/spec/storage/outbox.md, Recovery; Principle 5
+        self.typed.clear();
+        let rows = self.world.socket.rows("blocks")?;
+        for (at, block) in std::mem::take(&mut self.closed) {
+            let Some(made) = self.blocks.get(block) else {
+                continue;
+            };
+            if self.gone(block) || self.trashed(made.page) || self.stalled(at) {
+                continue;
+            }
+            let text = rows
+                .iter()
+                .find(|row| row["key"].as_str() == Some(&made.key))
+                .and_then(|row| row["text"].as_str().map(str::to_owned));
+            if text.as_deref().is_some_and(|text| text.contains('z')) {
+                continue;
+            }
+            let shown = self
+                .pages
+                .get(made.page)
+                .and_then(|page| page.views[at].as_ref())
+                .map(|view| view.blocks + 3)
+                .and_then(|newest| match self.answer(at, newest) {
+                    Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
+                    _ => None,
+                });
+            if shown.as_ref().and_then(rejected).is_none() {
+                self.failed.push((
+                    "closed",
+                    format!(
+                        "device {at}'s keystroke in block {} went with its app's close: the deployment holds {text:?} and its view's rev:newest shows {shown:?}",
+                        made.key
                     ),
                 ));
             }

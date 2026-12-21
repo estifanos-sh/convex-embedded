@@ -239,7 +239,11 @@ Reseeded:
     replaced, deleting that state's bodies and maps, and folds the rows logged since on it: a row
     keyed against a control version the re-seed replaced (one below `seeded`, or another
     derivation at its counter) folds to nothing, for the outside write committed after it and
-    overwrote what it wrote. A push never logs such a row: it is re-keyed (Flipped). A row the
+    overwrote what it wrote. A push never logs such a row: it is re-keyed (Flipped). A member's
+    pending row another writer placed (sync/peers.yaml, Placed) that names an incarnation the
+    landing's control neither holds nor maps is keyed against a replaced version too: the landing
+    that replaces the control forgets it, as the deployment folds it to nothing, and never re-keys
+    it, for its writer's own device holds the record and keys it again or keeps its refusal. A row the
     deployment no longer holds renders no state to key on, and no answer will hand one, so a record
     writing its held field is never re-keyed: it goes as one let go (Unlanded), carrying no row, and
     runs at head as plain Convex, where its handler meets the row gone as Convex's does, and the
@@ -252,7 +256,16 @@ Reseeded:
     applied is re-keyed (Flipped), a record minted into a call not yet sent among them: it is keyed
     again and minted again on the new head, its pair naming that head, and only a record on the wire
     keeps the row it was sent with.
-  from: [Named, Hold, Unlanded, principles.Convex, principles.OnePath, principles.Deterministic]
+  from:
+    [
+      Named,
+      Hold,
+      Unlanded,
+      sync/peers.Placed,
+      principles.Convex,
+      principles.OnePath,
+      principles.Deterministic,
+    ]
 
 Viewed:
   rule: >-
