@@ -537,11 +537,24 @@ pub(super) enum Act {
     /// whose wire rotates does: each device's next round trip is refused, and it resets its
     /// contract's state, its application's rows and unsent writes kept (docs/spec/sync/reset.md).
     Rotate,
+    /// A savepoint of `page` from device `at`'s history panel (`rev:create`): a revision of the
+    /// page and each of its blocks' values beside it.
+    Save {
+        at: usize,
+        page: usize,
+    },
+    /// `page` put back to the newest savepoint device `at` took of it (`rev:restore`): every block
+    /// it saved put back, one deleted since under a new id, and each made since deleted
+    /// (docs/spec/mutations/revisions.yaml, Restore, History).
+    Revert {
+        at: usize,
+        page: usize,
+    },
 }
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 75;
+    pub(super) const KINDS: usize = 77;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -621,6 +634,8 @@ impl Act {
             Self::Mark { .. } => 72,
             Self::Hold { .. } => 73,
             Self::Rotate => 74,
+            Self::Save { .. } => 75,
+            Self::Revert { .. } => 76,
         }
     }
 }
@@ -645,6 +660,12 @@ impl Kept {
 /// What a call's success makes of the world, applied once it settles returned: a call refused or
 /// failed changes nothing.
 enum Then {
+    /// A savepoint of `page`: its answer the revision, whose `revId` a revert names.
+    Saved {
+        page: usize,
+    },
+    /// A page put back to a savepoint.
+    Reverted,
     /// A file attached to `page` in a block under `key`, its file under the token `token-{key}`,
     /// `bytes` its content.
     Attached {
@@ -1282,6 +1303,10 @@ pub(super) struct Rooms {
     /// each page, and each page whose pin it toggled, whether its answer left it pinned (**kept**).
     kept: [BTreeMap<usize, Kept>; DEVICES],
     pins: [BTreeMap<usize, bool>; DEVICES],
+    /// Each savepoint taken that returned: the device that took it, its page and its `revId`.
+    savepoints: Vec<(usize, usize, String)>,
+    /// Each revert made, landed or not: its page and the savepoint's `revId`.
+    reverts: Vec<(usize, String)>,
     /// The keystrokes typing a `z` made since the last quiet, each `(device, block)`, and those
     /// of them made before their device's app closed, with no rewrite of the block since: the
     /// outbox sends each again, so once quiet the deployment's text holds a `z` or the device's
@@ -1407,6 +1432,8 @@ impl Rooms {
             archived: Vec::new(),
             kept: Default::default(),
             pins: Default::default(),
+            savepoints: Vec::new(),
+            reverts: Vec::new(),
             typed: Vec::new(),
             closed: Vec::new(),
             trashes: Default::default(),
@@ -2354,6 +2381,11 @@ impl Rooms {
             Then::Dismissed { mutation } => {
                 self.dismissed.insert((at, mutation));
             }
+            Then::Saved { page } => {
+                if let Some(Value::String(rev)) = value.get("revId") {
+                    self.savepoints.push((at, page, rev.clone()));
+                }
+            }
             Then::Pinned { page } => {
                 if let (Some(pins), Value::Boolean(pinned)) = (self.pins.get_mut(at), value) {
                     pins.insert(page, pinned);
@@ -2486,7 +2518,8 @@ impl Rooms {
                     thread.typed.insert(comment, body);
                 }
             }
-            Then::Intruded
+            Then::Reverted
+            | Then::Intruded
             | Then::Dragged { .. }
             | Then::Seated
             | Then::Commented
@@ -4282,6 +4315,40 @@ impl Rooms {
                     Then::Attached { page, key, bytes },
                 )?;
             }
+            Act::Save { at, page } => {
+                let Some(id) = self.named(at, page) else {
+                    self.untaken(act, "its device names no such page");
+                    return Ok(());
+                };
+                self.call(
+                    at,
+                    "rev:create",
+                    &object(&[("id", id)]),
+                    self.trashed(page),
+                    Then::Saved { page },
+                )?;
+            }
+            Act::Revert { at, page } => {
+                let (Some(id), Some((.., rev))) = (
+                    self.named(at, page),
+                    self.savepoints
+                        .iter()
+                        .rev()
+                        .find(|(by, saved, _)| *by == at && *saved == page),
+                ) else {
+                    self.untaken(act, "its device took no savepoint of the page");
+                    return Ok(());
+                };
+                let rev = rev.clone();
+                self.reverts.push((page, rev.clone()));
+                self.call(
+                    at,
+                    "rev:restore",
+                    &object(&[("id", id), ("revId", Value::String(rev))]),
+                    self.trashed(page),
+                    Then::Reverted,
+                )?;
+            }
             Act::Pin { at, page } => {
                 let Some(id) = self.named(at, page) else {
                     self.untaken(act, "its device names no such page");
@@ -5365,6 +5432,14 @@ impl Rooms {
             }
             offered.push((Act::Pin { at, page }, 1));
             offered.push((Act::Comment { at, page }, 1));
+            offered.push((Act::Save { at, page }, 1));
+            if self
+                .savepoints
+                .iter()
+                .any(|(by, saved, _)| *by == at && *saved == page)
+            {
+                offered.push((Act::Revert { at, page }, 1));
+            }
             match made.views[at]
                 .as_ref()
                 .and_then(|view| view.thread.as_ref())
@@ -5932,6 +6007,18 @@ impl Rooms {
                 format!("writer {writer}'s receipts went by two collection passes at once"),
             ));
         }
+        // docs/spec/mutations/revisions.yaml, Restore: a revert deletes each block its savepoint
+        // did not keep, whenever the block's making landed before it.
+        let saved = self.world.socket.rows("savedBlocks")?;
+        let unsaved = |made: &Block| {
+            self.reverts.iter().any(|(page, rev)| {
+                *page == made.page
+                    && !saved.iter().any(|row| {
+                        row["revId"].as_str() == Some(rev.as_str())
+                            && row["key"].as_str() == Some(made.key.as_str())
+                    })
+            })
+        };
         for (block, made) in self.blocks.iter().enumerate() {
             let held = blocks
                 .iter()
@@ -5939,7 +6026,13 @@ impl Rooms {
             // docs/spec/sync/auth/partitions.yaml, Unpushed
             let parted = made.made.as_ref().is_some_and(|by| !self.own(by.by));
             let moved = self.moved.contains(&self.pages[made.page].space);
-            if !held && !parted && !moved && !self.gone(block) && !self.trashed(made.page) {
+            if !held
+                && !parted
+                && !moved
+                && !self.gone(block)
+                && !self.trashed(made.page)
+                && !unsaved(made)
+            {
                 self.failed.push((
                     "lost",
                     // The class is the first line; what follows is detail.
