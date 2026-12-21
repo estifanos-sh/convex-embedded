@@ -400,6 +400,12 @@ Dialed:
     - name: iroh 1.7.0, src/socket.rs, MAX_MULTIPATH_PATHS and MAX_QNT_ADDRESSES
       what: the 8 concurrent paths and 32 NAT traversal addresses iroh's endpoints set
       url: https://docs.rs/crate/iroh/1.7.0/source/src/socket.rs
+    - name: RFC 9000, QUIC, 8.2.4 Abandoning Path Validation
+      what: a path whose validation nothing answers ends after three probe timeouts
+      url: https://www.rfc-editor.org/rfc/rfc9000#section-8.2.4
+    - name: RFC 9002, QUIC Loss Detection and Congestion Control, 6 Loss Detection
+      what: the probe timeout, the timer a lost packet needs since nothing reports its loss
+      url: https://www.rfc-editor.org/rfc/rfc9002#section-6
 
 Admitted:
   rule: >-
@@ -2174,6 +2180,9 @@ Connection:
     - name: RFC 9000, 10.1 Idle Timeout and 10.3 Stateless Reset
       what: an absent idle timeout disables it, and a static key keeps a restarted end's resets valid
       url: https://www.rfc-editor.org/rfc/rfc9000#section-10.3
+    - name: RFC 9000, QUIC, 10.2 Immediate Close
+      what: the closing and draining periods, in which an end that closed still answers the far end's close
+      url: https://www.rfc-editor.org/rfc/rfc9000#section-10.2
     - name: rustls 0.23, Resumption::default
       what: an in-memory store of session tickets for 256 servers
       url: https://docs.rs/rustls/0.23.46/rustls/client/struct.Resumption.html#impl-Default-for-Resumption
@@ -2228,6 +2237,12 @@ Reflected:
     - name: noq-proto 1.7.0, TransportConfig::default
       what: a 30 second idle timeout
       url: https://docs.rs/crate/noq-proto/1.7.0/source/src/config/transport.rs
+    - name: RFC 9000, QUIC, 10.1 Idle Timeout
+      what: the connection ends once nothing crosses it for the idle timeout
+      url: https://www.rfc-editor.org/rfc/rfc9000#section-10.1
+    - name: RFC 9002, QUIC Loss Detection and Congestion Control, 6.2 Probe Timeout
+      what: the initial round-trip estimate sets when a lost first packet is sent again
+      url: https://www.rfc-editor.org/rfc/rfc9002#section-6.2
 
 Seat:
   rule: >-
