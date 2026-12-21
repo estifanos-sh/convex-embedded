@@ -469,6 +469,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["search scale", store, ["scale", "search", stores], "store"],
     ["vector scale", store, ["scale", "vector", stores], "store"],
     ["index order", store, ["scale", "order", stores], "store"],
+    ["idle reopen", store, ["scale", "idle", stores], "store"],
     ["lsm scale", store, ["scale", "lsm"], "slow"],
     ["lsm tails", store, ["scale", "tails"], "store"],
     ["memtable scale", store, ["scale", "memtable"], "store"],

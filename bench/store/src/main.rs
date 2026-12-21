@@ -22,7 +22,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "twin" => twin::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-store scale ingest | cipher | search | order | seal | lsm | memtable | misheld | outbox | tails | bench-store twin growth [kind] [axis] | tails [kind] [rounds] | vectors [from] [count]"
+                "usage: bench-store scale ingest | idle | cipher | search | order | seal | lsm | memtable | misheld | outbox | tails | bench-store twin growth [kind] [axis] | tails [kind] [rounds] | vectors [from] [count]"
             );
             ExitCode::FAILURE
         }
@@ -32,6 +32,7 @@ fn main() -> ExitCode {
 fn scale(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         Some("ingest") => stores(args, &store::ingest::run),
+        Some("idle") => stores(args, &store::idle),
         Some("cipher") => stores(args, &cipher::run),
         Some("search") => stores(args, &search::run),
         Some("vector") if args.get(1).map(String::as_str) == Some("measure") => {
@@ -81,7 +82,7 @@ fn scale(args: &[String]) -> ExitCode {
         Some("outbox") => outbox::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: bench-store scale ingest | cipher | search | order | seal | lsm | memtable | misheld | outbox | tails"
+                "usage: bench-store scale ingest | idle | cipher | search | order | seal | lsm | memtable | misheld | outbox | tails"
             );
             ExitCode::FAILURE
         }
