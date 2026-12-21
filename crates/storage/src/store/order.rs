@@ -424,6 +424,25 @@ impl<'e, 't> Event<'e, 't> {
         self.txn.id_resolve(table, id)
     }
 
+    /// docs/spec/sync/peers.yaml, Projected
+    pub fn deleted<'w>(
+        &self,
+        written: &'w crate::types::Writes,
+    ) -> Result<Vec<(&'w str, &'w str, value::Value)>, StorageError> {
+        let mut deleted = Vec::new();
+        for image in &written.images {
+            if let crate::push::Image::Deleted { table, row_id } = image
+                && let Some(id) = value::RowId::decode(row_id)
+                && let Some(row) = self
+                    .txn
+                    .origin_accepted_row(table, self.txn.id_resolve(table, id)?.id())?
+            {
+                deleted.push((table.as_str(), row_id.as_str(), row));
+            }
+        }
+        Ok(deleted)
+    }
+
     #[must_use]
     pub fn seated(&self, handle: u64) -> bool {
         matches!(

@@ -41,7 +41,15 @@ impl Rooms {
         let rules: Vec<_> = streams.iter().map(|stream| stream.rule()).collect();
         let resolve =
             once(|table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.filed()));
+        let deleted = event.deleted(written)?;
+        // docs/spec/sync/peers.yaml, Projected
         let ours = |at: usize, table: &str, row: &str, value: Option<&Value>| {
+            let value = value.or_else(|| {
+                deleted
+                    .iter()
+                    .find(|(at, id, _)| *at == table && *id == row)
+                    .map(|(_, _, kept)| kept)
+            });
             rules
                 .get(at)
                 .map_or(Ok(false), |rule| rule(&resolve, table, row, value))

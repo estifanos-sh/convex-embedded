@@ -76,7 +76,10 @@ impl Txn<'_> {
             };
             let id = filing.id().to_owned();
             let switched = self.origin_standing(table, &id)?.switched;
-            let image = self.doc_image(table, &id)?;
+            let image = match self.doc_image(table, &id)? {
+                Some(image) => Some(image),
+                None => self.origin_accepted_row(table, &id)?,
+            };
             states.push(Some(crate::room::RowState {
                 id,
                 switched,

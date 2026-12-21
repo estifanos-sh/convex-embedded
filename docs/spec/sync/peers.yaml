@@ -1824,7 +1824,10 @@ Projected:
     rule answers is the room's, given the row its store holds, or, for a row it holds none of, the
     image the frames insert it with, so no member's frame, an insert image it forged among them,
     shows a value in, deletes or withholds a row of another room or of a table naming no audience
-    (Checked refuses the frame writing such a table at the wire).
+    (Checked refuses the frame writing such a table at the wire). A delete carries no image, so
+    both ends judge a deleted row by the row as its author's own write or the deployment last set
+    it: a record's delete frames in that row's room alone, and a row a refused frame's delete took
+    renders again into its room.
     An audience row is its own room's row: its writes frame in that room, the deployment renders
     its fold units as a room table's, and its answers carry them, so its frames are decided by
     their marks as every room row's are.
