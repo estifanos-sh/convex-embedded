@@ -369,6 +369,20 @@ pub(super) struct Hosts {
     closed: u64,
 }
 
+/// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/runtime/dispatch.yaml, Formed
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Uploaded {
+    pub(crate) began: bool,
+    pub(crate) settled: bool,
+}
+
+impl Uploaded {
+    pub(crate) const fn then(&mut self, later: Self) {
+        self.began |= later.began;
+        self.settled |= later.settled;
+    }
+}
+
 impl Hosts {
     fn pinned(&self, seam: Option<&String>) -> Option<&String> {
         self.seams.get(seam?)?.pinned.as_ref()
@@ -552,11 +566,16 @@ impl Watches {
         self.forget(outbox);
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Formed
-    pub(crate) fn turned(&mut self, tick: &RemoteTick) {
+    /// docs/spec/runtime/dispatch.yaml, Formed; docs/spec/runtime/kernel.yaml, Supervised
+    pub(crate) fn turned(&mut self, tick: &RemoteTick) -> Uploaded {
         self.hosts.turns = self.hosts.turns.wrapping_add(1);
+        let mut uploaded = Uploaded::default();
         if let Some(pending) = &tick.pending {
-            if pending.uploads < self.hosts.uploads {
+            uploaded = Uploaded {
+                began: self.hosts.uploads == 0 && pending.uploads > 0,
+                settled: pending.uploads < self.hosts.uploads,
+            };
+            if uploaded.settled {
                 self.moves("_storage", None);
             }
             self.hosts.uploads = pending.uploads;
@@ -600,6 +619,7 @@ impl Watches {
                 | TickEvent::PageCaught(_) => {}
             }
         }
+        uploaded
     }
 
     /// docs/spec/runtime/dispatch.yaml, Formed

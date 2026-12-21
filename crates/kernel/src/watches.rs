@@ -28,7 +28,7 @@ use self::scope::Watch;
 /// docs/spec/runtime/kernel.yaml, Watched
 pub(crate) type Withheld = BTreeMap<(String, String), Vec<u64>>;
 
-pub(crate) use self::hosted::{Lens, Reach};
+pub(crate) use self::hosted::{Lens, Reach, Uploaded};
 #[cfg(feature = "counters")]
 pub use self::readers::Refiled;
 
@@ -581,7 +581,12 @@ impl Watches {
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched
-    pub(crate) fn remote(&mut self, tick: &RemoteTick, outbox: &mut Outbox, broken: &mut Broken) {
+    pub(crate) fn remote(
+        &mut self,
+        tick: &RemoteTick,
+        outbox: &mut Outbox,
+        broken: &mut Broken,
+    ) -> Uploaded {
         self.deliver(
             tick.events.iter().flat_map(|event| match event {
                 TickEvent::Revision(revision, _) => {
@@ -601,13 +606,13 @@ impl Watches {
             }),
             broken,
         );
-        self.turned(tick);
+        let uploaded = self.turned(tick);
         self.followed(tick, outbox);
         self.kept(tick, outbox, broken);
         self.named(&tick.named, outbox);
         self.paired_in(tick, outbox);
         if self.watched.is_empty() {
-            return;
+            return uploaded;
         }
         let mut change = WatchChange {
             tables: Vec::new(),
@@ -679,6 +684,7 @@ impl Watches {
                 outbox.owe(watch, at);
             }
         }
+        uploaded
     }
 
     /// docs/spec/queries/watches.yaml, `OwnWrites`

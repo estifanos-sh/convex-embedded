@@ -62,8 +62,6 @@ pub(crate) struct Replication {
     owed: bool,
     progress: bool,
     pending: Option<RemoteWork>,
-    /// docs/spec/runtime/kernel.yaml, Supervised
-    uploads: Option<usize>,
     fault: Option<Fault>,
     terminal: Option<Failure>,
     wire: Lane,
@@ -611,6 +609,7 @@ impl Core {
             unsent,
             logs,
             answers,
+            uploaded,
         } = report;
         self.fence_left(unsent);
         self.print(logs);
@@ -653,15 +652,13 @@ impl Core {
             if tick.reconnected {
                 replication.owed = true;
             }
+            if uploaded.settled {
+                self.hosted.uploaded();
+            }
             if let Some(pending) = &tick.pending {
-                let uploads = pending.uploads;
-                if replication.uploads.is_some_and(|before| uploads < before) {
-                    self.hosted.uploaded();
-                }
-                if uploads > 0 && replication.uploads.is_none_or(|before| uploads < before) {
+                if pending.uploads > 0 && (uploaded.began || uploaded.settled) {
                     replication.owe();
                 }
-                replication.uploads = (uploads > 0).then_some(uploads);
                 replication.pending = Some(pending.clone());
             }
             let latest = tick.events.iter().rev().find_map(|event| match event {

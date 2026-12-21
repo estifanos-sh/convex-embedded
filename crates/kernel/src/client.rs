@@ -19,7 +19,7 @@ use crate::broken::Broken;
 use crate::calls::CallId;
 use crate::hosted::Asked;
 use crate::outbox::{On, Outbox};
-use crate::watches::Watches;
+use crate::watches::{Uploaded, Watches};
 
 /// docs/spec/runtime/kernel.yaml, Driven
 pub(crate) type Arrived<'a> = (u64, u32, Cow<'a, str>);
@@ -104,6 +104,8 @@ pub(crate) struct Report {
     /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) logs: Vec<(Owner, remote::sync::Logged)>,
     pub(crate) answers: Vec<(String, String, CoreAnswer)>,
+    /// docs/spec/runtime/kernel.yaml, Supervised
+    pub(crate) uploaded: Uploaded,
 }
 
 /// docs/spec/fields/sealed.yaml, Looked
@@ -842,7 +844,8 @@ impl Client {
             }
             Effect::Log { route, logged } => return self.logged(route, &logged),
             Effect::Tick(tick) => {
-                watches.remote(&tick, outbox, broken);
+                let uploaded = watches.remote(&tick, outbox, broken);
+                self.report.uploaded.then(uploaded);
                 if tick.reconnected {
                     self.report.connections = self.report.connections.saturating_add(1);
                 }
