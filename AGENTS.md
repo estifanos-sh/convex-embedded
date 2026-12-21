@@ -104,9 +104,9 @@ service or credential, or shared infrastructure goes to the owner.
    crossing it is a typed refusal
    (`EMBEDDED_INADMISSIBLE` `limitExceeded`) that writes nothing, but only for the application's
    own work: the protocol's own overhead or backlog never refuses an application call and is split
-   into bounded steps. A row has one name inside the system, its lineage: a hosted id is translated
-   at the one boundary that receives it, and nothing files, keys or compares by it; frozen sealed
-   data (principle 9) is read at that boundary. Code no product path reaches is deleted.
+   into bounded steps. A row has one name in a device's storage, its lineage; the deployment and the
+   wire name it by its hosted id, translated at the one boundary that receives it, and no store
+   files, keys or compares by it; frozen sealed data (principle 9) is read at that boundary. Code no product path reaches is deleted.
 3. **Events, never elapsed time.** An outcome is decided by causal facts, counts or explicit
    state, and every wait ends when its event arrives: a reply, a socket's close or error, an
    `online`, `offline` or visibility change, a lock grant or release, a worker or port message, a
@@ -134,7 +134,8 @@ service or credential, or shared infrastructure goes to the owner.
    exactly when it holds every row the run reads (an automatic optimistic update), and
    otherwise the query keeps the deployment's last answer until its next one lands, online or
    offline (`docs/spec/queries/watches.yaml`, Holds, Unreturned). A run is covered by the rows it
-   reads, returned or not; a row read and not returned is never held. A device-authored or peer-placed
+   reads, returned or not; a read alone never holds a row, though another current disclosure of it does
+   (`docs/spec/queries/watches.yaml`, Upgraded). A device-authored or peer-placed
    image never satisfies a deployment settlement, release or authoritative-read barrier.
 5. **No write is lost.** A mutation the device accepted, laid in the outbox
    (`docs/spec/storage/outbox.md`, Parked) or committed durably
