@@ -599,6 +599,8 @@ impl Txn<'_> {
                         fields.insert(field.clone(), image.clone());
                     }
                 }
+                // docs/spec/storage/ids.md, Reached
+                self.local_bind(table, fields)?;
                 let held = self.doc_before(table, local_id)?;
                 let def = self.store().def(table)?;
                 // docs/spec/mutations/revisions.yaml, Scope

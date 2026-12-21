@@ -173,11 +173,16 @@ impl Txn<'_> {
                 value: Value::Object(fields),
                 creation_time,
                 ..
-            } => super::super::snapshot::row_snapshot(
-                Some(def.as_ref()),
-                fields,
-                Some(&Value::Float64(*creation_time)),
-            ),
+            } => {
+                let mut fields = fields.clone();
+                // docs/spec/storage/ids.md, Reached
+                self.local_bind(table, &mut fields)?;
+                super::super::snapshot::row_snapshot(
+                    Some(def.as_ref()),
+                    &fields,
+                    Some(&Value::Float64(*creation_time)),
+                )
+            }
             _ => super::super::snapshot::deleted_snapshot(),
         };
         let state = crate::types::RevState {

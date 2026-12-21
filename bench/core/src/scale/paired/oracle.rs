@@ -639,10 +639,11 @@ impl Kept {
 /// What a call's success makes of the world, applied once it settles returned: a call refused or
 /// failed changes nothing.
 enum Then {
-    /// A file attached to `page` under `token`, `bytes` its content.
+    /// A file attached to `page` in a block under `key`, its file under the token `token-{key}`,
+    /// `bytes` its content.
     Attached {
         page: usize,
-        token: String,
+        key: String,
         bytes: Vec<u8>,
     },
     /// The call revision of the forward `mutation` dismissed.
@@ -822,7 +823,7 @@ enum Formatted {
 struct Attached {
     by: usize,
     page: usize,
-    token: String,
+    key: String,
     bytes: Vec<u8>,
 }
 
@@ -2324,11 +2325,11 @@ impl Rooms {
                     made.removed = Removal::Removed(removed);
                 }
             }
-            Then::Attached { page, token, bytes } => {
+            Then::Attached { page, key, bytes } => {
                 self.attached.push(Attached {
                     by: at,
                     page,
-                    token,
+                    key,
                     bytes,
                 });
             }
@@ -4220,14 +4221,14 @@ impl Rooms {
                         ("contentType", Value::String("text/plain".to_owned())),
                         ("space", self.place(page)),
                         ("page", id),
-                        ("token", Value::String(token.clone())),
+                        ("token", Value::String(token)),
                         ("parent", Value::Null),
                         ("after", Value::Null),
-                        ("key", Value::String(key)),
+                        ("key", Value::String(key.clone())),
                         ("props", object(&[])),
                     ]),
                     self.trashed(page),
-                    Then::Attached { page, token, bytes },
+                    Then::Attached { page, key, bytes },
                 )?;
             }
             Act::Pin { at, page } => {
@@ -6095,32 +6096,34 @@ impl Rooms {
     /// Each file a device attached to a room page that stands, the deployment holds as the device
     /// stored it (**filed**, Principle 5): its `files` row under the attachment's token names a
     /// `_storage` file of the bytes' size whose sha256, which the oracle computes, Convex spells in
-    /// base64 (docs/spec/files/upload.yaml, Order, Bind; files/storage.yaml, Digest).
+    /// base64 (docs/spec/files/upload.yaml, Order, Bind; files/storage.yaml, Digest), or the
+    /// attaching device keeps the refused write as the page's newest revision, `rejected`, of the
+    /// block it made: a store emptied unread lost the file its upload awaited, and the replay naming
+    /// it settles refused (docs/spec/storage/outbox.md, Kept; files/upload.yaml, Named).
     fn filed(&mut self) -> Result<(), String> {
         use sha2::Digest as _;
         let files = self.world.socket.rows("files")?;
         let stored = self.world.socket.rows("_storage")?;
-        for attached in &self.attached {
-            if self
-                .pages
-                .get(attached.page)
-                .is_none_or(|made| made.bin != Bin::Out)
-                || !self.own(attached.by)
-            {
+        for index in 0..self.attached.len() {
+            let attached = &self.attached[index];
+            let (at, page, key) = (attached.by, attached.page, attached.key.clone());
+            let token = format!("token-{key}");
+            if self.pages.get(page).is_none_or(|made| made.bin != Bin::Out) || !self.own(at) {
                 continue;
             }
             let file = files
                 .iter()
-                .find(|row| row["token"].as_str() == Some(attached.token.as_str()))
+                .find(|row| row["token"].as_str() == Some(token.as_str()))
                 .and_then(|row| row["file"].as_str());
             let Some(file) = file else {
-                self.failed.push((
-                    "filed",
-                    format!(
-                        "the deployment holds no file of attachment {} device {} made",
-                        attached.token, attached.by
-                    ),
-                ));
+                if !self.refused_attach(at, page, &key) {
+                    self.failed.push((
+                        "filed",
+                        format!(
+                            "the deployment holds no file of attachment {token} device {at} made, and the device keeps no rejected revision of its block"
+                        ),
+                    ));
+                }
                 continue;
             };
             let held = stored
@@ -6132,21 +6135,42 @@ impl Rooms {
                         row["size"].as_u64(),
                     )
                 });
+            let bytes = &self.attached[index].bytes;
             let made = (
-                Some(super::base64(&sha2::Sha256::digest(&attached.bytes))),
-                u64::try_from(attached.bytes.len()).ok(),
+                Some(super::base64(&sha2::Sha256::digest(bytes))),
+                u64::try_from(bytes.len()).ok(),
             );
             if held.as_ref() != Some(&made) {
                 self.failed.push((
                     "filed",
                     format!(
-                        "the deployment's file of attachment {} device {} made is not the file it stored\n  holds {held:?}, stored {made:?}",
-                        attached.token, attached.by
+                        "the deployment's file of attachment {token} device {at} made is not the file it stored\n  holds {held:?}, stored {made:?}"
                     ),
                 ));
             }
         }
         Ok(())
+    }
+
+    /// Whether device `at`, open, reads as page `page`'s newest revision the `rejected` revision of
+    /// the block it made under `key` (docs/spec/mutations/revisions.yaml, Archive, Scope).
+    fn refused_attach(&mut self, at: usize, page: usize, key: &str) -> bool {
+        let Some(id) = self.named(at, page) else {
+            return false;
+        };
+        if self.lock(at) != Lock::Open {
+            return false;
+        }
+        let Ok(Some((_, newest))) = self.revisions(at, id) else {
+            return false;
+        };
+        rejected(&newest).is_some()
+            && newest.get("table").and_then(Value::as_str) == Some("blocks")
+            && newest
+                .get("value")
+                .and_then(|value| value.get("key"))
+                .and_then(Value::as_str)
+                == Some(key)
     }
 
     /// Each open view of a quiet world shows what the deployment answers another client of the

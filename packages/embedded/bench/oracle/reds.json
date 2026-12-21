@@ -3044,5 +3044,30 @@
     "entropy": 218,
     "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
     "cause": "b408 seed 218: after a relaunch the keys load again and the space's audience is no longer needed, so the invite's re-seat unseats the space's room while device 0's page push is queued; that push's landing reaches no room, and the room seated later places the device's own frame unlanded, rendering its order over the deployment's. A queued push's write keeps its audience needed at each load (docs/spec/sync/sealer.yaml, Needed)"
+  },
+  {
+    "side": "planted",
+    "class": "filed | the deployment holds no file of attachment # device # made, and the device keeps no rejected revision of its block",
+    "steps": [
+      {
+        "op": "attach",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "corrupt",
+        "at": 0
+      },
+      {
+        "op": "unslot",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 276,
+    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+    "cause": "device 0 attaches a file and its store reads as corrupt before the upload: the emptying loses the file, so the outbox's blocks:image replay settles refused, and the rejected revision archived from its after-image named the page by its hosted id, which no read by the page's lineage finds (docs/spec/storage/outbox.md, Kept; docs/spec/storage/ids.md, Reached; docs/spec/mutations/revisions.yaml, Scope)"
   }
 ]
