@@ -150,6 +150,10 @@ pub(crate) struct Calls {
     gates: BTreeMap<u32, Gate>,
     /// docs/spec/runtime/kernel.yaml, Gated
     blocked: Blocked,
+    /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
+    unbound: Vec<Ticket>,
+    /// docs/spec/runtime/kernel.yaml, Gated
+    bound: Option<u32>,
     ready: Vec<Ready>,
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/fields/disclosure.yaml, Behind
     loading: VecDeque<Ticket>,
@@ -183,6 +187,8 @@ impl Calls {
             changes: 0,
             gates: BTreeMap::new(),
             blocked: Blocked::default(),
+            unbound: Vec::new(),
+            bound: None,
             ready: Vec::new(),
             loading: VecDeque::new(),
             deferred: BTreeMap::new(),
@@ -250,6 +256,7 @@ impl Calls {
                 .blocked
                 .drain()
                 .into_iter()
+                .chain(self.unbound.drain(..))
                 .chain(self.loading.drain(..))
                 .chain(std::mem::take(&mut self.deferred).into_values())
             {
@@ -274,6 +281,7 @@ impl Calls {
             .loading
             .drain(..)
             .chain(self.blocked.drain())
+            .chain(self.unbound.drain(..))
             .chain(self.ready.drain(..).map(|ready| Ticket {
                 call: ready.call,
                 request: ready.request,
@@ -324,6 +332,7 @@ impl Calls {
     /// docs/spec/runtime/kernel.yaml, Gated
     pub(crate) fn quiet(&self) -> bool {
         self.blocked.is_empty()
+            && self.unbound.is_empty()
             && self.ready.is_empty()
             && self.loading.is_empty()
             && self.deferred.is_empty()
@@ -489,6 +498,54 @@ impl Calls {
         self.landed = true;
     }
 
+    /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
+    pub(crate) fn regate(
+        &mut self,
+        calls: Vec<(u32, CallRequest)>,
+        (store, broken): (&EmbeddedStore, &mut Broken),
+        outbox: &mut Outbox,
+    ) {
+        for (call, request) in calls {
+            self.relaunched += 1;
+            self.unbound.push(Ticket {
+                call,
+                request,
+                arrival: (Origin::Relaunched, self.relaunched),
+            });
+        }
+        if let Some(provider) = self.bound {
+            self.bind(provider, (store, broken), outbox);
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated
+    pub(crate) fn bind(
+        &mut self,
+        provider: u32,
+        (store, broken): (&EmbeddedStore, &mut Broken),
+        outbox: &mut Outbox,
+    ) {
+        let provider = *self.bound.get_or_insert(provider);
+        for mut waiting in std::mem::take(&mut self.unbound) {
+            waiting.request.stand = Stand::Provider { provider };
+            self.arrive(waiting, (store, &mut *broken), outbox);
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated
+    pub(crate) fn gates(&self, stand: &Stand) -> bool {
+        matches!(self.verdict(stand), Verdict::Wait(_))
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
+    pub(crate) fn gated(&self) -> impl Iterator<Item = (u32, &CallRequest)> {
+        self.blocked
+            .by_provider
+            .values()
+            .filter(|waiting| waiting.request.kind == CallKind::Mutation)
+            .map(|waiting| (waiting.call, &waiting.request))
+    }
+
     /// docs/spec/runtime/kernel.yaml, Loaded
     pub(crate) fn landed(&mut self) {
         self.landed |= !self.loading.is_empty();
@@ -567,6 +624,9 @@ impl Calls {
         outbox: &mut Outbox,
     ) {
         self.gates.remove(&provider);
+        if self.bound == Some(provider) {
+            self.bound = None;
+        }
         self.changes = self.changes.wrapping_add(1);
         for waiting in self.blocked.take(provider) {
             self.arrive(waiting, (store, &mut *broken), outbox);

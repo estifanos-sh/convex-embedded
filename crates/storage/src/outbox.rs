@@ -29,7 +29,7 @@ use crate::json;
 use crate::push::Image;
 
 /// docs/spec/storage/outbox.md, Version
-const VERSION: u8 = 14;
+const VERSION: u8 = 15;
 /// docs/spec/storage/outbox.md, Records
 const SETTLED: u8 = 3;
 const SETTLED_TEXT: usize = "{\"settled\":[]}".len();
@@ -486,8 +486,14 @@ fn coded(
                 out.str(&receipt.mutation);
                 receipt.result.write(out);
             }
-            Outcome::Parked(receipt) => {
-                out.u64(if receipt.is_some() { 5 } else { 4 });
+            Outcome::Parked(receipt) | Outcome::Gated(receipt) => {
+                let gated = matches!(outcome, Outcome::Gated(_));
+                out.u64(match (gated, receipt.is_some()) {
+                    (false, false) => 4,
+                    (false, true) => 5,
+                    (true, false) => 6,
+                    (true, true) => 7,
+                });
                 if let Some((mutation, owner)) = receipt {
                     out.str(mutation);
                     out.str(owner);
@@ -749,7 +755,7 @@ impl Called {
                 patches.push(Some(Patch { key, unset }));
             }
         }
-        let outcome = match input.tag(6)? {
+        let outcome = match input.tag(8)? {
             0 => Outcome::Run,
             1 => Outcome::Answered(Receipt {
                 owner: input.str()?,
@@ -758,6 +764,8 @@ impl Called {
             }),
             4 => Outcome::Parked(None),
             5 => Outcome::Parked(Some((input.str()?, input.str()?))),
+            6 => Outcome::Gated(None),
+            7 => Outcome::Gated(Some((input.str()?, input.str()?))),
             kept => Outcome::Forwarded(Forward {
                 replica: input.array()?,
                 receipt: if kept == 3 {
@@ -5607,6 +5615,8 @@ pub enum Outcome {
     Forwarded(Forward),
     /// docs/spec/storage/outbox.md, Parked; docs/spec/runtime/tabs.yaml, Receipt
     Parked(Option<(String, String)>),
+    /// docs/spec/storage/outbox.md, Parked; docs/spec/runtime/kernel.yaml, Gated
+    Gated(Option<(String, String)>),
 }
 
 /// docs/spec/storage/outbox.md, Forwarded; docs/spec/mutations/online.yaml, Offline

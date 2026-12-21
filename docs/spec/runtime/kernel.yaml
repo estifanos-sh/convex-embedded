@@ -164,8 +164,15 @@ Gated:
     admits the identity that provider names, runs then, or is refused as offline work is when no
     deployment can admit it (runtime/kernel.yaml, Admitted), so no call runs as an identity it was not
     made as. A call taken after the store began to close is refused while those before it run, and
-    once it closes the calls waiting for a partition nothing can now enter are refused.
-  from: [Admitted, runtime/calls.Call, principles.Authorization]
+    once it closes the calls waiting for a partition nothing can now enter are refused. A replicated
+    mutation that waits so was made as no identity yet, only as its provider's first admission: the
+    turn that takes it lays it in the outbox before it waits (storage/outbox.md, Parked), a close or
+    relaunch keeps it, and an open binds each one laid, in arrival order and ahead of the calls made
+    since, to the first token provider the host sets, whose admission it then waits for and runs
+    as, as it would have run as its own provider's. That admission may be another account than the
+    one signed in before the relaunch; the mutation checks access again as every mutation does. A
+    provider the host retires answers its waiting calls as left, which settles a laid one.
+  from: [Admitted, runtime/calls.Call, principles.Authorization, principles.NoLoss]
 
 Loaded:
   rule: >-

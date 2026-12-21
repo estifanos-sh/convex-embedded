@@ -331,10 +331,11 @@ impl Outbox {
                 Tracked::Called => None,
                 Tracked::Forwarded(durable) | Tracked::Reopened(durable) => Some(durable),
                 // docs/spec/storage/outbox.md, Parked
-                Tracked::Parked(durable) | Tracked::Reparked(durable) => {
-                    matches!(answer, CoreAnswer::Threw { .. } | CoreAnswer::Failed { .. })
-                        .then_some(durable)
-                }
+                Tracked::Parked(durable) | Tracked::Reparked(durable) => matches!(
+                    answer,
+                    CoreAnswer::Threw { .. } | CoreAnswer::Failed { .. } | CoreAnswer::Left
+                )
+                .then_some(durable),
             };
             // docs/spec/mutations/online.yaml, Offline
             if let Some(durable) = durable {

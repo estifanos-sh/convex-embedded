@@ -82,7 +82,13 @@ refused settles the call, and one the deployment decides lays it forwarded in th
 settles it. An open puts every waiting call of its partition back, ahead of the calls made since,
 to wait as it waited, its receipt key claimed as a running call's (runtime/tabs.yaml, Receipt) so
 its client's replay joins it; a close answers its caller and keeps it, and with no caller left its
-answer goes where a relaunched forwarded call's does (mutations/online.yaml, Offline).
+answer goes where a relaunched forwarded call's does (mutations/online.yaml, Offline). A
+mutation that waits for its token provider's admission (runtime/kernel.yaml, Gated) is laid the
+same way, marked gated, before it waits; its partition is the one the store stands in, and the turn
+the store moves partition lays it again under the same mutation id in the partition entered, so an
+open finds every gated call where the store stands. An open puts each back unbound, to wait on the
+first token provider the host sets after it, and a run, a throw, a refusal or an answer that its
+provider left settles it.
 
 ## Files
 
@@ -93,7 +99,7 @@ store leaves them.
 
 ## Version
 
-This version writes and reads format 14 alone (the formats of betas before it are not read: Frozen): big-endian
+This version writes and reads format 15 alone (the formats of betas before it are not read: Frozen): big-endian
 integers, checksums the low 32 bits of XXH64 seed 0. A file of calls is an 88-byte header at byte 0,
 the same header again at byte 16384, zeros between, then frames from byte 16472; a kept file is
 frames alone, read through the kept index of a file of calls (Shelved). The copy is what orders the
@@ -118,11 +124,11 @@ the flash or of a 16 KiB kernel's cache holds both.
 
 Each payload is sealed (Frame), so no two lays of one epoch mix and the region's checksum confirms
 no guess of a payload without the key. A header copy is valid when its magic and the checksum of
-its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x0E` and its tag holds. A file
-of calls is of another format when a copy of its header is valid and its byte 8 is not `0x0E`,
+its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x0F` and its tag holds. A file
+of calls is of another format when a copy of its header is valid and its byte 8 is not `0x0F`,
 whatever the other copy holds: copies that disagree on the format are never read as the one either
 names, and this version reads none of such a file (Frozen).
-This section, Frame, Records and Items are format 14's whole layout. The kept file a header names,
+This section, Frame, Records and Items are format 15's whole layout. The kept file a header names,
 a kept index's counts of the items a copy and the moves since it laid and of the partitions cleared
 since, a `cleared` item, and a chunk sealed apart from an item (Kept, Compact) are not laid out yet:
 no version writes them, and each is laid out here, as a new format, once the code writing it lands.
@@ -182,8 +188,8 @@ its write changed against the newest base of its partition, table and key laid b
 then its outcome, one tag: `0` for a call its device ran, `1` with the receipt's client, its
 mutation id and its result as a value (Call), for a call the deployment decides `2` with the 16
 bytes of its replica, or `3` with them and its receipt's mutation id and client (Forwarded), and
-for a call that waits to run on its device `4`, or `5` with its receipt's mutation id and client
-(Parked). An
+for a call that waits to run on its device `4`, or `5` with its receipt's mutation id and client,
+and for one that waits for its provider's admission `6`, or `7` with them (Parked). An
 image of a row the call inserts, or of a row the store holds no base of, is whole; any other is
 `2`, so k writes of one d-byte row hold its d bytes once and each write what it changed. A
 compaction or a rejoin lays every live call coded; one no rename reaches is copied as it lies.

@@ -215,26 +215,41 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
     fn load(&mut self, call: u32, request: CallRequest, arrival: crate::calls::Arrival) {
-        if self.outbox.waited(call).is_none()
-            && request.job.is_none()
-            && let Some((durable, _)) = self
-                .handlers
-                .as_mut()
-                .and_then(|handlers| handlers.push(&request.name))
+        if self.outbox.waited(call).is_none() && !self.lay(call, &request, storage::Outcome::Parked)
         {
-            let Some(args) = self.objected(call, &request) else {
-                return;
-            };
-            let receipt = request.replay.as_ref().map(crate::hosted::kept);
-            if let Err(error) = self.stored(&mut |step| {
-                step.outbox()
-                    .wait(&durable, (&request.name, &args), receipt.clone())
-            }) {
-                return self.unstored(call, error);
-            }
-            self.outbox.laid(call, durable);
+            return;
         }
         self.calls.load(call, request, arrival);
+    }
+
+    /// docs/spec/storage/outbox.md, Parked; docs/spec/runtime/kernel.yaml, Loaded, Gated
+    pub(crate) fn lay(
+        &mut self,
+        call: u32,
+        request: &CallRequest,
+        parked: fn(Option<(String, String)>) -> storage::Outcome,
+    ) -> bool {
+        let Some((durable, _)) = self
+            .handlers
+            .as_mut()
+            .filter(|_| request.job.is_none())
+            .and_then(|handlers| handlers.push(&request.name))
+        else {
+            return true;
+        };
+        let Some(args) = self.objected(call, request) else {
+            return false;
+        };
+        let parked = parked(request.replay.as_ref().map(crate::hosted::kept));
+        if let Err(error) = self.stored(&mut |step| {
+            step.outbox()
+                .wait(&durable, (&request.name, &args), &parked)
+        }) {
+            self.unstored(call, error);
+            return false;
+        }
+        self.outbox.laid(call, durable);
+        true
     }
 
     /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/mutations/online.yaml, Deployment, Offline, Unheld, Own; docs/spec/fields/disclosure.yaml, Forwarded; docs/spec/fields/base.yaml, Trailed; docs/spec/fields/sealed.yaml, Unkeyed
@@ -352,7 +367,7 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Validated
-    fn objected(&mut self, call: u32, request: &CallRequest) -> Option<Value> {
+    pub(crate) fn objected(&mut self, call: u32, request: &CallRequest) -> Option<Value> {
         if let Ok(args @ Value::Object(_)) = Value::decode(&request.args) {
             return Some(args);
         }

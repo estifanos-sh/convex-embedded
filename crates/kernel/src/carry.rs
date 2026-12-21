@@ -136,6 +136,15 @@ impl Core {
         }
         let before = self.calls.moves();
         let refused = (self.phase != Phase::Open).then(|| failed(&self.refused().into()));
+        // docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
+        if refused.is_none()
+            && let CoreInput::Call { call, request } = &input
+            && request.kind == binding::CallKind::Mutation
+            && self.calls.gates(&request.stand)
+            && !self.lay(*call, request, storage::Outcome::Gated)
+        {
+            return self.entered(before);
+        }
         self.calls.take(
             input,
             refused.as_ref(),
@@ -161,12 +170,41 @@ impl Core {
             self.urls.keep(Some(self.calls.partition()));
         }
         if entered {
+            self.regate();
             self.fence_left(Vec::new());
             self.drop_stages();
             if let Some(handlers) = &mut self.handlers {
                 handlers.moved();
             }
             self.carry();
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
+    fn regate(&mut self) {
+        let gated: Vec<(String, binding::CallRequest)> = self
+            .calls
+            .gated()
+            .filter_map(|(call, request)| {
+                self.outbox
+                    .waited(call)
+                    .map(|durable| (durable.to_owned(), request.clone()))
+            })
+            .collect();
+        for (durable, request) in gated {
+            let Ok(args) = value::Value::decode(&request.args) else {
+                continue;
+            };
+            let receipt = request.replay.as_ref().map(crate::hosted::kept);
+            if let Err(error) = self.stored(&mut |step| {
+                step.outbox()
+                    .regate(&durable, (&request.name, &args), receipt.clone())
+            }) {
+                self.outbox.effect(&binding::CoreEffect::Trace {
+                    span: "store.regate".to_owned(),
+                    failure: binding::Failure::from(error),
+                });
+            }
         }
     }
 
@@ -257,36 +295,42 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked, Reconcile
     fn reload(&mut self, loading: Vec<Carried>) {
-        let mut reloaded = Vec::with_capacity(loading.len());
+        let (mut reloaded, mut regated) = (Vec::new(), Vec::new());
         for carried in loading {
             // docs/spec/runtime/tabs.yaml, Receipt
-            let storage::Outcome::Parked(receipt) = carried.outcome else {
-                continue;
+            let (receipt, gated) = match carried.outcome {
+                storage::Outcome::Parked(receipt) => (receipt, false),
+                storage::Outcome::Gated(receipt) => (receipt, true),
+                _ => continue,
             };
             let call = self.hosted.relaunched();
             self.outbox.relaid(call, carried.id);
             if let Some(receipt) = &receipt {
                 self.scope.relaunched(call, receipt.clone());
             }
-            reloaded.push((
-                call,
-                binding::CallRequest {
-                    kind: binding::CallKind::Mutation,
-                    name: carried.path,
-                    args: carried.args.encode(),
-                    stand: binding::Stand::Any,
-                    internal: false,
-                    replay: receipt.map(|(mutation_id, owner)| binding::Replay {
-                        mutation_id,
-                        owner,
-                        carried: true,
-                    }),
-                    job: None,
-                    landed: None,
-                },
-            ));
+            let request = binding::CallRequest {
+                kind: binding::CallKind::Mutation,
+                name: carried.path,
+                args: carried.args.encode(),
+                stand: binding::Stand::Any,
+                internal: false,
+                replay: receipt.map(|(mutation_id, owner)| binding::Replay {
+                    mutation_id,
+                    owner,
+                    carried: true,
+                }),
+                job: None,
+                landed: None,
+            };
+            if gated {
+                regated.push((call, request));
+            } else {
+                reloaded.push((call, request));
+            }
         }
         self.calls.reload(reloaded);
+        self.calls
+            .regate(regated, (&self.store, &mut self.broken), &mut self.outbox);
     }
 
     /// docs/spec/storage/outbox.md, Reconcile

@@ -1490,7 +1490,7 @@
     "cause": "a page created while the room's keys load after a reconnect lands once its app relaunched (docs/spec/storage/outbox.md, Parked): a creation whose app went before it settled lands once or its device keeps it as a rejected revision with its code (Principle 5), never counted lost and excused"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
     "steps": [
       {
@@ -1510,7 +1510,7 @@
       }
     ],
     "owner": "lost-rejected (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "a page created while an in-place sign-in waits for its provider's admission (docs/spec/runtime/kernel.yaml, Gated) is answered EMBEDDED_CLOSED at its app's relaunch and never runs: a gated mutation is laid in no outbox, for its stand names a provider the relaunch does not keep and no rule says which identity runs it after one (held for after the beta)"
+    "cause": "a page created while an in-place sign-in waits for its provider's admission is laid in the outbox, marked gated, before it waits, and the relaunched app's first token provider runs it on its admission (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked); a gated mutation held in memory alone is answered EMBEDDED_CLOSED at the relaunch and never runs"
   },
   {
     "side": "planted",
@@ -1689,5 +1689,29 @@
     ],
     "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
     "cause": "a pin a run's unpinned read moved runs the watch again offline (crates/kernel/src/watches/hosted/pin.rs, pin; docs/spec/runtime/dispatch.yaml, Pinned): reverted, a page reopened offline over a retained copy shows the copy's rows, done, without the device's pending inserts"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment counts # visits to a page of the # made",
+    "steps": [
+      {
+        "op": "empty",
+        "at": 1
+      },
+      {
+        "op": "visit",
+        "at": 1
+      },
+      {
+        "op": "relaunch",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 27,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a visit made while the emptied store's provider awaits its admission waits at the gate (docs/spec/runtime/kernel.yaml, Gated); laid in the outbox, marked gated, before it waits, the relaunch keeps it and the relaunched app's first token provider runs it on its admission (docs/spec/storage/outbox.md, Parked)"
   }
 ]

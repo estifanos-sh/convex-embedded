@@ -173,6 +173,9 @@ impl Identity {
         let generation = entry.source.generation;
         self.claims.set(provider, fresh);
         gate(&mut self.claims, provider, Gate::Awaited, stage);
+        stage
+            .calls
+            .bind(provider, (stage.store, &mut *stage.broken), stage.outbox);
         let rereads = stage.watches.reread(Some(provider), stage.outbox);
         stage.tally.reread(rereads);
         Some(generation)

@@ -183,16 +183,32 @@ impl Outbox<'_> {
         })
     }
 
-    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
+    /// docs/spec/runtime/kernel.yaml, Loaded, Gated; docs/spec/storage/outbox.md, Parked
     pub fn wait(
+        &self,
+        mutation_id: &str,
+        call: (&str, &Value),
+        parked: &crate::outbox::Outcome,
+    ) -> Result<(), StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.forward_queue(mutation_id, call, parked)))
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
+    pub fn regate(
         &self,
         mutation_id: &str,
         call: (&str, &Value),
         receipt: Option<(String, String)>,
     ) -> Result<(), StorageError> {
-        let parked = crate::outbox::Outcome::Parked(receipt);
-        self.store
-            .read(|txn| txn.atomic(|| txn.forward_queue(mutation_id, call, &parked)))
+        let gated = crate::outbox::Outcome::Gated(receipt);
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                txn.driver
+                    .outbox_stage(Frame::Settled(mutation_id.to_owned()))?;
+                txn.forward_queue(mutation_id, call, &gated)
+            })
+        })
     }
 
     /// docs/spec/storage/outbox.md, Forwarded
@@ -281,7 +297,9 @@ impl Outbox<'_> {
                             continue;
                         };
                         match call.outcome {
-                            Outcome::Parked(_) => requeued.loading.push(call),
+                            Outcome::Parked(_) | Outcome::Gated(_) => {
+                                requeued.loading.push(call);
+                            }
                             _ => requeued.replays.push(call),
                         }
                     }
@@ -352,7 +370,10 @@ impl Outbox<'_> {
                         Outcome::Answered(receipt) => {
                             Some((receipt.owner.clone(), receipt.mutation.clone()))
                         }
-                        Outcome::Run | Outcome::Forwarded(_) | Outcome::Parked(_) => None,
+                        Outcome::Run
+                        | Outcome::Forwarded(_)
+                        | Outcome::Parked(_)
+                        | Outcome::Gated(_) => None,
                     },
                 };
                 #[cfg(not(feature = "counters"))]

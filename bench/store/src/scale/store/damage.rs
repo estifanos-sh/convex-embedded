@@ -332,7 +332,11 @@ pub fn parked(dir: &Path, held: usize, resident: bool) -> Result<(u64, u64), Sto
         )?;
     }
     let args = Value::Object(Object::new());
-    store.outbox().wait("parked", ("notes:put", &args), None)?;
+    store.outbox().wait(
+        "parked",
+        ("notes:put", &args),
+        &storage::Outcome::Parked(None),
+    )?;
     if resident {
         store.outbox().carry(&[])?;
     }
