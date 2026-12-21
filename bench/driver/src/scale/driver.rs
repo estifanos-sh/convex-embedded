@@ -4492,6 +4492,81 @@ fn places(dir: &Path, n: usize) -> Result<u64, String> {
     Ok(remote::PLACES.swap(0, std::sync::atomic::Ordering::Relaxed))
 }
 
+/// docs/spec/runtime/dispatch.yaml, Localized: a page landing an own insert under its hosted id
+/// pairs the hosted id, whatever mapping the insert's lineage already holds.
+fn paired(dir: &Path) -> Result<bool, String> {
+    let n = 10;
+    let (store, _) = store(dir, "paired")?;
+    queued(&store, n, 0, 0)?;
+    let rows: Vec<(String, String)> = (0..n)
+        .map(|at| {
+            (
+                crate::fixture::minted("notes", at),
+                crate::fixture::convex_id(at),
+            )
+        })
+        .collect();
+    let written = store
+        .remote()
+        .page()
+        .write(storage::RemotePageWrite {
+            withheld: Vec::new(),
+            subscription: "s".to_owned(),
+            members: storage::Membership::Whole(
+                rows.iter()
+                    .map(|(_, hosted)| storage::RemoteMember {
+                        table: "notes".to_owned(),
+                        server_document_id: hosted.clone(),
+                    })
+                    .collect(),
+            ),
+            projections: rows
+                .iter()
+                .map(|(lineage, hosted)| {
+                    let mut row = Object::new();
+                    row.insert("_creationTime", Value::Float64(1.0));
+                    storage::AuthoritativeRow {
+                        table: "notes".to_owned(),
+                        local_document_id: Some(lineage.clone()),
+                        server_document_id: hosted.clone(),
+                        plain_hash: "0".repeat(64),
+                        row: Some(value::Shared::from(&Value::Object(row))),
+                        logical_clock: Some(1),
+                        received_time: 1,
+                    }
+                })
+                .collect(),
+            holdings: Vec::new(),
+            files: Vec::new(),
+            received_time: 1,
+            results: Vec::new(),
+            kept: false,
+            stands: false,
+            observed: None,
+            read_at: None,
+            tails: Vec::new(),
+            landed: Vec::new(),
+        })
+        .map_err(|error| error.to_string())?;
+    let count = (0..n)
+        .filter(|at| written.paired.contains(&crate::fixture::convex_id(*at)))
+        .count() as u64;
+    let pass = count == n as u64;
+    println!(
+        "{}",
+        super::gate(
+            "driver",
+            "page: an own insert's hosted id is paired",
+            "rows paired",
+            (n as u64, n as u64),
+            (count, count),
+            &n.to_string(),
+            pass
+        )
+    );
+    Ok(pass)
+}
+
 /// Green where binding a record's revision checkpoints looks at each of its inserts a bounded
 /// number of times, whatever their number.
 fn placed(dir: &Path) -> Result<bool, String> {
@@ -4539,8 +4614,9 @@ type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 5] = [
+const GROUPS: [Group; 6] = [
     ("placed", placed),
+    ("paired", paired),
     ("held", held),
     ("dispatches", dispatches),
     ("authenticated", |dir| authenticated(dir, 100)),

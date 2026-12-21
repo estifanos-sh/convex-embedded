@@ -232,12 +232,14 @@ impl Txn<'_> {
             else {
                 continue;
             };
-            if self.id_hosted(table, hosted)?.is_some() || self.id_read(table, lineage)?.is_some() {
+            if self.id_hosted(table, hosted)?.is_some() {
                 continue;
             }
-            let identity = self.identity_key.read();
-            self.driver
-                .keys(&mut |keys| keys.lineage_write(&identity, table, hosted, lineage))?;
+            if self.id_read(table, lineage)?.is_none() {
+                let identity = self.identity_key.read();
+                self.driver
+                    .keys(&mut |keys| keys.lineage_write(&identity, table, hosted, lineage))?;
+            }
             paired.push(hosted.to_owned());
         }
         Ok(paired)
