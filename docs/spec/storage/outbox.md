@@ -799,10 +799,9 @@ Offline after such an open, no replayed write shows until the deployment answers
 
 ## Twice
 
-Principle 5 supersedes this rule (a write is applied exactly once); the durable lane owns its change.
-
-A write sent before the change and answered after may run twice: the deployment does not deduplicate
-a replay by mutation id. A call waiting at its barrier runs once (Forwarded): its `forward` names the
+A mutation id runs once: a resend of an id the deployment applied answers that run's value and writes
+nothing, before or after its receipt retires, for the id's disposition outlives its receipt
+(mutations/admission.yaml, Retired). A call waiting at its barrier runs once (Forwarded): its `forward` names the
 mutation id it waits under and the replica its frame names, never the store's current one, which a
 store emptied or redrawn meanwhile replaced (sync/reclaim.yaml, Fresh); its run's one component
 call, the push's `fields.push`, keeps the value it answered as a receipt of that replica's writer
@@ -815,9 +814,7 @@ nothing and files no receipt, so its resend runs again. The receipt retires once
 acknowledgement reaches that `readyThrough`, or the writer is sealed (mutations/admission.yaml,
 Retired), for its device sends no push past the call before it holds the answer (runtime/kernel.yaml,
 Barred). The value is kept as its JSON text in parts of one document each, written in the run's
-own transaction, so no document bound limits it but Convex's bound on the bytes one transaction
-writes does: a run whose own writes and kept value together cross it fails as that transaction,
-though Convex alone, keeping no value, would have answered it.
+own transaction, so no document bound limits it.
 
 ## Dropped
 

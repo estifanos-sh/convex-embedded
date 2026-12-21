@@ -456,7 +456,7 @@ Bytes a seal or structure check refuses end the instance too: that call answers
 replay (`docs/spec/storage/end.md`). A read the platform fails is no damage: that call fails
 `EMBEDDED_STORAGE`, nothing is emptied, and the next call reads the bytes again. A store an update
 cannot read is emptied the same way and its outbox replayed: offline, no replayed write shows until
-the deployment answers it, and a write sent before the update and answered after may run twice. Before
+the deployment answers it, and a write sent before the update and answered after runs once. Before
 1.0 an outbox of another format is emptied with the store, its unsent writes lost
 (`docs/spec/storage/outbox.md`, Frozen); an outbox of the current format whose frames the build
 cannot decode refuses the open `EMBEDDED_STORE_INCOMPATIBLE`, every byte left, until the
@@ -515,8 +515,7 @@ such as a query a device answers offline, handles that code.
   meanwhile.
 - **A store the build cannot read.** An update whose store layout this build cannot read, or a
   damaged store, empties it keeping only the outbox's calls: local tables, `rejected` revisions and
-  files awaiting upload are not carried, and a write sent before the update and answered after may
-  run twice, since the deployment does not deduplicate by mutation id.
+  files awaiting upload are not carried.
 - **A deployment restored to an earlier state.** A write the deployment answered and the restore
   took is gone with that history, as in Convex.
 - **Fresh-store receipt comparison.** A fresh store has no receipt. It re-pulls from zero, and
