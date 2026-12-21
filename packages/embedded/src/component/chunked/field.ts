@@ -487,7 +487,6 @@ export class Field {
     const place = { field, table: "", rowId: "", name: "" };
     const opened = Field.seeded(reads, Field.first(place, kind, value), kind, value);
     new Asks(opened.#adopting(value)).held();
-    new Asks(opened.#laying()).held();
     return new Asks(opened.#splicing(value)).held();
   }
 

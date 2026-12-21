@@ -45,8 +45,10 @@ export class Host {
         hosted.value,
       );
     await field.adopted(hosted.value);
-    await field.lay();
-    await field.all();
+    if (opened !== undefined) {
+      await field.lay();
+      await field.all();
+    }
     const hoster = new Authors(hosted.field).hosted;
     const writer = hoster.hex;
     const own = (await this.store.name(hosted.field, writer))?.index ?? PENDING;
