@@ -51,11 +51,10 @@ Admitted:
 
 Held:
   rule: >-
-    A push call reads its replica's admission row once, in its admit, or in its settle where it
-    asked no answer and made no admit, and holds it: the call's settle, a replay's or a refusal's,
-    is handed the row as the call holds it and answers the row as it leaves it, so no settle reads
-    it again, and the call answers a record whose counter the
-    row's cursor passed from its receipt without running its handler. Only the call's own settles
+    A push call holds its replica's admission row from its admit, or from its settle where it
+    asked no answer and made no admit: the call's settle, a replay's or a refusal's, is handed the
+    row as the call holds it and answers the row as it leaves it, and the call answers a record
+    whose counter the row's cursor passed from its receipt without running its handler. Only the call's own settles
     write the row in its transaction, and a settle rolled back with its run leaves the call holding
     the row as it was, so the row held is the row stored.
   from: [Admitted, principles.Cost]
@@ -203,7 +202,11 @@ Deployment:
     (mutations/online.yaml, Deployment), its `ctx.db` and calls going straight through Convex's,
     with no record, lineage or log of what they touch; out of reach the call waits for it
     (mutations/online.yaml, Offline), and with no deployment to answer it is refused
-    `EMBEDDED_UNHELD`. Where Convex answers it in a query or a local function, the device refuses it
+    `EMBEDDED_UNHELD`. A replicated mutation that must stay optimistic schedules a hosted
+    `internalMutation` that makes the call (mutations/scheduler.yaml, Any): the device commits the
+    write at once, the deployment schedules the job once (mutations/scheduler.yaml, Once) and only
+    the deployment runs the call, at the cost of atomicity: the write and the call land in separate
+    transactions, so the job can fail after the write has landed. Where Convex answers it in a query or a local function, the device refuses it
     `EMBEDDED_UNSUPPORTED` and the deployment's run of a replicated query refuses it in the same
     words, so no query's answer depends on the side that ran it; where Convex refuses it, it fails in
     Convex's words (errors/unsupported.yaml, Jwt). What only an action answers, convex-js's
@@ -216,4 +219,6 @@ Deployment:
       principles.Typed,
       fields/disclosure.Withheld,
       mutations/online.Deployment,
+      mutations/scheduler.Any,
+      mutations/scheduler.Once,
     ]

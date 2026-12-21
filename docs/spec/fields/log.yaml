@@ -572,7 +572,7 @@ Located:
     dead item still anchors live ones and counts as a right origin (fields/conflicts.yaml, Origins).
     A single-character edit reads one path of the tree and the pages it lands on, never the whole
     text; the side walk costs the depth of the anchor chain it climbs, linear in it and not
-    logarithmic, and reads the pages that chain spans, each once, about one per 128 to 256 steps of
+    logarithmic, and reads the pages that chain spans, about one per 128 to 256 steps of
     a chain of concurrent inserts at one place, and never more pages than the whole text holds, so
     a compile costs what it reads (principles.yaml, Cost).
   from:
@@ -1213,8 +1213,8 @@ Listed:
     row where none does, so it costs that seed and the rows past it. A moved seed therefore leaves the
     last in place, each under a mark naming its last row, the rows the slot's seeds have taken, its
     frontier and its stamp, and a read finds its seed by the marks, newest first, which a view at the newest
-    takes in one; a push writes no mark, so its folds read each mark of a slot once, from one stream
-    of the slot's marks newest first, however many of them walk it. A settle that moves a seed deletes the oldest mark, and its seed, whose neighbours
+    takes in one; a push writes no mark, so its folds read the marks of a slot from one stream
+    of them newest first, however many of them walk it. A settle that moves a seed deletes the oldest mark, and its seed, whose neighbours
     stand closer to each other than the later of them stands to the newest, one for the one it
     wrote, for deleting a seed reads it and a settle's cost does not follow the history behind it:
     seeds kept two apart stand at least twice as far from the newest, so a slot keeps about twice

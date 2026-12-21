@@ -774,6 +774,8 @@ Offline after such an open, no replayed write shows until the deployment answers
 
 ## Twice
 
+Principle 5 supersedes this rule (a write is applied exactly once); the durable lane owns its change.
+
 A write sent before the change and answered after may run twice: the deployment does not deduplicate
 a replay by mutation id. A call waiting at its barrier runs once (Forwarded): its `forward` names the
 mutation id it waits under and the replica its frame names, never the store's current one, which a

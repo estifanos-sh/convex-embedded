@@ -169,9 +169,9 @@ A replicated mutation that calls the package's component is the deployment's to 
 offline and commits nothing on the device until the deployment runs it. To keep such a write
 optimistic, as an aggregate or a counter usually wants, the mutation schedules a hosted
 `internalMutation` that calls the component instead (`ctx.scheduler.runAfter(0, ...)`). The device
-commits the write at once, the deployment schedules the job once, and only the deployment runs the
-component. The cost is atomicity: the write and the component's update land in separate
-transactions, so the job can fail after the write has landed.
+commits the write at once, and only the deployment runs the component. The cost is atomicity: the
+write and the component's update land in separate transactions, so the job can fail after the write
+has landed (`docs/spec/mutations/replay.yaml`, Deployment).
 
 The installer names every table, so two packages never collide. A component the application
 installs keeps only the deployment's tables: the build refuses `EMBEDDED_DEFINITION` one whose

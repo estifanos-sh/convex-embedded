@@ -99,10 +99,8 @@ Centre:
   rule: >-
     A vector index's centre is the normalized vector of the row whose entry opens its all-rows
     group, or zero when that vector holds a non-finite element, and stands until the group empties:
-    every group's codes are centred on it and a search reads it once. Any centre leaves the answer
-    Exact's and only moves how many rows the bound keeps, so no measure of the rows ever replaces
-    it: embeddings share one direction that carries most of each vector, and any one row carries
-    it, where the uncentred code spends its scale on it.
+    every group's codes are centred on it. Any centre leaves the answer Exact's and only moves how
+    many rows the bound keeps, so no measure of the rows ever replaces it.
   from: [Exact, principles.OnePath, principles.Cost]
 
 Bound:
@@ -151,9 +149,7 @@ Pressure:
     and Android's `onLowMemory` and `onTrimMemory` from `TRIM_MEMORY_RUNNING_LOW` up, `UI_HIDDEN`
     aside; the core then hands freed pages back (runtime/kernel.yaml, Trimmed). Node, Bun and the
     browser report no pressure, so there a group stays until its store closes. The next search
-    reads the group again and holds it, opening every chunk of it once, since a row's bound is its
-    own code and no summary beside a chunk bounds its rows (at 100k real ada-002 rows a block's
-    slack, 0.45 to 0.49, is about four times the 0.12 between the tenth and median score).
+    reads the group again and holds it, opening every chunk of it.
   from: [Resident, runtime/kernel.Trimmed]
 
 Defined:

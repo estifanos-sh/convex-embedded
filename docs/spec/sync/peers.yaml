@@ -2072,7 +2072,7 @@ Superseded:
     of its cells, reading it again at an open from the claims its queued pushes carry, so a reopen
     adds no second claim of a cell and what it holds of claims is bounded by the undecided foreign
     records' cells; one signature check a claim; the key its
-    author's logs give, one entry of each log and the room's roots, read once a call; one indexed
+    author's logs give, one entry of each log and the room's roots; one indexed
     lookup a room record at admission; and the reads counted in claim runs alone.
   from:
     [

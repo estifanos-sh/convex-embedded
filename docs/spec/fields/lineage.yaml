@@ -72,8 +72,8 @@ Inline:
     (sync/pages.yaml, Stateless); a device names each reference of such a row by the lineage `refs`
     carries for its path, through one resolution for both answers, so a row its own insert settles
     reads as the device wrote it. A device's write fills them from the lineages it holds, reading
-    nothing; a replay and a hosted write resolve each distinct reference the write sets with one
-    read of the row it names, in the writing transaction, and a write that changes a reference
+    nothing; a replay and a hosted write resolve each distinct reference the write sets from
+    the row it names, in the writing transaction, and a write that changes a reference
     rewrites its lineage. A reference naming no row carries its id as written. A row no replicated
     write gave them, one plain `ctx.db` wrote or one written before its table carried them, is its
     own lineage and names each reference by the id it holds: nothing rewrites it
@@ -133,7 +133,7 @@ Uninserted:
 
 Shared:
   rule: >-
-    A push looks each id up once: before its record runs, the call finds at once each minted id the
+    A push looks each id up before its record runs: the call finds at once each minted id the
     record's arguments name and hands the run the pairs it knows of the ids the record, its fields
     and its rows hold; the run answers the pairs it learned (the rows it inserted, read or looked up
     either way) beyond those it was handed, a row a device insert took by the record's inserts and

@@ -155,8 +155,9 @@ Origin, Denial).
 
 ## What is kept
 
-A write is applied, or refused with a typed code and kept on its device; never vanished, silently
-partial, or retried forever (`docs/spec/principles.yaml`, NoLoss). The device keeps one `rejected`
+A write is applied exactly once, or refused with a typed code and kept on its device; never
+vanished, applied twice, silently partial, or retried forever (`docs/spec/principles.yaml`,
+NoLoss). The device keeps one `rejected`
 revision per row the losing write touched, as it showed the row, and a refused write's revision
 also carries its code and the `ConvexError` data; a refused write is never stored on the
 deployment, which would then hold what it denied. [Revisions](../features/revisions.md#rejected-writes)

@@ -302,7 +302,7 @@ Rooted:
     with the insert's push (sync/keys.yaml, Borne). A row the checking transaction inserted itself
     is decided by its `e.keyed` field alone, read from the write it holds; a field it does not hold
     states keyed. A push reads the roots of the audience row of each row its records name
-    once, in its one component call, before any record runs, and hands every record's run those
+    in its one component call, before any record runs, and hands every record's run those
     roots and the ones the runs before it read: a run asks only for a row it was not handed, and the
     push reads its roots again past each root it appends (principles.Cost; mutations/replay.yaml,
     Admitted). The outermost transaction checks that row again as it commits, a row a nested call

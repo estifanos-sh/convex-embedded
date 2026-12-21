@@ -101,7 +101,9 @@ service or credential, or shared infrastructure goes to the owner.
    crossing it is a typed refusal
    (`EMBEDDED_INADMISSIBLE` `limitExceeded`) that writes nothing, but only for the application's
    own work: the protocol's own overhead or backlog never refuses an application call and is split
-   into bounded steps. Code no product path reaches is deleted.
+   into bounded steps. A row has one name inside the system, its lineage: a hosted id is translated
+   at the one boundary that receives it, and nothing files, keys or compares by it; frozen sealed
+   data (principle 9) is read at that boundary. Code no product path reaches is deleted.
 3. **Events, never elapsed time.** An outcome is decided by causal facts, counts or explicit
    state, and every wait ends when its event arrives: a reply, a socket's close or error, an
    `online`, `offline` or visibility change, a lock grant or release, a worker or port message, a
@@ -132,8 +134,9 @@ service or credential, or shared infrastructure goes to the owner.
    offline (`docs/spec/queries/watches.yaml`, Holds, Unreturned). A device-authored or peer-placed
    image never satisfies a deployment settlement, release or authoritative-read barrier.
 5. **No write is lost.** A write committed durably (`docs/spec/storage/durability.md`, Commit) is,
-   while the host keeps that storage and its key, applied, or refused with a typed code and kept on
-   its device as a `rejected` revision; never vanished, silently partial, or retried forever.
+   while the host keeps that storage and its key, applied exactly once, or refused with a typed code
+   and kept on its device as a `rejected` revision; never vanished, applied twice, silently
+   partial, or retried forever.
    This governs the durability of the writes the device accepted, where principle 1 governs the
    application's API and semantics: where Convex's transport would drop an accepted write, as a
    closed socket does, the write is kept (`docs/spec/runtime/tabs.yaml`, Stranded). Every deferred
@@ -146,7 +149,8 @@ service or credential, or shared infrastructure goes to the owner.
    whatever its queries return (`docs/spec/fields/sealed.yaml`, Audience), and confidentiality
    fails closed: an audience without a verified keyless root is keyed.
 7. **Cost is what is touched.** Every path costs what it reads, writes or returns times a
-   logarithmic factor; a quadratic is a bug. A live value keeps one representation inside the system; a frozen
+   logarithmic factor; a quadratic is a bug. A transaction reads each document at most once; every
+   later use takes that read. A live value keeps one representation inside the system; a frozen
    persistence surface (principle 9) and a derived index projection (a vector index's `int8`
    codes) are not second representations.
 8. **Typed and measured.** Every visible failure is a typed lexicon code. Untrusted or external

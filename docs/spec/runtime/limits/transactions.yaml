@@ -134,7 +134,7 @@ Replay:
     (`settleIndexRanges`, the component's context and the settle's own range), on the admission row
     the call holds (mutations/replay.yaml, Held), the stamp and the bind standing in the same
     transaction: it reads no row of the replica's but a new replica's root's last ancestry row,
-    which it files the replica beside, and a field's capability check reads the secret once. The
+    which it files the replica beside, and a field's capability check reads the secret. The
     record's handler runs as one nested call whose `transactionLimits` leave what a refusal's
     settling costs, so a record crossing a limit, its handler's throw, the user timeout or memory
     exhausted settles refused, archived `rejected`, never retried (mutations/replay.yaml, Run). The
