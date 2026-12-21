@@ -263,7 +263,7 @@ type Record<'a> = (
     Option<u128>,
 );
 
-fn record_of(value: Option<&Value>) -> Option<Record<'_>> {
+pub(super) fn record_of(value: Option<&Value>) -> Option<Record<'_>> {
     let Some(Value::Array(record)) = value else {
         return None;
     };

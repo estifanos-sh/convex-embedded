@@ -85,10 +85,8 @@ impl Named {
         };
         let at = input.at();
         let value = input.option(&mut |input| Value::decode(&input.bytes()?))?;
-        // docs/spec/sync/peers.yaml, Projected; docs/spec/errors/codes.yaml, PeerRefused
-        if let (true, Some(Value::Bytes(row))) = (own, &value)
-            && sequence::fold::Row::decode(row).is_err()
-        {
+        // docs/spec/sync/peers.yaml, Projected, Bounded; docs/spec/errors/codes.yaml, PeerRefused
+        if own && !Self::logged(value.as_ref()) {
             return Err(input.refusal_at(at, "an own write's field row"));
         }
         Ok(Self {
@@ -101,6 +99,19 @@ impl Named {
             motion,
             value,
         })
+    }
+
+    /// docs/spec/sync/peers.yaml, Projected, Bounded
+    fn logged(value: Option<&Value>) -> bool {
+        match value {
+            None => true,
+            Some(Value::Bytes(row)) => sequence::fold::Row::decode(row).is_ok(),
+            Some(record) => {
+                super::render::record_of(Some(record)).is_some_and(|(writer, _, rows, ..)| {
+                    crate::held::framed(rows, writer.tie()).is_ok()
+                })
+            }
+        }
     }
 }
 

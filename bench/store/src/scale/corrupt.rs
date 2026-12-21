@@ -474,11 +474,54 @@ fn peered() -> bool {
     )
 }
 
+/// The peer door on a held record (docs/spec/sync/peers.yaml, Projected, Bounded): a frame's own
+/// write holding neither a field row nor a held record, or a record whose framed rows do not
+/// decode, is refused where the frame is decoded, never left for render to skip or meet as damage.
+fn recorded() -> bool {
+    let named = |value: storage::Value| storage::room::Named {
+        table: "notes".to_owned(),
+        row: "row".to_owned(),
+        field: "body".to_owned(),
+        own: true,
+        effect: storage::room::Effect::Reset,
+        epoch: None,
+        motion: storage::room::Motion::Stay,
+        value: Some(value),
+    };
+    let decoded = |write: &storage::room::Named| {
+        let mut out = value::Writer::new();
+        write.encode(&mut out);
+        let bytes = out.finish();
+        storage::room::Named::decode(&mut value::Reader::new(&bytes)).is_ok()
+    };
+    let record = |rows: Vec<u8>| {
+        storage::Value::Array(vec![
+            storage::Value::Bytes(vec![1; sequence::WRITER]),
+            storage::Value::Int64(1),
+            storage::Value::Bytes(rows),
+            storage::Value::Null,
+            storage::Value::Null,
+        ])
+    };
+    let mut empty = value::Writer::new();
+    empty.count(0);
+    let refused = !decoded(&named(storage::Value::String("row".to_owned())))
+        && !decoded(&named(record(vec![0xff; 3])));
+    let kept = decoded(&named(record(empty.finish())));
+    answered(
+        "D5",
+        "door recorded: a frame's own write holding no field row or a record whose rows do not decode",
+        (refused && kept).then_some("refused"),
+        "refused",
+    )
+}
+
 pub fn run(dir: &Path) -> Result<bool, String> {
     let mut pass = followed();
     pass &= door()?;
     pass &= started()?;
     pass &= peered();
+    pass &= recorded();
     pass &= answered(
         "D5",
         "door contract: a member's frame no room message decodes refused its link",

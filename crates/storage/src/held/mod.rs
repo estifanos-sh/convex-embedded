@@ -35,6 +35,11 @@ use sequence::chunk::op::Op;
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Seg, Span, Text};
 
+/// docs/spec/sync/peers.yaml, Bounded
+pub(crate) fn framed(rows: &[u8], own: Tie) -> Result<(), value::Refusal> {
+    session::Rows::default().framed(rows, own).map(drop)
+}
+
 #[cfg(feature = "counters")]
 pub use call::Controls;
 pub use call::{ROW_BOUND, Sweep};
