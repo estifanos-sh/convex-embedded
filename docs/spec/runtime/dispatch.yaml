@@ -331,7 +331,7 @@ Readers:
     function of them), so a change reaches exactly the readers its write set hits in a logarithmic
     factor of their number plus those it reaches, each written document's columns decoded once a
     write. A change to collaborative fields alone moves no key, so only the readers of those fields
-    see it. Tables are numbered at their first read, so filing never allocates a name again; a rerun
+    see it. Tables and fields are both interned, numbered at their first read, so filing never allocates a name again; a rerun
     refiles only what differs from its last read set, and a copy's shown rows stay filed until the
     next copy.
   from: [Tracked, Ends, principles.Cost]

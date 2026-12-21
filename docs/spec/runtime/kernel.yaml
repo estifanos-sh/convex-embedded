@@ -171,8 +171,8 @@ Loaded:
   rule: >-
     A mutation refused on a field a held page disclosed that the device has not reached, and every
     mutation after it, waits in arrival order and is judged again once a field may have landed or
-    the deployment's reachability moved (fields/disclosure.yaml, Behind), when out of reach it is
-    the deployment's to answer (Decided); a replicated mutation the deployment answers waits unsent
+    the deployment's reachability moved (fields/disclosure.yaml, Behind), in reach the deployment's
+    answer decides it (Decided), and when out of reach it is the deployment's to answer (Decided); a replicated mutation the deployment answers waits unsent
     apart from them, nothing behind it, and runs on the device again only once no deployment can
     answer it (mutations/online.yaml, Offline). A mutation
     of a store started against a deployment, and every mutation after it, waits the same way until

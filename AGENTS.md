@@ -121,15 +121,18 @@ service or credential, or shared infrastructure goes to the owner.
 4. **Reads are deterministic.** A replicated function's answer online is the deployment's copy,
    loading (`undefined`) until it lands, and offline the store is the device's whole truth; a
    device-local (`local.*`) function reads the store, and `ctx.vectorSearch` searches the rows the
-   device holds (`docs/spec/search/vector.yaml`, Surface). A page appears whole and a list is the
+   device holds (`docs/spec/search/vector.yaml`, Surface). Every unit written together (a transaction, a
+   page, a peer frame, a settlement) is applied and seen whole, never row by row, and a list is the
    in-order prefix of loaded pages. Nothing renders a stand-in that later swaps but the
    closed list the spec allows: an explicit `optimisticUpdate`'s rollback
    (`docs/spec/mutations/optimistic.yaml`, Plain), the offline-to-online reconnect
-   (`docs/spec/queries/watches.yaml`, Reconnected) and a collaborative write's correction
-   (`docs/spec/fields/merge.yaml`, Turn). A field held only as a manifest is waited for online and
-   refused `EMBEDDED_UNHELD` offline. Every replicated answer is the deployment's at a version or
+   (`docs/spec/queries/watches.yaml`, Reconnected), a collaborative write's correction
+   (`docs/spec/fields/merge.yaml`, Turn) and a device run over its pending writes, replaced by the
+   deployment's replay of them when that answer lands (`docs/spec/mutations/replay.yaml`, Truth). A
+   read of a field held only as a manifest is waited for online and refused `EMBEDDED_UNHELD`
+   offline. Every replicated answer is the deployment's at a version or
    the handler's own run over that version and the device's pending writes: the device runs a query
-   exactly when it holds every row the run reads (an automatic, exact optimistic update), and
+   exactly when it holds every row the run reads (an automatic optimistic update), and
    otherwise the query keeps the deployment's last answer until its next one lands, online or
    offline (`docs/spec/queries/watches.yaml`, Holds, Unreturned). A device-authored or peer-placed
    image never satisfies a deployment settlement, release or authoritative-read barrier.
@@ -149,8 +152,8 @@ service or credential, or shared infrastructure goes to the owner.
    whatever its queries return (`docs/spec/fields/sealed.yaml`, Audience), and confidentiality
    fails closed: an audience without a verified keyless root is keyed.
 7. **Cost is what is touched.** Every path costs what it reads, writes or returns times a
-   logarithmic factor; a quadratic is a bug. A transaction reads each document at most once; every
-   later use takes that read. A live value keeps one representation inside the system; a frozen
+   logarithmic factor; a quadratic is a bug. A run reads each document at most once, through its
+   own transaction; no row enters a run any other way. A live value keeps one representation inside the system; a frozen
    persistence surface (principle 9) and a derived index projection (a vector index's `int8`
    codes) are not second representations.
 8. **Typed and measured.** Every visible failure is a typed lexicon code. Untrusted or external
@@ -182,8 +185,8 @@ service or credential, or shared infrastructure goes to the owner.
    other contract: a
    store in an outbox format other than the current one empties at open, the outbox and its kept
    files included, and starts fresh with nothing replayed, so no older format has a reader and an
-   unsent write is lost (`docs/spec/storage/outbox.md`, Frozen). Principle 5 yields to this alone,
-   and only until 1.0.
+   unsent write is lost (`docs/spec/storage/outbox.md`, Frozen). Principle 5 yields to this and to Damaged
+   (`docs/spec/storage/outbox.md`) only, and to this only until 1.0.
 10. **No state is implicit** (`docs/spec/principles.yaml`, Explicit). A value whose fields make
     sense only in some combinations is one sum type (Rust enum, TypeScript discriminated union,
     Swift enum, Kotlin sealed type), each variant holding exactly the data valid in it. A process's
@@ -195,7 +198,7 @@ service or credential, or shared infrastructure goes to the owner.
     valid only after another is a state or a typestate; a consumer requiring a prerequisite
     receives it from the state that holds it, never by reading an unset slot; a derived value is
     derived, never stored beside its source. Every hold, cache or wait belongs to the state variant
-    whose exit drops it; no transition leaves a hold of an ended phase alive. Protocol state whose invariant spans a push, a
+    whose exit drops it; no transition leaves a hold of an ended phase alive. A count may saturate; an identity never does. Protocol state whose invariant spans a push, a
     reconnect or a restart is persisted in the store or re-derived from it on open, never held only
     in memory. A state changes only on its owner's thread, queue or actor. An invalid combination
     that can be written down is a bug whether or not any path reaches it.
@@ -233,6 +236,9 @@ saved: fix it, never work around it. The skills show each rule in real code.
   never longer for the same behaviour. Rules that are cases of one cause become the one rule that
   says why; examples, histories and numbers the code or another rule states are deleted; a rule
   the code no longer follows is deleted, not kept for history.
+- **A spec rule states one behaviour a reader can falsify in one reading.** Reasons, residuals and
+  proofs go to `lean/` or `docs/content`, and a rule naming several events or refusals is split at
+  them.
 - **Falsities die on sight**: a rule, comment, doc line or test expectation that is false is
   deleted or corrected in the change that finds it, never noted for later or left with a TODO.
 - **Typed errors** (enforced): `lib/error.ts` alone constructs an `Error`.
