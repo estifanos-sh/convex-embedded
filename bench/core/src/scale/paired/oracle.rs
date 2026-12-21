@@ -105,14 +105,12 @@ pub(super) const STEPS: u32 = 24;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
-    /// `pages:create` in the space, its view opened at once as the demo's editor opens it; when
-    /// `foreign`, in a private space device `at` is no member of, named by the hosted id a stale
-    /// link carries, whose row its store never held: refused, never left waiting
-    /// (docs/spec/fields/sealed.yaml, Unkeyed). Only a planted row asks `foreign`.
+    /// `pages:create`, its view opened at once as the demo's editor opens it, in the space `into`
+    /// names. Only a planted row asks any but the room.
     Page {
         at: usize,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        foreign: bool,
+        #[serde(default, skip_serializing_if = "Placed::room")]
+        into: Placed,
     },
     /// `pages:create` in the space, its view left closed, as a page made from a list or a link.
     Draft {
@@ -777,6 +775,32 @@ enum Attempt {
     Answered,
     /// Its socket reset ([`Act::Refuse`]): out of reach until a socket opens again.
     Missed,
+}
+
+/// The space an [`Act::Page`] is made in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Placed {
+    /// The room.
+    #[default]
+    Room,
+    /// A private space device `at` is no member of, named by the hosted id a stale link carries,
+    /// whose row its store never held: refused, never left waiting (docs/spec/fields/sealed.yaml,
+    /// Unkeyed).
+    Foreign,
+    /// The co-member's space device `at` joined, which it seals into as a member
+    /// (docs/spec/sync/keys.yaml, Join).
+    Joined,
+}
+
+impl Placed {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if hands the field by reference"
+    )]
+    const fn room(&self) -> bool {
+        matches!(self, Self::Room)
+    }
 }
 
 /// Whether a device's keys load (docs/spec/sync/keys.yaml, Slot, Recovery, Approved).
@@ -2930,7 +2954,10 @@ impl Rooms {
             self.closed.retain(|(_, closed)| *closed != block);
         }
         match *act {
-            Act::Page { at, foreign: true } => {
+            Act::Page {
+                at,
+                into: Placed::Foreign,
+            } => {
                 let Some(space) = self.foreign(at)? else {
                     self.untaken(act, "no foreign space to name");
                     return Ok(());
@@ -2948,7 +2975,36 @@ impl Rooms {
                     Then::Foreign,
                 )?;
             }
-            Act::Page { at, foreign: false } | Act::Draft { at } => {
+            Act::Page {
+                at,
+                into: Placed::Joined,
+            } => {
+                let Some(joined) = self.inside.get(at).cloned().flatten() else {
+                    self.untaken(act, "its device is in no space it joined");
+                    return Ok(());
+                };
+                self.call(
+                    at,
+                    "pages:create",
+                    &object(&[
+                        ("space", joined.clone()),
+                        ("parent", Value::Null),
+                        ("after", Value::Null),
+                        ("title", Value::String(String::new())),
+                    ]),
+                    false,
+                    Then::Page {
+                        view: true,
+                        space: joined,
+                        alone: None,
+                    },
+                )?;
+            }
+            Act::Page {
+                at,
+                into: Placed::Room,
+            }
+            | Act::Draft { at } => {
                 self.call(
                     at,
                     "pages:create",
@@ -4486,9 +4542,30 @@ impl Rooms {
         let mut offered = Vec::new();
         let first = self.first(at);
         if self.pages.len() < PAGES {
-            offered.push((Act::Page { at, foreign: false }, 1));
-            // Offered unweighted: a draw never takes it, so a seed's history stays what it was.
-            offered.push((Act::Page { at, foreign: true }, 0));
+            offered.push((
+                Act::Page {
+                    at,
+                    into: Placed::Room,
+                },
+                1,
+            ));
+            // Offered unweighted: a draw never takes them, so a seed's history stays what it was.
+            offered.push((
+                Act::Page {
+                    at,
+                    into: Placed::Foreign,
+                },
+                0,
+            ));
+            if self.inside.get(at).is_some_and(Option::is_some) {
+                offered.push((
+                    Act::Page {
+                        at,
+                        into: Placed::Joined,
+                    },
+                    0,
+                ));
+            }
             offered.push((Act::Draft { at }, 1));
             // A device signed in as another account holds no keys of its own to root a space
             // under (docs/spec/sync/keys.yaml, Added).
@@ -4894,15 +4971,32 @@ impl Rooms {
                 ));
             }
         }
-        // A device answers its own local ids, which the deployment's rows do not carry: the room's
-        // untrashed pages are counted.
+        // A device answers its own local ids, which the deployment's rows do not carry: the
+        // untrashed pages of the spaces both members write in are counted, the room and each
+        // space a page was made in by a member that joined it, by the hosted id of its owner's.
         // docs/spec/mutations/revisions.yaml, Archive; docs/spec/mutations/online.yaml, Offline
-        let room = super::spaced::json(&self.space);
+        let spaces = self.world.socket.rows("spaces")?;
+        let mut shared = vec![super::spaced::json(&self.space)];
+        for made in self.pages.iter().filter(|made| made.alone.is_none()) {
+            if made.space == self.space {
+                continue;
+            }
+            let Some((owned, _)) = self.shared.get(self.co(made.by)).cloned().flatten() else {
+                continue;
+            };
+            let hosted = spaces.iter().find(|row| {
+                owned.as_str().is_some_and(|id| {
+                    row["_id"].as_str() == Some(id)
+                        || row["embedded"]["lineage"].as_str() == Some(id)
+                })
+            });
+            shared.push(hosted.map(|row| row["_id"].clone()));
+        }
         let rows = self.world.socket.rows("pages")?;
         let rows: Vec<&serde_json::Value> = rows
             .iter()
             .filter(|row| {
-                Some(row["space"].clone()) == room
+                shared.contains(&Some(row["space"].clone()))
                     && row.get("trashedAt").is_none_or(serde_json::Value::is_null)
             })
             .collect();
@@ -5251,7 +5345,7 @@ impl Rooms {
                     continue;
                 };
                 let made = &self.pages[page];
-                if made.bin != Bin::Out || made.alone.is_some() {
+                if made.bin != Bin::Out || made.space != self.space {
                     continue;
                 }
                 let id = made.id.clone();

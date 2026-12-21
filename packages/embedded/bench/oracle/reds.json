@@ -1077,50 +1077,6 @@
   },
   {
     "side": "planted",
-    "class": "settled | device # pages:create never settled once the world is quiet",
-    "steps": [
-      {
-        "op": "space",
-        "at": 1
-      },
-      {
-        "op": "serve",
-        "at": 1
-      },
-      {
-        "op": "serve",
-        "at": 1
-      },
-      {
-        "op": "page",
-        "at": 0,
-        "foreign": true
-      },
-      {
-        "op": "serve",
-        "at": 0
-      },
-      {
-        "op": "page",
-        "at": 0
-      },
-      {
-        "op": "serve",
-        "at": 0
-      },
-      {
-        "op": "serve",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "owner": "unkeyed-lookup (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "a sealed call naming a hosted id the store maps to no row waits on a lookup of that id, whose answer runs or refuses it (docs/spec/fields/sealed.yaml, Looked, Unkeyed): with nothing asked, a call naming a space its device is no member of waited for good, and every mutation after it with it"
-  },
-  {
-    "side": "planted",
     "class": "marked | device #'s host found two writes of one slot's marker asked at once",
     "steps": [
       {
@@ -1950,5 +1906,49 @@
     ],
     "owner": "final-ids (T-01a27736-0040-77ec-bfd2-bd8bf33ecf31)",
     "cause": "online after a corrupt end's reopen, a watch that reads a table a replayed write writes loads until the deployment answers that write, never showing the deployment's copy from before it (docs/spec/storage/outbox.md, Hidden; docs/spec/queries/watches.yaml, Holds)"
+  },
+  {
+    "side": "planted",
+    "class": "settled | device # pages:create never settled once the world is quiet",
+    "steps": [
+      {
+        "op": "space",
+        "at": 1
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 0,
+        "into": "foreign"
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "unkeyed-lookup (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a sealed call naming a hosted id the store maps to no row waits on a lookup of that id, whose answer runs or refuses it (docs/spec/fields/sealed.yaml, Looked, Unkeyed): with nothing asked, a call naming a space its device is no member of waited for good, and every mutation after it with it"
   }
 ]
