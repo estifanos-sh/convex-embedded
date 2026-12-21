@@ -34,11 +34,17 @@ impl Value {
     /// docs/spec/runtime/value.yaml, Encoded
     pub fn spelled(bytes: &[u8]) -> Result<Option<std::borrow::Cow<'_, str>>, Refusal> {
         let mut input = Reader::new(bytes);
-        Ok(match input.byte()? {
+        let spelled = match input.byte()? {
             Tag::STRING => Some(std::borrow::Cow::Borrowed(input.text()?)),
             Tag::ID => Some(std::borrow::Cow::Owned(Minted::read(&mut input)?.text())),
-            _ => None,
-        })
+            _ => {
+                input = Reader::new(bytes);
+                Self::walk(&mut input, 0, true)?;
+                None
+            }
+        };
+        input.finish()?;
+        Ok(spelled)
     }
 
     /// docs/spec/runtime/value.yaml, Names

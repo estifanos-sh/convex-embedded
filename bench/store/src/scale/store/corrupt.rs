@@ -163,6 +163,9 @@ pub enum Flaw {
     Untexted,
     /// A vector row's element that is text in no UTF-8, met as a search scores it.
     Unvectored,
+    /// A searched row's text turned to a float no canonical NaN spells, met as a staged row
+    /// replaces it.
+    Unspelled,
 }
 
 impl Flaw {
@@ -195,6 +198,7 @@ impl Flaw {
             Self::Unheadered => "unheadered",
             Self::Untexted => "untexted",
             Self::Unvectored => "unvectored",
+            Self::Unspelled => "unspelled",
         }
     }
 }
@@ -410,7 +414,8 @@ pub(super) fn damage(
         | Flaw::Unkeyed
         | Flaw::Unheadered
         | Flaw::Untexted
-        | Flaw::Unvectored => {}
+        | Flaw::Unvectored
+        | Flaw::Unspelled => {}
     }
     Ok(path)
 }
@@ -632,12 +637,19 @@ fn meet(
             store.unframed(b"unheadered", &[0xff; 3])?;
             store.step(&mut |_| applied(store, "unheadered", seq)).err()
         }
-        Flaw::Untexted => {
+        Flaw::Untexted | Flaw::Unspelled => {
             store.migration().prepare(&searched())?;
             let at = 1 << 20;
             titled(store, at)?;
+            let (from, to) = if matches!(flaw, Flaw::Untexted) {
+                (b"needle".to_vec(), b"needl\xff".to_vec())
+            } else {
+                let mut nan = vec![value::Tag::FLOAT64];
+                nan.extend((value::Tag::NAN | 1).to_le_bytes());
+                ([&[value::Tag::STRING, 6][..], b"needle"].concat(), nan)
+            };
             store.remade(NOTES, &note(at), &mut |held| {
-                Some(respelled(held?, b"needle", b"needl\xff"))
+                Some(respelled(held?, &from, &to))
             })?;
             let mut row = value::Object::new();
             row.insert("title", storage::Value::String("other".to_owned()));
