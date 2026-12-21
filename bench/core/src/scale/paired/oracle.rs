@@ -792,16 +792,32 @@ struct Page {
 
 /// What a pending call's world did to it since it was made, beside what [`Rooms::expect`] finds
 /// when it settles.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Excuse {
     None,
     /// Made while its device's provider awaited a sign-in, as that provider's next admission.
     Unadmitted,
     /// The world took its target away as it was made: its handler's error is Convex's answer.
     Taken,
-    /// Answered with one of the codes, or its handler's error for [`Refused::Thrown`], by the
-    /// rule, whatever else holds.
-    Either(&'static [Refused], &'static str),
+    /// Answered with one of any allowance's codes, or its handler's error for
+    /// [`Refused::Thrown`], whatever else holds: what every act since the call was made allows.
+    Either(Vec<Allowance>),
+}
+
+/// Refusals a rule admits, and the rule.
+type Allowance = (&'static [Refused], &'static str);
+
+impl Excuse {
+    /// An act's allowance joins what the acts before it allowed a pending call, never replaces it:
+    /// a call's allowance is the union of what every act since it was made allows.
+    fn widen(&mut self, codes: &'static [Refused], rule: &'static str) {
+        match self {
+            Self::Either(allowed) => allowed.push((codes, rule)),
+            // Its taken target's handler error stays Convex's answer (Principle 1).
+            Self::Taken => *self = Self::Either(vec![(THROWN, "Principle 1"), (codes, rule)]),
+            Self::None | Self::Unadmitted => *self = Self::Either(vec![(codes, rule)]),
+        }
+    }
 }
 
 /// Whether a device's store has accepted the identity its provider names
@@ -873,7 +889,7 @@ enum Replication {
 }
 
 /// What the rules make of a settling call, each case naming the rule that decides it.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Expect {
     /// It returns: any refusal is red.
     Returns,
@@ -882,11 +898,9 @@ enum Expect {
         codes: &'static [Refused],
         rule: &'static str,
     },
-    /// It returns or refuses with one of `codes`, as facts this world does not order decide.
-    Either {
-        codes: &'static [Refused],
-        rule: &'static str,
-    },
+    /// It returns or refuses with one of any allowance's codes, as facts this world does not
+    /// order decide.
+    Either(Vec<Allowance>),
 }
 
 /// A refusal a rule admits.
@@ -1309,7 +1323,7 @@ impl Rooms {
             for (_, _, name, excuse, _) in self.pending.iter_mut().filter(|pending| pending.0 == at)
             {
                 if matches!(excuse, Excuse::Unadmitted) && !laid(name) {
-                    *excuse = Excuse::Either(STOPPED, "docs/spec/runtime/kernel.yaml, Admitted");
+                    excuse.widen(STOPPED, "docs/spec/runtime/kernel.yaml, Admitted");
                 }
             }
         }
@@ -1530,7 +1544,7 @@ impl Rooms {
         let signing = self.signing[at] == Some(peer.driven.identified);
         let excuse = match (excused, signing) {
             (_, true) if self.replication.get(at) != Some(&Replication::Started) => {
-                Excuse::Either(STOPPED, "docs/spec/runtime/kernel.yaml, Admitted")
+                Excuse::Either(vec![(STOPPED, "docs/spec/runtime/kernel.yaml, Admitted")])
             }
             (true, _) => Excuse::Taken,
             (false, true) => Excuse::Unadmitted,
@@ -1557,20 +1571,17 @@ impl Rooms {
         // it had not answered ended (docs/spec/storage/end.md, Sync; runtime/kernel.yaml,
         // Reopened).
         let expect = if self.unsynced.remove(&(at, call)) {
-            Expect::Either {
-                codes: ENDED,
-                rule: "docs/spec/storage/end.md, Sync",
-            }
+            Expect::Either(vec![(ENDED, "docs/spec/storage/end.md, Sync")])
         } else {
             match excuse {
-                Excuse::Either(codes, rule) => Expect::Either { codes, rule },
+                Excuse::Either(allowed) => Expect::Either(allowed),
                 Excuse::Taken => self.expect(at, &then, true),
                 Excuse::None | Excuse::Unadmitted => self.expect(at, &then, self.taken(&then)),
             }
         };
         let failure = match answer {
             CoreAnswer::Returned { value } => {
-                if let Expect::Refuses { rule, .. } = expect {
+                if let Expect::Refuses { rule, .. } = &expect {
                     self.failed.push((
                         "refused",
                         format!("device {at} {name} returned where {rule} refuses it"),
@@ -1621,15 +1632,25 @@ impl Rooms {
                 .entry((at, id.clone(), code.unwrap_or_default().to_owned()))
                 .or_default() += 1;
         }
-        let (codes, rule) = match expect {
-            Expect::Returns => (&[][..], None),
-            Expect::Refuses { codes, rule } | Expect::Either { codes, rule } => (codes, Some(rule)),
+        let allowed = match expect {
+            Expect::Returns => Vec::new(),
+            Expect::Refuses { codes, rule } => vec![(codes, rule)],
+            Expect::Either(allowed) => allowed,
         };
-        if !codes.iter().any(|admitted| match *admitted {
-            Refused::Code(admitted) => code == Some(admitted),
-            Refused::Thrown => threw && failure.code.is_none(),
-        }) {
-            let admits = rule.map_or_default(|rule| format!("\nnot what {rule} admits"));
+        if !allowed
+            .iter()
+            .flat_map(|(codes, _)| codes.iter())
+            .any(|admitted| match *admitted {
+                Refused::Code(admitted) => code == Some(admitted),
+                Refused::Thrown => threw && failure.code.is_none(),
+            })
+        {
+            let rules: Vec<&str> = allowed.iter().map(|(_, rule)| *rule).collect();
+            let admits = if rules.is_empty() {
+                String::new()
+            } else {
+                format!("\nnot what {} admits", rules.join("; "))
+            };
             self.failed.push((
                 "written",
                 format!(
@@ -1671,10 +1692,10 @@ impl Rooms {
             },
             // The deployment's authorization refuses a removed member's write; a device that has
             // not heard of its removal runs it first, and keeps the refusal as its revision.
-            Then::Intruded => Expect::Either {
-                codes: &[Refused::Thrown, Refused::Code("EMBEDDED_UNHELD")],
-                rule: "docs/spec/sync/keys.yaml, Sender",
-            },
+            Then::Intruded => Expect::Either(vec![(
+                &[Refused::Thrown, Refused::Code("EMBEDDED_UNHELD")],
+                "docs/spec/sync/keys.yaml, Sender",
+            )]),
             // A store whose host stopped replication before it accepted its provider's identity
             // has no deployment to accept it, and refuses every call as offline work.
             _ if self.admissions[at] == Admission::Unadmitted
@@ -1689,10 +1710,10 @@ impl Rooms {
             Then::Reacted { .. } | Then::Visited { .. }
                 if self.replication[at] == Replication::Stopped =>
             {
-                Expect::Either {
-                    codes: UNHELD,
-                    rule: "docs/spec/fields/disclosure.yaml, Forwarded",
-                }
+                Expect::Either(vec![(
+                    UNHELD,
+                    "docs/spec/fields/disclosure.yaml, Forwarded",
+                )])
             }
             Then::Space | Then::Left if !self.own(at) => Expect::Refuses {
                 codes: UNHELD,
@@ -1702,16 +1723,15 @@ impl Rooms {
                 codes: UNHELD,
                 rule: "docs/spec/sync/keys.yaml, Unlocked",
             },
-            Then::Invited { .. } if !self.own(at) => Expect::Either {
-                codes: UNINVITED,
-                rule: "docs/spec/sync/keys.yaml, Invited",
-            },
+            Then::Invited { .. } if !self.own(at) => {
+                Expect::Either(vec![(UNINVITED, "docs/spec/sync/keys.yaml, Invited")])
+            }
             // A call made after an in-place sign-in runs as the account it admits, whose access
             // is the application's to decide.
-            _ if !self.own(at) => Expect::Either {
-                codes: THROWN,
-                rule: "docs/spec/runtime/kernel.yaml, Admitted; Principle 6",
-            },
+            _ if !self.own(at) => Expect::Either(vec![(
+                THROWN,
+                "docs/spec/runtime/kernel.yaml, Admitted; Principle 6",
+            )]),
             // A device whose host refused its slot holds no key to sign a field with until it
             // opens again; the refusal names the keys or the slot's own failure.
             _ if self.unslotted(at) && then.keyed() => Expect::Refuses {
@@ -1727,10 +1747,7 @@ impl Rooms {
                     .as_ref()
                     .is_some_and(|space| self.unordered.contains(&(at, space.clone()))) =>
             {
-                Expect::Either {
-                    codes: UNHELD,
-                    rule: "docs/spec/fields/sealed.yaml, Unkeyed",
-                }
+                Expect::Either(vec![(UNHELD, "docs/spec/fields/sealed.yaml, Unkeyed")])
             }
             // A locked device trusts no account until its own secret's proof arrives, so it
             // writes into no audience, a keyless one included, whose root it cannot tell from
@@ -1754,23 +1771,19 @@ impl Rooms {
             // Once a stop judges it, the device's own run answers a call whose target the world took
             // away, or that names a row the device never held.
             _ if taken && self.replication.get(at) != Some(&Replication::Started) => {
-                Expect::Either {
-                    codes: &[
+                Expect::Either(vec![(
+                    &[
                         Refused::Thrown,
                         Refused::Code("EMBEDDED_UNHELD"),
                         Refused::Code("EMBEDDED_OFFLINE"),
                     ],
-                    rule: "docs/spec/mutations/online.yaml, Offline",
-                }
+                    "docs/spec/mutations/online.yaml, Offline",
+                )])
             }
-            _ if self.stopping(at) => Expect::Either {
-                codes: STOPPED,
-                rule: "docs/spec/runtime/kernel.yaml, Loaded",
-            },
-            _ if taken => Expect::Either {
-                codes: THROWN,
-                rule: "Principle 1",
-            },
+            _ if self.stopping(at) => {
+                Expect::Either(vec![(STOPPED, "docs/spec/runtime/kernel.yaml, Loaded")])
+            }
+            _ if taken => Expect::Either(vec![(THROWN, "Principle 1")]),
             _ => Expect::Returns,
         }
     }
@@ -3756,16 +3769,11 @@ impl Rooms {
                         .iter_mut()
                         .filter(|pending| own && pending.0 == at)
                     {
-                        if matches!(excuse, Excuse::None | Excuse::Taken) {
-                            *excuse = match then {
-                                Then::Invited { .. } => {
-                                    Excuse::Either(UNINVITED, "docs/spec/sync/keys.yaml, Invited")
-                                }
-                                _ => Excuse::Either(
-                                    STOPPED,
-                                    "docs/spec/runtime/kernel.yaml, Admitted",
-                                ),
-                            };
+                        match then {
+                            Then::Invited { .. } => {
+                                excuse.widen(UNINVITED, "docs/spec/sync/keys.yaml, Invited");
+                            }
+                            _ => excuse.widen(STOPPED, "docs/spec/runtime/kernel.yaml, Admitted"),
                         }
                     }
                 }
@@ -3804,23 +3812,23 @@ impl Rooms {
                 for (_, _, _, excuse, then) in
                     self.pending.iter_mut().filter(|pending| pending.0 == at)
                 {
-                    *excuse = match (*excuse, then) {
+                    let (codes, rule) = match (&*excuse, &*then) {
                         (Excuse::Unadmitted, _) if superseded => {
-                            Excuse::Either(THROWN, "docs/spec/runtime/kernel.yaml, Gated")
+                            (THROWN, "docs/spec/runtime/kernel.yaml, Gated")
                         }
                         (
-                            Excuse::None | Excuse::Unadmitted | Excuse::Taken,
+                            _,
                             Then::Invited { .. }
                             | Then::Unlocked
                             | Then::Approved { .. }
                             | Then::Recovered,
-                        ) => Excuse::Either(UNHELD, "docs/spec/sync/keys.yaml, Unlocked"),
-                        (Excuse::None | Excuse::Taken, _) => Excuse::Either(
+                        ) => (UNHELD, "docs/spec/sync/keys.yaml, Unlocked"),
+                        _ => (
                             SIGNED_OUT,
                             "docs/spec/sync/keys.yaml, Unlocked; Principle 6",
                         ),
-                        (excuse, _) => excuse,
                     };
+                    excuse.widen(codes, rule);
                 }
                 let mut held = String::new();
                 for source in [false, true] {
@@ -4206,16 +4214,12 @@ impl Rooms {
                         for (_, _, _, excuse, then) in
                             self.pending.iter_mut().filter(|pending| pending.0 == at)
                         {
-                            if let (
-                                Excuse::None | Excuse::Taken,
-                                Then::Invited { .. }
-                                | Then::Unlocked
-                                | Then::Approved { .. }
-                                | Then::Recovered,
-                            ) = (*excuse, &*then)
+                            if let Then::Invited { .. }
+                            | Then::Unlocked
+                            | Then::Approved { .. }
+                            | Then::Recovered = then
                             {
-                                *excuse =
-                                    Excuse::Either(UNHELD, "docs/spec/sync/driver.yaml, Reach");
+                                excuse.widen(UNHELD, "docs/spec/sync/driver.yaml, Reach");
                             }
                         }
                     }
