@@ -8,6 +8,7 @@ mod unsent;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
+use crate::carry::Inserted;
 use binding::{CoreAnswer, Failure, KeysDevice, KeysReport, KeysState};
 use remote::link::room::Resolve;
 use seal::Entropy;
@@ -654,6 +655,15 @@ impl Sealer {
             }
             Some(None) | None => None,
         };
+        // docs/spec/sync/keys.yaml, Borne
+        let signs = self.held.keys().is_some_and(Keys::signs);
+        let borne = match borne {
+            borne if self.sealing() && !signs => match (self.unrooted(store)?, borne) {
+                (Some(unrooted), Some(borne)) => Some(unrooted.min(borne)),
+                (unrooted, borne) => unrooted.or(borne),
+            },
+            borne => borne,
+        };
         let floor = match (self.held.keys(), self.unsent.as_ref()) {
             (Some(keys), _) => keys.withheld(),
             (None, Some(unsent)) if self.stood.as_deref() == Some(unsent.partition()) => {
@@ -678,6 +688,124 @@ impl Sealer {
             (Some(held), Some(borne)) => Some(held.min(borne)),
             (held, borne) => held.or(borne),
         })
+    }
+
+    /// docs/spec/errors/codes.yaml, Rejected; docs/spec/fields/sealed.yaml, Call
+    pub(crate) fn moved(
+        &self,
+        store: &storage::Step<'_>,
+        call: &storage::Carried,
+        inserted: &BTreeMap<String, BTreeMap<String, Inserted>>,
+    ) -> Result<bool, StorageError> {
+        for image in &call.images {
+            let storage::push::Image::Value { table, value, .. } = image else {
+                continue;
+            };
+            // docs/spec/storage/outbox.md, Replay
+            for field in self.fields.get(table).into_iter().flatten() {
+                let Some(row) = value.get(&field.audience).and_then(Value::as_str) else {
+                    continue;
+                };
+                let audience = (field.table.as_str(), row);
+                let keyed = if call
+                    .inserts
+                    .iter()
+                    .any(|(table, id)| table == audience.0 && id == audience.1)
+                {
+                    self.keyed_image(&call.images, audience)
+                } else {
+                    match inserted
+                        .get(audience.0)
+                        .and_then(|rows| rows.get(audience.1))
+                    {
+                        Some(Inserted::Moved) => Some(true),
+                        Some(Inserted::Keyed) => {
+                            Some(store.id().renamed(audience.0, audience.1)?.is_some())
+                        }
+                        Some(Inserted::Keyless) | None => None,
+                    }
+                };
+                if keyed == Some(true) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// docs/spec/storage/outbox.md, Hidden; docs/spec/fields/sealed.yaml, Audience
+    fn keyed_image(
+        &self,
+        images: &[storage::push::Image],
+        (table, row): (&str, &str),
+    ) -> Option<bool> {
+        images.iter().find_map(|image| match image {
+            storage::push::Image::Value {
+                table: written,
+                row_id,
+                value,
+                ..
+            } if written == table && row_id == row => Some(
+                self.keyed_tables
+                    .get(table)
+                    .is_none_or(|(field, keyed)| value.get(field) == Some(keyed)),
+            ),
+            _ => None,
+        })
+    }
+
+    /// docs/spec/storage/outbox.md, Replay
+    pub(crate) fn inserted(
+        &self,
+        call: &storage::Carried,
+        moved: bool,
+        inserted: &mut BTreeMap<String, BTreeMap<String, Inserted>>,
+    ) {
+        for (table, id) in &call.inserts {
+            let row = match self.keyed_image(&call.images, (table, id)) {
+                Some(_) if moved => Inserted::Moved,
+                Some(true) => Inserted::Keyed,
+                Some(false) => Inserted::Keyless,
+                None => continue,
+            };
+            inserted
+                .entry(table.clone())
+                .or_default()
+                .insert(id.clone(), row);
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne
+    fn unrooted(&self, store: &storage::Step<'_>) -> Result<Option<u64>, storage::StorageError> {
+        let envelope = store.remote().envelope();
+        let mut previous: Option<i64> = None;
+        while let Some(queued) =
+            envelope.whole(previous.map_or(Bound::Unbounded, Bound::Excluded))?
+        {
+            for insert in &queued.push.inserts {
+                if self
+                    .readers
+                    .values()
+                    .any(|readers| readers.table == insert.table)
+                    && keys::unfiled_row(store, &insert.table, &insert.local_id)?
+                {
+                    return Ok(Some(queued.push.counter));
+                }
+            }
+            previous = Some(queued.push.commit_seq);
+        }
+        Ok(None)
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Reconcile
+    pub(crate) fn requeued(
+        &mut self,
+        store: &EmbeddedStore,
+        (broken, budget): (&mut crate::broken::Broken, &mut storage::Owed<()>),
+    ) {
+        if self.held.keys().is_some() {
+            broken.read(store, budget, |step| self.queued(step).map(|()| true));
+        }
     }
 
     /// docs/spec/sync/sealer.yaml, Owes, Needed; docs/spec/sync/keys.yaml, Added

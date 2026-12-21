@@ -435,12 +435,13 @@ impl Keys {
             let unfiled = value::Minted::decode(&name.1).is_some()
                 && crate::sealer::hosted(store, &name.0, &name.1)?.is_none();
             // docs/spec/sync/keys.yaml, Borne
-            if !each.removed
-                && each.user == self.user
-                && unfiled_row(store, &each.members, &each.member)?
-            {
-                born.entry(name.clone())
-                    .or_insert_with(|| (each.members.clone(), each.member.clone()));
+            if !each.removed && each.user == self.user {
+                if unfiled_row(store, &each.table, &each.row)? {
+                    born.insert(name.clone(), (each.table.clone(), each.row.clone()));
+                } else if unfiled_row(store, &each.members, &each.member)? {
+                    born.entry(name.clone())
+                        .or_insert_with(|| (each.members.clone(), each.member.clone()));
+                }
             }
             let audience = self
                 .audiences
@@ -478,7 +479,7 @@ impl Keys {
                 (Found::Unrooted, _) if audience.ring.entries.is_empty() && !in_flight => {
                     // docs/spec/sync/keys.yaml, Added; docs/spec/fields/sealed.yaml, Audience
                     if (sealer || self.direct(&member.0))
-                        && let Some(keyed) = self.keyed_row(store, &name.0, &name.1)?
+                        && let Some(keyed) = self.keyed_row(store, (&name.0, &name.1), each.push)?
                     {
                         rooting
                             .entry((name, keyed))
@@ -555,6 +556,12 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Borne
+    #[must_use]
+    pub(crate) fn signs(&self) -> bool {
+        self.account.is_some()
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne
     pub(crate) fn borne(&self, store: &storage::Step<'_>) -> Result<Option<Barred>, StorageError> {
         if self.account.is_none() {
             return Ok(None);
@@ -593,20 +600,40 @@ impl Keys {
         Ok(oldest.map(Barred::From))
     }
 
-    /// docs/spec/fields/sealed.yaml, Audience
+    /// docs/spec/fields/sealed.yaml, Audience; docs/spec/storage/outbox.md, Hidden
     fn keyed_row(
         &self,
         store: &storage::Step<'_>,
-        table: &str,
-        row: &str,
+        (table, row): (&str, &str),
+        push: u64,
     ) -> Result<Option<bool>, StorageError> {
         let Some((field, keyed)) = self.keyed_tables.get(table) else {
             return Ok(Some(true));
         };
-        Ok(store
-            .doc()
-            .image(table, row)?
-            .map(|doc| doc.get(field) == Some(keyed)))
+        if let Some(doc) = store.doc().image(table, row)? {
+            return Ok(Some(doc.get(field) == Some(keyed)));
+        }
+        let seq = i64::try_from(push).unwrap_or(i64::MAX);
+        let queued = store
+            .remote()
+            .envelope()
+            .whole(Bound::Included(seq))?
+            .filter(|queued| queued.push.commit_seq == seq);
+        Ok(queued.and_then(|queued| {
+            queued
+                .push
+                .after_images
+                .iter()
+                .find_map(|image| match image {
+                    storage::push::Image::Value {
+                        table: written,
+                        row_id,
+                        value,
+                        ..
+                    } if written == table && row_id == row => Some(value.get(field) == Some(keyed)),
+                    _ => None,
+                })
+        }))
     }
 
     /// docs/spec/sync/keys.yaml, Hosted; docs/spec/sync/sealer.yaml, Asked
@@ -683,7 +710,11 @@ impl Keys {
 }
 
 /// docs/spec/sync/keys.yaml, Borne
-fn unfiled_row(store: &storage::Step<'_>, table: &str, row: &str) -> Result<bool, StorageError> {
+pub(crate) fn unfiled_row(
+    store: &storage::Step<'_>,
+    table: &str,
+    row: &str,
+) -> Result<bool, StorageError> {
     Ok(value::Minted::decode(row).is_some() && crate::sealer::hosted(store, table, row)?.is_none())
 }
 

@@ -38,6 +38,8 @@ pub struct Replayed {
     pub inserts: Vec<String>,
     pub schema_hash: String,
     pub module_graph_hash: String,
+    /// docs/spec/errors/codes.yaml, Rejected; docs/spec/fields/sealed.yaml, Call
+    pub moved: bool,
 }
 
 /// docs/spec/storage/outbox.md, Restored
@@ -482,8 +484,14 @@ impl Outbox<'_> {
                     mutation_result_commit_ts: false,
                 };
                 let committed = txn.commit_batch(&mut batch, options)?;
-                if let Under::Claimed(claim) = under {
-                    txn.replica_replayed(&claim, committed.commit_seq)?;
+                match under {
+                    Under::Claimed(claim) => {
+                        txn.replica_replayed(&claim, committed.commit_seq)?;
+                    }
+                    Under::Current if replayed.moved => {
+                        txn.replay_moved(&replayed.id, committed.commit_seq, now_ms)?;
+                    }
+                    Under::Current => {}
                 }
                 Ok(Some(recorded))
             })?;
@@ -554,6 +562,36 @@ impl Txn<'_> {
         Ok(sealed)
     }
 
+    /// docs/spec/errors/codes.yaml, Rejected; docs/spec/fields/sealed.yaml, Call
+    fn replay_moved(&self, id: &str, commit_seq: i64, now_ms: i64) -> Result<(), StorageError> {
+        let text = |text: &str| value::Value::String(text.to_owned());
+        let data = value::Value::Object(value::Object::from([
+            ("code", text(crate::types::Rejection::Rejected.code())),
+            ("reason", text("moved")),
+            (
+                "message",
+                text("A sealed write's envelope is sealed to an audience its row no longer has."),
+            ),
+        ]));
+        let write = crate::types::RemoteSettlementWrite {
+            mutation_id: id,
+            expected_commit_seq: commit_seq,
+            now_ms,
+            outcome: crate::types::RemoteSettlementOutcome::Rejected {
+                rejection: crate::types::Rejection::Rejected,
+                schedules: Vec::new(),
+                targets: Vec::new(),
+                projections: Vec::new(),
+            },
+            rows: Some(crate::types::SettledRows::Refused {
+                data: Some(std::sync::Arc::new(data)),
+                reclaimed: false,
+            }),
+            observed: None,
+        };
+        self.store().validate_remote_push_settlement(&write)?;
+        self.remote_settlement_write(&write).map(|_| ())
+    }
     fn replayed_images(
         &self,
         images: Vec<Image>,

@@ -7,7 +7,11 @@ use super::registry::canonical;
 
 impl Handlers {
     /// docs/spec/storage/outbox.md, Restored
-    pub(crate) fn replayed(&mut self, call: &Carried) -> Result<Replayed, StorageError> {
+    pub(crate) fn replayed(
+        &mut self,
+        call: &Carried,
+        moved: bool,
+    ) -> Result<Replayed, StorageError> {
         let mut id_paths = Vec::new();
         if let Some(function) = self.registry.get(canonical(&call.path))
             && let Some(walk) = &self.registry.declared(function)?.walk
@@ -27,6 +31,7 @@ impl Handlers {
             inserts,
             schema_hash: self.schema_hash.clone(),
             module_graph_hash: self.module_graph_hash.clone(),
+            moved,
         })
     }
 }

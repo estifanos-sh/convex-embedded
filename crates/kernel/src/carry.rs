@@ -4,7 +4,7 @@ use crate::client::Arrived;
 use binding::{CoreAnswer, CoreInput, Failure};
 use remote::Operations;
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use storage::{Batch, Carried, Opened, Owed, Requeued, Restored, StorageError};
 
 use crate::broken::{Refusal, Took};
@@ -33,7 +33,7 @@ pub(super) enum Reconcile {
 /// docs/spec/storage/outbox.md, Reconcile
 pub(super) enum Carry {
     Requeue,
-    Replay(VecDeque<Carried>),
+    Replay(Replays),
     Land,
     Open,
     Restore(Box<Opened>),
@@ -41,9 +41,26 @@ pub(super) enum Carry {
     Place,
 }
 
+/// docs/spec/storage/outbox.md, Reconcile, Replay
+pub(super) struct Replays {
+    left: VecDeque<Carried>,
+    /// docs/spec/storage/outbox.md, Replay
+    inserted: BTreeMap<String, BTreeMap<String, Inserted>>,
+}
+
+/// docs/spec/storage/outbox.md, Replay
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Inserted {
+    Keyless,
+    Keyed,
+    Moved,
+}
+
 enum Landed {
     Carried(Requeued),
     Done,
+    /// docs/spec/storage/outbox.md, Replay
+    Replayed(bool),
     /// docs/spec/storage/outbox.md, Forwarded, Reconcile
     Placed(storage::Forward, storage::Forwarded),
     Opened(Option<Box<Opened>>),
@@ -413,28 +430,50 @@ impl Core {
                         self.watches.hide(replay.id.clone(), tables);
                     }
                     self.replication.owe();
-                    Carry::Replay(requeued.replays.into())
+                    Carry::Replay(Replays {
+                        left: requeued.replays.into(),
+                        inserted: BTreeMap::new(),
+                    })
                 }
             }
-            (Carry::Replay(mut left), Landed::Placed(forward, forwarded)) => {
-                let placed = left.pop_front().map(|call| (call, forward, forwarded));
+            (Carry::Replay(mut replaying), Landed::Placed(forward, forwarded)) => {
+                let placed = (replaying.left)
+                    .pop_front()
+                    .map(|call| (call, forward, forwarded));
                 self.relaunched(placed.into_iter().collect());
-                if left.is_empty() {
+                if replaying.left.is_empty() {
                     Carry::Land
                 } else {
-                    Carry::Replay(left)
+                    Carry::Replay(replaying)
                 }
             }
-            (Carry::Replay(mut left), Landed::Done) => {
+            (Carry::Replay(mut replaying), Landed::Done) => {
                 self.replication.owe();
-                left.pop_front();
-                if left.is_empty() {
+                replaying.left.pop_front();
+                if replaying.left.is_empty() {
                     Carry::Land
                 } else {
-                    Carry::Replay(left)
+                    Carry::Replay(replaying)
                 }
             }
-            (Carry::Land, Landed::Done) => Carry::Open,
+            (Carry::Replay(mut replaying), Landed::Replayed(moved)) => {
+                self.replication.owe();
+                if let Some(call) = replaying.left.pop_front() {
+                    (self.outbox.sealer).inserted(&call, moved, &mut replaying.inserted);
+                }
+                if replaying.left.is_empty() {
+                    Carry::Land
+                } else {
+                    Carry::Replay(replaying)
+                }
+            }
+            (Carry::Land, Landed::Done) => {
+                // docs/spec/sync/keys.yaml, Borne
+                self.outbox
+                    .sealer
+                    .requeued(&self.store, (&mut self.broken, &mut self.budgets.keys));
+                Carry::Open
+            }
             (Carry::Open, Landed::Opened(Some(restoring))) => Carry::Restore(restoring),
             (Carry::Open, Landed::Opened(None)) => Carry::Place,
             (Carry::Restore(mut restoring), Landed::Batch(batch)) => {
@@ -681,8 +720,8 @@ fn carried(
     let outbox = step.outbox();
     match carry {
         Carry::Requeue => outbox.carry(&waiting.durable()).map(Landed::Carried),
-        Carry::Replay(left) => {
-            let (Some(handlers), Some(call)) = (handlers, left.front()) else {
+        Carry::Replay(replaying) => {
+            let (Some(handlers), Some(call)) = (handlers, replaying.left.front()) else {
                 return Ok(Landed::Done);
             };
             // docs/spec/storage/outbox.md, Forwarded, Reconcile
@@ -692,9 +731,10 @@ fn carried(
                 outbox.placed(&call.id, forwarded.clone())?;
                 return Ok(Landed::Placed(forward.clone(), forwarded));
             }
+            let moved = waiting.sealer.moved(step, call, &replaying.inserted)?;
             outbox
-                .replay(handlers.replayed(call)?)
-                .map(|()| Landed::Done)
+                .replay(handlers.replayed(call, moved)?)
+                .map(|()| Landed::Replayed(moved))
         }
         Carry::Land => {
             outbox.carried()?;

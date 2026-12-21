@@ -820,6 +820,15 @@ goes under its claim (Reconcile), for that id is the claimed record's own, under
 owns (mutations/admission.yaml, Bound), so a peer that holds the row over a room holds the one the
 deployment files; under the store's current writer it gets a newly minted id,
 recorded as a rename, which the store keeps as the earlier id reaching it (storage/ids.md, Renamed), and each hosted row an image names takes the id this store gives it, the one a disclosing page binds.
+A call replayed under the current writer that writes a row of a table declaring sealed fields into a
+keyed audience row it or an earlier replay renamed carries envelopes sealed to a keyring rooted over
+the earlier id, which no root of the new id opens and no replay seals again (fields/sealed.yaml,
+Call): the device settles it, in the transaction that queues it, `EMBEDDED_REJECTED` with
+`data.reason` `moved` (errors/codes.yaml, Rejected), kept as its `rejected` revisions (Rejected). A
+call that writes into an audience row whose insert its replay refused so is refused with it, for the
+row it names is held nowhere. The write into the keyed audience row stands for the envelope it
+carries: a collaborative sealed field, such as a page's title, is no part of the call's images, so
+its bytes are not read there.
 
 ## Validator
 
