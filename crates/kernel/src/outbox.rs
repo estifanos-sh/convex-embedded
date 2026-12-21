@@ -73,6 +73,22 @@ pub(crate) enum Ended {
     },
 }
 
+/// The client a call was made by, and whether it is still there to hear the call's answer
+/// (docs/spec/mutations/revisions.yaml, Called).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Caller {
+    Live(Client),
+    Gone(Client),
+}
+
+impl Caller {
+    const fn client(self) -> Client {
+        match self {
+            Self::Live(client) | Self::Gone(client) => client,
+        }
+    }
+}
+
 enum Tracked {
     Called,
     /// docs/spec/storage/outbox.md, Forwarded
@@ -141,7 +157,7 @@ pub struct Outbox {
     /// docs/spec/runtime/kernel.yaml, Released
     stamped: Option<u64>,
     /// docs/spec/runtime/kernel.yaml, Released
-    callers: BTreeMap<CallId, Client>,
+    callers: BTreeMap<CallId, Caller>,
     /// docs/spec/runtime/kernel.yaml, Released
     owed: BTreeMap<u32, (u64, Vec<Client>)>,
     /// docs/spec/runtime/kernel.yaml, Released
@@ -198,7 +214,7 @@ impl Outbox {
             Stand::Any => 0,
             Stand::Partition { .. } => return,
         };
-        self.callers.insert(call, client);
+        self.callers.insert(call, Caller::Live(client));
     }
 
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Landed
@@ -255,7 +271,7 @@ impl Outbox {
             self.firsts
                 .get(&watch)
                 .and_then(|call| self.callers.get(call))
-                .copied()
+                .map(|caller| caller.client())
                 .into_iter()
                 .collect()
         }
@@ -320,7 +336,7 @@ impl Outbox {
         let found: Vec<u32> = self
             .found
             .iter()
-            .filter(|(_, (call, _))| self.callers.get(call).copied() == client)
+            .filter(|(_, (call, _))| self.callers.get(call).map(|caller| caller.client()) == client)
             .map(|(watch, _)| *watch)
             .collect();
         for watch in found {
@@ -408,7 +424,7 @@ impl Outbox {
 
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/storage/outbox.md, Parked
     fn reply(&mut self, call: CallId, answer: CoreAnswer) {
-        let client = self.callers.remove(&call);
+        let client = self.callers.remove(&call).map(Caller::client);
         if let CallId::Made(made) = call {
             self.hand(&CoreEffect::Settle { call: made, answer }, client, false);
         }
@@ -524,7 +540,7 @@ impl Outbox {
         at: u64,
         on: On,
     ) {
-        let client = self.callers.get(&call).copied();
+        let client = self.callers.get(&call).map(|caller| caller.client());
         if self.least(client).is_none_or(|oldest| oldest > at) {
             self.settle((store, &mut *broken), call, answer);
         } else {
@@ -749,6 +765,18 @@ impl Outbox {
         }
         self.leave(Some(client), None);
         self.stamps.remove(&client);
+        // docs/spec/mutations/revisions.yaml, Called
+        for caller in self.callers.values_mut() {
+            if *caller == Caller::Live(client) {
+                *caller = Caller::Gone(client);
+            }
+        }
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Called
+    pub(crate) fn unheard(&self, call: CallId, reopened: bool) -> bool {
+        (reopened || matches!(self.callers.get(&call), Some(Caller::Gone(_))))
+            && !self.joined.contains_key(&call)
     }
 
     /// docs/spec/runtime/kernel.yaml, Released
@@ -799,7 +827,7 @@ impl Outbox {
             match answer {
                 Some(answer) => {
                     self.found.insert(watch, (call, answer));
-                    let client = self.callers.get(&call).copied();
+                    let client = self.callers.get(&call).map(|caller| caller.client());
                     if let Gate::Waits(waiting) = &mut self.gate {
                         waiting.entry(client).or_default();
                     }

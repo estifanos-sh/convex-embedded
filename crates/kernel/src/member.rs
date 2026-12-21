@@ -154,7 +154,7 @@ impl Core {
                     // docs/spec/mutations/revisions.yaml, Called
                     let refused = match &answer {
                         CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }
-                            if reopened =>
+                            if self.outbox.unheard(call, reopened) =>
                         {
                             Some(refusal(failure))
                         }
