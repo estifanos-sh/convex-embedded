@@ -82,6 +82,48 @@ function middle(low: string, high: string | undefined): string {
   return (DIGITS[from] ?? refused(low)) + middle(low.slice(1), undefined);
 }
 
+/** Where `fraction`'s longest tail that reads as an integer starts, if any tail does. */
+function counted(fraction: string): number | undefined {
+  for (let at = 0; at <= fraction.length - 2; at++) {
+    const head = fraction.charCodeAt(at);
+    const length =
+      head >= 97 && head <= 122 ? head - 97 + 2 : head >= 65 && head <= 90 ? 90 - head + 2 : 0;
+    if (length === fraction.length - at) return at;
+  }
+  return undefined;
+}
+
+/** `step` applied to `count` until the result ends in a digit other than `0`. */
+function stepped(count: string, step: (whole: string) => string | undefined): string | undefined {
+  let next = step(count);
+  while (next !== undefined && next.endsWith("0")) next = step(next);
+  return next;
+}
+
+/**
+ * A fraction between `low` and `high` that stays short when keys are placed one after another at
+ * the same spot. Where a run's far side is its integer's bound (no `high`, or an empty `low`), the
+ * key steps the integer counter at the tail of the neighbour it moves away from, up from `low` or
+ * down from `high`, and starts one where the midpoint would grow longer: a run of n placements
+ * grows by a digit only every power of the base. A placement nested between two keys takes the
+ * midpoint, whose growth nesting needs.
+ */
+function fraction(low: string, high: string | undefined): string {
+  const mid = middle(low, high);
+  if (high === undefined) {
+    const at = counted(low);
+    const raised = at === undefined ? undefined : stepped(low.slice(at), above);
+    if (at !== undefined && raised !== undefined) return low.slice(0, at) + raised;
+    return mid.length > low.length ? low + "a1" : mid;
+  }
+  if (low !== "") return mid;
+  const at = counted(high);
+  const lowered = at === undefined ? undefined : stepped(high.slice(at), below);
+  if (at !== undefined && lowered !== undefined) return high.slice(0, at) + lowered;
+  const start = mid + "a1";
+  return mid.length > high.length && start < high ? start : mid;
+}
+
 /**
  * A key that sorts after `low` and before `high`: the first key when both are `null`, before
  * `high` when `low` is `null`, after `low` when `high` is `null`.
@@ -91,15 +133,15 @@ export function between(low: string | null, high: string | null): string {
   if (low === null) {
     if (high === null) return FIRST;
     const whole = integer(high);
-    if (whole === SMALLEST) return whole + middle("", high.slice(whole.length));
+    if (whole === SMALLEST) return whole + fraction("", high.slice(whole.length));
     if (whole < high) return whole;
     return below(whole) ?? refused(high);
   }
   const whole = integer(low);
-  const fraction = low.slice(whole.length);
-  if (high === null) return above(whole) ?? whole + middle(fraction, undefined);
+  const tail = low.slice(whole.length);
+  if (high === null) return above(whole) ?? whole + fraction(tail, undefined);
   const upper = integer(high);
-  if (whole === upper) return whole + middle(fraction, high.slice(upper.length));
+  if (whole === upper) return whole + fraction(tail, high.slice(upper.length));
   const next = above(whole) ?? refused(low);
-  return next < high ? next : whole + middle(fraction, undefined);
+  return next < high ? next : whole + fraction(tail, undefined);
 }
