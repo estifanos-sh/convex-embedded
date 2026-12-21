@@ -533,11 +533,15 @@ pub(super) enum Act {
     /// The deployment's scheduler lags its commits, as Convex's does: each job a mutation
     /// schedules waits until the next quiet runs it.
     Lag,
+    /// The deployment's stamp moves to a contract no device of the release holds, as a release
+    /// whose wire rotates does: each device's next round trip is refused, and it resets its
+    /// contract's state, its application's rows and unsent writes kept (docs/spec/sync/reset.md).
+    Rotate,
 }
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 74;
+    pub(super) const KINDS: usize = 75;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -616,6 +620,7 @@ impl Act {
             Self::Dismiss { .. } => 71,
             Self::Mark { .. } => 72,
             Self::Hold { .. } => 73,
+            Self::Rotate => 74,
         }
     }
 }
@@ -3638,6 +3643,7 @@ impl Rooms {
                 )?;
             }
             Act::Elapse => self.world.socket.elapse()?,
+            Act::Rotate => self.world.socket.rotate()?,
             Act::Lag => {
                 self.world.socket.hold()?;
                 self.scheduler = Scheduler::Lagged;
@@ -5414,6 +5420,8 @@ impl Rooms {
             choices.push((Act::Elapse, 1));
         }
         choices.extend((self.scheduler == Scheduler::Prompt).then_some((Act::Lag, 1)));
+        // Offered unweighted: a draw never takes it, so a seed's history stays what it was.
+        choices.push((Act::Rotate, 0));
         if self.world.peers.len() == DEVICES {
             choices.push((Act::Launch, 1));
         }

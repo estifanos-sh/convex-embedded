@@ -363,6 +363,11 @@ impl Socket {
         self.exchange(r#"{"release":true}"#).map(drop)
     }
 
+    /// Moves the stamp's contract to one no device holds, so the next round trip begins a reset.
+    pub(super) fn rotate(&mut self) -> Result<(), String> {
+        self.exchange(r#"{"rotate":true}"#).map(drop)
+    }
+
     /// Moves the deployment's clock to its next scheduled job's time, running each job then due
     /// as another client's commit, which a core's session is handed by [`Self::moved`].
     pub(super) fn elapse(&mut self) -> Result<(), String> {
