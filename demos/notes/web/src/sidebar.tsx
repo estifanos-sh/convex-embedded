@@ -462,7 +462,8 @@ function SpaceMenu(props: { space: Space; onAdd: () => void; onEnd: () => void }
   const leave = useMutation(api.members.remove);
   const { member, space } = props.space;
   const owner = member.role === "owner";
-  const editable = spaceEditable(props.space, useLock());
+  const lock = useLock();
+  const editable = spaceEditable(props.space, lock);
   const end = (): void => {
     setEnding(false);
     props.onEnd();
@@ -479,12 +480,16 @@ function SpaceMenu(props: { space: Space; onAdd: () => void; onEnd: () => void }
             {editable ? <DropdownMenuItem onClick={props.onAdd}>New page</DropdownMenuItem> : null}
             <DropdownMenuItem onClick={() => shell.share(space._id)}>Share space</DropdownMenuItem>
           </DropdownMenuGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuGroup>
-            <DropdownMenuItem variant="destructive" onClick={() => setEnding(true)}>
-              {owner ? "Delete space" : "Leave space"}
-            </DropdownMenuItem>
-          </DropdownMenuGroup>
+          {lock.kind === "locked" ? null : (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuItem variant="destructive" onClick={() => setEnding(true)}>
+                  {owner ? "Delete space" : "Leave space"}
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
       <AlertDialog open={ending} onOpenChange={setEnding}>

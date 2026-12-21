@@ -292,16 +292,18 @@ struct PageLabel: View {
 }
 
 /// Delete space for its owner, Leave space for anyone else, each asked first by a dialog naming the
-/// space; set `asking` to the space to ask.
+/// space; set `asking` to the space to ask. A locked device says why it can't instead, since its
+/// delete and leave are refused (docs/spec/sync/keys.yaml, Approved, Trusted).
 struct EndingSpace: ViewModifier {
   let workspace: Workspace
   @Binding var asking: SpaceModel?
 
   func body(content: Content) -> some View {
     let owner = asking?.role == .owner
+    let locked = workspace.lock == .locked
     content.confirmationDialog(
       owner ? "Delete \(asking?.name ?? "")?" : "Leave \(asking?.name ?? "")?",
-      isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
+      isPresented: Binding(get: { asking != nil && !locked }, set: { if !$0 { asking = nil } }),
       titleVisibility: .visible, presenting: asking
     ) { space in
       Button(owner ? "Delete space" : "Leave space", role: .destructive) { Task { await workspace.end(space) } }
@@ -310,6 +312,14 @@ struct EndingSpace: ViewModifier {
         owner
           ? "Its pages, comments and files are deleted for everyone in it, right away. This can't be undone."
           : "Its pages leave your devices, and you stop getting its changes. An owner can invite you back.")
+    }
+    .alert(
+      owner ? "This space can't be deleted here" : "This space can't be left here",
+      isPresented: Binding(get: { asking != nil && locked }, set: { if !$0 { asking = nil } })
+    ) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      Text("Add this device from one of your devices to change \(asking?.name ?? "this space") here.")
     }
   }
 }

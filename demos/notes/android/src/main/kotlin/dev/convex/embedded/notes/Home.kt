@@ -573,7 +573,7 @@ fun SpaceScreen(workspace: Workspace, id: SpaceId) {
                     IconButton(onClick = { workspace.openOverlay(WorkspaceOverlay.ShareSpace(id)) }) {
                         Glyph(Icon.shared, description = "Members")
                     }
-                    if (owner) {
+                    if (owner && editor) {
                         Box {
                             IconButton(onClick = { moreOpen = true }) {
                                 Glyph(Icon.more, description = "More")
