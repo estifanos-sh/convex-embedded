@@ -20,9 +20,14 @@ export class Web {
     this.server = server;
   }
 
-  /** Builds the web demo against `url` and serves it on `port`. */
-  static async open(root: string, url: string, key: string, port: number): Promise<Web> {
-    const web = join(root, "demos/notes/web");
+  /** Builds the web app in `web` (the notes demo's) against `url` and serves it on `port`. */
+  static async open(
+    root: string,
+    url: string,
+    key: string,
+    port: number,
+    web = join(root, "demos/notes/web"),
+  ): Promise<Web> {
     const vp = join(root, "node_modules/.bin/vp");
     const env = { ...process.env, VITE_CONVEX_URL: url, CONVEX_EMBEDDED_SIGNING_KEY_FILE: key };
     // The build bakes the deployment's URL in; a build for this URL already in `dist` is kept.
@@ -42,7 +47,7 @@ export class Web {
         if (chunk.toString().includes(String(port))) resolve();
       });
     });
-    const page = new Web(`http://localhost:${port}`, `scale-${process.pid}`, server);
+    const page = new Web(`http://localhost:${port}`, `scale-${process.pid}-${port}`, server);
     await page.cli("set", "viewport", "1280", "800");
     return page;
   }
@@ -174,6 +179,26 @@ export const PAGED = (
     requestAnimationFrame(check);
   };
   next();
+})`;
+
+/**
+ * Waits from navigation until the count `rows` reaches `want` and `listed` holds, in one frame loop
+ * so each is timed when it first holds: the ms since navigation of each.
+ */
+export const FIRST = (
+  rows: string,
+  want: number,
+  listed: string,
+): string => `new Promise((resolve) => {
+  let shown;
+  let spaces;
+  const check = () => {
+    if (shown === undefined && ${rows} >= ${want}) shown = performance.now();
+    if (spaces === undefined && ${listed}) spaces = performance.now();
+    if (shown !== undefined && spaces !== undefined) resolve({ rows: shown, spaces });
+    else requestAnimationFrame(check);
+  };
+  check();
 })`;
 
 export const MUTATIONS = (condition: string): string => `new Promise((resolve) => {

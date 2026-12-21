@@ -56,7 +56,7 @@ import { exec } from "./scale/exec.ts";
 import { Passkey, type Tokens } from "./scale/passkey.ts";
 import { Functions, type Window } from "./runner/functions.ts";
 import { PAGE } from "../../../demos/notes/lib/workspace.ts";
-import { MUTATIONS, PAGED, SCROLL, Web } from "./scale/web.ts";
+import { FIRST, MUTATIONS, PAGED, SCROLL, Web } from "./scale/web.ts";
 import { record, text } from "../src/lib/record.ts";
 import { Split } from "./scale/split.ts";
 
@@ -2050,7 +2050,9 @@ const devicesAxis = async (size: number): Promise<void> => {
 };
 
 /** The browser, signed in as a user of its own whose first device it is, and that user's calls. */
-let browsing: { web: Web; hosted: Hosted } | undefined;
+let browsing: { web: Web; hosted: Hosted; passkey: Passkey } | undefined;
+/** The plain control page (`scale/plain`), opened once the first space is measured. */
+let plainWeb: Web | undefined;
 
 /** The web list's rows and its scroller (`web/src/page.tsx`, `SpaceView`). */
 const ROWS = `(document.querySelector(".max-w-3xl.flex-col")?.children.length ?? 0)`;
@@ -2058,73 +2060,36 @@ const SCROLLER = `document.querySelector(".max-w-3xl.flex-col").parentElement`;
 const SIDEBAR = `document.querySelector('[data-sidebar="content"]')`;
 
 /**
- * One space of `size` pages in the web demo: its list shown on a reload, paged by scrolling to its
- * end, scrolled top to bottom and back (the list and the sidebar's tree), a remote retitle
- * landing, and New page pressed.
+ * A list as `page` shows it: scrolled to its end page by page, each next page's rows timed, then
+ * each of `scrollers` scrolled top to bottom and back, every frame timed; `who` heads each row.
  */
-const webAxis = async (size: number): Promise<void> => {
-  if (browsing === undefined) {
-    const web = await Web.open(ROOT, backend.url, keyFile, 5173);
-    const signed = await new Passkey(join(scratch, "web.passkey"), ORIGIN).signIn(
-      backend.url,
-      "web",
-    );
-    await web.signIn(backend.url, signed.access, signed.refresh);
-    await web.until(`document.body.innerText.includes("New space")`, 60_000);
-    browsing = { web, hosted: new Hosted(signed) };
-  }
-  const { web, hosted: writer } = browsing;
-  const name = `Web ${size}`;
-  await web.cli("find", "role", "button", "click", "--name", "New space");
-  await web.cli("fill", "#space-name", name);
-  await web.cli("find", "role", "button", "click", "--name", "Create space");
-  let id: string | undefined;
-  while (id === undefined) {
-    id = await named(writer, name).catch(() => undefined);
-    if (id === undefined) await new Promise((resolve) => setTimeout(resolve, 200));
-  }
-  await rooted(id, "keyless");
-  const seeded = await timed(`web ${size} seed`, () => seedPages(id, size, 0, writer));
-  if (seeded.refused !== undefined) console.log(`web ${size}: refused at ${seeded.refused}`);
-  const rows = seeded.ids.length;
-  const route = `#/space/${encodeURIComponent(id)}`;
-  // Each load is a reload of a tab that holds the space: a warm store, as a person's open laptop.
-  const shown: number[] = [];
-  for (let at = 0; at < 5; at++) {
-    await web.cli("open", `${web.origin}/${route}`);
-    await web.cli("reload");
-    shown.push(await web.until(`${ROWS} >= ${Math.min(rows, PAGE)}`));
-  }
-  report({
-    axis: "web",
-    size,
-    operation: "reload: every row of the space list rendered (ms since navigation)",
-    ms: spread(shown),
-  });
+const scrolling = async (
+  page: Web,
+  size: number,
+  rows: number,
+  who: string,
+  scrollers: readonly (readonly [string, string])[],
+): Promise<void> => {
   const pages = Math.min(5, Math.ceil(rows / PAGE) - 1);
-  const paged = await web.eval<{ ms: number[]; rows: number }>(PAGED(SCROLLER, ROWS, pages));
+  const paged = await page.eval<{ ms: number[]; rows: number }>(PAGED(SCROLLER, ROWS, pages));
   report({
     axis: "web",
     size,
-    operation: `scroll to the list's end: next ${PAGE} rows rendered`,
+    operation: `${who}scroll to the list's end: next ${PAGE} rows rendered`,
     ms: spread(paged.ms),
     counted: { pages: paged.ms.length, rows: paged.rows },
   });
-  for (const [what, scroller, step] of [
-    ["list", SCROLLER, 600],
-    ["sidebar", SIDEBAR, 600],
-  ] as const) {
-    const scrolled = await web.eval<{
+  for (const [what, scroller] of scrollers) {
+    const scrolled = await page.eval<{
       frames: number[];
       long: number[];
-      height: number;
       nodes: number;
       heap: number;
-    }>(SCROLL(scroller, step));
+    }>(SCROLL(scroller, 600));
     report({
       axis: "web",
       size,
-      operation: `scroll the ${what} top to bottom and back: frame ms`,
+      operation: `${who}scroll the ${what} top to bottom and back: frame ms`,
       ms: spread(scrolled.frames),
       counted: {
         frames: scrolled.frames.length,
@@ -2136,6 +2101,82 @@ const webAxis = async (size: number): Promise<void> => {
       },
     });
   }
+};
+
+/**
+ * One space of `size` pages in the web demo: its list shown on a reload, paged by scrolling to its
+ * end, scrolled top to bottom and back (the list and the sidebar's tree), a remote retitle
+ * landing, and New page pressed.
+ */
+const webAxis = async (size: number): Promise<void> => {
+  if (browsing === undefined) {
+    const web = await Web.open(ROOT, backend.url, keyFile, 5173);
+    const passkey = new Passkey(join(scratch, "web.passkey"), ORIGIN);
+    const signed = await passkey.signIn(backend.url, "web");
+    await web.signIn(backend.url, signed.access, signed.refresh);
+    await web.until(`document.body.innerText.includes("New space")`, 60_000);
+    // Its own session: Convex Auth spends a refresh token once, and the page refreshes its own.
+    browsing = { web, hosted: new Hosted(await passkey.signIn(backend.url, "web")), passkey };
+  }
+  const { web, hosted: writer } = browsing;
+  const name = `Web ${size}`;
+  await web.cli("open", `${web.origin}/`);
+  await web.until(`document.body.innerText.includes("New space")`);
+  await web.cli("find", "role", "button", "click", "--name", "New space");
+  await web.cli("fill", "#space-name", name);
+  await web.cli("find", "role", "button", "click", "--name", "Create space");
+  let id: string | undefined;
+  while (id === undefined) {
+    id = await named(writer, name).catch(() => undefined);
+    if (id === undefined) await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  await rooted(id, "keyless");
+  const filled = values.bulk ? Math.max(0, size - SAMPLES) : 0;
+  // `PLAIN_HELD=1`: plain Convex holds the same list through the fill, as the demo's tab does.
+  if (process.env.PLAIN_HELD === "1") {
+    const plain = await plainOpen(browsing.passkey);
+    await plain.cli(
+      "open",
+      `${plain.origin}/?convex=${encodeURIComponent(backend.url)}#/space/${encodeURIComponent(id)}`,
+    );
+    await plain.cli("reload");
+  }
+  await timed(`web ${size} fill`, () => fill(id, filled));
+  const seeded = await timed(`web ${size} seed`, () =>
+    seedPages(id, size - filled, filled, writer),
+  );
+  if (seeded.refused !== undefined) console.log(`web ${size}: refused at ${seeded.refused}`);
+  const rows = filled + seeded.ids.length;
+  const route = `#/space/${encodeURIComponent(id)}`;
+  // Each load is a reload of a tab that holds the space: a warm store, as a person's open laptop.
+  const shown: number[] = [];
+  const listed: number[] = [];
+  for (let at = 0; at < 5; at++) {
+    await web.cli("open", `${web.origin}/${route}`);
+    await web.cli("reload");
+    const first = await web.eval<{ rows: number; spaces: number }>(
+      FIRST(ROWS, Math.min(rows, PAGE), `${SIDEBAR}?.innerText.includes(${JSON.stringify(name)})`),
+    );
+    shown.push(first.rows);
+    listed.push(first.spaces);
+  }
+  report({
+    axis: "web",
+    size,
+    operation: "reload: every row of the space list rendered (ms since navigation)",
+    ms: spread(shown),
+  });
+  report({
+    axis: "web",
+    size,
+    operation: "reload: the sidebar's spaces list shows the space (ms since navigation)",
+    ms: spread(listed),
+  });
+  await scrolling(web, size, rows, "", [
+    ["list", SCROLLER],
+    ["sidebar", SIDEBAR],
+  ]);
+  await plainList(size, route, rows);
   const remote: number[] = [];
   const records: number[] = [];
   await timed(`web ${size} remote`, async () => {
@@ -2148,7 +2189,7 @@ const webAxis = async (size: number): Promise<void> => {
       const began = performance.now();
       await writer.mutation("pages:editTitle", {
         space: id,
-        id: seeded.ids[(at * 7919) % rows] ?? "",
+        id: seeded.ids[(at * 7919) % seeded.ids.length] ?? "",
         title: needle,
       });
       const seen = await watching;
@@ -2167,6 +2208,7 @@ const webAxis = async (size: number): Promise<void> => {
     `web ${size} remote`,
     SAMPLES,
   );
+  if (process.env.WEB_LISTS === "1") return;
   const created: number[] = [];
   await timed(`web ${size} create`, async () => {
     for (let at = 0; at < Math.min(SAMPLES, 20); at++) {
@@ -2214,6 +2256,43 @@ const webAxis = async (size: number): Promise<void> => {
     operation: "tab memory",
     counted: { heapMiB: Math.round(heap.heap / 2 ** 20), domNodes: heap.nodes },
   });
+};
+
+/**
+ * Plain Convex beside the web demo's list: the same space's pages through `plain:list` and
+ * Convex's own `usePaginatedQuery` (`scale/plain`), shown on a reload, paged and scrolled as the
+ * demo's list is.
+ */
+/** The plain page, signed in afresh: it holds its token and never refreshes it. */
+const plainOpen = async (passkey: Passkey): Promise<Web> => {
+  plainWeb ??= await Web.open(
+    ROOT,
+    backend.url,
+    keyFile,
+    5174,
+    join(ROOT, "packages/embedded/bench/scale/plain"),
+  );
+  const signed = await passkey.signIn(backend.url, "web");
+  await plainWeb.signIn(backend.url, signed.access, signed.refresh);
+  return plainWeb;
+};
+
+const plainList = async (size: number, route: string, rows: number): Promise<void> => {
+  if (browsing === undefined) return;
+  const plain = await plainOpen(browsing.passkey);
+  const shown: number[] = [];
+  for (let at = 0; at < 5; at++) {
+    await plain.cli("open", `${plain.origin}/?convex=${encodeURIComponent(backend.url)}${route}`);
+    await plain.cli("reload");
+    shown.push(await plain.until(`${ROWS} >= ${Math.min(rows, PAGE)}`));
+  }
+  report({
+    axis: "web",
+    size,
+    operation: "plain: reload, every row of the list rendered (ms since navigation)",
+    ms: spread(shown),
+  });
+  await scrolling(plain, size, rows, "plain: ", [["list", SCROLLER]]);
 };
 
 /**
