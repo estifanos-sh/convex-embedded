@@ -426,6 +426,11 @@ impl Outbox {
         self.tracked.insert(call, Tracked::Reparked(durable));
     }
 
+    /// docs/spec/storage/outbox.md, Parked; docs/spec/mutations/online.yaml, Offline
+    pub(crate) fn reparks(&self, call: u32) -> bool {
+        matches!(self.tracked.get(&call), Some(Tracked::Reparked(_)))
+    }
+
     /// docs/spec/storage/outbox.md, Parked
     pub(crate) fn waited(&self, call: u32) -> Option<&str> {
         match self.tracked.get(&call)? {

@@ -482,7 +482,13 @@ fn coded(
                 out.str(&receipt.mutation);
                 receipt.result.write(out);
             }
-            Outcome::Parked => out.u64(4),
+            Outcome::Parked(receipt) => {
+                out.u64(if receipt.is_some() { 5 } else { 4 });
+                if let Some((mutation, owner)) = receipt {
+                    out.str(mutation);
+                    out.str(owner);
+                }
+            }
             Outcome::Forwarded(forward) => {
                 out.u64(if forward.receipt.is_some() { 3 } else { 2 });
                 out.raw(&forward.replica);
@@ -594,14 +600,15 @@ impl Called {
                 patches.push(Some(Patch { key, unset }));
             }
         }
-        let outcome = match input.tag(5)? {
+        let outcome = match input.tag(6)? {
             0 => Outcome::Run,
             1 => Outcome::Answered(Receipt {
                 owner: input.str()?,
                 mutation: input.str()?,
                 result: Value::read(input)?,
             }),
-            4 => Outcome::Parked,
+            4 => Outcome::Parked(None),
+            5 => Outcome::Parked(Some((input.str()?, input.str()?))),
             kept => Outcome::Forwarded(Forward {
                 replica: input.array()?,
                 receipt: if kept == 3 {
@@ -5201,8 +5208,8 @@ pub enum Outcome {
     Answered(Receipt),
     /// docs/spec/storage/outbox.md, Forwarded
     Forwarded(Forward),
-    /// docs/spec/storage/outbox.md, Parked
-    Parked,
+    /// docs/spec/storage/outbox.md, Parked; docs/spec/runtime/tabs.yaml, Receipt
+    Parked(Option<(String, String)>),
 }
 
 /// docs/spec/storage/outbox.md, Forwarded; docs/spec/mutations/online.yaml, Offline

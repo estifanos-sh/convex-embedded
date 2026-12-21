@@ -183,8 +183,10 @@ impl Core {
                 .map(|settled| &settled.ran);
             let loading = ran.and_then(|ran| ran.loading.as_ref());
             let parks = loading.is_some_and(|loading| self.waits() && self.calls.parks(loading));
-            let waited =
-                self.outbox.waited(call).is_some() && self.terminal().is_none() && !self.reaches();
+            let waited = self.outbox.waited(call).is_some()
+                && self.terminal().is_none()
+                && (self.configured() || self.outbox.reparks(call))
+                && !self.reaches();
             if parks || waited && ran.is_some_and(unheld) {
                 if parks && matches!(loading, Some(crate::handlers::Unready::Unmapped(_))) {
                     self.hosted.stir();
@@ -221,9 +223,11 @@ impl Core {
                 .and_then(|handlers| handlers.push(&request.name))
             && let Ok(args @ Value::Object(_)) = Value::decode(&request.args)
         {
-            if let Err(error) =
-                self.stored(&mut |step| step.outbox().wait(&durable, (&request.name, &args)))
-            {
+            let receipt = request.replay.as_ref().map(crate::hosted::kept);
+            if let Err(error) = self.stored(&mut |step| {
+                step.outbox()
+                    .wait(&durable, (&request.name, &args), receipt.clone())
+            }) {
                 return self.unstored(call, error);
             }
             self.outbox.laid(call, durable);
@@ -440,10 +444,18 @@ impl Core {
         };
         let token = self.session_token.clone().filter(|_| identity.is_some());
         let push = if request.kind == CallKind::Mutation && request.job.is_none() {
-            handlers.push(&request.name).map(|(minted, push)| {
-                let durable = self.outbox.waited(call).map_or(minted, str::to_owned);
-                (durable, push)
-            })
+            handlers
+                .push(&request.name)
+                .map(|(minted, push)| match self.outbox.waited(call) {
+                    Some(waited) => (
+                        waited.to_owned(),
+                        Push {
+                            parked: true,
+                            ..push
+                        },
+                    ),
+                    None => (minted, push),
+                })
         } else {
             None
         };

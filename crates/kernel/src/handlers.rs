@@ -103,6 +103,8 @@ pub(crate) struct Push {
     pub(crate) function: String,
     pub(crate) schema_hash: String,
     pub(crate) module_graph_hash: String,
+    /// docs/spec/storage/outbox.md, Parked
+    pub(crate) parked: bool,
 }
 
 /// docs/spec/runtime/kernel.yaml, Validated
@@ -783,6 +785,7 @@ impl Handlers {
                 function: name.to_owned(),
                 schema_hash: self.schema_hash.clone(),
                 module_graph_hash: self.module_graph_hash.clone(),
+                parked: false,
             },
         ))
     }
@@ -1203,6 +1206,7 @@ impl Handlers {
                     module_graph_hash: push.module_graph_hash.clone(),
                     handed: call.options.handed,
                     declared: merged.to_vec(),
+                    parked: push.parked,
                 }),
             })
             .map_err(authored)?;
@@ -2342,6 +2346,7 @@ impl Handlers {
                     function: name.clone(),
                     schema_hash: self.schema_hash.clone(),
                     module_graph_hash: self.module_graph_hash.clone(),
+                    parked: false,
                 },
             ));
         }

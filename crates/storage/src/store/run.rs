@@ -707,6 +707,7 @@ impl Run {
             reads: Vec::new(),
             written: crate::types::Writes::default(),
             sealed,
+            parked: push.parked,
         })
     }
 }

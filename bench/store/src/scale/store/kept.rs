@@ -320,6 +320,7 @@ fn pushed(store: &EmbeddedStore, id: &str, held: usize, body: &Value) -> Result<
             module_graph_hash: "0".repeat(64),
             handed: None,
             declared: Vec::new(),
+            parked: false,
         }),
     })?;
     for at in 0..held {

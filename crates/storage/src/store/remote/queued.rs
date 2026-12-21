@@ -50,6 +50,7 @@ impl Txn<'_> {
             reads,
             written,
             sealed,
+            parked,
             ..
         } = push;
         if record.mutation_id != mutation_id {
@@ -63,6 +64,11 @@ impl Txn<'_> {
         let _origin = crate::Phase::enter("origin");
         #[cfg(feature = "counters")]
         let hold = crate::Phase::enter("hold");
+        // docs/spec/storage/outbox.md, Parked
+        if parked {
+            self.driver
+                .outbox_stage(crate::outbox::Frame::Settled(mutation_id.to_owned()))?;
+        }
         let bases = self.queued_hold(&mut record)?;
         #[cfg(feature = "counters")]
         drop(hold);
@@ -73,9 +79,10 @@ impl Txn<'_> {
                 self.driver.outbox_stage(frame)?;
             }
         }
-        if !self
-            .driver
-            .outbox_read(&mut |outbox| outbox.carrying(mutation_id))
+        if parked
+            || !self
+                .driver
+                .outbox_read(&mut |outbox| outbox.carrying(mutation_id))
         {
             self.driver
                 .outbox_stage(self.carried(&record, mutation, true)?)?;

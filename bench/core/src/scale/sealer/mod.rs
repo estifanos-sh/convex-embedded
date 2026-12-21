@@ -795,6 +795,7 @@ fn queue(
             module_graph_hash: "0".repeat(64),
             handed: None,
             declared: Vec::new(),
+            parked: false,
         }),
     })?;
     member_write(store, row)?;

@@ -312,6 +312,8 @@ impl Core {
     pub(crate) fn stop(&mut self, call: u32) {
         self.replication.options = None;
         self.hosted.stir();
+        // docs/spec/runtime/kernel.yaml, Loaded
+        self.calls.landed();
         match &self.client {
             ClientState::Active(_) => self.stop_client(Caller::Host(call)),
             ClientState::Idle(_) => {
@@ -326,6 +328,8 @@ impl Core {
         self.journal.stopped();
         self.replication.options = None;
         self.hosted.stir();
+        // docs/spec/runtime/kernel.yaml, Loaded
+        self.calls.landed();
         self.restart();
     }
 
@@ -736,6 +740,8 @@ impl Core {
         });
         self.replication.terminal = Some(failure);
         self.hosted.refused();
+        // docs/spec/runtime/kernel.yaml, Loaded
+        self.calls.landed();
         self.restart();
     }
 

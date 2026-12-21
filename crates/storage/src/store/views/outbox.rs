@@ -184,10 +184,15 @@ impl Outbox<'_> {
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
-    pub fn wait(&self, mutation_id: &str, call: (&str, &Value)) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| txn.forward_queue(mutation_id, call, &crate::outbox::Outcome::Parked))
-        })
+    pub fn wait(
+        &self,
+        mutation_id: &str,
+        call: (&str, &Value),
+        receipt: Option<(String, String)>,
+    ) -> Result<(), StorageError> {
+        let parked = crate::outbox::Outcome::Parked(receipt);
+        self.store
+            .read(|txn| txn.atomic(|| txn.forward_queue(mutation_id, call, &parked)))
     }
 
     /// docs/spec/storage/outbox.md, Forwarded
@@ -276,7 +281,7 @@ impl Outbox<'_> {
                             continue;
                         };
                         match call.outcome {
-                            Outcome::Parked => requeued.loading.push(call),
+                            Outcome::Parked(_) => requeued.loading.push(call),
                             _ => requeued.replays.push(call),
                         }
                     }
@@ -347,7 +352,7 @@ impl Outbox<'_> {
                         Outcome::Answered(receipt) => {
                             Some((receipt.owner.clone(), receipt.mutation.clone()))
                         }
-                        Outcome::Run | Outcome::Forwarded(_) | Outcome::Parked => None,
+                        Outcome::Run | Outcome::Forwarded(_) | Outcome::Parked(_) => None,
                     },
                 };
                 #[cfg(not(feature = "counters"))]
@@ -414,6 +419,7 @@ impl Outbox<'_> {
                         reads: Vec::new(),
                         written,
                         sealed: Vec::new(),
+                        parked: false,
                     }),
                     changes: CommitChanges::Omit,
                     commit_ts: false,

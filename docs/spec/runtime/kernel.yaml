@@ -181,8 +181,11 @@ Loaded:
     it in the outbox (storage/outbox.md, Parked), a close or relaunch keeps it, and an open puts it
     back to wait as it waited, ahead of the calls made since. Once laid it waits on every refusal
     `EMBEDDED_UNHELD` until it runs, not only on an unreached field, while replication has not
-    ended for good, for its call was made where the deployment could answer and a relaunch moves
-    no fact it waits on; its run, throw or refusal settles it once. A reset's reopen carries the
+    ended for good and, for a call of this session, stays configured, for its call was made where
+    the deployment could answer and a relaunch moves no fact it waits on: a relaunched one waits for
+    the host to configure its deployment as a relaunched forwarded call does (mutations/online.yaml,
+    Offline). A stop or an end judges it again, and its refusal then settles it. Its run, throw or
+    refusal settles it once. A reset's reopen carries the
     calls not yet run in arrival order and those mutations in their place among the device's pushes
     (sync/reset.md, Carried).
   from:

@@ -45,6 +45,18 @@ pub(crate) fn mutate(
     rows: usize,
     insert: bool,
 ) -> Result<i64, StorageError> {
+    pushed(store, mutation, rows, insert, false)
+}
+
+/// [`mutate`], `parked` where the mutation runs a call laid waiting under its id
+/// (docs/spec/storage/outbox.md, Parked).
+pub(crate) fn pushed(
+    store: &EmbeddedStore,
+    mutation: &str,
+    rows: usize,
+    insert: bool,
+    parked: bool,
+) -> Result<i64, StorageError> {
     store.run().start(RunStart {
         device: false,
         args: Some(Value::Object(Object::new())),
@@ -57,6 +69,7 @@ pub(crate) fn mutate(
             module_graph_hash: "0".repeat(64),
             handed: None,
             declared: Vec::new(),
+            parked,
         }),
     })?;
     for at in 0..rows {

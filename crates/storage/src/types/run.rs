@@ -27,6 +27,8 @@ pub struct RunPush {
     /// docs/spec/fields/base.yaml, Device
     pub handed: Option<u64>,
     pub declared: Vec<(String, String)>,
+    /// docs/spec/storage/outbox.md, Parked
+    pub parked: bool,
 }
 
 #[derive(Debug, Clone)]

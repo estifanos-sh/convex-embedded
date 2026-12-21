@@ -259,8 +259,15 @@ impl Core {
     fn reload(&mut self, loading: Vec<Carried>) {
         let mut reloaded = Vec::with_capacity(loading.len());
         for carried in loading {
+            // docs/spec/runtime/tabs.yaml, Receipt
+            let storage::Outcome::Parked(receipt) = carried.outcome else {
+                continue;
+            };
             let call = self.hosted.relaunched();
             self.outbox.relaid(call, carried.id);
+            if let Some(receipt) = &receipt {
+                self.scope.relaunched(call, receipt.clone());
+            }
             reloaded.push((
                 call,
                 binding::CallRequest {
@@ -269,7 +276,11 @@ impl Core {
                     args: carried.args.encode(),
                     stand: binding::Stand::Any,
                     internal: false,
-                    replay: None,
+                    replay: receipt.map(|(mutation_id, owner)| binding::Replay {
+                        mutation_id,
+                        owner,
+                        carried: true,
+                    }),
                     job: None,
                     landed: None,
                 },

@@ -87,6 +87,7 @@ fn record(store: &EmbeddedStore, at: usize) -> Result<(), StorageError> {
             module_graph_hash: "0".repeat(64),
             handed: None,
             declared: Vec::new(),
+            parked: false,
         }),
     })?;
     let mut row = Object::new();

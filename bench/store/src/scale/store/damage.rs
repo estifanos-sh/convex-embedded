@@ -24,6 +24,7 @@ pub fn put(store: &EmbeddedStore, mutation: &str, at: usize) -> Result<i64, Stor
             module_graph_hash: "0".repeat(64),
             handed: None,
             declared: Vec::new(),
+            parked: false,
         }),
     })?;
     let write = RunWrite::Insert {
@@ -127,6 +128,7 @@ fn removed(store: &EmbeddedStore, mutation: &str, at: usize) -> Result<i64, Stor
             module_graph_hash: "0".repeat(64),
             handed: None,
             declared: Vec::new(),
+            parked: false,
         }),
     })?;
     let write = RunWrite::Delete {
@@ -301,6 +303,58 @@ pub fn stranded(dir: &Path, held: usize) -> Result<u64, StorageError> {
     store.close()?;
     drop(store);
     requeued(&reopen(&copy, false)?)
+}
+
+/// docs/spec/storage/outbox.md, Parked: `held` rows applied, then a call laid waiting, its index
+/// `resident` or released as a carry's landing releases it, and the call's run patching every
+/// row; an emptied reopen carries the run (its images, and no waiting call) and never the call it
+/// replaced.
+pub fn parked(dir: &Path, held: usize, resident: bool) -> Result<(u64, u64), StorageError> {
+    let name = format!("scale-parked-{held}-{resident}");
+    let (path, store, seqs) = unanswered(dir, &name, held)?;
+    for (at, seq) in seqs.into_iter().enumerate() {
+        settle(
+            &store,
+            &format!("held{at}"),
+            seq,
+            RemoteSettlementOutcome::Applied {
+                ids: vec![RemoteIdMap {
+                    table: NOTES.to_owned(),
+                    server_document_id: super::convex_id(at),
+                    local_document_id: note(at),
+                }],
+                dropped: Vec::new(),
+                schedules: Vec::new(),
+                projections: Vec::new(),
+                revisions: std::sync::Arc::from(Vec::new()),
+                committed_at: Some(1),
+            },
+        )?;
+    }
+    let args = Value::Object(Object::new());
+    store.outbox().wait("parked", ("notes:put", &args), None)?;
+    if resident {
+        store.outbox().carry(&[])?;
+    }
+    super::notes::pushed(&store, "parked", held, false, true)?;
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&notes())?;
+    let carried = store.outbox().carry(&[])?;
+    store.close()?;
+    let images = carried
+        .replays
+        .iter()
+        .filter(|call| call.id == "parked")
+        .map(|call| call.images.len() as u64)
+        .sum();
+    let waiting = carried
+        .loading
+        .iter()
+        .filter(|call| call.id == "parked")
+        .count() as u64;
+    Ok((images, waiting))
 }
 
 /// docs/spec/storage/outbox.md, Stale

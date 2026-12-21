@@ -37,6 +37,7 @@ fn queued(store: &EmbeddedStore, rows: usize) -> Result<(), storage::StorageErro
             module_graph_hash: "0".repeat(64),
             handed: None,
             declared: Vec::new(),
+            parked: false,
         }),
     })?;
     let mut row = Object::new();

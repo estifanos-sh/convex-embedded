@@ -108,6 +108,8 @@ pub struct CommitPush {
     pub(crate) written: Writes,
     /// docs/spec/fields/sealed.yaml, Image
     pub(crate) sealed: Vec<SealedImage>,
+    /// docs/spec/storage/outbox.md, Parked
+    pub(crate) parked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -73,13 +73,16 @@ states.
 
 A replicated mutation that waits to run on its device (runtime/kernel.yaml, Loaded) is a call in
 the outbox: the transaction that parks it lays its call under a mutation id of its own, marked
-waiting (Coded), in the order the calls arrived. Its run is that mutation id's: the commit of the
-run queues its push under it, which marks the call run in the same transaction, so an open finds a
-waiting call only where no push of it is queued; a run that throws or is refused settles the call,
-and one the deployment decides lays it forwarded in the transaction that settles it. An open puts
-every waiting call of its partition back, ahead of the calls made since, to wait as it waited; a
-close answers its caller and keeps it, and with no caller left its answer goes where a relaunched
-forwarded call's does (mutations/online.yaml, Offline).
+waiting with its client's receipt key (Coded), in the order the calls arrived. Its run is that
+mutation id's: the run names the waiting call it runs, so its commit reads no index of the outbox
+to find it, and that commit queues its push under the id and, in the same transaction, settles the
+waiting call before it lays any base, then lays the run's call whole under the same id, its
+inserts, images and receipt (Call), so an emptying carries the run and never runs it again; a run that throws or is
+refused settles the call, and one the deployment decides lays it forwarded in the transaction that
+settles it. An open puts every waiting call of its partition back, ahead of the calls made since,
+to wait as it waited, its receipt key claimed as a running call's (runtime/tabs.yaml, Receipt) so
+its client's replay joins it; a close answers its caller and keeps it, and with no caller left its
+answer goes where a relaunched forwarded call's does (mutations/online.yaml, Offline).
 
 ## Files
 
@@ -100,7 +103,7 @@ the flash or of a 16 KiB kernel's cache holds both.
 | Bytes | Header field                                                                                                          |
 | ----- | --------------------------------------------------------------------------------------------------------------------- |
 | 0–7   | `CEOUTBOX`                                                                                                            |
-| 8     | the format, `0x0C`                                                                                                    |
+| 8     | the format, `0x0D`                                                                                                    |
 | 9     | `0x01` when the other file of calls is left (Left), `0x00` otherwise                                                  |
 | 10    | `0x01` when the outbox was shut (closed with its last sync landed), `0x00` otherwise                                  |
 | 11    | zero                                                                                                                  |
@@ -115,8 +118,8 @@ the flash or of a 16 KiB kernel's cache holds both.
 
 Each payload is sealed (Frame), so no two lays of one epoch mix and the region's checksum confirms
 no guess of a payload without the key. A header copy is valid when its magic and the checksum of
-its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x0C` and its tag holds. A file
-of calls is of another format when a copy of its header is valid and its byte 8 is not `0x0C`,
+its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x0D` and its tag holds. A file
+of calls is of another format when a copy of its header is valid and its byte 8 is not `0x0D`,
 whatever the other copy holds: copies that disagree on the format are never read as the one either
 names, and this version reads none of such a file (Frozen).
 This section, Frame, Records and Items are format 13's whole layout. The kept set's records in a
@@ -179,8 +182,9 @@ the fields its write set as a value, and the count and names of the fields its w
 its write changed against the newest base of its partition, table and key laid before it (Base);
 then its outcome, one tag: `0` for a call its device ran, `1` with the receipt's client, its
 mutation id and its result as a value (Call), for a call the deployment decides `2` with the 16
-bytes of its replica, or `3` with them and its receipt's mutation id and client (Forwarded), or `4`
-for a call that waits to run on its device (Parked). An
+bytes of its replica, or `3` with them and its receipt's mutation id and client (Forwarded), and
+for a call that waits to run on its device `4`, or `5` with its receipt's mutation id and client
+(Parked). An
 image of a row the call inserts, or of a row the store holds no base of, is whole; any other is
 `2`, so k writes of one d-byte row hold its d bytes once and each write what it changed. A
 compaction or a rejoin lays every live call coded; one no rename reaches is copied as it lies.

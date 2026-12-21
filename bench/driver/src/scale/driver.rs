@@ -346,6 +346,7 @@ pub fn inserting(
             module_graph_hash: "0".repeat(64),
             handed: None,
             declared: Vec::new(),
+            parked: false,
         }),
     })?;
     let mut row = Object::new();
@@ -461,6 +462,7 @@ fn queued(store: &EmbeddedStore, n: usize, args: usize, row: usize) -> Result<()
                     module_graph_hash: "0".repeat(64),
                     handed: None,
                     declared: Vec::new(),
+                    parked: false,
                 }),
             })?;
             let table = "notes";
@@ -4117,6 +4119,7 @@ fn places(dir: &Path, n: usize) -> Result<u64, String> {
                 module_graph_hash: "0".repeat(64),
                 handed: None,
                 declared: Vec::new(),
+                parked: false,
             }),
         })?;
         let mut checkpoints = Vec::with_capacity(n);

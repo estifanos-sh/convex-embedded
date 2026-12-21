@@ -55,6 +55,7 @@ fn inserted(
             module_graph_hash: "0".repeat(64),
             handed: None,
             declared: Vec::new(),
+            parked: false,
         }),
     })?;
     let mut row = value::Object::new();
