@@ -92,8 +92,9 @@ keeping only what the outbox holds, its calls and the items its commits kept (Co
 replays (storage/outbox.md, Reconcile) answers as that replay settles: as the device answered it once
 the deployment applies it, with the deployment's typed refusal once refused, and
 `EMBEDDED_COMMIT_INDETERMINATE` (Unknown) where the deployment's outcome is not known here or the
-instance closes first; any other, a row write or a commit that queued no push, answers
-`EMBEDDED_COMMIT_INDETERMINATE`. A failed reopen, after which no watch publishes and no store decides
+instance closes first; one that queued no push answers as it was, for every row it wrote is a local
+table's row or a revision whose item its frame carries, which the emptied store restores
+(storage/outbox.md, Kept, Restored). A failed reopen, after which no watch publishes and no store decides
 whether a commit landed, releases every held settlement, and every call waiting on a replay, with
 `EMBEDDED_COMMIT_INDETERMINATE`; a call the deployment answered answers as it did.
 

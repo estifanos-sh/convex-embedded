@@ -2660,6 +2660,33 @@
     "cause": "a page device 1 made offline in the space it joined, pushed after its co-member expelled it, is refused by the app's own pages:create (ConvexError NOT_FOUND, Principle 6) and kept as a rejected revision (Principle 5); lost counted a kept refusal only when its code began EMBEDDED_, and read it back through the app's rev:newest, which the same access check now refuses, so it counted the page lost. A kept refusal now counts whatever its code, and a page in a space its device was expelled from counts as kept, its view excused from online. The excuse stands: the create ran on the device and wrote its row, so its refusal is a revision of that row, which rev:unsaved's call revisions do not list (docs/spec/mutations/revisions.yaml, Called)"
   },
   {
+    "side": "planted",
+    "class": "written | device # local/pins:toggle: EMBEDDED_COMMIT_INDETERMINATE commit outcome is indeterminate; reopen before resolving its outcome: the store instance ended",
+    "steps": [
+      {
+        "op": "type",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "remove",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "pin",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "corrupt",
+        "at": 0
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+    "cause": "a corrupt end answered a held commit that queued no push indeterminate, though the reopen restores every row it wrote from its outbox items (docs/spec/storage/end.md, Watches; crates/kernel/src/outbox.rs, Outbox::lose)"
+  },
+  {
     "side": "oracle",
     "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no keyring a member this device trusts admitted it to of audience spaces.#",
     "steps": [

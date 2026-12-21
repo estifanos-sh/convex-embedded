@@ -993,13 +993,17 @@ impl Outbox {
         (store, broken): (&EmbeddedStore, &mut Broken),
         ended: &CoreAnswer,
     ) {
-        self.lose(ended);
+        self.lose();
         self.end_replays((store, &mut *broken), ended);
         self.owed.clear();
         self.oldest.clear();
         self.owing.clear();
         self.pushed.clear();
-        for (_, call, answer, _) in std::mem::take(&mut self.held).into_values().flatten() {
+        for (_, call, answer, on) in std::mem::take(&mut self.held).into_values().flatten() {
+            let answer = match on {
+                On::Device(None) => ended.clone(),
+                On::Device(Some(_)) | On::Deployment => answer,
+            };
             self.settle((store, &mut *broken), call, answer);
         }
     }
@@ -1021,18 +1025,16 @@ impl Outbox {
     }
 
     /// docs/spec/storage/end.md, Watches
-    pub(crate) fn lose(&mut self, ended: &CoreAnswer) {
+    pub(crate) fn lose(&mut self) {
         let mut kept = std::mem::take(&mut self.held);
         for held in kept.values_mut() {
-            for (at, call, mut answer, on) in std::mem::take(held) {
-                match &on {
-                    On::Device(Some(mutation)) if self.pushed.get(mutation) == Some(&false) => {
-                        self.pushed.remove(mutation);
-                        self.replays.insert(mutation.clone(), (call, answer));
-                        continue;
-                    }
-                    On::Device(None) => answer.clone_from(ended),
-                    On::Device(Some(_)) | On::Deployment => {}
+            for (at, call, answer, on) in std::mem::take(held) {
+                if let On::Device(Some(mutation)) = &on
+                    && self.pushed.get(mutation) == Some(&false)
+                {
+                    self.pushed.remove(mutation);
+                    self.replays.insert(mutation.clone(), (call, answer));
+                    continue;
                 }
                 held.push_back((at, call, answer, on));
             }

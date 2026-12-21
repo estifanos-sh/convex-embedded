@@ -36,8 +36,8 @@ impl Core {
         let ended = self.phase == Phase::Open && self.store.ended();
         if ended {
             if self.store.corrupt() {
-                self.release_landings(true);
-                self.outbox.lose(&failed(&indeterminate().into()));
+                self.release_landings(false);
+                self.outbox.lose();
                 self.end_instance(true);
             } else {
                 self.end_instance(false);
