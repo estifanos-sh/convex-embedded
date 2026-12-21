@@ -90,6 +90,8 @@ export class Domain {
   static readonly BASE_PAGE = new Domain("convex-embedded/ledger/base-page");
   /** An author's id. */
   static readonly AUTHOR = new Domain("convex-embedded/identity/author");
+  /** The prefix a writer mints its row ids under. */
+  static readonly ID_PREFIX = new Domain("convex-embedded/identity/id-prefix");
   /** What a device key signs for its directory row: its principal's partition key and the key. */
   static readonly DIRECTORY = new Domain("convex-embedded/sync/directory");
   /** What a device key signs for a verdict it states of a frame: the statement's bytes. */
@@ -168,6 +170,7 @@ export class Domain {
     ["RECORD_CLAIM", Domain.RECORD_CLAIM],
     ["BASE_PAGE", Domain.BASE_PAGE],
     ["AUTHOR", Domain.AUTHOR],
+    ["ID_PREFIX", Domain.ID_PREFIX],
     ["DIRECTORY", Domain.DIRECTORY],
     ["STATEMENT", Domain.STATEMENT],
     ["ROOM_RING", Domain.ROOM_RING],

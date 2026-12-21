@@ -49,6 +49,16 @@ impl Core {
         self.handlers.as_ref().map(Handlers::held)
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/ids.yaml, Prefix
+    #[cfg(feature = "counters")]
+    pub fn forge(&mut self, of: &str) {
+        if let (Some(handlers), Some(minted)) = (&mut self.handlers, value::Minted::decode(of)) {
+            let mut prefix = [0u8; 8];
+            prefix.copy_from_slice(&minted.bits[..8]);
+            handlers.forge(prefix);
+        }
+    }
+
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     pub fn store_uncache(&self) {

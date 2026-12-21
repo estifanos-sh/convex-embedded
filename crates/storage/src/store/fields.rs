@@ -399,6 +399,40 @@ impl Txn<'_> {
         Ok((replica, writer))
     }
 
+    /// docs/spec/fields/ids.yaml, Prefix
+    pub(crate) fn fields_minting(&self) -> Result<([u8; 8], u64), StorageError> {
+        let (replica, writer) = self.fields_writer()?;
+        Ok((writer.prefix(), replica.rows))
+    }
+
+    /// docs/spec/fields/ids.yaml, Prefix
+    pub(crate) fn fields_minted(&self, batch: &WriteBatch<'_>) -> Result<(), StorageError> {
+        let (mut replica, writer) = self.fields_writer()?;
+        let prefix = writer.prefix();
+        let mut rows = replica.rows;
+        let ids = batch
+            .doc_writes
+            .iter()
+            .filter(|write| write.insert)
+            .map(|write| write.id.as_str())
+            .chain(batch.id_mappings.iter().map(|map| map.local_id.as_str()))
+            .chain(batch.schedules.iter().map(|job| job.job_id.as_str()));
+        for id in ids {
+            if let Some(minted) = value::Minted::decode(id)
+                && minted.bits[..8] == prefix
+            {
+                let mut counter = [0u8; 8];
+                counter.copy_from_slice(&minted.bits[8..]);
+                rows = rows.max(u64::from_be_bytes(counter).saturating_add(1));
+            }
+        }
+        if rows == replica.rows {
+            return Ok(());
+        }
+        replica.rows = rows;
+        self.fields_replica_write(&replica)
+    }
+
     pub(crate) fn fields_kind(&self, table: &str, field: &str) -> Result<Kind, StorageError> {
         let runtime = self.store().runtime(table)?;
         runtime
@@ -4686,6 +4720,7 @@ impl Txn<'_> {
         let Some(from) = replica.writer else {
             replica.writer = Some(to);
             replica.clock = 1;
+            replica.rows = 0;
             self.fields_replica_write(&replica)?;
             return Ok(());
         };
@@ -4765,6 +4800,7 @@ impl Txn<'_> {
         }
         self.store().fields.lock().clear();
         replica.writer = Some(to);
+        replica.rows = 0;
         (replica.base, replica.next) = (replica.base + moved.unwrap_or(replica.next), next);
         replica.reclaimed = None;
         replica.from = moved;

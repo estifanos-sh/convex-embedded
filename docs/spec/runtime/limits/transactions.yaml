@@ -147,8 +147,8 @@ Replay:
     was answered. Each insert of a minted id files its `mints` page in the same transaction, and its
     `insertions` row where a collaborative value may name it (fields/lineage.yaml, Filed), so a
     replicated record lands at most what Convex's documents written leave once each insert counts
-    once, or twice into a table a collaborative value names, a page once per 32 ids, the prefix's
-    `minters` row, the receipt and the admission row; its settle reads no row the record's own run
+    once, or twice into a table a collaborative value names, a page once per 32 ids, the receipt and
+    the admission row; its settle reads no row the record's own run
     inserted and wrote no more (sync/push.yaml, Answered), and again only one a nested call
     inserted, and it reads the `mints` pages a record's inserts reach in one index range for each
     run of consecutive pages of a prefix, so an insert spends no index range of its own. A record

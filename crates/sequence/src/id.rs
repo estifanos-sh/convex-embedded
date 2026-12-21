@@ -53,6 +53,17 @@ impl Writer {
         Self(bytes)
     }
 
+    /// docs/spec/fields/ids.yaml, Prefix
+    #[must_use]
+    pub fn prefix(&self) -> [u8; 8] {
+        let mut hasher = Hasher::new(Domain::ID_PREFIX);
+        hasher.bytes(&self.0);
+        let digest = hasher.finish();
+        let mut prefix = [0u8; 8];
+        prefix.copy_from_slice(&digest[..8]);
+        prefix
+    }
+
     /// docs/spec/fields/ids.yaml, Writer
     #[must_use]
     pub const fn deployment() -> Self {

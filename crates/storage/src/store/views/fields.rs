@@ -265,6 +265,15 @@ impl Fields<'_> {
             .read(|txn| txn.atomic(|| txn.fields_seed(next, clock)))
     }
 
+    /// docs/spec/fields/ids.yaml, Prefix
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
+    )]
+    pub fn minting(&self) -> Result<([u8; 8], u64), StorageError> {
+        self.store.read(|txn| txn.fields_minting())
+    }
+
     pub fn writer(&self) -> Result<Option<Writer>, StorageError> {
         self.store.read(|txn| Ok(txn.fields_replica()?.writer))
     }

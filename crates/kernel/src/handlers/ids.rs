@@ -4,29 +4,38 @@ use rustc_hash::FxHashMap;
 use storage::StorageError;
 use value::{Minted, Value};
 
-/// docs/spec/runtime/dispatch.yaml, Prefixed
+/// docs/spec/runtime/dispatch.yaml, Prefixed; docs/spec/fields/ids.yaml, Prefix
+#[derive(Default)]
 pub(crate) struct Ids {
-    prefix: u64,
-    counter: u64,
+    minted: Option<([u8; 8], u64)>,
+    /// docs/spec/runtime/dispatch.yaml, Harness
+    #[cfg(feature = "counters")]
+    pub(crate) forged: Option<[u8; 8]>,
 }
 
 impl Ids {
-    pub(crate) const fn new(prefix: u64) -> Self {
-        Self { prefix, counter: 0 }
-    }
-
-    pub(crate) fn renew(&mut self, prefix: u64) {
-        self.prefix = prefix;
-        self.counter = 0;
-    }
-
-    pub(crate) fn fresh(&mut self, table: &str) -> String {
-        let counter = self.counter;
-        self.counter += 1;
+    pub(crate) fn fresh(
+        &mut self,
+        store: &storage::Step<'_>,
+        table: &str,
+    ) -> Result<String, StorageError> {
+        let (prefix, rows) = store.fields().minting()?;
+        #[cfg(feature = "counters")]
+        if let Some(forged) = self.forged.take() {
+            let mut bits = [0u8; 16];
+            bits[..8].copy_from_slice(&forged);
+            bits[8..].copy_from_slice(&(1u64 << 40).to_be_bytes());
+            return Ok(Minted { table, bits }.text());
+        }
+        let counter = match self.minted {
+            Some((held, next)) if held == prefix => next.max(rows),
+            _ => rows,
+        };
+        self.minted = Some((prefix, counter.saturating_add(1)));
         let mut bits = [0u8; 16];
-        bits[..8].copy_from_slice(&self.prefix.to_be_bytes());
+        bits[..8].copy_from_slice(&prefix);
         bits[8..].copy_from_slice(&counter.to_be_bytes());
-        Minted { table, bits }.text()
+        Ok(Minted { table, bits }.text())
     }
 }
 

@@ -1,9 +1,11 @@
 import { hostedError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
+import type { Writer } from "../../sequence/writer";
 import type { Doc, Id, MutationCtx } from "../server";
 import { Lineage } from "./lineage";
 import { Taken } from "./taken";
 import type { Filed, Lookup } from "../../../../../docs/spec/fields/lineage.yaml";
+import type { Prefix } from "../../../../../docs/spec/fields/ids.yaml";
 
 interface Page {
   table: string;
@@ -21,7 +23,6 @@ interface Held {
 
 /** {@link Filed}; docs/spec/sync/retention.yaml, Lineage */
 export class Insertions extends Lineage {
-  readonly #minters = new Map<string, Promise<string | null>>();
   readonly #pages = new Map<string, Held>();
 
   constructor(protected override readonly db: MutationCtx["db"]) {
@@ -34,13 +35,13 @@ export class Insertions extends Lineage {
     filed: ReadonlySet<string>,
     counter: number,
     owner: string,
+    writer: Writer,
   ): Promise<void> {
     const pages = new Map<string, Page>();
-    const randoms = new Set<string>();
     const ids = Taken.decode(taken);
     const rows: { table: string; id: string; ordinal: number; lineage: string }[] = [];
-    /** {@link Filed} */
-    let random: string | undefined;
+    /** {@link Prefix} */
+    const prefix = writer.prefix;
     let last: Page | undefined;
     for (const [ordinal, lineage] of (minted.length === 0 ? [] : minted.split(",")).entries()) {
       const id = ids[ordinal];
@@ -48,11 +49,9 @@ export class Insertions extends Lineage {
       const parts = Insertions.minted(lineage);
       if (parts === undefined)
         throw claimRefused(`A replay's insert claims ${lineage}, no id minted for it.`);
+      if (parts.random !== prefix)
+        throw claimRefused(`A replay claims an id under ${parts.random}, another writer's prefix.`);
       if (filed.has(parts.table)) rows.push({ table: parts.table, id, ordinal, lineage });
-      if (parts.random !== random) {
-        random = parts.random;
-        randoms.add(random);
-      }
       const page = Math.floor(parts.counter / LIMITS.mintPage);
       if (last?.page !== page || last.prefix !== parts.prefix) {
         const key = `${parts.table}\u0000${parts.prefix}\u0000${page}`;
@@ -61,10 +60,7 @@ export class Insertions extends Lineage {
       }
       last.entries.push({ counter: parts.counter, rowId: id });
     }
-    await Promise.all([
-      ...[...randoms].map(async (random) => await this.#mint(random, owner)),
-      this.#read(pages.values()),
-    ]);
+    await this.#read(pages.values());
     await Promise.all(
       [...pages].map(async ([key, { table, prefix, page, entries }]) => {
         const held = this.#pages.get(key) ?? { id: null, rows: [] };
@@ -85,23 +81,6 @@ export class Insertions extends Lineage {
     );
     for (const { table, id, ordinal, lineage } of rows)
       await this.db.insert("insertions", { table, rowId: id, owner, counter, ordinal, lineage });
-  }
-
-  async #mint(random: string, owner: string): Promise<void> {
-    const held =
-      this.#minters.get(random) ??
-      this.db
-        .query("minters")
-        .withIndex("by_prefix", (q) => q.eq("prefix", random))
-        .unique()
-        .then((binding) => binding?.owner ?? null);
-    this.#minters.set(random, held);
-    const bound = await held;
-    if (bound === null) {
-      this.#minters.set(random, Promise.resolve(owner));
-      await this.db.insert("minters", { prefix: random, owner });
-    } else if (bound !== owner)
-      throw claimRefused(`A replay claims an id under ${random}, minted by another replica.`);
   }
 
   /** {@link Lookup} */

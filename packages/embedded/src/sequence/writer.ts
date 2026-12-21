@@ -2,7 +2,12 @@ import type { Id } from "./id";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { Tie } from "./chunk/tie";
-import type { Owner, Writer as WriterLaw, Named } from "../../../../docs/spec/fields/ids.yaml";
+import type {
+  Owner,
+  Writer as WriterLaw,
+  Named,
+  Prefix,
+} from "../../../../docs/spec/fields/ids.yaml";
 import type { Cycle } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Head } from "../../../../docs/spec/fields/merge.yaml";
 
@@ -24,6 +29,11 @@ export class Writer {
   get tie(): Tie {
     this.#tie ??= Tie.decode(this.bytes, 1);
     return this.#tie;
+  }
+
+  /** {@link Prefix} */
+  get prefix(): string {
+    return Hex.encode(new Hasher(Domain.ID_PREFIX).bytes(this.bytes).finish().subarray(0, 8));
   }
 
   /** {@link Owner} */

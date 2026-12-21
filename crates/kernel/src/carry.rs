@@ -208,9 +208,6 @@ impl Core {
             self.regate(None);
             self.fence_left(Vec::new());
             self.drop_stages();
-            if let Some(handlers) = &mut self.handlers {
-                handlers.moved();
-            }
             self.carry();
         }
     }

@@ -349,12 +349,6 @@ export default defineSchema({
     rows: v.array(v.object({ counter: v.number(), rowId: v.string() })),
   }).index("by_table_and_prefix_and_page", ["table", "prefix", "page"]),
 
-  /** docs/spec/fields/ids.yaml, Prefix */
-  minters: defineTable({
-    prefix: v.string(),
-    owner: v.string(),
-  }).index("by_prefix", ["prefix"]),
-
   passes: defineTable({ work: workValidator() }),
 
   /** docs/spec/mutations/revisions.yaml, Validators, Called */

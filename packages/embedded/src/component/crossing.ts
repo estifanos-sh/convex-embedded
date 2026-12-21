@@ -277,6 +277,7 @@ const logged = async (
     new Set(args.filed),
     counter,
     args.root,
+    new Writer(new Uint8Array(args.writer)),
   );
   const snapshot = ctx.meta.getSnapshotTs();
   const now = stamp(snapshot);

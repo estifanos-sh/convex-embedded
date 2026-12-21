@@ -1372,7 +1372,11 @@ impl<'a, 'e> Session<'a, 'e> {
         if self.state.mutation && self.env.sealer.membership(&def.name) {
             self.owing(table, "an insert into")?;
         }
-        let id = self.env.ids.fresh(table);
+        let id = self
+            .env
+            .ids
+            .fresh(self.env.store, table)
+            .map_err(authored)?;
         self.sealed_writes(&def.name, &id, &fields)?;
         let write = RunWrite::Insert {
             table: def.name.clone(),
@@ -1711,7 +1715,9 @@ impl<'a, 'e> Session<'a, 'e> {
         #[expect(clippy::cast_possible_truncation, reason = "a time in milliseconds")]
         let due = (ts * 1000.0).trunc() as i64;
         let job = ScheduledJob::pending(
-            self.env.ids.fresh("_scheduled_functions"),
+            (self.env.ids)
+                .fresh(self.env.store, "_scheduled_functions")
+                .map_err(authored)?,
             (kind, name),
             args,
             (due, now),

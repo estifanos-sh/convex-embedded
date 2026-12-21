@@ -63,8 +63,10 @@ Prefix:
     A replica mints its row ids under its writer's prefix, the first eight bytes of
     `H(id-prefix, lp(writer))`, so whose an id is reads off the id and the writer alone: the
     deployment refuses `EMBEDDED_INVALID_ARGUMENT` a replay claiming an id under a prefix not its
-    writer's, or another row's lineage or counter, and a member refuses a frame inserting under one
-    (sync/peers.yaml, Placed), offline as online, with no first-insert binding to race. A reclaim's
+    writer's, or another row's lineage or counter, and a member convicts the author of a frame
+    inserting under one (sync/peers.yaml, Checked), offline as online, with no first-insert binding
+    to race. A replica's ids count from its writer's committed row counter, which each commit
+    writing a row it minted advances past that row's counter, so no restart mints one twice. A reclaim's
     fresh writer mints under its own prefix and its moved records' ids are renamed to it
     (sync/reclaim.yaml, Rotate; storage/ids.md, Renamed), and two signed-out replicas never share a
     writer or prefix. An id so names the replica that minted it, which a held query's rows and a

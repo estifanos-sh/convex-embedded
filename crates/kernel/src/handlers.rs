@@ -729,13 +729,6 @@ fn seed_of(seed: &str) -> [u8; 16] {
     out
 }
 
-fn prefix(entropy: &mut Entropy) -> u64 {
-    let draw = entropy.read();
-    u64::from_le_bytes([
-        draw[0], draw[1], draw[2], draw[3], draw[4], draw[5], draw[6], draw[7],
-    ])
-}
-
 /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/runtime/limits/transactions.yaml, Replay
 #[inline(never)]
 fn replays(
@@ -895,7 +888,7 @@ impl Handlers {
         let draw = entropy.read();
         let mut seed = [0u8; 16];
         seed.copy_from_slice(&draw[..16]);
-        let ids = Ids::new(prefix(entropy));
+        let ids = Ids::default();
         let own = Entropy::new(entropy.read());
         Ok(Self {
             script: Script::Placed {
@@ -1005,16 +998,16 @@ impl Handlers {
         sealer.seal_laid(step, entropy, &declared.sealed, args)
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Harness
+    #[cfg(feature = "counters")]
+    pub(crate) fn forge(&mut self, prefix: [u8; 8]) {
+        self.ids.forged = Some(prefix);
+    }
+
     pub(crate) fn local(&self, name: &str) -> bool {
         self.registry
             .get(canonical(name))
             .is_some_and(|function| function.placement == Placement::Local)
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Pushed
-    pub(crate) fn moved(&mut self) {
-        let prefix = prefix(&mut self.entropy);
-        self.ids.renew(prefix);
     }
 
     /// docs/spec/runtime/kernel.yaml, Woken
@@ -2724,7 +2717,9 @@ impl Handlers {
         #[expect(clippy::cast_possible_truncation, reason = "a time in milliseconds")]
         let due = (ts * 1000.0).trunc() as i64;
         let job = storage::ScheduledJob::pending(
-            self.ids.fresh("_scheduled_functions"),
+            (self.ids)
+                .fresh(cx.store, "_scheduled_functions")
+                .map_err(authored)?,
             (kind, name),
             argument
                 .get("args")

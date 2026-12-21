@@ -5,6 +5,8 @@ use std::ops::Bound::{Excluded, Included, Unbounded};
 
 use sequence::room::{self, Author, Era, Header};
 
+use crate::keyspace::key::Fields;
+
 use super::order::{
     CONVICTED, Frame, Held, LOOKED, Log, Principal, REPORTED, Room, SCANNED, Snapshots, Stage,
     TAKEN, count,
@@ -103,7 +105,7 @@ impl Room {
         )
     }
 
-    fn admit(&mut self, frame: &Frame, landings: Option<&mut dyn Snapshots>) -> Taken {
+    fn admit(&mut self, frame: &Frame, mut landings: Option<&mut dyn Snapshots>) -> Taken {
         let bodied = landings.is_some();
         let header = &frame.header;
         let key = (header.author, header.turn);
@@ -142,8 +144,13 @@ impl Room {
                 return Taken::Convicted;
             }
         }
+        let lying = header.author != self.me
+            && landings
+                .as_mut()
+                .is_some_and(|landings| forged(frame, &mut **landings));
         let proof = header.malformed()
             || (bodied && Held::refutes(header, &frame.writes))
+            || lying
             || header.references.iter().any(|reference| {
                 self.digests
                     .get(&reference.digest)
@@ -209,6 +216,10 @@ impl Room {
         }
         if self.cut(key.0, key.1) {
             self.stage(key, Stage::Cut);
+            return Taken::Convicted;
+        }
+        if key.0 != self.me && forged(frame, landings) {
+            self.convict(key.0, key.1);
             return Taken::Convicted;
         }
         let waits = self
@@ -606,4 +617,20 @@ impl Room {
                 .is_some()
         })
     }
+}
+
+/// docs/spec/fields/ids.yaml, Prefix; docs/spec/sync/peers.yaml, Checked
+fn forged(frame: &Frame, landings: &mut dyn Snapshots) -> bool {
+    let prefix = sequence::Writer(frame.header.writer).prefix();
+    frame.writes.iter().enumerate().any(|(op, write)| {
+        landings.rowed(&write.cell)
+            && matches!(frame.values.get(op), Some(Some(value::Value::Object(_))))
+            && Fields::new(write.cell.unit.row.bytes(), 0)
+                .packed()
+                .ok()
+                .and_then(|row| {
+                    value::Minted::decode(&row).map(|minted| minted.bits[..8] != prefix)
+                })
+                .unwrap_or(true)
+    })
 }

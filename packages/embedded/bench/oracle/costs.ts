@@ -47,7 +47,6 @@ const TOUCHED: Readonly<Record<string, Touch>> = {
   keys: { base: 1, record: 0, why: "the deployment's secret (fields/disclosure.yaml)" },
   minted: { base: 0, record: 2, why: "a record's minted ids (fields/lineage.yaml)" },
   mints: { base: 0, record: 2, why: "a record's mints (fields/lineage.yaml)" },
-  minters: { base: 1, record: 0, why: "the writer's minter (fields/lineage.yaml)" },
   rowControls: { base: 0, record: 2, why: "a row's control (fields/log.yaml, Control)" },
   chunkHeads: { base: 0, record: 2, why: "a held field's head (fields/log.yaml, Root)" },
   chunkMaps: {

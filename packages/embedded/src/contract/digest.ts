@@ -154,6 +154,11 @@ export const DIGEST_DECLARATION = {
     about: "The sealed base a replay's prepare hands its commit (protocol 4.2).",
   },
   author: { path: "identity/author", hash: "sha256", about: "An author's id." },
+  idPrefix: {
+    path: "identity/id-prefix",
+    hash: "sha256",
+    about: "The prefix a writer mints its row ids under.",
+  },
   capability: { path: "identity/capability", hash: "hmac", about: "A capability's seal." },
   directory: {
     path: "sync/directory",

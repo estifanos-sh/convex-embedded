@@ -130,6 +130,8 @@ impl Write {
 
 /// docs/spec/sync/peers.yaml, Ranked; docs/engineering/lexicon.yaml, Snapshots
 pub trait Snapshots {
+    /// docs/spec/fields/ids.yaml, Prefix
+    fn rowed(&mut self, cell: &CellKey) -> bool;
     fn marks(&mut self, unit: &UnitKey) -> Option<Marks>;
     fn source(&mut self, cell: &CellKey) -> Option<(Reference, u32)>;
 }

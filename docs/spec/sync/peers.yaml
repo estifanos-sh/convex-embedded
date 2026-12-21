@@ -1637,7 +1637,8 @@ Checked:
     Wherever an end holds a header a reference names by digest, the reference is checked against it
     (Ranked). Each of these is a proof against the frame's chain that needs no one's word: a
     reference that is not its named held header's own; two headers of one room author at one turn,
-    or one and the author's next whose stated chain the first does not continue (Forked); and a
+    or one and the author's next whose stated chain the first does not continue (Forked); a body
+    inserting a row under an id prefix not its header writer's (fields/ids.yaml, Prefix); and a
     header that refutes itself, a depth past 2^62, more than two references, a reference to its own
     author other than the previous turn's, a reference of a later era than its own, a header stating
     its record is not whole over a body that writes a collaborative field or a count, or an era the
@@ -1689,7 +1690,16 @@ Checked:
     (sync/keys.yaml, Added) but restarts no rank space, for a frame's era is the ordered log's at
     its anchor (Ranked).
   from:
-    [Ranked, Forked, Signed, Room, principles.Events, principles.Deterministic, principles.NoLoss]
+    [
+      Ranked,
+      Forked,
+      Signed,
+      Room,
+      fields/ids.Prefix,
+      principles.Events,
+      principles.Deterministic,
+      principles.NoLoss,
+    ]
   source:
     - name: Kleppmann and Howard, Byzantine Eventual Consistency and the Fundamental Limits of Peer-to-Peer Databases (2020)
       what: correct replicas converge with Byzantine ones once they hold the same hash-linked updates

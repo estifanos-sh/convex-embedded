@@ -253,10 +253,15 @@ pub(super) enum Act {
         at: usize,
         page: usize,
     },
-    /// `blocks:insert` at the top of `page`.
+    /// `blocks:insert` at the top of `page`; when `forged`, under an id claiming the prefix of
+    /// `page`'s, another writer's, as a forging device mints it: the deployment refuses it and
+    /// every member it reaches convicts its author (docs/spec/fields/ids.yaml, Prefix;
+    /// docs/spec/sync/peers.yaml, Checked). Only a planted row asks `forged`.
     Block {
         at: usize,
         page: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        forged: bool,
     },
     /// [`PAGED`] lines pasted at the top of `page`, one `blocks:insert` each, as the demo's
     /// editor writes a paste: the page then holds more blocks than one page of its list.
@@ -803,6 +808,11 @@ enum Then {
     /// A call naming a row no keyring seating the device roots: refused `EMBEDDED_UNHELD`
     /// (docs/spec/fields/sealed.yaml, Looked).
     Foreign,
+    /// A block inserted under a forged id ([`Act::Block`]): the device's run returns it, the
+    /// deployment holds none.
+    Forged {
+        key: String,
+    },
     /// A page in `space`, the device's `alone` when private, its view opened on the device
     /// that made it when `view`.
     Page {
@@ -1604,6 +1614,10 @@ pub(super) struct Rooms {
     /// one its device refuses once no caller is left keeps a `rejected` revision of its own,
     /// which no refusal of the deployment's names (docs/spec/mutations/revisions.yaml, Called).
     went: BTreeMap<(usize, String), usize>,
+    /// The forged inserts that ran ([`Then::Forged`]), each `(device, its block's key)`: once
+    /// quiet the deployment holds none, and every member seated in a room beside the device
+    /// convicts it.
+    forgers: Vec<(usize, String)>,
     /// The foreign spaces a page call named, so the next names another while one is left.
     foreigners: Vec<Value>,
     /// The purges devices ran since the last quiet, each `(device, page)`.
@@ -1776,6 +1790,7 @@ impl Rooms {
             unkept: Vec::new(),
             foreigners: Vec::new(),
             went: BTreeMap::new(),
+            forgers: Vec::new(),
             archived: Vec::new(),
             kept: Default::default(),
             pins: Default::default(),
@@ -3101,6 +3116,9 @@ impl Rooms {
             | Then::Commented
             | Then::Reacted { .. }
             | Then::Visited { .. } => {}
+            Then::Forged { key } => {
+                self.forgers.push((at, key));
+            }
             Then::Foreign => self.failed.push((
                 "foreign",
                 format!("device {at} made a page in a space it is no member of"),
@@ -4451,11 +4469,36 @@ impl Rooms {
                 let ranked = self.ranker(at)?;
                 self.search(at, query, ranked)?;
             }
-            Act::Block { at, page } => {
+            Act::Block { at, page, forged } => {
                 let Some(id) = self.named(at, page) else {
                     self.untaken(act, "its device names no such page");
                     return Ok(());
                 };
+                if forged {
+                    let Value::String(of) = &id else {
+                        return Ok(());
+                    };
+                    let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                    peer.driven.core.forge(of);
+                    let key = self.key();
+                    self.call(
+                        at,
+                        "blocks:insert",
+                        &object(&[
+                            ("space", self.place(page)),
+                            ("page", id),
+                            ("parent", Value::Null),
+                            ("after", Value::Null),
+                            ("key", Value::String(key.clone())),
+                            ("type", Value::String("paragraph".to_owned())),
+                            ("props", object(&[])),
+                            ("text", Value::String(String::new())),
+                        ]),
+                        self.trashed(page),
+                        Then::Forged { key },
+                    )?;
+                    return Ok(());
+                }
                 let key = self.key();
                 self.call(
                     at,
@@ -6684,7 +6727,23 @@ impl Rooms {
                 offered.push((Act::Attach { at, page }, 1));
             }
             if self.drawn() < BLOCKS {
-                offered.push((Act::Block { at, page }, 1));
+                offered.push((
+                    Act::Block {
+                        at,
+                        page,
+                        forged: false,
+                    },
+                    1,
+                ));
+                // Offered unweighted: a draw never takes it, so a seed's history stays what it was.
+                offered.push((
+                    Act::Block {
+                        at,
+                        page,
+                        forged: true,
+                    },
+                    0,
+                ));
                 if self.tabs[at].is_none() {
                     offered.extend([false, true].map(|other| {
                         (
@@ -6868,6 +6927,33 @@ impl Rooms {
         reason = "one quiet world: each check is its own loop"
     )]
     fn quiet(&mut self) -> Result<(), String> {
+        let blocks = self.world.socket.rows("blocks")?;
+        for (forger, key) in &self.forgers {
+            if blocks
+                .iter()
+                .any(|row| row["key"].as_str() == Some(key.as_str()))
+            {
+                self.failed.push((
+                    "forged",
+                    format!("the deployment holds a block device {forger} inserted under another writer's prefix"),
+                ));
+            }
+            for (at, peer) in self.world.peers.iter().enumerate() {
+                if at != *forger
+                    && peer
+                        .seats
+                        .iter()
+                        .any(|room| !room.members.is_empty() && room.convicted.is_empty())
+                {
+                    self.failed.push((
+                        "forged",
+                        format!(
+                            "device {at} convicts no device in a room beside device {forger}, which inserted a block under another writer's prefix"
+                        ),
+                    ));
+                }
+            }
+        }
         // A device locked since its rewind shows the recovery code its synced slot holds once
         // the world is quiet (docs/spec/sync/keys.yaml, Recovery, Unlocked).
         for at in 0..DEVICES {
