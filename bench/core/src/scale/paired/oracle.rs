@@ -5536,7 +5536,10 @@ impl Rooms {
                 .call(by, CallKind::Query, "rev:newest", &object(&[("id", id)]));
             // A refusal is kept as a `rejected` revision whatever its code, the app's own
             // `ConvexError` as Embedded's (Principle 5); once its device is expelled from the
-            // page's space, the app's own access check refuses to read it back (Principle 6).
+            // page's space, the app's own access check refuses to read it back (Principle 6). The
+            // page's create ran on the device and wrote its row, so its refusal is a revision of
+            // that row, never of the call, and `rev:unsaved` does not list it
+            // (docs/spec/mutations/revisions.yaml, Called): no read the app leaves ungated shows it.
             let expelled = self.removed.get(by).cloned().flatten() == Some(space);
             if newest.map_or(expelled, |newest| rejected(&newest).is_some()) {
                 kept += 1;
