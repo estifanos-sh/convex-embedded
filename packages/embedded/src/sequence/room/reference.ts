@@ -14,12 +14,16 @@ export class Reference {
   ) {}
 
   static decode(this: void, input: Reader): Reference {
-    const word = (): number => new DataView(input.take(4).slice().buffer).getUint32(0, true);
+    const word = (): number => {
+      const bytes = input.take(4);
+      return (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0;
+    };
     const author = { account: word(), device: word() };
     const turn = word();
     const digest = input.take(32).slice();
     const era = { successions: word(), removals: word() };
-    const depth = new DataView(input.take(8).slice().buffer).getBigUint64(0, true);
+    const low = word();
+    const depth = (BigInt(word()) << 32n) | BigInt(low);
     return new Reference(author, turn, digest, era, depth);
   }
 

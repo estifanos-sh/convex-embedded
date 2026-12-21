@@ -621,10 +621,9 @@ export class Capture implements HostedWriter {
     next: GenericDocument,
   ): Promise<{ readonly value: ConvexValue | undefined } | undefined> {
     const embedded = Embedded.decode(next);
+    const was = current[EMBEDDED] === next[EMBEDDED] ? embedded : Embedded.decode(current);
     const refs = await this.lineages.refs(table, next, (path, id) =>
-      new Pointer(path).read(current) === id
-        ? this.lineages.referenced(current, path, id)
-        : undefined,
+      new Pointer(path).read(current) === id ? (was.refs[path] ?? id) : undefined,
     );
     const held = Object.keys(embedded.refs);
     if (

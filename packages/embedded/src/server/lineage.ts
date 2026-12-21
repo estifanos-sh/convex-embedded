@@ -500,7 +500,7 @@ export class Lineages {
       if (number !== undefined && known !== undefined && known !== number) continue;
       const found = this.ctx.db.normalizeId(table, id);
       if (found === null) continue;
-      this.#learn(table, TableNumber.decode(found));
+      if (known === undefined) this.#learn(table, TableNumber.decode(found));
       return [table, found];
     }
     return [];

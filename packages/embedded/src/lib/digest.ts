@@ -10,9 +10,11 @@ const BLOCK = 64;
 
 /** {@link Framed} {@link Hashed} */
 export class Hasher {
+  static readonly #TEXT = new TextEncoder();
   readonly #words = INITIAL.slice();
   readonly #schedule = new Int32Array(64);
   readonly #pending = new Uint8Array(BLOCK);
+  readonly #framed = new Uint8Array(4);
   #view: DataView | undefined;
   #held = 0;
   #length = 0;
@@ -54,14 +56,17 @@ export class Hasher {
 
   /** {@link Framed} */
   bytes(part: Uint8Array): this {
-    const length = new Uint8Array(4);
-    new DataView(length.buffer).setUint32(0, part.length);
-    return this.fixed(length).fixed(part);
+    const framed = this.#framed;
+    framed[0] = part.length >>> 24;
+    framed[1] = (part.length >>> 16) & 0xff;
+    framed[2] = (part.length >>> 8) & 0xff;
+    framed[3] = part.length & 0xff;
+    return this.fixed(framed).fixed(part);
   }
 
   /** {@link Framed} */
   text(part: string): this {
-    return this.bytes(new TextEncoder().encode(part));
+    return this.bytes(Hasher.#TEXT.encode(part));
   }
 
   /** {@link Framed} */

@@ -4,6 +4,9 @@ import { Writer } from "./writer";
 import type { Spelled } from "../../../../docs/spec/storage/ids.md";
 
 const BASE32 = "0123456789abcdefghjkmnpqrstvwxyz";
+const DIGITS = Int8Array.from({ length: 128 }, (_, code) =>
+  BASE32.indexOf(String.fromCharCode(code)),
+);
 
 /** {@link Spelled} */
 export class TableNumber {
@@ -20,8 +23,8 @@ export class TableNumber {
     const bytes: number[] = [];
     let held = 0;
     let bits = 0;
-    for (const char of id) {
-      const digit = BASE32.indexOf(char);
+    for (let at = 0; at < id.length; at++) {
+      const digit = DIGITS[id.charCodeAt(at)] ?? -1;
       if (digit < 0) return undefined;
       held = ((held << 5) | digit) & 0xfff;
       bits += 5;
