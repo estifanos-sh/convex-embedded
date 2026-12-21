@@ -79,6 +79,10 @@ export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
 export type PatchValue<T> = { [P in keyof T]?: undefined extends T[P] ? T[P] | undefined : T[P] };
 
+type Address<V> =
+  | [id: GenericId<string>, value: V]
+  | [table: string, id: GenericId<string>, value: V];
+
 export interface Owed {
   readonly table: string;
   readonly id: GenericId<string>;
@@ -537,20 +541,12 @@ export class Capture implements HostedWriter {
     return kind === undefined ? value : await Field.named(kind, value);
   }
 
-  async patch(
-    tableOrId: string,
-    idOrValue: GenericId<string> | PatchValue<GenericDocument>,
-    maybeValue?: PatchValue<GenericDocument>,
-  ): Promise<void> {
-    await this.turn.after(() => this.#patch(tableOrId, idOrValue, maybeValue));
+  async patch(...address: Address<PatchValue<GenericDocument>>): Promise<void> {
+    await this.turn.after(() => this.#patch(address));
   }
 
-  async #patch(
-    tableOrId: string,
-    idOrValue: GenericId<string> | PatchValue<GenericDocument>,
-    maybeValue?: PatchValue<GenericDocument>,
-  ): Promise<void> {
-    const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
+  async #patch(address: Address<PatchValue<GenericDocument>>): Promise<void> {
+    const [table, id, value] = this.write(address);
     if (this.#hosted.has(table)) return await this.writer().patch(table, id, value);
     const current = await this.row(table, id);
     await this.#plain(table, value, current, id);
@@ -657,20 +653,12 @@ export class Capture implements HostedWriter {
     }
   }
 
-  async replace(
-    tableOrId: string,
-    idOrValue: GenericId<string> | GenericDocument,
-    maybeValue?: GenericDocument,
-  ): Promise<void> {
-    await this.turn.after(() => this.#replace(tableOrId, idOrValue, maybeValue));
+  async replace(...address: Address<GenericDocument>): Promise<void> {
+    await this.turn.after(() => this.#replace(address));
   }
 
-  async #replace(
-    tableOrId: string,
-    idOrValue: GenericId<string> | GenericDocument,
-    maybeValue?: GenericDocument,
-  ): Promise<void> {
-    const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
+  async #replace(address: Address<GenericDocument>): Promise<void> {
+    const [table, id, value] = this.write(address);
     if (this.#hosted.has(table)) return await this.writer().replace(table, id, value);
     this.#forget(table, id);
     await this.#plain(table, value, null, id);
@@ -721,12 +709,16 @@ export class Capture implements HostedWriter {
     );
   }
 
-  async delete(tableOrId: string, maybeId?: GenericId<string>): Promise<void> {
-    await this.turn.after(() => this.#delete(tableOrId, maybeId));
+  async delete(
+    ...address: [id: GenericId<string>] | [table: string, id: GenericId<string>]
+  ): Promise<void> {
+    await this.turn.after(() => this.#delete(address));
   }
 
-  async #delete(tableOrId: string, maybeId?: GenericId<string>): Promise<void> {
-    const [table, id] = maybeId === undefined ? this.located(tableOrId) : [tableOrId, maybeId];
+  async #delete(
+    address: [id: GenericId<string>] | [table: string, id: GenericId<string>],
+  ): Promise<void> {
+    const [table, id] = address.length === 2 ? address : this.located(address[0]);
     if (this.#hosted.has(table)) return await this.writer().delete(table, id);
     this.ledger.track(table, id, true);
     this.ledger.drop(table, id);
@@ -1047,7 +1039,7 @@ export class Capture implements HostedWriter {
     plain: PatchValue<GenericDocument>,
     patched: GenericDocument,
   ): Promise<void> {
-    if (this.#owed === undefined) return await this.writer().patch(table, id, plain);
+    if (this.#owed === undefined) return await this.writer().patch(id, plain);
     const key = memberKey(table, id);
     const held = this.#owed.get(key);
     this.#owed.set(key, {
@@ -1063,7 +1055,7 @@ export class Capture implements HostedWriter {
     if (this.#owed === undefined) return;
     const owed = [...this.#owed.values()];
     this.#owed.clear();
-    for (const { table, id, plain } of owed) await this.writer().patch(table, id, plain);
+    for (const { id, plain } of owed) await this.writer().patch(id, plain);
   }
 
   /** {@link Seated} */
@@ -1703,7 +1695,7 @@ export class Capture implements HostedWriter {
     return this.writes;
   }
 
-  private located(id: string): [table: string, id: GenericId<string>] {
+  private located(id: GenericId<string>): [table: string, id: GenericId<string>] {
     const [table, known] = this.lineages.address(id, this.tables);
     if (table === undefined || known === undefined) {
       throw hostedError(
@@ -1715,16 +1707,17 @@ export class Capture implements HostedWriter {
   }
 
   private write<V extends PatchValue<GenericDocument>>(
-    tableOrId: string,
-    idOrValue: GenericId<string> | V,
-    maybeValue: V | undefined,
+    address: Address<V>,
   ): [table: string, id: GenericId<string>, value: V] {
-    if (typeof idOrValue === "string") {
-      if (maybeValue === undefined)
+    if (address.length === 2) {
+      if (typeof address[1] === "string")
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A table write needs the document value.");
-      return [tableOrId, idOrValue, owned(maybeValue)];
+      return [...this.located(address[0]), owned(address[1])];
     }
-    return [...this.located(tableOrId), owned(idOrValue)];
+    const [table, id, value] = address;
+    if (value === undefined)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A table write needs the document value.");
+    return [table, id, owned(value)];
   }
 
   /** {@link Removed} */

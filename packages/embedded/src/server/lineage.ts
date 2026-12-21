@@ -74,6 +74,8 @@ export class Lineages {
   readonly #unfound = new Set<string>();
   readonly #unlineaged = new Set<string>();
   readonly #numbers = new Map<string, number | undefined>();
+  /** {@link Addressed} */
+  readonly #tabled = new Map<string, string>();
   readonly #tables = new Map<number, string>();
   readonly #expected: { table: string; id: string }[] = [];
   /** {@link Calls} */
@@ -492,7 +494,12 @@ export class Lineages {
   }
 
   /** {@link Addressed} */
-  address(id: string, tables: ReadonlySet<string>): [table?: string, id?: GenericId<string>] {
+  address(
+    id: GenericId<string>,
+    tables: ReadonlySet<string>,
+  ): [table?: string, id?: GenericId<string>] {
+    const read = this.#tabled.get(id);
+    if (read !== undefined && tables.has(read)) return [read, id];
     const number = TableNumber.decode(id);
     const named = number === undefined ? undefined : this.#tables.get(number);
     for (const table of named === undefined ? tables : tables.has(named) ? [named] : []) {
@@ -508,6 +515,7 @@ export class Lineages {
 
   /** {@link Addressed} */
   learn(table: string, id: string): void {
+    this.#tabled.set(id, table);
     if (this.#numbers.get(table) !== undefined) return;
     const number = TableNumber.decode(id);
     if (number !== undefined) this.#learn(table, number);
