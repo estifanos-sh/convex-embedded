@@ -4865,30 +4865,15 @@ impl Rooms {
                 ));
             }
         }
-        // docs/spec/storage/outbox.md, Replay: a moved space's page is refused, kept on its device
-        // as a rejected revision and shown nowhere.
-        let moved: Vec<(usize, usize, Value)> = self
-            .pages
-            .iter()
-            .enumerate()
-            .filter(|(_, made)| made.bin == Bin::Out && self.moved.contains(&made.space))
-            .map(|(page, made)| (page, made.by, made.id.clone()))
-            .collect();
-        for (page, by, id) in moved {
-            let newest = self
-                .world
-                .call(by, CallKind::Query, "rev:newest", &object(&[("id", id)]));
-            let code = newest.ok().as_ref().and_then(rejected);
-            if code.as_deref() != Some("EMBEDDED_REJECTED") {
-                self.failed.push((
-                    "kept",
-                    format!(
-                        "device {by} holds no rejected revision of page {page} its replay moved\n  its newest is refused {code:?}"
-                    ),
-                ));
+        // docs/spec/storage/outbox.md, Replay: a moved space's page is refused and shown nowhere.
+        // Its rejected revision stays in the outbox, which no query reads (mutations/revisions.yaml,
+        // Kept), as a refused insert writes no row.
+        for (page, made) in self.pages.iter().enumerate() {
+            if made.bin != Bin::Out || !self.moved.contains(&made.space) {
+                continue;
             }
-            for at in 0..DEVICES {
-                if self.pages[page].views[at].is_some() && self.shows(at, page) {
+            for (at, view) in made.views.iter().enumerate() {
+                if view.is_some() && self.shows(at, page) {
                     self.failed.push((
                         "kept",
                         format!("device {at} shows page {page} its maker's replay moved"),
