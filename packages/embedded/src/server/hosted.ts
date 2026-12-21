@@ -26,8 +26,8 @@ import { Position } from "./position";
 import { Range } from "./range";
 import { Seek, type RangeCallback } from "./seek";
 import type {
+  Asked,
   Grown,
-  Spent,
   Seeked,
   Position as PositionLaw,
   Answered,
@@ -398,11 +398,6 @@ export class ProjectedQuery implements HostedQuery {
         pageStatus: scan.status(rows.length),
       };
     };
-    /** {@link Spent} */
-    const pinned = async (at: Position): Promise<PaginationResult<GenericDocument>> => {
-      const last = rows.at(-1);
-      return await page(false, last === undefined ? at : key(last));
-    };
     const budget = await this.capture.walk(this.table);
     for (const range of seek.stages()) {
       this.capture.paged.databaseQueries += 1;
@@ -411,7 +406,8 @@ export class ProjectedQuery implements HostedQuery {
         budget.read(bytes);
         const at = seek.key(row);
         if (!seek.past(at) || row._id === settled) continue;
-        if (pin !== undefined && this.beyond(at, pin.near)) return pinned(pin.end);
+        /** {@link Asked} */
+        if (pin !== undefined && this.beyond(at, pin.near)) return await page(false, pin.end);
         scan.read(row, bytes);
         this.capture.paged.documentsRead += 1;
         this.capture.paged.bytesRead += bytes;
@@ -429,7 +425,7 @@ export class ProjectedQuery implements HostedQuery {
         }
       }
     }
-    if (end !== undefined) return pinned(end);
+    if (end !== undefined) return await page(false, end);
     const last = rows.at(-1);
     return await page(true, last === undefined ? seek.at : key(last));
   }
