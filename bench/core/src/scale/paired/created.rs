@@ -295,7 +295,11 @@ fn pressed(
             (
                 base + 2,
                 "pages:blocks",
-                object(&[("id", page.clone()), ("paginationOpts", paged(64.0))]),
+                object(&[
+                    ("id", page.clone()),
+                    ("parent", Value::Null),
+                    ("paginationOpts", paged(64.0)),
+                ]),
             ),
             (base + 3, "pages:outline", object(&[("id", page.clone())])),
             (base + 4, "rev:newest", object(&[("id", page)])),

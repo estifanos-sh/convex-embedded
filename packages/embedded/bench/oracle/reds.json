@@ -289,26 +289,6 @@
     "cause": "plant: hello crosses none of the frames the far end lacks (crates/remote/src/link/room/messages.rs)"
   },
   {
-    "side": "oracle",
-    "class": "landed | device # reaching the deployment shows an outline of page # listing other blocks than its blocks page",
-    "steps": [
-      {
-        "op": "block",
-        "at": 0,
-        "page": 0
-      },
-      {
-        "op": "stall",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
-    "cause": "a co-member's blocks:insert, which writes the block and its page's orders row in one commit, reaching a device that is not taking transitions (a stalled socket; seed 30, entropy 30, a relaunch still reconnecting: [relaunch 1, block 0 page 0, quiet]): one release of that device lists the new block in its blocks page beside an outline whose orders row still names the version before, one transition at two versions (docs/spec/queries/watches.yaml, Late, Landed). Red alike with the field behind hold removed (crates/kernel/src/watches.rs), so no hold covers this window; hypothesis, not traced: the orders row's held blocks field is not yet asked when the blocks page lands."
-  },
-  {
     "side": "planted",
     "class": "setup | alice pages:create NOT_FOUND of the room she just created",
     "steps": [
@@ -1784,23 +1764,6 @@
   },
   {
     "side": "oracle",
-    "class": "landed | device # out of the deployment's reach shows an outline of page # listing other blocks than its blocks page",
-    "steps": [
-      {
-        "op": "remove",
-        "at": 0,
-        "block": 1
-      },
-      {
-        "op": "gather"
-      }
-    ],
-    "entropy": 11,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
-    "cause": "a co-member's blocks:remove reaching device 1 out of the deployment's reach by its room frame: one release lists the removed block in its blocks page beside an outline without it, one transition at two versions (docs/spec/queries/watches.yaml, Late, Landed); the offline face of the listed landed tear"
-  },
-  {
-    "side": "oracle",
     "class": "written | device # pages:visit: EMBEDDED_HOSTED_INDETERMINATE The deployment's function did not return a definitive result before its session ended.",
     "steps": [
       {
@@ -1893,28 +1856,6 @@
     ],
     "owner": "durable (A5 slice 1, T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "Alice's second device's offline keystroke into a block her first removed settles as a rejected revision of the block, its page's newest (rev:newest), which only the device's store holds; the engine read as corrupt empties the store with no keep and no commit carried it, so the reopened store holds none (docs/spec/storage/outbox.md, Kept; Sol's A5). The empty act loses it alike. The views close before the removal lands, so the listed landed tear does not end the history first"
-  },
-  {
-    "side": "oracle",
-    "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no account key of this device of audience spaces.#",
-    "steps": [
-      {
-        "op": "reauth",
-        "at": 0,
-        "other": true
-      },
-      {
-        "op": "retype",
-        "at": 0,
-        "block": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 72,
-    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
-    "cause": "Alice's device signed in to Bob's account in place, its store still in Alice's partition until the identity read answers (docs/spec/sync/auth/switch.yaml, PartitionedLane), refuses a keystroke into the room's block for want of the device's account key (Principle 5); red on peer-faults alike, not of the corrupt act"
   },
   {
     "side": "planted",

@@ -407,7 +407,11 @@ fn watch(world: &mut World, at: usize, space: &Value, page: &Value) -> Result<()
         (
             BLOCKS,
             "pages:blocks",
-            object(&[("id", page.clone()), ("paginationOpts", opts)]),
+            object(&[
+                ("id", page.clone()),
+                ("parent", Value::Null),
+                ("paginationOpts", opts),
+            ]),
         ),
         (OUTLINE, "pages:outline", object(&[("id", page.clone())])),
     ];

@@ -1501,7 +1501,11 @@ impl Rooms {
                 request: request(
                     CallKind::Query,
                     "pages:blocks",
-                    &object(&[("id", id.clone()), ("paginationOpts", opts)]),
+                    &object(&[
+                        ("id", id.clone()),
+                        ("parent", Value::Null),
+                        ("paginationOpts", opts),
+                    ]),
                 ),
                 hosted: true,
             },
@@ -1914,7 +1918,11 @@ impl Rooms {
                     request: request(
                         CallKind::Query,
                         "pages:blocks",
-                        &object(&[("id", id), ("paginationOpts", opts)]),
+                        &object(&[
+                            ("id", id),
+                            ("parent", Value::Null),
+                            ("paginationOpts", opts),
+                        ]),
                     ),
                     hosted: true,
                 }])?;
