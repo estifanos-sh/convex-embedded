@@ -72,9 +72,6 @@ export const pageRow = v.object({
 /** When a page was last written and by whom: `by` names another member, `null` the caller. */
 export const editedRow = v.object({ at: v.number(), by: v.union(v.string(), v.null()) });
 
-/** A page as `pages:list` answers it: its row and its last edit, so a list reads one query. */
-export const listedRow = v.object({ ...pageRow.fields, edited: editedRow });
-
 export const metaRow = v.object({
   _id: v.id("meta"),
   _creationTime: v.number(),

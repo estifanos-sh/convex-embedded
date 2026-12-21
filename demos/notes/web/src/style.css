@@ -1809,7 +1809,7 @@ body:has(.backdrop, .scrim, .inspector, .scrub) [data-tsd-control] {
   visibility: hidden;
 }
 
-/* A list row's page glyph (`space-list.tsx`, `PageRow`): lucide's file-text drawn as one element's
+/* A list row's page glyph (`space-list.tsx`, `PageLine`): lucide's file-text drawn as one element's
    mask, so a row of a long list holds one node for it, not an SVG and its five paths. */
 .page-glyph {
   display: inline-block;

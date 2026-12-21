@@ -137,6 +137,7 @@ const entries = {
       audiences: { space: "spaces" },
     },
     edited: { kind: "query", placement: "replicated", visibility: "public" },
+    edits: { kind: "query", placement: "replicated", visibility: "public" },
     expire: { kind: "mutation", placement: "replicated", visibility: "internal" },
     get: { kind: "query", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
@@ -199,7 +200,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "26e191313bcde4e00a590926905c7f6ae81e8f0d36c2a78a367a7e4efaea3534";
+export const moduleGraphHash = "88d63a1cd61afd3a81bd8f56a08f4ec6bea6ee87ff7153e2abec037fa6065106";
 
 export const schemaHash = "203f66b908d9c4925ea5d80b614a6e7e529d94dba201d838543c520561e62a62";
 

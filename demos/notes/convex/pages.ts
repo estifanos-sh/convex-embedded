@@ -15,7 +15,7 @@ import {
 } from "./_embedded/pages";
 import { member } from "./lib/access";
 import { plainText } from "./lib/blocks";
-import { blockRow, editedRow, listedRow, metaRow, pageRow } from "./lib/rows";
+import { blockRow, editedRow, metaRow, pageRow } from "./lib/rows";
 import { between } from "./lib/order";
 import { fits, room, steps } from "./lib/room";
 import { sealedText, sealedTitle } from "./schema";
@@ -109,25 +109,47 @@ export const edited = replicated.query({
 const SIBLINGS = "by_space_and_parent_and_trashedAt_and_order";
 
 /**
- * A space's pages outside the trash, most recently edited first, a page at a time, each with its
- * last edit ({@link lastEdit}), so a list of n pages is one query and not n.
+ * A space's pages outside the trash, most recently edited first, as `list` and `edits` read them,
+ * and the caller's seat in it, which both check.
+ */
+async function listed(ctx: QueryCtx, space: GenericId<"spaces">) {
+  const reader = await member(ctx, space, "viewer");
+  const pages = ctx.db
+    .query("pages")
+    .withIndex("by_space_and_trashedAt_and_updatedAt", (q) =>
+      q.eq("space", space).eq("trashedAt", undefined),
+    )
+    .order("desc");
+  return { reader, pages };
+}
+
+/**
+ * A space's pages outside the trash, most recently edited first, a page at a time. It reads only
+ * the rows it returns, so a device runs it offline over its store and a co-member's new page shows
+ * at once; each row's last edit, which reads blocks the list never returns, is `edits`'s
+ * (docs/spec/queries/watches.yaml, Unreturned).
  */
 export const list = replicated.query({
   args: { space: v.id("spaces"), paginationOpts: paginationOptsValidator },
-  returns: paginationResultValidator(listedRow),
+  returns: paginationResultValidator(pageRow),
+  handler: async (ctx, { space, paginationOpts }) =>
+    await (await listed(ctx, space)).pages.paginate(paginationOpts),
+});
+
+/**
+ * Each page of `list`'s, a page at a time in its order, with its last edit ({@link lastEdit}), so
+ * a list of n pages holds one query a page of the list and not n.
+ */
+export const edits = replicated.query({
+  args: { space: v.id("spaces"), paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(v.object({ page: v.id("pages"), ...editedRow.fields })),
   handler: async (ctx, { space, paginationOpts }) => {
-    const reader = await member(ctx, space, "viewer");
-    const listed = await ctx.db
-      .query("pages")
-      .withIndex("by_space_and_trashedAt_and_updatedAt", (q) =>
-        q.eq("space", space).eq("trashedAt", undefined),
-      )
-      .order("desc")
-      .paginate(paginationOpts);
+    const { reader, pages } = await listed(ctx, space);
+    const read = await pages.paginate(paginationOpts);
     const page = [];
-    for (const row of listed.page)
-      page.push({ ...row, edited: await lastEdit(ctx, row, reader.user) });
-    return { ...listed, page };
+    for (const row of read.page)
+      page.push({ page: row._id, ...(await lastEdit(ctx, row, reader.user)) });
+    return { ...read, page };
   },
 });
 

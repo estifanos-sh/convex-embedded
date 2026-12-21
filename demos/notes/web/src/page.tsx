@@ -85,7 +85,7 @@ import { client, clock, router } from "./lib/client";
 import { useSignal } from "./lib/signal";
 import { Line } from "./line";
 import { FirstSpace } from "./new-space";
-import { PageLine, SpaceList, write } from "./space-list";
+import { PageLine, SpaceList, usePages, write } from "./space-list";
 import { Badge } from "./status";
 import { Together } from "./together";
 import { useShell } from "./shell";
@@ -225,7 +225,7 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
   const shell = useShell();
   const answer = useQuery(api.spaces.get, { id: props.id });
   useSeat(answer);
-  const pages = usePaginatedQuery(api.pages.list, { space: props.id }, { initialNumItems: PAGE });
+  const pages = usePages(props.id);
   const lock = useLock();
   if (answer === undefined)
     return (
@@ -275,7 +275,12 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
           ) : (
             <>
               {pages.results.map((page) => (
-                <PageLine key={page._id} page={page} open={false} />
+                <PageLine
+                  key={page._id}
+                  page={page}
+                  edit={pages.edits.get(page._id)}
+                  open={false}
+                />
               ))}
               <More status={pages.status} onMore={() => pages.loadMore(PAGE)} />
             </>

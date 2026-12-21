@@ -1,6 +1,6 @@
 import { usePaginatedQuery, useQuery } from "convex/react";
 import { Plus, ShieldCheck, Users } from "lucide-react";
-import { memo, type ReactElement } from "react";
+import { memo, useMemo, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
@@ -11,7 +11,7 @@ import {
   spaceEditable,
   spaceTitle,
   pageTitle,
-  type Listed,
+  type Edit,
   type Page,
 } from "../../lib/workspace";
 import { Button } from "@/components/ui/button";
@@ -36,11 +36,7 @@ export const SpaceList = memo(function SpaceList(props: {
 }): ReactElement {
   const shell = useShell();
   const answer = useQuery(api.spaces.get, { id: props.space });
-  const pages = usePaginatedQuery(
-    api.pages.list,
-    { space: props.space },
-    { initialNumItems: PAGE },
-  );
+  const pages = usePages(props.space);
   const lock = useLock();
   if (answer === undefined)
     return (
@@ -96,7 +92,12 @@ export const SpaceList = memo(function SpaceList(props: {
         ) : (
           <>
             {pages.results.map((page) => (
-              <PageLine key={page._id} page={page} open={page._id === props.open} />
+              <PageLine
+                key={page._id}
+                page={page}
+                edit={pages.edits.get(page._id)}
+                open={page._id === props.open}
+              />
             ))}
             <More status={pages.status} onMore={() => pages.loadMore(PAGE)} />
           </>
@@ -121,26 +122,38 @@ export async function write(space: Id<"spaces">): Promise<void> {
 }
 
 /**
+ * A space's pages, the last edited first (`pages:list`), and each one's last edit (`pages:edits`),
+ * a page of each at a time: the list runs over the store offline, the edits are the deployment's.
+ */
+export function usePages(space: Id<"spaces">) {
+  const pages = usePaginatedQuery(api.pages.list, { space }, { initialNumItems: PAGE });
+  const edits = usePaginatedQuery(api.pages.edits, { space }, { initialNumItems: PAGE });
+  const byPage = useMemo(
+    () => new Map(edits.results.map((edit) => [edit.page, edit])),
+    [edits.results],
+  );
+  return {
+    status: pages.status,
+    results: pages.results,
+    edits: byPage,
+    loadMore: (count: number): void => {
+      pages.loadMore(count);
+      edits.loadMore(count);
+    },
+  };
+}
+
+/**
  * One page in the list: its name, who edited it last ("Edited by Kim"), and when, on the right,
- * as its `pages:list` row answers them. A title keystroke answers the list anew with only its own
- * row changed, so only that line renders.
+ * as `pages:edits` answers them, and no edit at all until it has. A title keystroke answers the
+ * list anew with only its own row changed, so only that line renders.
  */
 export const PageLine = memo(function PageLine(props: {
-  page: Listed;
+  page: Page;
+  edit: Edit | undefined;
   open: boolean;
 }): ReactElement {
-  const { edited } = props.page;
-  return (
-    <PageRow
-      {...props}
-      sub={edited.by === null ? "Edited by you" : `Edited by ${edited.by}`}
-      at={edited.at}
-    />
-  );
-});
-
-function PageRow(props: { page: Page; open: boolean; sub: string; at: number }): ReactElement {
-  const { page } = props;
+  const { page, edit } = props;
   const now = useSignal(clock.now);
   return (
     <Line
@@ -154,10 +167,12 @@ function PageRow(props: { page: Page; open: boolean; sub: string; at: number }):
           {pageTitle(page)}
         </>
       }
-      sub={props.sub}
-      at={{ at: props.at, now }}
+      sub={
+        edit === undefined ? undefined : edit.by === null ? "Edited by you" : `Edited by ${edit.by}`
+      }
+      at={edit === undefined ? undefined : { at: edit.at, now }}
       current={props.open}
       onOpen={() => router.go({ kind: "page", id: page._id })}
     />
   );
-}
+});
