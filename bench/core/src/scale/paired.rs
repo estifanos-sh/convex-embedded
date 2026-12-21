@@ -1134,7 +1134,11 @@ impl World {
     fn unflush(&mut self, at: usize, lost: bool) -> Result<(Option<CoreAnswer>, bool), String> {
         let peer = self.peers.get_mut(at).ok_or("no such device")?;
         let call = peer.driven.next_call();
-        peer.driven.fail_sync(lost);
+        peer.driven.fail_sync(if lost {
+            storage::outbox::Fault::Loses
+        } else {
+            storage::outbox::Fault::Fails
+        });
         peer.driven.drive(vec![CoreInput::Flush { call }])?;
         let mut answer = peer.driven.settled(call);
         if answer.is_none() {
@@ -1142,6 +1146,15 @@ impl World {
             answer = peer.driven.settled(call);
         }
         Ok((answer, !peer.driven.unfaulted()))
+    }
+
+    /// Device `at`'s next commit's outbox write and its cut fail, its frame zeroed where `lost`
+    /// (docs/spec/storage/outbox.md, Withdrawn).
+    fn uncut(&mut self, at: usize, lost: bool) -> Result<(), String> {
+        let peer = self.peers.get(at).ok_or("no such device")?;
+        peer.driven
+            .fail_sync(storage::outbox::Fault::Uncut { lost });
+        Ok(())
     }
 
     fn suspended(&self, at: usize) -> bool {

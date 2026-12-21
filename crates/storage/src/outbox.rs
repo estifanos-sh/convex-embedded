@@ -2980,6 +2980,10 @@ pub enum Fault {
     Sound,
     Fails,
     Loses,
+    /// docs/spec/storage/outbox.md, Withdrawn
+    Uncut {
+        lost: bool,
+    },
 }
 
 /// docs/spec/storage/outbox.md, Restored
@@ -3352,8 +3356,11 @@ impl Outbox {
 
     #[cfg(feature = "counters")]
     fn faulted(&mut self) -> Result<(), StorageError> {
+        if matches!(self.fault, Fault::Uncut { .. }) {
+            return Ok(());
+        }
         match std::mem::take(&mut self.fault) {
-            Fault::Sound => return Ok(()),
+            Fault::Sound | Fault::Uncut { .. } => return Ok(()),
             Fault::Fails => {}
             Fault::Loses => {
                 let file = self.files[self.current].as_ref();
@@ -4137,6 +4144,10 @@ impl Outbox {
             Err(error) => return Err(self.withdraw(writer.end(), error)),
         };
         #[cfg(feature = "counters")]
+        if matches!(self.fault, Fault::Uncut { .. }) {
+            return Err(self.withdraw(writer.end(), indeterminate()));
+        }
+        #[cfg(feature = "counters")]
         drop(flush);
         #[cfg(feature = "counters")]
         let _index = crate::Phase::enter("outbox index");
@@ -4354,6 +4365,13 @@ impl Outbox {
     fn withdraw(&mut self, to: u64, error: StorageError) -> StorageError {
         let zeros = to.min(self.held).saturating_sub(self.end);
         let file = self.files[self.current].as_ref();
+        #[cfg(feature = "counters")]
+        if let Fault::Uncut { lost } = std::mem::take(&mut self.fault) {
+            if lost {
+                drop(zero(file, self.end, to.saturating_sub(self.end)));
+            }
+            return indeterminate();
+        }
         let cut = file
             .truncate(self.held)
             .and_then(|()| zero(file, self.end, zeros))

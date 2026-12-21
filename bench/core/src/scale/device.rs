@@ -259,14 +259,9 @@ impl Driven {
         self.core.unsynced();
     }
 
-    /// The store's next sync of its outbox fails, the frames laid since the last one lost where
-    /// `lost` (docs/spec/storage/end.md, Sync).
-    pub(super) fn fail_sync(&self, lost: bool) {
-        self.core.fail_sync(if lost {
-            storage::outbox::Fault::Loses
-        } else {
-            storage::outbox::Fault::Fails
-        });
+    /// The store's outbox meets `fault` at its next sync or commit (docs/spec/storage/end.md, Sync).
+    pub(super) fn fail_sync(&self, fault: storage::outbox::Fault) {
+        self.core.fail_sync(fault);
     }
 
     /// Whether the fault [`Self::fail_sync`] armed has met no sync yet, which this disarms.

@@ -590,11 +590,21 @@ pub(super) enum Act {
         at: usize,
         block: usize,
     },
+    /// Device `at` makes a page in the room whose commit's outbox write fails and whose cut fails
+    /// too, its frame left whole or, where `lost`, lost: the instance ends and reopens, and the
+    /// call answers its own value once the reopened store reads the frame, `EMBEDDED_STORAGE`
+    /// where the frame was lost, nothing of it applied (docs/spec/storage/outbox.md, Withdrawn;
+    /// docs/spec/storage/end.md, Sync). Offered to tapes alone.
+    Uncut {
+        at: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lost: bool,
+    },
 }
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 82;
+    pub(super) const KINDS: usize = 83;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -681,6 +691,7 @@ impl Act {
             Self::Fail => 79,
             Self::Mend => 80,
             Self::Cell { .. } => 81,
+            Self::Uncut { .. } => 82,
         }
     }
 }
@@ -968,6 +979,17 @@ struct Page {
     /// base; `None` once one settled while the page was trashed, which its run may refuse.
     titled: Option<usize>,
 }
+
+/// The call whose commit's frame [`Act::Uncut`] lost: the next device `Armed` makes, then that
+/// call until it settles.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Torn {
+    Idle,
+    Armed(usize),
+    Made(usize, u32),
+}
+
+const TORN: &[Refused] = &[Refused::Code("EMBEDDED_STORAGE")];
 
 /// What a pending call's world did to it since it was made, beside what [`Rooms::expect`] finds
 /// when it settles.
@@ -1389,6 +1411,8 @@ pub(super) struct Rooms {
     /// The calls each device had not answered when its store's durable sync failed
     /// ([`Act::Unsync`]), each `(device, call)` until it settles.
     unsynced: std::collections::BTreeSet<(usize, u32)>,
+    /// The page call whose frame [`Act::Uncut`] lost, until it settles.
+    torn: Torn,
     /// Whether each device's host keeps replication started.
     replication: [Replication; DEVICES],
     /// Whether each device's store accepted its provider's identity.
@@ -1585,6 +1609,7 @@ impl Rooms {
             backed: [false; DEVICES],
             locks,
             unsynced: std::collections::BTreeSet::new(),
+            torn: Torn::Idle,
             replication: [Replication::Started; DEVICES],
             admissions: [Admission::Admitted(Stands::Account); DEVICES],
             attempts: [Attempt::Answered; DEVICES],
@@ -1914,6 +1939,9 @@ impl Rooms {
             call,
             request: asked,
         }])?;
+        if self.torn == Torn::Armed(at) {
+            self.torn = Torn::Made(at, call);
+        }
         let signing = self.signing[at].map(|signing| signing.0) == Some(peer.driven.identified);
         if signing {
             self.signed
@@ -1984,6 +2012,9 @@ impl Rooms {
         // Reopened).
         let expect = if self.unsynced.remove(&(at, call)) {
             Expect::Either(vec![(ENDED, "docs/spec/storage/end.md, Sync")])
+        } else if self.torn == Torn::Made(at, call) {
+            self.torn = Torn::Idle;
+            Expect::Either(vec![(TORN, "docs/spec/storage/end.md, Sync")])
         } else {
             self.excused(at, excuse, &then)
         };
@@ -3617,7 +3648,9 @@ impl Rooms {
             Act::Unslot { at } => Some((at, "unslotted")),
             Act::Empty { at } => Some((at, "emptied")),
             Act::Corrupt { at } => Some((at, "corrupt")),
-            Act::Unsync { at } | Act::Unflush { at, .. } => Some((at, "unsynced")),
+            Act::Unsync { at } | Act::Unflush { at, .. } | Act::Uncut { at, .. } => {
+                Some((at, "unsynced"))
+            }
             Act::Expire { at } => Some((at, "expired")),
             Act::Signout { at } => Some((at, "signout")),
             Act::Backup { at } => Some((at, "backup")),
@@ -4756,6 +4789,25 @@ impl Rooms {
                 }
             }
             Act::Foreground { at } => self.world.foreground(at)?,
+            Act::Uncut { at, lost } => {
+                self.world.uncut(at, lost)?;
+                if lost {
+                    self.torn = Torn::Armed(at);
+                }
+                self.act(&Act::Page {
+                    at,
+                    into: Placed::Room,
+                })?;
+                self.torn = Torn::Idle;
+                if self
+                    .world
+                    .peers
+                    .get(at)
+                    .is_some_and(|peer| peer.driven.ended)
+                {
+                    self.act(&Act::Relaunch { at })?;
+                }
+            }
             Act::Unflush { at, lost } => {
                 self.unsynced.extend(
                     self.pending
@@ -6109,6 +6161,8 @@ impl Rooms {
         choices.push((Act::Unsync { at }, 1));
         choices.push((Act::Unflush { at, lost: false }, 0));
         choices.push((Act::Unflush { at, lost: true }, 0));
+        choices.push((Act::Uncut { at, lost: false }, 0));
+        choices.push((Act::Uncut { at, lost: true }, 0));
         choices.push((Act::Expire { at }, 1));
         choices.push((Act::Signout { at }, 1));
         choices.push((Act::Unslot { at }, 1));
