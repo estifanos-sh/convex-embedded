@@ -277,6 +277,7 @@ impl Core {
                 }
             }
         }
+        self.renamed();
     }
 
     #[inline(never)]

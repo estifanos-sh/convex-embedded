@@ -126,6 +126,10 @@ impl Blocked {
             .as_ref()
     }
 
+    fn account_mut(&mut self, call: CallId) -> Option<&mut Option<Account>> {
+        Some(&mut self.by_provider.get_mut(self.places.get(&call)?)?.account)
+    }
+
     fn on(&self, provider: u32) -> Vec<CallId> {
         self.places
             .iter()
@@ -715,10 +719,14 @@ impl Calls {
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
-        if !cleared {
-            return;
-        }
         for call in self.blocked.on(provider) {
+            if !cleared {
+                if let Some(account @ Some(Account::Named(_))) = self.blocked.account_mut(call) {
+                    *account = Some(Account::Unread { provider });
+                    self.renamed.push(call);
+                }
+                continue;
+            }
             match self.blocked.account(call) {
                 Some(Account::Unread { .. }) => {
                     self.end(call, (store, &mut *broken), outbox);
