@@ -418,6 +418,7 @@ fn history(
         labels: Vec::new(),
     };
     let mut refused = Random::new(SEED + 1);
+    let mut queued = Random::new(SEED + 2);
     let devices = writers.max(2);
     for d in 2..devices {
         built.write(d, None);
@@ -435,7 +436,17 @@ fn history(
         built.take(Step::Sync { d: 0 }, None);
     }
     for _ in 0..pending {
-        built.write(1, None);
+        let pick = built.pick();
+        let at = queued.next();
+        built.take(
+            Step::Write {
+                d: 1,
+                pick,
+                at,
+                run: 0.5,
+            },
+            None,
+        );
         built.take(Step::Ranked { d: 1 }, None);
     }
     for _ in 0..rounds {

@@ -2598,41 +2598,55 @@ fn lay_text(
 
 /// docs/spec/fields/log.yaml, Unlanded, Born
 fn relay(field: &mut Chars, chunk: &Chunk, ops: &mut Vec<Op>) -> Out<()> {
-    let mut held: HashMap<Run, Vec<(i64, u32, State, Handle)>> = HashMap::new();
-    let mut heads: Vec<(Run, i64, u32)> = Vec::new();
+    let mut runs: HashMap<Run, u32> = HashMap::new();
+    let mut held: Vec<(u32, i64, u32, State, Handle)> = Vec::new();
+    let mut heads: Vec<(u32, Run, i64, u32)> = Vec::new();
     for (handle, run, off, len) in field.view.of(chunk.inc)? {
         let state = field.view.piece(handle)?.0.state();
+        let next = u32::try_from(runs.len()).map_err(|_| broken("runs"))?;
+        let group = *runs.entry(Run::clone(&run)).or_insert(next);
         if state == State::Head {
-            heads.push((Run::clone(&run), off, len));
+            heads.push((group, run, off, len));
         }
-        held.entry(run).or_default().push((off, len, state, handle));
+        held.push((group, off, len, state, handle));
     }
-    for pieces in held.values_mut() {
-        pieces.sort_unstable_by_key(|(off, ..)| *off);
-    }
-    let mut landed: HashMap<Run, Vec<(i64, i64)>> = HashMap::new();
+    held.sort_unstable_by_key(|(group, off, ..)| (*group, *off));
+    let view = &field.view;
+    let mut landed: Vec<(u32, i64, i64)> = Vec::new();
     let mut inserts: Vec<(Span, String)> = Vec::new();
     for seg in &chunk.text.segs {
-        let pieces = held.get(&seg.run).map_or(&[][..], Vec::as_slice);
-        let mut at = pieces.partition_point(|(off, len, ..)| off + i64::from(*len) <= seg.off);
-        let mut shown: Option<(usize, Vec<char>)> = None;
+        let group = runs.get(&seg.run).copied();
+        let pieces = group.map_or(&[][..], |group| {
+            let from = held.partition_point(|piece| piece.0 < group);
+            let to = held.partition_point(|piece| piece.0 <= group);
+            held.get(from..to).unwrap_or_default()
+        });
+        let mut at = pieces.partition_point(|(_, off, len, ..)| off + i64::from(*len) <= seg.off);
+        let mut shown: Option<(usize, i64, std::str::Chars<'_>)> = None;
         let mut off = seg.off;
         for c in seg.text.chars() {
             while pieces
                 .get(at)
-                .is_some_and(|(first, len, ..)| first + i64::from(*len) <= off)
+                .is_some_and(|(_, first, len, ..)| first + i64::from(*len) <= off)
             {
                 at += 1;
             }
             // docs/spec/fields/log.yaml, Unlanded, Born
             let stands = match pieces.get(at) {
-                Some(&(first, len, state, handle)) if first <= off => match state {
+                Some(&(_, first, len, state, handle)) if first <= off => match state {
                     State::Head => {
-                        if shown.as_ref().is_none_or(|(was, _)| *was != at) {
-                            shown = Some((at, field.view.text(handle, len).chars().collect()));
+                        if shown
+                            .as_ref()
+                            .is_none_or(|(was, next, _)| *was != at || *next != off)
+                        {
+                            let k = u32::try_from(off - first).map_err(|_| broken("offset"))?;
+                            let (piece, item) = view.piece(handle)?;
+                            shown = Some((at, off, piece.chars(item + k, len - k).chars()));
                         }
-                        let k = usize::try_from(off - first).map_err(|_| broken("offset"))?;
-                        shown.as_ref().and_then(|(_, chars)| chars.get(k)) == Some(&c)
+                        shown.as_mut().and_then(|(_, next, chars)| {
+                            *next += 1;
+                            chars.next()
+                        }) == Some(c)
                     }
                     state => state != State::Own,
                 },
@@ -2659,14 +2673,11 @@ fn relay(field: &mut Chars, chunk: &Chunk, ops: &mut Vec<Op>) -> Out<()> {
             }
             off += 1;
         }
-        landed
-            .entry(Run::clone(&seg.run))
-            .or_default()
-            .push((seg.off, off));
+        if let Some(group) = group {
+            landed.push((group, seg.off, off));
+        }
     }
-    for spans in landed.values_mut() {
-        spans.sort_unstable();
-    }
+    landed.sort_unstable();
     let deletes = dropped(heads, &landed)?;
     if !deletes.is_empty() {
         ops.push(Op::Delete { spans: deletes });
@@ -2681,15 +2692,17 @@ fn relay(field: &mut Chars, chunk: &Chunk, ops: &mut Vec<Op>) -> Out<()> {
 }
 
 /// docs/spec/sync/link.yaml, Folded
-fn dropped(heads: Vec<(Run, i64, u32)>, landed: &HashMap<Run, Vec<(i64, i64)>>) -> Out<Vec<Span>> {
+fn dropped(heads: Vec<(u32, Run, i64, u32)>, landed: &[(u32, i64, i64)]) -> Out<Vec<Span>> {
     let mut deletes: Vec<Span> = Vec::new();
-    for (run, first, len) in heads {
-        let spans = landed.get(&run).map_or(&[][..], Vec::as_slice);
+    for (group, run, first, len) in heads {
+        let from = landed.partition_point(|span| span.0 < group);
+        let to = landed.partition_point(|span| span.0 <= group);
+        let spans = landed.get(from..to).unwrap_or_default();
         let end = first + i64::from(len);
-        let mut at = spans.partition_point(|(_, until)| *until <= first);
+        let mut at = spans.partition_point(|(_, _, until)| *until <= first);
         let mut off = first;
         while off < end {
-            let (from, until) = spans.get(at).copied().unwrap_or((end, end));
+            let (_, from, until) = spans.get(at).copied().unwrap_or((group, end, end));
             let gone = from.clamp(off, end);
             if gone > off {
                 let n = u32::try_from(gone - off).map_err(|_| broken("length"))?;

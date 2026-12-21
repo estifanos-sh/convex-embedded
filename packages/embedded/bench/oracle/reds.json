@@ -93,24 +93,6 @@
     "note": "falls below 2x at a 5,000-character base"
   },
   {
-    "side": "device",
-    "kind": "text",
-    "axis": "history",
-    "op": "sync:held",
-    "counter": "allocations",
-    "growth": 2.4,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "queued",
-    "op": "write",
-    "counter": "chars walked",
-    "growth": 2.9,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
     "side": "planted",
     "class": "lost | the deployment holds no block # device # made by blocks:insert amid reauth, stall",
     "steps": [

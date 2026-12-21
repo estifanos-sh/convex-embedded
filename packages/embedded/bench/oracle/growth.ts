@@ -317,6 +317,7 @@ export class Growth {
     const at = { ...BASE, items: held(kind), [axis]: n };
     const random = new Random(SEED);
     const refused = new Random(SEED + 1);
+    const queued = new Random(SEED + 2);
     const steps: Step[] = [];
     const labels: (string | undefined)[] = [];
     let writes = 0;
@@ -338,7 +339,9 @@ export class Growth {
       take({ t: "settle" });
     }
     if (at.history > 0) take({ t: "sync", d: 0 });
-    for (let held = 0; held < at.queued; held += 1) write(1);
+    for (let held = 0; held < at.queued; held += 1) {
+      take({ t: "write", d: 1, pick: neutral(kind, writes++), at: queued.next(), run: 0.5 });
+    }
     for (let round = 0; round < ROUNDS; round += 1) {
       write(0, "write");
       take({ t: "push", d: 0, stale: 0 }, "push");
