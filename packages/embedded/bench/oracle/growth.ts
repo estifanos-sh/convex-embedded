@@ -30,6 +30,8 @@ import type { Kind as Shape } from "../../src/sequence/schema";
 import { type Metered, System } from "./system";
 import type { Versions } from "./store";
 import { Mutation } from "../../src/server/mutation";
+import { Views } from "../../src/server/views";
+import { valueObject } from "../../src/sequence/values";
 import { EMBEDDED, type Written } from "../../src/schema/embedded";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Runs } from "../../../../docs/spec/mutations/replay.yaml";
@@ -691,6 +693,36 @@ export class Growth {
     return { pairs: 0, failed: 1 };
   }
 
+  /** docs/spec/fields/log.yaml, Hosted: a hosted run's view of a list not started whose item holds
+   * a rich text with no marks renders it as the row holds it. */
+  static viewed(
+    this: void,
+    _found: (red: Red) => void,
+    print: (line: string) => void,
+  ): { pairs: number; failed: number } {
+    const kind: Shape = { kind: "list", item: { kind: "map", fields: [["r", { kind: "rich" }]] } };
+    const rich = { marks: [], text: "unmarked" };
+    const row = { _id: "notes:1", body: [{ r: rich }] };
+    try {
+      const read = new Views({ kinds: new Map([["notes", new Map([["body", kind]])]]) }).read(
+        "notes",
+        row,
+        "body",
+        kind,
+      );
+      const item = Array.isArray(read) ? valueObject(read[0]) : undefined;
+      if (JSON.stringify(item?.r) === JSON.stringify(rich)) return { pairs: 0, failed: 0 };
+      print(
+        `growth: RED deployment viewed: an unmarked rich text read back ${JSON.stringify(read)}; replay: sweep viewed`,
+      );
+    } catch (error) {
+      print(
+        `growth: RED deployment viewed: ${error instanceof Error ? error.message : String(error)}; replay: sweep viewed`,
+      );
+    }
+    return { pairs: 0, failed: 1 };
+  }
+
   /** The items axis of {@link FIELDED}, a list and a tree whose items declare a collaborative
    * kind, over the plain list's and tree's histories at `s` and `10s` items. */
   static async fielded(
@@ -830,6 +862,8 @@ export class Growth {
       reds += labels.failed;
       const forged = await Growth.forged(report, print);
       reds += forged.failed;
+      const viewed = Growth.viewed(report, print);
+      reds += viewed.failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const units = await Growth.units(report);

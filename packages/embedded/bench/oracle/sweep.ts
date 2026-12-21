@@ -3,7 +3,7 @@
  * axis, or over the one named, each failure printed with the line that replays it. `sweep
  * list:fields` and `sweep tree:fields` are the items axis of a list and a tree whose items declare
  * a collaborative kind; `sweep answered`, `sweep list judged`, `sweep labels` and `sweep forged` the calls of the
- * whole push path ({@link Replay}); each covers what the sweep's one line a row would hide.
+ * whole push path ({@link Replay}), and `sweep viewed` a hosted run's view of a field not started; each covers what the sweep's one line a row would hide.
  */
 import { AXES, Growth, KINDS, type Red } from "./growth";
 import { FIELDED } from "./fielded";
@@ -18,7 +18,9 @@ const found = (each: Red): void => {
   say(Growth.line(each));
 };
 
-if (FIELDED.some(([name]) => kind === name)) {
+if (kind === "viewed") {
+  process.exitCode = Growth.viewed(found, say).failed === 0 ? 0 : 1;
+} else if (FIELDED.some(([name]) => kind === name)) {
   const { failed } = await Growth.fielded(found, say);
   process.exitCode = red + failed === 0 ? 0 : 1;
 } else if (kind === "answered" || axis === "judged" || kind === "labels" || kind === "forged") {
