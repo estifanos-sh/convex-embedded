@@ -2957,6 +2957,8 @@ pub struct Outbox {
     pub fencing: Handoff,
     /// docs/spec/storage/maintenance.md, Ordered
     started: u64,
+    /// docs/spec/storage/end.md, Sync
+    synced: u64,
     /// docs/spec/storage/outbox.md, Compact
     copied: Copied,
     /// docs/spec/storage/outbox.md, Restored
@@ -3404,8 +3406,8 @@ impl Outbox {
                 let file = self.files[self.current].as_ref();
                 drop(zero(
                     file,
-                    self.started,
-                    self.end.saturating_sub(self.started),
+                    self.synced,
+                    self.end.saturating_sub(self.synced),
                 ));
             }
         }
@@ -3490,7 +3492,7 @@ impl Outbox {
             outbox.current = index;
             outbox.epoch = header.epoch;
             outbox.region = (header.region, header.sum);
-            (outbox.end, outbox.started) = (scanned.end, scanned.end);
+            (outbox.end, outbox.started, outbox.synced) = (scanned.end, scanned.end, scanned.end);
             outbox.scanned = scanned.reach(header.epoch);
             outbox.held = size;
             outbox.index = scanned.index;
@@ -3611,6 +3613,7 @@ impl Outbox {
             durability: Durability::Unwritten,
             fencing: Handoff::Idle,
             started: 0,
+            synced: 0,
             copied: Copied::Both,
             still: Weak::new(),
             carry: Carry::Idle,
@@ -4451,7 +4454,7 @@ impl Outbox {
             return self.unsured(self.end, to);
         }
         self.durability = Durability::Synced;
-        self.started = self.end;
+        (self.started, self.synced) = (self.end, self.end);
         error
     }
 
@@ -4559,7 +4562,7 @@ impl Outbox {
         file.write(0, &bytes).map_err(io)?;
         self.index.passed.clear();
         self.end = FRAMES as u64;
-        self.started = FRAMES as u64;
+        (self.started, self.synced) = (FRAMES as u64, FRAMES as u64);
         self.held = bytes.len() as u64;
         self.durability = self.durability.laid(self.epoch);
         Ok(())
@@ -5038,7 +5041,7 @@ impl Outbox {
         self.epoch = self.next();
         self.region = (length, sum);
         self.end = FRAMES as u64 + length;
-        self.started = self.end;
+        (self.started, self.synced) = (self.end, FRAMES as u64);
         self.held = self.end.max(zeroed);
         if let Some(from) = moved {
             self.retire[from] = self.retire[from].unnamed();
@@ -5602,9 +5605,9 @@ impl Outbox {
                 _ => false,
             };
             if faulted || self.files[self.current].sync().is_err() {
-                return Err(self.unsured(self.started, self.end));
+                return Err(self.unsured(self.synced, self.end));
             }
-            self.started = self.end;
+            (self.started, self.synced) = (self.end, self.end);
         }
         self.fenced();
         self.empty(|file| file.sync());
