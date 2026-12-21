@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use storage::{Batch, Carried, Opened, Owed, Requeued, Restored, StorageError};
 
 use crate::broken::{Refusal, Took};
+use crate::calls::CallId;
 use crate::handlers::Handlers;
 use crate::hosted::Hosted;
 use crate::outbox::Outbox;
@@ -131,14 +132,14 @@ impl Core {
     #[inline(never)]
     pub(super) fn order(&mut self, input: CoreInput) {
         if let CoreInput::Abandon { call } = &input {
-            self.hosted.abandon(*call);
-            if let Some(watch) = self.outbox.abandon(*call) {
+            self.hosted.abandon(CallId::Made(*call));
+            if let Some(watch) = self.outbox.abandon(CallId::Made(*call)) {
                 self.watch(CoreInput::Unwatch { watch });
             }
         }
         if self.phase != Phase::Open && self.carrying() {
             return match input.owned() {
-                CoreInput::Call { call, request } => self.carry_call(call, request),
+                CoreInput::Call { call, request } => self.carry_call(CallId::Made(call), request),
                 input => self.carried.push(input),
             };
         }
@@ -149,7 +150,7 @@ impl Core {
             && let CoreInput::Call { call, request } = &input
             && request.kind == binding::CallKind::Mutation
             && self.calls.gates(&request.stand)
-            && !self.lay(*call, request, storage::Outcome::Gated)
+            && !self.lay(CallId::Made(*call), request, storage::Outcome::Gated)
         {
             return self.entered(before);
         }
@@ -190,7 +191,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
     fn regate(&mut self) {
-        let gated: Vec<(u32, String, binding::CallRequest)> = self
+        let gated: Vec<(CallId, String, binding::CallRequest)> = self
             .calls
             .gated()
             .filter_map(|(call, request)| {
@@ -476,7 +477,7 @@ impl Core {
             };
             self.outbox.settle(
                 (&self.store, &mut self.broken),
-                call,
+                CallId::Made(call),
                 answer.unwrap_or_else(|error| failed(&error.into())),
             );
         }
@@ -488,8 +489,11 @@ impl Core {
             }
             .map_err(Failure::from);
             for call in std::mem::take(&mut self.asked.flushes) {
-                self.outbox
-                    .settle((&self.store, &mut self.broken), call, done(answer.clone()));
+                self.outbox.settle(
+                    (&self.store, &mut self.broken),
+                    CallId::Made(call),
+                    done(answer.clone()),
+                );
             }
         }
     }
@@ -570,8 +574,11 @@ impl Core {
                 self.coordinate();
                 let answer = closed.map(|_| ()).map_err(Failure::from);
                 for call in std::mem::take(&mut self.asked.closes) {
-                    self.outbox
-                        .settle((&self.store, &mut self.broken), call, done(answer.clone()));
+                    self.outbox.settle(
+                        (&self.store, &mut self.broken),
+                        CallId::Made(call),
+                        done(answer.clone()),
+                    );
                 }
                 Decided::Landed(IDLE)
             }

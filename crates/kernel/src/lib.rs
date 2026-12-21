@@ -227,7 +227,7 @@ pub struct Core {
     /// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/hosted.yaml, Logs
     authors: BTreeMap<String, u32>,
     /// docs/spec/runtime/kernel.yaml, Supervised
-    authoring: BTreeMap<u32, (String, u32)>,
+    authoring: BTreeMap<calls::CallId, (String, u32)>,
     /// docs/spec/runtime/kernel.yaml, Installed
     setup: Option<Setup>,
     /// docs/spec/runtime/kernel.yaml, Installed
@@ -261,8 +261,10 @@ pub struct Core {
     journal: Journal,
     /// docs/spec/runtime/kernel.yaml, Loaded, Reopened
     carried: Vec<CoreInput<'static>>,
+    /// docs/spec/runtime/kernel.yaml, Loaded, Reopened; docs/spec/storage/outbox.md, Parked
+    reloaded: Vec<(calls::CallId, binding::CallRequest)>,
     /// docs/spec/runtime/kernel.yaml, Loaded, Reopened
-    deferred: Vec<(u32, binding::CallRequest)>,
+    deferred: Vec<(calls::CallId, binding::CallRequest)>,
     /// docs/spec/runtime/kernel.yaml, Dispatched
     unrouted: Vec<CoreInput<'static>>,
     /// docs/spec/sync/peers.yaml, Members
@@ -546,6 +548,7 @@ impl Core {
             },
             journal: Journal::default(),
             carried: Vec::new(),
+            reloaded: Vec::new(),
             deferred: Vec::new(),
             unrouted: Vec::new(),
             peers: Peers::default(),
@@ -583,10 +586,15 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Stopped
-    pub(crate) fn refuse(&mut self, call: u32) {
+    pub(crate) fn refuse(&mut self, call: calls::CallId) {
         let refused = failed(&self.refused().into());
+        self.settle(call, refused);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Released
+    pub(crate) fn settle(&mut self, call: calls::CallId, answer: CoreAnswer) {
         self.outbox
-            .settle((&self.store, &mut self.broken), call, refused);
+            .settle((&self.store, &mut self.broken), call, answer);
     }
 
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Stopped

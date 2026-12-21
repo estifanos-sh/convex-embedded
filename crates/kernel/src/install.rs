@@ -1,5 +1,6 @@
 //! docs/spec/runtime/kernel.yaml, Installed
 
+use crate::calls::CallId;
 use crate::handlers::{Handlers, Root};
 use crate::journal::{Refused, Replaced};
 use crate::setup::{Checked, Setup, Unit};
@@ -19,7 +20,7 @@ impl Core {
         {
             return self.outbox.settle(
                 (&self.store, &mut self.broken),
-                call,
+                CallId::Made(call),
                 failed(&installing()),
             );
         }
@@ -152,7 +153,7 @@ impl Core {
                         let error = error.unwrap_or(StorageError::Ended);
                         return self.outbox.settle(
                             (&self.store, &mut self.broken),
-                            call,
+                            CallId::Made(call),
                             failed(&error.into()),
                         );
                     }
@@ -172,8 +173,11 @@ impl Core {
                     }
                 }
                 self.carry();
-                self.outbox
-                    .settle((&self.store, &mut self.broken), call, CoreAnswer::Done);
+                self.outbox.settle(
+                    (&self.store, &mut self.broken),
+                    CallId::Made(call),
+                    CoreAnswer::Done,
+                );
             }
             Err(failure) => {
                 self.carry();
@@ -223,8 +227,11 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Installed; docs/spec/storage/end.md, Reopen
     pub(super) fn install_refused(&mut self, now: Time, call: u32, failure: &Failure) {
-        self.outbox
-            .settle((&self.store, &mut self.broken), call, failed(failure));
+        self.outbox.settle(
+            (&self.store, &mut self.broken),
+            CallId::Made(call),
+            failed(failure),
+        );
         let mut active = Ok(None);
         let read = crate::broken::Broken::held(self.own(
             crate::broken::Asked::Somebody,

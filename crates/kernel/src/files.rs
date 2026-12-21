@@ -7,6 +7,7 @@ use remote::Lent;
 use storage::StorageError;
 use value::Time;
 
+use crate::calls::CallId;
 use crate::sealer::Unread;
 use crate::{Core, failed};
 
@@ -124,7 +125,7 @@ impl Core {
                 let answer = self.lend_stage(now, url);
                 self.outbox.settle(
                     (&self.store, &mut self.broken),
-                    call,
+                    CallId::Made(call),
                     answer.unwrap_or_else(|f| failed(&f)),
                 );
             }
@@ -132,7 +133,7 @@ impl Core {
                 let answer = self.publish(op, input);
                 self.outbox.settle(
                     (&self.store, &mut self.broken),
-                    call,
+                    CallId::Made(call),
                     answer.unwrap_or_else(|f| failed(&f)),
                 );
             }
@@ -140,7 +141,7 @@ impl Core {
                 let answer = self.lend_body(&storage_id);
                 self.outbox.settle(
                     (&self.store, &mut self.broken),
-                    call,
+                    CallId::Made(call),
                     answer.unwrap_or_else(|f| failed(&f)),
                 );
             }

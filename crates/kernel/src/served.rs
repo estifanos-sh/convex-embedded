@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use binding::{CoreEffect, Failure, PackFile};
 use remote::Lent;
 
+use crate::calls::CallId;
 use crate::handlers::{Root, refused};
 use crate::{Core, Time, failed, operations};
 
@@ -222,7 +223,7 @@ impl Core {
             }
             self.outbox.settle(
                 (&self.store, &mut self.broken),
-                served.call,
+                CallId::Made(served.call),
                 failed(&Failure::from(storage::StorageError::Closed)),
             );
         }

@@ -186,7 +186,7 @@ fn rejoins() -> ExitCode {
 /// the call an open reloaded ahead of the `n` and `10n` calls made since.
 fn reloaded() -> ExitCode {
     let (n, m) = (1, 10);
-    let ahead = |count: u32| kernel::Untaken::new(count).reloaded().first() == Some(&0);
+    let ahead = |count: u32| kernel::Untaken::new(count).reloaded();
     let (small, large) = (ahead(n), ahead(m));
     println!(
         "{}",

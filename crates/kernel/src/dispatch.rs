@@ -9,7 +9,7 @@ use value::{Time, Value};
 
 use crate::Core;
 use crate::broken::Took;
-use crate::calls::{Calls, Ready};
+use crate::calls::{CallId, Calls, Ready};
 use crate::client::Client;
 use crate::fan::FIRST;
 use crate::handlers::{
@@ -22,9 +22,9 @@ use crate::watches::{Lens, Watches, Withheld};
 use storage::{Owed, StorageError};
 
 /// docs/spec/runtime/kernel.yaml, Dispatched
-const JOB: u32 = u32::MAX;
+const JOB: CallId = CallId::Made(u32::MAX);
 /// docs/spec/runtime/kernel.yaml, Dispatched
-const WATCH: u32 = u32::MAX - 1;
+const WATCH: CallId = CallId::Made(u32::MAX - 1);
 fn kind_of(kind: CallKind) -> Kind {
     match kind {
         CallKind::Query => Kind::Query,
@@ -214,7 +214,7 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
-    fn load(&mut self, call: u32, request: CallRequest, arrival: crate::calls::Arrival) {
+    fn load(&mut self, call: CallId, request: CallRequest, arrival: crate::calls::Arrival) {
         if self.outbox.waited(call).is_none() && !self.lay(call, &request, storage::Outcome::Parked)
         {
             return;
@@ -225,7 +225,7 @@ impl Core {
     /// docs/spec/storage/outbox.md, Parked; docs/spec/runtime/kernel.yaml, Loaded, Gated
     pub(crate) fn lay(
         &mut self,
-        call: u32,
+        call: CallId,
         request: &CallRequest,
         parked: fn(Option<(String, String)>) -> storage::Outcome,
     ) -> bool {
@@ -275,7 +275,7 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/mutations/online.yaml, Offline
-    fn defer(&mut self, call: u32, request: CallRequest, arrival: crate::calls::Arrival) {
+    fn defer(&mut self, call: CallId, request: CallRequest, arrival: crate::calls::Arrival) {
         let Some(args) = self.objected(call, &request) else {
             return;
         };
@@ -335,7 +335,7 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Found; docs/spec/queries/watches.yaml, Call
-    fn first_answer(&mut self, call: u32, request: CallRequest) {
+    fn first_answer(&mut self, call: CallId, request: CallRequest) {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("first watch");
         self.next_first = self.next_first.wrapping_add(1) & !FIRST;
@@ -367,7 +367,7 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Validated
-    pub(crate) fn objected(&mut self, call: u32, request: &CallRequest) -> Option<Value> {
+    pub(crate) fn objected(&mut self, call: CallId, request: &CallRequest) -> Option<Value> {
         if let Ok(args @ Value::Object(_)) = Value::decode(&request.args) {
             return Some(args);
         }
@@ -377,7 +377,7 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned, Mapped
-    fn hosted_action(&mut self, call: u32, request: CallRequest) {
+    fn hosted_action(&mut self, call: CallId, request: CallRequest) {
         match Value::decode(&request.args) {
             Ok(args @ Value::Object(_)) => {
                 let provider = crate::provider_of(&request.stand);
@@ -405,7 +405,7 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned, Mapped; docs/spec/mutations/online.yaml, Barrier; docs/spec/runtime/tabs.yaml, Hosted
-    fn hosted_mutation(&mut self, call: u32, request: CallRequest) {
+    fn hosted_mutation(&mut self, call: CallId, request: CallRequest) {
         let Some(args) = self.objected(call, &request) else {
             return;
         };
@@ -440,7 +440,7 @@ impl Core {
     }
 
     /// docs/spec/errors/codes.yaml, Storage
-    pub(crate) fn unstored(&mut self, call: u32, error: storage::StorageError) {
+    pub(crate) fn unstored(&mut self, call: CallId, error: storage::StorageError) {
         self.outbox.settle(
             (&self.store, &mut self.broken),
             call,
@@ -458,7 +458,7 @@ impl Core {
     fn start_call(
         &mut self,
         now: Time,
-        call: u32,
+        call: CallId,
         request: &CallRequest,
         identity: Option<Value>,
         partition: String,
@@ -590,7 +590,7 @@ impl Core {
     fn landed(
         &mut self,
         now: Time,
-        settles: Option<(u32, CoreAnswer)>,
+        settles: Option<(CallId, CoreAnswer)>,
         mut commit: Commit,
         read: Read,
     ) {
@@ -639,7 +639,7 @@ impl Core {
         });
     }
 
-    fn settled(&mut self, now: Time, call: u32, mut ran: Ran) {
+    fn settled(&mut self, now: Time, call: CallId, mut ran: Ran) {
         if call == JOB {
             if let Some(commit) = ran.commit.take() {
                 self.landings.push_back(Tail::new(commit, None));
@@ -848,12 +848,12 @@ impl Core {
 
 /// docs/spec/runtime/kernel.yaml, Recorded
 pub(crate) struct Tail {
-    settles: Option<(u32, CoreAnswer)>,
+    settles: Option<(CallId, CoreAnswer)>,
     commit: Owed<Commit>,
 }
 
 impl Tail {
-    const fn new(commit: Commit, settles: Option<(u32, CoreAnswer)>) -> Self {
+    const fn new(commit: Commit, settles: Option<(CallId, CoreAnswer)>) -> Self {
         Self {
             settles,
             commit: Owed::Fresh(commit),
@@ -954,7 +954,7 @@ fn not_object() -> CoreAnswer {
     }
 }
 
-fn unready(call: u32) -> Advanced {
+fn unready(call: CallId) -> Advanced {
     let mut advanced = Advanced::default();
     advanced.settled.push(crate::handlers::Settled {
         call,

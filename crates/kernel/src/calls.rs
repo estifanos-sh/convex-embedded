@@ -58,9 +58,16 @@ pub(crate) enum Origin {
 /// docs/spec/runtime/kernel.yaml, Gated, Loaded
 pub(crate) type Arrival = (Origin, u64);
 
+/// docs/spec/runtime/kernel.yaml, Gated, Loaded
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum CallId {
+    Relaunched(u64),
+    Made(u32),
+}
+
 /// docs/spec/runtime/kernel.yaml, Gated
 struct Ticket {
-    call: u32,
+    call: CallId,
     request: CallRequest,
     arrival: Arrival,
 }
@@ -69,7 +76,7 @@ struct Ticket {
 #[derive(Default)]
 struct Blocked {
     by_provider: BTreeMap<(u32, Arrival), Ticket>,
-    places: BTreeMap<u32, (u32, Arrival)>,
+    places: BTreeMap<CallId, (u32, Arrival)>,
 }
 
 impl Blocked {
@@ -80,7 +87,7 @@ impl Blocked {
             .insert((provider, waiting.arrival), waiting);
     }
 
-    fn withdraw(&mut self, call: u32) {
+    fn withdraw(&mut self, call: CallId) {
         let Some(place) = self.places.get(&call) else {
             return;
         };
@@ -94,7 +101,7 @@ impl Blocked {
         self.remove(call);
     }
 
-    fn remove(&mut self, call: u32) {
+    fn remove(&mut self, call: CallId) {
         if let Some(place) = self.places.remove(&call) {
             self.by_provider.remove(&place);
         }
@@ -131,7 +138,7 @@ impl Blocked {
 
 /// docs/spec/runtime/kernel.yaml, Gated
 pub(crate) struct Ready {
-    pub(crate) call: u32,
+    pub(crate) call: CallId,
     pub(crate) request: CallRequest,
     pub(crate) identity: Option<Value>,
     pub(crate) partition: String,
@@ -141,8 +148,8 @@ pub(crate) struct Ready {
 /// docs/spec/runtime/kernel.yaml, Gated
 #[derive(Default)]
 pub(crate) struct Carried {
-    pub(crate) calls: Vec<(u32, CallRequest)>,
-    pub(crate) deferred: Vec<(u32, CallRequest)>,
+    pub(crate) calls: Vec<(CallId, CallRequest)>,
+    pub(crate) deferred: Vec<(CallId, CallRequest)>,
 }
 
 pub(crate) struct Calls {
@@ -162,15 +169,15 @@ pub(crate) struct Calls {
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/fields/disclosure.yaml, Behind
     loading: VecDeque<Ticket>,
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/mutations/online.yaml, Offline
-    deferred: BTreeMap<u32, Ticket>,
+    deferred: BTreeMap<CallId, Ticket>,
     /// docs/spec/runtime/kernel.yaml, Loaded
     landed: bool,
     /// docs/spec/fields/sealed.yaml, Looked
     looked: BTreeMap<(String, String), Look>,
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
-    untaken: BTreeSet<u32>,
+    untaken: BTreeSet<CallId>,
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
-    waited: Vec<(u32, Wait)>,
+    waited: Vec<(CallId, Wait)>,
     /// docs/spec/runtime/kernel.yaml, Gated
     made: u64,
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
@@ -220,7 +227,7 @@ impl Calls {
         if let CoreInput::Call { call, request } = &input
             && request.kind == CallKind::Mutation
         {
-            self.untaken.insert(*call);
+            self.untaken.insert(CallId::Made(*call));
         }
         match input {
             CoreInput::Call { call, request } => match refused {
@@ -228,7 +235,7 @@ impl Calls {
                     let arrival = self.made();
                     self.arrive(
                         Ticket {
-                            call,
+                            call: CallId::Made(call),
                             request,
                             arrival,
                         },
@@ -236,9 +243,12 @@ impl Calls {
                         outbox,
                     );
                 }
-                Some(refused) => outbox.settle((store, &mut *broken), call, refused.clone()),
+                Some(refused) => {
+                    outbox.settle((store, &mut *broken), CallId::Made(call), refused.clone());
+                }
             },
             CoreInput::Abandon { call } => {
+                let call = CallId::Made(call);
                 self.blocked.withdraw(call);
                 self.ready
                     .retain(|ready| ready.call != call || ready.request.kind == CallKind::Mutation);
@@ -308,7 +318,7 @@ impl Calls {
     }
 
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
-    pub(crate) fn took(&mut self, settled: &[u32]) -> u32 {
+    pub(crate) fn took(&mut self, settled: &[CallId]) -> u32 {
         let waited = std::mem::take(&mut self.waited);
         if self.untaken.is_empty() {
             return 0;
@@ -343,7 +353,7 @@ impl Calls {
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded
-    pub(crate) fn load(&mut self, call: u32, request: CallRequest, arrival: Arrival) {
+    pub(crate) fn load(&mut self, call: CallId, request: CallRequest, arrival: Arrival) {
         self.loading.push_back(Ticket {
             call,
             request,
@@ -353,7 +363,7 @@ impl Calls {
     }
 
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
-    fn wait(&mut self, call: u32, wait: Wait) {
+    fn wait(&mut self, call: CallId, wait: Wait) {
         if self.untaken.contains(&call) {
             self.waited.push((call, wait));
         }
@@ -370,7 +380,7 @@ impl Calls {
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded
-    pub(crate) fn defer(&mut self, call: u32, request: CallRequest, arrival: Arrival) {
+    pub(crate) fn defer(&mut self, call: CallId, request: CallRequest, arrival: Arrival) {
         self.deferred.insert(
             call,
             Ticket {
@@ -383,7 +393,7 @@ impl Calls {
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/reset.md, Carried
-    pub(crate) fn carried(&mut self, call: u32, request: CallRequest) {
+    pub(crate) fn carried(&mut self, call: CallId, request: CallRequest) {
         let arrival = self.made();
         self.defer(call, request, arrival);
     }
@@ -395,12 +405,12 @@ impl Calls {
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded
-    pub(crate) fn sent(&mut self, call: u32) {
+    pub(crate) fn sent(&mut self, call: CallId) {
         self.deferred.remove(&call);
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded
-    pub(crate) fn recall(&mut self, calls: &[u32]) {
+    pub(crate) fn recall(&mut self, calls: &[CallId]) {
         let mut recalled: Vec<Ticket> = calls
             .iter()
             .filter_map(|call| {
@@ -415,7 +425,7 @@ impl Calls {
             return;
         }
         recalled.sort_unstable_by_key(|waiting| waiting.arrival);
-        let back: BTreeSet<u32> = recalled.iter().map(|waiting| waiting.call).collect();
+        let back: BTreeSet<CallId> = recalled.iter().map(|waiting| waiting.call).collect();
         self.waited
             .retain(|(call, wait)| *wait != Wait::Deployment || !back.contains(call));
         for waiting in &recalled {
@@ -484,7 +494,7 @@ impl Calls {
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked, Reconcile
-    pub(crate) fn reload(&mut self, calls: Vec<(u32, CallRequest)>) {
+    pub(crate) fn reload(&mut self, calls: Vec<(CallId, CallRequest)>) {
         if calls.is_empty() {
             return;
         }
@@ -505,7 +515,7 @@ impl Calls {
     /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
     pub(crate) fn regate(
         &mut self,
-        calls: Vec<(u32, CallRequest)>,
+        calls: Vec<(CallId, CallRequest)>,
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
@@ -542,7 +552,7 @@ impl Calls {
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
-    pub(crate) fn gated(&self) -> impl Iterator<Item = (u32, &CallRequest)> {
+    pub(crate) fn gated(&self) -> impl Iterator<Item = (CallId, &CallRequest)> {
         self.blocked
             .by_provider
             .values()
@@ -551,7 +561,7 @@ impl Calls {
     }
 
     /// docs/spec/storage/outbox.md, Parked
-    pub(crate) fn unblock(&mut self, call: u32) {
+    pub(crate) fn unblock(&mut self, call: CallId) {
         self.blocked.remove(call);
     }
 
@@ -740,24 +750,27 @@ impl Untaken {
 
     /// docs/spec/runtime/kernel.yaml, Gauged, Loaded; docs/spec/runtime/calls.yaml, Took
     pub fn took(&mut self) -> u64 {
-        for call in 1..=self.count {
+        for made in 1..=self.count {
+            let call = CallId::Made(made);
             self.calls.untaken.insert(call);
             self.calls
-                .load(call, Self::request(), (Origin::Made, u64::from(call)));
+                .load(call, Self::request(), (Origin::Made, u64::from(made)));
             self.calls.took(&[]);
         }
         self.calls.visits
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
-    pub fn reloaded(&mut self) -> Vec<u32> {
-        for call in 1..=self.count {
+    pub fn reloaded(&mut self) -> bool {
+        for made in 1..=self.count {
             let arrival = self.calls.made();
-            self.calls.load(call, Self::request(), arrival);
+            self.calls
+                .load(CallId::Made(made), Self::request(), arrival);
         }
-        self.calls.reload(vec![(0, Self::request())]);
+        self.calls
+            .reload(vec![(CallId::Relaunched(1), Self::request())]);
         let carried = self.calls.carry();
-        carried.calls.into_iter().map(|(call, _)| call).collect()
+        matches!(carried.calls.first(), Some((CallId::Relaunched(_), _)))
     }
 
     fn request() -> CallRequest {

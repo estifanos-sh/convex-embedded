@@ -74,6 +74,7 @@ use storage::{
 };
 use value::{Entropy, Hex, Limits, Object, Time, Value, Wall};
 
+use crate::calls::CallId;
 use crate::files::Urls;
 
 use self::ids::Ids;
@@ -343,7 +344,7 @@ pub(crate) struct Wait {
 }
 
 pub(crate) struct Settled {
-    pub(crate) call: u32,
+    pub(crate) call: CallId,
     pub(crate) ran: Ran,
 }
 
@@ -357,7 +358,7 @@ pub(crate) struct Advanced {
 
 /// docs/spec/runtime/kernel.yaml, Awaited
 struct Active {
-    call: u32,
+    call: CallId,
     state: State,
 }
 
@@ -1039,7 +1040,7 @@ impl Handlers {
     pub(crate) fn call(
         &mut self,
         cx: &mut Context<'_, EmbeddedStore>,
-        id: u32,
+        id: CallId,
         call: &Call<'_>,
         given: Option<Value>,
     ) -> Advanced {
@@ -1987,7 +1988,7 @@ impl Handlers {
     fn start_action(
         &mut self,
         cx: &mut Context<'_, EmbeddedStore>,
-        id: u32,
+        id: CallId,
         call: &Call<'_>,
         out: &mut Advanced,
     ) {

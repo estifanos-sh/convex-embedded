@@ -9,6 +9,8 @@ use binding::{
 };
 use value::Time;
 
+use crate::calls::CallId;
+
 /// docs/spec/sync/status.yaml, Observed
 #[derive(Default)]
 pub(crate) enum Spans {
@@ -38,7 +40,7 @@ pub(crate) struct Traced {
     /// docs/spec/runtime/kernel.yaml, Traced; docs/spec/sync/status.yaml, Emitted
     now: f64,
     next: u32,
-    calls: BTreeMap<u32, Called>,
+    calls: BTreeMap<CallId, Called>,
     mutations: BTreeMap<String, Open>,
     watches: BTreeMap<u32, Open>,
     links: BTreeMap<u32, Link>,
@@ -250,7 +252,7 @@ impl Trace<'_> {
     }
 
     /// docs/spec/runtime/kernel.yaml, Traced
-    pub(crate) fn call(&mut self, call: u32, request: &CallRequest) {
+    pub(crate) fn call(&mut self, call: CallId, request: &CallRequest) {
         let name = match request.kind {
             CallKind::Query => "client.query",
             CallKind::Mutation => "client.mutation",
@@ -261,7 +263,7 @@ impl Trace<'_> {
     }
 
     /// docs/spec/runtime/kernel.yaml, Traced
-    pub(crate) fn applied(&mut self, call: u32, mutation: &str) {
+    pub(crate) fn applied(&mut self, call: CallId, mutation: &str) {
         let Some(Called::Open(mut open)) = self.traced.calls.remove(&call) else {
             return;
         };
@@ -275,7 +277,7 @@ impl Trace<'_> {
     }
 
     /// docs/spec/sync/status.yaml, Emitted
-    pub(crate) fn forwarded(&mut self, call: u32, refusal: &str) {
+    pub(crate) fn forwarded(&mut self, call: CallId, refusal: &str) {
         let forwarded = self.event("forwarded", vec![text("refusal", refusal)]);
         if let Some(Called::Open(open)) = self.traced.calls.get_mut(&call) {
             open.events.push(forwarded);
@@ -283,7 +285,7 @@ impl Trace<'_> {
     }
 
     /// docs/spec/runtime/kernel.yaml, Traced
-    pub(crate) fn settled(&mut self, call: u32, answer: &CoreAnswer) {
+    pub(crate) fn settled(&mut self, call: CallId, answer: &CoreAnswer) {
         match self.traced.calls.remove(&call) {
             Some(Called::Open(open)) => self.close(open, Vec::new(), failure(answer)),
             Some(Called::Applied(mutation)) => {

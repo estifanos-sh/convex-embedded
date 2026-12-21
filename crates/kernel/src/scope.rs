@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use binding::{Carried, Failure, Fate, Replay, Replays};
 
+use crate::calls::CallId;
+
 /// docs/spec/runtime/kernel.yaml, Fenced
 struct Term {
     fence: String,
@@ -29,7 +31,7 @@ struct Client {
     presence: Presence,
     provider: Option<u32>,
     replays: BTreeSet<String>,
-    running: BTreeMap<String, u32>,
+    running: BTreeMap<String, CallId>,
     /// docs/spec/runtime/kernel.yaml, Fenced
     attended: bool,
     /// docs/spec/runtime/tabs.yaml, Superseded
@@ -45,7 +47,7 @@ pub(crate) struct Judged {
 pub(crate) enum Claim {
     Bare,
     Keeps(Replay),
-    Joins(u32),
+    Joins(CallId),
 }
 
 pub(crate) struct Attachment<'a> {
@@ -64,7 +66,7 @@ pub(crate) struct Scope {
     term: Option<Term>,
     workers: BTreeMap<String, Worker>,
     clients: BTreeMap<String, Client>,
-    running: BTreeMap<u32, (String, String)>,
+    running: BTreeMap<CallId, (String, String)>,
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     visits: u64,
@@ -89,7 +91,10 @@ impl Rejoined {
         let mutation = |at: u32| format!("m{at:08}");
         let mut scope = Scope::default();
         for at in 0..self.calls {
-            scope.relaunched(at, (mutation(at), "tab".to_owned()));
+            scope.relaunched(
+                CallId::Relaunched(u64::from(at)),
+                (mutation(at), "tab".to_owned()),
+            );
         }
         scope.begin("f".to_owned(), "l".to_owned(), vec!["tab".to_owned()]);
         let mut joined = 0;
@@ -99,7 +104,7 @@ impl Rejoined {
                 owner: "tab".to_owned(),
                 carried: true,
             };
-            if matches!(scope.receipt(self.calls + at, Some(replay)), Claim::Joins(original) if original == at)
+            if matches!(scope.receipt(CallId::Made(at), Some(replay)), Claim::Joins(original) if original == CallId::Relaunched(u64::from(at)))
             {
                 joined += 1;
             }
@@ -178,7 +183,7 @@ impl Scope {
     }
 
     /// docs/spec/runtime/tabs.yaml, Superseded
-    pub(crate) fn receipt(&mut self, call: u32, replay: Option<Replay>) -> Claim {
+    pub(crate) fn receipt(&mut self, call: CallId, replay: Option<Replay>) -> Claim {
         let Some(mut replay) = replay else {
             return Claim::Bare;
         };
@@ -205,7 +210,7 @@ impl Scope {
     }
 
     /// docs/spec/runtime/tabs.yaml, Suspended; docs/spec/mutations/online.yaml, Offline
-    pub(crate) fn relaunched(&mut self, call: u32, (mutation, owner): (String, String)) {
+    pub(crate) fn relaunched(&mut self, call: CallId, (mutation, owner): (String, String)) {
         self.clients
             .entry(owner.clone())
             .or_default()
@@ -215,7 +220,7 @@ impl Scope {
     }
 
     /// docs/spec/runtime/kernel.yaml, Fenced
-    pub(crate) fn settled(&mut self, call: u32) -> Option<String> {
+    pub(crate) fn settled(&mut self, call: CallId) -> Option<String> {
         let (owner, mutation) = self.running.remove(&call)?;
         let client = self.clients.get_mut(&owner)?;
         client.running.remove(&mutation);

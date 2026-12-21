@@ -8,6 +8,7 @@ use value::Time;
 #[cfg(unix)]
 use super::operations;
 use super::{ClientState, Core, IDLE, Phase, Phased, Step, dispatch, failed, indeterminate, stage};
+use crate::calls::CallId;
 
 impl Core {
     /// docs/spec/runtime/kernel.yaml, Installed
@@ -27,7 +28,7 @@ impl Core {
         let error = took.err().flatten().unwrap_or(StorageError::Closed);
         self.outbox.settle(
             (&self.store, &mut self.broken),
-            setup.call,
+            CallId::Made(setup.call),
             failed(&error.into()),
         );
     }
@@ -97,19 +98,25 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/reset.md, Carried
-    pub(super) fn carry_call(&mut self, call: u32, request: binding::CallRequest) {
+    pub(super) fn carry_call(&mut self, call: CallId, request: binding::CallRequest) {
         if request.job.is_some() {
             return self.refuse(call);
         }
-        self.carried.push(CoreInput::Call { call, request });
+        match call {
+            CallId::Made(call) => self.carried.push(CoreInput::Call { call, request }),
+            CallId::Relaunched(_) => self.reloaded.push((call, request)),
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Corrupt
     pub(super) fn refuse_carried(&mut self) {
         for input in std::mem::take(&mut self.carried) {
             if let CoreInput::Call { call, .. } = input {
-                self.refuse(call);
+                self.refuse(CallId::Made(call));
             }
+        }
+        for (call, _) in std::mem::take(&mut self.reloaded) {
+            self.refuse(call);
         }
         for (call, _) in std::mem::take(&mut self.deferred) {
             self.refuse(call);
@@ -174,6 +181,7 @@ impl Core {
             operations(&mut fresh.client).release(op);
         }
         let carried = std::mem::take(&mut self.carried);
+        let reloaded = std::mem::take(&mut self.reloaded);
         let deferred = std::mem::take(&mut self.deferred);
         let mut journal = std::mem::take(&mut self.journal);
         let active = crate::broken::Broken::held(fresh.own(
@@ -216,6 +224,7 @@ impl Core {
         for (call, request) in deferred {
             self.calls.carried(call, request);
         }
+        self.calls.reload(reloaded);
         for input in carried {
             self.order(input);
         }

@@ -7,14 +7,11 @@ use remote::{ActionEnd, RemoteError};
 use storage::{Carried, EmbeddedStore, Locus, StorageError};
 use value::{Time, Value};
 
-use crate::calls::Origin;
+use crate::calls::{CallId, Origin};
 use crate::{ClientState, Core};
 
 /// docs/spec/runtime/kernel.yaml, Sessioned
 const LOST: &str = "Connection lost while action was in flight";
-
-/// docs/spec/mutations/online.yaml, Offline
-const RELAUNCHED: u32 = 0xC000_0000;
 
 /// docs/spec/runtime/kernel.yaml, Sessioned; docs/spec/storage/end.md, Corrupt
 #[derive(Clone, Copy)]
@@ -25,7 +22,7 @@ enum Numbered {
 
 /// docs/spec/runtime/kernel.yaml, Mapped
 pub(crate) struct Asked {
-    call: u32,
+    call: CallId,
     path: String,
     args: Value,
     /// docs/spec/runtime/kernel.yaml, Mapped
@@ -41,7 +38,12 @@ pub(crate) struct Asked {
 }
 
 impl Asked {
-    pub(crate) const fn new(call: u32, path: String, args: Value, provider: Option<u32>) -> Self {
+    pub(crate) const fn new(
+        call: CallId,
+        path: String,
+        args: Value,
+        provider: Option<u32>,
+    ) -> Self {
         Self {
             call,
             path,
@@ -99,7 +101,7 @@ impl Asked {
         }
     }
 
-    pub(crate) const fn call(&self) -> u32 {
+    pub(crate) const fn call(&self) -> CallId {
         self.call
     }
 
@@ -160,7 +162,7 @@ struct Query {
 /// docs/spec/runtime/kernel.yaml, Mapped
 #[derive(Default)]
 struct Row {
-    actions: BTreeMap<u32, Asked>,
+    actions: BTreeMap<CallId, Asked>,
     mutations: Vec<Asked>,
     watches: BTreeSet<u32>,
 }
@@ -184,7 +186,7 @@ impl Row {
 struct Rows {
     parked: BTreeMap<(String, String), Row>,
     /// docs/spec/runtime/kernel.yaml, Mapped
-    actions: BTreeMap<u32, (String, String)>,
+    actions: BTreeMap<CallId, (String, String)>,
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     visits: u64,
@@ -228,7 +230,7 @@ impl Rows {
             .flat_map(Row::parked)
     }
 
-    fn abandon(&mut self, call: u32) {
+    fn abandon(&mut self, call: CallId) {
         let Some(row) = self.actions.remove(&call) else {
             return;
         };
@@ -267,12 +269,17 @@ impl Abandoned {
     pub fn abandon(&mut self) -> u64 {
         let row = ("notes".to_owned(), "minted".to_owned());
         for call in 1..=self.calls {
-            let asked = Asked::new(call, "actions:echo".to_owned(), Value::Null, None);
+            let asked = Asked::new(
+                CallId::Made(call),
+                "actions:echo".to_owned(),
+                Value::Null,
+                None,
+            );
             self.rows.park(row.clone(), Parked::Action(asked));
             self.rows.park(row.clone(), Parked::Watch(call));
         }
         for call in 1..=self.calls {
-            self.rows.abandon(call);
+            self.rows.abandon(CallId::Made(call));
         }
         self.rows.visits
     }
@@ -281,23 +288,23 @@ impl Abandoned {
 /// docs/spec/runtime/kernel.yaml, Sessioned
 #[derive(Default)]
 pub(crate) struct Hosted {
-    waiting: BTreeMap<u32, Asked>,
+    waiting: BTreeMap<CallId, Asked>,
     /// docs/spec/runtime/kernel.yaml, Mapped
     awaiting: Rows,
     /// docs/spec/runtime/kernel.yaml, Sessioned
-    sessions: BTreeMap<u32, Asked>,
+    sessions: BTreeMap<CallId, Asked>,
     mutations: Vec<Asked>,
     /// docs/spec/runtime/kernel.yaml, Barred
     deferred: Vec<(Asked, i64)>,
     /// docs/spec/runtime/kernel.yaml, Barred
-    barriers: VecDeque<(u32, i64, Origin)>,
-    barred: BTreeSet<u32>,
+    barriers: VecDeque<(CallId, i64, Origin)>,
+    barred: BTreeSet<CallId>,
     /// docs/spec/runtime/kernel.yaml, Barred
-    anchors: Vec<(u32, Option<String>, Origin)>,
+    anchors: Vec<(CallId, Option<String>, Origin)>,
     /// docs/spec/runtime/kernel.yaml, Barred
-    placing: BTreeMap<u32, Asked>,
+    placing: BTreeMap<CallId, Asked>,
     /// docs/spec/mutations/online.yaml, Offline
-    relaunches: u32,
+    relaunches: u64,
     queries: BTreeMap<u32, Query>,
     /// docs/spec/runtime/kernel.yaml, Sessioned
     unsent: BTreeSet<u32>,
@@ -319,7 +326,7 @@ enum Mapped {
 }
 
 impl Hosted {
-    pub(crate) fn ask(&mut self, call: u32, path: String, args: Value, provider: Option<u32>) {
+    pub(crate) fn ask(&mut self, call: CallId, path: String, args: Value, provider: Option<u32>) {
         self.waiting
             .insert(call, Asked::new(call, path, args, provider));
         self.stirred = true;
@@ -330,10 +337,9 @@ impl Hosted {
     }
 
     /// docs/spec/mutations/online.yaml, Offline; docs/spec/storage/outbox.md, Parked
-    pub(crate) const fn relaunched(&mut self) -> u32 {
-        let call = RELAUNCHED | (self.relaunches & !RELAUNCHED);
-        self.relaunches = self.relaunches.wrapping_add(1);
-        call
+    pub(crate) const fn relaunched(&mut self) -> CallId {
+        self.relaunches += 1;
+        CallId::Relaunched(self.relaunches)
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/mutations/online.yaml, Offline
@@ -341,7 +347,7 @@ impl Hosted {
         &mut self,
         partition: &str,
         waiting: Vec<(Carried, storage::Forward, storage::Forwarded)>,
-    ) -> Vec<(u32, String, CallRequest)> {
+    ) -> Vec<(CallId, String, CallRequest)> {
         let mut placed: Vec<(Asked, i64)> = Vec::with_capacity(waiting.len());
         let mut requests = Vec::with_capacity(waiting.len());
         for (carried, forward, forwarded) in waiting {
@@ -384,7 +390,7 @@ impl Hosted {
             .take_while(|(_, _, origin)| *origin == Origin::Relaunched)
             .count();
         let since = self.barriers.split_off(ahead);
-        let mut barriers: Vec<(u32, i64, Origin)> = self.barriers.drain(..).collect();
+        let mut barriers: Vec<(CallId, i64, Origin)> = self.barriers.drain(..).collect();
         barriers.extend(
             placed
                 .iter()
@@ -408,7 +414,7 @@ impl Hosted {
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred
-    pub(crate) fn answered(&mut self, calls: &[u32]) -> bool {
+    pub(crate) fn answered(&mut self, calls: &[CallId]) -> bool {
         let mut held = false;
         for call in calls {
             held |= self.barred.remove(call);
@@ -557,7 +563,7 @@ impl Hosted {
         self.stirred = true;
     }
 
-    pub(crate) fn abandon(&mut self, call: u32) {
+    pub(crate) fn abandon(&mut self, call: CallId) {
         self.waiting.remove(&call);
         self.sessions.remove(&call);
         self.awaiting.abandon(call);
@@ -591,7 +597,7 @@ impl Hosted {
     }
 
     /// docs/spec/sync/auth/partitions.yaml, Unpushed; docs/spec/sync/auth/switch.yaml, `PartitionedLane`
-    fn leave(&mut self, partition: &str) -> Vec<u32> {
+    fn leave(&mut self, partition: &str) -> Vec<CallId> {
         let mut left = Vec::new();
         self.mutations.retain(|asked| {
             let leaves = asked.left(partition);
@@ -812,7 +818,7 @@ impl Core {
                 let answer = CoreAnswer::Failed {
                     failure: Failure::from(error),
                 };
-                let calls: Vec<u32> = std::mem::take(&mut self.hosted.deferred)
+                let calls: Vec<CallId> = std::mem::take(&mut self.hosted.deferred)
                     .into_iter()
                     .map(|(asked, _)| asked.call)
                     .collect();
@@ -842,7 +848,7 @@ impl Core {
                 refusal: wedged.refusal.clone(),
                 ..Failure::coded(&wedged.code, wedged.message.clone())
             });
-            let calls: Vec<u32> = self
+            let calls: Vec<CallId> = self
                 .hosted
                 .deferred
                 .drain(..ready)
@@ -947,7 +953,7 @@ impl Core {
     /// docs/spec/sync/auth/partitions.yaml, Unpushed; docs/spec/sync/auth/switch.yaml, `PartitionedLane`
     pub(crate) fn fence_left(&mut self, unsent: Vec<Asked>) {
         self.hosted.unsent(unsent);
-        let left: Vec<u32> = self
+        let left: Vec<CallId> = self
             .hosted
             .leave(self.calls.partition())
             .into_iter()
@@ -957,11 +963,11 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred
-    fn refuse_unsent(&mut self, calls: &[u32], answer: &CoreAnswer) {
+    fn refuse_unsent(&mut self, calls: &[CallId], answer: &CoreAnswer) {
         if calls.is_empty() {
             return;
         }
-        let refused: BTreeSet<u32> = calls.iter().copied().collect();
+        let refused: BTreeSet<CallId> = calls.iter().copied().collect();
         for call in calls {
             self.calls.sent(*call);
             self.outbox
@@ -975,14 +981,14 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/mutations/online.yaml, Barrier
-    pub(crate) fn bar(&mut self, call: u32) {
+    pub(crate) fn bar(&mut self, call: CallId) {
         self.store.barrier().hold(self.hosted.barrier());
         self.replication.owe();
         self.outbox.track(call);
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred
-    pub(crate) fn unbar(&mut self, calls: &[u32]) {
+    pub(crate) fn unbar(&mut self, calls: &[CallId]) {
         if self.hosted.answered(calls) {
             self.store.barrier().hold(self.hosted.barrier());
             self.replication.owe();

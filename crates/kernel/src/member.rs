@@ -1,5 +1,6 @@
 //! docs/spec/runtime/kernel.yaml, Fenced
 
+use crate::calls::CallId;
 use crate::outbox::{Ended, On};
 use crate::receipts::Receipt;
 use crate::scope::{Attachment, Claim};
@@ -17,7 +18,7 @@ impl Core {
         let provider = self.number(hosted);
         self.outbox.settle(
             (&self.store, &mut self.broken),
-            call,
+            CallId::Made(call),
             CoreAnswer::Provider { provider },
         );
     }
@@ -52,7 +53,7 @@ impl Core {
                 carried,
             } => {
                 if matches!(self.phase, Phase::Closed(_)) {
-                    self.refuse(call);
+                    self.refuse(CallId::Made(call));
                     return;
                 }
                 if let Some(failure) = scope::foreign(&client, &carried)
@@ -60,7 +61,7 @@ impl Core {
                 {
                     return self.outbox.settle(
                         (&self.store, &mut self.broken),
-                        call,
+                        CallId::Made(call),
                         failed(&failure),
                     );
                 }
@@ -80,7 +81,7 @@ impl Core {
                 }
                 self.outbox.settle(
                     (&self.store, &mut self.broken),
-                    call,
+                    CallId::Made(call),
                     CoreAnswer::Attached {
                         provider,
                         fates: judged.fates,
@@ -255,19 +256,19 @@ impl Core {
     #[inline(never)]
     pub(super) fn called(&mut self, call: u32, mut request: binding::CallRequest) {
         if let Some(mut trace) = self.outbox.traced() {
-            trace.call(call, &request);
+            trace.call(CallId::Made(call), &request);
         }
         self.coordinate();
         if let (Some(client), Some(landed)) = (provider_of(&request.stand), request.landed) {
             self.acked(client, Some(u64::try_from(landed).unwrap_or(0)));
         }
-        self.outbox.call(call, &request.stand);
+        self.outbox.call(CallId::Made(call), &request.stand);
         let replay = request.replay.take();
-        match self.scope.receipt(call, replay.clone()) {
+        match self.scope.receipt(CallId::Made(call), replay.clone()) {
             Claim::Bare => {}
             Claim::Keeps(kept) => {
                 request.replay = Some(kept);
-                self.outbox.track(call);
+                self.outbox.track(CallId::Made(call));
             }
             Claim::Joins(original) => {
                 request.replay = replay.map(|replay| binding::Replay {
@@ -290,12 +291,11 @@ impl Core {
             | CoreInput::Fence { call, .. }
                 if matches!(self.phase, Phase::Closed(_)) =>
             {
-                self.refuse(call);
+                self.refuse(CallId::Made(call));
             }
             CoreInput::Close { call } if matches!(self.phase, Phase::Closed(_)) => {
                 let answer = self.store.close_step().map(|_| ()).map_err(Failure::from);
-                self.outbox
-                    .settle((&self.store, &mut self.broken), call, done(answer));
+                self.settle(CallId::Made(call), done(answer));
             }
             CoreInput::Arrive { call, hosted } => self.arrive(call, hosted),
             input @ (CoreInput::Attach { .. }
@@ -311,8 +311,7 @@ impl Core {
                 fresh,
             } => {
                 self.set_source(provider, source, fresh, None);
-                self.outbox
-                    .settle((&self.store, &mut self.broken), call, CoreAnswer::Done);
+                self.settle(CallId::Made(call), CoreAnswer::Done);
             }
             CoreInput::Retire { provider } => self.leave(provider),
             CoreInput::Visibility { provider, visible } => self.show(provider, visible),
@@ -356,7 +355,7 @@ impl Core {
                     .commit(&change, &mut self.outbox, &mut self.broken);
                 self.outbox.settle_at(
                     (&self.store, &mut self.broken),
-                    call,
+                    CallId::Made(call),
                     CoreAnswer::Committed { at: signed(at) },
                     at,
                     On::Device(None),
@@ -418,7 +417,7 @@ impl Core {
                 .request(watch)
                 .or_else(|| self.hosted.request(watch))
             {
-                Some(request) => self.carried.push(CoreInput::Call { call, request }),
+                Some(request) => self.carry_call(call, request),
                 None => self.refuse(call),
             }
             self.watch(CoreInput::Unwatch { watch });

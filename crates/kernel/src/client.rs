@@ -16,6 +16,7 @@ use storage::EmbeddedStore;
 use value::{Entropy, Time, Value};
 
 use crate::broken::Broken;
+use crate::calls::CallId;
 use crate::hosted::Asked;
 use crate::outbox::{On, Outbox};
 use crate::watches::Watches;
@@ -28,7 +29,7 @@ pub(crate) type Arrived<'a> = (u64, u32, Cow<'a, str>);
 pub(crate) enum Caller {
     Nobody,
     Identity,
-    Host(u32),
+    Host(CallId),
     /// docs/spec/fields/sealed.yaml, Looked
     Lookup(u32),
 }
@@ -37,10 +38,12 @@ impl Caller {
     const NOBODY: u64 = 1 << 32;
     const IDENTITY: u64 = (1 << 32) + 1;
     const LOOKUP: u64 = 2 << 32;
+    const RELAUNCHED: u64 = 1 << 63;
 
     fn id(self) -> u64 {
         match self {
-            Self::Host(call) => u64::from(call),
+            Self::Host(CallId::Made(call)) => u64::from(call),
+            Self::Host(CallId::Relaunched(call)) => Self::RELAUNCHED | call,
             Self::Nobody => Self::NOBODY,
             Self::Identity => Self::IDENTITY,
             Self::Lookup(lookup) => Self::LOOKUP | u64::from(lookup),
@@ -49,7 +52,10 @@ impl Caller {
 
     fn decode(id: u64) -> Option<Self> {
         match (u32::try_from(id), id) {
-            (Ok(call), _) => Some(Self::Host(call)),
+            (Ok(call), _) => Some(Self::Host(CallId::Made(call))),
+            (Err(_), _) if id & Self::RELAUNCHED != 0 => {
+                Some(Self::Host(CallId::Relaunched(id & !Self::RELAUNCHED)))
+            }
             (Err(_), Self::NOBODY) => Some(Self::Nobody),
             (Err(_), Self::IDENTITY) => Some(Self::Identity),
             (Err(_), _) if id >> 32 == Self::LOOKUP >> 32 => {
@@ -73,9 +79,9 @@ pub(crate) struct Client {
     /// docs/spec/runtime/kernel.yaml, Driven
     authenticates: VecDeque<Option<(u32, u32)>>,
     /// docs/spec/runtime/kernel.yaml, Sessioned
-    actions: BTreeMap<u32, (String, Option<u32>)>,
+    actions: BTreeMap<CallId, (String, Option<u32>)>,
     /// docs/spec/runtime/kernel.yaml, Sessioned
-    mutations: BTreeMap<u32, Asked>,
+    mutations: BTreeMap<CallId, Asked>,
     /// docs/spec/runtime/kernel.yaml, Sessioned
     queries: BTreeMap<u32, (String, Option<u32>)>,
     /// docs/spec/fields/sealed.yaml, Looked
@@ -398,7 +404,13 @@ impl Client {
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned
-    pub(crate) fn action(&mut self, call: u32, path: String, args: Value, provider: Option<u32>) {
+    pub(crate) fn action(
+        &mut self,
+        call: CallId,
+        path: String,
+        args: Value,
+        provider: Option<u32>,
+    ) {
         let Value::Object(args) = args else {
             return;
         };
@@ -733,7 +745,10 @@ impl Client {
     fn owners(&self, route: Route) -> Vec<Owner> {
         match route {
             Route::Call(call) => {
-                let call = u32::try_from(call).ok();
+                let call = match Caller::decode(call) {
+                    Some(Caller::Host(call)) => Some(call),
+                    _ => None,
+                };
                 let asked = call.and_then(|call| self.mutations.get(&call));
                 // docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/hosted.yaml, Logs
                 if let Some((mutation, client)) = asked.and_then(Asked::receipt) {

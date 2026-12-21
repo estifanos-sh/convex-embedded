@@ -189,7 +189,9 @@ Loaded:
     empty answer taking the fresh writer the mutation then mints under (sync/keys.yaml, Slot). A
     replicated mutation that waits so is durable, as a forwarded one is: the turn that parks it lays
     it in the outbox (storage/outbox.md, Parked), a close or relaunch keeps it, and an open puts it
-    back to wait as it waited, ahead of the calls made since. Once laid it waits on every refusal
+    back to wait as it waited, ahead of the calls made since, as the store's own call: numbered
+    apart from the host's calls and never twice, so a host hears its answer only through a call of
+    its own that joins it (runtime/tabs.yaml, Superseded). Once laid it waits on every refusal
     `EMBEDDED_UNHELD` until it runs, not only on an unreached field, while replication has not
     ended for good and, for a call of this session, stays configured, for its call was made where
     the deployment could answer and a relaunch moves no fact it waits on: a relaunched one waits for

@@ -6,6 +6,7 @@ use binding::{CallRequest, CoreAnswer, CoreEffect, HostFailure, Stand, Writer};
 use storage::EmbeddedStore;
 
 use crate::broken::Broken;
+use crate::calls::CallId;
 use crate::edits;
 use crate::fan::{FIRST, Fan, Named};
 use crate::journal::REPLAYED;
@@ -16,7 +17,7 @@ use crate::spans::{Spans, Trace};
 type Client = u32;
 
 /// docs/spec/runtime/kernel.yaml, Released
-type Held = (u64, u32, CoreAnswer, On);
+type Held = (u64, CallId, CoreAnswer, On);
 
 /// docs/spec/runtime/kernel.yaml, Released
 pub(crate) enum On {
@@ -58,9 +59,9 @@ type Queued = Box<Writer<'static>>;
 /// docs/spec/mutations/online.yaml, Offline
 /// docs/spec/mutations/online.yaml, Offline
 pub(crate) enum Ended {
-    Called(u32),
+    Called(CallId),
     Forwarded {
-        call: u32,
+        call: CallId,
         durable: String,
         answer: CoreAnswer,
         reopened: bool,
@@ -111,13 +112,13 @@ pub struct Outbox {
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Landed
     waiting: BTreeMap<Option<Client>, Writer<'static>>,
     /// docs/spec/runtime/kernel.yaml, Found
-    found: BTreeMap<u32, (u32, CoreAnswer)>,
+    found: BTreeMap<u32, (CallId, CoreAnswer)>,
     /// docs/spec/runtime/kernel.yaml, Released
     stamps: BTreeMap<Client, u64>,
     /// docs/spec/runtime/kernel.yaml, Released
     stamped: Option<u64>,
     /// docs/spec/runtime/kernel.yaml, Released
-    callers: BTreeMap<u32, Client>,
+    callers: BTreeMap<CallId, Client>,
     /// docs/spec/runtime/kernel.yaml, Released
     owed: BTreeMap<u32, (u64, Vec<Client>)>,
     /// docs/spec/runtime/kernel.yaml, Released
@@ -128,21 +129,21 @@ pub struct Outbox {
     held: BTreeMap<Option<Client>, VecDeque<Held>>,
     pushed: BTreeMap<String, bool>,
     /// docs/spec/storage/end.md, Watches
-    replays: BTreeMap<String, (u32, CoreAnswer)>,
+    replays: BTreeMap<String, (CallId, CoreAnswer)>,
     /// docs/spec/runtime/kernel.yaml, Found
-    firsts: BTreeMap<u32, u32>,
+    firsts: BTreeMap<u32, CallId>,
     /// docs/spec/runtime/kernel.yaml, Found
     answered: Vec<u32>,
     /// docs/spec/runtime/kernel.yaml, Released
     pub(crate) fan: Fan,
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/mutations/online.yaml, Offline
-    tracked: BTreeMap<u32, Tracked>,
+    tracked: BTreeMap<CallId, Tracked>,
     ended: Vec<Ended>,
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
-    settled: Vec<u32>,
+    settled: Vec<CallId>,
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/kernel.yaml, Released
-    settling: BTreeMap<Option<Client>, Vec<u32>>,
-    joined: BTreeMap<u32, Vec<(u32, CallRequest)>>,
+    settling: BTreeMap<Option<Client>, Vec<CallId>>,
+    joined: BTreeMap<CallId, Vec<(u32, CallRequest)>>,
     unjoined: Vec<(u32, CallRequest)>,
     /// docs/spec/runtime/kernel.yaml, Released
     over: bool,
@@ -171,7 +172,7 @@ impl Outbox {
     }
 
     /// docs/spec/runtime/kernel.yaml, Released
-    pub(crate) fn call(&mut self, call: u32, stand: &Stand) {
+    pub(crate) fn call(&mut self, call: CallId, stand: &Stand) {
         let client = match stand {
             Stand::Provider { provider } => *provider,
             Stand::Any => 0,
@@ -183,7 +184,7 @@ impl Outbox {
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Landed
     fn hand(&mut self, effect: &CoreEffect, client: Option<Client>, answers: bool) {
         let settles = match effect {
-            CoreEffect::Settle { call, .. } => Some(*call),
+            CoreEffect::Settle { call, .. } => Some(CallId::Made(*call)),
             _ => None,
         };
         if self.over {
@@ -303,10 +304,10 @@ impl Outbox {
     pub(crate) fn settle(
         &mut self,
         (store, broken): (&EmbeddedStore, &mut Broken),
-        call: u32,
+        call: CallId,
         answer: CoreAnswer,
     ) {
-        if call == REPLAYED {
+        if call == CallId::Made(REPLAYED) {
             self.delivered(call, answer);
             return;
         }
@@ -320,8 +321,8 @@ impl Outbox {
     }
 
     /// docs/spec/runtime/kernel.yaml, Released
-    fn delivered(&mut self, call: u32, answer: CoreAnswer) {
-        if call == REPLAYED {
+    fn delivered(&mut self, call: CallId, answer: CoreAnswer) {
+        if call == CallId::Made(REPLAYED) {
             return self.reopened(answer);
         }
         let tracked = self.tracked.remove(&call);
@@ -351,18 +352,13 @@ impl Outbox {
     }
 
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/mutations/online.yaml, Offline
-    pub(crate) fn forwarded(&mut self, call: u32, answer: CoreAnswer, reopened: bool) {
+    pub(crate) fn forwarded(&mut self, call: CallId, answer: CoreAnswer, reopened: bool) {
         if let Some(joined) = self.joined.remove(&call) {
             if matches!(answer, CoreAnswer::Left) {
                 self.unjoined.extend(joined);
             } else {
                 for (replay, _) in joined {
-                    let settle = CoreEffect::Settle {
-                        call: replay,
-                        answer: answer.clone(),
-                    };
-                    let client = self.callers.remove(&replay);
-                    self.hand(&settle, client, false);
+                    self.reply(CallId::Made(replay), answer.clone());
                 }
             }
         }
@@ -373,8 +369,15 @@ impl Outbox {
         if reopened {
             return self.reopened(answer);
         }
+        self.reply(call, answer);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Released; docs/spec/storage/outbox.md, Parked
+    fn reply(&mut self, call: CallId, answer: CoreAnswer) {
         let client = self.callers.remove(&call);
-        self.hand(&CoreEffect::Settle { call, answer }, client, false);
+        if let CallId::Made(made) = call {
+            self.hand(&CoreEffect::Settle { call: made, answer }, client, false);
+        }
     }
 
     /// docs/spec/storage/outbox.md, Reconcile
@@ -389,11 +392,11 @@ impl Outbox {
     }
 
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
-    pub(crate) fn settled(&mut self) -> Vec<u32> {
+    pub(crate) fn settled(&mut self) -> Vec<CallId> {
         std::mem::take(&mut self.settled)
     }
 
-    pub(crate) fn join(&mut self, original: u32, call: u32, request: CallRequest) {
+    pub(crate) fn join(&mut self, original: CallId, call: u32, request: CallRequest) {
         self.joined
             .entry(original)
             .or_default()
@@ -405,17 +408,17 @@ impl Outbox {
     }
 
     /// docs/spec/runtime/kernel.yaml, Released
-    pub(crate) fn track(&mut self, call: u32) {
+    pub(crate) fn track(&mut self, call: CallId) {
         self.tracked.entry(call).or_insert(Tracked::Called);
     }
 
     /// docs/spec/storage/outbox.md, Forwarded
-    pub(crate) fn forward(&mut self, call: u32, durable: String) {
+    pub(crate) fn forward(&mut self, call: CallId, durable: String) {
         self.tracked.insert(call, Tracked::Forwarded(durable));
     }
 
     /// docs/spec/sync/auth/partitions.yaml, Unpushed
-    pub(crate) fn unforward(&mut self, call: u32) -> bool {
+    pub(crate) fn unforward(&mut self, call: CallId) -> bool {
         self.tracked
             .get_mut(&call)
             .map(|tracked| *tracked = Tracked::Called)
@@ -423,7 +426,7 @@ impl Outbox {
     }
 
     /// docs/spec/mutations/online.yaml, Offline
-    pub(crate) fn reopens(&self, call: u32) -> bool {
+    pub(crate) fn reopens(&self, call: CallId) -> bool {
         matches!(self.tracked.get(&call), Some(Tracked::Reopened(_)))
     }
 
@@ -446,17 +449,17 @@ impl Outbox {
     }
 
     /// docs/spec/storage/outbox.md, Parked
-    pub(crate) fn laid(&mut self, call: u32, durable: String) {
+    pub(crate) fn laid(&mut self, call: CallId, durable: String) {
         self.tracked.insert(call, Tracked::Parked(durable));
     }
 
     /// docs/spec/storage/outbox.md, Parked, Reconcile
-    pub(crate) fn relaid(&mut self, call: u32, durable: String) {
+    pub(crate) fn relaid(&mut self, call: CallId, durable: String) {
         self.tracked.insert(call, Tracked::Reparked(durable));
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/storage/outbox.md, Parked
-    pub(crate) fn unwait(&mut self, call: u32, answer: CoreAnswer) {
+    pub(crate) fn unwait(&mut self, call: CallId, answer: CoreAnswer) {
         let Some(Tracked::Parked(durable)) = self.tracked.get(&call) else {
             return;
         };
@@ -466,12 +469,12 @@ impl Outbox {
     }
 
     /// docs/spec/storage/outbox.md, Parked; docs/spec/mutations/online.yaml, Offline
-    pub(crate) fn reparks(&self, call: u32) -> bool {
+    pub(crate) fn reparks(&self, call: CallId) -> bool {
         matches!(self.tracked.get(&call), Some(Tracked::Reparked(_)))
     }
 
     /// docs/spec/storage/outbox.md, Parked
-    pub(crate) fn waited(&self, call: u32) -> Option<&str> {
+    pub(crate) fn waited(&self, call: CallId) -> Option<&str> {
         match self.tracked.get(&call)? {
             Tracked::Parked(durable) | Tracked::Reparked(durable) => Some(durable),
             Tracked::Called | Tracked::Forwarded(_) | Tracked::Reopened(_) => None,
@@ -479,7 +482,7 @@ impl Outbox {
     }
 
     /// docs/spec/mutations/online.yaml, Offline
-    pub(crate) fn reopen(&mut self, call: u32, durable: String) {
+    pub(crate) fn reopen(&mut self, call: CallId, durable: String) {
         self.tracked.insert(call, Tracked::Reopened(durable));
     }
 
@@ -497,7 +500,7 @@ impl Outbox {
     pub(crate) fn settle_at(
         &mut self,
         (store, broken): (&EmbeddedStore, &mut Broken),
-        call: u32,
+        call: CallId,
         answer: CoreAnswer,
         at: u64,
         on: On,
@@ -920,7 +923,7 @@ impl Outbox {
     }
 
     /// docs/spec/runtime/kernel.yaml, Found
-    pub(crate) fn first(&mut self, watch: u32, call: u32) {
+    pub(crate) fn first(&mut self, watch: u32, call: CallId) {
         self.firsts.insert(watch, call);
     }
 
@@ -930,7 +933,7 @@ impl Outbox {
     }
 
     /// docs/spec/runtime/kernel.yaml, Found
-    pub(crate) fn abandon(&mut self, call: u32) -> Option<u32> {
+    pub(crate) fn abandon(&mut self, call: CallId) -> Option<u32> {
         let watch = self
             .firsts
             .iter()
@@ -941,7 +944,7 @@ impl Outbox {
     }
 
     /// docs/spec/runtime/kernel.yaml, Found
-    pub(crate) fn carry_firsts(&mut self) -> BTreeMap<u32, u32> {
+    pub(crate) fn carry_firsts(&mut self) -> BTreeMap<u32, CallId> {
         self.found.clear();
         std::mem::take(&mut self.firsts)
     }

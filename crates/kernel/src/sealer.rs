@@ -110,7 +110,7 @@ pub(crate) enum Withheld {
         answer: CoreAnswer,
     },
     Settle {
-        call: u32,
+        call: crate::calls::CallId,
         answer: CoreAnswer,
     },
 }
