@@ -28,6 +28,7 @@ import { textSeg } from "../../sequence/chunk/seg";
 import { Valued } from "../../sequence/chunk/valued";
 import { Values as MarkValues } from "../../sequence/chunk/values";
 import type { Kind } from "../../sequence/schema";
+import { Asks, type Asked } from "./asks";
 import { Parts } from "./parts";
 import type { Reads } from "./store";
 import type { Named, Paged, Parted } from "../../../../../docs/spec/fields/log.yaml";
@@ -234,6 +235,10 @@ export class Container {
   }
 
   async load(wanted: ReadonlyMap<Inc, Payload>): Promise<void> {
+    await new Asks(this.loading(wanted)).answered();
+  }
+
+  *loading(wanted: ReadonlyMap<Inc, Payload>): Asked<void> {
     const unread: [Inc, Payload][] = [];
     for (const [number, part] of wanted) {
       if (this.holds(number, part)) continue;
@@ -242,10 +247,15 @@ export class Container {
       else if (this.unnamed(number, part)) throw Container.UNNAMED();
       else unread.push([number, part]);
     }
-    const docs = await this.store.parts(
-      this.field,
-      unread.map(([number]) => number),
-      this.housed,
+    if (unread.length === 0) return;
+    const docs = Asks.parts(
+      yield {
+        kind: "parts",
+        store: this.store,
+        field: this.field,
+        incs: unread.map(([number]) => number),
+        address: this.housed,
+      },
     );
     for (const [at, [number, part]] of unread.entries()) {
       const parts = docs[at];
@@ -366,13 +376,13 @@ export class Container {
       );
   }
 
-  async all(): Promise<void> {
+  *whole(): Asked<void> {
     const wanted = new Map<Inc, Payload>();
     for (const entry of this.router.entries) wanted.set(entry.inc, "chunk");
     for (const shelf of this.index.shelves) wanted.set(shelf.number, "ids");
     for (const shelf of this.directory.shelves) wanted.set(shelf.number, "slots");
     for (const shelf of this.valued.shelves) wanted.set(shelf.number, "slots");
-    await this.load(wanted);
+    yield* this.loading(wanted);
   }
 
   async document(number: Inc, holding: Payload): Promise<Uint8Array> {

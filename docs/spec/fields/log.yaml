@@ -828,7 +828,8 @@ Hosted:
     version entry for the field, which is a field not started or one whose start left its value as
     it stood and so wrote nothing (fields/merge.yaml, Versioned), reads as its kind renders the
     row's value from that value's first state, which is what that start renders (Reseeded), a text
-    as the row holds it. A field of a row the run inserted is bare (Born). Its counter is the hosted writer's (fields/hosted.yaml, Counter), so no two of its rows share a dot, and a write that leaves the field as it read it logs no row. A patch of a field not started keys its row on the seed of what the row held before
+    as the row holds it, rendered once a run and only when the handler reads the field, as any read
+    of the row's fields (a spread, a serialization, a write of the row) reads it. A field of a row the run inserted is bare (Born). Its counter is the hosted writer's (fields/hosted.yaml, Counter), so no two of its rows share a dot, and a write that leaves the field as it read it logs no row. A patch of a field not started keys its row on the seed of what the row held before
     the handler wrote, as a device's record on it does (Unlanded), so the fold that starts the field
     from that value folds it with the devices' records keyed on that seed. A first value that is the
     kind's empty value compiles no row, and a device holding it lands on the empty log with no open

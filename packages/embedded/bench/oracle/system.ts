@@ -58,7 +58,6 @@ import { Push } from "../../src/component/chunked/push";
 import { Unpushed } from "../../src/component/chunked/unpushed";
 import { Carried as Carry } from "./carried";
 import { entryOf } from "../../src/server/settles";
-import { Host } from "../../src/component/chunked/hosted";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { Ancestry } from "../../src/component/sequenced/ancestry";
 import { Stamp } from "../../src/component/stamp";
@@ -1256,7 +1255,7 @@ export class System {
       )
         return this.#shape.kind === "text"
           ? before.value
-          : await Host.fresh(FIELD, this.#shape, before.value);
+          : Field.fresh(FIELD, this.#shape, before.value);
       const opened = await this.#open(ctx, before.value);
       await opened.all();
       return await opened.render();

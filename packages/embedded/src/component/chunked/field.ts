@@ -34,6 +34,7 @@ import { type Kind, emptyValue, fieldKind, unnamedValue } from "../../sequence/s
 import { Values, equalValues, valueItems, valueObject } from "../../sequence/values";
 import { Writer } from "../../sequence/writer";
 import type { Kept, Moved } from "./applied";
+import { Asks, type Asked } from "./asks";
 import { Authors } from "./authors";
 import { BOUND, Container, type Payload } from "./container";
 import type { Id } from "../server";
@@ -52,6 +53,7 @@ import type {
   Adopted,
   Bounded,
   Hold,
+  Hosted,
   Named,
   Parted,
   Raw,
@@ -476,6 +478,20 @@ export class Field {
 
   /** {@link Assigned} {@link Born} */
   static async named(this: void, kind: Kind, value: Value, adopted?: number): Promise<Value> {
+    return await new Asks(Field.#naming(kind, value, adopted)).answered();
+  }
+
+  /** {@link Hosted} {@link Reseeded} */
+  static fresh(this: void, field: string, kind: Kind, value: Value): Value {
+    const reads = new Snapshot(Snapshot.born(field, new Authors(field).hosted.hex, 0n));
+    const place = { field, table: "", rowId: "", name: "" };
+    const opened = Field.seeded(reads, Field.first(place, kind, value), kind, value);
+    new Asks(opened.#adopting(value)).held();
+    new Asks(opened.#laying()).held();
+    return new Asks(opened.#splicing(value)).held();
+  }
+
+  static *#naming(this: void, kind: Kind, value: Value, adopted?: number): Asked<Value> {
     if (!unnamedValue(kind, value)) return value;
     const place = { field: "", table: "", rowId: "", name: "" };
     const reads = new Snapshot(Snapshot.born("", "", 0n));
@@ -485,9 +501,9 @@ export class Field {
         ? first
         : { ...first, control: { ...first.control, writers: adopted, adopted } };
     const field = Field.seeded(reads, at, kind, value);
-    if ((await field.adopted(value)).length === 0) return value;
-    await field.lay();
-    return await field.render();
+    if ((yield* field.#adopting(value)).length === 0) return value;
+    yield* field.#laying();
+    return yield* field.#rendering();
   }
 
   static seeded(this: void, store: Reads, first: First, kind: Kind, value: Value): Field {
@@ -507,8 +523,12 @@ export class Field {
 
   /** {@link Born}, {@link Reseeded} */
   async lay(): Promise<void> {
+    await new Asks(this.#laying()).answered();
+  }
+
+  *#laying(): Asked<void> {
     if (this.#first !== undefined && this.#adopted)
-      await this.finish(this.control.version.counter + 1);
+      yield* this.#finishing(this.control.version.counter + 1);
   }
 
   #holder(inc: Inc): Container {
@@ -539,6 +559,11 @@ export class Field {
 
   /** {@link Composed} */
   async #map(part: Part, inc: Inc): Promise<void> {
+    await new Asks(this.#mapping(part, inc)).answered();
+  }
+
+  /** {@link Composed} */
+  *#mapping(part: Part, inc: Inc): Asked<void> {
     const item = part.container.housed;
     const key = `${item === undefined ? "" : named(item)}\u0001${inc}`;
     if (this.#mapped.has(key)) return;
@@ -547,7 +572,8 @@ export class Field {
     this.#mapped.add(key);
     const bytes =
       this.#first === undefined
-        ? (await this.store.map(this.field, inc, item))?.map
+        ? Asks.map(yield { kind: "map", store: this.store, field: this.field, inc, address: item })
+            ?.map
         : item === undefined
           ? this.#first.maps.find((each) => each.inc === inc)?.map
           : undefined;
@@ -565,7 +591,7 @@ export class Field {
     }
     const map = KeyMap.read(new Reader(new Uint8Array(bytes)));
     part.maps.insert(map);
-    for (const entry of map.entries) await this.#map(part, entry.inc);
+    for (const entry of map.entries) yield* this.#mapping(part, entry.inc);
   }
 
   async need(edits: readonly Edited[], own: number): Promise<void> {
@@ -582,6 +608,10 @@ export class Field {
   }
 
   async #loaded<T>(attempt: () => T): Promise<T> {
+    return await new Asks(this.#loading(attempt)).answered();
+  }
+
+  *#loading<T>(attempt: () => T): Asked<T> {
     for (;;) {
       try {
         return attempt();
@@ -591,13 +621,17 @@ export class Field {
         for (const part of parts) {
           const wanted = new Map(part.container.missing);
           part.container.missing.clear();
-          await this.#read(part, wanted);
+          yield* this.#reading(part, wanted);
         }
       }
     }
   }
 
   async #read(part: Part, wanted: ReadonlyMap<Inc, Payload>): Promise<void> {
+    await new Asks(this.#reading(part, wanted)).answered();
+  }
+
+  *#reading(part: Part, wanted: ReadonlyMap<Inc, Payload>): Asked<void> {
     const container = part.container;
     const unread: [Inc, Payload][] = [];
     for (const [number, holding] of wanted) {
@@ -607,11 +641,18 @@ export class Field {
       else if (container.unnamed(number, holding)) throw Container.UNNAMED();
       else unread.push([number, holding]);
     }
-    const docs = await this.store.parts(
-      this.field,
-      unread.map(([number]) => number),
-      container.housed,
-    );
+    const docs =
+      unread.length === 0
+        ? []
+        : Asks.parts(
+            yield {
+              kind: "parts",
+              store: this.store,
+              field: this.field,
+              incs: unread.map(([number]) => number),
+              address: container.housed,
+            },
+          );
     const unstored: Inc[] = [];
     for (const [at, [number, holding]] of unread.entries()) {
       const parts = docs[at] ?? [];
@@ -623,7 +664,7 @@ export class Field {
     for (const [number, holding] of wanted)
       if (holding === "ids")
         for (const entry of container.idsAt(number)?.entries ?? [])
-          await this.#map(part, incOf(entry.run));
+          yield* this.#mapping(part, incOf(entry.run));
   }
 
   async knows(edits: readonly Edited[], own: number): Promise<boolean> {
@@ -643,12 +684,16 @@ export class Field {
   }
 
   async all(): Promise<Chunk[]> {
+    return await new Asks(this.#whole()).answered();
+  }
+
+  *#whole(): Asked<Chunk[]> {
     for (const part of this.#parts.values()) {
       const container = part.container;
-      await container.all();
+      yield* container.whole();
       if (container.content === "list" || container.content === "tree")
         for (const ids of container.ids)
-          for (const entry of ids.entries) await this.#map(part, incOf(entry.run));
+          for (const entry of ids.entries) yield* this.#mapping(part, incOf(entry.run));
     }
     return this.#root.container.chunks;
   }
@@ -663,18 +708,26 @@ export class Field {
   }
 
   async render(): Promise<Value> {
-    await this.all();
+    return await new Asks(this.#rendering()).answered();
+  }
+
+  *#rendering(): Asked<Value> {
+    yield* this.#whole();
     return Fold.render(this.kind, this.#views);
   }
 
   async spliced(opened: Value): Promise<Value> {
+    return await new Asks(this.#splicing(opened)).answered();
+  }
+
+  *#splicing(opened: Value): Asked<Value> {
     if (this.#raw) return opened;
-    if (this.#adopted) return Fold.render(this.kind, this.#views);
-    if (this.#composed) return await this.render();
-    const value = await Field.named(this.kind, opened, this.control.adopted);
+    if (this.#adopted) return yield* this.#loading(() => Fold.render(this.kind, this.#views));
+    if (this.#composed) return yield* this.#rendering();
+    const value = yield* Field.#naming(this.kind, opened, this.control.adopted);
     const wholes = new Set<string>();
     for (;;) {
-      const rendered = await this.#loaded(() => {
+      const rendered = yield* this.#loading(() => {
         this.#presence();
         const each = new Map<string, Value>();
         for (const part of this.#parts.values()) {
@@ -695,7 +748,7 @@ export class Field {
       const wanted = new Map<Inc, Payload>();
       for (const entry of container.router.entries) wanted.set(entry.inc, "chunk");
       for (const shelf of container.index.shelves) wanted.set(shelf.number, "ids");
-      await this.#read(whole, wanted);
+      yield* this.#reading(whole, wanted);
     }
   }
 
@@ -735,17 +788,17 @@ export class Field {
   }
 
   /** {@link Born} {@link Indexed} {@link Raw} */
-  async #derive(
+  *#deriving(
     value: Value,
     held: string,
     own: number,
-  ): Promise<{ readonly writer: Writer; readonly edits: Edited[] } | undefined> {
+  ): Asked<{ readonly writer: Writer; readonly edits: Edited[] } | undefined> {
     const authors = new Authors(this.field);
     for (let again = 0; ; again++) {
       const writer = authors.adopt(this.control.version, held, again);
       const edits = this.#taken(value, own, writer.tie);
       if (edits === undefined) return undefined;
-      if (!(await this.#loaded(() => this.#collides(edits, own, writer.tie))))
+      if (!(yield* this.#loading(() => this.#collides(edits, own, writer.tie))))
         return { writer, edits };
     }
   }
@@ -761,9 +814,9 @@ export class Field {
     }
   }
 
-  async #take(adoption: Adoption): Promise<boolean> {
+  *#keeping(adoption: Adoption): Asked<boolean> {
     this.#ties.set(adoption.index, adoption.writer.tie);
-    const refused = await this.#loaded(() => this.#record(adoption.edits, adoption.index));
+    const refused = yield* this.#loading(() => this.#record(adoption.edits, adoption.index));
     if (refused !== undefined) {
       this.#ties.delete(adoption.index);
       return false;
@@ -783,16 +836,21 @@ export class Field {
 
   /** {@link Born}, {@link Reseeded}, {@link Raw} */
   async adopted(value: Value, index?: number): Promise<Edited[]> {
+    return await new Asks(this.#adopting(value, index)).answered();
+  }
+
+  /** {@link Born}, {@link Reseeded}, {@link Raw} */
+  *#adopting(value: Value, index?: number): Asked<Edited[]> {
     const held = this.digest(value);
     if ((this.#reached ?? this.control.digest) === held) return [];
-    await this.all();
+    yield* this.#whole();
     this.bytes = sized(value);
     const own = index ?? this.control.writers + this.#chain.length;
-    const derived = await this.#derive(value, held, own);
+    const derived = yield* this.#deriving(value, held, own);
     this.#reached = held;
     const adoption =
       derived === undefined ? undefined : { ...derived, index: own, digest: held, value };
-    if (adoption === undefined || !(await this.#take(adoption))) {
+    if (adoption === undefined || !(yield* this.#keeping(adoption))) {
       this.#raw = true;
       return [];
     }
@@ -1054,8 +1112,13 @@ export class Field {
 
   /** {@link Composed} */
   async finish(version: number): Promise<Written[]> {
+    return await new Asks(this.#finishing(version)).answered();
+  }
+
+  /** {@link Composed} */
+  *#finishing(version: number): Asked<Written[]> {
     for (const part of this.#parts.values())
-      await part.container.load(new Map(part.fold.reached.map((number) => [number, "slots"])));
+      yield* part.container.loading(new Map(part.fold.reached.map((number) => [number, "slots"])));
     const next = { inc: this.next };
     const written: Written[] = [];
     for (const part of this.#parts.values()) {
@@ -1067,7 +1130,7 @@ export class Field {
       });
     }
     this.next = next.inc;
-    await this.#loaded(() => this.#dropped());
+    yield* this.#loading(() => this.#dropped());
     return written.filter(
       (each) => this.#parts.get(named(each.address))?.container === each.container,
     );

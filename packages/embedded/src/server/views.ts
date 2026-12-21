@@ -1,8 +1,9 @@
 import type { GenericDocument } from "convex/server";
 import type { Value } from "convex/values";
 
-import { Host } from "../component/chunked/hosted";
+import { Field } from "../component/chunked/field";
 import { Lineage } from "../component/sequenced/lineage";
+import type { Kind } from "../sequence/schema";
 import { HeldKind } from "./held";
 import { Veiled } from "./veiled";
 import type { Installation } from "./installation";
@@ -11,32 +12,31 @@ import type { Hosted } from "../../../../docs/spec/fields/log.yaml";
 
 /** {@link Hosted} */
 export class Views {
+  readonly #held = new Map<string, readonly { readonly name: string; readonly kind: Kind }[]>();
   readonly #viewed = new Map<string, Value>();
 
   constructor(private readonly installation: Pick<Installation, "kinds">) {}
 
-  async read(
-    table: string,
-    rows: readonly GenericDocument[],
-  ): Promise<Map<string, Map<string, Value>>> {
-    const held = [...(this.installation.kinds.get(table) ?? [])].flatMap(([name, declared]) => {
-      const kind = HeldKind.decode(declared);
-      return kind === undefined || kind.kind === "text" ? [] : [{ name, kind }];
-    });
-    const out = new Map<string, Map<string, Value>>();
-    for (const row of rows) {
-      const rowId = typeof row._id === "string" ? row._id : "";
-      for (const { name, kind } of held) {
-        if (Veiled.decode(row[name]) !== undefined || entryOf(row, name) !== undefined) continue;
-        const field = Lineage.ref(table, rowId, name);
-        const viewed =
-          this.#viewed.get(field) ?? (await Host.fresh(field, kind, valueOf(row, name, kind)));
-        this.#viewed.set(field, viewed);
-        const fields = out.get(rowId) ?? new Map<string, Value>();
-        fields.set(name, viewed);
-        out.set(rowId, fields);
-      }
+  held(table: string, row: GenericDocument): Map<string, Kind> {
+    let held = this.#held.get(table);
+    if (held === undefined) {
+      held = [...(this.installation.kinds.get(table) ?? [])].flatMap(([name, declared]) => {
+        const kind = HeldKind.decode(declared);
+        return kind === undefined || kind.kind === "text" ? [] : [{ name, kind }];
+      });
+      this.#held.set(table, held);
     }
+    const out = new Map<string, Kind>();
+    for (const { name, kind } of held)
+      if (Veiled.decode(row[name]) === undefined && entryOf(row, name) === undefined)
+        out.set(name, kind);
     return out;
+  }
+
+  read(table: string, row: GenericDocument, name: string, kind: Kind): Value {
+    const field = Lineage.ref(table, typeof row._id === "string" ? row._id : "", name);
+    const viewed = this.#viewed.get(field) ?? Field.fresh(field, kind, valueOf(row, name, kind));
+    this.#viewed.set(field, viewed);
+    return viewed;
   }
 }

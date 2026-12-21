@@ -10,7 +10,6 @@ import { Authors } from "./authors";
 import { Field, PENDING } from "./field";
 import type { Owned } from "./fold";
 import { Records } from "./records";
-import { Snapshot } from "./snapshot";
 import { type Store, stored } from "./store";
 import type { Version } from "./version";
 
@@ -27,16 +26,6 @@ export interface Hosted {
 
 export class Host {
   constructor(private readonly store: Store) {}
-
-  /** {@link HostedLaw} {@link Reseeded} */
-  static async fresh(this: void, field: string, kind: Kind, value: Value): Promise<Value> {
-    const reads = new Snapshot(Snapshot.born(field, new Authors(field).hosted.hex, 0n));
-    const place = { field, table: "", rowId: "", name: "" };
-    const opened = Field.seeded(reads, Field.first(place, kind, value), kind, value);
-    await opened.adopted(value);
-    await opened.lay();
-    return await opened.spliced(value);
-  }
 
   /** {@link HostedLaw} {@link Hold}, {@link Counter} {@link Concurrency} */
   async write(hosted: Hosted): Promise<"unchanged" | Owned> {

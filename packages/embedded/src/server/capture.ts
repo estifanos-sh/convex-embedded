@@ -37,7 +37,7 @@ import { Meter } from "../component/meter";
 import { Room } from "../component/room";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
-import { emptyValue } from "../sequence/schema";
+import { type Kind, emptyValue } from "../sequence/schema";
 import { equalValues } from "../sequence/values";
 import { HeldKind } from "./held";
 import { Veiled } from "./veiled";
@@ -50,6 +50,7 @@ import type {
   Collected,
   Faithful,
   Hold,
+  Hosted,
   Inserted,
   Prepared,
   Reads as Needed,
@@ -1357,14 +1358,14 @@ export class Capture implements HostedWriter {
       return values.map((value) => Capture.#bare(queried ? value : Value.clone(value)));
     const out: GenericDocument[] = [];
     const mergeFields = declared === undefined ? [] : [...declared.keys()];
-    const viewed =
-      declared === undefined || this.views === undefined
-        ? undefined
-        : await this.views.read(table, values);
     for (const value of values) {
       const rowId = typeof value._id === "string" ? value._id : "";
       this.lineages.learn(table, rowId);
       const row: GenericDocument = declared === undefined ? value : { ...value };
+      const viewing =
+        declared === undefined || this.views === undefined
+          ? new Map<string, Kind>()
+          : this.views.held(table, value);
       if (declared !== undefined) {
         const key = memberKey(table, rowId);
         this.#miss(table, rowId, key);
@@ -1372,12 +1373,19 @@ export class Capture implements HostedWriter {
           (await this.source?.overlay(table, value)) ?? {},
         ))
           assignField(row, field, held ?? DELETE_FIELD);
-        for (const [field, read] of viewed?.get(rowId) ?? []) assignField(row, field, read);
         for (const [field, read] of this.stood(table, rowId) ?? [])
-          if (!this.#forgotten.has(`${key}\u0000${field}`)) assignField(row, field, read);
-        for (const [field, read] of this.#heads.get(key) ?? []) assignField(row, field, read);
-        for (const [field, written] of this.ledger.written(table, rowId))
+          if (!this.#forgotten.has(`${key}\u0000${field}`)) {
+            viewing.delete(field);
+            assignField(row, field, read);
+          }
+        for (const [field, read] of this.#heads.get(key) ?? []) {
+          viewing.delete(field);
+          assignField(row, field, read);
+        }
+        for (const [field, written] of this.ledger.written(table, rowId)) {
+          viewing.delete(field);
           assignField(row, field, written === null ? DELETE_FIELD : written);
+        }
       }
       if (this.writes !== undefined) {
         const key = memberKey(table, rowId);
@@ -1389,9 +1397,11 @@ export class Capture implements HostedWriter {
         }
         this.#read.add(key);
         const handed = Value.clone(Capture.#bare(row));
+        this.#view(handed, table, value, viewing);
         out.push(roomed ? this.#watch(table, rowId, handed, met) : handed);
         continue;
       }
+      this.#view(row, table, value, viewing);
       const embedded = Embedded.decode(row);
       const fields = Capture.#bare(row);
       const captured: QueryRow = {
@@ -1409,6 +1419,30 @@ export class Capture implements HostedWriter {
       out.push(this.#tracked(rowId, declared, Value.clone(fields)));
     }
     return out;
+  }
+
+  /** {@link Hosted} */
+  #view(
+    handed: GenericDocument,
+    table: string,
+    stored: GenericDocument,
+    viewing: ReadonlyMap<string, Kind>,
+  ): void {
+    const views = this.views;
+    if (views === undefined) return;
+    for (const [name, kind] of viewing)
+      Object.defineProperty(handed, name, {
+        get: () => {
+          const read = Value.clone(views.read(table, stored, name, kind));
+          assignField(handed, name, read);
+          return read;
+        },
+        set: (written: unknown) => {
+          assignField(handed, name, written);
+        },
+        enumerable: true,
+        configurable: true,
+      });
   }
 
   /** {@link Versioned} */
