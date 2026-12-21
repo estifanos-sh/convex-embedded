@@ -24,6 +24,7 @@ export class Header {
     readonly writer: Uint8Array,
     readonly counter: bigint,
     readonly chain: Uint8Array,
+    readonly whole: boolean,
     readonly deletes: readonly Uint8Array[],
     readonly references: readonly Reference[],
     readonly digest: Uint8Array,
@@ -41,6 +42,7 @@ export class Header {
     const writer = input.take(WRITER).slice();
     const counter = new DataView(input.take(8).slice().buffer).getBigUint64(0, true);
     const chain = input.take(32).slice();
+    const whole = input.bool();
     const deletes = Array.from({ length: input.count() }, () => input.take(32).slice());
     const references = Array.from({ length: input.count() }, () => Reference.decode(input));
     input.finish();
@@ -54,6 +56,7 @@ export class Header {
       writer,
       counter,
       chain,
+      whole,
       deletes,
       references,
       digest,
@@ -99,9 +102,10 @@ export class Header {
     view.setBigUint64(88 + WRITER, this.counter, true);
     fixed.set(this.chain.subarray(0, 32), 88 + WRITER + 8);
     const out = new Writer(
-      fixed.length + 2 + 32 * this.deletes.length + 60 * this.references.length,
+      fixed.length + 3 + 32 * this.deletes.length + 60 * this.references.length,
     );
     out.raw(fixed);
+    out.bool(this.whole);
     out.count(this.deletes.length);
     for (const deleted of this.deletes) out.raw(deleted);
     out.count(this.references.length);

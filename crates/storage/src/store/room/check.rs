@@ -144,6 +144,7 @@ impl Room {
             }
         }
         let proof = header.malformed()
+            || (bodied && Held::refutes(header, &frame.writes))
             || header.references.iter().any(|reference| {
                 self.digests
                     .get(&reference.digest)
@@ -203,6 +204,10 @@ impl Room {
 
     fn body(&mut self, key: (Author, u32), frame: &Frame, landings: &mut dyn Snapshots) -> Taken {
         self.unsettled.insert(key);
+        // docs/spec/sync/peers.yaml, Checked
+        if Held::refutes(&frame.header, &frame.writes) {
+            self.convict(key.0, key.1);
+        }
         if self.cut(key.0, key.1) {
             self.stage(key, Stage::Cut);
             return Taken::Convicted;
@@ -282,7 +287,6 @@ impl Room {
                 depth: header.depth(),
                 rejected: false,
                 under: 0,
-                whole: false,
                 placed: 0,
                 principal: Principal::of(header),
             },

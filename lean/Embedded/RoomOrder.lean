@@ -254,8 +254,9 @@ structure Ref where
 deriving DecidableEq, Repr
 
 /-- A room frame as an end holds it once its signature verified: its scope, room author, room
-turn, digest, removals at its anchor, its references (each to a frame of its own scope), and its
-writes in op order, each a cell and an act. -/
+turn, digest, removals at its anchor, its references (each to a frame of its own scope), its
+writes in op order, each a cell and an act, and its signed `whole`: whether its record writes beyond
+standing plain cells of existing rows, which the deployment can then never refuse as superseded. -/
 structure Frame (V : Type) where
   scope : Scope
   author : Nat
@@ -264,6 +265,7 @@ structure Frame (V : Type) where
   rem : Nat
   refs : List Ref
   writes : List (Nat × Act V)
+  whole : Bool := false
 deriving DecidableEq, Repr
 
 def maxL (l : List Nat) : Nat := l.foldl max 0
@@ -406,9 +408,11 @@ def Known.outranks (k : Known V) (f : Frame V) (p : Nat × (Nat × Act V)) : Boo
     | none => false)
   | .sum _ => false
 
-/-- The record floor (review 4, B4): a placed record some cell's source outranks is absorbed at
-every cell it resets. -/
-def Known.absorbed (k : Known V) (f : Frame V) : Bool := (ix f.writes 0).any (k.outranks f)
+/-- The record floor (review 4, B4): a placed record its header states is not whole, which some
+cell's source outranks, is absorbed at every cell it resets; a whole record stands over its cells'
+sources until decided, for the deployment commits it whole. -/
+def Known.absorbed (k : Known V) (f : Frame V) : Bool :=
+  !f.whole && (ix f.writes 0).any (k.outranks f)
 
 def W.isSum (w : W V) : Bool :=
   match w.act with
@@ -646,8 +650,8 @@ theorem holds_answer (k : Known V) (S : List (Frame V)) (c : Nat)
 /-- No answer: nothing decided, nothing landed. -/
 def none0 : Known Nat := Known.one ⟨fun _ => {}, fun _ => 0⟩
 
-def c9 : Frame Nat := ⟨r0, 9, 0, 40, 0, [], [(0, .reset (.val 1))]⟩
-def c2 : Frame Nat := ⟨r0, 7, 0, 50, 0, [], [(0, .reset (.val 2))]⟩
+def c9 : Frame Nat := ⟨r0, 9, 0, 40, 0, [], [(0, .reset (.val 1))], false⟩
+def c2 : Frame Nat := ⟨r0, 7, 0, 50, 0, [], [(0, .reset (.val 2))], false⟩
 
 /-- World 1: the deployment committed `c9`, then `c2`; both authors decided through turn 0. -/
 def w1 : Known Nat :=
@@ -816,9 +820,9 @@ theorem honest_unconvicted (sent S : List (Frame V)) (a : Scope × Nat) (hsub : 
 
 /-- **Suffix stays** (L05). A fork at turn 1 of author 4's chain convicts it; its turn-0 frame, one
 copy at every end, stays placed, and both turn-1 branches leave, once, never swapped. -/
-def s0 : Frame Nat := ⟨r0, 4, 0, 81, 0, [], [(0, .reset (.val 1))]⟩
-def s1a : Frame Nat := ⟨r0, 4, 1, 82, 0, [s0.ref], [(1, .reset (.val 2))]⟩
-def s1b : Frame Nat := ⟨r0, 4, 1, 83, 0, [s0.ref], [(1, .reset (.val 3))]⟩
+def s0 : Frame Nat := ⟨r0, 4, 0, 81, 0, [], [(0, .reset (.val 1))], false⟩
+def s1a : Frame Nat := ⟨r0, 4, 1, 82, 0, [s0.ref], [(1, .reset (.val 2))], false⟩
+def s1b : Frame Nat := ⟨r0, 4, 1, 83, 0, [s0.ref], [(1, .reset (.val 3))], false⟩
 
 theorem suffix_stays :
     convicted [s0, s1a, s1b] (r0, 4) = true ∧ placed none0 [s0, s1a, s1b] 0 = [s0] ∧
@@ -832,13 +836,13 @@ so a cut takes back no frame another end holds; no two stores share a device key
 or copied store holds none, so it is a new device and a new author. What is left at one author's
 turn is one device running twice, which convicts. -/
 
-def c1 : Frame Nat := ⟨r0, 1, 0, 10, 0, [], [(0, .reset (.val 1))]⟩
+def c1 : Frame Nat := ⟨r0, 1, 0, 10, 0, [], [(0, .reset (.val 1))], false⟩
 
 /-- Two stores sharing one device key (revision 5's app and share extension) would write two
 frames at one author's turn: a fork. So the device slot is named by its store, and no two stores
 share a key (keys.yaml, Slot). A memory clone resumed twice is the same pair, and convicts. -/
-def chA : Frame Nat := ⟨r0, 4, 6, 201, 0, [c1.ref], [(0, .reset (.val 1))]⟩
-def chB : Frame Nat := ⟨r0, 4, 6, 202, 0, [c1.ref], [(0, .reset (.val 2))]⟩
+def chA : Frame Nat := ⟨r0, 4, 6, 201, 0, [c1.ref], [(0, .reset (.val 1))], false⟩
+def chB : Frame Nat := ⟨r0, 4, 6, 202, 0, [c1.ref], [(0, .reset (.val 2))], false⟩
 
 theorem shared_key_forks :
     convicted [c1, chA, chB] (r0, 4) = true ∧ placed none0 [c1, chA, chB] 0 = [c1] := by
@@ -847,10 +851,10 @@ theorem shared_key_forks :
 /-- A store restored from a backup taken after `o0`: the original goes on (`o1`, `o2`); the
 restore holds no device key, opens as a new device unlocked by the recovery key, and writes as a
 new author, 5, whose first frame names `o0`, the last frame it holds of the device before. -/
-def o0 : Frame Nat := ⟨r0, 4, 0, 20, 0, [], [(0, .reset (.val 1))]⟩
-def o1 : Frame Nat := ⟨r0, 4, 1, 21, 0, [o0.ref], [(0, .reset (.val 2))]⟩
-def o2 : Frame Nat := ⟨r0, 4, 2, 22, 0, [o1.ref], [(0, .reset (.val 3))]⟩
-def rs0 : Frame Nat := ⟨r0, 5, 0, 23, 0, [o0.ref], [(0, .reset (.val 9))]⟩
+def o0 : Frame Nat := ⟨r0, 4, 0, 20, 0, [], [(0, .reset (.val 1))], false⟩
+def o1 : Frame Nat := ⟨r0, 4, 1, 21, 0, [o0.ref], [(0, .reset (.val 2))], false⟩
+def o2 : Frame Nat := ⟨r0, 4, 2, 22, 0, [o1.ref], [(0, .reset (.val 3))], false⟩
+def rs0 : Frame Nat := ⟨r0, 5, 0, 23, 0, [o0.ref], [(0, .reset (.val 9))], false⟩
 
 /-- **Restore is a new device.** Nothing convicts either device, both render alike in any arrival
 order, and the original's later write, deeper, outranks the restore's first: what the backup
@@ -864,7 +868,7 @@ theorem restore_new_device :
 
 /-- A frame whose `top` is a synthesized source (the deployment's reference to a write no room
 frame made, author `synth`), held beside every frame: no proof (review 5, N3). -/
-def sy : Frame Nat := ⟨r0, 2, 0, 24, 0, [⟨synth, 7, 777, 0, 3⟩], [(0, .reset (.val 4))]⟩
+def sy : Frame Nat := ⟨r0, 2, 0, 24, 0, [⟨synth, 7, 777, 0, 3⟩], [(0, .reset (.val 4))], false⟩
 
 theorem synth_unconvicted : convicted [c1, sy] (r0, 2) = false ∧ sy.malformed = false ∧ sy.depth = 4 := by
   decide
@@ -953,14 +957,14 @@ theorem checked_depth_bounded (S : List (Frame V)) (hc : Checked S) (f : Frame V
   Nat.le_trans (depth_counted S hc f.depth f hf rfl) (List.length_filter_le _ _)
 
 /-- A frame `f` whose reference to `g` is unchecked: no end holds a header it is true of. -/
-def liarL : Frame Nat := ⟨r0, 3, 0, 70, 0, [⟨5, 0, 999, 0, B - 2⟩], [(1, .reset (.val 7))]⟩
+def liarL : Frame Nat := ⟨r0, 3, 0, 70, 0, [⟨5, 0, 999, 0, B - 2⟩], [(1, .reset (.val 7))], false⟩
 /-- Honest `h1` named the liar's frame, the deepest it knew below `B`: depth `B`. -/
-def h1 : Frame Nat := ⟨r0, 11, 0, 71, 0, [liarL.ref], [(0, .reset (.val 1))]⟩
+def h1 : Frame Nat := ⟨r0, 11, 0, 71, 0, [liarL.ref], [(0, .reset (.val 1))], false⟩
 /-- Honest `h2` knew `h1`, but `h1`'s depth is `B`, which no honest end names. -/
-def h2 : Frame Nat := ⟨r0, 10, 0, 72, 0, [liarL.ref], [(0, .reset (.val 2))]⟩
+def h2 : Frame Nat := ⟨r0, 10, 0, 72, 0, [liarL.ref], [(0, .reset (.val 2))], false⟩
 /-- After the liar's removal, `h3` (anchored past the `Remove`, its chain's next turn) names `h2`
 and `h1` across it: their references carry count 0, which counts 0 in count 1. -/
-def h3 : Frame Nat := ⟨r0, 10, 1, 73, 1, [h2.ref, h1.ref], [(0, .reset (.val 3))]⟩
+def h3 : Frame Nat := ⟨r0, 10, 1, 73, 1, [h2.ref, h1.ref], [(0, .reset (.val 3))], false⟩
 
 /-- **Capped window.** The stated residual of the bound. A reference no end holds the header of is
 its author's word: a liar can carry a depth just below `B`, and an honest frame that names it
@@ -1008,8 +1012,8 @@ theorem capped_shown :
 holds its header and gives its reference as cell 1's source. Bob copies that source as his `top`,
 honestly. An end holding Bob's frame and the answer, not `lF`'s header, blames `lF`'s author, not
 Bob. -/
-def lF : Frame Nat := ⟨r0, 3, 0, 90, 0, [⟨5, 0, 999, 0, B - 2⟩], [(1, .reset (.val 7))]⟩
-def bobF : Frame Nat := ⟨r0, 2, 0, 91, 0, [lF.ref], [(0, .reset (.val 1))]⟩
+def lF : Frame Nat := ⟨r0, 3, 0, 90, 0, [⟨5, 0, 999, 0, B - 2⟩], [(1, .reset (.val 7))], false⟩
+def bobF : Frame Nat := ⟨r0, 2, 0, 91, 0, [lF.ref], [(0, .reset (.val 1))], false⟩
 def ansL : Known Nat :=
   Known.one ⟨fun c => if c == 1 then ⟨.val 7, some (lF.key 0)⟩ else {}, fun _ => 0⟩
 
@@ -1170,9 +1174,9 @@ theorem counter_exact (U D S : List (Frame V)) (base : Int) (fl : Option Key)
 /-- Review 4, P2: `cOld` was written before a `Remove` (count 0, depth 50) and committed after it;
 `cNew` is the world where it is in count 1. The 56 B reference carries the count; Bob copies the
 source's reference and no end holding either header convicts him. -/
-def cOld : Frame Nat := ⟨r0, 3, 0, 300, 0, [⟨9, 0, 900, 0, 49⟩], [(0, .reset (.val 1))]⟩
-def cNew : Frame Nat := ⟨r0, 3, 0, 300, 1, [⟨9, 0, 900, 1, 49⟩], [(0, .reset (.val 1))]⟩
-def bobOf (r : Ref) : Frame Nat := ⟨r0, 2, 0, 301, 1, [r], [(0, .reset (.val 5))]⟩
+def cOld : Frame Nat := ⟨r0, 3, 0, 300, 0, [⟨9, 0, 900, 0, 49⟩], [(0, .reset (.val 1))], false⟩
+def cNew : Frame Nat := ⟨r0, 3, 0, 300, 1, [⟨9, 0, 900, 1, 49⟩], [(0, .reset (.val 1))], false⟩
+def bobOf (r : Ref) : Frame Nat := ⟨r0, 2, 0, 301, 1, [r], [(0, .reset (.val 5))], false⟩
 
 theorem p2_unconvicted :
     cOld.ref ≠ cNew.ref ∧ proof [cOld, bobOf cOld.ref] (bobOf cOld.ref) = false ∧
@@ -1185,7 +1189,7 @@ theorem p4_history_free (kA kB : Known V) (hs : kA.snap = kB.snap) (hr : kA.reje
     (hm : kA.removed = kB.removed) (S : List (Frame V)) (c : Nat) : view kA S c = view kB S c := by
   cases kA; cases kB; simp only at hs hr hm; subst hs hr hm; rfl
 
-def x2 : Frame Nat := ⟨r0, 8, 1, 501, 0, [], [(0, .sum 1)]⟩
+def x2 : Frame Nat := ⟨r0, 8, 1, 501, 0, [], [(0, .sum 1)], false⟩
 def oldS : Snap Nat := ⟨fun _ => ⟨.count 10, none⟩, fun a => if a.2 == 8 then 1 else 0⟩
 def newS : Snap Nat := ⟨fun _ => ⟨.count 11, none⟩, fun a => if a.2 == 8 then 2 else 0⟩
 def mixed : Known Nat := ⟨fun c => if c == 0 then oldS else newS, fun _ => false, fun _ => false⟩
@@ -1203,10 +1207,10 @@ A plain row two principals wrote is a unit of two account scopes; `agree`, `agre
 one room. Here they are run on such a unit: author 3 of account 5 and author 3 of account 6, one
 turn each, the first folded by the unit's render. -/
 
-def xA : Frame Nat := ⟨.account 5, 3, 0, 601, 0, [], [(0, .sum 1)]⟩
-def xB : Frame Nat := ⟨.account 6, 3, 0, 602, 0, [], [(0, .sum 1)]⟩
+def xA : Frame Nat := ⟨.account 5, 3, 0, 601, 0, [], [(0, .sum 1)], false⟩
+def xB : Frame Nat := ⟨.account 6, 3, 0, 602, 0, [], [(0, .sum 1)], false⟩
 /-- A second frame of `xA`'s device at its turn: a fork in the account scope. -/
-def xA' : Frame Nat := ⟨.account 5, 3, 0, 603, 0, [], [(0, .sum 2)]⟩
+def xA' : Frame Nat := ⟨.account 5, 3, 0, 603, 0, [], [(0, .sum 2)], false⟩
 def scopedS : Snap Nat :=
   ⟨fun _ => ⟨.count 11, none⟩, fun a => if a == (.account 5, 3) then 1 else 0⟩
 /-- What `scopedS` was before the render took `xA` in. -/
@@ -1397,8 +1401,8 @@ def clampKey (verified : Nat → Nat) (held : Nat → Option Nat) (f : Frame V) 
 /-- `f` names author 5's frame by a header neither end holds, carrying 9; `e` is concurrent, at
 depth 3, naming a header both ends hold. End A verified author 5 through depth 5 (that header
 since decided and dropped); end B never held one of author 5's. -/
-def clampF : Frame Nat := ⟨r0, 2, 0, 110, 0, [⟨5, 3, 111, 0, 9⟩], [(0, .reset (.val 1))]⟩
-def clampE : Frame Nat := ⟨r0, 1, 0, 112, 0, [⟨4, 0, 113, 0, 2⟩], [(0, .reset (.val 2))]⟩
+def clampF : Frame Nat := ⟨r0, 2, 0, 110, 0, [⟨5, 3, 111, 0, 9⟩], [(0, .reset (.val 1))], false⟩
+def clampE : Frame Nat := ⟨r0, 1, 0, 112, 0, [⟨4, 0, 113, 0, 2⟩], [(0, .reset (.val 2))], false⟩
 
 /-- **Counting splits.** Both ends hold `f` and `e` and the same headers; only what each verified
 before differs. A ranks `f` above `e`, B below it, so the cell shows one write at A and the other
@@ -1413,10 +1417,10 @@ theorem clamp_splits :
 /-- The way out by grounding: a writer names as `top` only a frame whose depth it grounded, every
 reference below it held. `h7` is honest, at depth 7, known at this writer through the answer's
 source alone (its chain never reached it); the deepest frame it grounded is at depth 3. -/
-def h7 : Frame Nat := ⟨r0, 6, 0, 120, 0, [⟨16, 0, 121, 0, 6⟩], [(0, .reset (.val 1))]⟩
-def g3 : Frame Nat := ⟨r0, 8, 0, 122, 0, [⟨18, 0, 123, 0, 2⟩], [(0, .reset (.val 2))]⟩
+def h7 : Frame Nat := ⟨r0, 6, 0, 120, 0, [⟨16, 0, 121, 0, 6⟩], [(0, .reset (.val 1))], false⟩
+def g3 : Frame Nat := ⟨r0, 8, 0, 122, 0, [⟨18, 0, 123, 0, 2⟩], [(0, .reset (.val 2))], false⟩
 /-- The writer's later write, naming the deepest grounded frame. -/
-def wG : Frame Nat := ⟨r0, 7, 0, 124, 0, [g3.ref], [(0, .reset (.val 3))]⟩
+def wG : Frame Nat := ⟨r0, 7, 0, 124, 0, [g3.ref], [(0, .reset (.val 3))], false⟩
 
 /-- **Grounding reorders honest writes.** No liar is present: `wG`, written after its author knew
 `h7`, ranks below it, so the floor `h7`'s source sets absorbs it offline at every end. Grounding
@@ -1562,7 +1566,7 @@ theorem arrival_places (k : Known V) (S : List (Frame V)) (f : Frame V) (c : Nat
     exact List.mem_filter.2 ⟨by simp, by simp [hd, hc]⟩
 
 /-- `e1`, of author 2, names a frame of author 9 no end holds and no answer decides. -/
-def e1 : Frame Nat := ⟨r0, 2, 0, 30, 0, [⟨9, 0, 31, 0, 1⟩], [(0, .reset (.val 3))]⟩
+def e1 : Frame Nat := ⟨r0, 2, 0, 30, 0, [⟨9, 0, 31, 0, 1⟩], [(0, .reset (.val 3))], false⟩
 
 theorem rev3_waits_now_places :
     take3 (fun _ => false) [] e1 = [] ∧ e1 ∈ placed none0 ([] ++ [e1]) 0 := by
@@ -1628,8 +1632,8 @@ review 4's. -/
 
 /-- review 3, R1: `c1` committed; A's answer carries it at its source rank, B's nothing. `d1`
 named `c1`; `e1'` is concurrent and ranks above `d1` by author but not by depth. -/
-def d1 : Frame Nat := ⟨r0, 5, 0, 20, 0, [c1.ref], [(0, .reset (.val 2))]⟩
-def e1' : Frame Nat := ⟨r0, 7, 0, 30, 0, [], [(0, .reset (.val 3))]⟩
+def d1 : Frame Nat := ⟨r0, 5, 0, 20, 0, [c1.ref], [(0, .reset (.val 2))], false⟩
+def e1' : Frame Nat := ⟨r0, 7, 0, 30, 0, [], [(0, .reset (.val 3))], false⟩
 def ansA : Known Nat :=
   Known.one ⟨fun _ => ⟨.val 1, some (c1.key 0)⟩, fun a => if a.2 == 1 then 1 else 0⟩
 
@@ -1641,8 +1645,8 @@ theorem r1_heals :
 /-- `core-verdict-probe` A1, `answer_only_splits`: A received the online commit `c9'` only through
 the answer, B holds its frame; concurrent `e7` ranks below it. Both render `c9'`'s value, for the
 answer carries its source rank. -/
-def c9' : Frame Nat := ⟨r0, 9, 0, 40, 0, [], [(0, .reset (.val 1))]⟩
-def e7 : Frame Nat := ⟨r0, 7, 0, 31, 0, [], [(0, .reset (.val 3))]⟩
+def c9' : Frame Nat := ⟨r0, 9, 0, 40, 0, [], [(0, .reset (.val 1))], false⟩
+def e7 : Frame Nat := ⟨r0, 7, 0, 31, 0, [], [(0, .reset (.val 3))], false⟩
 def ans9 : Known Nat :=
   Known.one ⟨fun _ => ⟨.val 1, some (c9'.key 0)⟩, fun a => if a.2 == 9 then 1 else 0⟩
 
@@ -1653,8 +1657,8 @@ theorem answer_only_agrees :
 /-- A3, `unchecked_inflates`: author 4's `inflated` carries a depth for its own previous frame
 `priv` that `priv`'s header refutes. Any end holding both convicts author 4, so neither places and
 `c9'` renders. -/
-def priv : Frame Nat := ⟨r0, 4, 0, 61, 0, [], []⟩
-def inflated : Frame Nat := ⟨r0, 4, 1, 62, 0, [⟨4, 0, 61, 0, 1000000⟩], [(0, .reset (.val 9))]⟩
+def priv : Frame Nat := ⟨r0, 4, 0, 61, 0, [], [], false⟩
+def inflated : Frame Nat := ⟨r0, 4, 1, 62, 0, [⟨4, 0, 61, 0, 1000000⟩], [(0, .reset (.val 9))], false⟩
 
 theorem inflated_convicted :
     convicted [c9', e7, priv, inflated] (r0, 4) = true ∧
@@ -1663,7 +1667,7 @@ theorem inflated_convicted :
 
 /-- repair P1, `fabricated_depth_wins`: the liar names its own chain's turn 9 from its turn 0,
 which no honest frame does: malformed, a proof by itself, so `d1` renders. -/
-def liar : Frame Nat := ⟨r0, 2, 0, 70, 0, [⟨2, 9, 999, 0, 1000000⟩], [(0, .reset (.val 8))]⟩
+def liar : Frame Nat := ⟨r0, 2, 0, 70, 0, [⟨2, 9, 999, 0, 1000000⟩], [(0, .reset (.val 8))], false⟩
 
 theorem fabricated_refused :
     liar.malformed = true ∧ (view none0 [c1, d1, liar] 0).content = .val 2 := by
@@ -1671,7 +1675,7 @@ theorem fabricated_refused :
 
 /-- repair P2, `cap_reached`: a carried depth of `2^63 - 2` puts the frame past `B`, a proof, so
 no honest frame names it and no honest successor is malformed. -/
-def capped : Frame Nat := ⟨r0, 2, 0, 71, 0, [⟨3, 0, 999, 0, 2 ^ 63 - 2⟩], [(0, .reset (.val 8))]⟩
+def capped : Frame Nat := ⟨r0, 2, 0, 71, 0, [⟨3, 0, 999, 0, 2 ^ 63 - 2⟩], [(0, .reset (.val 8))], false⟩
 
 theorem cap_refused :
     capped.malformed = true ∧ (view none0 [c1, d1, capped] 0).content = .val 2 := by
@@ -1679,7 +1683,7 @@ theorem cap_refused :
 
 /-- repair, `sum_under_floor_blocked`: an undecided increment ranked below the answer's source
 adds, since under design A it commits after everything the answer holds. -/
-def s1 : Frame Nat := ⟨r0, 7, 0, 80, 0, [], [(0, .sum 5)]⟩
+def s1 : Frame Nat := ⟨r0, 7, 0, 80, 0, [], [(0, .sum 5)], false⟩
 def ansCount : Known Nat :=
   Known.one ⟨fun _ => ⟨.count 1, some (c9'.key 0)⟩, fun a => if a.2 == 9 then 1 else 0⟩
 
@@ -1688,8 +1692,8 @@ theorem sum_adds : (view ansCount [s1] 0).content = .count 6 := by decide
 /-- minimal M1, `saturated_reverts`: Ana's "review" stands at a stamp's cap (`2^53 - 1`, here a
 depth); Ben places it and writes "done" naming it. The depth is unbounded below `B`, so "done"
 stands one above, at every end. -/
-def anaR : Frame Nat := ⟨r0, 9, 0, 90, 0, [⟨3, 0, 998, 0, 2 ^ 53 - 2⟩], [(0, .reset (.val 1))]⟩
-def benD : Frame Nat := ⟨r0, 2, 0, 91, 0, [anaR.ref], [(0, .reset (.val 2))]⟩
+def anaR : Frame Nat := ⟨r0, 9, 0, 90, 0, [⟨3, 0, 998, 0, 2 ^ 53 - 2⟩], [(0, .reset (.val 1))], false⟩
+def benD : Frame Nat := ⟨r0, 2, 0, 91, 0, [anaR.ref], [(0, .reset (.val 2))], false⟩
 
 theorem saturated_closed :
     (view none0 [anaR, benD] 0).content = .val 2 ∧ (view none0 [benD, anaR] 0).content = .val 2 := by
@@ -1697,7 +1701,7 @@ theorem saturated_closed :
 
 /-- minimal M2, `decided_sinks`: A's answer shows `c2`'s value at `c2`'s rank; A holds `e3`, below
 it, undecided. A renders `c2`, as B, which holds both undecided, does. -/
-def e3 : Frame Nat := ⟨r0, 3, 0, 33, 0, [], [(0, .reset (.val 3))]⟩
+def e3 : Frame Nat := ⟨r0, 3, 0, 33, 0, [], [(0, .reset (.val 3))], false⟩
 def ans2 : Known Nat :=
   Known.one ⟨fun _ => ⟨.val 2, some (c2.key 0)⟩, fun a => if a.2 == 7 then 1 else 0⟩
 
@@ -1717,7 +1721,7 @@ theorem order_split_inherent (renderB : List (Frame Nat) → Content Nat) :
 header taken, a record dropped at its switch) split two ends holding one answer. Here the decided
 set is the answer's and the signed facts' alone, so the two ends are one input: `a1` places at
 both. -/
-def a1 : Frame Nat := ⟨r0, 2, 0, 60, 0, [], [(0, .reset (.val 4))]⟩
+def a1 : Frame Nat := ⟨r0, 2, 0, 60, 0, [], [(0, .reset (.val 4))], false⟩
 
 theorem history_free :
     (view none0 [a1] 0).content = .val 4 ∧ view none0 (hold [a1, a1]) 0 = view none0 [a1] 0 := by

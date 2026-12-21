@@ -73,6 +73,7 @@ fn body() -> usize {
         writer: [0; 17],
         counter: 0,
         chain: [0; 32],
+        whole: false,
         deletes: Vec::new(),
         references: vec![reference; 2],
         digest: [3; 32],

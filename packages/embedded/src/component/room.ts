@@ -286,6 +286,7 @@ export class Room {
       }
     if (
       plain &&
+      frames.every(({ header }) => !header.whole) &&
       cells.length > 0 &&
       claimed.size > 0 &&
       cells.every((cell) => claimed.has(Room.cell(cell)))

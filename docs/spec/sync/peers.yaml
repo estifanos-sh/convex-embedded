@@ -1418,7 +1418,7 @@ Ranked:
     marker no backup holds (sync/keys.yaml, Slot), so no honest author writes two frames at one
     turn; elsewhere a restore that resumes an older turn is one device running twice (Forked). A record's room frame
     is built and signed in the commit of its write and takes no stamp (Stamp): its header holds its room author, its room turn, its anchor (Room) with the audience
-    log's 32-byte chain digest at it, its era, the digest of its body, its principal's `(writer, counter)`, the record's id with the digest of
+    log's 32-byte chain digest at it, its era, the digest of its body, its principal's `(writer, counter)`, whether the record is whole, writing beyond standing plain cells of existing rows (an insert, a delete, a schedule, an upload or file, a held or collaborative field, a count), the record's id with the digest of
     each of its parts (Placed), the membership deletes it carries (Room; sync/keys.yaml, Added), and
     at most two references: `prev`, its author's previous room frame, and `top`, the deepest frame
     of its era its author knew as it wrote, one it placed, one of its own or a cell's
@@ -1560,26 +1560,19 @@ Ranked:
     (`lean/Embedded/RoomSwitch.lean`, `place_sorted`, `run_sorted`); the fold's result is the
     cell's standing reset, the greatest placed reset above its floor that the record floor below
     leaves, with the sums ranked above it, every placed sum where none stands, so a render walks
-    no sum and its cost is flat in the frames the end holds. A placed record a source
-    outranks at any cell it resets, that cell's snapshot leaving it undecided, is absorbed at every
-    cell it resets, its sums still adding: the record floor, which takes only a record writing
-    standing plain cells of existing rows alone, the one kind the deployment refuses whole as
-    superseded (Superseded). A record writing an insert, a delete, a count or a collaborative
-    field, which the deployment commits whole after everything the answer holds, goes under no
-    record floor: each of its resets stands over its cell's source and below any placed reset
-    ranked above it, so its insert and its overwrites show together, never a part of it standing
-    in for the record until an answer swaps it (principles.Deterministic). An own record whose push the
-    deployment has not answered, flagged owed (Forked), goes under no record floor until that
-    answer, each of its resets standing or absorbed at its own cell alone: Convex commits it after
-    everything the outranking snapshot holds, so its insert of another row never leaves the device
-    for a snapshot that predates it (mutations/settlement.yaml, Written; principles.NoLoss), and
-    its answer puts it under every floor still crossed. Any other reset ranked at or below the cell's
+    no sum and its cost is flat in the frames the end holds. The record floor absorbs a placed
+    frame a source outranks at any cell it resets, that cell's snapshot leaving it undecided, at
+    every cell it resets, exactly where its header states it is not whole, the one kind the
+    deployment can refuse as superseded (Superseded); every other placed frame stands over its
+    cells' landed sources until decided, so a whole record's insert and overwrites show together,
+    never a part of it standing in for the record until an answer swaps it
+    (principles.Deterministic). Any other reset ranked at or below the cell's
     floor, its source's rank or the greatest placed reset's above it, is absorbed, one above it is
     the new floor, and a sum always adds, for under Convex's order it commits after everything the
-    answer holds. So two ends holding one answer and one set of frames, no owed record among them,
+    answer holds. So two ends holding one answer and one set of frames
     render one value on every cell, in any arrival order, forks among them, with no hypothesis on
     which frames arrive in which order (`lean/Embedded/RoomOrder.lean`, `agree`, `agree_hold`); an
-    owed record's author shows its own write, once its push is answered, from the row's landed
+    own record's author shows its own write, once its push is answered, from the row's landed
     copy, the deployment's row where the answer carries it and otherwise the settlement's answer
     advanced by the plain fields the record's run wrote (sync/pages.yaml, Applied, Rejected), so
     the room absorbing that record at a cell an outranking source holds never reaches what its
@@ -1639,7 +1632,8 @@ Checked:
     reference that is not its named held header's own; two headers of one room author at one turn,
     or one and the author's next whose stated chain the first does not continue (Forked); and a
     header that refutes itself, a depth past 2^62, more than two references, a reference to its own
-    author other than the previous turn's, a reference of a later era than its own, or an era the
+    author other than the previous turn's, a reference of a later era than its own, a header stating
+    its record is not whole over a body that writes a collaborative field or a count, or an era the
     audience log refutes at the frame's anchor where that log's chain digest there is the header's (`lie_convicts`, `malformed_convicts`, `honest_count_unrefuted`); a digest
     that differs is a split (sync/keys.yaml, Split), the deployment's word against the author's,
     raised and never a proof (`proof_not_split`), the frame refused, its author unconvicted
@@ -2050,7 +2044,7 @@ Superseded:
     deployment deciding which from its own runs; A's own writes are checked against the standing claims at A's admission, so no
     check reads A's tags. A runs at its admission as any record, and is refused only where every
     write it makes is a standing cell of an existing row, with no insert, delete, schedule, file or
-    order-free op, and its digest is the header's: its run rolls back, it is answered
+    order-free op, its header states it is not whole (Ranked), and its digest is the header's: its run rolls back, it is answered
     `EMBEDDED_REJECTED` with `data.reason: "superseded"`, its counter spent, and its author's device
     keeps it as a `rejected` revision (`lean/Embedded/RoomSwitch.lean`, `superseded_kept`);
     otherwise it commits whole (`mixed_commits_whole`), and a header its digest differs from is a

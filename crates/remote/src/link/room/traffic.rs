@@ -175,7 +175,7 @@ impl Stream {
     pub fn write(
         &mut self,
         writes: Vec<Write>,
-        body: [u8; 32],
+        body: ([u8; 32], bool),
         principal: Principal,
         sign: &mut Sign<'_>,
     ) -> Result<Option<Frame>, storage::StorageError> {
@@ -600,7 +600,8 @@ impl Draft<'_> {
             motion: Motion::Withdraw(epoch.digest),
             value: None,
         };
-        self.framing(order, &[withdrawal], Principal::default(), sign)
+        // docs/spec/sync/peers.yaml, Ranked, Superseded
+        self.framing(order, (&[withdrawal], true), Principal::default(), sign)
     }
 }
 
@@ -684,12 +685,12 @@ impl Stream {
     /// docs/spec/sync/peers.yaml, Ranked, Room
     pub fn frame(
         &mut self,
-        named: &[Named],
+        (named, whole): (&[Named], bool),
         principal: Principal,
         sign: &mut dyn FnMut(&Digest) -> [u8; 64],
     ) -> Result<Option<Frame>, storage::StorageError> {
         Ok(self
-            .lend(|stream, order| stream.framing(order, named, principal, sign))?
+            .lend(|stream, order| stream.framing(order, (named, whole), principal, sign))?
             .0)
     }
 }
@@ -699,7 +700,7 @@ impl Draft<'_> {
     pub fn framing(
         &mut self,
         order: &mut Order<'_, '_>,
-        named: &[Named],
+        (named, whole): (&[Named], bool),
         principal: Principal,
         sign: &mut dyn FnMut(&Digest) -> [u8; 64],
     ) -> Option<Frame> {
@@ -720,7 +721,7 @@ impl Draft<'_> {
                 let (writes, motions) = keyed.unwrap_or_default();
                 (writes, motions, values)
             },
-            body,
+            (body, whole),
             (principal.writer, principal.counter),
             deletes,
             (

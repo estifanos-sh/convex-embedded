@@ -138,8 +138,6 @@ impl Write {
 pub trait Snapshots {
     fn marks(&mut self, unit: &UnitKey) -> Option<Marks>;
     fn source(&mut self, cell: &CellKey) -> Option<(Reference, u32)>;
-    /// docs/spec/sync/peers.yaml, Ranked, Superseded
-    fn rowed(&mut self, cell: &CellKey) -> bool;
 }
 
 #[derive(Clone, Debug)]
@@ -341,8 +339,6 @@ pub(super) struct Held {
     pub(super) rejected: bool,
     /// docs/spec/sync/peers.yaml, Ranked
     pub(super) under: u32,
-    /// docs/spec/sync/peers.yaml, Ranked, Superseded
-    pub(super) whole: bool,
     /// docs/spec/sync/peers.yaml, Released
     pub(super) placed: u32,
     pub(super) principal: Principal,
@@ -397,17 +393,16 @@ impl Held {
     }
 
     /// docs/spec/sync/peers.yaml, Ranked
-    fn absorbed(&self) -> bool {
-        self.under > 0 && self.principal != Principal::Owed
+    const fn absorbed(&self) -> bool {
+        self.under > 0
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Superseded
-    fn whole(&self, landings: &mut dyn Snapshots) -> bool {
-        self.writes.iter().any(|write| {
-            write.cell.unit.field.is_some()
-                || matches!(write.effect, Effect::Sum(_))
-                || landings.rowed(&write.cell)
-        })
+    /// docs/spec/sync/peers.yaml, Checked, Superseded
+    pub(super) fn refutes(header: &Header, writes: &[Write]) -> bool {
+        !header.whole
+            && writes.iter().any(|write| {
+                write.cell.unit.field.is_some() || matches!(write.effect, Effect::Sum(_))
+            })
     }
 }
 
@@ -735,7 +730,7 @@ impl Room {
     pub fn compose(
         &mut self,
         writes: &mut dyn FnMut(&Header) -> Composed,
-        body: [u8; 32],
+        (body, whole): ([u8; 32], bool),
         principal: ([u8; 17], u64),
         deletes: Vec<[u8; 32]>,
         (sign, landings): (&mut Sign<'_>, &mut dyn Snapshots),
@@ -753,6 +748,7 @@ impl Room {
             writer: principal.0,
             counter: principal.1,
             chain: self.chain,
+            whole,
             deletes,
             references,
             digest: [0; 32],
@@ -818,16 +814,12 @@ impl Room {
             .entry(held.header.era)
             .or_default()
             .offer(held.header.reference());
-        let whole = held.whole(landings);
         let writes: Vec<(Write, Rank)> = held
             .writes
             .iter()
             .enumerate()
             .map(|(op, write)| (write.clone(), held.rank(op)))
             .collect();
-        if let Some(held) = self.frames.get_mut(&key) {
-            held.whole = whole;
-        }
         let mut placed = Vec::with_capacity(writes.len());
         let mut settled = 0_u32;
         for (write, rank) in writes {
@@ -854,7 +846,10 @@ impl Room {
             .insert((write.unit().clone(), rank.author, rank.turn, rank.op));
         let record = (rank.author, rank.turn);
         let absorbed = self.absorbed(record.0, record.1);
-        let whole = self.frames.get(&record).is_some_and(|frame| frame.whole);
+        let whole = self
+            .frames
+            .get(&record)
+            .is_some_and(|frame| frame.header.whole);
         let motion = self.motion(rank.author, rank.turn, rank.op);
         if !self.cells.contains_key(&write.cell) {
             self.open(&write.cell, landings);
@@ -1021,7 +1016,11 @@ impl Room {
     }
 
     fn shift(&mut self, record: (Author, u32), below: bool) {
-        let Some(frame) = self.frames.get_mut(&record).filter(|frame| !frame.whole) else {
+        let Some(frame) = self
+            .frames
+            .get_mut(&record)
+            .filter(|frame| !frame.header.whole)
+        else {
             return;
         };
         let was = frame.absorbed();
@@ -1037,17 +1036,12 @@ impl Room {
 
     /// docs/spec/sync/peers.yaml, Ranked, Released
     fn restate(&mut self, record: (Author, u32), from: Principal, to: Principal) {
-        let Some(frame) = self
+        if let Some(frame) = self
             .frames
             .get_mut(&record)
             .filter(|frame| frame.principal == from)
-        else {
-            return;
-        };
-        let was = frame.absorbed();
-        frame.principal = to;
-        if frame.absorbed() != was {
-            self.lodge(record);
+        {
+            frame.principal = to;
         }
     }
 

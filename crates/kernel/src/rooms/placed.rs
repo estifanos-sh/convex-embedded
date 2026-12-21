@@ -47,6 +47,17 @@ impl Rooms {
         let held = event.held(&push.held)?;
         let record = (push, written, held.as_slice());
         let mut ranked = Vec::new();
+        // docs/spec/sync/peers.yaml, Ranked, Superseded
+        let whole = !push.inserts.is_empty()
+            || !push.local_schedules.is_empty()
+            || push.uploads > 0
+            || !push.files.is_empty()
+            || !push.held.is_empty()
+            || !push.fields.is_empty()
+            || push
+                .after_images
+                .iter()
+                .any(|image| matches!(image, storage::push::Image::Deleted { .. }));
         let (mut moved, landings) = frames(
             event,
             &streams,
@@ -79,8 +90,9 @@ impl Rooms {
                         cells: claim.cells,
                     })
                     .collect();
-                let frame =
-                    stream.framing(order, named, principal, &mut |digest| seed.roomed(digest))?;
+                let frame = stream.framing(order, (named, whole), principal, &mut |digest| {
+                    seed.roomed(digest)
+                })?;
                 if !roomed.is_empty() {
                     ranked.push((roomed, stream.name().to_owned(), frame.header.rank(0)));
                 }
