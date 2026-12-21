@@ -794,6 +794,33 @@ export class Growth {
     return { pairs: 0, failed: 1 };
   }
 
+  /** docs/spec/queries/pagination.yaml, Asked: a held page keeps its end while rows past it are
+   * deleted, so the reads its spans take a deleted row stay within {@link SLACK} of themselves
+   * from 10 to 100 deletes. */
+  static async spanned(
+    this: void,
+    _found: (red: Red) => void,
+    print: (line: string) => void,
+  ): Promise<{ pairs: number; failed: number }> {
+    const each: number[] = [];
+    for (const moves of [10, 100]) {
+      const reads = await new Replay(SEED).spanned(moves);
+      if (typeof reads !== "number") {
+        print(
+          `growth: RED deployment spanned: ${reads.check}: ${reads.message}; replay: sweep spanned`,
+        );
+        return { pairs: 0, failed: 1 };
+      }
+      each.push(reads / moves);
+    }
+    const [few = 0, many = 0] = each;
+    if (many <= SLACK * few) return { pairs: 1, failed: 0 };
+    print(
+      `growth: RED deployment spanned: a held page's spans took ${few} reads a deleted row at 10 deletes and ${many} at 100; replay: sweep spanned`,
+    );
+    return { pairs: 1, failed: 1 };
+  }
+
   /** The items axis of {@link FIELDED}, a list and a tree whose items declare a collaborative
    * kind, over the plain list's and tree's histories at `s` and `10s` items. */
   static async fielded(

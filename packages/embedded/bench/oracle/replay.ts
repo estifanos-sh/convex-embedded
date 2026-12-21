@@ -781,6 +781,64 @@ export class Replay {
     });
   }
 
+  /** docs/spec/queries/pagination.yaml, Asked; docs/spec/sync/pages.yaml, Watch: a held page of
+   * `listed` whose last row is deleted `moves` times, each span read after each delete as a
+   * device reads it, one answering `split` run again and replaced by the spans its rerun answers.
+   * The reads the moves took. */
+  async spanned(moves: number): Promise<Failure | number> {
+    return await this.#quiet(async () => {
+      try {
+        let reads = 0;
+        await this.#guard(async () => {
+          const keys = Array.from({ length: moves + 1 }, () => this.#key());
+          for (const key of keys) await this.#registry.mutation("notes:insert", { key });
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          const read = async (span: Value, request: Record<string, Value>): Promise<Value> => {
+            const { query, args, dirty: _dirty, ...bounds } = valueObject(span) ?? {};
+            const answer = Registry.value(
+              await this.#registry.query(`${Transport.READS}/${valueText(query ?? null)}`, {
+                ...valueObject(args ?? null),
+                [Transport.READ]: { ...bounds, ...request },
+              }),
+            );
+            if (valueField(answer, "refused") !== undefined)
+              this.#fail("refused", `a span of the held page answered ${valueText(answer)}`);
+            return answer;
+          };
+          const opened = Registry.value(
+            await this.#registry.query(`${Transport.READS}/notes:listed`, {
+              paginationOpts: { numItems: keys.length, cursor: null },
+              fail: false,
+              [Transport.READ]: { kind: "open" },
+            }),
+          );
+          let spans = valueItems(valueField(opened, "spans"));
+          for (const key of keys.slice(1).reverse()) {
+            await this.#registry.mutation("notes:remove", { key });
+            const next: Value[] = [];
+            for (const span of spans) {
+              reads += 1;
+              if (valueField(await read(span, { kind: "rows" }), "split") !== true) {
+                next.push(span);
+                continue;
+              }
+              reads += 1;
+              const rerun = await read(span, { kind: "rerun", known: new ArrayBuffer(0) });
+              next.push(...valueItems(valueField(rerun, "spans")));
+            }
+            spans = next;
+          }
+        });
+        return reads;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
   /** docs/spec/runtime/limits/transactions.yaml, Query: an open of `skimmed`, whose handler spends
    * every index range `PAGE_LIMITS` leaves it before its page, answered its page, and one whose
    * handler reads one range more beside its page refused `limitExceeded`. */
