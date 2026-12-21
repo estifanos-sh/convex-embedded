@@ -701,7 +701,13 @@ pub fn revived(dir: &Path, held: usize) -> Result<u64, StorageError> {
         inputs.now,
     )?;
     store.migration().prepare(&keeping())?;
-    drafted(&store, held, true, 1, &body(storage::STEP))?;
+    drafted(&store, held, true, 1, &noise(storage::STEP))?;
+    drafted(&store, held, false, 2, &noise(storage::STEP))?;
+    store.close()?;
+    drop(store);
+    // docs/spec/storage/outbox.md, Kept, Compact
+    let store = reopen(&path, false)?;
+    store.migration().prepare(&keeping())?;
     store.outbox().keep()?;
     store.close()?;
     drop(store);
