@@ -52,7 +52,7 @@ impl Core {
         self.moves(Phased::Ended { emptied });
         self.end_firsts();
         self.hosted.stir();
-        self.close_client();
+        self.stop_client(crate::client::Caller::Nobody);
     }
 
     /// docs/spec/runtime/kernel.yaml, Driven; docs/spec/sync/pages.yaml, Held
