@@ -4260,5 +4260,25 @@
     "entropy": 8,
     "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3; rev:newest reads the refused insert through reach (docs/spec/mutations/revisions.yaml, Kept))",
     "cause": "rev:newest reads the refused insert through reach (docs/spec/mutations/revisions.yaml, Kept): spaces:create and pages:create are both refused EMBEDDED_REJECTED moved (docs/spec/storage/outbox.md, Replay), but a refused insert writes no row, so the page's rev:newest answers null"
+  },
+  {
+    "side": "planted",
+    "class": "act | the world never quieted in # rounds",
+    "steps": [
+      {
+        "op": "space",
+        "at": 0
+      },
+      {
+        "op": "unslot",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 204,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "a reopen without its device key binds each root it proposed to the carrier the outbox still holds, and the sender records signed under it ride that push, so the push is not held behind a sender record whose keyring only that push creates (docs/spec/sync/keys.yaml, Borne, Ordered; principles.NoLoss)"
   }
 ]
