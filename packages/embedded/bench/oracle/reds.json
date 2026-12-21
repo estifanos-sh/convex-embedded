@@ -1682,5 +1682,12 @@
     ],
     "owner": "unkeyed-lookup (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "a sealed call naming a hosted id the store maps to no row waits on a lookup of that id, whose answer runs or refuses it (docs/spec/fields/sealed.yaml, Looked, Unkeyed): with nothing asked, a call naming a space its device is no member of waited for good, and every mutation after it with it"
+  },
+  {
+    "side": "scale",
+    "harness": "driver resident",
+    "gate": "L2 held subscription resident (P3 floor 1,712 B, 1.6x)",
+    "owner": "storage (T-01a2923c-e384-7670-a695-abbf93a42ab4)",
+    "cause": "a held subscription's live bytes past the first stand at 4282 and 4408 B at 50 and 500 entries against the 2739 B bound (bench/driver/src/scale/driver.rs, resident); red on main d8ef8b7d, not traced"
   }
 ]
