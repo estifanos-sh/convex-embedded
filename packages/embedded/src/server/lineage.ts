@@ -51,6 +51,11 @@ interface Hosted {
   readonly kind: "inserted" | "behind";
 }
 
+/** {@link Inline} */
+interface Rows {
+  get(table: string, id: GenericId<string>): Promise<GenericDocument | null>;
+}
+
 type Ctx =
   | Pick<GenericQueryCtx<GenericDataModel>, "db" | "meta" | "runQuery">
   | Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery" | "runMutation">;
@@ -81,6 +86,7 @@ export class Lineages {
   constructor(
     private readonly ctx: Ctx,
     private readonly installation: Installation,
+    private readonly rows: Rows,
   ) {}
 
   get #inserted(): ReadonlyMap<string, { readonly table: string; readonly lineage: string }> {
@@ -153,12 +159,16 @@ export class Lineages {
   }
 
   /** {@link Inline} */
-  async lineage(table: string, id: string, held?: GenericDocument | null): Promise<string> {
+  referenced(row: GenericDocument | null, path: string, id: string): string {
+    return Embedded.decode(row).refs[path] ?? id;
+  }
+
+  /** {@link Inline} */
+  async lineage(table: string, id: string): Promise<string> {
     const known = this.#known(table, id);
     if (known !== undefined) return known;
     const normalized = this.ctx.db.normalizeId(table, id);
-    const row =
-      held !== undefined ? held : normalized === null ? null : await this.ctx.db.get(normalized);
+    const row = normalized === null ? null : await this.rows.get(table, normalized);
     const lineage = row === null ? undefined : Embedded.decode(row).lineage;
     this.#lineage(`${table}\u0000${id}`, lineage === undefined || lineage === id ? null : lineage);
     return lineage ?? id;

@@ -300,7 +300,7 @@ export class Settle {
             ]),
           });
           let more = false;
-          const { id: lineage } = await new Lineages(ctx, installation).row(
+          const { id: lineage } = await new Lineages(ctx, installation, ctx.db).row(
             table,
             rowId,
             undefined,
@@ -327,7 +327,7 @@ export class Settle {
           }
           return { kind: "folded", more, term: 0, digests: [] };
         }
-        const lineages = new Lineages(ctx, installation);
+        const lineages = new Lineages(ctx, installation, ctx.db);
         const held = fields.map((each) => {
           const value = fieldValue(row ?? {}, each.name);
           return { ...each, value, seen: hashValue(Domain.PLAIN, value ?? null) };
@@ -649,7 +649,7 @@ export class Settle {
       upTo?: bigint | undefined;
     }[],
   ): Promise<{ field: string; cap: string; upTo: bigint }[]> {
-    const lineages = new Lineages(ctx, installation);
+    const lineages = new Lineages(ctx, installation, ctx.db);
     const declared = fields.filter(({ table, field }) => {
       const kind = installation.kinds.get(table)?.get(field);
       const held = HeldKind.decode(kind) !== undefined;

@@ -92,7 +92,12 @@ export class Call {
     private readonly installation: Installation,
     private readonly contractId: WireContractId,
   ) {
-    this.#lineages = new Lineages(ctx, installation);
+    this.#lineages = new Lineages(ctx, installation, {
+      get: async (table, id) => {
+        await this.#read(table, id);
+        return this.#rows.get(Call.#key({ table, rowId: id })) ?? null;
+      },
+    });
     for (const { table, localId } of Inserts.decode(request.record?.inserts ?? ""))
       this.#inserted.add(Call.#key({ table, rowId: localId }));
   }
@@ -261,17 +266,15 @@ export class Call {
     const { sealed, placements, manifest } = this.installation;
     const named = new Map<string, { table: string; row: string }>();
     const held = new Set<string>();
-    for (const { table, row } of rows) {
-      const { refs } = Embedded.decode(row);
+    for (const { table, row } of rows)
       for (const field of sealed.get(table) ?? []) {
         const audience: unknown = Reflect.get(Object(row), field.audience);
         if (typeof audience !== "string" || placements.keyed[field.table] === undefined) continue;
         if (this.ctx.db.normalizeId(field.table, audience) === null) continue;
-        const lineage = refs[`/${field.audience}`] ?? audience;
+        const lineage = this.#lineages.referenced(row, `/${field.audience}`, audience);
         held.add(`${field.table}\u0000${audience}`);
         named.set(`${field.table}\u0000${lineage}`, { table: field.table, row: lineage });
       }
-    }
     for (const { pushed } of records) {
       const [moduleId = "", exportName = "default"] = pushed.functionName.split(":");
       const audiences = manifest?.[moduleId]?.[exportName]?.audiences ?? {};
