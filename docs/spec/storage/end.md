@@ -51,8 +51,10 @@ failure: that call fails with its boundary's code, writes nothing, and the insta
 host's argument or a run's or a commit's document answers `EMBEDDED_INVALID_ARGUMENT`
 (errors/codes.yaml, Argument); a frame or row the deployment sent fails replication
 `EMBEDDED_REPLICATION` (sync/link.yaml, Failed); a peer's frame is refused at its link
-`EMBEDDED_PEER_REFUSED` (errors/codes.yaml, PeerRefused). The outbox's own frames keep their
-handling (storage/outbox.md, Damaged).
+`EMBEDDED_PEER_REFUSED` (errors/codes.yaml, PeerRefused). Every external byte enters the store
+only after the same codec and structure check its readers enforce, at the door it enters by
+(deployment, peer); a stored structure that then fails a check is the store's own damage
+(Corrupt). The outbox's own frames keep their handling (storage/outbox.md, Damaged).
 
 A store step remembers the first failure the engine, arena or outbox hands it. Even if its work
 catches the failure and returns success, each later keyspace commit in the step rolls back and

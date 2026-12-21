@@ -108,7 +108,9 @@ Typed:
     codec refuses, read whole, end the instance Corrupt, never a fallback and never a failure of
     the call alone (storage/end.md, Corrupt, Failed), save the outbox's kept items, which a read
     passes by and goes on (storage/outbox.md, Damaged); a store instance ends only on an
-    event storage/end.md lists (Events, Failed). Problems are found by reading the paths, by
+    event storage/end.md lists (Events, Failed). Every external byte enters the store only after
+    the same codec and structure check its readers enforce, at the door it enters by (deployment,
+    peer); a stored structure that then fails a check is the store's own damage. Problems are found by reading the paths, by
     cross-model review and by one seeded whole-system oracle, whose growth sweep is the quadratic
     gate: an operation whose counted work a unit grows more than twofold when one size axis grows
     tenfold, from at least 100 and past every fixed format bound (a chunk or block) so that a step
