@@ -15,8 +15,8 @@ use super::Txn;
 use crate::data::{at_path, put_path};
 use crate::error::StorageError;
 use crate::fields::{
-    Deferred, Fed, Follow, Followed, Grant, Ground, Kept, Logged, Meta, Names, Reach, Renames,
-    Retired, Round, Stand, Tail, Typed, Unlanded, Unshown, engine,
+    Deferred, Fed, Follow, Followed, Grant, Ground, Kept, Logged, Meta, Move, Names, Reach,
+    Renames, Retired, Round, Stand, Tail, Typed, Unlanded, Unshown, engine,
 };
 use crate::keyspace::Keys;
 use crate::keyspace::fields::{FieldPlace, Place};
@@ -4803,7 +4803,11 @@ impl Txn<'_> {
         replica.rows = 0;
         (replica.base, replica.next) = (replica.base + moved.unwrap_or(replica.next), next);
         replica.reclaimed = None;
-        replica.from = moved;
+        replica.moved = moved.map(|counter| Move {
+            writer: to,
+            from: counter,
+            succeeds: from,
+        });
         self.fields_replica_write(&replica)?;
         Ok(())
     }

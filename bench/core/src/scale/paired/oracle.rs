@@ -262,6 +262,11 @@ pub(super) enum Act {
         page: usize,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         forged: bool,
+        /// With `forged`, under the prefix of a replica id the device's push names retired for
+        /// sealing, which no push of it was ever admitted under (docs/spec/sync/reclaim.yaml,
+        /// Sealed): sealing it gives no prefix.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sealed: bool,
     },
     /// [`PAGED`] lines pasted at the top of `page`, one `blocks:insert` each, as the demo's
     /// editor writes a paste: the page then holds more blocks than one page of its list.
@@ -407,6 +412,12 @@ pub(super) enum Act {
     Rewind {
         at: usize,
         late: bool,
+    },
+    /// Device `at`'s next send rotates its writer as a `taken` answer does, the records it holds
+    /// queued moved to a fresh writer under its root (docs/spec/sync/reclaim.yaml, Taken, Rotate).
+    /// Only a planted row asks it.
+    Remint {
+        at: usize,
     },
     /// Device `at`, locked, unlocked with the recovery code its locked screen shows, which its
     /// synced slot holds (`keys:unlock`; docs/spec/sync/keys.yaml, Recovery, Unlock).
@@ -648,7 +659,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 86;
+    pub(super) const KINDS: usize = 87;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -726,6 +737,7 @@ impl Act {
             Self::Attach { .. } => 70,
             Self::Dismiss { .. } => 71,
             Self::Mark { .. } => 72,
+            Self::Remint { .. } => 86,
             Self::Hold { .. } => 73,
             Self::Rotate => 74,
             Self::Save { .. } => 75,
@@ -4469,7 +4481,16 @@ impl Rooms {
                 let ranked = self.ranker(at)?;
                 self.search(at, query, ranked)?;
             }
-            Act::Block { at, page, forged } => {
+            Act::Remint { at } => {
+                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                peer.driven.core.remint();
+            }
+            Act::Block {
+                at,
+                page,
+                forged,
+                sealed,
+            } => {
                 let Some(id) = self.named(at, page) else {
                     self.untaken(act, "its device names no such page");
                     return Ok(());
@@ -4478,8 +4499,16 @@ impl Rooms {
                     let Value::String(of) = &id else {
                         return Ok(());
                     };
+                    let mut smuggled = [0x5a; 16];
+                    smuggled[..8].copy_from_slice(
+                        &u64::try_from(self.keys).unwrap_or_default().to_be_bytes(),
+                    );
                     let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
-                    peer.driven.core.forge(of);
+                    if sealed {
+                        peer.driven.core.smuggle(smuggled);
+                    } else {
+                        peer.driven.core.forge(of);
+                    }
                     let key = self.key();
                     self.call(
                         at,
@@ -6727,23 +6756,19 @@ impl Rooms {
                 offered.push((Act::Attach { at, page }, 1));
             }
             if self.drawn() < BLOCKS {
-                offered.push((
-                    Act::Block {
+                // The forged blocks offered unweighted: a draw never takes them, so a seed's history
+                // stays what it was.
+                for (forged, sealed, weight) in
+                    [(false, false, 1), (true, false, 0), (true, true, 0)]
+                {
+                    let block = Act::Block {
                         at,
                         page,
-                        forged: false,
-                    },
-                    1,
-                ));
-                // Offered unweighted: a draw never takes it, so a seed's history stays what it was.
-                offered.push((
-                    Act::Block {
-                        at,
-                        page,
-                        forged: true,
-                    },
-                    0,
-                ));
+                        forged,
+                        sealed,
+                    };
+                    offered.push((block, weight));
+                }
                 if self.tabs[at].is_none() {
                     offered.extend([false, true].map(|other| {
                         (
@@ -6817,6 +6842,8 @@ impl Rooms {
             });
             choices.push((Act::Empty { at }, 1));
             choices.push((Act::Backup { at }, 1));
+            // Offered unweighted: a draw never takes it, so a seed's history stays what it was.
+            choices.push((Act::Remint { at }, 0));
             if self.backed[at] {
                 choices.extend([false, true].map(|late| (Act::Rewind { at, late }, 1)));
             }

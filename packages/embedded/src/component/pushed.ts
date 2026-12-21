@@ -74,7 +74,8 @@ export const pushedValidator = () =>
     envelope: envelopeValidator(),
     clock: v.number(),
     minted: v.number(),
-    from: v.optional(v.number()),
+    /** docs/spec/sync/peers.yaml, Moved */
+    moved: v.optional(v.object({ from: v.number(), succeeds: v.string() })),
     rows: v.array(v.bytes()),
     keyed: v.optional(keyedValidator()),
     acked: v.number(),

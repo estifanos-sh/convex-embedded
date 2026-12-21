@@ -564,8 +564,8 @@ impl Fields<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Moved
-    pub fn succeeded(&self) -> Result<Option<u64>, StorageError> {
-        self.store.read(|txn| Ok(txn.fields_replica()?.from))
+    pub fn succeeded(&self) -> Result<Option<crate::Move>, StorageError> {
+        self.store.read(|txn| Ok(txn.fields_replica()?.moved))
     }
 
     /// docs/spec/mutations/admission.yaml, Clock

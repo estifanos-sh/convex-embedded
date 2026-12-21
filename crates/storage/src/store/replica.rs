@@ -92,7 +92,6 @@ impl Txn<'_> {
             fields.next = 0;
             fields.clock = 1;
             fields.reclaimed = None;
-            fields.from = None;
             keys.field_replica_write(identity, &fields)
         })?;
         self.store().fields.lock().clear();

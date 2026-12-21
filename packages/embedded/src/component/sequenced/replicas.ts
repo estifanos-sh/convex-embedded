@@ -21,7 +21,7 @@ import type {
 import { LETTER } from "./judged";
 import { Paged } from "../../server/paged";
 import { Hex } from "../../lib/digest";
-import { Ancestry } from "./ancestry";
+import { Ancestry, type Move } from "./ancestry";
 import { type Envelope, claimDigest } from "./claim";
 import { Receipts } from "./receipts";
 import { Secret } from "./secret";
@@ -62,7 +62,7 @@ export interface Claimed {
   readonly clock: number;
   readonly minted: number;
   /** {@link Moved} */
-  readonly from?: number | undefined;
+  readonly moved?: Move | undefined;
   readonly rows: readonly ArrayBuffer[];
   /** {@link Reminted} */
   readonly keyed?: Keyed | undefined;
@@ -532,6 +532,7 @@ export class Replicas {
         writer: hex,
         ...(identity === undefined ? {} : { identity }),
         root,
+        prefix: this.writer.prefix,
         readyThrough: held.readyThrough,
         clock: held.clock,
         collection: "idle" as const,

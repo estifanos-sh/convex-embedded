@@ -6,7 +6,7 @@ mod names;
 mod renames;
 
 pub(crate) use kinds::Kinds;
-pub use meta::{Asked, Unshown};
+pub use meta::{Asked, Move, Unshown};
 pub use meta::{Cursor, Fed, Follow, Followed, Stand, Tail, TailRow};
 pub(crate) use meta::{
     Deferred, Grant, Ground, Kept, Logged, Meta, Owed, Reach, Replica, Retired, Round, Typed,

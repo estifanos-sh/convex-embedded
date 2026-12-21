@@ -185,6 +185,18 @@ impl Client {
         self.driver.stall()
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/reclaim.yaml, Taken
+    #[cfg(feature = "counters")]
+    pub(crate) const fn remint(&mut self) {
+        self.driver.remint();
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/reclaim.yaml, Sealed
+    #[cfg(feature = "counters")]
+    pub(crate) fn smuggle(&mut self, id: [u8; 16]) -> [u8; 8] {
+        self.driver.smuggle(id)
+    }
+
     pub(crate) fn open(
         options: RemoteOptions,
         provider: Option<(u32, u32)>,

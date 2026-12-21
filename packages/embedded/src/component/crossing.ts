@@ -48,6 +48,7 @@ import {
   type Signer,
   type Viewed,
 } from "./sequenced/admissions";
+import { Ancestry, type Move } from "./sequenced/ancestry";
 import { Replicas } from "./sequenced/replicas";
 import { Room as Rooms } from "./room";
 import { Stamp } from "./stamp";
@@ -126,6 +127,12 @@ const loggedAnswerValidator = () =>
 
 type Pushed = Infer<ReturnType<typeof pushedValidator>>;
 
+const unmoved = () =>
+  hostedError(
+    "EMBEDDED_INVALID_ARGUMENT",
+    "A push states a move only with its writer's own push 0, at a counter of the writer it took over.",
+  );
+
 /** {@link Ranked}, {@link Departed} */
 interface Framed {
   readonly frames: Awaited<ReturnType<Rooms["admit"]>>;
@@ -143,8 +150,11 @@ const framing = async (
   if (pushed === undefined) return { frames: [], at: () => undefined, arrives: () => false };
   await room.moved(pushed.sealed ?? []);
   const frames = await room.admit(
-    new Writer(new Uint8Array(record.writer)).hex,
-    record.envelope.mutationId,
+    {
+      writer: new Writer(new Uint8Array(record.writer)).hex,
+      counter: record.envelope.mutationId,
+      ...(record.moved === undefined ? {} : { moved: record.moved }),
+    },
     pushed.frames ?? [],
     signer,
   );
@@ -278,6 +288,7 @@ const logged = async (
     counter,
     args.root,
     new Writer(new Uint8Array(args.writer)),
+    args.identity,
   );
   const snapshot = ctx.meta.getSnapshotTs();
   const now = stamp(snapshot);
@@ -489,6 +500,12 @@ export class Cross {
     const { args } = this;
     const { record } = args;
     const partition = args.identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
+    // docs/spec/sync/peers.yaml, Moved
+    if (
+      (args.from !== undefined || args.succeeds !== undefined) &&
+      (record?.pushed.counter !== 0 || args.carried === true)
+    )
+      throw unmoved();
     if (
       (args.partition === undefined ? args.acked < 0 : args.partition !== partition) ||
       !(await this.#admit())
@@ -543,7 +560,17 @@ export class Cross {
           admissions: new Admissions(this.ctx, undefined, viewed),
         };
     }
-    if ((args.retired ?? []).length > 0)
+    // docs/spec/fields/ids.yaml, Prefix; docs/spec/mutations/admission.yaml, Bound
+    if (
+      (args.retired ?? []).length > 0 &&
+      (args.partition === undefined ||
+        (await Replicas.binds(
+          this.ctx.db,
+          await Replicas.named(this.ctx.db, args.replicaId),
+          args.replicaRoot,
+          args.identity,
+        )))
+    )
       await Replicas.seal(this.ctx, {
         ...(args.identity === undefined ? {} : { identity: args.identity }),
         root: args.replicaRoot,
@@ -672,6 +699,7 @@ export class Cross {
     if (handle === undefined)
       throw hostedError("EMBEDDED_INVARIANT", `a push names ${pushed.functionName} unstepped`);
     const { args: authored, ...rest } = pushed;
+    const moved = await this.#moved(pushed);
     // docs/spec/fields/log.yaml, Snapshot, Hold
     const named = new Set(pushed.fields.map(({ table, rowId }) => key({ table, rowId })));
     const bare: Step = {
@@ -681,7 +709,7 @@ export class Cross {
       contractId: args.contractId,
       epoch: args.epoch,
       acked: args.acked,
-      ...(args.from === undefined ? {} : { from: args.from }),
+      ...(moved === undefined ? {} : { moved }),
       ...(args.carried === true ? { carried: true as const } : {}),
       seq: pushed.counter + 1,
       pushed: rest,
@@ -932,6 +960,37 @@ export class Cross {
     }
   }
 
+  /** {@link Moved} */
+  async #moved(pushed: Sent): Promise<Move | undefined> {
+    const { from, succeeds } = this.args;
+    if (from === undefined && succeeds === undefined) return undefined;
+    if (
+      pushed.counter !== 0 ||
+      this.args.carried === true ||
+      from === undefined ||
+      succeeds === undefined ||
+      !Number.isSafeInteger(from) ||
+      from < 0
+    )
+      throw unmoved();
+    const [row, next] = await Promise.all([
+      Replicas.row(this.ctx.db, succeeds),
+      Ancestry.next(this.ctx.db, succeeds),
+    ]);
+    const writer = new Writer(new Uint8Array(this.#writer)).hex;
+    if (
+      row?.prefix === undefined ||
+      row.root !== this.args.replicaRoot ||
+      row.identity !== this.args.identity ||
+      (next !== undefined && next.writer.hex !== writer)
+    )
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "A push's move names no admitted writer of its root, or one another writer took over.",
+      );
+    return { from, succeeds };
+  }
+
   /** {@link ClaimLaw} {@link Lost} */
   async #claimed(pushed: Sent) {
     const { args } = this;
@@ -943,6 +1002,7 @@ export class Cross {
       const named = found[at];
       if (typeof named === "string") hosted.set(lineage, named);
     }
+    const moved = await this.#moved(pushed);
     return {
       writer: this.#writer,
       ...(args.identity === undefined ? {} : { identity: args.identity }),
@@ -950,7 +1010,7 @@ export class Cross {
       envelope: claimedEnvelope(envelope, hosted),
       clock: pushed.clock,
       minted: pushed.minted,
-      ...(args.from === undefined ? {} : { from: args.from }),
+      ...(moved === undefined ? {} : { moved }),
       rows: claimedRows(pushed),
       ...keptRows(pushed),
       acked: args.acked,

@@ -5474,5 +5474,93 @@
     ],
     "owner": "final-ids-prefix (T-01a27736-0040-77ec-bfd2-bd8bf33ecf31)",
     "cause": "a member convicts the author of a frame inserting a row under a prefix other than its writer's (docs/spec/fields/ids.yaml, Prefix; docs/spec/sync/peers.yaml, Checked): unchecked, Bob's insert under Alice's page's prefix stands on Alice's device and she convicts no one"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment holds # untrashed pages of the # made",
+    "steps": [
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "remint",
+        "at": 1
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": true
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "final-ids-prefix (T-01a27736-0040-77ec-bfd2-bd8bf33ecf31)",
+    "cause": "Bob's two pages made offline are queued when his writer rotates: each moved record keeps the id it minted and the frame it signed, so the deployment accepts an id under any writer of the push's root (docs/spec/fields/ids.yaml, Prefix) and a frame naming the retired writer at the counter the move states (docs/spec/sync/peers.yaml, Moved); refused either way, both pages are lost"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment holds # untrashed pages of the # made",
+    "steps": [
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "remint",
+        "at": 1
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": true
+      },
+      {
+        "op": "crash",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "final-ids-prefix (T-01a27736-0040-77ec-bfd2-bd8bf33ecf31)",
+    "cause": "Bob's writer rotates with his two offline pages queued, and his app crashes after sending the moved push 0 before it is admitted, so the reopen takes a fresh writer and replays the moved records as a retired writer's: the store keeps the move through the reopen and the call carrying that writer's push 0 states it again (docs/spec/sync/peers.yaml, Moved); dropped, the moved frames name no move and both pages are lost"
+  },
+  {
+    "side": "planted",
+    "class": "forged | the deployment holds a block device # inserted under another writer's prefix",
+    "steps": [
+      {
+        "op": "block",
+        "at": 1,
+        "page": 0,
+        "forged": true,
+        "sealed": true
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "final-ids-prefix (T-01a27736-0040-77ec-bfd2-bd8bf33ecf31)",
+    "cause": "Bob's push names a replica id retired for sealing that no push of his was ever admitted under, and inserts a block under its prefix: sealing files the id under his root but gives it no prefix, so the deployment refuses the insert (docs/spec/fields/ids.yaml, Prefix; docs/spec/sync/reclaim.yaml, Sealed)"
   }
 ]

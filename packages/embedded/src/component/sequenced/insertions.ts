@@ -36,12 +36,14 @@ export class Insertions extends Lineage {
     counter: number,
     owner: string,
     writer: Writer,
+    identity: string | undefined,
   ): Promise<void> {
     const pages = new Map<string, Page>();
     const ids = Taken.decode(taken);
     const rows: { table: string; id: string; ordinal: number; lineage: string }[] = [];
     /** {@link Prefix} */
     const prefix = writer.prefix;
+    const owned = new Map<string, boolean>([[prefix, true]]);
     let last: Page | undefined;
     for (const [ordinal, lineage] of (minted.length === 0 ? [] : minted.split(",")).entries()) {
       const id = ids[ordinal];
@@ -49,8 +51,13 @@ export class Insertions extends Lineage {
       const parts = Insertions.minted(lineage);
       if (parts === undefined)
         throw claimRefused(`A replay's insert claims ${lineage}, no id minted for it.`);
-      if (parts.random !== prefix)
-        throw claimRefused(`A replay claims an id under ${parts.random}, another writer's prefix.`);
+      let owns = owned.get(parts.random);
+      if (owns === undefined) {
+        owns = await this.#owns(owner, identity, parts.random);
+        owned.set(parts.random, owns);
+      }
+      if (!owns)
+        throw claimRefused(`A replay claims an id under ${parts.random}, no prefix of its root.`);
       if (filed.has(parts.table)) rows.push({ table: parts.table, id, ordinal, lineage });
       const page = Math.floor(parts.counter / LIMITS.mintPage);
       if (last?.page !== page || last.prefix !== parts.prefix) {
@@ -81,6 +88,15 @@ export class Insertions extends Lineage {
     );
     for (const { table, id, ordinal, lineage } of rows)
       await this.db.insert("insertions", { table, rowId: id, owner, counter, ordinal, lineage });
+  }
+
+  /** {@link Prefix} */
+  async #owns(root: string, identity: string | undefined, prefix: string): Promise<boolean> {
+    const row = await this.db
+      .query("admissions")
+      .withIndex("by_root_and_prefix", (q) => q.eq("root", root).eq("prefix", prefix))
+      .first();
+    return row !== null && row.identity === identity;
   }
 
   /** {@link Lookup} */

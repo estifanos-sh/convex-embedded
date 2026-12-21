@@ -214,10 +214,12 @@ export default defineSchema({
     identity: v.optional(v.string()),
     /** docs/spec/sync/peers.yaml, Moved */
     from: v.optional(v.number()),
+    /** docs/spec/sync/peers.yaml, Moved */
+    succeeds: v.optional(v.bytes()),
   })
     .index("by_root", ["root"])
     .index("by_hex", ["hex"])
-    .index("by_prior", ["prior"]),
+    .index("by_succeeds", ["succeeds"]),
   /** docs/spec/sync/drift.yaml, Diverged */
   admissions: defineTable({
     writer: v.string(),
@@ -225,6 +227,8 @@ export default defineSchema({
     identity: v.optional(v.string()),
     /** docs/spec/fields/ids.yaml, Root */
     root: v.optional(v.string()),
+    /** docs/spec/fields/ids.yaml, Prefix */
+    prefix: v.optional(v.string()),
     readyThrough: v.number(),
     /** docs/spec/fields/ids.yaml, Counter */
     clock: v.number(),
@@ -252,7 +256,10 @@ export default defineSchema({
         era: v.object({ successions: v.number(), removals: v.number() }),
       }),
     ),
-  }).index("by_writer", ["writer", "readyThrough"]),
+  })
+    .index("by_writer", ["writer", "readyThrough"])
+    /** docs/spec/fields/ids.yaml, Prefix */
+    .index("by_root_and_prefix", ["root", "prefix"]),
   /** {@link Resend}, docs/spec/mutations/admission.yaml, Retired */
   receipts: defineTable(
     v.union(

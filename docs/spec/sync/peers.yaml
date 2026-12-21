@@ -733,7 +733,14 @@ Moved:
     status, decided push and index on the same snapshot, and a push's answer names them of each
     member writer it carries. The retired writer counts as decided only below that push. A carried
     push states none, so a record moved and then carried by another store keeps the frame's
-    writer.
+    writer. The move is the retired writer and its push `from`, which the store keeps with the
+    fresh writer through any later reopen, and only a call carrying that writer's own push 0 states
+    it, refused `EMBEDDED_INVALID_ARGUMENT` on a call without it, carried, or naming a writer no push
+    of the root and identity was admitted under or one another writer already took over: a writer
+    has at most one successor, its own edge beside the root's chronological order. The deployment
+    admits a moved record's frame naming the retired writer at `from + k` for the fresh writer's
+    push k, from what push 0 states and after it from the move its ancestry filed, for the moved
+    records are a suffix of the retired writer's counters.
   from:
     [
       Released,

@@ -59,6 +59,25 @@ impl Core {
         }
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/reclaim.yaml, Taken
+    #[cfg(feature = "counters")]
+    pub fn remint(&mut self) {
+        if let ClientState::Active(client) = &mut self.client {
+            client.remint();
+        }
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/ids.yaml, Prefix;
+    /// docs/spec/sync/reclaim.yaml, Sealed
+    #[cfg(feature = "counters")]
+    pub fn smuggle(&mut self, id: [u8; 16]) {
+        if let (Some(handlers), ClientState::Active(client)) =
+            (&mut self.handlers, &mut self.client)
+        {
+            handlers.forge(client.smuggle(id));
+        }
+    }
+
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     pub fn store_uncache(&self) {

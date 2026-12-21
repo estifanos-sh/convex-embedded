@@ -615,6 +615,14 @@ impl Logged {
     }
 }
 
+/// docs/spec/sync/peers.yaml, Moved
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Move {
+    pub writer: Writer,
+    pub from: u64,
+    pub succeeds: Writer,
+}
+
 /// docs/spec/sync/reclaim.yaml, Rotate, Fresh; docs/spec/sync/peers.yaml, Moved, Stamp;
 /// docs/spec/fields/base.yaml, Landed
 #[derive(Clone, Copy, Debug, Default)]
@@ -623,7 +631,7 @@ pub(crate) struct Replica {
     pub(crate) next: u64,
     pub(crate) clock: u64,
     pub(crate) reclaimed: Option<u64>,
-    pub(crate) from: Option<u64>,
+    pub(crate) moved: Option<Move>,
     pub(crate) base: u64,
     pub(crate) landed: u64,
     pub(crate) draw: u64,
@@ -657,7 +665,11 @@ impl Replica {
         out.option(self.reclaimed.as_ref(), &mut |out, through| {
             out.u64(*through);
         });
-        out.option(self.from.as_ref(), &mut |out, from| out.u64(*from));
+        out.option(self.moved.as_ref(), &mut |out, moved| {
+            out.raw(&moved.writer.0);
+            out.u64(moved.from);
+            out.raw(&moved.succeeds.0);
+        });
         out.u64(self.base);
         out.u64(self.landed);
         out.u64(self.draw);
@@ -671,7 +683,13 @@ impl Replica {
         let next = reader.u64()?;
         let clock = reader.u64()?;
         let reclaimed = reader.option(&mut |reader| reader.u64())?;
-        let from = reader.option(&mut |reader| reader.u64())?;
+        let moved = reader.option(&mut |reader| {
+            Ok(Move {
+                writer: Writer(reader.array::<WRITER>()?),
+                from: reader.u64()?,
+                succeeds: Writer(reader.array::<WRITER>()?),
+            })
+        })?;
         let base = reader.u64()?;
         let landed = reader.u64()?;
         let draw = reader.u64()?;
@@ -683,7 +701,7 @@ impl Replica {
             next,
             clock,
             reclaimed,
-            from,
+            moved,
             base,
             landed,
             draw,

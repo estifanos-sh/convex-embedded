@@ -523,6 +523,9 @@ pub(crate) struct PushLane {
     reclaimed: Option<u64>,
     /// docs/spec/sync/reclaim.yaml, Taken
     taken: Option<u64>,
+    /// docs/spec/runtime/dispatch.yaml, Harness
+    #[cfg(feature = "counters")]
+    smuggled: Vec<[u8; 16]>,
     /// docs/spec/sync/push.yaml, Resent
     resent: Resent,
     /// docs/spec/sync/remote.yaml, Settled
@@ -674,6 +677,18 @@ impl PushLane {
     #[cfg(feature = "counters")]
     pub(crate) fn reads(&self) -> usize {
         self.watch.count()
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/reclaim.yaml, Taken
+    #[cfg(feature = "counters")]
+    pub(crate) const fn remint(&mut self) {
+        self.taken = Some(0);
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/reclaim.yaml, Sealed
+    #[cfg(feature = "counters")]
+    pub(crate) fn smuggle(&mut self, id: [u8; 16]) {
+        self.smuggled.push(id);
     }
 
     #[cfg(feature = "counters")]
@@ -1613,7 +1628,13 @@ impl PushLane {
         let current_replica = session.replica()?;
         let root = session.root()?;
         let writer = Writer::replica(current_replica.as_str());
-        let (replica, retired, sealing) = self.batch(session, current_replica)?;
+        #[cfg_attr(
+            not(feature = "counters"),
+            expect(unused_mut, reason = "the harness's sealing")
+        )]
+        let (replica, retired, mut sealing) = self.batch(session, current_replica)?;
+        #[cfg(feature = "counters")]
+        sealing.extend_from_slice(&self.smuggled);
         let acknowledged = if retired { None } else { self.acked };
         // docs/spec/mutations/admission.yaml, Partitioned
         let partition = acknowledged
@@ -1624,6 +1645,11 @@ impl PushLane {
         let limit = self.limit(&failed, retired);
         let batch = Writer::replica(replica.as_str());
         let waited = self.waited(None);
+        // docs/spec/sync/peers.yaml, Moved
+        let moved = session
+            .store
+            .step(Partition, |store| Ok(store.fields().succeeded()?))?
+            .filter(|moved| moved.writer == batch);
         let (held, bound) = Self::held_of(
             (&mut self.held, &mut self.watch, &mut self.carried),
             session,
@@ -1638,6 +1664,7 @@ impl PushLane {
             runtime: &session.config.runtime,
             acked: acknowledged,
             retired: &sealing,
+            moved,
             held: Some(&bound),
             asked: Some(Vec::new()),
             record: Some(Json::Raw("")),
@@ -1682,6 +1709,11 @@ impl PushLane {
             runtime: &session.config.runtime,
             acked: acknowledged,
             retired: &sealing,
+            moved: moved.filter(|_| {
+                record
+                    .as_ref()
+                    .is_some_and(|ready| ready.envelope.counter == 0)
+            }),
             held: member.as_ref(),
             asked: (!asked.is_empty()).then(|| asked.iter().map(Ready::entry).collect()),
             record: record.as_ref().map(Ready::entry),

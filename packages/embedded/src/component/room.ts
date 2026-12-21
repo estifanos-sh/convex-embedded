@@ -11,6 +11,7 @@ import { Header } from "../sequence/room/header";
 import { type Author, type Era, Rank } from "../sequence/room/rank";
 import { Reference } from "../sequence/room/reference";
 import { decodeNamed, decodeScope, encodeScope, type Scope } from "../sequence/room/scope";
+import { Ancestry, type Move } from "./sequenced/ancestry";
 import { Replicas } from "./sequenced/replicas";
 import type { Signer } from "./sequenced/admissions";
 import { type Framed, Frames } from "./frames";
@@ -20,6 +21,7 @@ import type { Doc, Id, MutationCtx } from "./server";
 import { heldFields, type Unit, type Written } from "../schema/embedded";
 import type {
   Departed,
+  Moved,
   Ranked,
   Room as RoomLaw,
   Scope as ScopeLaw,
@@ -82,6 +84,13 @@ export const roomPushValidator = () =>
     plain: v.optional(v.literal(true)),
   });
 export type RoomPush = Infer<ReturnType<typeof roomPushValidator>>;
+
+/** {@link Ranked}, {@link Moved} */
+interface Push {
+  readonly writer: string;
+  readonly counter: number;
+  readonly moved?: Move | undefined;
+}
 
 /** {@link RoomLaw} */
 interface Verified {
@@ -160,11 +169,11 @@ export class Room {
 
   /** {@link Ranked} */
   async admit(
-    writer: string,
-    counter: number,
+    record: Push,
     frames: readonly RoomFrame[],
     signer: Signer | undefined,
   ): Promise<Verified[]> {
+    const { writer, counter } = record;
     this.#signer = { known: signer };
     const out: Verified[] = [];
     const known = new Map<string, Framed>();
@@ -173,8 +182,11 @@ export class Room {
       if (
         verified === undefined ||
         verified.header.malformed ||
-        Hex.encode(verified.header.writer) !== writer ||
-        verified.header.counter !== BigInt(counter)
+        !(
+          (Hex.encode(verified.header.writer) === writer &&
+            verified.header.counter === BigInt(counter)) ||
+          (await this.#moved(record, verified.header))
+        )
       )
         throw hostedError(
           "EMBEDDED_INVALID_ARGUMENT",
@@ -372,6 +384,19 @@ export class Room {
           message: "A sealed write's envelope is sealed to an audience its row no longer has.",
         });
     }
+  }
+
+  /** {@link Moved} */
+  async #moved(
+    { writer, counter, moved }: Push,
+    header: { readonly writer: Uint8Array; readonly counter: bigint },
+  ): Promise<boolean> {
+    const move = moved ?? (await Ancestry.moved(this.ctx.db, writer));
+    return (
+      move !== undefined &&
+      header.counter === BigInt(move.from + counter) &&
+      Hex.encode(header.writer) === move.succeeds
+    );
   }
 
   /** {@link Ranked} */

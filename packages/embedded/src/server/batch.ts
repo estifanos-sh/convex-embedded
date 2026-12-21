@@ -376,8 +376,9 @@ const pushValidator = () =>
     replicaRoot: v.string(),
     acked: v.number(),
     /** {@link Moved}: the retired writer's counter this replica's push 0 took over, stated by the
-     * call carrying push 0 of a writer its rotation moved records to. */
+     * call carrying push 0 of a writer its rotation moved records to, with that writer. */
     from: v.optional(v.number()),
+    succeeds: v.optional(v.string()),
     /** {@link Sealed}: the writers its store retired none of whose records it holds queued, named
      * by the current writer's calls until one is answered. */
     retired: v.optional(v.array(v.string())),
@@ -606,7 +607,8 @@ export const replayValidator = () =>
     contractId: v.string(),
     epoch: epochValidator(),
     acked: v.number(),
-    from: v.optional(v.number()),
+    /** {@link Moved} */
+    moved: v.optional(v.object({ from: v.number(), succeeds: v.string() })),
     seq: v.number(),
     pushed: pushedValidator().omit("args"),
     held: v.optional(carriedCallValidator()),

@@ -759,6 +759,8 @@ pub(crate) struct PushCall<'a> {
     pub acked: Option<u64>,
     /// docs/spec/sync/reclaim.yaml, Sealed
     pub retired: &'a [[u8; 16]],
+    /// docs/spec/sync/peers.yaml, Moved
+    pub moved: Option<storage::Move>,
     pub held: Option<&'a HeldCall>,
     /// docs/spec/mutations/admission.yaml, Asked
     pub asked: Option<Vec<Json<'a>>>,
@@ -786,6 +788,9 @@ impl<'a> PushCall<'a> {
         if let Epoch::Named(id) = self.epoch {
             request.push(("epoch", Json::Text(id)));
         }
+        if let Some(moved) = self.moved {
+            request.push(("from", Json::Owned(count(moved.from))));
+        }
         if let Some(held) = self.held {
             request.push(("held", held.json()));
         }
@@ -812,6 +817,12 @@ impl<'a> PushCall<'a> {
                         .map(|retired| Json::Owned(Value::String(value::Hex::encode(retired))))
                         .collect(),
                 ),
+            ));
+        }
+        if let Some(moved) = self.moved {
+            request.push((
+                "succeeds",
+                Json::Owned(Value::String(value::Hex::encode(&moved.succeeds.0))),
             ));
         }
         if let Some((counter, rows)) = self.waited {

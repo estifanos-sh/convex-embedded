@@ -526,7 +526,7 @@ export class Replays {
       ),
       clock: pushed.clock,
       minted: pushed.minted,
-      ...(step.from === undefined ? {} : { from: step.from }),
+      ...(step.moved === undefined ? {} : { moved: step.moved }),
       rows: claimedRows(pushed),
       ...keptRows(pushed),
       acked: step.acked,

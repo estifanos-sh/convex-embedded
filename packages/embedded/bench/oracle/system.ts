@@ -683,25 +683,29 @@ export class System {
   }
 
   /** `device`'s writer retired for a fresh one whose push 0 took over its pushes past its last,
-   * filed in the root's ancestry as the fresh writer's first admitted push files it, then a status
+   * filed in the root's ancestry as the fresh writer's first admitted push files it, after an
+   * ordinary later writer of the root that moved nothing, so the successor is the move's own
+   * edge and never the root's chronological next, then a status
    * read of its last placed record through `embedded:pull`, which names the successor
    * (docs/spec/sync/peers.yaml, Moved), and its index in the field's dictionary as the device's
    * own view finds it ({@link Indexed}). Its root is the replica id its author stands for. */
   async #rotated(device: Device): Promise<void> {
     const root = device.writer.slice(2);
     const fresh = `03e${device.writer.slice(3)}`;
-    const writers = [device.writer, fresh].map((hex) => {
+    const later = `03d${device.writer.slice(3)}`;
+    const writers = [device.writer, fresh, later].map((hex) => {
       const bytes = Hex.decode(hex);
       if (bytes === undefined) throw new EmbeddedInvariantError(`oracle: writer ${hex} not hex`);
       return new Writer(bytes);
     });
-    const [retired, successor] = writers;
-    if (retired === undefined || successor === undefined) return;
+    const [retired, successor, unmoved] = writers;
+    if (retired === undefined || successor === undefined || unmoved === undefined) return;
     const from = device.counter + 1;
     await this.#store.write(async (ctx) => {
       const ancestry: Ancestry = Reflect.construct(Ancestry, [ctx.db]);
       await ancestry.file(root, retired, undefined, {});
-      await ancestry.file(root, successor, undefined, { from });
+      await ancestry.file(root, unmoved, undefined, {});
+      await ancestry.file(root, successor, undefined, { moved: { from, succeeds: retired.hex } });
     });
     const now = this.#store.now;
     const answer = await this.#store.read(

@@ -162,6 +162,7 @@ impl Carries {
             runtime,
             acked: None,
             retired: &[],
+            moved: None,
             held: None,
             asked: None,
             record,

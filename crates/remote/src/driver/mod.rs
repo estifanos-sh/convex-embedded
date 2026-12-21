@@ -799,6 +799,19 @@ impl RemoteDriver {
         self.session.base.looks()
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/reclaim.yaml, Taken
+    #[cfg(feature = "counters")]
+    pub const fn remint(&mut self) {
+        self.pushes.remint();
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/reclaim.yaml, Sealed
+    #[cfg(feature = "counters")]
+    pub fn smuggle(&mut self, id: [u8; 16]) -> [u8; 8] {
+        self.pushes.smuggle(id);
+        sequence::Writer::replica(&value::Hex::encode(&id)).prefix()
+    }
+
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn stall(&self) -> String {
