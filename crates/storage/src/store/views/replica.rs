@@ -1,21 +1,56 @@
 use super::scoped;
 use crate::store::StorageError;
 
-scoped! { Replica }
+scoped! { Replicas }
+
+/// docs/spec/fields/ids.yaml, Owner
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Replica {
+    pub id: [u8; 16],
+    pub key: Option<[u8; 32]>,
+}
+
+impl Replica {
+    /// docs/spec/fields/ids.yaml, Owner
+    #[must_use]
+    pub fn writer(&self) -> sequence::Writer {
+        sequence::Writer::owner(&value::Hex::encode(&self.id), self.key.as_ref())
+    }
+
+    /// docs/spec/sync/push.yaml, Sent
+    #[must_use]
+    pub fn name(&self) -> String {
+        let id = value::Hex::encode(&self.id);
+        match &self.key {
+            Some(key) => format!("{id}.{}", value::Hex::encode(key)),
+            None => id,
+        }
+    }
+}
 
 /// docs/spec/sync/reclaim.yaml, Rotate; docs/spec/principles.yaml, `NoLoss`
 pub struct Rotated {
-    pub id: [u8; 16],
+    pub replica: Replica,
     pub released: Vec<(String, i64)>,
     /// docs/spec/fields/merge.yaml, Assigned
     pub unkeyed: Vec<(String, i64)>,
     pub written: crate::Written,
 }
 
-impl Replica<'_> {
+impl Replicas<'_> {
     #[doc(hidden)]
     pub fn id(&self) -> Result<[u8; 16], StorageError> {
         self.store.lock().replica_id()
+    }
+
+    /// docs/spec/fields/ids.yaml, Owner
+    pub fn keyed(&self, id: [u8; 16]) -> Result<Replica, StorageError> {
+        self.store.lock().replica_keyed(id)
+    }
+
+    /// docs/spec/fields/ids.yaml, Owner
+    pub fn own(&self) -> Result<Replica, StorageError> {
+        self.store.lock().replica_own()
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate
@@ -24,8 +59,8 @@ impl Replica<'_> {
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate, Sealed
-    pub fn rotate(&self) -> Result<Rotated, StorageError> {
-        self.store.lock().replica_rotate()
+    pub fn rotate(&self, key: Option<[u8; 32]>) -> Result<Rotated, StorageError> {
+        self.store.lock().replica_rotate(key)
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate
@@ -53,8 +88,8 @@ impl Replica<'_> {
     /// docs/spec/sync/reclaim.yaml, Fresh, Copies
     pub fn fresh(&self) -> Result<(), StorageError> {
         self.store.read(|txn| {
-            if let Some(id) = txn.atomic(|| txn.replica_restored())? {
-                *txn.store().replica_id.lock() = Some(id);
+            if let Some(replica) = txn.atomic(|| txn.replica_restored())? {
+                *txn.store().replica_id.lock() = Some(replica);
             }
             Ok(())
         })
@@ -76,7 +111,7 @@ impl Replica<'_> {
     }
 
     /// docs/spec/sync/reclaim.yaml, Owners
-    pub fn writer_of(&self, commit_seq: i64) -> Result<[u8; 16], StorageError> {
+    pub fn writer_of(&self, commit_seq: i64) -> Result<Replica, StorageError> {
         self.store
             .read(|txn| Ok(txn.replica_record()?.writer_of(commit_seq)))
     }
@@ -91,14 +126,14 @@ impl Replica<'_> {
     }
 
     /// docs/spec/sync/reclaim.yaml, Fresh, Sealed
-    pub fn retired(&self) -> Result<Vec<([u8; 16], i64)>, StorageError> {
+    pub fn retired(&self) -> Result<Vec<(Replica, i64)>, StorageError> {
         self.store.read(|txn| {
             Ok(txn
                 .replica_record()?
                 .retired
                 .iter()
                 .filter(|retired| !retired.sealed)
-                .map(|retired| (retired.id, retired.through))
+                .map(|retired| (retired.replica(), retired.through))
                 .collect())
         })
     }

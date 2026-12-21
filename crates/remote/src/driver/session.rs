@@ -458,7 +458,7 @@ impl Session {
 
     /// docs/spec/sync/remote.yaml, Identified
     pub(crate) fn root(&self) -> RemoteResult<ReplicaId> {
-        ReplicaId::decode(self.store.root()?)
+        ReplicaId::bare(self.store.root()?)
             .ok_or_else(|| RemoteError::protocol("the store has no replica root"))
     }
 
@@ -1464,7 +1464,7 @@ impl Session {
             let fields = store.fields();
             let writer = match (fields.writer()?, &replica) {
                 (Some(writer), _) => writer,
-                (None, Some(replica)) => sequence::Writer::replica(replica.as_str()),
+                (None, Some(replica)) => replica.writer(),
                 (None, None) => return Ok(None),
             };
             let mut retired = store.replica().writers()?;

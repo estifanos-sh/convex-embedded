@@ -296,7 +296,7 @@ impl Txn<'_> {
                 "an answered record's writer is none of the store's".to_owned(),
             ));
         };
-        let replica = Hex::encode(&replica);
+        let replica = replica.name();
         let changed = self.driver.keys(&mut |keys| {
             keys.field_deferred_write(at, writer, counter, deferred)?;
             keys.field_owed_write(at, writer, &replica, counter)
@@ -393,7 +393,7 @@ impl Txn<'_> {
         if let Some(writer) = replica.writer {
             return Ok((replica, writer));
         }
-        let writer = Writer::replica(&Hex::encode(&self.replica_id()?));
+        let writer = self.replica_own()?.writer();
         replica.writer = Some(writer);
         replica.clock = 1;
         Ok((replica, writer))
@@ -669,7 +669,7 @@ impl Txn<'_> {
         // docs/spec/storage/outbox.md, Claim, Reconcile
         let (writer, counter, first) = match claim {
             Some(claim) => (
-                Writer::replica(&Hex::encode(&claim.writer)),
+                self.replica_keyed(claim.writer)?.writer(),
                 claim.counter,
                 u64::try_from(claim.clock).map_err(|_| unclaimed())?,
             ),
@@ -2343,7 +2343,7 @@ impl Txn<'_> {
                 record
                     .retired
                     .iter()
-                    .map(|retired| Writer::replica(&Hex::encode(&retired.id))),
+                    .map(|retired| retired.replica().writer()),
             );
         }
         self.driver.keys(&mut |keys| {
@@ -2468,7 +2468,7 @@ impl Txn<'_> {
         let Some(owed) = owed else {
             return Ok(None);
         };
-        Ok(self.replica_named(&owed)?.map(|id| Hex::encode(&id)))
+        Ok(self.replica_named(&owed)?.map(|replica| replica.name()))
     }
 
     pub(crate) fn fields_ended(&self) -> Result<Vec<String>, StorageError> {
@@ -4132,13 +4132,13 @@ impl Txn<'_> {
         let mut from = 0;
         let mut range = None;
         for retired in &replica.retired {
-            if Writer::replica(&Hex::encode(&retired.id)) == *writer {
+            if retired.replica().writer() == *writer {
                 range = Some((from, retired.through));
                 break;
             }
             from = from.max(retired.through.saturating_add(1));
         }
-        if range.is_none() && Writer::replica(&Hex::encode(&replica.id)) == *writer {
+        if range.is_none() && replica.replica().writer() == *writer {
             range = Some((from, i64::MAX));
         }
         let Some(range) = range else {
@@ -4222,10 +4222,10 @@ impl Txn<'_> {
             return Ok(current);
         };
         let of = record.writer_of(commit_seq);
-        if of == record.id {
+        if of == record.replica() {
             return Ok(current);
         }
-        Ok(Some(Writer::replica(&Hex::encode(&of))))
+        Ok(Some(of.writer()))
     }
 
     pub(super) fn fields_settle(

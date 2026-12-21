@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 
-import { Writer } from "../sequence/writer";
+import { ReplicaName } from "./replicaname";
 import { Reference } from "../lib/reference";
 import type { internal } from "./_generated/api";
 import { Retirement } from "./retirement";
@@ -22,7 +22,7 @@ export const retire = internalMutation({
     return v.null();
   },
   handler: async (ctx, { replica }) => {
-    const writer = Writer.replica(replica).hex;
+    const writer = ReplicaName.held(replica).writer.hex;
     const listed = await ctx.db
       .query("directory")
       .withIndex("by_writer", (q) => q.eq("writer", writer))

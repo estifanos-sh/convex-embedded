@@ -193,7 +193,7 @@ impl Txn<'_> {
         let replica = self.replica_record()?;
         let claim = crate::outbox::Claim {
             root: replica.root,
-            writer: replica.writer_of(push.commit_seq),
+            writer: replica.writer_of(push.commit_seq).id,
             counter: push.counter,
             clock: push.clock,
             minted: push.minted,

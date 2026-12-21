@@ -26,7 +26,7 @@ import { validateJson } from "../client/validate";
 import { EMBEDDED, Embedded } from "../schema/embedded";
 import { Roots } from "./roots";
 import { fieldValue } from "../schema/field";
-import { Writer } from "../sequence/writer";
+import { ReplicaName } from "../component/replicaname";
 import { decodeNamed } from "../sequence/room/scope";
 import { equalValues } from "../sequence/values";
 import {
@@ -369,7 +369,7 @@ export class Replays {
     const { installation } = this.mutation;
     const { pushed, identity } = step;
     const contractId = wireContractId(step.contractId);
-    const writer = Writer.replica(step.replicaId).bytes.slice().buffer;
+    const writer = ReplicaName.held(step.replicaId).writer.bytes.slice().buffer;
     const files = pushed.files.map(({ ordinal, frame }, at) => ({
       ordinal,
       frame,
@@ -869,7 +869,7 @@ export class Replays {
     const compiled = new Set(
       verdicts.flatMap(({ ref, verdict }) => (verdict === "head" ? [ref] : [])),
     );
-    const writer = Writer.replica(replicaId).hex;
+    const writer = ReplicaName.held(replicaId).writer.hex;
     return tails.map(({ field, tail }) => ({
       field,
       tail: compiled.has(field) ? tail : Tail.slim(tail, writer),

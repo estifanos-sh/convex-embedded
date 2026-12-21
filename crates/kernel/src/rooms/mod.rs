@@ -245,6 +245,9 @@ pub(crate) struct Rooms {
     unanswered: Unanswered,
     /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/end.md, Failed
     unshown: Moved,
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/ids.yaml, Owner
+    #[cfg(feature = "counters")]
+    pub(crate) miswritten: Option<[u8; 32]>,
 }
 
 /// docs/spec/sync/peers.yaml, Keyrings

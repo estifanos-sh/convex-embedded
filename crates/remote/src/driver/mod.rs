@@ -632,6 +632,16 @@ impl RemoteDriver {
         self.event(now, Event::Listed);
     }
 
+    /// docs/spec/fields/ids.yaml, Owner; docs/spec/sync/reclaim.yaml, Rotate
+    pub fn key(&mut self, now: value::Time, key: Option<[u8; 32]>) {
+        if self.pushes.key != key {
+            self.pushes.key = key;
+            if key.is_some() {
+                self.event(now, Event::Listed);
+            }
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Return; docs/spec/mutations/admission.yaml, Asked
     pub fn share(&mut self, now: value::Time, below: Option<u64>, asked: Option<u64>) {
         if self.pushes.shared != below || self.pushes.asked != asked {
@@ -1667,7 +1677,10 @@ impl RemoteDriver {
         forwarding: &Forward,
     ) -> RemoteResult<(UdfPath, ConvexArgs)> {
         let session = &self.session;
-        let replica = crate::push::ReplicaId::held(forwarding.replica)?;
+        let replica = session.store.step(Partition, |store| {
+            Ok(store.replica().keyed(forwarding.replica)?)
+        })?;
+        let replica = crate::push::ReplicaId::held(replica)?;
         let args = crate::push::Forward {
             partition: &forwarding.partition,
             replica: &replica,

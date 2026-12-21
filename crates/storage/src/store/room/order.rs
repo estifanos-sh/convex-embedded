@@ -727,7 +727,7 @@ impl Room {
         &mut self,
         writes: &mut dyn FnMut(&Header) -> Composed,
         (body, whole): ([u8; 32], bool),
-        principal: ([u8; 17], u64),
+        principal: ([u8; 17], [u8; 32], u64),
         deletes: Vec<[u8; 32]>,
         (sign, landings): (&mut Sign<'_>, &mut dyn Snapshots),
     ) -> Frame {
@@ -742,7 +742,8 @@ impl Room {
             era,
             body,
             writer: principal.0,
-            counter: principal.1,
+            commit: principal.1,
+            counter: principal.2,
             chain: self.chain,
             whole,
             deletes,
@@ -762,7 +763,7 @@ impl Room {
             motions,
             values,
         };
-        self.take(&frame, landings);
+        self.take(&frame, landings, false);
         self.owe(frame.header.author, frame.header.turn);
         frame
     }

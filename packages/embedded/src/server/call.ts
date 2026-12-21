@@ -26,7 +26,7 @@ import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
 import { EMBEDDED, Embedded, type Placement } from "../schema/embedded";
 import { decodeValue } from "../runtime/context/values";
-import { Writer } from "../sequence/writer";
+import { ReplicaName } from "../component/replicaname";
 import { emptyValue } from "../sequence/schema";
 import { equalValues } from "../sequence/values";
 import { Roots } from "./roots";
@@ -111,7 +111,7 @@ export class Call {
     const { ctx, request } = this;
     this.#identity = (await Principal.open(ctx))?.key;
     if (request.held !== undefined) {
-      const writer = Writer.replica(request.replicaId).bytes.slice().buffer;
+      const writer = ReplicaName.held(request.replicaId).writer.bytes.slice().buffer;
       if (request.held.writer !== Hex.encode(new Uint8Array(writer)))
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a push's held writer is not its replica's");
       Call.#members(request.held.members);

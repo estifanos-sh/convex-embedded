@@ -302,10 +302,11 @@ impl Order<'_, '_> {
                                 values,
                             },
                             &mut &self.facts,
+                            false,
                         );
                     }
                     None => {
-                        self.room.take_header(&header, signature);
+                        self.room.take_header(&header, signature, false);
                     }
                 }
             }
@@ -370,6 +371,7 @@ impl Order<'_, '_> {
             header.encode(&mut bytes);
             made.push(super::Claimed {
                 writer: header.writer,
+                commit: header.commit,
                 counter: header.counter,
                 header: bytes.finish(),
                 signature: *signature,

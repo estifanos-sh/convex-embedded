@@ -58,7 +58,7 @@ struct Call {
     /// docs/spec/sync/reclaim.yaml, Fresh
     retired: bool,
     /// docs/spec/sync/reclaim.yaml, Sealed
-    sealing: Vec<[u8; 16]>,
+    sealing: Vec<storage::Replica>,
 }
 
 /// docs/spec/sync/push.yaml, Batch; docs/spec/mutations/admission.yaml, Asked
@@ -102,7 +102,7 @@ impl Call {
         (asked, record): (Vec<Ready>, Option<Ready>),
         sent_at: u64,
         held: Option<&HeldCall>,
-        (retired, sealing): (bool, Vec<[u8; 16]>),
+        (retired, sealing): (bool, Vec<storage::Replica>),
     ) -> Self {
         let sent = Sent {
             asked: asked.into_iter().map(|ready| ready.envelope).collect(),
@@ -523,9 +523,11 @@ pub(crate) struct PushLane {
     reclaimed: Option<u64>,
     /// docs/spec/sync/reclaim.yaml, Taken
     taken: Option<u64>,
+    /// docs/spec/fields/ids.yaml, Owner
+    pub(crate) key: Option<[u8; 32]>,
     /// docs/spec/runtime/dispatch.yaml, Harness
     #[cfg(feature = "counters")]
-    smuggled: Vec<[u8; 16]>,
+    smuggled: Vec<storage::Replica>,
     /// docs/spec/sync/push.yaml, Resent
     resent: Resent,
     /// docs/spec/sync/remote.yaml, Settled
@@ -688,7 +690,7 @@ impl PushLane {
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/reclaim.yaml, Sealed
     #[cfg(feature = "counters")]
     pub(crate) fn smuggle(&mut self, id: [u8; 16]) {
-        self.smuggled.push(id);
+        self.smuggled.push(storage::Replica { id, key: None });
     }
 
     #[cfg(feature = "counters")]
@@ -907,7 +909,7 @@ impl PushLane {
         let Some(replica) = ReplicaId::decode(session.store.replica()?) else {
             return Ok(tick);
         };
-        let writer = Writer::replica(replica.as_str());
+        let writer = replica.writer();
         if self.held.as_ref().is_none_or(|held| held.writer != writer) {
             let resumed = Self::resumed(session, writer)?;
             let (placed, left) = Self::placed_held(session)?;
@@ -1082,7 +1084,7 @@ impl PushLane {
         let (held, _) = Self::held_of(
             (&mut self.held, &mut self.watch, &mut self.carried),
             session,
-            Writer::replica(replica.as_str()),
+            replica.writer(),
         )?;
         session.store.step(Partition, |store| {
             let (places, _) = store.fields().held(&[], |holds| {
@@ -1139,7 +1141,7 @@ impl PushLane {
 
     /// docs/spec/sync/reclaim.yaml, Taken
     fn rotated(&mut self, session: &Session) -> RemoteResult<Taken> {
-        let writer = Writer::replica(session.replica()?.as_str());
+        let writer = session.replica()?.writer();
         Self::held_of(
             (&mut self.held, &mut self.watch, &mut self.carried),
             session,
@@ -1358,10 +1360,10 @@ impl PushLane {
             && !call.sealing.is_empty()
             && !self.unbound
         {
-            let sealing = &call.sealing;
+            let sealing: Vec<[u8; 16]> = call.sealing.iter().map(|replica| replica.id).collect();
             session
                 .store
-                .step(Partition, |store| Ok(store.replica().sealed(sealing)?))?;
+                .step(Partition, |store| Ok(store.replica().sealed(&sealing)?))?;
         }
         self.call = None;
         let Some(through) = reclaimed else {
@@ -1481,9 +1483,12 @@ impl PushLane {
         self.reclaimed = session
             .store
             .step(Partition, |store| Ok(store.fields().reclaim()?))?;
+        let own = session.replica()?.replica().key;
+        let key = self.key.or(own);
         let through = match (self.reclaimed, self.taken.take()) {
             (_, Some(_)) => None,
             (Some(through), None) => Some(through),
+            (None, None) if key != own => None,
             (None, None) => return Ok(None),
         };
         let rotated = session.store.step(Partition, move |store| {
@@ -1494,10 +1499,10 @@ impl PushLane {
             {
                 return Ok(None);
             }
-            Ok(Some(store.replica().rotate()?))
+            Ok(Some(store.replica().rotate(key)?))
         })?;
         let Some(storage::Rotated {
-            id: fresh,
+            replica: fresh,
             released,
             unkeyed,
             written,
@@ -1509,7 +1514,7 @@ impl PushLane {
             .store
             .step(Partition, |store| Ok(store.wal().fence_write()?))?;
         if let Some(held) = self.held.as_mut() {
-            held.rotate(Writer::replica(&value::Hex::encode(&fresh)), released);
+            held.rotate(fresh.writer(), released);
             held.respelled(unkeyed);
         }
         self.resent.moved(Event::Rotate);
@@ -1627,7 +1632,7 @@ impl PushLane {
         }
         let current_replica = session.replica()?;
         let root = session.root()?;
-        let writer = Writer::replica(current_replica.as_str());
+        let writer = current_replica.writer();
         #[cfg_attr(
             not(feature = "counters"),
             expect(unused_mut, reason = "the harness's sealing")
@@ -1643,7 +1648,7 @@ impl PushLane {
             .transpose()?;
         let failed = self.resent.clone();
         let limit = self.limit(&failed, retired);
-        let batch = Writer::replica(replica.as_str());
+        let batch = replica.writer();
         let waited = self.waited(None);
         // docs/spec/sync/peers.yaml, Moved
         let moved = session
@@ -1763,7 +1768,7 @@ impl PushLane {
         &mut self,
         session: &Session,
         current: ReplicaId,
-    ) -> RemoteResult<(ReplicaId, bool, Vec<[u8; 16]>)> {
+    ) -> RemoteResult<(ReplicaId, bool, Vec<storage::Replica>)> {
         let (front, drained) = Self::front(session)?;
         let retired = front.is_some();
         let replica = front.unwrap_or(current);
@@ -1776,7 +1781,7 @@ impl PushLane {
     }
 
     /// docs/spec/sync/reclaim.yaml, Owners, Sealed
-    fn front(session: &Session) -> RemoteResult<(Option<ReplicaId>, Vec<[u8; 16]>)> {
+    fn front(session: &Session) -> RemoteResult<(Option<ReplicaId>, Vec<storage::Replica>)> {
         let (id, drained) = session.store.step(Partition, |store| {
             let retired = store.replica().retired()?;
             if retired.is_empty() {
@@ -1788,14 +1793,14 @@ impl PushLane {
             let id = retired
                 .iter()
                 .find(|(_, through)| front.is_some_and(|front| front <= *through))
-                .map(|(id, _)| *id);
+                .map(|(replica, _)| *replica);
             let drained = retired
                 .into_iter()
                 .filter(|(_, through)| {
                     front.is_none_or(|front| front > *through)
                         && held.is_none_or(|held| held > *through)
                 })
-                .map(|(id, _)| id)
+                .map(|(replica, _)| replica)
                 .collect::<Vec<_>>();
             Ok((id, drained))
         })?;
@@ -1844,7 +1849,7 @@ impl PushLane {
             let of = retired
                 .iter()
                 .find(|(_, through)| item.push.commit_seq <= *through)
-                .map_or(writer, |(id, _)| Writer::replica(&value::Hex::encode(id)));
+                .map_or(writer, |(replica, _)| replica.writer());
             if of != batch {
                 break;
             }

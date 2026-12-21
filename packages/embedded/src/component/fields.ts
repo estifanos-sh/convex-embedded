@@ -5,6 +5,7 @@ import { EmbeddedInvariantError, hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import { Row } from "../sequence/fold/row";
 import { Writer } from "../sequence/writer";
+import { ReplicaName } from "./replicaname";
 import type { Kind } from "../sequence/schema";
 import {
   type Doc,
@@ -985,7 +986,7 @@ export const push = mutation({
     if (!("forwarded" in request)) return await new Cross(ctx, request).run();
     // docs/spec/storage/outbox.md, Twice
     const { replicaId, mutationId, answered } = request.forwarded;
-    const { hex: writer } = Writer.replica(replicaId);
+    const { hex: writer } = ReplicaName.held(replicaId).writer;
     const ready = (await Replicas.row(ctx.db, writer))?.readyThrough ?? -1;
     const kept = await Receipts.forwarded(
       ctx.db,
@@ -1842,7 +1843,9 @@ export const tails = query({
         named: await lineage.pairs(fed.values),
         upTo,
         ...(fed.diverged === undefined ? {} : { diverged: fed.diverged }),
-        ...(own === undefined ? {} : { shown: await showing.get(Writer.replica(own).hex) }),
+        ...(own === undefined
+          ? {}
+          : { shown: await showing.get(ReplicaName.held(own).writer.hex) }),
       });
     }
     return out;
@@ -2001,7 +2004,7 @@ export const owed = query({
         for (let unread = at; unread < rows.length; unread += 1) owed.push(unread);
         break;
       }
-      const { hex } = Writer.replica(replica);
+      const { hex } = ReplicaName.held(replica).writer;
       let held = ours.get(hex);
       if (held === undefined) {
         const replica = await Replicas.row(ctx.db, hex);

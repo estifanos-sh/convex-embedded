@@ -119,7 +119,7 @@ const SIGNATURE = 64;
 
 /** {@link Ranked}, {@link SupersededLaw}, {@link RoomLaw} */
 export class Room {
-  readonly #keys = new Map<string, { key: CryptoKey; era: Era } | null>();
+  readonly #keys = new Map<string, { key: CryptoKey; raw: Uint8Array; era: Era } | null>();
   /** {@link Ranked} */
   #signer: { readonly known: Signer | undefined; readonly found?: Signer } = { known: undefined };
   readonly #frames: Frames;
@@ -496,6 +496,7 @@ export class Room {
     if (
       signer === null ||
       Rank.eras(signer.era, decoded.era) !== 0 ||
+      !decoded.written(signer.raw) ||
       !(await crypto.subtle.verify(ed25519, signer.key, signature, digest.slice()))
     )
       return undefined;
@@ -519,7 +520,7 @@ export class Room {
   async #key(
     room: string,
     { author, anchor, log }: Header,
-  ): Promise<{ key: CryptoKey; era: Era } | null> {
+  ): Promise<{ key: CryptoKey; raw: Uint8Array; era: Era } | null> {
     const name = `${room}\u0000${anchor}\u0000${Hex.encode(log)}\u0000${author.account}\u0000${author.device}`;
     const cached = this.#keys.get(name);
     if (cached !== undefined) return cached;
@@ -535,7 +536,7 @@ export class Room {
         known,
         found: { ...named, key: found.key.slice().buffer, era: found.era },
       };
-    let signer: { key: CryptoKey; era: Era } | null = null;
+    let signer: { key: CryptoKey; raw: Uint8Array; era: Era } | null = null;
     if (found !== undefined)
       try {
         const key = await crypto.subtle.importKey(
@@ -545,7 +546,7 @@ export class Room {
           false,
           ["verify"],
         );
-        signer = { key, era: found.era };
+        signer = { key, raw: found.key.slice(), era: found.era };
       } catch {
         // {@link RoomLaw}
         signer = null;

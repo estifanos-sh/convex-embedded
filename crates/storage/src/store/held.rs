@@ -671,7 +671,7 @@ impl Txn<'_> {
     ) -> Result<Vec<HeldRow>, StorageError> {
         let mut rows = Vec::with_capacity(writes.len());
         let mut rendered = Vec::new();
-        let replica = (*self.store().replica_id.lock()).map(|id| own_writer(&id));
+        let replica = (*self.store().replica_id.lock()).map(|replica| replica.writer());
         let mut holds = self.holds()?;
         let mut before = BTreeMap::new();
         let mut commands = 0;
@@ -1413,7 +1413,7 @@ impl Txn<'_> {
                 field.answered(counter);
             }
         }
-        let own = (*self.store().replica_id.lock()).map(|id| own_writer(&id));
+        let own = (*self.store().replica_id.lock()).map(|replica| replica.writer());
         if let Some(own) = own {
             // docs/spec/sync/reclaim.yaml, Rotate
             let sealed = match field.owners().writer {
@@ -1440,7 +1440,7 @@ impl Txn<'_> {
             .retired
             .iter()
             .filter(|retired| retired.sealed)
-            .map(|retired| own_writer(&retired.id))
+            .map(|retired| retired.replica().writer())
             .collect();
         sealed.sort_unstable();
         Ok(sealed)
@@ -1560,7 +1560,7 @@ impl Txn<'_> {
         &self,
         held: &[HeldRow],
     ) -> Result<Vec<crate::room::Framed>, StorageError> {
-        let writer = own_writer(&self.replica_id()?);
+        let writer = self.replica_own()?.writer();
         let framed = self.held_framed(held)?;
         let holds = self.holds()?;
         Ok(held
@@ -1785,10 +1785,6 @@ impl Txn<'_> {
 }
 
 type Left = (sequence::Writer, i64);
-
-fn own_writer(replica: &[u8; 16]) -> sequence::Writer {
-    sequence::Writer::replica(&value::Hex::encode(replica))
-}
 
 const fn refusing(refusal: &StorageError) -> Rejection {
     match refusal {

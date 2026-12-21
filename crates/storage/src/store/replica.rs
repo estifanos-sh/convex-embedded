@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use sequence::Writer;
-use value::Hex;
 
+use super::views::replica::Replica;
 use crate::keyspace::counts::Count;
 use crate::keyspace::fields::Place;
 use crate::keyspace::replicas::{ReplicaRecord, Retired};
@@ -73,7 +73,11 @@ impl Txn<'_> {
         mut replica: ReplicaRecord,
     ) -> Result<ReplicaRecord, StorageError> {
         let id = self.store().entropy.lock().uuid();
-        let fresh = Writer::replica(&Hex::encode(&id));
+        let fresh = Replica {
+            id,
+            key: replica.key,
+        }
+        .writer();
         self.driver.keys(&mut |keys| {
             let through = keys.remote_seq_high(identity)?;
             let mut fields = keys.field_replica_read(identity)?;
@@ -83,6 +87,7 @@ impl Txn<'_> {
                 sealed: false,
                 draw: fields.draw,
                 from: fields.base - fields.drawn,
+                key: replica.key,
             });
             replica.id = id;
             replica.marker = false;
@@ -99,12 +104,12 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/reclaim.yaml, Fresh, Copies
-    pub(super) fn replica_restored(&self) -> Result<Option<[u8; 16]>, StorageError> {
+    pub(super) fn replica_restored(&self) -> Result<Option<Replica>, StorageError> {
         let identity = self.identity_key.read();
         let Some(replica) = self.read_replica_for_identity(&identity)? else {
             return Ok(None);
         };
-        Ok(Some(self.replica_fresh(&identity, replica)?.id))
+        Ok(Some(self.replica_fresh(&identity, replica)?.replica()))
     }
 
     /// docs/spec/storage/durability.md, Marker
@@ -140,13 +145,13 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/reclaim.yaml, Fresh, Sealed
-    pub(super) fn replica_named(&self, writer: &Writer) -> Result<Option<[u8; 16]>, StorageError> {
+    pub(super) fn replica_named(&self, writer: &Writer) -> Result<Option<Replica>, StorageError> {
         let Some(replica) = self.read_replica_for_identity(&self.identity_key.read())? else {
             return Ok(None);
         };
-        Ok(std::iter::once(replica.id)
-            .chain(replica.retired.iter().map(|retired| retired.id))
-            .find(|id| Writer::replica(&Hex::encode(id)) == *writer))
+        Ok(std::iter::once(replica.replica())
+            .chain(replica.retired.iter().map(Retired::replica))
+            .find(|each| each.writer() == *writer))
     }
 
     /// docs/spec/sync/reclaim.yaml, Fresh, Sealed
@@ -165,9 +170,9 @@ impl Txn<'_> {
         let Some(replica) = self.read_replica_for_identity(&self.identity_key.read())? else {
             return Ok(Vec::new());
         };
-        Ok(std::iter::once(replica.id)
-            .chain(replica.retired.iter().map(|retired| retired.id))
-            .map(|id| Writer::replica(&Hex::encode(&id)))
+        Ok(std::iter::once(replica.replica())
+            .chain(replica.retired.iter().map(Retired::replica))
+            .map(|each| each.writer())
             .collect())
     }
 
@@ -201,7 +206,7 @@ impl Txn<'_> {
             .retired
             .iter()
             .filter(|retired| retired.sealed)
-            .map(|retired| Writer::replica(&Hex::encode(&retired.id)))
+            .map(|retired| retired.replica().writer())
             .collect();
         if sealed.is_empty() {
             return Ok(false);
@@ -219,14 +224,17 @@ impl Txn<'_> {
             Ok(holding)
         })?;
         let before = replica.retired.len();
-        replica.retired.retain(|retired| {
-            !retired.sealed || holding.contains(&Writer::replica(&Hex::encode(&retired.id)))
-        });
+        replica
+            .retired
+            .retain(|retired| !retired.sealed || holding.contains(&retired.replica().writer()));
         Ok(replica.retired.len() != before)
     }
 
     /// docs/spec/sync/reclaim.yaml, Sealed
-    pub(super) fn replica_rotate(&self) -> Result<super::views::replica::Rotated, StorageError> {
+    pub(super) fn replica_rotate(
+        &self,
+        key: Option<[u8; 32]>,
+    ) -> Result<super::views::replica::Rotated, StorageError> {
         let id = self.store().entropy.lock().uuid();
         let identity_key = self.identity_key.read();
         let released = self.atomic(|| {
@@ -243,14 +251,19 @@ impl Txn<'_> {
                         sealed: true,
                         draw: fields.draw,
                         from: fields.base - fields.drawn,
+                        key: left.key,
                     });
                     left.id = id;
+                    left.key = key;
                     left
                 }
-                None => ReplicaRecord::new(id, id),
+                None => ReplicaRecord {
+                    key,
+                    ..ReplicaRecord::new(id, id)
+                },
             };
             self.write_replica_for_identity(&identity_key, &replica)?;
-            let fresh = Writer::replica(&Hex::encode(&id));
+            let fresh = replica.replica().writer();
             self.fields_rotate(fresh)?;
             // docs/spec/storage/outbox.md, Claim
             for queued in self.fields_queued()? {
@@ -271,9 +284,10 @@ impl Txn<'_> {
             }
             self.held_retake(fresh)
         })?;
-        *self.store().replica_id.lock() = Some(id);
+        let replica = Replica { id, key };
+        *self.store().replica_id.lock() = Some(replica);
         Ok(super::views::replica::Rotated {
-            id,
+            replica,
             released: released.released,
             unkeyed: released.unkeyed,
             written: released.written,
@@ -320,6 +334,7 @@ impl Txn<'_> {
                     sealed: false,
                     draw: fields.draw,
                     from: fields.base - fields.drawn,
+                    key: None,
                 });
             }
         }
@@ -328,7 +343,7 @@ impl Txn<'_> {
 
     /// docs/spec/sync/reclaim.yaml, Rotate
     pub(super) fn replica_retake(&self) -> Result<super::held::Retaken, StorageError> {
-        let own = Writer::replica(&Hex::encode(&self.replica_id()?));
+        let own = self.replica_own()?.writer();
         self.atomic(|| self.held_retake(own))
     }
 
@@ -446,14 +461,34 @@ impl Txn<'_> {
         self.fields_reclaimed(through)
     }
 
+    /// docs/spec/fields/ids.yaml, Owner
+    pub(super) fn replica_keyed(&self, id: [u8; 16]) -> Result<Replica, StorageError> {
+        let key = self
+            .read_replica_for_identity(&self.identity_key.read())?
+            .and_then(|record| {
+                std::iter::once(record.replica())
+                    .chain(record.retired.iter().map(Retired::replica))
+                    .find(|each| each.id == id)
+            })
+            .and_then(|each| each.key);
+        Ok(Replica { id, key })
+    }
+
     pub(super) fn replica_id(&self) -> Result<[u8; 16], StorageError> {
+        Ok(self.replica_own()?.id)
+    }
+
+    /// docs/spec/fields/ids.yaml, Owner
+    pub(super) fn replica_own(&self) -> Result<Replica, StorageError> {
         let held = *self.store().replica_id.lock();
-        if let Some(replica_id) = held {
-            return Ok(replica_id);
+        if let Some(replica) = held {
+            return Ok(replica);
         }
-        let replica = self.ensure_replica_for_identity(&self.identity_key.read(), true)?;
-        *self.store().replica_id.lock() = Some(replica.id);
-        Ok(replica.id)
+        let replica = self
+            .ensure_replica_for_identity(&self.identity_key.read(), true)?
+            .replica();
+        *self.store().replica_id.lock() = Some(replica);
+        Ok(replica)
     }
 
     pub(super) fn replica_root(&self) -> Result<[u8; 16], StorageError> {

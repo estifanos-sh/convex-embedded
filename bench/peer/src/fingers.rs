@@ -71,6 +71,7 @@ fn body() -> usize {
         era: Era::default(),
         body: [2; 32],
         writer: [0; 17],
+        commit: [0; 32],
         counter: 0,
         chain: [0; 32],
         whole: false,

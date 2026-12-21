@@ -1,9 +1,11 @@
 /** {@link Ranked} {@link Checked} */
 import { Reader } from "../../lib/reader";
 import { Writer } from "../../lib/writer";
+import { Writer as Owner_ } from "../writer";
 import { type Author, type Era, Rank } from "./rank";
 import { Reference } from "./reference";
 import type { Ranked, Checked } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Owner } from "../../../../../docs/spec/fields/ids.yaml";
 
 export const BOUND = 1n << 62n;
 
@@ -22,6 +24,7 @@ export class Header {
     readonly era: Era,
     readonly body: Uint8Array,
     readonly writer: Uint8Array,
+    readonly commit: Uint8Array,
     readonly counter: bigint,
     readonly chain: Uint8Array,
     readonly whole: boolean,
@@ -40,6 +43,7 @@ export class Header {
     const era = { successions: word(), removals: word() };
     const body = input.take(32).slice();
     const writer = input.take(WRITER).slice();
+    const commit = input.take(32).slice();
     const counter = new DataView(input.take(8).slice().buffer).getBigUint64(0, true);
     const chain = input.take(32).slice();
     const whole = input.bool();
@@ -54,6 +58,7 @@ export class Header {
       era,
       body,
       writer,
+      commit,
       counter,
       chain,
       whole,
@@ -69,6 +74,13 @@ export class Header {
       if (Rank.eras(reference.era, this.era) === 0 && reference.depth > deepest)
         deepest = reference.depth;
     return deepest < MAXIMUM ? deepest + 1n : MAXIMUM;
+  }
+
+  /** {@link Owner} {@link Checked} */
+  written(key: Uint8Array): boolean {
+    if (this.counter === 0n && this.writer.every((byte) => byte === 0)) return true;
+    const derived = Owner_.keyed(key, this.commit).bytes;
+    return derived.every((byte, at) => byte === this.writer[at]);
   }
 
   get malformed(): boolean {
@@ -88,7 +100,7 @@ export class Header {
   }
 
   encode(): Uint8Array {
-    const fixed = new Uint8Array(88 + WRITER + 8 + 32);
+    const fixed = new Uint8Array(88 + WRITER + 32 + 8 + 32);
     const view = new DataView(fixed.buffer);
     view.setUint32(0, this.author.account, true);
     view.setUint32(4, this.author.device, true);
@@ -99,8 +111,9 @@ export class Header {
     view.setUint32(52, this.era.removals, true);
     fixed.set(this.body.subarray(0, 32), 56);
     fixed.set(this.writer.subarray(0, WRITER), 88);
-    view.setBigUint64(88 + WRITER, this.counter, true);
-    fixed.set(this.chain.subarray(0, 32), 88 + WRITER + 8);
+    fixed.set(this.commit.subarray(0, 32), 88 + WRITER);
+    view.setBigUint64(88 + WRITER + 32, this.counter, true);
+    fixed.set(this.chain.subarray(0, 32), 88 + WRITER + 32 + 8);
     const out = new Writer(
       fixed.length + 3 + 32 * this.deletes.length + 60 * this.references.length,
     );

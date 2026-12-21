@@ -314,6 +314,7 @@ impl Core {
         self.watches.write(&lens, client, &mut self.broken);
         client.list(now, self.peers.listing());
         client.home(now, self.peers.rooms.asks());
+        client.keyed(now, self.slot.told());
         let sealer = &mut self.outbox.sealer;
         let shared = (self.broken).read(&self.store, &mut self.budgets.withheld, |step| {
             sealer.withheld(step)

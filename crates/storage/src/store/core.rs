@@ -71,7 +71,7 @@ fn unreadable(error: &StorageError) -> bool {
 
 impl EmbeddedStore {
     #[must_use]
-    pub fn replica_held(&self) -> Option<[u8; 16]> {
+    pub fn replica_held(&self) -> Option<crate::Replica> {
         self.replica_id.read()
     }
 

@@ -291,7 +291,7 @@ impl Bench {
         &mut self,
         store: &EmbeddedStore,
         (push, written): (&storage::push::Push, &storage::Writes),
-        replica: [u8; 16],
+        replica: storage::Replica,
     ) -> Result<(), StorageError> {
         let rooms = &mut self.rooms;
         let (moved, landing) = store
@@ -307,7 +307,7 @@ impl Bench {
         &mut self,
         store: &EmbeddedStore,
         (push, written): (&storage::push::Push, &storage::Writes),
-        replica: [u8; 16],
+        replica: storage::Replica,
     ) {
         let rooms = &mut self.rooms;
         let rolled = store.rooms().event(|event| {

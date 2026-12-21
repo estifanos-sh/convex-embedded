@@ -72,8 +72,9 @@ Chained:
 
 Sent:
   rule: >-
-    A call names only what the deployment cannot derive: its wire contract by id, its replica, its
-    root only where it is another, `acked` only once the device holds an answer, and `epoch` only
+    A call names only what the deployment cannot derive: its wire contract by id, its replica (its
+    id, then a dot and the key its writer derives under where it has one: fields/ids.yaml, Owner),
+    its root only where it is another, `acked` only once the device holds an answer, and `epoch` only
     after a reset (sync/reset.md, Pushed); never the deployment's address, for a deployment answers
     only its own pushes. Its record goes as compactly: each key one letter, an absent list for
     one empty, an insert as the id the device minted for it, schedules and uploads as counts, the

@@ -19,27 +19,47 @@ pub(crate) const SENT_SEED: &str = "s";
 
 /// docs/spec/sync/push.yaml, Sent
 #[derive(Clone, PartialEq, Eq)]
-pub struct ReplicaId(String);
+pub struct ReplicaId {
+    replica: storage::Replica,
+    name: String,
+}
 
 impl ReplicaId {
     /// docs/spec/sync/push.yaml, Sent
     #[must_use]
-    pub fn decode(bytes: [u8; 16]) -> Option<Self> {
-        bytes
-            .iter()
-            .any(|byte| *byte != 0)
-            .then(|| Self(value::Hex::encode(&bytes)))
+    pub fn decode(replica: storage::Replica) -> Option<Self> {
+        replica.id.iter().any(|byte| *byte != 0).then(|| Self {
+            name: replica.name(),
+            replica,
+        })
     }
 
     /// docs/spec/sync/push.yaml, Sent
-    pub(crate) fn held(bytes: [u8; 16]) -> RemoteResult<Self> {
-        Self::decode(bytes)
+    #[must_use]
+    pub fn bare(id: [u8; 16]) -> Option<Self> {
+        Self::decode(storage::Replica { id, key: None })
+    }
+
+    /// docs/spec/sync/push.yaml, Sent
+    pub(crate) fn held(replica: storage::Replica) -> RemoteResult<Self> {
+        Self::decode(replica)
             .ok_or_else(|| RemoteError::protocol("the store has no replica identity"))
     }
 
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.name
+    }
+
+    /// docs/spec/fields/ids.yaml, Owner
+    #[must_use]
+    pub fn writer(&self) -> sequence::Writer {
+        self.replica.writer()
+    }
+
+    #[must_use]
+    pub const fn replica(&self) -> storage::Replica {
+        self.replica
     }
 }
 
@@ -758,7 +778,7 @@ pub(crate) struct PushCall<'a> {
     pub runtime: &'a RuntimeWireIdentity,
     pub acked: Option<u64>,
     /// docs/spec/sync/reclaim.yaml, Sealed
-    pub retired: &'a [[u8; 16]],
+    pub retired: &'a [storage::Replica],
     /// docs/spec/sync/peers.yaml, Moved
     pub moved: Option<storage::Move>,
     pub held: Option<&'a HeldCall>,
@@ -814,7 +834,7 @@ impl<'a> PushCall<'a> {
                 Json::List(
                     self.retired
                         .iter()
-                        .map(|retired| Json::Owned(Value::String(value::Hex::encode(retired))))
+                        .map(|retired| Json::Owned(Value::String(retired.name())))
                         .collect(),
                 ),
             ));

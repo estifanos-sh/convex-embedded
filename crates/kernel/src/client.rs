@@ -269,6 +269,11 @@ impl Client {
         self.driver.wanted(now);
     }
 
+    /// docs/spec/fields/ids.yaml, Owner
+    pub(crate) fn keyed(&mut self, now: Time, key: Option<[u8; 32]>) {
+        self.driver.key(now, key);
+    }
+
     /// docs/spec/sync/peers.yaml, Return; docs/spec/sync/keys.yaml, Ordered
     pub(crate) fn share(
         &mut self,

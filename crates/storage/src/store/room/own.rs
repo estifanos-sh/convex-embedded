@@ -198,6 +198,8 @@ pub struct Pushed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claimed {
     pub writer: [u8; 17],
+    /// docs/spec/fields/ids.yaml, Owner
+    pub commit: [u8; 32],
     pub counter: u64,
     pub header: Vec<u8>,
     pub signature: [u8; 64],

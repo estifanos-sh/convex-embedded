@@ -203,6 +203,11 @@ impl Slot {
         self.deployment = Some(origin);
     }
 
+    /// docs/spec/fields/ids.yaml, Owner
+    pub(crate) const fn told(&self) -> Option<[u8; 32]> {
+        self.told
+    }
+
     fn owner(&self) -> Option<&Owner> {
         match &self.state {
             State::Unread => None,

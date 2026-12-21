@@ -89,6 +89,7 @@ fn carried_encode(out: &mut Writer, replica: &wire::Replica, push: &storage::pus
     out.u64(CARRIED);
     out.raw(&replica.id);
     out.raw(&replica.root);
+    out.option(replica.key.as_ref(), &mut |out, key| out.raw(key));
     push.encode(out);
 }
 
@@ -290,6 +291,7 @@ impl Wired {
                 replica: wire::Replica {
                     id: input.array::<16>()?,
                     root: input.array::<16>()?,
+                    key: input.option(&mut |input| input.array::<32>())?,
                 },
                 push: Box::new(storage::push::Push::decode(&mut input)?),
             }),

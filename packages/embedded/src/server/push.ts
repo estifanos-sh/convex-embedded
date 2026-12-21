@@ -7,6 +7,7 @@ import {
 } from "convex/server";
 
 import { ReplicaId } from "../component/replicaid";
+import { ReplicaName } from "../component/replicaname";
 import { epochValidator } from "../component/sequenced/answers";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, wireContractId } from "../contract/wire";
 import { unbase64 } from "../lib/base64";
@@ -181,9 +182,9 @@ export class Push {
     const contractId = wireContractId(sent.contract);
     const request = decodeSentPush(sent);
     if (
-      ReplicaId.decode(request.replicaId) === undefined ||
+      ReplicaName.decode(request.replicaId) === undefined ||
       ReplicaId.decode(request.replicaRoot) === undefined ||
-      (request.retired ?? []).some((retired) => ReplicaId.decode(retired) === undefined)
+      (request.retired ?? []).some((retired) => ReplicaName.decode(retired) === undefined)
     )
       throw replicaRefused();
     if (request.carried === true) Push.#carried(request);
@@ -193,7 +194,7 @@ export class Push {
   /** {@link Members} */
   private async list(ctx: Ctx, request: Extract<Request, { kind: "directory" }>): Promise<null> {
     const { replicaId, key, relay, proof, published } = request;
-    if (ReplicaId.decode(replicaId) === undefined) throw replicaRefused();
+    if (ReplicaName.decode(replicaId) === undefined) throw replicaRefused();
     wireContractId(request.contract);
     const caller = await Principal.open(ctx);
     if (caller === undefined) throw peerRefused("A signed-out device holds no directory row.");
@@ -253,7 +254,7 @@ export class Push {
     request: Extract<Request, { kind: "forward" }>,
   ): Promise<Forwarded | { unbound: true }> {
     if (
-      ReplicaId.decode(request.replicaId) === undefined ||
+      ReplicaName.decode(request.replicaId) === undefined ||
       ReplicaId.decode(request.replicaRoot ?? request.replicaId) === undefined
     )
       throw replicaRefused();

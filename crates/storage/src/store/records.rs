@@ -350,6 +350,7 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
                 signature: [9; 64],
                 claims: vec![crate::room::Claimed {
                     writer: [5; 17],
+                    commit: [3; 32],
                     counter: 4,
                     header: vec![4, 5],
                     signature: [6; 64],
@@ -974,12 +975,14 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 id: OWNER,
                 root: [8; 16],
                 marker: true,
+                key: Some([4; 32]),
                 retired: vec![crate::keyspace::replicas::Retired {
                     id: [6; 16],
                     through: 5,
                     sealed: true,
                     draw: 0,
                     from: 0,
+                    key: None,
                 }],
             },
         )?,

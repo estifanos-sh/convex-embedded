@@ -4,6 +4,7 @@ import { Value } from "../../client/value";
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
 import { Writer } from "../../sequence/writer";
+import { ReplicaName } from "../replicaname";
 import { Stamp, type Stood } from "../stamp";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type {
@@ -136,7 +137,7 @@ export class Replicas {
     db: QueryCtx["db"],
     replicaId: string,
   ): Promise<Doc<"admissions"> | null> {
-    return await Replicas.row(db, Writer.replica(replicaId).hex);
+    return await Replicas.row(db, ReplicaName.held(replicaId).writer.hex);
   }
 
   /** {@link Bound} */
@@ -175,7 +176,7 @@ export class Replicas {
     caps?: ArrayBuffer;
   }> {
     const { db } = ctx;
-    const writer = Writer.replica(asked.replicaId);
+    const writer = ReplicaName.held(asked.replicaId).writer;
     const [, row] = await Promise.all([
       Replicas.#stamped(ctx, asked.epoch),
       Replicas.row(db, writer.hex),
@@ -233,7 +234,7 @@ export class Replicas {
   ): Promise<void> {
     const { db, scheduler } = ctx;
     for (const replicaId of retired) {
-      const writer = Writer.replica(replicaId).hex;
+      const writer = ReplicaName.held(replicaId).writer.hex;
       const row = await Replicas.row(db, writer);
       if (row === null) {
         await db.insert("admissions", {
@@ -344,7 +345,7 @@ export class Replicas {
     const { db } = ctx;
     const { envelope } = claimed;
     const writer = new Writer(new Uint8Array(claimed.writer));
-    if (Writer.replica(envelope.replicaId).hex !== writer.hex)
+    if (ReplicaName.held(envelope.replicaId).writer.hex !== writer.hex)
       throw new ConvexError({
         code: "EMBEDDED_INVALID_ARGUMENT",
         message: "a push's writer is not the one its replica id derives",

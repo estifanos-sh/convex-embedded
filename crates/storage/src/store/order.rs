@@ -561,7 +561,7 @@ impl<'e, 't> Event<'e, 't> {
             .map(|push| (push, written)))
     }
 
-    pub fn writer(&self, commit_seq: i64) -> Result<[u8; 16], StorageError> {
+    pub fn writer(&self, commit_seq: i64) -> Result<crate::Replica, StorageError> {
         Ok(self.txn.replica_record()?.writer_of(commit_seq))
     }
 

@@ -156,7 +156,7 @@ pub struct EmbeddedStore {
     owner_lease: Guarded<Option<Arc<OwnerLease>>>,
     tables: Guarded<documents::Tables>,
     clock: Guarded<Clock>,
-    replica_id: Guarded<Option<[u8; 16]>>,
+    replica_id: Guarded<Option<crate::Replica>>,
     acks: Guarded<Vec<(String, String)>>,
     fields: Guarded<fields::Residents>,
     held: Guarded<held::Holds>,

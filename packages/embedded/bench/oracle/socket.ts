@@ -93,6 +93,7 @@ import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { EntropyStream } from "../../src/lib/entropy";
 import { EmbeddedInvariantError } from "../../src/lib/error";
+import * as attachments from "../linear/convex/attachments";
 import * as borns from "../linear/convex/borns";
 import * as ceilings from "../linear/convex/ceilings";
 import * as history from "../linear/convex/history";
@@ -110,6 +111,7 @@ import * as titles from "../linear/convex/titles";
 import * as secrets from "../linear/convex/secrets";
 import * as vaults from "../linear/convex/vaults";
 import * as watch from "../linear/convex/watch";
+import * as attachmentsTransport from "../linear/convex/_embedded/transport/attachments";
 import * as bornsTransport from "../linear/convex/_embedded/transport/borns";
 import * as ceilingsTransport from "../linear/convex/_embedded/transport/ceilings";
 import * as historyTransport from "../linear/convex/_embedded/transport/history";
@@ -131,6 +133,7 @@ import * as settledTransport from "../linear/convex/_embedded/transport/settled"
 import * as parented from "../linear/convex/settled";
 import * as settledJobs from "../linear/convex/settledJobs";
 import * as settled from "../linear/convex/_embedded/transport/_settle";
+import * as attachmentsRead from "../linear/convex/_embedded/read/attachments";
 import * as bornsRead from "../linear/convex/_embedded/read/borns";
 import * as ceilingsRead from "../linear/convex/_embedded/read/ceilings";
 import * as historyRead from "../linear/convex/_embedded/read/history";
@@ -248,6 +251,7 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
     pull,
     modules: [
       ["reads", reads, readsTransport],
+      ["attachments", attachments, attachmentsTransport],
       ["borns", borns, bornsTransport],
       ["ceilings", ceilings, ceilingsTransport],
       ["notes", notes, notesTransport],
@@ -270,6 +274,7 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
       ["raw", raw],
       ["settledJobs", settledJobs],
       ["_embedded/keyrings", keyrings],
+      ["_embedded/read/attachments", attachmentsRead],
       ["_embedded/read/borns", bornsRead],
       ["_embedded/read/ceilings", ceilingsRead],
       ["_embedded/read/history", historyRead],

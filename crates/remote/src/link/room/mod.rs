@@ -790,6 +790,7 @@ impl Draft<'_> {
             .map(|claimed| Claim {
                 principal: Principal {
                     writer: claimed.writer,
+                    commit: claimed.commit,
                     counter: claimed.counter,
                 },
                 header: claimed.header,

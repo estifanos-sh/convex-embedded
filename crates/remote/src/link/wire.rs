@@ -10,6 +10,19 @@ use super::senders::Range;
 pub struct Replica {
     pub id: [u8; 16],
     pub root: [u8; 16],
+    /// docs/spec/fields/ids.yaml, Owner
+    pub key: Option<[u8; 32]>,
+}
+
+impl Replica {
+    /// docs/spec/fields/ids.yaml, Owner
+    #[must_use]
+    pub const fn writer(&self) -> storage::Replica {
+        storage::Replica {
+            id: self.id,
+            key: self.key,
+        }
+    }
 }
 
 /// docs/spec/sync/peers.yaml, Keyrings

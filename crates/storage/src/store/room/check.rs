@@ -87,12 +87,12 @@ impl Room {
     }
 
     /// docs/spec/sync/peers.yaml, Checked, Disclosed
-    pub fn take(&mut self, frame: &Frame, landings: &mut dyn Snapshots) -> Taken {
-        self.admit(frame, Some(landings))
+    pub fn take(&mut self, frame: &Frame, landings: &mut dyn Snapshots, lying: bool) -> Taken {
+        self.admit(frame, Some(landings), lying)
     }
 
     /// docs/spec/sync/peers.yaml, Projected, Forked
-    pub fn take_header(&mut self, header: &Header, signature: [u8; 64]) -> Taken {
+    pub fn take_header(&mut self, header: &Header, signature: [u8; 64], lying: bool) -> Taken {
         self.admit(
             &Frame {
                 header: header.clone(),
@@ -102,10 +102,16 @@ impl Room {
                 values: Vec::new(),
             },
             None,
+            lying,
         )
     }
 
-    fn admit(&mut self, frame: &Frame, mut landings: Option<&mut dyn Snapshots>) -> Taken {
+    fn admit(
+        &mut self,
+        frame: &Frame,
+        mut landings: Option<&mut dyn Snapshots>,
+        lying: bool,
+    ) -> Taken {
         let bodied = landings.is_some();
         let header = &frame.header;
         let key = (header.author, header.turn);
@@ -145,9 +151,10 @@ impl Room {
             }
         }
         let lying = header.author != self.me
-            && landings
-                .as_mut()
-                .is_some_and(|landings| forged(frame, &mut **landings));
+            && (lying
+                || landings
+                    .as_mut()
+                    .is_some_and(|landings| forged(frame, &mut **landings)));
         let proof = header.malformed()
             || (bodied && Held::refutes(header, &frame.writes))
             || lying

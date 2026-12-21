@@ -8,6 +8,7 @@ import { hashValue } from "../lib/hash";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { record as recordOf } from "../lib/record";
 import { Writer } from "../sequence/writer";
+import { ReplicaName } from "./replicaname";
 import { decodeNamed } from "../sequence/room/scope";
 import type { Kind } from "../sequence/schema";
 import { equalValues } from "../sequence/values";
@@ -485,7 +486,7 @@ export class Cross {
     private readonly ctx: MutationCtx,
     private readonly args: CrossingArgs,
   ) {
-    this.#writer = Writer.replica(args.replicaId).bytes.slice().buffer;
+    this.#writer = ReplicaName.held(args.replicaId).writer.bytes.slice().buffer;
     this.#snapped = new Map(Paged.decode(args.rows).map((row) => [key(row), row]));
     this.#meter = new Meter(ctx);
     this.#room = new Rooms(ctx);
@@ -796,7 +797,7 @@ export class Cross {
       this.ctx.db,
       {
         ...(this.args.identity === undefined ? {} : { identity: this.args.identity }),
-        replicaId: this.args.replicaId,
+        replicaId: ReplicaName.held(this.args.replicaId).id,
       },
       pushed.files.map(({ storageId }) => storageId),
     );

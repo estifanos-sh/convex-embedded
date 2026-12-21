@@ -106,11 +106,11 @@ impl Store {
     }
 
     /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
-    pub(crate) fn replica(&self) -> RemoteResult<[u8; 16]> {
+    pub(crate) fn replica(&self) -> RemoteResult<storage::Replica> {
         self.fenced()?;
         match self.held.replica_held() {
-            Some(id) => Ok(id),
-            None => self.step(Access::Partition, |store| Ok(store.replica().id()?)),
+            Some(replica) => Ok(replica),
+            None => self.step(Access::Partition, |store| Ok(store.replica().own()?)),
         }
     }
 

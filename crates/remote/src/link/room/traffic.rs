@@ -181,7 +181,7 @@ impl Stream {
                 let frame = order.room.compose(
                     &mut |_| (writes.take().unwrap_or_default(), Vec::new(), Vec::new()),
                     body,
-                    (principal.writer, principal.counter),
+                    (principal.writer, principal.commit, principal.counter),
                     deletes,
                     (sign, &mut &order.facts),
                 );
@@ -295,7 +295,8 @@ impl Draft<'_> {
         frame: &Frame,
     ) -> Taken {
         self.counts.taken += 1;
-        let taken = order.room.take(frame, &mut &order.facts);
+        let lying = self.lying(&frame.header);
+        let taken = order.room.take(frame, &mut &order.facts, lying);
         let header = &frame.header;
         if let Some(link) = link {
             self.held_by(link, header.author, header.turn);
@@ -359,7 +360,9 @@ impl Draft<'_> {
         signature: [u8; 64],
     ) {
         self.counts.headers += 1;
-        let taken = order.room.take_header(header, signature);
+        let taken = order
+            .room
+            .take_header(header, signature, self.lying(header));
         self.verdicted(order, header.author, header.turn);
         match taken {
             Taken::Headed | Taken::Convicted => {
@@ -713,7 +716,7 @@ impl Draft<'_> {
                 (writes, motions, values)
             },
             (body, whole),
-            (principal.writer, principal.counter),
+            (principal.writer, principal.commit, principal.counter),
             deletes,
             (
                 &mut |header| {
@@ -740,6 +743,13 @@ impl Draft<'_> {
         }
         self.sent(order, &frame);
         Some(frame)
+    }
+
+    /// docs/spec/fields/ids.yaml, Owner; docs/spec/sync/peers.yaml, Checked
+    fn lying(&self, header: &Header) -> bool {
+        self.members
+            .key(header.author)
+            .is_some_and(|key| !header.written(key))
     }
 
     /// docs/spec/sync/peers.yaml, Signed

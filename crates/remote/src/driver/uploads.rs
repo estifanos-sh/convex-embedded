@@ -402,7 +402,10 @@ impl Uploads {
                         .store
                         .step(Partition, |store| Ok(store.replica().id()?))?;
                     let request = Upload {
-                        replica: &ReplicaId::held(replica)?,
+                        replica: &ReplicaId::held(storage::Replica {
+                            id: replica,
+                            key: None,
+                        })?,
                         partition: &session.store.partition()?,
                         pending: &upload,
                         runtime: &session.config.runtime,
@@ -440,7 +443,10 @@ impl Uploads {
         pass: Pass,
     ) -> RemoteResult<()> {
         let request = Upload {
-            replica: &ReplicaId::held(receipt.replica)?,
+            replica: &ReplicaId::held(storage::Replica {
+                id: receipt.replica,
+                key: None,
+            })?,
             partition: &session.store.partition()?,
             pending: &upload,
             runtime: &session.config.runtime,

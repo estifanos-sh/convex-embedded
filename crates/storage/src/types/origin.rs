@@ -228,6 +228,7 @@ impl Origin {
                         frame.claims.iter().fold(record, |record, claim| {
                             let record = record
                                 .bytes(&claim.writer)
+                                .bytes(&claim.commit)
                                 .int(i64::try_from(claim.counter).unwrap_or(i64::MAX))
                                 .bytes(&claim.header)
                                 .bytes(&claim.signature)
@@ -390,6 +391,8 @@ impl Origin {
                     for _ in 0..claimed {
                         let writer =
                             <[u8; 17]>::try_from(values.bytes()?).map_err(|_| unframed())?;
+                        let commit =
+                            <[u8; 32]>::try_from(values.bytes()?).map_err(|_| unframed())?;
                         let counter = u64::try_from(values.int()?).map_err(|_| unframed())?;
                         let header = values.bytes()?.to_vec();
                         let signature =
@@ -401,6 +404,7 @@ impl Origin {
                         }
                         claims.push(crate::room::Claimed {
                             writer,
+                            commit,
                             counter,
                             header,
                             signature,

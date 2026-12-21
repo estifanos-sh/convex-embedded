@@ -108,7 +108,7 @@ receivers! {
         run: run::Run,
         wal: wal::Wal,
         maintenance: maintenance::Maintenance,
-        replica: replica::Replica,
+        replica: replica::Replicas,
         outbox: outbox::Outbox,
     }
 }

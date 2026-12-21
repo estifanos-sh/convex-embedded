@@ -38,11 +38,25 @@ export class Writer {
 
   /** {@link Owner} */
   static replica(replica: string): Writer {
-    const digest = new Hasher(Domain.AUTHOR).text(replica).finish();
-    const bytes = new Uint8Array(WRITER);
-    bytes[0] = REPLICA;
-    bytes.set(digest.subarray(0, 16), 1);
-    return new Writer(bytes);
+    return Writer.#digested(REPLICA, new Hasher(Domain.AUTHOR).text(replica).finish());
+  }
+
+  /** {@link Owner} */
+  static owner(replica: string, key: Uint8Array | undefined): Writer {
+    return key === undefined ? Writer.replica(replica) : Writer.keyed(key, Writer.commit(replica));
+  }
+
+  /** {@link Owner} */
+  static commit(replica: string): Uint8Array {
+    return new Hasher(Domain.AUTHOR).text("commit").text(replica).finish();
+  }
+
+  /** {@link Owner} */
+  static keyed(key: Uint8Array, commit: Uint8Array): Writer {
+    return Writer.#digested(
+      REPLICA,
+      new Hasher(Domain.AUTHOR).text("keyed").fixed(key).fixed(commit).finish(),
+    );
   }
 
   /** {@link WriterLaw} */
@@ -56,18 +70,24 @@ export class Writer {
   static head(writer: Writer, counter: number): Writer {
     const at = new Uint8Array(8);
     new DataView(at.buffer).setBigUint64(0, BigInt(counter));
-    const digest = new Hasher(Domain.AUTHOR).text("head").bytes(writer.bytes).fixed(at).finish();
-    const bytes = new Uint8Array(WRITER);
-    bytes[0] = DEPLOYMENT;
-    bytes.set(digest.subarray(0, 16), 1);
-    return new Writer(bytes);
+    return Writer.#digested(
+      DEPLOYMENT,
+      new Hasher(Domain.AUTHOR).text("head").bytes(writer.bytes).fixed(at).finish(),
+    );
   }
 
   /** {@link Cycle} */
   static revert(key: Id): Writer {
-    const digest = new Hasher(Domain.AUTHOR).text("revert").bytes(key.bytes).finish();
+    return Writer.#digested(
+      DEPLOYMENT,
+      new Hasher(Domain.AUTHOR).text("revert").bytes(key.bytes).finish(),
+    );
+  }
+
+  /** {@link WriterLaw} */
+  static #digested(kind: number, digest: Uint8Array): Writer {
     const bytes = new Uint8Array(WRITER);
-    bytes[0] = DEPLOYMENT;
+    bytes[0] = kind;
     bytes.set(digest.subarray(0, 16), 1);
     return new Writer(bytes);
   }

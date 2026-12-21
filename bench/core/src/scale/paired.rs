@@ -33,6 +33,7 @@ pub(super) mod recovered;
 pub(super) mod reopened;
 pub(super) mod restored;
 pub(super) mod spaced;
+pub(super) mod stored;
 
 const URL: &str = "https://notes.example/join";
 /// Convex Auth's core under the socket's deployment: its tokens' issuer (`socket.ts`).

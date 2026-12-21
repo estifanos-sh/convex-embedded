@@ -141,7 +141,7 @@ fn rotated(dir: &Path) -> Result<(Option<u64>, Option<u64>), String> {
     device.withheld(&store).map_err(|error| error.to_string())?;
     store
         .replica()
-        .rotate()
+        .rotate(None)
         .map_err(|error| error.to_string())?;
     let floor = device.withheld(&store).map_err(|error| error.to_string())?;
     Ok((floor, last(&store).map_err(|error| error.to_string())?))

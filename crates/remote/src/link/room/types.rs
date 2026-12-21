@@ -13,15 +13,18 @@ pub use storage::room::Named;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Principal {
     pub writer: [u8; 17],
+    /// docs/spec/fields/ids.yaml, Owner
+    pub commit: [u8; 32],
     pub counter: u64,
 }
 
 impl Principal {
     /// docs/spec/sync/peers.yaml, Ranked
     #[must_use]
-    pub fn replica(replica: &[u8; 16], counter: u64) -> Self {
+    pub fn replica(replica: &storage::Replica, counter: u64) -> Self {
         Self {
-            writer: sequence::Writer::replica(&value::Hex::encode(replica)).0,
+            writer: replica.writer().0,
+            commit: sequence::Writer::commit(&value::Hex::encode(&replica.id)),
             counter,
         }
     }
@@ -37,6 +40,7 @@ impl Principal {
     pub(super) const fn of(header: &Header) -> Self {
         Self {
             writer: header.writer,
+            commit: header.commit,
             counter: header.counter,
         }
     }

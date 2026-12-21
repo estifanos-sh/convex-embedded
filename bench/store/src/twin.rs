@@ -1863,9 +1863,9 @@ impl<'a> System<'a> {
             .as_ref()
             .ok_or("no store")?
             .replica()
-            .rotate()
+            .rotate(None)
             .map_err(held)?;
-        let fresh = Writer::replica(&value::Hex::encode(&rotated.id));
+        let fresh = rotated.replica.writer();
         let mut sealed: Vec<Writer> = device
             .indexes
             .iter()
@@ -1899,7 +1899,7 @@ impl<'a> System<'a> {
         device.writer = fresh;
         device.index = index;
         device.indexes.push((fresh, index));
-        device.replica = rotated.id;
+        device.replica = rotated.replica.id;
         let unkeyed: Vec<i64> = refused.iter().map(|unkeyed| unkeyed.counter).collect();
         for kept in &mut device.records {
             if unkeyed.contains(&kept.counter) {

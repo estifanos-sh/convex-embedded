@@ -85,7 +85,7 @@ impl Identity<'_> {
                 let replica = bootstrapped
                     .then(|| txn.ensure_replica_for_identity(identity_key, open))
                     .transpose()?
-                    .map(|replica| replica.id);
+                    .map(|replica| replica.replica());
                 let highs = changed
                     .then(|| -> Result<_, StorageError> {
                         Ok((
@@ -137,7 +137,7 @@ impl Identity<'_> {
                 }
             };
             let kept = deferred.is_some();
-            let replica_id = replica.id;
+            let replica_id = replica.replica();
             let mut numbered = txn
                 .driver
                 .keys(&mut |keys| keys.field_replica_read(&identity_key))?;

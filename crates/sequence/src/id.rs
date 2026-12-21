@@ -34,11 +34,7 @@ impl Writer {
             .bytes(counter.to_string().as_bytes())
             .bytes(nonce.as_bytes())
             .bytes(digest.as_bytes());
-        let digest = hasher.finish();
-        let mut bytes = [0u8; WRITER];
-        bytes[0] = DEPLOYMENT;
-        bytes[1..].copy_from_slice(&digest[..16]);
-        Self(bytes)
+        Self::digested(DEPLOYMENT, &hasher.finish())
     }
 
     /// docs/spec/fields/ids.yaml, Owner
@@ -46,11 +42,32 @@ impl Writer {
     pub fn replica(replica: &str) -> Self {
         let mut hasher = Hasher::new(Domain::AUTHOR);
         hasher.bytes(replica.as_bytes());
-        let digest = hasher.finish();
-        let mut bytes = [0u8; WRITER];
-        bytes[0] = REPLICA;
-        bytes[1..].copy_from_slice(&digest[..16]);
-        Self(bytes)
+        Self::digested(REPLICA, &hasher.finish())
+    }
+
+    /// docs/spec/fields/ids.yaml, Owner
+    #[must_use]
+    pub fn owner(replica: &str, key: Option<&[u8; 32]>) -> Self {
+        match key {
+            Some(key) => Self::keyed(key, &Self::commit(replica)),
+            None => Self::replica(replica),
+        }
+    }
+
+    /// docs/spec/fields/ids.yaml, Owner
+    #[must_use]
+    pub fn commit(replica: &str) -> [u8; 32] {
+        let mut hasher = Hasher::new(Domain::AUTHOR);
+        hasher.bytes(b"commit").bytes(replica.as_bytes());
+        hasher.finish()
+    }
+
+    /// docs/spec/fields/ids.yaml, Owner
+    #[must_use]
+    pub fn keyed(key: &[u8; 32], commit: &[u8; 32]) -> Self {
+        let mut hasher = Hasher::new(Domain::AUTHOR);
+        hasher.bytes(b"keyed").fixed(key).fixed(commit);
+        Self::digested(REPLICA, &hasher.finish())
     }
 
     /// docs/spec/fields/ids.yaml, Prefix
@@ -62,6 +79,14 @@ impl Writer {
         let mut prefix = [0u8; 8];
         prefix.copy_from_slice(&digest[..8]);
         prefix
+    }
+
+    /// docs/spec/fields/ids.yaml, Writer
+    fn digested(kind: u8, digest: &[u8; 32]) -> Self {
+        let mut bytes = [0u8; WRITER];
+        bytes[0] = kind;
+        bytes[1..].copy_from_slice(&digest[..16]);
+        Self(bytes)
     }
 
     /// docs/spec/fields/ids.yaml, Writer
@@ -80,11 +105,7 @@ impl Writer {
             .bytes(b"head")
             .bytes(&writer.0)
             .fixed(&counter.to_be_bytes());
-        let digest = hasher.finish();
-        let mut bytes = [0u8; WRITER];
-        bytes[0] = DEPLOYMENT;
-        bytes[1..].copy_from_slice(&digest[..16]);
-        Self(bytes)
+        Self::digested(DEPLOYMENT, &hasher.finish())
     }
 
     /// docs/spec/fields/conflicts.yaml, Cycle
@@ -92,11 +113,7 @@ impl Writer {
     pub fn revert(key: &Id) -> Self {
         let mut hasher = Hasher::new(Domain::AUTHOR);
         hasher.bytes(b"revert").bytes(&key.bytes());
-        let digest = hasher.finish();
-        let mut bytes = [0u8; WRITER];
-        bytes[0] = DEPLOYMENT;
-        bytes[1..].copy_from_slice(&digest[..16]);
-        Self(bytes)
+        Self::digested(DEPLOYMENT, &hasher.finish())
     }
 }
 

@@ -267,6 +267,11 @@ pub(super) enum Act {
         /// Sealed): sealing it gives no prefix.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         sealed: bool,
+        /// Under the device's own prefix, its frame's header naming a commitment its writer does
+        /// not derive from under its key: every member it reaches convicts its author
+        /// (docs/spec/fields/ids.yaml, Owner; docs/spec/sync/peers.yaml, Checked).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        miswritten: bool,
     },
     /// [`PAGED`] lines pasted at the top of `page`, one `blocks:insert` each, as the demo's
     /// editor writes a paste: the page then holds more blocks than one page of its list.
@@ -821,9 +826,10 @@ enum Then {
     /// (docs/spec/fields/sealed.yaml, Looked).
     Foreign,
     /// A block inserted under a forged id ([`Act::Block`]): the device's run returns it, the
-    /// deployment holds none.
+    /// deployment holds none; under a miswritten header, `held`, the deployment holds it.
     Forged {
         key: String,
+        held: bool,
     },
     /// A page in `space`, the device's `alone` when private, its view opened on the device
     /// that made it when `view`.
@@ -1629,7 +1635,7 @@ pub(super) struct Rooms {
     /// The forged inserts that ran ([`Then::Forged`]), each `(device, its block's key)`: once
     /// quiet the deployment holds none, and every member seated in a room beside the device
     /// convicts it.
-    forgers: Vec<(usize, String)>,
+    forgers: Vec<(usize, String, bool)>,
     /// The foreign spaces a page call named, so the next names another while one is left.
     foreigners: Vec<Value>,
     /// The purges devices ran since the last quiet, each `(device, page)`.
@@ -3128,8 +3134,8 @@ impl Rooms {
             | Then::Commented
             | Then::Reacted { .. }
             | Then::Visited { .. } => {}
-            Then::Forged { key } => {
-                self.forgers.push((at, key));
+            Then::Forged { key, held } => {
+                self.forgers.push((at, key, held));
             }
             Then::Foreign => self.failed.push((
                 "foreign",
@@ -4490,6 +4496,7 @@ impl Rooms {
                 page,
                 forged,
                 sealed,
+                miswritten,
             } => {
                 let Some(id) = self.named(at, page) else {
                     self.untaken(act, "its device names no such page");
@@ -4524,9 +4531,13 @@ impl Rooms {
                             ("text", Value::String(String::new())),
                         ]),
                         self.trashed(page),
-                        Then::Forged { key },
+                        Then::Forged { key, held: false },
                     )?;
                     return Ok(());
+                }
+                if miswritten {
+                    let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                    peer.driven.core.miswrite();
                 }
                 let key = self.key();
                 self.call(
@@ -4543,12 +4554,16 @@ impl Rooms {
                         ("text", Value::String(String::new())),
                     ]),
                     self.trashed(page),
-                    Then::Block {
-                        page,
-                        key,
-                        text: String::new(),
-                        from: None,
-                        pasted: false,
+                    if miswritten {
+                        Then::Forged { key, held: true }
+                    } else {
+                        Then::Block {
+                            page,
+                            key,
+                            text: String::new(),
+                            from: None,
+                            pasted: false,
+                        }
                     },
                 )?;
             }
@@ -6756,16 +6771,20 @@ impl Rooms {
                 offered.push((Act::Attach { at, page }, 1));
             }
             if self.drawn() < BLOCKS {
-                // The forged blocks offered unweighted: a draw never takes them, so a seed's history
-                // stays what it was.
-                for (forged, sealed, weight) in
-                    [(false, false, 1), (true, false, 0), (true, true, 0)]
-                {
+                // The forged and miswritten blocks offered unweighted: a draw never takes them, so a
+                // seed's history stays what it was.
+                for (forged, sealed, miswritten, weight) in [
+                    (false, false, false, 1),
+                    (true, false, false, 0),
+                    (true, true, false, 0),
+                    (false, false, true, 0),
+                ] {
                     let block = Act::Block {
                         at,
                         page,
                         forged,
                         sealed,
+                        miswritten,
                     };
                     offered.push((block, weight));
                 }
@@ -6955,10 +6974,11 @@ impl Rooms {
     )]
     fn quiet(&mut self) -> Result<(), String> {
         let blocks = self.world.socket.rows("blocks")?;
-        for (forger, key) in &self.forgers {
-            if blocks
-                .iter()
-                .any(|row| row["key"].as_str() == Some(key.as_str()))
+        for (forger, key, held) in &self.forgers {
+            if !held
+                && blocks
+                    .iter()
+                    .any(|row| row["key"].as_str() == Some(key.as_str()))
             {
                 self.failed.push((
                     "forged",
@@ -6972,10 +6992,15 @@ impl Rooms {
                         .iter()
                         .any(|room| !room.members.is_empty() && room.convicted.is_empty())
                 {
+                    let lie = if *held {
+                        "framed a header its writer does not derive under its key"
+                    } else {
+                        "inserted a block under another writer's prefix"
+                    };
                     self.failed.push((
                         "forged",
                         format!(
-                            "device {at} convicts no device in a room beside device {forger}, which inserted a block under another writer's prefix"
+                            "device {at} convicts no device in a room beside device {forger}, which {lie}"
                         ),
                     ));
                 }

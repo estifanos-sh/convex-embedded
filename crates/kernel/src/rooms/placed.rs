@@ -23,20 +23,46 @@ impl Rooms {
         self.projected(event, (&push, &written), replica, removed)
     }
 
+    /// docs/spec/sync/peers.yaml, Ranked
+    #[cfg_attr(
+        not(feature = "counters"),
+        expect(
+            clippy::unused_self,
+            reason = "docs/spec/runtime/dispatch.yaml, Harness"
+        )
+    )]
+    fn principal(&mut self, replica: &storage::Replica, counter: u64) -> Principal {
+        #[cfg_attr(
+            not(feature = "counters"),
+            expect(unused_mut, reason = "docs/spec/runtime/dispatch.yaml, Harness")
+        )]
+        let mut principal = Principal::replica(replica, counter);
+        // docs/spec/runtime/dispatch.yaml, Harness
+        #[cfg(feature = "counters")]
+        if let Some(commit) = self.miswritten.take() {
+            principal.commit = commit;
+        }
+        principal
+    }
+
     /// docs/spec/sync/peers.yaml, Projected
     pub(super) fn projected(
         &mut self,
         event: &storage::room::Event<'_, '_>,
         (push, written): (&storage::push::Push, &storage::Writes),
-        replica: [u8; 16],
+        replica: storage::Replica,
         removed: bool,
     ) -> Result<(Moved, Delta), StorageError> {
         self.reported = None;
-        let Some(Seat { seed, .. }) = &self.seat else {
+        let principal = self.principal(&replica, push.counter);
+        let Some(Seat { seed, me }) = &self.seat else {
             return Ok((Moved::default(), Delta::default()));
         };
+        // docs/spec/fields/ids.yaml, Owner
+        if replica.key != Some(*me) {
+            return Ok((Moved::default(), Delta::default()));
+        }
         let mut pushed = Vec::new();
-        let principal = Principal::replica(&replica, push.counter);
         let streams: Vec<&Stream> = self.held.values().map(|room| &room.stream).collect();
         let rules: Vec<_> = streams.iter().map(|stream| stream.rule()).collect();
         let resolve =
@@ -88,6 +114,7 @@ impl Rooms {
                     .into_iter()
                     .map(|claim| storage::room::Claimed {
                         writer: claim.principal.writer,
+                        commit: claim.principal.commit,
                         counter: claim.principal.counter,
                         header: claim.header,
                         signature: claim.signature,

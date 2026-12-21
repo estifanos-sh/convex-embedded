@@ -93,7 +93,7 @@ impl super::Rooms {
             self.custodied = None;
         }
         if !up {
-            let (current, origin) = (store.replica().id()?, store.replica().root()?);
+            let (current, origin) = (store.replica().own()?, store.replica().root()?);
             // docs/spec/sync/reclaim.yaml, Fresh, Owners
             let retired = store.replica().retired()?;
             let envelope = store.remote().envelope();
@@ -101,12 +101,14 @@ impl super::Rooms {
                 envelope.whole(self.custodied.map_or(Bound::Unbounded, Bound::Excluded))?
             {
                 let push = queued.push;
+                let writer = retired
+                    .iter()
+                    .find(|(_, through)| push.commit_seq <= *through)
+                    .map_or(current, |(replica, _)| *replica);
                 let replica = remote::link::wire::Replica {
-                    id: retired
-                        .iter()
-                        .find(|(_, through)| push.commit_seq <= *through)
-                        .map_or(current, |(id, _)| *id),
+                    id: writer.id,
                     root: origin,
+                    key: writer.key,
                 };
                 // docs/spec/files/upload.yaml, Order
                 if !push.held.is_empty()
@@ -139,7 +141,7 @@ impl super::Rooms {
             .stream
             .carries()
             .iter()
-            .map(|(replica, push)| self.carried(&replica.id, push.counter))
+            .map(|(replica, push)| self.carried(&replica.writer(), push.counter))
             .collect::<Result<Vec<_>, _>>()?;
         let Some(room) = self.held.get_mut(&scope) else {
             return Ok(Vec::new());
@@ -161,7 +163,7 @@ impl super::Rooms {
     /// docs/spec/sync/peers.yaml, Carried
     fn carried(
         &self,
-        replica: &[u8; 16],
+        replica: &storage::Replica,
         counter: u64,
     ) -> Result<Vec<storage::room::Pushed>, storage::StorageError> {
         let principal = remote::link::room::Principal::replica(replica, counter);

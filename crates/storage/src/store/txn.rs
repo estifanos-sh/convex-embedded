@@ -145,7 +145,7 @@ type Unit = (
     usize,
     Option<super::held::Mark>,
     usize,
-    Option<[u8; 16]>,
+    Option<crate::Replica>,
 );
 
 #[cold]

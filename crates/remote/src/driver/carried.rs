@@ -29,7 +29,7 @@ pub struct Carry {
 /// docs/spec/mutations/admission.yaml, Resend
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CarriedAnswer {
-    pub replica: [u8; 16],
+    pub replica: storage::Replica,
     pub counter: u64,
     pub through: Option<u64>,
     pub rejected: bool,
@@ -145,8 +145,11 @@ impl Carries {
         };
         let replica = record.replica;
         let (Some(id), Some(origin)) = (
-            ReplicaId::decode(replica.id),
-            ReplicaId::decode(replica.root),
+            ReplicaId::decode(storage::Replica {
+                id: replica.id,
+                key: replica.key,
+            }),
+            ReplicaId::bare(replica.root),
         ) else {
             taken.returned.extend(queued.drain(..));
             return Ok(taken);
@@ -226,7 +229,7 @@ impl Carries {
         let through = u64::try_from(ready).ok();
         let admitted = through.is_some_and(|through| through >= counter);
         self.answers.push(CarriedAnswer {
-            replica: author,
+            replica: sent.replica.writer(),
             counter,
             through,
             rejected: admitted && matches!(outcome.as_str(), "rejected" | "limitExceeded"),
@@ -237,7 +240,7 @@ impl Carries {
     fn returned(&mut self, records: &[Carry]) {
         self.answers
             .extend(records.iter().map(|record| CarriedAnswer {
-                replica: record.replica.id,
+                replica: record.replica.writer(),
                 counter: record.push.counter,
                 through: None,
                 rejected: false,

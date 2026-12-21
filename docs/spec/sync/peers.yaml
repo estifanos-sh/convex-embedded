@@ -1645,8 +1645,9 @@ Checked:
     (Ranked). Each of these is a proof against the frame's chain that needs no one's word: a
     reference that is not its named held header's own; two headers of one room author at one turn,
     or one and the author's next whose stated chain the first does not continue (Forked); a body
-    inserting a row under an id prefix not its header writer's (fields/ids.yaml, Prefix); and a
-    header that refutes itself, a depth past 2^62, more than two references, a reference to its own
+    inserting a row under an id prefix not its header writer's (fields/ids.yaml, Prefix); a header
+    naming a record whose writer is not the one its commitment derives under its author's key
+    (fields/ids.yaml, Owner), which the deployment refuses too; and a header that refutes itself, a depth past 2^62, more than two references, a reference to its own
     author other than the previous turn's, a reference of a later era than its own, a header stating
     its record is not whole over a body that writes a collaborative field or a count, or an era the
     audience log refutes at the frame's anchor where that log's chain digest there is the header's (`lie_convicts`, `malformed_convicts`, `unwhole_convicts`, `honest_count_unrefuted`); a digest

@@ -2,7 +2,7 @@ import { v } from "convex/values";
 
 import { peerRefused } from "../lib/error";
 import { Published } from "../lib/published";
-import { Writer } from "../sequence/writer";
+import { ReplicaName } from "./replicaname";
 import { Replicas } from "./sequenced/replicas";
 import { Keyrings } from "./keyring";
 import { homeValidator, listedValidator } from "./listed";
@@ -31,7 +31,7 @@ export const write = mutation({
   handler: async (ctx, { principal, user, key, relay, replica, published }) => {
     const name = Published.decode(new Uint8Array(published));
     if (name === undefined) throw peerRefused("A device's public is no public layout.");
-    const writer = Writer.replica(replica).hex;
+    const writer = ReplicaName.held(replica).writer.hex;
     const retiredWriter = await ctx.db
       .query("retired")
       .withIndex("by_writer", (q) => q.eq("writer", writer))

@@ -59,6 +59,12 @@ impl Core {
         }
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/ids.yaml, Owner
+    #[cfg(feature = "counters")]
+    pub const fn miswrite(&mut self) {
+        self.peers.rooms.miswritten = Some([0x5a; 32]);
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/reclaim.yaml, Taken
     #[cfg(feature = "counters")]
     pub fn remint(&mut self) {

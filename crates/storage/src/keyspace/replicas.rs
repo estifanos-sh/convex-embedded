@@ -3,6 +3,7 @@
 use super::Keys;
 use super::table::Table;
 use crate::error::StorageError;
+use crate::store::views::replica::Replica;
 
 /// docs/spec/storage/durability.md, Marker; docs/spec/sync/reclaim.yaml, Fresh, Sealed
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -10,6 +11,8 @@ pub(crate) struct ReplicaRecord {
     pub(crate) id: [u8; 16],
     pub(crate) root: [u8; 16],
     pub(crate) marker: bool,
+    /// docs/spec/fields/ids.yaml, Owner
+    pub(crate) key: Option<[u8; 32]>,
     pub(crate) retired: Vec<Retired>,
 }
 
@@ -21,10 +24,38 @@ pub(crate) struct Retired {
     pub(crate) sealed: bool,
     pub(crate) draw: u64,
     pub(crate) from: u64,
+    /// docs/spec/fields/ids.yaml, Owner
+    pub(crate) key: Option<[u8; 32]>,
 }
 
-const HEAD: usize = 33;
-const RETIRED: usize = 41;
+const KEY: usize = 33;
+const HEAD: usize = 33 + KEY;
+const RETIRED: usize = 41 + KEY;
+
+fn key_write(out: &mut Vec<u8>, key: Option<&[u8; 32]>) {
+    out.push(u8::from(key.is_some()));
+    out.extend_from_slice(key.unwrap_or(&[0; 32]));
+}
+
+fn key_read(bytes: &[u8]) -> Result<Option<[u8; 32]>, StorageError> {
+    match (
+        bytes.first(),
+        <[u8; 32]>::try_from(bytes.get(1..KEY).unwrap_or_default()),
+    ) {
+        (Some(0), Ok(key)) if key == [0; 32] => Ok(None),
+        (Some(1), Ok(key)) => Ok(Some(key)),
+        _ => Err(ReplicaRecord::refused("holds an unknown key")),
+    }
+}
+
+impl Retired {
+    pub(crate) const fn replica(&self) -> Replica {
+        Replica {
+            id: self.id,
+            key: self.key,
+        }
+    }
+}
 
 impl ReplicaRecord {
     pub(crate) const fn new(id: [u8; 16], root: [u8; 16]) -> Self {
@@ -32,13 +63,21 @@ impl ReplicaRecord {
             id,
             root,
             marker: false,
+            key: None,
             retired: Vec::new(),
         }
     }
 
-    pub(crate) fn writer_of(&self, commit_seq: i64) -> [u8; 16] {
+    pub(crate) const fn replica(&self) -> Replica {
+        Replica {
+            id: self.id,
+            key: self.key,
+        }
+    }
+
+    pub(crate) fn writer_of(&self, commit_seq: i64) -> Replica {
         self.retired_of(commit_seq)
-            .map_or(self.id, |retired| retired.id)
+            .map_or_else(|| self.replica(), Retired::replica)
     }
 
     pub(crate) fn retired_of(&self, commit_seq: i64) -> Option<&Retired> {
@@ -52,12 +91,14 @@ impl ReplicaRecord {
         out.extend_from_slice(&self.id);
         out.extend_from_slice(&self.root);
         out.push(u8::from(self.marker));
+        key_write(&mut out, self.key.as_ref());
         for retired in &self.retired {
             out.extend_from_slice(&retired.id);
             out.extend_from_slice(&retired.through.to_be_bytes());
             out.push(u8::from(retired.sealed));
             out.extend_from_slice(&retired.draw.to_be_bytes());
             out.extend_from_slice(&retired.from.to_be_bytes());
+            key_write(&mut out, retired.key.as_ref());
         }
         out
     }
@@ -66,10 +107,11 @@ impl ReplicaRecord {
         let (Some(head), Some(rest)) = (bytes.get(..HEAD), bytes.get(HEAD..)) else {
             return Err(Self::refused(&format!("has invalid width {}", bytes.len())));
         };
-        let (Ok(id), Ok(root), Some(&marker)) = (
+        let (Ok(id), Ok(root), Some(&marker), Some(key)) = (
             <[u8; 16]>::try_from(head.get(..16).unwrap_or_default()),
             <[u8; 16]>::try_from(head.get(16..32).unwrap_or_default()),
             head.get(32),
+            head.get(33..),
         ) else {
             return Err(Self::refused(&format!("has invalid width {}", bytes.len())));
         };
@@ -79,6 +121,7 @@ impl ReplicaRecord {
         if marker > 1 {
             return Err(Self::refused("holds an unknown marker"));
         }
+        let key = key_read(key)?;
         let (entries, []) = rest.as_chunks::<RETIRED>() else {
             return Err(Self::refused(&format!("has invalid width {}", bytes.len())));
         };
@@ -102,12 +145,14 @@ impl ReplicaRecord {
                 sealed: sealed == 1,
                 draw: u64::from_be_bytes(draw),
                 from: u64::from_be_bytes(from),
+                key: key_read(entry.get(41..).unwrap_or_default())?,
             });
         }
         Ok(Self {
             id,
             root,
             marker: marker == 1,
+            key,
             retired,
         })
     }

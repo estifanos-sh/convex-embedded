@@ -100,6 +100,8 @@ pub struct Header {
     pub era: Era,
     pub body: [u8; 32],
     pub writer: [u8; 17],
+    /// docs/spec/fields/ids.yaml, Owner
+    pub commit: [u8; 32],
     pub counter: u64,
     pub chain: [u8; 32],
     /// docs/spec/sync/peers.yaml, Ranked, Superseded
@@ -151,6 +153,13 @@ impl Header {
         }
     }
 
+    /// docs/spec/fields/ids.yaml, Owner; docs/spec/sync/peers.yaml, Checked
+    #[must_use]
+    pub fn written(&self, key: &[u8; 32]) -> bool {
+        (self.writer == [0; 17] && self.counter == 0)
+            || crate::Writer::keyed(key, &self.commit).0 == self.writer
+    }
+
     /// docs/spec/sync/peers.yaml, Checked
     #[must_use]
     pub fn malformed(&self) -> bool {
@@ -173,6 +182,7 @@ impl Header {
         out.raw(&self.era.removals.to_le_bytes());
         out.raw(&self.body);
         out.raw(&self.writer);
+        out.raw(&self.commit);
         out.raw(&self.counter.to_le_bytes());
         out.raw(&self.chain);
         out.bool(self.whole);
@@ -202,6 +212,7 @@ impl Header {
         };
         let body = input.array()?;
         let writer = input.array()?;
+        let commit = input.array()?;
         let counter = u64::from_le_bytes(input.array()?);
         let chain = input.array()?;
         let whole = input.bool()?;
@@ -224,6 +235,7 @@ impl Header {
             era,
             body,
             writer,
+            commit,
             counter,
             chain,
             whole,
