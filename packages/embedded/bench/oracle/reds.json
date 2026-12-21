@@ -1696,5 +1696,224 @@
     ],
     "owner": "lost-rejected (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "a page created while an in-place sign-in waits for its provider's admission (docs/spec/runtime/kernel.yaml, Gated) is answered EMBEDDED_CLOSED at its app's relaunch and never runs: a gated mutation is laid in no outbox, for its stand names a provider the relaunch does not keep and no rule says which identity runs it after one (held for after the beta)"
+  },
+  {
+    "side": "oracle",
+    "class": "kept | device # no longer holds a rejected revision of page # its store alone held",
+    "steps": [
+      {
+        "op": "trashes",
+        "at": 0,
+        "open": true
+      },
+      {
+        "op": "trashes",
+        "at": 1,
+        "open": true
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "trash",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "purge",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "restore",
+        "at": 1,
+        "page": 1
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "corrupt",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "durable (A5 slice 1, T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a refused purge settled as a rejected revision only the device's store holds; the engine read as corrupt empties the store with no keep, and no commit carried the revision to the kept file, so the reopened store holds none (docs/spec/storage/outbox.md, Kept; Sol's A5). The empty act's unreadable layout loses it alike"
+  },
+  {
+    "side": "oracle",
+    "class": "kept | device # no longer holds a pin of page # its store alone held",
+    "steps": [
+      {
+        "op": "pin",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "corrupt",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "durable (A5 slice 1, T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a pin, a row of the local pins table only the device's store holds; the engine read as corrupt empties the store with no keep, and no commit carried the row to the kept file, so the reopened store holds none (docs/spec/storage/outbox.md, Kept; Sol's A5). The empty act's unreadable layout loses it alike"
+  },
+  {
+    "side": "oracle",
+    "class": "landed | device # out of the deployment's reach shows an outline of page # listing other blocks than its blocks page",
+    "steps": [
+      {
+        "op": "remove",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "entropy": 11,
+    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a co-member's blocks:remove reaching device 1 out of the deployment's reach by its room frame: one release lists the removed block in its blocks page beside an outline without it, one transition at two versions (docs/spec/queries/watches.yaml, Late, Landed); the offline face of the listed landed tear"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # pages:visit: EMBEDDED_HOSTED_INDETERMINATE The deployment's function did not return a definitive result before its session ended.",
+    "steps": [
+      {
+        "op": "visit",
+        "at": 1
+      },
+      {
+        "op": "corrupt",
+        "at": 1
+      }
+    ],
+    "entropy": 27,
+    "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a pages:visit, a call the deployment decides, in flight as the engine reads corrupt and the core reopens the store in place is answered indeterminate, where the client's operations and Convex session carry over and the call goes again under its request id (docs/spec/runtime/kernel.yaml, Reopened; Principle 5); after an earlier empty the same call is refused EMBEDDED_STORE_ENDED ([empty 1, visit 1, corrupt 1])"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # pages:visit: EMBEDDED_STORE_ENDED the store instance ended after a durable sync failed or a store job panicked; reopen it",
+    "steps": [
+      {
+        "op": "empty",
+        "at": 1
+      },
+      {
+        "op": "visit",
+        "at": 1
+      },
+      {
+        "op": "corrupt",
+        "at": 1
+      }
+    ],
+    "entropy": 27,
+    "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a pages:visit made after an emptying relaunch, in flight as the engine reads corrupt and the core reopens the store in place, is refused EMBEDDED_STORE_ENDED, a refusal Reopened gives only calls made once the instance ended (docs/spec/runtime/kernel.yaml, Reopened; Principle 5)"
+  },
+  {
+    "side": "oracle",
+    "class": "kept | device # no longer holds a rejected revision of a block of page # its store alone held",
+    "steps": [
+      {
+        "op": "approve",
+        "at": 2
+      },
+      {
+        "op": "sample",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "open",
+        "at": 2,
+        "page": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 2,
+        "online": false
+      },
+      {
+        "op": "type",
+        "at": 2,
+        "block": 2
+      },
+      {
+        "op": "close",
+        "at": 2,
+        "page": 1
+      },
+      {
+        "op": "remove",
+        "at": 0,
+        "block": 2
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "corrupt",
+        "at": 2
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "durable (A5 slice 1, T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "Alice's second device's offline keystroke into a block her first removed settles as a rejected revision of the block, its page's newest (rev:newest), which only the device's store holds; the engine read as corrupt empties the store with no keep and no commit carried it, so the reopened store holds none (docs/spec/storage/outbox.md, Kept; Sol's A5). The empty act loses it alike. The views close before the removal lands, so the listed landed tear does not end the history first"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no account key of this device of audience spaces.#",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 0,
+        "other": true
+      },
+      {
+        "op": "retype",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 72,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "Alice's device signed in to Bob's account in place, its store still in Alice's partition until the identity read answers (docs/spec/sync/auth/switch.yaml, PartitionedLane), refuses a keystroke into the room's block for want of the device's account key (Principle 5); red on peer-faults alike, not of the corrupt act"
   }
 ]

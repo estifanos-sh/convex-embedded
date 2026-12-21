@@ -337,11 +337,40 @@ impl World {
                         })
                     });
             }
-            if !busy {
+            if !busy && !self.reconnect()? {
                 return Ok(());
             }
         }
         Err(format!("the world never quieted in {rounds} rounds"))
+    }
+
+    /// Each device online that the deployment does not refuse and that holds no socket, its
+    /// clock moved to the wake it asked for and run: the reconnect backoff a wanted start waits
+    /// for, the one clock that runs while the network is up and the deployment unreachable
+    /// (docs/spec/runtime/kernel.yaml, Woken; Principle 3). Whether any woke.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a wake is a whole millisecond past one this clock handed the core"
+    )]
+    fn reconnect(&mut self) -> Result<bool, String> {
+        let mut asked = false;
+        for peer in &mut self.peers {
+            if !peer.online || peer.refused || peer.socket.is_some() {
+                continue;
+            }
+            let Some(at) = peer
+                .driven
+                .wake
+                .filter(|wake| *wake > f64::from(peer.driven.step))
+            else {
+                continue;
+            };
+            peer.driven.step = (at.ceil() as u32).saturating_sub(1);
+            peer.driven.drive(Vec::new())?;
+            asked = true;
+        }
+        Ok(asked)
     }
 
     /// Device `at`'s socket and host effects answered once: whether it asked for anything.

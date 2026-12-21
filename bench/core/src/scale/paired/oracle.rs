@@ -12,7 +12,7 @@
 //! stream's next, a link lost with what was in flight on it or ended idle at its dialer alone, a
 //! host `listen` that does not bind, the deployment's answers to the
 //! queries a commit moved, a network change, a dropped connection, the deployment refusing a
-//! device, a relaunch, a power cut, a marker write the host's file system refuses and the deployment's clock reaching its next scheduled job;
+//! device, a relaunch, a power cut, an engine read as corrupt, a marker write the host's file system refuses and the deployment's clock reaching its next scheduled job;
 //! beside the demo's own calls. No timer stands between them (Principle 3), so these are every
 //! order the product can take.
 //!
@@ -24,6 +24,10 @@
 //!   failed (Principle 5);
 //! - **agreed**: a page view, one release of one client, lists each block once, and the same
 //!   blocks in its outline and its blocks page; **landed**, so at the end of every core turn;
+//! - **kept**: once quiet, each device still holds every `rejected` revision of a page, the
+//!   rejected revision of a block its page showed newest unless a newer stands over it, and every
+//!   pin its store alone held at the last quiet, whatever emptied the store between
+//!   (docs/spec/storage/outbox.md, Kept);
 //! - **marked**: no host finds two writes of one slot's marker asked at once, each a write the
 //!   core asked before the last was answered, and no frame leaves a device while its host's last
 //!   marker write was refused (docs/spec/storage/durability.md, Marker);
@@ -85,10 +89,10 @@ const DEVICES: usize = 3;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 50 kinds, `reauth` as either account and `rewind` and `withhold` of
+/// One step. Per device: 52 kinds, `reauth` as either account and `rewind` and `withhold` of
 /// either kind, but none of an account's own (`space`, `role`, `invite`, `join`, `leave`, `expel`,
 /// `intrude`) on Alice's second; Alice's `sample` and her sample comment's `react`, `quiet`,
-/// `gather`, `elapse` and `launch`: 158 actions.
+/// `gather`, `elapse` and `launch`: 164 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -373,6 +377,18 @@ pub(super) enum Act {
     Idle {
         at: usize,
     },
+    /// Device `at`'s store's engine reads as corrupt, as bytes a checksum refuses: its core
+    /// empties the store with no keep and reopens it in place, its app still running
+    /// (docs/spec/storage/end.md, Corrupt; docs/spec/storage/outbox.md, Kept).
+    Corrupt {
+        at: usize,
+    },
+    /// `page` pinned or unpinned from its open view (`local/pins:toggle`): a row of a local table,
+    /// which only device `at`'s store holds (docs/spec/runtime/local.yaml, Device).
+    Pin {
+        at: usize,
+        page: usize,
+    },
     /// The deployment hands device `at` the commits that moved its queries.
     Moved {
         at: usize,
@@ -394,7 +410,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 55;
+    pub(super) const KINDS: usize = 57;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -454,13 +470,29 @@ impl Act {
             Self::Idle { .. } => 52,
             Self::Stop { .. } => 53,
             Self::Start { .. } => 54,
+            Self::Corrupt { .. } => 55,
+            Self::Pin { .. } => 56,
         }
     }
+}
+
+/// The `rejected` revisions of one page a device's store alone held at a quiet (**kept**).
+#[derive(Default)]
+struct Kept {
+    /// The page row's, by id (`rev:list`).
+    rows: BTreeSet<String>,
+    /// Its blocks' newest, by id and creation time, where the page's newest revision was one
+    /// (`rev:newest`): a block's revisions are read only through it.
+    block: Option<(String, f64)>,
 }
 
 /// What a call's success makes of the world, applied once it settles returned: a call refused or
 /// failed changes nothing.
 enum Then {
+    /// A pin toggled on `page`: its answer whether the page is pinned now.
+    Pinned {
+        page: usize,
+    },
     /// A call naming a row no keyring seating the device roots: refused `EMBEDDED_UNHELD`
     /// (docs/spec/fields/sealed.yaml, Looked).
     Foreign,
@@ -719,6 +751,10 @@ pub(super) struct Rooms {
     orphaned: usize,
     /// The purges devices ran since the last quiet, each `(device, page)`.
     archived: Vec<(usize, usize)>,
+    /// What only each device's store holds, read at the last quiet: the `rejected` revisions of
+    /// each page, and the pages it pinned (**kept**).
+    kept: [BTreeMap<usize, Kept>; DEVICES],
+    pins: [BTreeSet<usize>; DEVICES],
     /// The keystrokes typing a `z` made since the last quiet, each `(device, block)`, and those
     /// of them made before their device's app closed, with no rewrite of the block since: the
     /// outbox sends each again, so once quiet the deployment's text holds a `z` or the device's
@@ -809,6 +845,8 @@ impl Rooms {
             joining: Vec::new(),
             orphaned: 0,
             archived: Vec::new(),
+            kept: Default::default(),
+            pins: Default::default(),
             typed: Vec::new(),
             closed: Vec::new(),
             trashes: Default::default(),
@@ -1267,6 +1305,15 @@ impl Rooms {
             Then::Remove { block } => {
                 if let Some(made) = self.blocks.get_mut(block) {
                     made.removed = true;
+                }
+            }
+            Then::Pinned { page } => {
+                if let (Some(pins), Value::Boolean(pinned)) = (self.pins.get_mut(at), value) {
+                    if pinned {
+                        pins.insert(page);
+                    } else {
+                        pins.remove(&page);
+                    }
                 }
             }
             Then::Role { role } => {
@@ -1927,6 +1974,7 @@ impl Rooms {
             Act::Reauth { at, .. } => Some((at, "reauth")),
             Act::Relaunch { at } => Some((at, "relaunch")),
             Act::Empty { at } => Some((at, "emptied")),
+            Act::Corrupt { at } => Some((at, "corrupt")),
             Act::Backup { at } => Some((at, "backup")),
             Act::Rewind { at, .. } => Some((at, "rewound")),
             Act::Crash { at } => Some((at, "crash")),
@@ -2370,6 +2418,9 @@ impl Rooms {
                 self.world.socket.stalled.insert(peer.session);
             }
             Act::Reauth { at, other } => {
+                // Another account's sign-in stands in its own partition, whose local rows and
+                // revisions are its own.
+                self.forget(at);
                 let user = self
                     .world
                     .peers
@@ -2469,6 +2520,23 @@ impl Rooms {
                     .unbound += 1;
             }
             Act::Idle { at } => self.idle(at),
+            Act::Corrupt { at } => {
+                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                peer.driven.corrupted();
+                peer.driven.drive(Vec::new())?;
+            }
+            Act::Pin { at, page } => {
+                let Some(id) = self.named(at, page) else {
+                    return Ok(());
+                };
+                self.call(
+                    at,
+                    "local/pins:toggle",
+                    &object(&[("page", id)]),
+                    false,
+                    Then::Pinned { page },
+                )?;
+            }
             Act::Refuse { at, refused } => self.refuse(at, refused)?,
             Act::Gather => {
                 self.withheld = Default::default();
@@ -2533,6 +2601,9 @@ impl Rooms {
                     }
                 })?;
                 self.backed[at] |= backed;
+                if rewound {
+                    self.forget(at);
+                }
                 if rewound && self.locks[at] == Lock::Open {
                     self.locks[at] = Lock::Rewound;
                 }
@@ -2672,6 +2743,7 @@ impl Rooms {
                     }
                 }
                 self.quiet()?;
+                self.kept();
                 self.episodes = Default::default();
                 self.asked = Default::default();
                 for made in self
@@ -2717,6 +2789,129 @@ impl Rooms {
                         ended: "lost".to_owned(),
                     });
                 }
+            }
+        }
+    }
+
+    /// What device `at`'s store alone holds is read afresh at the next quiet: a rewind restored
+    /// an older store, and a reauth stands in another partition.
+    fn forget(&mut self, at: usize) {
+        if let (Some(kept), Some(pins)) = (self.kept.get_mut(at), self.pins.get_mut(at)) {
+            kept.clear();
+            pins.clear();
+        }
+    }
+
+    /// Each device, quiet, still holds what only its store held at the last quiet: every
+    /// `rejected` revision of a page it reaches and every pin it made, whatever emptied its store
+    /// between (**kept**, docs/spec/storage/outbox.md, Kept; Principle 5); then what it holds now
+    /// is read for the next.
+    fn kept(&mut self) {
+        for at in 0..DEVICES {
+            if self.stalled(at) || self.locks[at] != Lock::Open {
+                continue;
+            }
+            for page in 0..self.pages.len() {
+                let Some(id) = self
+                    .pages
+                    .get(page)
+                    .filter(|made| made.bin != Bin::Gone)
+                    .map(|made| made.id.clone())
+                else {
+                    continue;
+                };
+                let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", Value::Null)]);
+                let Ok(Some(listed)) = self.world.loaded(
+                    at,
+                    CallKind::Query,
+                    "rev:list",
+                    &object(&[("id", id), ("paginationOpts", opts)]),
+                ) else {
+                    continue;
+                };
+                let rows: BTreeSet<String> = match listed.get("page") {
+                    Some(Value::Array(revisions)) => revisions
+                        .iter()
+                        .filter(|revision| rejected(revision).is_some())
+                        .filter_map(|revision| revision.get("revId").and_then(Value::as_str))
+                        .map(str::to_owned)
+                        .collect(),
+                    _ => continue,
+                };
+                let Ok(Some(newest)) = self.world.loaded(
+                    at,
+                    CallKind::Query,
+                    "rev:newest",
+                    &object(&[("id", self.pages[page].id.clone())]),
+                ) else {
+                    continue;
+                };
+                let shown = newest
+                    .get("revId")
+                    .and_then(Value::as_str)
+                    .zip(match newest.get("createdAt") {
+                        Some(Value::Float64(created)) => Some(*created),
+                        _ => None,
+                    })
+                    .map(|(id, created)| (id.to_owned(), created));
+                let block = shown.clone().filter(|_| {
+                    rejected(&newest).is_some()
+                        && newest.get("table").and_then(Value::as_str) == Some("blocks")
+                });
+                let before = self.kept[at]
+                    .insert(
+                        page,
+                        Kept {
+                            rows: rows.clone(),
+                            block,
+                        },
+                    )
+                    .unwrap_or_default();
+                let lost: Vec<&String> = before.rows.difference(&rows).collect();
+                if !lost.is_empty() {
+                    self.failed.push((
+                        "kept",
+                        format!(
+                            "device {at} no longer holds a rejected revision of page {page} its store alone held\n  lost {lost:?}"
+                        ),
+                    ));
+                }
+                // A newer revision may stand over the block's, never an older one or none.
+                if let Some((id, created)) = before.block
+                    && shown
+                        .as_ref()
+                        .is_none_or(|(now, at)| *now != id && *at <= created)
+                {
+                    self.failed.push((
+                        "kept",
+                        format!(
+                            "device {at} no longer holds a rejected revision of a block of page {page} its store alone held\n  lost {id}, its newest {shown:?}"
+                        ),
+                    ));
+                }
+            }
+            self.pinned(at);
+        }
+    }
+
+    /// Each pin device `at` made, still held (**kept**).
+    fn pinned(&mut self, at: usize) {
+        for page in self.pins[at].clone() {
+            let Some(id) = self.pages.get(page).map(|made| made.id.clone()) else {
+                continue;
+            };
+            if let Ok(Some(Value::Boolean(false))) = self.world.loaded(
+                at,
+                CallKind::Query,
+                "local/pins:holds",
+                &object(&[("page", id)]),
+            ) {
+                self.failed.push((
+                    "kept",
+                    format!(
+                        "device {at} no longer holds a pin of page {page} its store alone held"
+                    ),
+                ));
             }
         }
     }
@@ -2951,6 +3146,7 @@ impl Rooms {
         if self.dialed(at).is_some() {
             choices.push((Act::Idle { at }, 1));
         }
+        choices.push((Act::Corrupt { at }, 1));
         choices
     }
 
@@ -2982,6 +3178,7 @@ impl Rooms {
                 continue;
             }
             offered.push((Act::Title { at, page }, 1));
+            offered.push((Act::Pin { at, page }, 1));
             offered.push((Act::Comment { at, page }, 1));
             if !made.pasted {
                 offered.push((Act::Paste { at, page }, 1));

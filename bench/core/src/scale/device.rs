@@ -80,6 +80,9 @@ pub(super) struct Driven {
     woken: mpsc::Receiver<()>,
     taken: u64,
     pub(super) step: u32,
+    /// The time the core's last reply asked to be woken at, if it asked (docs/spec/runtime/kernel.yaml,
+    /// Woken).
+    pub(super) wake: Option<f64>,
     call: u32,
     answers: Vec<(u32, CoreAnswer)>,
     /// The sockets the core asked for and the frames it sent, kept only for a gate that plays the
@@ -223,6 +226,13 @@ impl Driven {
     /// (docs/spec/storage/outbox.md, Recovery).
     pub(super) fn unlaid(&self) -> Result<(), String> {
         self.core.unlaid().map_err(|error| error.to_string())
+    }
+
+    /// The store's engine ended `Corrupt`, as bytes a checksum refuses end it: the core empties
+    /// the store with no keep and reopens it in place (docs/spec/storage/end.md, Corrupt;
+    /// docs/spec/storage/outbox.md, Kept).
+    pub(super) fn corrupted(&self) {
+        self.core.corrupted();
     }
 
     /// As [`Self::relaunch_between`], the core ended with no close, as a host's crash or a power
@@ -377,6 +387,7 @@ impl Driven {
             woken,
             taken: 0,
             step,
+            wake: None,
             call: 0,
             answers: Vec::new(),
             wire: Vec::new(),
@@ -483,6 +494,7 @@ impl Driven {
         let landed = &mut self.landed;
         let settles = &mut self.settles;
         let turns = &mut self.turns;
+        let wake = &mut self.wake;
         let mut publishing = false;
         let slots = &mut self.host.slots;
         let owed = &mut self.owed;
@@ -490,9 +502,11 @@ impl Driven {
         let (step, synced) = (self.step, self.taken);
         Reply::decode(reply, &mut |input| {
             let busy = input.bool()?;
-            if input.bool()? {
-                input.f64()?;
-            }
+            *wake = if input.bool()? {
+                Some(input.f64()?)
+            } else {
+                None
+            };
             while !input.rest().is_empty() {
                 match CoreEffect::decode(input)? {
                     CoreEffect::Settle { call, answer } => {
