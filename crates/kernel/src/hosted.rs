@@ -16,6 +16,13 @@ const LOST: &str = "Connection lost while action was in flight";
 /// docs/spec/mutations/online.yaml, Offline
 const RELAUNCHED: u32 = 0xC000_0000;
 
+/// docs/spec/runtime/kernel.yaml, Sessioned; docs/spec/storage/end.md, Corrupt
+#[derive(Clone, Copy)]
+enum Numbered {
+    Unsent(u32),
+    Sent(u32),
+}
+
 /// docs/spec/runtime/kernel.yaml, Mapped
 pub(crate) struct Asked {
     call: u32,
@@ -24,7 +31,7 @@ pub(crate) struct Asked {
     /// docs/spec/runtime/kernel.yaml, Mapped
     mapped: bool,
     /// docs/spec/runtime/kernel.yaml, Sessioned; docs/spec/storage/end.md, Corrupt
-    request: Option<(u32, bool)>,
+    request: Option<Numbered>,
     receipt: Option<(String, String)>,
     forward: Option<remote::Forward>,
     /// docs/spec/runtime/kernel.yaml, Sessioned
@@ -76,7 +83,11 @@ impl Asked {
     /// docs/spec/runtime/kernel.yaml, Sessioned
     pub(crate) fn numbered(self, request: u32, sent: bool) -> Self {
         Self {
-            request: Some((request, sent)),
+            request: Some(if sent {
+                Numbered::Sent(request)
+            } else {
+                Numbered::Unsent(request)
+            }),
             ..self
         }
     }
@@ -101,12 +112,13 @@ impl Asked {
     }
 
     pub(crate) fn request(&self) -> Option<u32> {
-        self.request.map(|(request, _)| request)
+        self.request
+            .map(|(Numbered::Unsent(request) | Numbered::Sent(request))| request)
     }
 
     /// docs/spec/storage/end.md, Corrupt
     fn sent(&self) -> bool {
-        self.request.is_some_and(|(_, sent)| sent)
+        matches!(self.request, Some(Numbered::Sent(_)))
     }
 
     pub(crate) fn receipt(&self) -> Option<&(String, String)> {
