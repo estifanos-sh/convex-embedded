@@ -665,6 +665,15 @@ struct Read {
     answers: Vec<PageAnswer>,
 }
 
+/// docs/spec/queries/pagination.yaml, Grown
+struct Halved {
+    answer: PageAnswer,
+    held: HeldPage,
+    split: bool,
+    count: f64,
+    subscriber: SubscriberId,
+}
+
 /// docs/spec/sync/remote.yaml, Positioned
 enum Then {
     Open {
@@ -880,6 +889,9 @@ pub(crate) struct RowsLane {
     opened: BTreeMap<QueryId, (String, String)>,
     /// docs/spec/sync/hosted.yaml, Printed
     rereads: BTreeMap<QueryId, Arc<str>>,
+    /// docs/spec/queries/pagination.yaml, Grown
+    parked: BTreeMap<u64, Halved>,
+    halved: u64,
     reprinted: BTreeMap<Arc<str>, Vec<String>>,
     /// docs/spec/sync/hosted.yaml, Printed
     printed: BTreeSet<Arc<str>>,
@@ -2148,6 +2160,7 @@ impl RowsLane {
     pub(crate) fn owing(&self, session: &Session) -> usize {
         usize::from(self.asking.is_some())
             + self.ahead.len()
+            + self.parked.len()
             + self.backlog.len()
             + self.pass.owed()
             + self.owed_reset.len()
@@ -2180,6 +2193,9 @@ impl RowsLane {
     pub(crate) fn clear(&mut self, session: &mut Session) {
         for watch in std::mem::take(&mut self.watches).into_values() {
             session.base.unsubscribe(watch.subscriber_id);
+        }
+        for parked in std::mem::take(&mut self.parked).into_values() {
+            session.base.unsubscribe(parked.subscriber);
         }
         self.tails.clear(session);
         self.retails.clear();
@@ -4291,8 +4307,11 @@ impl RowsLane {
         let _apply = storage::Phase::enter("rows: apply");
         let mut tick = RemoteTick::default();
         let mut pages = Vec::with_capacity(answers.len());
-        for (answer, mut held) in answers {
+        for (answer, held) in answers {
             let printed = split.is_none();
+            let Some((answer, mut held)) = self.unsplit(session, answer, held, !printed)? else {
+                continue;
+            };
             let page = match answer {
                 PageAnswer::Rows {
                     page_id, mut page, ..
@@ -4380,6 +4399,152 @@ impl RowsLane {
             )?;
         }
         Ok(tick)
+    }
+
+    /// docs/spec/queries/pagination.yaml, Grown
+    fn unsplit(
+        &mut self,
+        session: &mut Session,
+        answer: PageAnswer,
+        held: HeldPage,
+        split: bool,
+    ) -> RemoteResult<Option<(PageAnswer, HeldPage)>> {
+        let PageAnswer::Rows { page, .. } = &answer else {
+            return Ok(Some((answer, held)));
+        };
+        let Some(Value::Object(result)) = page.result.as_ref().map(|result| &result.skeleton)
+        else {
+            return Ok(Some((answer, held)));
+        };
+        let required = result.get("pageStatus") == Some(&Value::String("SplitRequired".into()))
+            && matches!(result.get("splitCursor"), None | Some(Value::Null));
+        let asked = match held.args() {
+            Value::Object(args) => match args.get(PAGINATION) {
+                Some(Value::Object(opts)) => match opts.get("numItems") {
+                    Some(Value::Float64(count)) => count.floor(),
+                    _ => 0.0,
+                },
+                _ => 0.0,
+            },
+            _ => 0.0,
+        };
+        if !required || asked < 2.0 {
+            return Ok(Some((answer, held)));
+        }
+        self.halve(session, answer, held, split, (asked / 2.0).floor())?;
+        Ok(None)
+    }
+
+    /// docs/spec/queries/pagination.yaml, Grown
+    fn halve(
+        &mut self,
+        session: &mut Session,
+        answer: PageAnswer,
+        held: HeldPage,
+        split: bool,
+        count: f64,
+    ) -> RemoteResult<()> {
+        let mut args = held.args().to_owned();
+        if let Value::Object(args) = &mut args
+            && let Some(Value::Object(opts)) = args.get(PAGINATION)
+        {
+            let mut opts = opts.clone();
+            opts.insert("numItems", Value::Float64(count));
+            opts.remove("endCursor");
+            args.insert(PAGINATION, Value::Object(opts));
+        }
+        let request = Open {
+            function: held.function().to_owned(),
+            args,
+            scoped: Vec::new(),
+        };
+        let (path, args) = request.read()?;
+        self.halved += 1;
+        let waiter = Waiter::Halve { open: self.halved };
+        let subscriber =
+            session.query_args(waiter, path.into_udf_path(), SyncClient::serialize(args))?;
+        self.parked.insert(
+            self.halved,
+            Halved {
+                answer,
+                held,
+                split,
+                count,
+                subscriber,
+            },
+        );
+        Ok(())
+    }
+
+    /// docs/spec/queries/pagination.yaml, Grown
+    pub(crate) fn halved(
+        &mut self,
+        session: &mut Session,
+        pulls: &mut PullLane,
+        result: &FunctionResult,
+        open: u64,
+    ) -> RemoteResult<RemoteTick> {
+        let Some(Halved {
+            mut answer,
+            held,
+            split,
+            count,
+            ..
+        }) = self.parked.remove(&open)
+        else {
+            session.ops.stale = session.ops.stale.saturating_add(1);
+            return Ok(RemoteTick::default());
+        };
+        let FunctionResult::Value(value) = result else {
+            let (refused, code, refusal, data) = read_failure(result)?;
+            let refused = PageAnswer::Refused {
+                page_id: answer.page_id().to_owned(),
+                refused,
+                code,
+                refusal,
+                data,
+                seam: None,
+            };
+            return self.apply(
+                session,
+                pulls,
+                vec![(refused, held)],
+                split.then(BTreeMap::new),
+            );
+        };
+        let read = PageAnswer::decode(value.shared(), String::new(), Value::Null)?;
+        let cursor = |answer: &PageAnswer| match answer {
+            PageAnswer::Rows { page, .. } => match page.result.as_ref().map(|r| &r.skeleton) {
+                Some(Value::Object(result)) => Some((
+                    result.get("continueCursor").cloned(),
+                    result.get("isDone") == Some(&Value::Boolean(true)),
+                )),
+                _ => None,
+            },
+            _ => None,
+        };
+        let whole = cursor(&answer).and_then(|(cursor, _)| cursor);
+        match cursor(&read) {
+            Some((Some(at @ Value::String(_)), false)) if Some(&at) != whole.as_ref() => {
+                if let PageAnswer::Rows { page, .. } = &mut answer
+                    && let Some(Value::Object(result)) =
+                        page.result.as_mut().map(|result| &mut result.skeleton)
+                {
+                    result.insert("splitCursor", at);
+                }
+            }
+            Some(_) if count >= 2.0 => {
+                self.halve(session, answer, held, split, (count / 2.0).floor())?;
+                return Ok(RemoteTick::default());
+            }
+            _ => {}
+        }
+        self.apply(
+            session,
+            pulls,
+            vec![(answer, held)],
+            split.then(BTreeMap::new),
+        )
     }
 
     /// docs/spec/sync/remote.yaml, Refusals

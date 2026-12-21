@@ -412,6 +412,14 @@ class Scan implements AsyncIterable<Doc> {
         : Scan.decode(options.endCursor);
     if (start === undefined || (options.endCursor && !end))
       throw new EmbeddedInvariantError("oracle store: a cursor this store did not write");
+    // docs/spec/queries/pagination.yaml, Single: Convex's journal refuses a query's second page.
+    if (!this.txn.writable) {
+      if (this.txn.paginated)
+        throw new Error(
+          "This query function ran multiple paginated queries. Convex only supports a single paginated query in each query function.",
+        );
+      this.txn.paginated = true;
+    }
     const ended = Scan.encode({ kind: "end" });
     if (start.kind === "end") return { page: [], isDone: true, continueCursor: ended };
     this.#after = start.kind === "after" ? start.key : undefined;
@@ -495,6 +503,8 @@ class Txn {
   readonly writes: Write[] = [];
   /** The documents the transaction read and wrote, by table, as {@link used} counts them. */
   readonly tabled: Tabled = { read: {}, written: {} };
+  /** docs/spec/queries/pagination.yaml, Single */
+  paginated = false;
   readonly used: Used = {
     documentsRead: 0,
     bytesRead: 0,

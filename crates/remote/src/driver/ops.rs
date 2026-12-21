@@ -26,6 +26,8 @@ pub(crate) enum Waiter {
     Open { open: u64 },
     /// docs/spec/fields/log.yaml, Seeded
     Seed { open: u32 },
+    /// docs/spec/queries/pagination.yaml, Grown
+    Halve { open: u64 },
     /// docs/spec/sync/remote.yaml, Tabled
     Upload,
     /// docs/spec/sync/remote.yaml, Tabled

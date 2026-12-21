@@ -14,7 +14,7 @@ import { Filter } from "../client/filter";
 import { ensureReplicatedIndex } from "../schema/define";
 import type { Capture } from "./capture";
 import { Range } from "./range";
-import type { Grown, Pass, Single } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Pass, Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Stand } from "../../../../docs/spec/sync/pages.yaml";
 import type { Deployment } from "../../../../docs/spec/mutations/replay.yaml";
 
@@ -62,13 +62,9 @@ interface Source {
 }
 
 type Target =
-  | { kind: "initial"; inner: HostedQuery; make: () => HostedQuery }
-  | { kind: "indexed"; inner: Query<GenericTableInfo>; make: () => Query<GenericTableInfo> }
-  | {
-      kind: "ordered";
-      inner: OrderedQuery<GenericTableInfo>;
-      make: () => OrderedQuery<GenericTableInfo>;
-    };
+  | { kind: "initial"; inner: HostedQuery }
+  | { kind: "indexed"; inner: Query<GenericTableInfo> }
+  | { kind: "ordered"; inner: OrderedQuery<GenericTableInfo> };
 
 export class ProjectedQuery implements HostedQuery {
   constructor(
@@ -86,24 +82,15 @@ export class ProjectedQuery implements HostedQuery {
 
   fullTableScan(): Query<GenericTableInfo> {
     if (this.target.kind !== "initial") this.invalidChain("fullTableScan");
-    const { inner, make } = this.target;
-    return this.next(
-      { kind: "indexed", inner: inner.fullTableScan(), make: () => make().fullTableScan() },
-      {},
-    );
+    return this.next({ kind: "indexed", inner: this.target.inner.fullTableScan() }, {});
   }
 
   withIndex(...args: Parameters<HostedQuery["withIndex"]>): Query<GenericTableInfo> {
     ensureReplicatedIndex(this.capture.placements, this.table, args[0]);
     if (this.target.kind !== "initial") this.invalidChain("withIndex", ...args);
-    const { make } = this.target;
     const range = this.capture.reads === undefined ? this.source.range : Range.record(args[1]);
     return this.next(
-      {
-        kind: "indexed",
-        inner: this.target.inner.withIndex(args[0], args[1]),
-        make: () => make().withIndex(args[0], args[1]),
-      },
+      { kind: "indexed", inner: this.target.inner.withIndex(args[0], args[1]) },
       { index: args[0], range },
     );
   }
@@ -113,50 +100,23 @@ export class ProjectedQuery implements HostedQuery {
   ): OrderedQuery<GenericTableInfo> {
     ensureReplicatedIndex(this.capture.placements, this.table, args[0]);
     if (this.target.kind !== "initial") this.invalidChain("withSearchIndex", ...args);
-    const { make } = this.target;
     return this.next(
-      {
-        kind: "ordered",
-        inner: this.target.inner.withSearchIndex(args[0], args[1]),
-        make: () => make().withSearchIndex(args[0], args[1]),
-      },
+      { kind: "ordered", inner: this.target.inner.withSearchIndex(args[0], args[1]) },
       {},
     );
   }
 
   order(order: "asc" | "desc"): OrderedQuery<GenericTableInfo> {
     if (this.target.kind === "ordered") this.invalidChain("order", order);
-    const { inner, make } = this.target;
-    return this.next(
-      { kind: "ordered", inner: inner.order(order), make: () => make().order(order) },
-      { order },
-    );
+    return this.next({ kind: "ordered", inner: this.target.inner.order(order) }, { order });
   }
 
   filter(predicate: Parameters<HostedQuery["filter"]>[0]): this {
-    const target = this.target;
-    if (target.kind === "initial") {
-      const { inner, make } = target;
-      this.target = {
-        kind: "initial",
-        inner: inner.filter(predicate),
-        make: () => make().filter(predicate),
-      };
-    } else if (target.kind === "indexed") {
-      const { inner, make } = target;
-      this.target = {
-        kind: "indexed",
-        inner: inner.filter(predicate),
-        make: () => make().filter(predicate),
-      };
-    } else {
-      const { inner, make } = target;
-      this.target = {
-        kind: "ordered",
-        inner: inner.filter(predicate),
-        make: () => make().filter(predicate),
-      };
-    }
+    if (this.target.kind === "initial")
+      this.target = { kind: "initial", inner: this.target.inner.filter(predicate) };
+    else if (this.target.kind === "indexed")
+      this.target = { kind: "indexed", inner: this.target.inner.filter(predicate) };
+    else this.target = { kind: "ordered", inner: this.target.inner.filter(predicate) };
     const encoded = Filter.encode(predicate);
     const expression = Expression.decode(encoded);
     const test = (row: GenericDocument): boolean => {
@@ -190,25 +150,6 @@ export class ProjectedQuery implements HostedQuery {
         fields,
         rows: page.page.flatMap(({ _id }) => (typeof _id === "string" ? [_id] : [])),
       });
-    /** {@link Grown} */
-    const half = Math.floor(page.page.length / 2);
-    if (fields !== undefined && half > 0) {
-      const { make } = this.target;
-      const { cursor } = options;
-      this.capture.halve = async () => {
-        const first = await this.capture.turn.after(
-          async () => await this.capture.counted(() => make().paginate({ cursor, numItems: half })),
-        );
-        if (first.isDone) return undefined;
-        this.capture.minted.push({
-          cursor: first.continueCursor,
-          table: this.table,
-          fields,
-          rows: first.page.flatMap(({ _id }) => (typeof _id === "string" ? [_id] : [])),
-        });
-        return first.continueCursor;
-      };
-    }
     return { ...page, page: await this.capture.projectRows(this.table, page.page, this.#met) };
   }
 

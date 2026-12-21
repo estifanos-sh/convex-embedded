@@ -203,7 +203,6 @@ export class Answer {
     returned: ReadonlySet<QueryRow>,
     minted: readonly Minted[],
     ask: Ask,
-    halve: () => Promise<string | undefined>,
   ): Promise<{ answered: Answered; bytes: number }> {
     const crossed = refusal(value);
     if (crossed !== undefined) throw crossed;
@@ -233,16 +232,23 @@ export class Answer {
     if (!sized.over) return { answered: sized.answered, bytes: sized.bytes };
     /** {@link Grown} */
     const own = DocumentSize.value(value);
-    const split = own > LIMITS.functionResultBytes ? undefined : await halve();
-    if (split === undefined) return await sized.refuse(Math.max(own, sized.bytes));
-    const { continueCursor } = record(value) ?? {};
+    const page = record(value);
+    const items = Array.isArray(page?.page) ? page.page.length : 0;
+    if (own > LIMITS.functionResultBytes || items < 2 || typeof page?.continueCursor !== "string")
+      return await sized.refuse(Math.max(own, sized.bytes));
+    const splitCursor = typeof page.splitCursor === "string" ? page.splitCursor : null;
     return await this.read(
-      { page: [], isDone: false, continueCursor, splitCursor: split, pageStatus: "SplitRequired" },
+      {
+        page: [],
+        isDone: false,
+        continueCursor: page.continueCursor,
+        splitCursor,
+        pageStatus: "SplitRequired",
+      },
       [],
       new Set(),
       minted,
       ask,
-      async () => undefined,
     );
   }
 

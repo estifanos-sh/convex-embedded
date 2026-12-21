@@ -2146,6 +2146,12 @@ impl RemoteDriver {
             Waiter::Seed { open } => {
                 self.pulls.feeds.opened(&mut self.session, open, result)?;
             }
+            Waiter::Halve { open } => {
+                tick.merge(
+                    self.rows
+                        .halved(&mut self.session, &mut self.pulls, &result, open)?,
+                );
+            }
             Waiter::Lookup { call, count } => self.looked(call, count, &result, tick)?,
             Waiter::Upload => {
                 let next = !self.replay.fenced();

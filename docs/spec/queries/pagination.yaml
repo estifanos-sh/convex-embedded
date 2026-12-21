@@ -223,11 +223,14 @@ Grown:
     (Split), and a single run whose handler returns more than Convex's return limit is refused as
     Convex refuses it. The read's answer, the rows' capabilities, fingerprints and parts beside
     the handler's value, is sized as Convex sizes a return (`getConvexSize`) as it is sent; where
-    the value fits and the answer does not, the protocol's overhead never refuses it: the open
-    answers `SplitRequired` with the `splitCursor` a second `paginate` of its range at half its
-    count mints, run only then, and the hook splits it (Split). Only a value past the limit, or a
-    single row whose answer alone is, is refused `limitExceeded`.
-  from: [Pin, principles.Convex, principles.OnePath, runtime/limits/transactions.Line]
+    the value fits and the answer does not, the protocol's overhead never refuses it: the read,
+    one `paginate` (Single), answers `SplitRequired` with its page's own `splitCursor`, else with
+    none, and the device, holding that answer, reads the page's range once more at half its
+    count with no journal and no `endCursor`, a top-level read of its own whose `continueCursor`
+    it answers as the `splitCursor`, halving again while that read reaches the range's end; the
+    hook splits the page there (Split) and reads each half whole. Only a value past the limit, or
+    a page of one row whose answer is, is refused `limitExceeded`.
+  from: [Pin, Single, principles.Convex, principles.OnePath, runtime/limits/transactions.Line]
 
 Asked:
   rule: >-
