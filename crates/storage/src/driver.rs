@@ -675,6 +675,22 @@ impl Driver {
         self.due.swap(0, Ordering::AcqRel)
     }
 
+    /// docs/spec/storage/maintenance.md, Called, Unit
+    pub(crate) fn called(&self) -> Result<bool, StorageError> {
+        let folds = self
+            .engine
+            .maintenance()
+            .called()
+            .map_err(|error| self.failed(error))?;
+        Ok(folds || self.outbox.lock().compacts())
+    }
+
+    /// docs/spec/storage/outbox.md, Compact; docs/spec/storage/maintenance.md, Called
+    pub(crate) fn share(&self) -> Result<bool, StorageError> {
+        self.live()?;
+        self.outbox.lock().share(lsm::STEP as u64)
+    }
+
     pub(crate) fn owed(&self) -> u64 {
         self.due.load(Ordering::Acquire)
     }

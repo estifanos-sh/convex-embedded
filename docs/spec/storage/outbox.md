@@ -478,7 +478,8 @@ coded (Coded), after the bases it stands on (Base) and before its framing, renam
 other live bases, and the kept index, as the other file's region under the next
 epoch, past every epoch a header read names, a piece at a time, header last (its two copies in one write), then its own frames after them: at most about twice the live
 calls and the reserve, each byte copied a constant number of times. A compaction runs in
-shares, one before each append once it is due, never whole inside one: its work (the read below,
+shares, one before each append once it is due and one each idle wake that finds no other work
+called (storage/maintenance.md, Called), never whole inside one: its work (the read below,
 when the rows are not held, and the live bytes it copies) is spread over the live bytes appended
 while it runs, as a sort's over the memtable's room (storage/segments.md, Sorted), each share at
 least one frame, and the frames appended to the current file after it began are copied after the

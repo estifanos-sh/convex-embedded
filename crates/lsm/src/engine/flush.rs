@@ -61,12 +61,16 @@ impl Engine {
     }
 
     /// docs/spec/storage/maintenance.md, Called
+    pub(crate) fn idles(state: &State) -> bool {
+        state.stage == Stage::Open
+            && state.frozen.is_none()
+            && !state.live.is_empty()
+            && !state.log.draining()
+    }
+
+    /// docs/spec/storage/maintenance.md, Called
     pub(crate) fn idled(&self, state: &mut State) -> Result<bool, Error> {
-        if state.stage != Stage::Open
-            || state.frozen.is_some()
-            || state.live.is_empty()
-            || state.log.draining()
-        {
+        if !Self::idles(state) {
             return Ok(false);
         }
         let segments = state.manifest.segments.clone();

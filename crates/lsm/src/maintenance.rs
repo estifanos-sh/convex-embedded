@@ -112,6 +112,11 @@ impl<'e> Maintenance<'e> {
         }
     }
 
+    /// docs/spec/storage/maintenance.md, Called, Unit
+    pub fn called(&self) -> Result<bool, Error> {
+        Ok(Engine::idles(&*self.engine.state()?))
+    }
+
     /// docs/spec/storage/lsm.yaml, Woken
     pub fn wake(&self, wake: Wake) -> Result<Next, Error> {
         let mut state = self.engine.state()?;

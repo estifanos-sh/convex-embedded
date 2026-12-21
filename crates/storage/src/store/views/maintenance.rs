@@ -167,13 +167,15 @@ impl Maintenance<'_> {
         })
     }
 
-    /// docs/spec/storage/maintenance.md, Unit
+    /// docs/spec/storage/maintenance.md, Unit, Called
     pub fn idle(&self) -> Result<bool, StorageError> {
-        let frames = self.store.driver.wake(lsm::Wake::Idle)?.unwrap_or(0);
+        let driver = &self.store.driver;
+        let frames = driver.wake(lsm::Wake::Idle)?.unwrap_or(0);
         if frames == 0 {
-            return Ok(false);
+            return driver.share();
         }
-        self.step(frames).map(|step| step.owes())
+        let owes = self.step(frames)?.owes();
+        Ok(owes || driver.called()?)
     }
 
     /// docs/spec/storage/maintenance.md, Fenced

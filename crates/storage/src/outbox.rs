@@ -4162,6 +4162,28 @@ impl Outbox {
         }
     }
 
+    /// docs/spec/storage/outbox.md, Compact; docs/spec/storage/maintenance.md, Called
+    pub(crate) fn compacts(&self) -> bool {
+        if self.end == 0 || self.other.left() || self.naming.is_some() || self.draining() {
+            return false;
+        }
+        match &self.compaction {
+            Compaction::Idle => self.compacting() && !self.unkept(),
+            Compaction::Rows(_) | Compaction::Region(_) => true,
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Compact; docs/spec/storage/maintenance.md, Called
+    pub(crate) fn share(&mut self, bytes: u64) -> Result<bool, StorageError> {
+        if !self.compacts() {
+            return Ok(false);
+        }
+        self.opened()?;
+        self.compaction.credit(bytes);
+        self.tidy()?;
+        Ok(self.compacts())
+    }
+
     /// docs/spec/storage/outbox.md, Compact
     fn compacting(&self) -> bool {
         self.index.due(self.end)
