@@ -139,6 +139,13 @@ impl Socket {
         ])
     }
 
+    /// The runs of the core's subscriptions of `kind` so far as the socket counts them, each
+    /// count by its name.
+    pub(super) fn pulls(&mut self, kind: &str) -> Result<serde_json::Value, String> {
+        let answer = self.line(r#"{"pulls":true}"#)?;
+        Ok(answer["pulls"][kind].clone())
+    }
+
     /// The bytes of the values the deployment handed session `seat` so far, by the request's kind
     /// (an `embedded:pull`'s) or the function's path.
     pub(super) fn handed(&mut self, seat: u32) -> Result<BTreeMap<String, u64>, String> {

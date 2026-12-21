@@ -51,8 +51,8 @@
  * settle}]}`, {@link Socket.pushes}); `{"settles": true}` each scheduled job run, its calls and
  * documents (`{"frames": [], "settles": [{name, calls, components, reads, read, written,
  * tabled}]}`); `{"pulls": true}` each query's runs
- * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, gets, read,
- * components, invalidated, diverged}}, "handed": {seat: {kind: bytes}}}`, `diverged` the runs that
+ * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, most, failed, gets,
+ * read, components, invalidated, diverged}}, "handed": {seat: {kind: bytes}}}`, `diverged` the runs that
  * answered it, `handed` the bytes of the values each seated session was handed);
  * `{"rows": table}` the documents the table holds (`{"frames": [], "rows": [doc]}`);
  * `{"written": true}` the bytes every
@@ -342,12 +342,14 @@ class Socket {
   /** Each scheduled job run, in commit order, with what it spent. */
   readonly settles: Ran[] = [];
   /** Each pull kind's runs, the index ranges and point reads they spent and their component
-   * calls. */
+   * calls, the most index ranges one run spent and the runs that failed. */
   readonly pulls = new Map<
     string,
     {
       runs: number;
       ranges: number;
+      most: number;
+      failed: number;
       gets: number;
       read: number;
       components: number;
@@ -464,6 +466,7 @@ class Socket {
       this.#store.overlap(query.read.reads, this.#store.since(query.read.at)).length > 0;
     const at = this.#store.now;
     let diverged = false;
+    let failed = false;
     try {
       const value = convexToJson(
         Registry.value(await this.#registry.query(query.udfPath, query.args)),
@@ -476,6 +479,7 @@ class Socket {
       return { type: "QueryUpdated", value, logLines: [] };
     } catch (error) {
       const data: unknown = Reflect.get(Object(error), "data");
+      failed = true;
       query.value = `error:${String(error)}`;
       query.read = undefined;
       return {
@@ -488,6 +492,8 @@ class Socket {
       const held = this.pulls.get(kind) ?? {
         runs: 0,
         ranges: 0,
+        most: 0,
+        failed: 0,
         gets: 0,
         read: 0,
         components: 0,
@@ -495,6 +501,8 @@ class Socket {
         diverged: 0,
       };
       held.runs += 1;
+      held.most = Math.max(held.most, this.#store.counted.ranges - before.ranges);
+      if (failed) held.failed += 1;
       for (const calls of Object.values(this.#components(called))) held.components += calls;
       if (invalidated) held.invalidated += 1;
       if (diverged) held.diverged += 1;

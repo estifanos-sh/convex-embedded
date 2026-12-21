@@ -123,100 +123,111 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
-          fields: Array<{
-            cap?: string;
-            entry?: { counter: number; nonce: string };
-            field: string;
-            kind: any;
-            members?: Array<string>;
-            upTo?: bigint;
-            value: any;
-            version?: { counter: number; nonce: string };
-          }>;
           identity?: string;
+          rows: Array<
+            Array<{
+              cap?: string;
+              entry?: { counter: number; nonce: string };
+              field: string;
+              kind: any;
+              members?: Array<string>;
+              upTo?: bigint;
+              value: any;
+              version?: { counter: number; nonce: string };
+            }>
+          >;
           writer?: string;
         },
-        Array<
-          | { kind: "unstarted" }
-          | {
-              adopted: boolean;
-              chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
-              control: { counter: number; nonce: string };
-              directory?: ArrayBuffer;
-              kind: "started";
-              maps: Array<ArrayBuffer>;
-              members?: Array<{
-                folded?: number;
-                index?: number;
-                next?: {
-                  from: number;
-                  index?: number;
-                  ready?: number;
+        {
+          costliest: {
+            bytesRead: number;
+            databaseQueries: number;
+            documentsRead: number;
+          };
+          rows: Array<
+            Array<
+              | { kind: "unstarted" }
+              | {
+                  adopted: boolean;
+                  chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
+                  control: { counter: number; nonce: string };
+                  directory?: ArrayBuffer;
+                  kind: "started";
+                  maps: Array<ArrayBuffer>;
+                  members?: Array<{
+                    folded?: number;
+                    index?: number;
+                    next?: {
+                      from: number;
+                      index?: number;
+                      ready?: number;
+                      status: null | { counter: number; through?: number };
+                      writer: string;
+                    };
+                    ready?: number;
+                    sealed?: true;
+                    status: null | { counter: number; through?: number };
+                    writer: string;
+                  }>;
+                  nested: Array<{
+                    address: Array<string>;
+                    directory?: ArrayBuffer;
+                    docs?: Array<{ chunk: ArrayBuffer; inc: number }>;
+                    maps?: Array<ArrayBuffer>;
+                    router: ArrayBuffer;
+                  }>;
+                  own?: number;
+                  raw?: any;
+                  retired?: number;
+                  router: ArrayBuffer;
+                  row: {
+                    digest: string;
+                    version?: { counter: number; nonce: string };
+                  };
+                  seed: string;
+                  seeded?: { counter: number; nonce: string };
                   status: null | { counter: number; through?: number };
-                  writer: string;
-                };
-                ready?: number;
-                sealed?: true;
-                status: null | { counter: number; through?: number };
-                writer: string;
-              }>;
-              nested: Array<{
-                address: Array<string>;
-                directory?: ArrayBuffer;
-                docs?: Array<{ chunk: ArrayBuffer; inc: number }>;
-                maps?: Array<ArrayBuffer>;
-                router: ArrayBuffer;
-              }>;
-              own?: number;
-              raw?: any;
-              retired?: number;
-              router: ArrayBuffer;
-              row: {
-                digest: string;
-                version?: { counter: number; nonce: string };
-              };
-              seed: string;
-              seeded?: { counter: number; nonce: string };
-              status: null | { counter: number; through?: number };
-            }
-          | {
-              control: { counter: number; nonce: string };
-              folds: Array<{
-                counter: number;
-                next: number;
-                nonce: string;
-                records: ArrayBuffer;
-              }>;
-              kind: "followed";
-              members?: Array<{
-                folded?: number;
-                index?: number;
-                next?: {
-                  from: number;
-                  index?: number;
-                  ready?: number;
+                }
+              | {
+                  control: { counter: number; nonce: string };
+                  folds: Array<{
+                    counter: number;
+                    next: number;
+                    nonce: string;
+                    records: ArrayBuffer;
+                  }>;
+                  kind: "followed";
+                  members?: Array<{
+                    folded?: number;
+                    index?: number;
+                    next?: {
+                      from: number;
+                      index?: number;
+                      ready?: number;
+                      status: null | { counter: number; through?: number };
+                      writer: string;
+                    };
+                    ready?: number;
+                    sealed?: true;
+                    status: null | { counter: number; through?: number };
+                    writer: string;
+                  }>;
+                  own?: number;
+                  row: {
+                    digest: string;
+                    version?: { counter: number; nonce: string };
+                  };
+                  seed: string;
+                  seeded?: { counter: number; nonce: string };
                   status: null | { counter: number; through?: number };
-                  writer: string;
-                };
-                ready?: number;
-                sealed?: true;
-                status: null | { counter: number; through?: number };
-                writer: string;
-              }>;
-              own?: number;
-              row: {
-                digest: string;
-                version?: { counter: number; nonce: string };
-              };
-              seed: string;
-              seeded?: { counter: number; nonce: string };
-              status: null | { counter: number; through?: number };
-            }
-          | {
-              kind: "refused";
-              refusal: "capabilityMissing" | "capabilityForeign";
-            }
-        >,
+                }
+              | {
+                  kind: "refused";
+                  refusal: "capabilityMissing" | "capabilityForeign";
+                }
+            >
+          >;
+        },
         Name
       >;
       hosted: FunctionReference<
@@ -2144,6 +2155,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           replay?: { createdAt: number; mutationId: string };
           revId?: string;
           rowId: string;
+          scope?: string;
           table: string;
           value?: any;
         },
@@ -2294,6 +2306,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           replay?: { createdAt: number; mutationId: string };
           revId?: string;
           rowId: string;
+          scope?: string;
           table: string;
           value?: any;
         },
@@ -2314,6 +2327,30 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           table: string;
           value?: any;
         },
+        Name
+      >;
+      scoped: FunctionReference<
+        "query",
+        "internal",
+        { disclose?: boolean; scope: string; table: string },
+        {
+          code?:
+            | "EMBEDDED_REJECTED"
+            | "EMBEDDED_INADMISSIBLE"
+            | "EMBEDDED_REPLAY_RECLAIMED";
+          createdAt: number;
+          data?: any;
+          deleted: boolean;
+          mutationId: string;
+          origin: "savepoint" | "rejected" | "displaced" | "delete";
+          parentRevId?: string;
+          revId: string;
+          row?: { fields: any; id: string };
+          rowId: string;
+          status: "active" | "retained";
+          table: string;
+          value?: any;
+        } | null,
         Name
       >;
     };

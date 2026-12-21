@@ -161,6 +161,7 @@ export interface TableDef {
   readers?: ReadersDef;
   keyed?: KeyedDef;
   audience?: AudienceDef;
+  scope?: string;
   document?: string;
   indexes: IndexDef[];
   searchIndexes?: string[];
@@ -1148,6 +1149,11 @@ function writeTableDef(out: Writer, value: TableDef): void {
   else {
     out.byte(1);
     writeAudienceDef(out, value.audience);
+  }
+  if (value.scope === undefined || value.scope === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.str(value.scope);
   }
   if (value.document === undefined || value.document === null) out.byte(0);
   else {

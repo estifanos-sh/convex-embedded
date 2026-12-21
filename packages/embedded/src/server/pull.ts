@@ -4,6 +4,7 @@ import {
   type GenericDataModel,
   type GenericQueryCtx,
   type RegisteredQuery,
+  type FunctionArgs,
 } from "convex/server";
 
 import {
@@ -20,6 +21,8 @@ import { homeValidator, listedValidator } from "../component/listed";
 import type { Follow } from "../../../../docs/spec/fields/log.yaml";
 import { statusAnswerValidator } from "../component/status";
 import { hostedError } from "../lib/error";
+import type { Usage } from "../lib/limit";
+import { Meter, readValidator as costValidator } from "../component/meter";
 import {
   followedValidator,
   refusedFollowValidator,
@@ -109,6 +112,7 @@ const pullRequestValidator = () =>
     v.object({
       kind: v.literal("follow"),
       writer: v.string(),
+      cost: v.optional(costValidator()),
       rows: v.array(
         v.object({
           table: v.string(),
@@ -196,13 +200,17 @@ const pullReturnsValidator = () =>
     rowsAnsweredValidator(),
     readValidator(),
     v.object({
+      cost: costValidator(),
       follow: v.array(
-        v.array(
-          v.union(
-            unstartedValidator(),
-            startedValidator(),
-            followedValidator(),
-            refusedFollowValidator(),
+        v.union(
+          v.null(),
+          v.array(
+            v.union(
+              unstartedValidator(),
+              startedValidator(),
+              followedValidator(),
+              refusedFollowValidator(),
+            ),
           ),
         ),
       ),
@@ -397,61 +405,94 @@ export class Pull {
     args: Extract<Infer<ReturnType<typeof pullRequestValidator>>, { kind: "follow" }>,
   ): Promise<Infer<ReturnType<typeof pullReturnsValidator>>> {
     const identity = (await Principal.open(ctx))?.key;
-    const rows = await Promise.all(
-      args.rows.map(async ({ table, rowId }) => {
-        const id = ctx.db.normalizeId(table, rowId);
-        return id === null ? null : await ctx.db.get(table, id);
-      }),
-    );
-    const asked = args.rows.flatMap(({ table, rowId, fields }, at) =>
-      fields.map(({ name, field, version, cap, upTo, seed, members }) => {
-        const kind = HeldKind.decode(this.installation.kinds.get(table)?.get(name));
-        if (kind === undefined)
-          throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${table}.${name} is not held as chunks`);
-        if (Lineage.ref(table, rowId, name) !== field)
-          throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field ${field} is not ${table}.${name}`);
-        const row = rows[at] ?? null;
-        const entry = entryOf(row, name);
-        return {
-          seed,
-          field: {
-            field,
-            ...(upTo === undefined ? {} : { upTo }),
-            ...(cap === undefined ? {} : { cap }),
-            kind,
-            value: valueOf(row, name, kind),
-            ...(entry === undefined ? {} : { entry }),
-            ...(version === undefined ? {} : { version }),
-            ...(members === undefined ? {} : { members }),
-          },
-        };
-      }),
-    );
-    const answers = await ctx.runQuery(this.installation.component.chunks.follow, {
+    const meter = new Meter(ctx);
+    const reference = this.installation.component.chunks.follow;
+    const load = this.installation.loads.of(reference);
+    const asked: {
+      spent: Partial<Usage>;
+      fields: {
+        seed: string | undefined;
+        field: FunctionArgs<typeof reference>["rows"][number][number];
+      }[];
+    }[] = [];
+    let read: Partial<Usage> = {};
+    for (const { table, rowId, fields } of args.rows) {
+      const metrics = await meter.metrics();
+      const row = Meter.max(args.cost ?? {}, Meter.times(read, 2));
+      if (
+        asked.length > 0 &&
+        Meter.short(metrics, Meter.plus(load, Meter.times(row, asked.length + 1))) !== undefined
+      )
+        break;
+      const id = ctx.db.normalizeId(table, rowId);
+      const doc = id === null ? null : await ctx.db.get(table, id);
+      const spent = Meter.most({}, Meter.usage(metrics), await meter.used());
+      read = Meter.max(read, spent);
+      asked.push({
+        spent,
+        fields: fields.map(({ name, field, version, cap, upTo, seed, members }) => {
+          const kind = HeldKind.decode(this.installation.kinds.get(table)?.get(name));
+          if (kind === undefined)
+            throw hostedError(
+              "EMBEDDED_INVALID_ARGUMENT",
+              `${table}.${name} is not held as chunks`,
+            );
+          if (Lineage.ref(table, rowId, name) !== field)
+            throw hostedError(
+              "EMBEDDED_INVALID_ARGUMENT",
+              `field ${field} is not ${table}.${name}`,
+            );
+          const entry = entryOf(doc, name);
+          return {
+            seed,
+            field: {
+              field,
+              ...(upTo === undefined ? {} : { upTo }),
+              ...(cap === undefined ? {} : { cap }),
+              kind,
+              value: valueOf(doc, name, kind),
+              ...(entry === undefined ? {} : { entry }),
+              ...(version === undefined ? {} : { version }),
+              ...(members === undefined ? {} : { members }),
+            },
+          };
+        }),
+      });
+    }
+    const answered = await ctx.runQuery(reference, {
       ...(identity === undefined ? {} : { identity }),
       writer: args.writer,
-      fields: asked.map(({ field }) => field),
+      rows: asked.map(({ fields }) => fields.map(({ field }) => field)),
     });
-    const answered = answers.map((answer, at) => {
-      const held = asked[at]?.field;
-      const seed = asked[at]?.seed;
-      const version = {
-        ...(held?.entry === undefined ? {} : { version: held.entry }),
-        digest: digest(held?.value),
-      };
-      if (answer.kind === "unstarted")
-        return {
-          kind: "unstarted" as const,
-          row: version,
-          ...(seed === undefined || seed === version.digest ? {} : { value: held?.value }),
+    let costliest: Partial<Usage> = {};
+    const follow = answered.rows.map((answers, at) => {
+      const row = asked[at];
+      costliest = Meter.max(costliest, Meter.plus(row?.spent ?? {}, answered.costliest));
+      return answers.map((answer, index) => {
+        const held = row?.fields[index]?.field;
+        const seed = row?.fields[index]?.seed;
+        const version = {
+          ...(held?.entry === undefined ? {} : { version: held.entry }),
+          digest: digest(held?.value),
         };
-      if (answer.kind !== "started") return answer;
-      const { adopted: _, ...started } = answer;
-      return started;
+        if (answer.kind === "unstarted")
+          return {
+            kind: "unstarted" as const,
+            row: version,
+            ...(seed === undefined || seed === version.digest ? {} : { value: held?.value }),
+          };
+        if (answer.kind !== "started") return answer;
+        const { adopted: _, ...started } = answer;
+        return started;
+      });
     });
-    let from = 0;
     return {
-      follow: args.rows.map(({ fields }) => answered.slice(from, (from += fields.length))),
+      follow: [...follow, ...args.rows.slice(follow.length).map(() => null)],
+      cost: {
+        databaseQueries: costliest.databaseQueries ?? 0,
+        documentsRead: costliest.documentsRead ?? 0,
+        bytesRead: costliest.bytesRead ?? 0,
+      },
     };
   }
 

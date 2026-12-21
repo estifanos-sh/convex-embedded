@@ -32,7 +32,7 @@ import {
 import { Ancestry } from "./sequenced/ancestry";
 import { Capabilities } from "./sequenced/capabilities";
 import { Receipts } from "./sequenced/receipts";
-import { Meter } from "./meter";
+import { Meter, readValidator } from "./meter";
 import { handlesValidator } from "./handles";
 import { Reset } from "./reset";
 import { Stamp } from "./stamp";
@@ -615,51 +615,69 @@ export const follow = query({
     return {
       identity: v.optional(v.string()),
       writer: v.optional(v.string()),
-      fields: v.array(
-        v.object({
-          field: v.string(),
-          upTo: v.optional(v.int64()),
-          cap: v.optional(v.string()),
-          kind: kindValidator(),
-          value: v.any(),
-          entry: v.optional(versionValidator()),
-          version: v.optional(versionValidator()),
-          /** docs/spec/sync/peers.yaml, Placed */
-          members: v.optional(v.array(v.string())),
-        }),
+      rows: v.array(
+        v.array(
+          v.object({
+            field: v.string(),
+            upTo: v.optional(v.int64()),
+            cap: v.optional(v.string()),
+            kind: kindValidator(),
+            value: v.any(),
+            entry: v.optional(versionValidator()),
+            version: v.optional(versionValidator()),
+            /** docs/spec/sync/peers.yaml, Placed */
+            members: v.optional(v.array(v.string())),
+          }),
+        ),
       ),
     };
   },
   get returns() {
-    return v.array(answered());
+    return v.object({ rows: v.array(v.array(answered())), costliest: readValidator() });
   },
   handler: async (ctx, args) => {
     const capabilities = await Capabilities.open(ctx.db);
     const answers = new Answers(new ConvexReads(ctx));
-    const out = [];
-    for (const asked of args.fields) {
-      const refusal = capabilities.refusal(args.identity, asked.field, asked.upTo, asked.cap);
-      if (refusal !== undefined) {
-        out.push({ kind: "refused" as const, refusal });
-        continue;
-      }
-      out.push(
-        wired(
-          await answers.chunks(
-            asked.field,
-            ensureKind(asked.kind),
-            asked.value,
-            asked.entry,
-            asked.version,
-            args.writer,
-            [],
-            undefined,
-            asked.members,
+    const meter = new Meter(ctx);
+    const rows = [];
+    let costliest: Partial<Usage> = {};
+    for (const row of args.rows) {
+      const metrics = await meter.metrics();
+      if (rows.length > 0 && Meter.short(metrics, costliest) !== undefined) break;
+      const out = [];
+      for (const asked of row) {
+        const refusal = capabilities.refusal(args.identity, asked.field, asked.upTo, asked.cap);
+        if (refusal !== undefined) {
+          out.push({ kind: "refused" as const, refusal });
+          continue;
+        }
+        out.push(
+          wired(
+            await answers.chunks(
+              asked.field,
+              ensureKind(asked.kind),
+              asked.value,
+              asked.entry,
+              asked.version,
+              args.writer,
+              [],
+              undefined,
+              asked.members,
+            ),
           ),
-        ),
-      );
+        );
+      }
+      rows.push(out);
+      costliest = Meter.most(costliest, Meter.usage(metrics), await meter.used());
     }
-    return out;
+    return {
+      rows,
+      costliest: {
+        databaseQueries: costliest.databaseQueries ?? 0,
+        documentsRead: costliest.documentsRead ?? 0,
+        bytesRead: costliest.bytesRead ?? 0,
+      },
+    };
   },
 });
 

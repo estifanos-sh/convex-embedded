@@ -213,6 +213,16 @@ struct Basis {
 struct RowFollow {
     names: Vec<Name>,
     follow: Follow,
+    cost: Option<Cost>,
+}
+
+/// docs/spec/sync/driver.yaml, Follow
+type Cost = [u64; 3];
+
+/// docs/spec/sync/driver.yaml, Follow
+struct Zipped<'v> {
+    items: BTreeMap<Name, &'v [u8]>,
+    costs: BTreeMap<QueryId, Cost>,
 }
 
 /// docs/spec/sync/remote.yaml, Transited
@@ -296,6 +306,8 @@ pub(crate) struct Watch {
     waiting: BTreeSet<Row>,
     /// docs/spec/fields/feeds.yaml, Reasked
     reasked: BTreeSet<Row>,
+    /// docs/spec/sync/driver.yaml, Follow
+    unreached: BTreeSet<Row>,
     /// docs/spec/sync/peers.yaml, Ranked
     placing: BTreeSet<Name>,
     /// docs/spec/sync/remote.yaml, Transited
@@ -330,6 +342,7 @@ struct Changes {
     listed: BTreeMap<[u8; sequence::WRITER], Vec<u8>>,
     marks: BTreeMap<String, u64>,
     follows: BTreeMap<Row, Response>,
+    costs: BTreeMap<QueryId, Cost>,
     lifted: BTreeSet<SubscriberId>,
 }
 
@@ -337,6 +350,8 @@ enum Response {
     Current,
     Refused,
     Unheld,
+    /// docs/spec/sync/driver.yaml, Follow
+    Unreached,
 }
 
 #[derive(Default)]
@@ -460,6 +475,16 @@ impl Watch {
             if matches!(response, Response::Unheld) {
                 self.waiting.remove(&row);
             }
+            if let Some(RowFollow { follow, cost, .. }) = self.follows.get_mut(&row)
+                && let Follow::Asked { query, .. } | Follow::Current { query, .. } = follow
+                && let Some(answered) = changes.costs.get(query)
+            {
+                *cost = Some(*answered);
+            }
+            if matches!(response, Response::Unreached) {
+                self.carry(session, &row);
+                continue;
+            }
             if let Some(RowFollow { follow, .. }) = self.follows.get_mut(&row) {
                 *follow = match std::mem::take(follow) {
                     Follow::Asked { query, versions }
@@ -467,7 +492,7 @@ impl Watch {
                     | Follow::Refused { query, versions } => match response {
                         Response::Current => Follow::Current { query, versions },
                         Response::Refused => Follow::Refused { query, versions },
-                        Response::Unheld => Follow::Unasked,
+                        Response::Unheld | Response::Unreached => Follow::Unasked,
                     },
                     Follow::Ungranted { row, .. } if matches!(response, Response::Unheld) => {
                         Follow::Unheld { row }
@@ -523,7 +548,7 @@ impl Watch {
         &self,
         answered: &BTreeMap<Want, SubscriberId>,
         lifted: &BTreeMap<SubscriberId, &'v FunctionResult>,
-    ) -> RemoteResult<BTreeMap<Name, &'v [u8]>> {
+    ) -> RemoteResult<Zipped<'v>> {
         let mut queries = BTreeSet::new();
         for (want, subscriber) in answered {
             if let Want::Chunks(..) = want {
@@ -531,6 +556,7 @@ impl Watch {
             }
         }
         let mut zipped = BTreeMap::new();
+        let mut costs = BTreeMap::new();
         for subscriber in queries {
             let (Some(FunctionResult::Value(value)), Some(rows)) = (
                 lifted.get(&subscriber).copied(),
@@ -538,7 +564,16 @@ impl Watch {
             ) else {
                 continue;
             };
-            let wire = Spans::exact(value.bytes(), "follow answer", &["follow"])?;
+            let wire = Spans::exact(value.bytes(), "follow answer", &["follow", "cost"])?;
+            let cost = Spans::open(wire.required("cost")?, "follow cost")?;
+            costs.insert(
+                subscriber.query(),
+                [
+                    cost.count("databaseQueries")?,
+                    cost.count("documentsRead")?,
+                    cost.count("bytesRead")?,
+                ],
+            );
             let mut answers = wire.array("follow")?;
             for row in rows {
                 let answer = answers.next().ok_or_else(|| undecoded("follow"))?;
@@ -553,6 +588,10 @@ impl Watch {
                 if *query != subscriber.query() {
                     continue;
                 }
+                if answer.first() == Some(&value::Tag::NULL) {
+                    zipped.extend(versions.iter().map(|(name, _)| (*name, answer)));
+                    continue;
+                }
                 let mut items = Items::decode(answer).ok_or_else(|| undecoded("follow"))?;
                 for (name, _) in versions {
                     crate::visit(1);
@@ -561,7 +600,10 @@ impl Watch {
                 }
             }
         }
-        Ok(zipped)
+        Ok(Zipped {
+            items: zipped,
+            costs,
+        })
     }
 
     /// docs/spec/fields/merge.yaml, Holds
@@ -842,7 +884,11 @@ impl Watch {
         let blocked = self.blocked(&answered, &changes);
         let lifted = Self::answers(session, &answered, &blocked);
         changes.lifted.extend(lifted.keys().copied());
-        let zipped = self.zipped(&answered, &lifted)?;
+        let Zipped {
+            items: zipped,
+            costs,
+        } = self.zipped(&answered, &lifted)?;
+        changes.costs = costs;
         for (want, subscriber) in &answered {
             if blocked.contains(subscriber) {
                 changes.unread.insert(subscriber.query());
@@ -921,6 +967,12 @@ impl Watch {
         transition: &mut Transition,
     ) -> RemoteResult<bool> {
         let row = self.rows.get(&name).ok_or_else(|| undecoded("follow"))?;
+        if answer.first() == Some(&value::Tag::NULL) {
+            changes
+                .follows
+                .insert(std::sync::Arc::clone(row), Response::Unreached);
+            return Ok(false);
+        }
         let refused = Spans::open(answer, "follow answer")?.word("kind")? == "refused";
         if refused {
             changes
@@ -1218,20 +1270,21 @@ impl Watch {
             }
         }
         // docs/spec/sync/driver.yaml, Follow
-        let mut disclosed: BTreeMap<Option<String>, Vec<Ask>> = BTreeMap::new();
+        let mut disclosed: BTreeMap<(Option<String>, bool), Vec<Ask>> = BTreeMap::new();
         while let Some(row) = self.reasked.first().map(std::sync::Arc::clone) {
+            let unreached = self.unreached.remove(&row);
             if let Some(asking) =
                 self.refollow(session, paged, held.writer, std::sync::Arc::clone(&row))?
             {
                 disclosed
-                    .entry(asking.page.clone())
+                    .entry((asking.page.clone(), unreached))
                     .or_default()
                     .push(asking);
             }
             self.reasked.remove(&row);
         }
-        for (page, asked) in disclosed {
-            if page.is_some() {
+        for ((page, unreached), asked) in disclosed {
+            if page.is_some() || unreached {
                 self.ask(session, held.writer, asked)?;
             } else {
                 for asking in asked {
@@ -1311,6 +1364,45 @@ impl Watch {
                 session.base.unsubscribe(open.subscriber);
             }
         }
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    fn carry(&mut self, session: &mut Session, row: &Row) {
+        let Some(RowFollow { names, follow, .. }) = self.follows.get_mut(row) else {
+            return;
+        };
+        let (Follow::Asked { query, .. }
+        | Follow::Current { query, .. }
+        | Follow::Refused { query, .. }) = *follow
+        else {
+            return;
+        };
+        *follow = Follow::Unasked;
+        let names = names.clone();
+        let wants: Vec<Want> = names
+            .iter()
+            .flat_map(|name| self.chunks_of(*name))
+            .filter(|(_, open)| open.subscriber.query() == query)
+            .map(|(want, _)| *want)
+            .collect();
+        let mut last = None;
+        for want in &wants {
+            if let Some(open) = self.open.remove(want) {
+                last = Some(open.subscriber);
+            }
+        }
+        let emptied = self.queries.get_mut(&query).is_some_and(|rest| {
+            rest.retain(|want| !wants.contains(want));
+            rest.is_empty()
+        });
+        if emptied && let Some(subscriber) = last {
+            self.queries.remove(&query);
+            self.asks.remove(&query);
+            self.back.remove(&query);
+            session.base.unsubscribe(subscriber);
+        }
+        self.unreached.insert(std::sync::Arc::clone(row));
+        self.reasked.insert(std::sync::Arc::clone(row));
     }
 
     fn subscribe(
@@ -1558,15 +1650,30 @@ impl Watch {
         let mut rows = Vec::with_capacity(asked.len());
         let mut wants = Vec::new();
         let mut follows = Vec::with_capacity(asked.len());
+        let mut cost: Option<Cost> = None;
         for asking in asked {
             rows.push(asking.asked);
             wants.extend(asking.wants);
+            if let Some(held) = self.follows.get(&asking.row).and_then(|row| row.cost) {
+                let most = cost.get_or_insert(held);
+                for (most, held) in most.iter_mut().zip(held) {
+                    *most = (*most).max(held);
+                }
+            }
             follows.push((asking.row, asking.versions));
         }
-        let args = Object::default()
+        let mut args = Object::default()
             .text("kind", "follow")
             .text("writer", &Hex::encode(&writer.0))
             .value("rows", Value::Array(rows));
+        if let Some([queries, documents, bytes]) = cost {
+            let number = |count: u64| i64::try_from(count).unwrap_or(i64::MAX);
+            let cost = Object::default()
+                .number("databaseQueries", number(queries))
+                .number("documentsRead", number(documents))
+                .number("bytesRead", number(bytes));
+            args = args.value("cost", cost.finish());
+        }
         let query = self.subscribe_all(session, wants, args)?;
         let mut order = Vec::with_capacity(follows.len());
         for (row, versions) in follows {

@@ -14,6 +14,16 @@
 //! re-follows leaves the read it shared and that read reruns no more for it (Follow). Typed again
 //! with the second row's capabilities forged, the shared read answers: that row refused alone and
 //! its sibling answered (fields/feeds.yaml, `CapabilityRefused`).
+//!
+//! Alice holds one list page of 300 and then 3000 pages the deployment seeded and writes every
+//! title as it stands in one turn: the page's first follow asks each row's title whole, in bounded
+//! steps, Convex's 4,096 index ranges a run holding fewer than 3000 rows, each run crossing into
+//! the component once. She then retitles 20 of its rows, each landed retitle asking
+//! its page's rows again as Convex reruns the page's query. Gated: no follow run fails, every row
+//! is followed, each run crosses once, the first follow's index ranges and point reads a row at
+//! 3000 rows are within 2x of those at 300, and the documents a retitle's follow reads against
+//! those the page query's own rerun reads stay within 2x of that ratio at 300: O(page) is Convex's cost, a growing ratio
+//! is ours.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -31,6 +41,10 @@ const HELD: u32 = 8;
 /// The pages of the held space, all within its list's first page.
 const HELD_PAGES: u64 = 3;
 const SAMPLES: [usize; 2] = [10, 100];
+/// The rows of the held page a first follow asks whole.
+const STEPPED: [usize; 2] = [300, 3000];
+/// The rows of the held page retitled once its first follow settled.
+const RETITLED: usize = 20;
 
 /// Bob's edits of the first block after the two are typed together.
 const EDITS: usize = 3;
@@ -95,7 +109,8 @@ fn named(open: &Open) -> BTreeMap<&str, u64> {
     named
 }
 
-fn followed(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
+/// A world of one device, Alice's, signed in and settled, the socket keeping every frame it heard.
+fn alone(pack: &str, program: &str, dir: &Path) -> Result<World, String> {
     let mut world = World {
         socket: Socket::serving(program, "notes", 0)?,
         peers: Vec::new(),
@@ -116,6 +131,11 @@ fn followed(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
     alice.boot()?;
     world.peers.push(alice);
     world.settle()?;
+    Ok(world)
+}
+
+fn followed(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
+    let mut world = alone(pack, program, dir)?;
     let mut spaces = Vec::new();
     for (at, name) in ["Held", "Other"].into_iter().enumerate() {
         world.call(
@@ -188,6 +208,187 @@ fn followed(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
         open(world.socket.heard.as_deref().unwrap_or_default()).0,
     ));
     Ok(counted)
+}
+
+/// One held page's follow of `n` rows, each asked first with its chunks whole: Alice holds the list
+/// of a shared space's `n` pages the deployment seeded and retitles every one in one turn. The socket's `follow`
+/// runs over it: runs, index ranges and point reads spent, the most ranges one run spent, the runs
+/// that failed, and the rows the open follows name once the world settles.
+/// One page's follow, as [`stepped`] counts it.
+struct Stepped {
+    rows: u64,
+    /// The first follow's runs, component crossings, index ranges and point reads, and the most
+    /// index ranges one run spent.
+    runs: u64,
+    crossings: u64,
+    spent: u64,
+    most: u64,
+    /// The follow runs that failed, over both phases.
+    failed: u64,
+    /// The rows the open follows name once the first follow settled.
+    named: u64,
+    /// The index ranges and point reads the follow spent over [`RETITLED`] retitles, the documents
+    /// it read over them and those the page's own query (its `rows`, `rerun` and `open` reads) read,
+    /// and the bytes of the follow requests the device sent for them.
+    reran: u64,
+    read: u64,
+    paged: u64,
+    bytes: u64,
+}
+
+/// The socket's counts of the page query's own reads: its `rows`, `rerun` and `open` runs.
+fn page(world: &mut World) -> Result<Vec<serde_json::Value>, String> {
+    ["rows", "rerun", "open"]
+        .into_iter()
+        .map(|kind| world.socket.pulls(kind))
+        .collect()
+}
+
+/// `titles` written in one turn, each `(page, title)` through `pages:editTitle`.
+fn retitle(world: &mut World, space: &Value, titles: &[(String, String)]) -> Result<(), String> {
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let provider = peer.provider;
+    let edits = titles
+        .iter()
+        .map(|(id, title)| CoreInput::Call {
+            call: peer.driven.next_call(),
+            request: CallRequest {
+                stand: Stand::Provider { provider },
+                ..request(
+                    CallKind::Mutation,
+                    "pages:editTitle",
+                    &object(&[
+                        ("space", space.clone()),
+                        ("id", Value::String(id.clone())),
+                        ("title", Value::String(title.clone())),
+                    ]),
+                )
+            },
+        })
+        .collect();
+    peer.driven.drive(edits)?;
+    world.settle()
+}
+
+fn stepped(pack: &str, program: &str, dir: &Path, n: usize) -> Result<Stepped, String> {
+    let mut world = alone(pack, program, &dir.join(format!("stepped-{n}")))?;
+    world.call(
+        0,
+        CallKind::Mutation,
+        "spaces:create",
+        &object(&[
+            ("kind", Value::String("shared".to_owned())),
+            ("name", Value::String("Stepped".to_owned())),
+        ]),
+    )?;
+    let space = id(&mut world.socket, "spaces", 0)?;
+    let Value::String(seeded) = &space else {
+        return Err("a space id is a string".to_owned());
+    };
+    // Convex's 4,096 index ranges a transaction hold 250 seeded pages (scale.ts, `FILLED`).
+    for from in (0..n).step_by(250) {
+        world.socket.write(
+            "samples:filled",
+            &serde_json::json!({ "space": seeded, "from": from, "count": (n - from).min(250) }),
+        )?;
+    }
+    let pages: Vec<serde_json::Value> = world
+        .socket
+        .rows("pages")?
+        .into_iter()
+        .filter(|page| page["space"].as_str() == Some(seeded) && page["parent"].is_null())
+        .collect();
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let provider = peer.provider;
+    let listed = u32::try_from(pages.len()).map_err(|_| "a page fits u32")?;
+    let opts = object(&[
+        ("numItems", Value::Float64(f64::from(listed))),
+        ("cursor", Value::Null),
+    ]);
+    peer.driven.drive(vec![CoreInput::Watch {
+        watch: LIST,
+        provider,
+        request: request(
+            CallKind::Query,
+            "pages:list",
+            &object(&[("space", space.clone()), ("paginationOpts", opts)]),
+        ),
+        hosted: true,
+    }])?;
+    world.settle()?;
+    let first = world.socket.pulls("follow")?;
+    let titles: Vec<(String, String)> = pages
+        .iter()
+        .map(|page| {
+            let id = page["_id"].as_str().ok_or("a page without an id")?;
+            let text = page["text"].as_str().ok_or("a page without its text")?;
+            Ok((id.to_owned(), text.to_owned()))
+        })
+        .collect::<Result<_, String>>()?;
+    // Every title written as it stands: each row's first follow asks it whole, no version moving.
+    retitle(&mut world, &space, &titles)?;
+    let followed = world.socket.pulls("follow")?;
+    let listed = page(&mut world)?;
+    let named = named(&open(world.socket.heard.as_deref().unwrap_or_default()).0).len();
+    let heard = world.socket.heard.as_ref().map_or(0, Vec::len);
+    let moved: Vec<(String, String)> = titles
+        .iter()
+        .take(RETITLED)
+        .map(|(id, _)| (id.clone(), format!("Retitled {id}")))
+        .collect();
+    retitle(&mut world, &space, &moved)?;
+    let after = world.socket.pulls("follow")?;
+    let relisted = page(&mut world)?;
+    let spent = |from: &serde_json::Value, to: &serde_json::Value, key: &str| {
+        to[key]
+            .as_u64()
+            .unwrap_or(0)
+            .saturating_sub(from[key].as_u64().unwrap_or(0))
+    };
+    let [_, bytes] = asked(
+        world
+            .socket
+            .heard
+            .as_deref()
+            .unwrap_or_default()
+            .get(heard..)
+            .unwrap_or_default(),
+    );
+    Ok(Stepped {
+        rows: u64::try_from(pages.len()).unwrap_or(u64::MAX),
+        runs: spent(&first, &followed, "runs"),
+        crossings: spent(&first, &followed, "components"),
+        spent: spent(&first, &followed, "ranges") + spent(&first, &followed, "gets"),
+        most: followed["most"].as_u64().unwrap_or(0),
+        failed: spent(&first, &after, "failed"),
+        named: u64::try_from(named).unwrap_or(u64::MAX),
+        reran: spent(&followed, &after, "ranges") + spent(&followed, &after, "gets"),
+        read: spent(&followed, &after, "read"),
+        paged: listed
+            .iter()
+            .zip(&relisted)
+            .map(|(from, to)| spent(from, to, "read"))
+            .sum(),
+        bytes,
+    })
+}
+
+/// The `follow` reads the core added over `heard` and the bytes of their requests.
+fn asked(heard: &[String]) -> [u64; 2] {
+    let mut asked = [0, 0];
+    for text in heard {
+        let Ok(frame) = serde_json::from_str::<serde_json::Value>(text) else {
+            continue;
+        };
+        for change in frame["modifications"].as_array().into_iter().flatten() {
+            let request = &change["args"][0]["request"];
+            if change["type"] == "Add" && request["kind"] == "follow" {
+                asked[0] += 1;
+                asked[1] += u64::try_from(request.to_string().len()).unwrap_or(u64::MAX);
+            }
+        }
+    }
+    asked
 }
 
 /// Bob's follow reads over his edits of a shared page's two blocks, typed in one turn and the
@@ -350,10 +551,14 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             counted,
             shared(pack, program, &dir)?,
             forged(pack, program, &dir)?,
+            STEPPED
+                .iter()
+                .map(|n| stepped(pack, program, &dir, *n))
+                .collect::<Result<Vec<_>, String>>()?,
         ))
     });
     std::fs::remove_dir_all(&dir).ok();
-    let (counted, edited, [failed, refused, beside]) = match outcome {
+    let (counted, edited, [failed, refused, beside], steps) = match outcome {
         Ok(counted) => counted,
         Err(error) => {
             eprintln!("RED followed: {error}");
@@ -381,16 +586,31 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         serde_json::json!({ "forged": "the shared follow's second row", "follows failed whole": failed, "rows refused alone": refused, "rows answered beside a refused one": beside })
     );
     let alone = failed == 0 && refused >= 1 && beside >= 1;
-    let pass = steady && reopened && single && alone;
+    for step in &steps {
+        println!(
+            "followed {}",
+            serde_json::json!({ "page rows": step.rows, "first follow runs": step.runs, "crossings": step.crossings, "index ranges and gets": step.spent, "per row": step.spent / step.rows.max(1), "most ranges one run": step.most, "follow runs failed": step.failed, "rows followed": step.named, "retitles": RETITLED, "follow index ranges and gets a retitle": step.reran / RETITLED as u64, "follow documents read a retitle": step.read / RETITLED as u64, "page query documents read a retitle": step.paged / RETITLED as u64, "follow request bytes a retitle": step.bytes / RETITLED as u64 })
+        );
+    }
+    let whole = steps
+        .iter()
+        .all(|step| step.failed == 0 && step.named == step.rows && step.rows > 0);
+    let linear = matches!(steps.as_slice(), [few, many]
+        if many.spent * few.rows <= 2 * few.spent * many.rows
+            && many.read * few.paged.max(1) <= 2 * few.read * many.paged.max(1)
+            && few.runs == few.crossings
+            && many.runs == many.crossings);
+    let pass = steady && reopened && single && alone && whole && linear;
     println!(
         "gate {}",
-        serde_json::json!({ "gate": "the follow reads a device holds open track the rows its held queries return, not the rows it created, a reopened device follows none of the rows its lists return, a re-followed row leaves its page's read, and one row's refused capability refuses that row alone (sync/driver.yaml, Follow; fields/feeds.yaml, CapabilityRefused)", "pass": pass })
+        serde_json::json!({ "gate": "the follow reads a device holds open track the rows its held queries return, not the rows it created, a reopened device follows none of the rows its lists return, a re-followed row leaves its page's read, one row's refused capability refuses that row alone, a page's first follow answers every row in bounded steps of one crossing each whose work a row stays within 2x from 300 to 3000 rows, and a retitle's follow documents read keep within 2x their ratio to the documents the page query's own rerun reads (sync/driver.yaml, Follow; fields/feeds.yaml, CapabilityRefused)", "pass": pass })
     );
     if pass {
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RED followed: open follows stayed steady with creates: {steady}; a reopen followed no returned row: {reopened}; a shared read formed ({widest} rows) and no row two open follows named after its edits ({doubled}): {single}; a forged row refused alone ({failed} failed whole, {refused} refused, {beside} answered beside): {alone}"
+            "RED followed: open follows stayed steady with creates: {steady}; a reopen followed no returned row: {reopened}; a shared read formed ({widest} rows) and no row two open follows named after its edits ({doubled}): {single}; a forged row refused alone ({failed} failed whole, {refused} refused, {beside} answered beside): {alone}; every row of a page's first follow answered, no run failed: {whole}; its first follow's work a row, and a retitle's follow documents read against its page query's rerun's, within 2x from {} to {} rows, each run one crossing: {linear}",
+            STEPPED[0], STEPPED[1]
         );
         ExitCode::FAILURE
     }

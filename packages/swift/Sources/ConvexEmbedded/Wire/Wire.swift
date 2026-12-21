@@ -272,12 +272,13 @@ extension Wire {
     var readers: ReadersDef?
     var keyed: KeyedDef?
     var audience: AudienceDef?
+    var scope: String?
     var document: String?
     var indexes: [IndexDef]
     var searchIndexes: [String]?
     var vectorIndexes: [VectorIndexDef]?
 
-    init(name: String, placement: Placement, columns: [ColumnDef], mergeFields: [MergeFieldDef]? = nil, sealedFields: [SealedFieldDef]? = nil, readers: ReadersDef? = nil, keyed: KeyedDef? = nil, audience: AudienceDef? = nil, document: String? = nil, indexes: [IndexDef], searchIndexes: [String]? = nil, vectorIndexes: [VectorIndexDef]? = nil) {
+    init(name: String, placement: Placement, columns: [ColumnDef], mergeFields: [MergeFieldDef]? = nil, sealedFields: [SealedFieldDef]? = nil, readers: ReadersDef? = nil, keyed: KeyedDef? = nil, audience: AudienceDef? = nil, scope: String? = nil, document: String? = nil, indexes: [IndexDef], searchIndexes: [String]? = nil, vectorIndexes: [VectorIndexDef]? = nil) {
       self.name = name
       self.placement = placement
       self.columns = columns
@@ -286,6 +287,7 @@ extension Wire {
       self.readers = readers
       self.keyed = keyed
       self.audience = audience
+      self.scope = scope
       self.document = document
       self.indexes = indexes
       self.searchIndexes = searchIndexes
@@ -1782,6 +1784,7 @@ extension Wire {
     try out.option(value.readers) { o0 in try Wire.writeReadersDef(out, o0) }
     try out.option(value.keyed) { o0 in try Wire.writeKeyedDef(out, o0) }
     try out.option(value.audience) { o0 in try Wire.writeAudienceDef(out, o0) }
+    try out.option(value.scope) { o0 in out.str(o0) }
     try out.option(value.document) { o0 in out.str(o0) }
     try out.list(value.indexes) { v0 in try Wire.writeIndexDef(out, v0) }
     try out.option(value.searchIndexes) { o0 in try out.list(o0) { v1 in out.str(v1) } }
@@ -1797,11 +1800,12 @@ extension Wire {
     let f_readers = try input.option { try Wire.readReadersDef(input) }
     let f_keyed = try input.option { try Wire.readKeyedDef(input) }
     let f_audience = try input.option { try Wire.readAudienceDef(input) }
+    let f_scope = try input.option { try input.str() }
     let f_document = try input.option { try input.str() }
     let f_indexes = try input.list { try Wire.readIndexDef(input) }
     let f_searchIndexes = try input.option { try input.list { try input.str() } }
     let f_vectorIndexes = try input.option { try input.list { try Wire.readVectorIndexDef(input) } }
-    return TableDef(name: f_name, placement: f_placement, columns: f_columns, mergeFields: f_mergeFields, sealedFields: f_sealedFields, readers: f_readers, keyed: f_keyed, audience: f_audience, document: f_document, indexes: f_indexes, searchIndexes: f_searchIndexes, vectorIndexes: f_vectorIndexes)
+    return TableDef(name: f_name, placement: f_placement, columns: f_columns, mergeFields: f_mergeFields, sealedFields: f_sealedFields, readers: f_readers, keyed: f_keyed, audience: f_audience, scope: f_scope, document: f_document, indexes: f_indexes, searchIndexes: f_searchIndexes, vectorIndexes: f_vectorIndexes)
   }
 
   static func writeSchema(_ out: Writer, _ value: Schema) throws {
