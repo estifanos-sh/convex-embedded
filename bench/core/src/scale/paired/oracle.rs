@@ -4601,21 +4601,29 @@ impl Rooms {
             })
             .collect();
         let held = rows.len();
-        let unheld: Vec<(usize, Value)> = self
+        let unheld: Vec<(usize, usize, Value)> = self
             .pages
             .iter()
-            .filter(|made| made.alone.is_none() && made.bin == Bin::Out)
-            .filter(|made| {
+            .enumerate()
+            .filter(|(_, made)| made.alone.is_none() && made.bin == Bin::Out)
+            .filter(|(_, made)| {
                 let id = made.id.as_str();
                 !rows.iter().any(|row| {
                     id.is_some()
                         && (row["_id"].as_str() == id || row["embedded"]["lineage"].as_str() == id)
                 })
             })
-            .map(|made| (made.by, made.id.clone()))
+            .map(|(page, made)| (page, made.by, made.id.clone()))
             .collect();
         let mut kept = 0;
-        for (by, id) in unheld {
+        // A page made in a partition its device has left waits for that partition's next session
+        // (docs/spec/sync/auth/partitions.yaml, Unpushed).
+        let mut parted = BTreeSet::new();
+        for (page, by, id) in unheld {
+            if !self.own(by) {
+                parted.insert(page);
+                continue;
+            }
             let newest = self
                 .world
                 .call(by, CallKind::Query, "rev:newest", &object(&[("id", id)]));
@@ -4634,19 +4642,12 @@ impl Rooms {
             .filter(|made| made.alone.is_none() && made.bin == Bin::Out)
             .count()
             - kept;
-        // A page made in a partition its device has left waits for that partition's next session
-        // (docs/spec/sync/auth/partitions.yaml, Unpushed).
-        let parted = self
-            .pages
-            .iter()
-            .filter(|made| made.alone.is_none() && made.bin == Bin::Out && !self.own(made.by))
-            .count();
-        if held + parted < made {
+        if held + parted.len() < made {
             self.failed.push((
                 "lost",
                 format!("the deployment holds {held} untrashed pages of the {made} made"),
             ));
-        } else if held + parted < made + self.orphaned {
+        } else if held + parted.len() < made + self.orphaned {
             self.failed.push((
                 "lost",
                 format!(
@@ -4794,7 +4795,7 @@ impl Rooms {
         }
         for (page, made) in self.pages.iter().enumerate() {
             for at in 0..DEVICES {
-                if made.views[at].is_none() || made.bin != Bin::Out || !self.own(made.by) {
+                if made.views[at].is_none() || made.bin != Bin::Out || parted.contains(&page) {
                     continue;
                 }
                 if !self.shows(at, page) {
