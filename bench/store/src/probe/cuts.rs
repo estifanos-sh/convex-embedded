@@ -337,6 +337,7 @@ impl Play {
             &[],
             &[],
             None,
+            crate::probe::CLAIM,
         );
         if self.commit(vec![call]).is_ok() {
             return Some(id);

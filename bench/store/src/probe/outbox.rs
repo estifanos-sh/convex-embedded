@@ -51,6 +51,7 @@ pub fn torn(stale: usize) -> Result<usize, StorageError> {
             &[],
             &[],
             None,
+            crate::probe::CLAIM,
         )
     };
     let mut outbox = Outbox::open(files()?, keyed())?;
@@ -144,6 +145,7 @@ pub fn refused(tries: usize, grow: bool) -> Result<(usize, usize), StorageError>
             &[],
             &[],
             None,
+            crate::probe::CLAIM,
         )
     };
     let mut outbox = Outbox::open(files()?, keyed())?;
@@ -217,6 +219,7 @@ pub fn emptied(n: usize) -> Result<(u64, u64), StorageError> {
             &[],
             &[],
             None,
+            crate::probe::CLAIM,
         )])?;
         outbox.probe(&[Frame::Settled(id)])?;
         Ok(())
@@ -290,6 +293,7 @@ pub fn grown(n: usize) -> Result<Grown, StorageError> {
                 &[],
                 &[],
                 None,
+                crate::probe::CLAIM,
             )],
         )?;
         append(&mut outbox, &[Frame::Settled(id)])?;
@@ -353,6 +357,7 @@ pub fn rebound(n: usize) -> Result<Rebound, StorageError> {
             &[],
             &[],
             None,
+            crate::probe::CLAIM,
         )])?;
         reserved += outbox.reserve()?;
         outbox.probe(&[
@@ -387,6 +392,7 @@ pub fn paced(n: usize, large: usize) -> Result<(u64, u64), StorageError> {
             &[],
             &[],
             None,
+            crate::probe::CLAIM,
         )
     };
     outbox.probe(&[call("large", &"x".repeat(large))])?;
@@ -495,6 +501,7 @@ fn churned(outbox: &mut Outbox, at: &mut usize, refused: &mut u64) {
         &[],
         &[],
         None,
+        crate::probe::CLAIM,
     );
     *refused += u64::from(outbox.probe(&[call]).is_err());
     *refused += u64::from(outbox.probe(&[Frame::Settled(id)]).is_err());
@@ -639,6 +646,7 @@ pub fn rebased(n: usize) -> Result<u64, StorageError> {
                 creation_time: 1.0,
             }],
             None,
+            crate::probe::CLAIM,
         )
     };
     let mut pairs = Vec::with_capacity(n);
@@ -720,7 +728,7 @@ pub fn typed(
                 key: "k0".to_owned(),
                 unset: Vec::new(),
             })],
-            &storage::Outcome::Run,
+            &storage::Outcome::Run(crate::probe::CLAIM),
         )
     };
     outbox.probe(&[
@@ -1426,6 +1434,7 @@ fn marked(at: usize) -> Frame {
             creation_time: 1.0,
         }],
         None,
+        crate::probe::CLAIM,
     )
 }
 
@@ -2038,6 +2047,7 @@ pub fn mixed() -> Result<(u64, u64), StorageError> {
             &[],
             &[],
             None,
+            crate::probe::CLAIM,
         )
     };
     let mut outbox = Outbox::open(files()?, keyed())?;
@@ -2094,6 +2104,7 @@ pub fn tails(held: usize, rounds: usize, measure: &mut Measure<'_>) -> Result<()
             &[],
             &[],
             None,
+            crate::probe::CLAIM,
         )
     };
     for at in 0..held {

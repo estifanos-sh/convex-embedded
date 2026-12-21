@@ -8,3 +8,10 @@ mod outbox;
 pub use cuts::{Cuts, cuts};
 pub use driver::*;
 pub use outbox::*;
+
+/// The claim a probe's call is laid under (docs/spec/storage/outbox.md, Claim).
+pub(crate) const CLAIM: storage::Claim = storage::Claim {
+    root: [1; 16],
+    writer: [1; 16],
+    counter: 0,
+};

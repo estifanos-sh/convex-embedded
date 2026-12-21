@@ -541,7 +541,11 @@ impl EmbeddedStore {
                 &[],
                 &[],
                 &[],
-                &crate::outbox::Outcome::Run,
+                &crate::outbox::Outcome::Run(crate::outbox::Claim {
+                    root: txn.replica_root()?,
+                    writer: txn.replica_id()?,
+                    counter: 0,
+                }),
             ))?;
             txn.origin_record_put(
                 mutation_id.as_bytes(),

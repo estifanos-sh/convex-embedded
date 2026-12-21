@@ -304,18 +304,17 @@ impl Outbox<'_> {
                         }
                     }
                     for (id, forwarded) in std::mem::take(&mut waiting) {
-                        let Some(mut call) = outbox.read(&id)? else {
+                        let Some(call) = outbox.read(&id)? else {
                             continue;
                         };
                         // docs/spec/storage/outbox.md, Forwarded
-                        let Outcome::Forwarded(forward) =
-                            std::mem::replace(&mut call.outcome, Outcome::Run)
-                        else {
+                        let Outcome::Forwarded(forward) = &call.outcome else {
                             return Err(StorageError::corrupt(
                                 "a forwarded call",
                                 format!("call {id} has a forward record but is not forwarded"),
                             ));
                         };
+                        let forward = forward.clone();
                         requeued.waiting.push((call, forward, forwarded));
                     }
                     Ok(requeued)
@@ -367,10 +366,10 @@ impl Outbox<'_> {
                     id: replayed.id.clone(),
                     renames: minted.clone(),
                     receipt: match &call.outcome {
-                        Outcome::Answered(receipt) => {
+                        Outcome::Answered(receipt, _) => {
                             Some((receipt.owner.clone(), receipt.mutation.clone()))
                         }
-                        Outcome::Run
+                        Outcome::Run(_)
                         | Outcome::Forwarded(_)
                         | Outcome::Parked(_)
                         | Outcome::Gated(_) => None,
@@ -484,7 +483,7 @@ fn replayed_batch(inserts: &[(String, String)], now_ms: i64) -> WriteBatch<'stat
 
 /// docs/spec/storage/outbox.md, Reconcile
 fn replayed_receipt(outcome: Outcome, minted: &[(String, String)]) -> CommitMutation {
-    let Outcome::Answered(mut receipt) = outcome else {
+    let Outcome::Answered(mut receipt, _) = outcome else {
         return CommitMutation::None;
     };
     rename(&mut receipt.result, &minted.iter().cloned().collect());

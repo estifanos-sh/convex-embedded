@@ -22,6 +22,7 @@ pub fn fenced(ordered: bool) -> Result<(u64, u64), StorageError> {
         &[],
         &[],
         None,
+        crate::probe::CLAIM,
     ))?;
     driver.commit()?;
     let before = storage::FILES.read();
@@ -154,6 +155,7 @@ pub fn committed(path: &str, commits: usize, full: bool) -> Result<Committed, St
             &[],
             &[],
             None,
+            crate::probe::CLAIM,
         ))?;
         let before = storage::FILES.read();
         driver.commit()?;
@@ -199,6 +201,7 @@ pub fn shut(path: &str, calls: usize, closed: bool) -> Result<(), StorageError> 
                 &[],
                 &[],
                 None,
+                crate::probe::CLAIM,
             ))?;
         }
         driver.commit()?;
@@ -339,6 +342,7 @@ pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
             &[],
             &[],
             None,
+            crate::probe::CLAIM,
         ))?;
         driver.commit()?;
     }
@@ -424,6 +428,7 @@ pub fn filled(calls: usize) -> Result<Filled, StorageError> {
             &[],
             &[],
             None,
+            crate::probe::CLAIM,
         ))?;
         driver.commit()
     };

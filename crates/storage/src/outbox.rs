@@ -29,7 +29,7 @@ use crate::json;
 use crate::push::Image;
 
 /// docs/spec/storage/outbox.md, Version
-const VERSION: u8 = 15;
+const VERSION: u8 = 16;
 /// docs/spec/storage/outbox.md, Records
 const SETTLED: u8 = 3;
 const SETTLED_TEXT: usize = "{\"settled\":[]}".len();
@@ -301,6 +301,10 @@ impl Frame {
 
     /// docs/spec/storage/outbox.md, Coded
     #[cfg(feature = "counters")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a call's record is its parts, laid once"
+    )]
     pub fn call(
         id: String,
         identity: String,
@@ -309,8 +313,12 @@ impl Frame {
         inserts: &[(String, String)],
         images: &[Image],
         receipt: Option<&Receipt>,
+        claim: Claim,
     ) -> Self {
-        let outcome = receipt.cloned().map_or(Outcome::Run, Outcome::Answered);
+        let outcome = match receipt {
+            Some(receipt) => Outcome::Answered(receipt.clone(), claim),
+            None => Outcome::Run(claim),
+        };
         let images: Vec<Cow<'_, Image>> = images.iter().map(Cow::Borrowed).collect();
         let inserts: Vec<(&str, &str)> = inserts
             .iter()
@@ -479,9 +487,13 @@ fn coded(
             }
         }
         match outcome {
-            Outcome::Run => out.u64(0),
-            Outcome::Answered(receipt) => {
+            Outcome::Run(claim) => {
+                out.u64(0);
+                claim.write(out);
+            }
+            Outcome::Answered(receipt, claim) => {
                 out.u64(1);
+                claim.write(out);
                 out.str(&receipt.owner);
                 out.str(&receipt.mutation);
                 receipt.result.write(out);
@@ -756,12 +768,18 @@ impl Called {
             }
         }
         let outcome = match input.tag(8)? {
-            0 => Outcome::Run,
-            1 => Outcome::Answered(Receipt {
-                owner: input.str()?,
-                mutation: input.str()?,
-                result: Value::read(input)?,
-            }),
+            0 => Outcome::Run(Claim::read(input)?),
+            1 => {
+                let claim = Claim::read(input)?;
+                Outcome::Answered(
+                    Receipt {
+                        owner: input.str()?,
+                        mutation: input.str()?,
+                        result: Value::read(input)?,
+                    },
+                    claim,
+                )
+            }
             4 => Outcome::Parked(None),
             5 => Outcome::Parked(Some((input.str()?, input.str()?))),
             6 => Outcome::Gated(None),
@@ -858,7 +876,7 @@ impl Called {
                 reached |= renamed(value, names);
             }
         }
-        if let Outcome::Answered(receipt) = &mut self.outcome {
+        if let Outcome::Answered(receipt, _) = &mut self.outcome {
             reached |= renamed(&mut receipt.result, names);
         }
         reached
@@ -5607,16 +5625,40 @@ pub struct Carried {
 /// docs/spec/storage/outbox.md, Coded
 #[derive(Clone)]
 pub enum Outcome {
-    /// docs/spec/storage/outbox.md, Coded
-    Run,
-    /// docs/spec/storage/outbox.md, Call
-    Answered(Receipt),
+    /// docs/spec/storage/outbox.md, Coded, Claim
+    Run(Claim),
+    /// docs/spec/storage/outbox.md, Call, Claim
+    Answered(Receipt, Claim),
     /// docs/spec/storage/outbox.md, Forwarded
     Forwarded(Forward),
     /// docs/spec/storage/outbox.md, Parked; docs/spec/runtime/tabs.yaml, Receipt
     Parked(Option<(String, String)>),
     /// docs/spec/storage/outbox.md, Parked; docs/spec/runtime/kernel.yaml, Gated
     Gated(Option<(String, String)>),
+}
+
+/// docs/spec/storage/outbox.md, Claim
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Claim {
+    pub root: [u8; 16],
+    pub writer: [u8; 16],
+    pub counter: u64,
+}
+
+impl Claim {
+    fn write(&self, out: &mut value::Writer) {
+        out.raw(&self.root);
+        out.raw(&self.writer);
+        out.u64(self.counter);
+    }
+
+    fn read(input: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
+        Ok(Self {
+            root: input.array()?,
+            writer: input.array()?,
+            counter: input.u64()?,
+        })
+    }
 }
 
 /// docs/spec/storage/outbox.md, Forwarded; docs/spec/mutations/online.yaml, Offline
