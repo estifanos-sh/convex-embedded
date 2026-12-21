@@ -56,11 +56,19 @@ export class Opens {
 
   /** {@link Opened} */
   unsealed(): void {
-    if (this.count > 0)
-      throw hostedError(
-        "EMBEDDED_UNHELD",
-        "ctx.open computes over sealed values on a member's device, which seals its result",
-      );
+    if (this.count > 0) throw Opens.#unheld();
+  }
+
+  /** {@link Opened} */
+  filled(value: unknown): void {
+    if (this.reads(value) !== undefined) throw Opens.#unheld();
+  }
+
+  static #unheld(this: void): Error {
+    return hostedError(
+      "EMBEDDED_UNHELD",
+      "ctx.open computes over sealed values on a member's device, which seals its result",
+    );
   }
 
   /** {@link Opened} */

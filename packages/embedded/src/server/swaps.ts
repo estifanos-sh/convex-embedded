@@ -3,17 +3,22 @@ import { ConvexError } from "convex/values";
 import { Hasher } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import type { SealedImage } from "./batch";
-import type { Capture } from "./capture";
+import { type Capture, memberOf } from "./capture";
 import type { Opens } from "./opens";
-import type { Audience, Image } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Audience, Image, Opened } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Superseded } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Departed } from "../../../../docs/spec/sync/peers.yaml";
 
-/** {@link Image}, {@link Superseded}, {@link Departed}, {@link Audience} */
+/** {@link Image}, {@link Superseded}, {@link Departed}, {@link Audience}, {@link Opened} */
 export class Swaps {
   constructor(private readonly capture: Capture) {}
 
   async apply(images: readonly SealedImage[], opens: Opens): Promise<void> {
+    await this.#swap(images, opens);
+    await this.#filled(opens);
+  }
+
+  async #swap(images: readonly SealedImage[], opens: Opens): Promise<void> {
     if (images.length === 0) return;
     const hasher = new Hasher(Domain.VALUE);
     for (const { table, rowId, field, reads, envelope } of await this.capture.lineages.bindFields(
@@ -37,6 +42,17 @@ export class Swaps {
               : "A sealed value was computed over envelopes other than the ones its row holds.",
         });
       await this.capture.patch(table, id, { [field]: envelope });
+    }
+  }
+
+  /** {@link Opened} */
+  async #filled(opens: Opens): Promise<void> {
+    if (opens.count === 0) return;
+    for (const [key, { cells }] of this.capture.cells) {
+      const { table, rowId } = memberOf(key);
+      const id = this.capture.normalizeId(table, rowId);
+      const row = id === null ? null : await this.capture.row(table, id);
+      for (const field of cells) opens.filled(row?.[field]);
     }
   }
 
