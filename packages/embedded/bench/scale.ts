@@ -1065,6 +1065,15 @@ const pagesAxis = async (size: number): Promise<void> => {
     },
     `pages ${size} cold`,
   );
+  const endCursor = text(
+    record(
+      await hosted.query("pages:list", {
+        space: id,
+        paginationOpts: { numItems: PAGE, cursor: null },
+      }),
+    )?.continueCursor,
+  );
+  if (endCursor === undefined) throw new Error("pages:list answered no continueCursor");
   const scrolled = await timed(`pages ${size} scroll`, () =>
     cold.ask<{ pages: number[]; bytes: number[]; rows: number }>("scroll", {
       tag: "scroll",
@@ -1190,7 +1199,8 @@ const pagesAxis = async (size: number): Promise<void> => {
   await owner.ask("release");
   await cold.ask("answers");
 
-  // The control: the same first page of pages:list watched by Convex's own client, no device.
+  // The control: the device's held first page of pages:list, watched by Convex's own client to the
+  // end it had at the cold join, so both rerun the rows every create since added to that page.
   const plain = new ConvexClient(backend.url);
   let plainTokens = await passkey.signIn(backend.url, USER);
   plain.setAuth(async ({ forceRefreshToken }) => {
@@ -1202,7 +1212,7 @@ const pagesAxis = async (size: number): Promise<void> => {
   const listing: Array<() => void> = [];
   const unlist = plain.onUpdate(
     makeFunctionReference<"query">("pages:list"),
-    { space: id, paginationOpts: { numItems: PAGE, cursor: null } },
+    { space: id, paginationOpts: { numItems: PAGE, cursor: null, endCursor } },
     (page) => {
       listed = JSON.stringify(page);
       for (const each of listing.splice(0)) each();
