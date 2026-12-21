@@ -3801,7 +3801,7 @@ impl Rooms {
                             | Then::Approved { .. }
                             | Then::Recovered,
                         ) => Excuse::Either(UNHELD, "docs/spec/sync/keys.yaml, Unlocked"),
-                        (Excuse::None, _) => Excuse::Either(
+                        (Excuse::None | Excuse::Taken, _) => Excuse::Either(
                             SIGNED_OUT,
                             "docs/spec/sync/keys.yaml, Unlocked; Principle 6",
                         ),
