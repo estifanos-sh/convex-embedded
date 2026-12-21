@@ -9,9 +9,12 @@ since every `f32` is one: the codes are made from the very vector the exact phas
 it computes again from the row's `float64` array by the same narrowing and normalization. Three
 facts make the pass sound:
 
-- `quantized`: the exact cosine lies within the row's largest code error times the query's 1-norm
-  plus the query's largest code error times the row's dequantized 1-norm of the scaled integer dot
-  product of the codes (Hölder, term by term), whatever the codes are;
+- `centred`: over any centre `m` the cosine is `q · m + m · (v − m) + (q − m) · (v − m)`, so a
+  code need only hold the vectors less the centre, which spend no scale on a direction every row
+  shares;
+- `quantized`: the centred product lies within the row's largest code error times the centred
+  query's 1-norm plus the query's largest code error times the row's dequantized 1-norm of the
+  scaled integer dot product of the codes (Hölder, term by term), whatever the codes are;
 - `summed`: added `n` exact products in a rounding of unit `u` with `2 n u ≤ 1` errs by at most
   `2 n u` times their absolute sum, so widening by that encloses the computed sum;
 - `pruned`: given bounds `l ≤ s ≤ u` on each row's computed score, a row whose upper bound is below
@@ -68,9 +71,11 @@ theorem abs_mul_le (a b m : Rat) (hb : abs b ≤ m) : abs (a * b) ≤ abs a * m 
       have : abs a = -a := by unfold abs; simp [ha]
       grind
 
-/-- One coordinate: the query's normalized value and its code, the row's and its code. -/
+/-- One coordinate: the query's normalized value and its code, the index's centre, the row's
+normalized value and its code; the codes are of the values less the centre. -/
 structure Term where
   q : Rat
+  m : Rat
   cq : Rat
   v : Rat
   cv : Rat
@@ -80,47 +85,79 @@ def dot : List Term → Rat
   | [] => 0
   | t :: ts => t.q * t.v + dot ts
 
+/-- The exact product of the centred vectors. -/
+def cdot : List Term → Rat
+  | [] => 0
+  | t :: ts => (t.q - t.m) * (t.v - t.m) + cdot ts
+
+/-- The query's product with the centre, summed beside the codes. -/
+def base : List Term → Rat
+  | [] => 0
+  | t :: ts => t.q * t.m + base ts
+
+/-- The centre's product with the centred row, kept with the row. -/
+def own : List Term → Rat
+  | [] => 0
+  | t :: ts => t.m * (t.v - t.m) + own ts
+
 /-- The codes' integer dot product. -/
 def codes : List Term → Rat
   | [] => 0
   | t :: ts => t.cq * t.cv + codes ts
+
+/-- The centred query's 1-norm. -/
+def spread : List Term → Rat
+  | [] => 0
+  | t :: ts => abs (t.q - t.m) + spread ts
 
 /-- The query's 1-norm. -/
 def query : List Term → Rat
   | [] => 0
   | t :: ts => abs t.q + query ts
 
+/-- The query's and the centre's absolute products, summed. -/
+def across : List Term → Rat
+  | [] => 0
+  | t :: ts => abs t.q * abs t.m + across ts
+
 /-- The row code's 1-norm, which the row's scale makes its dequantized 1-norm. -/
 def coded : List Term → Rat
   | [] => 0
   | t :: ts => abs t.cv + coded ts
 
-/-- search/vector.yaml, Bound: the exact cosine lies within the codes' bound of their scaled dot
-product, for any codes, any scales and the largest errors they leave. -/
-theorem quantized (ts : List Term) (sq sv mq mv : Rat) (hsv : 0 ≤ sv)
-    (hq : ∀ t ∈ ts, abs (t.q - sq * t.cq) ≤ mq)
-    (hv : ∀ t ∈ ts, abs (t.v - sv * t.cv) ≤ mv) :
-    abs (dot ts - sq * sv * codes ts) ≤ mv * query ts + mq * (sv * coded ts) := by
+/-- search/vector.yaml, Centre: the cosine splits over any centre into the query's product with
+it, its product with the centred row and the centred vectors' product. -/
+theorem centred (ts : List Term) : dot ts = base ts + own ts + cdot ts := by
   induction ts with
-  | nil => simp only [dot, codes, query, coded]; exact abs_le (by grind) (by grind)
+  | nil => simp only [dot, base, own, cdot]; grind
+  | cons t ts ih => simp only [dot, base, own, cdot]; rw [ih]; grind
+
+/-- search/vector.yaml, Bound: the centred vectors' exact product lies within the codes' bound of
+their scaled dot product, for any codes, any scales and the largest errors they leave. -/
+theorem quantized (ts : List Term) (sq sv mq mv : Rat) (hsv : 0 ≤ sv)
+    (hq : ∀ t ∈ ts, abs (t.q - t.m - sq * t.cq) ≤ mq)
+    (hv : ∀ t ∈ ts, abs (t.v - t.m - sv * t.cv) ≤ mv) :
+    abs (cdot ts - sq * sv * codes ts) ≤ mv * spread ts + mq * (sv * coded ts) := by
+  induction ts with
+  | nil => simp only [cdot, codes, spread, coded]; exact abs_le (by grind) (by grind)
   | cons t ts ih =>
     have ih := ih (fun x hx => hq x (by simp [hx])) (fun x hx => hv x (by simp [hx]))
-    have h1 := abs_mul_le t.q (t.v - sv * t.cv) mv (hv t (by simp))
+    have h1 := abs_mul_le (t.q - t.m) (t.v - t.m - sv * t.cv) mv (hv t (by simp))
     have hsv' : abs sv = sv := by unfold abs; simp [hsv]
-    have h2 := abs_mul_le sv (t.q - sq * t.cq) mq (hq t (by simp))
+    have h2 := abs_mul_le sv (t.q - t.m - sq * t.cq) mq (hq t (by simp))
     rw [hsv'] at h2
-    have h3 := abs_mul_le t.cv (sv * (t.q - sq * t.cq)) (sv * mq) h2
-    have hsplit : dot (t :: ts) - sq * sv * codes (t :: ts)
-        = t.q * (t.v - sv * t.cv) + t.cv * (sv * (t.q - sq * t.cq))
-          + (dot ts - sq * sv * codes ts) := by
-      simp only [dot, codes]; grind
+    have h3 := abs_mul_le t.cv (sv * (t.q - t.m - sq * t.cq)) (sv * mq) h2
+    have hsplit : cdot (t :: ts) - sq * sv * codes (t :: ts)
+        = (t.q - t.m) * (t.v - t.m - sv * t.cv) + t.cv * (sv * (t.q - t.m - sq * t.cq))
+          + (cdot ts - sq * sv * codes ts) := by
+      simp only [cdot, codes]; grind
     rw [hsplit]
-    have ha := abs_add (t.q * (t.v - sv * t.cv) + t.cv * (sv * (t.q - sq * t.cq)))
-      (dot ts - sq * sv * codes ts)
-    have hb := abs_add (t.q * (t.v - sv * t.cv)) (t.cv * (sv * (t.q - sq * t.cq)))
-    have hr : mv * query (t :: ts) + mq * (sv * coded (t :: ts))
-        = abs t.q * mv + abs t.cv * (sv * mq) + (mv * query ts + mq * (sv * coded ts)) := by
-      simp only [query, coded]; grind
+    have ha := abs_add ((t.q - t.m) * (t.v - t.m - sv * t.cv) + t.cv * (sv * (t.q - t.m - sq * t.cq)))
+      (cdot ts - sq * sv * codes ts)
+    have hb := abs_add ((t.q - t.m) * (t.v - t.m - sv * t.cv)) (t.cv * (sv * (t.q - t.m - sq * t.cq)))
+    have hr : mv * spread (t :: ts) + mq * (sv * coded (t :: ts))
+        = abs (t.q - t.m) * mv + abs t.cv * (sv * mq) + (mv * spread ts + mq * (sv * coded ts)) := by
+      simp only [spread, coded]; grind
     rw [hr]
     grind
 
@@ -285,67 +322,79 @@ theorem sum_products (ts : List Term) : sum (products ts) = dot ts := by
   | nil => simp [products, sum, dot]
   | cons t ts ih => simp only [products, List.map_cons, sum, dot] at *; rw [ih]
 
-/-- The products' absolute sum, from the codes alone: the query's largest absolute element times the row's
-dequantized 1-norm, plus the row's error times the query's 1-norm. -/
+/-- The products' absolute sum, from the codes alone: the query's and the centre's absolute
+products, plus the query's largest absolute element times the row's dequantized 1-norm, plus the
+row's error times the query's 1-norm. -/
 theorem total_products (ts : List Term) (sv mv qmax : Rat) (hsv : 0 ≤ sv)
     (hmax : ∀ t ∈ ts, abs t.q ≤ qmax)
-    (hv : ∀ t ∈ ts, abs (t.v - sv * t.cv) ≤ mv) :
-    total (products ts) ≤ qmax * (sv * coded ts) + mv * query ts := by
+    (hv : ∀ t ∈ ts, abs (t.v - t.m - sv * t.cv) ≤ mv) :
+    total (products ts) ≤ across ts + qmax * (sv * coded ts) + mv * query ts := by
   induction ts with
-  | nil => simp only [products, List.map_nil, total, coded, query]; grind
+  | nil => simp only [products, List.map_nil, total, across, coded, query]; grind
   | cons t ts ih =>
     have ih := ih (fun x hx => hmax x (by simp [hx])) (fun x hx => hv x (by simp [hx]))
-    simp only [products, List.map_cons, total, coded, query] at *
+    simp only [products, List.map_cons, total, across, coded, query] at *
     have hsv' : abs sv = sv := by unfold abs; simp [hsv]
     have h1 := abs_mul_le t.q t.v (abs t.v) (Rat.le_refl)
     have h2 := abs_mul_le sv t.cv (abs t.cv) (Rat.le_refl)
     rw [hsv'] at h2
-    have h3 := abs_add (sv * t.cv) (t.v - sv * t.cv)
-    have e : sv * t.cv + (t.v - sv * t.cv) = t.v := by grind
+    have h3 := abs_add (sv * t.cv) (t.v - t.m - sv * t.cv)
+    have e : sv * t.cv + (t.v - t.m - sv * t.cv) = t.v - t.m := by grind
     rw [e] at h3
+    have h4 := abs_add t.m (t.v - t.m)
+    have e' : t.m + (t.v - t.m) = t.v := by grind
+    rw [e'] at h4
     have hvt := hv t (by simp)
-    have hqv : abs t.v ≤ sv * abs t.cv + mv := by grind
-    have h4 : abs t.q * abs t.v ≤ abs t.q * (sv * abs t.cv + mv) :=
+    have hqv : abs t.v ≤ abs t.m + (sv * abs t.cv + mv) := by grind
+    have h5 : abs t.q * abs t.v ≤ abs t.q * (abs t.m + (sv * abs t.cv + mv)) :=
       Rat.mul_le_mul_of_nonneg_left hqv (abs_nonneg _)
     have hc : 0 ≤ sv * abs t.cv := Rat.mul_nonneg hsv (abs_nonneg _)
-    have h5 : abs t.q * (sv * abs t.cv) ≤ qmax * (sv * abs t.cv) :=
+    have h6 : abs t.q * (sv * abs t.cv) ≤ qmax * (sv * abs t.cv) :=
       Rat.mul_le_mul_of_nonneg_right (hmax t (by simp)) hc
-    have e2 : abs t.q * (sv * abs t.cv + mv) = abs t.q * (sv * abs t.cv) + mv * abs t.q := by
+    have e2 : abs t.q * (abs t.m + (sv * abs t.cv + mv))
+        = abs t.q * abs t.m + abs t.q * (sv * abs t.cv) + mv * abs t.q := by
       grind
-    have e3 : qmax * (sv * (abs t.cv + coded ts)) + mv * (abs t.q + query ts)
-        = qmax * (sv * abs t.cv) + mv * abs t.q + (qmax * (sv * coded ts) + mv * query ts) := by
+    have e3 : abs t.q * abs t.m + across ts + qmax * (sv * (abs t.cv + coded ts))
+          + mv * (abs t.q + query ts)
+        = abs t.q * abs t.m + qmax * (sv * abs t.cv) + mv * abs t.q
+          + (across ts + qmax * (sv * coded ts) + mv * query ts) := by
       grind
     rw [e3]
     grind
 
-/-- search/vector.yaml, Bound: bounds computed from the codes alone, `l ≤ c - B - E` and
-`c + B + E ≤ u` for the codes' scaled dot product `c`, their error `B` and the sum's error `E`
-over the products' absolute sum the codes bound, enclose the score once all three are rounded to
-`f32` by one monotone rounding. -/
-theorem enclosed (r64 r32 : Round) (ts : List Term) (sq sv mq mv qmax l u : Rat)
+/-- search/vector.yaml, Bound: bounds computed from the codes alone, `l ≤ b + o + c - B - E` and
+`b' + o' + c + B + E ≤ u` for intervals `[b, b']` and `[o, o']` holding the query's product with
+the centre and the row's own, the codes' scaled dot product `c`, their error `B` and the sum's
+error `E` over the products' absolute sum the codes bound, enclose the score once all are rounded
+to `f32` by one monotone rounding. -/
+theorem enclosed (r64 r32 : Round) (ts : List Term) (sq sv mq mv qmax bl bu ol ou l u : Rat)
     (hsv : 0 ≤ sv)
-    (hq : ∀ t ∈ ts, abs (t.q - sq * t.cq) ≤ mq)
-    (hv : ∀ t ∈ ts, abs (t.v - sv * t.cv) ≤ mv)
+    (hq : ∀ t ∈ ts, abs (t.q - t.m - sq * t.cq) ≤ mq)
+    (hv : ∀ t ∈ ts, abs (t.v - t.m - sv * t.cv) ≤ mv)
     (hmax : ∀ t ∈ ts, abs t.q ≤ qmax)
+    (hb : bl ≤ base ts ∧ base ts ≤ bu)
+    (ho : ol ≤ own ts ∧ own ts ≤ ou)
     (hr : Ranged r64 0 (products ts))
     (hn : 2 * (products ts).length * r64.u ≤ 1)
-    (hl : l ≤ sq * sv * codes ts - (mv * query ts + mq * (sv * coded ts))
-      - 2 * (products ts).length * r64.u * (qmax * (sv * coded ts) + mv * query ts))
-    (hu : sq * sv * codes ts + (mv * query ts + mq * (sv * coded ts))
-      + 2 * (products ts).length * r64.u * (qmax * (sv * coded ts) + mv * query ts) ≤ u) :
+    (hl : l ≤ bl + ol + sq * sv * codes ts - (mv * spread ts + mq * (sv * coded ts))
+      - 2 * (products ts).length * r64.u * (across ts + qmax * (sv * coded ts) + mv * query ts))
+    (hu : bu + ou + sq * sv * codes ts + (mv * spread ts + mq * (sv * coded ts))
+      + 2 * (products ts).length * r64.u * (across ts + qmax * (sv * coded ts) + mv * query ts)
+      ≤ u) :
     r32.rnd l ≤ r32.rnd (added r64 0 (products ts)) ∧
       r32.rnd (added r64 0 (products ts)) ≤ r32.rnd u := by
   have hB := quantized ts sq sv mq mv hsv hq hv
   have hE := summed r64 (products ts) _ hr (total_products ts sv mv qmax hsv hmax hv) hn
   rw [sum_products] at hE
-  have a1 := le_abs (dot ts - sq * sv * codes ts)
-  have a2 := neg_le_abs (dot ts - sq * sv * codes ts)
+  have hC := centred ts
+  have a1 := le_abs (cdot ts - sq * sv * codes ts)
+  have a2 := neg_le_abs (cdot ts - sq * sv * codes ts)
   have a3 := le_abs (added r64 0 (products ts) - dot ts)
   have a4 := neg_le_abs (added r64 0 (products ts) - dot ts)
   exact ⟨r32.mono _ _ (by grind), r32.mono _ _ (by grind)⟩
 
-/-- What the first pass knows of a row: its codes, scales and errors, the bounds it computed from
-them, and the score the exact pass computes. -/
+/-- What the first pass knows of a row: its codes, scales and errors, the intervals beside them,
+the bounds it computed from them, and the score the exact pass computes. -/
 structure Coded where
   number : Nat
   ts : List Term
@@ -354,6 +403,10 @@ structure Coded where
   mq : Rat
   mv : Rat
   qmax : Rat
+  bl : Rat
+  bu : Rat
+  ol : Rat
+  ou : Rat
   l : Rat
   u : Rat
 
@@ -364,15 +417,19 @@ def Coded.row (r64 r32 : Round) (c : Coded) : Row :=
 /-- The hypotheses `enclosed` needs of a coded row. -/
 def Coded.sound (r64 : Round) (c : Coded) : Prop :=
   0 ≤ c.sv ∧
-  (∀ t ∈ c.ts, abs (t.q - c.sq * t.cq) ≤ c.mq) ∧
-  (∀ t ∈ c.ts, abs (t.v - c.sv * t.cv) ≤ c.mv) ∧
+  (∀ t ∈ c.ts, abs (t.q - t.m - c.sq * t.cq) ≤ c.mq) ∧
+  (∀ t ∈ c.ts, abs (t.v - t.m - c.sv * t.cv) ≤ c.mv) ∧
   (∀ t ∈ c.ts, abs t.q ≤ c.qmax) ∧
+  (c.bl ≤ base c.ts ∧ base c.ts ≤ c.bu) ∧
+  (c.ol ≤ own c.ts ∧ own c.ts ≤ c.ou) ∧
   Ranged r64 0 (products c.ts) ∧
   2 * (products c.ts).length * r64.u ≤ 1 ∧
-  c.l ≤ c.sq * c.sv * codes c.ts - (c.mv * query c.ts + c.mq * (c.sv * coded c.ts))
-    - 2 * (products c.ts).length * r64.u * (c.qmax * (c.sv * coded c.ts) + c.mv * query c.ts) ∧
-  c.sq * c.sv * codes c.ts + (c.mv * query c.ts + c.mq * (c.sv * coded c.ts))
-    + 2 * (products c.ts).length * r64.u * (c.qmax * (c.sv * coded c.ts) + c.mv * query c.ts) ≤ c.u
+  c.l ≤ c.bl + c.ol + c.sq * c.sv * codes c.ts - (c.mv * spread c.ts + c.mq * (c.sv * coded c.ts))
+    - 2 * (products c.ts).length * r64.u
+      * (across c.ts + c.qmax * (c.sv * coded c.ts) + c.mv * query c.ts) ∧
+  c.bu + c.ou + c.sq * c.sv * codes c.ts + (c.mv * spread c.ts + c.mq * (c.sv * coded c.ts))
+    + 2 * (products c.ts).length * r64.u
+      * (across c.ts + c.qmax * (c.sv * coded c.ts) + c.mv * query c.ts) ≤ c.u
 
 /-- search/vector.yaml, Bound: from codes to the prune decision. Rows taken once by number, each
 bounded soundly from its codes; a row whose rounded upper bound is below, by numeric `<`, a value
@@ -385,8 +442,9 @@ theorem decided (r64 r32 : Round) (cs : List Coded) (j : Coded) (τ : Rat) (k : 
     k ≤ ((cs.map (Coded.row r64 r32)).filter (fun i => decide ((j.row r64 r32).s < i.s))).length := by
   have encl : ∀ c : Coded, c.sound r64 → (c.row r64 r32).l ≤ (c.row r64 r32).s ∧
       (c.row r64 r32).s ≤ (c.row r64 r32).u := by
-    intro c ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩
-    exact enclosed r64 r32 c.ts c.sq c.sv c.mq c.mv c.qmax c.l c.u h1 h2 h3 h4 h5 h6 h7 h8
+    intro c ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩
+    exact enclosed r64 r32 c.ts c.sq c.sv c.mq c.mv c.qmax c.bl c.bu c.ol c.ou c.l c.u
+      h1 h2 h3 h4 h5 h6 h7 h8 h9 h10
   have hd' : ((cs.map (Coded.row r64 r32)).map Row.number).Nodup := by
     rw [List.map_map]; exact hd
   have hb : ∀ i ∈ cs.map (Coded.row r64 r32), i.l ≤ i.s := by

@@ -89,7 +89,82 @@ fn unindexed(dir: &Path, rows: usize, dimensions: usize) -> Result<(f64, u64), S
     Ok((filled, disk))
 }
 
+/// Real embeddings for the measure, a float32 `.npy` of rows by dimensions: row `at` is its row
+/// `at`, and a query (`usize::MAX / 3` down) is one of its last rows, which the fill never reaches.
+struct Real {
+    file: std::fs::File,
+    offset: u64,
+    rows: usize,
+    dimensions: usize,
+}
+
+static REAL: std::sync::OnceLock<Real> = std::sync::OnceLock::new();
+
+impl Real {
+    fn open(path: &Path) -> Result<Self, StorageError> {
+        use std::io::Read;
+        let fail = |what: &str| StorageError::Invariant(format!("{}: {what}", path.display()));
+        let mut file = std::fs::File::open(path).map_err(|error| fail(&error.to_string()))?;
+        let mut head = [0u8; 12];
+        file.read_exact(&mut head)
+            .map_err(|error| fail(&error.to_string()))?;
+        let (length, start) = match head[6] {
+            1 => (usize::from(u16::from_le_bytes([head[8], head[9]])), 10),
+            _ => (
+                u32::from_le_bytes([head[8], head[9], head[10], head[11]]) as usize,
+                12,
+            ),
+        };
+        let mut header = vec![0u8; start + length];
+        std::os::unix::fs::FileExt::read_exact_at(&file, &mut header, 0)
+            .map_err(|error| fail(&error.to_string()))?;
+        let header = String::from_utf8_lossy(&header[start..]).into_owned();
+        if !header.contains("'<f4'") || header.contains("'fortran_order': True") {
+            return Err(fail("not a C-ordered float32 array"));
+        }
+        let shape = header
+            .split("'shape': (")
+            .nth(1)
+            .and_then(|rest| rest.split(')').next())
+            .ok_or_else(|| fail("no shape"))?;
+        let mut sizes = shape.split(',').filter_map(|n| n.trim().parse().ok());
+        let (Some(rows), Some(dimensions)) = (sizes.next(), sizes.next()) else {
+            return Err(fail("not two dimensions"));
+        };
+        Ok(Self {
+            file,
+            offset: (start + length) as u64,
+            rows,
+            dimensions,
+        })
+    }
+
+    fn row(&self, at: usize) -> Vec<f64> {
+        let at = if at > usize::MAX / 4 {
+            self.rows - 1 - (usize::MAX / 3 - at)
+        } else {
+            at
+        };
+        let mut bytes = vec![0u8; 4 * self.dimensions];
+        std::os::unix::fs::FileExt::read_exact_at(
+            &self.file,
+            &mut bytes,
+            self.offset + (at * 4 * self.dimensions) as u64,
+        )
+        .ok();
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f64::from(f32::from_le_bytes(*b)))
+            .collect()
+    }
+}
+
 fn embedding(at: usize, dimensions: usize) -> Vec<f64> {
+    if let Some(real) = REAL.get() {
+        return real.row(at);
+    }
     let mut state = (at as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     (0..dimensions)
         .map(|_| {
@@ -341,7 +416,7 @@ pub fn run(dir: &Path) -> Result<(), StorageError> {
              filter value stages {} B a row; a row's value is {} B and its codes {} B in 2 groups",
             staged(dir, dimensions)?,
             row(0, dimensions, "a").len(),
-            2 * (dimensions + 20),
+            2 * (dimensions + 28),
         );
     }
     let write = super::flat(
@@ -534,7 +609,21 @@ pub fn measure(
     rows: usize,
     dimensions: usize,
     rounds: usize,
+    embeddings: Option<&Path>,
 ) -> Result<(), StorageError> {
+    if let Some(path) = embeddings {
+        let opened = Real::open(path)?;
+        if opened.dimensions != dimensions || opened.rows < rows + 10 {
+            return Err(StorageError::Invariant(format!(
+                "{} holds {} rows of {} dimensions",
+                path.display(),
+                opened.rows,
+                opened.dimensions
+            )));
+        }
+        REAL.set(opened).ok();
+        println!("vector measure: real embeddings from {}", path.display());
+    }
     let (alone, alone_disk) = unindexed(dir, rows, dimensions)?;
     let store = open(
         dir,
@@ -593,7 +682,7 @@ pub fn measure(
     let (p50, p99) = (percentile(warm, 0.5), percentile(warm, 0.99));
     let groups = 2;
     #[expect(clippy::cast_precision_loss, reason = "a report's megabytes")]
-    let megabytes = codes as f64 * (dimensions + 20) as f64 / 1e6;
+    let megabytes = codes as f64 * (dimensions + 28) as f64 / 1e6;
     let [memtables, cached, tables, ..] = store.maintenance().memory()?;
     println!(
         "vector measure: {rows} rows of {dimensions} dimensions, one filter field: codes \
@@ -603,7 +692,7 @@ pub fn measure(
          after pressure {streamed:.2} ms; a vector rewrite {} engine \
          operations and steps, p50 {:.2} ms; the store holds {memtables} B of memtables, {cached} B \
          cached and {tables} B of segment tables",
-        groups * (dimensions + 20),
+        groups * (dimensions + 28),
         megabytes,
         p99 / p50.max(f64::MIN_POSITIVE),
         work_done / 32,

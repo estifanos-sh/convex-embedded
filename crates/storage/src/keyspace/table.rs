@@ -249,7 +249,8 @@ impl Table {
         let mut manifest = Self::layout(&Self::GENERATION);
         manifest.push(
             concat!(
-                "documents=rows,order,index,search(postings,totals,heads,documents,filters);",
+                "documents=rows,order,index,search(postings,totals,heads,documents,filters),",
+                "vectors(records,groups(count,chunks(number,scale,error,norm,own,code)),centre);",
                 "unfiltered=order,index,postings,filters"
             )
             .to_owned(),

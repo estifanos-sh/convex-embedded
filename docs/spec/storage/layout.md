@@ -463,11 +463,13 @@ Format), and each row holds one record naming its slots:
   all-rows group first and then each filter field's in declared order;
 - a group's count: `[VECTORS][index][1][group][0]` → the slots it holds;
 - a chunk: `[VECTORS][index][1][group][1][chunk]` → its slots' entries in slot order, each the
-  row's number (8 bytes), its scale and largest error as `f32` and its code's 1-norm as a `u32`,
-  then its `int8` code (search/vector.yaml, Bound). A row whose normalized vector holds a
-  non-finite element is stored with an infinite largest error, a zero scale and a zero code, so a
-  search finds it unbounded from its slot alone, never multiplying a code by its scale, and reads
-  its document to score it.
+  row's number (8 bytes), its scale and largest error as `f32`, its code's 1-norm as a `u32` and
+  the two `f32` ends of its `m · (v − m)`, then its `int8` code of `v − m` (search/vector.yaml,
+  Bound). A row whose normalized vector holds a non-finite element is stored with an infinite
+  largest error, a zero scale, zero ends and a zero code, so a search finds it unbounded from its
+  slot alone, never multiplying a code by its scale, and reads its document to score it;
+- the centre: `[VECTORS][index][2]` → `dimensions` `f32`s (search/vector.yaml, Centre), written
+  as the all-rows group takes its first slot and deleted as it gives up its last.
 
 `group` is `0` for all rows and `1 + field` then the value's order key (Tagged) for a filter
 field's. A row entering a group takes slot `count`, writing the group's last chunk and its count

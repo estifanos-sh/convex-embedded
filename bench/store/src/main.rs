@@ -34,7 +34,13 @@ fn scale(args: &[String]) -> ExitCode {
             let number =
                 |at: usize, or: usize| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
             let dir = std::env::temp_dir().join("device-harness");
-            match vector::measure(&dir, number(2, 100_000), number(3, 1_536), number(4, 40)) {
+            match vector::measure(
+                &dir,
+                number(2, 100_000),
+                number(3, 1_536),
+                number(4, 40),
+                args.get(5).map(std::path::Path::new),
+            ) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("{error}");

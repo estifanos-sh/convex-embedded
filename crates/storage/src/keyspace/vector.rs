@@ -8,12 +8,13 @@ use crate::error::StorageError;
 
 const RECORDS: u8 = 0;
 const GROUPS: u8 = 1;
+const CENTRE: u8 = 2;
 const COUNT: u8 = 0;
 const CHUNKS: u8 = 1;
 /// docs/spec/storage/layout.md, Vectors
 const CHUNK: u64 = 16;
 /// docs/spec/storage/layout.md, Vectors
-const HEAD: usize = 20;
+const HEAD: usize = 28;
 /// docs/spec/storage/layout.md, Tagged
 const NAN: u32 = 0x7fc0_0000;
 
@@ -26,19 +27,39 @@ pub(crate) struct Layout {
 }
 
 /// docs/spec/search/vector.yaml, Bound
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct Coded {
     scale: f32,
     error: f32,
     norm: u32,
+    own: [f32; 2],
     code: Vec<i8>,
 }
 
 /// docs/spec/search/vector.yaml, Indexed
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct Entry {
-    pub(crate) coded: Coded,
+    pub(crate) normalized: Vec<f32>,
     pub(crate) filters: Vec<Vec<u8>>,
+}
+
+impl Entry {
+    /// docs/spec/search/vector.yaml, Indexed
+    fn same_vector(&self, other: &Self) -> bool {
+        self.normalized.len() == other.normalized.len()
+            && self
+                .normalized
+                .iter()
+                .zip(&other.normalized)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+    }
+}
+
+/// docs/spec/search/vector.yaml, Indexed
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        self.filters == other.filters && self.same_vector(other)
+    }
 }
 
 /// docs/spec/search/vector.yaml, Indexed
@@ -115,36 +136,61 @@ pub(crate) fn score(query: &[f32], row: &[f32]) -> f32 {
     }
 }
 
-fn quantize(vector: &[f32], levels: f64) -> (f32, f32, Vec<i32>) {
-    let largest = vector.iter().fold(0f32, |held, x| held.max(x.abs()));
-    if !vector.iter().all(|x| x.is_finite()) {
-        return (0.0, f32::INFINITY, vec![0; vector.len()]);
+/// docs/spec/search/vector.yaml, Bound
+fn quantize(centred: &[f64], levels: f64) -> (f32, f32, Vec<i32>) {
+    if !centred.iter().all(|x| x.is_finite()) {
+        return (0.0, f32::INFINITY, vec![0; centred.len()]);
     }
+    let largest = centred.iter().fold(0f64, |held, x| held.max(x.abs()));
     if largest == 0.0 {
-        return (0.0, 0.0, vec![0; vector.len()]);
+        return (0.0, 0.0, vec![0; centred.len()]);
     }
     #[expect(
         clippy::cast_possible_truncation,
         reason = "docs/spec/search/vector.yaml, Bound"
     )]
-    let scale = (f64::from(largest) / levels) as f32;
+    let scale = (largest / levels) as f32;
     let mut error = 0f64;
-    let code = vector
+    let code = centred
         .iter()
         .map(|x| {
             #[expect(
                 clippy::cast_possible_truncation,
                 reason = "docs/spec/search/vector.yaml, Bound"
             )]
-            let c = (f64::from(*x) / f64::from(scale))
-                .round()
-                .clamp(-levels, levels) as i32;
+            let c = (x / f64::from(scale)).round().clamp(-levels, levels) as i32;
             // docs/spec/search/vector.yaml, Bound
-            error = error.max((f64::from(*x) - f64::from(scale) * f64::from(c)).abs());
+            error = error.max((x - f64::from(scale) * f64::from(c)).abs());
             c
         })
         .collect();
-    (scale, up(error), code)
+    (
+        scale,
+        up(add_up(error, mul_up(largest, f64::EPSILON))),
+        code,
+    )
+}
+
+/// docs/spec/search/vector.yaml, Bound
+fn centred(vector: &[f32], centre: &[f32]) -> Vec<f64> {
+    vector
+        .iter()
+        .zip(centre)
+        .map(|(x, m)| f64::from(*x) - f64::from(*m))
+        .collect()
+}
+
+/// docs/spec/search/vector.yaml, Bound
+fn summed(products: &mut dyn Iterator<Item = f64>, terms: usize) -> (f64, f64) {
+    let (sum, total) = products.fold((0f64, 0f64), |(sum, total), product| {
+        (sum + product, add_up(total, product.abs()))
+    });
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "docs/spec/search/vector.yaml, Bound"
+    )]
+    let error = mul_up(total, mul_up(terms as f64 + 2.0, f64::EPSILON));
+    (sum, error)
 }
 
 fn up(value: f64) -> f32 {
@@ -160,19 +206,43 @@ fn up(value: f64) -> f32 {
     }
 }
 
+fn down(value: f64) -> f32 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "docs/spec/search/vector.yaml, Bound"
+    )]
+    let rounded = value as f32;
+    if f64::from(rounded) > value {
+        rounded.next_down()
+    } else {
+        rounded
+    }
+}
+
 impl Coded {
     /// docs/spec/search/vector.yaml, Bound; docs/spec/storage/layout.md, Vectors
-    pub(crate) fn new(normalized: &[f32]) -> Self {
-        let (scale, error, code) = quantize(normalized, 127.0);
+    pub(crate) fn new(normalized: &[f32], centre: &[f32]) -> Self {
+        let centred = centred(normalized, centre);
+        let (scale, error, code) = quantize(&centred, 127.0);
         let code: Vec<i8> = code
             .into_iter()
             .map(|c| i8::try_from(c).unwrap_or_default())
             .collect();
         let norm = code.iter().map(|c| u32::from(c.unsigned_abs())).sum();
+        let own = if error.is_finite() {
+            let (sum, error) = summed(
+                &mut centre.iter().zip(&centred).map(|(m, w)| f64::from(*m) * w),
+                centred.len(),
+            );
+            [down((sum - error).next_down()), up((sum + error).next_up())]
+        } else {
+            [0.0; 2]
+        };
         Self {
             scale,
             error,
             norm,
+            own,
             code,
         }
     }
@@ -182,13 +252,20 @@ impl Coded {
         out.extend_from_slice(&self.scale.to_bits().to_be_bytes());
         out.extend_from_slice(&self.error.to_bits().to_be_bytes());
         out.extend_from_slice(&self.norm.to_be_bytes());
+        for bound in self.own {
+            out.extend_from_slice(&bound.to_bits().to_be_bytes());
+        }
         out.extend(self.code.iter().map(|c| c.cast_unsigned()));
     }
 }
 
-/// docs/spec/search/vector.yaml, Bound
+/// docs/spec/search/vector.yaml, Score
 pub(crate) struct Query {
     pub(crate) normalized: Vec<f32>,
+}
+
+/// docs/spec/search/vector.yaml, Bound
+pub(crate) struct Centred {
     quantized: Option<Quantized>,
 }
 
@@ -198,6 +275,7 @@ struct Quantized {
     code: Vec<i8>,
     by_error: f64,
     by_norm: f64,
+    base: [f64; 2],
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     wide: bool,
 }
@@ -320,6 +398,7 @@ pub fn dotted(query: &[i8], code: &[u8]) -> [i32; 2] {
         code: query.to_vec(),
         by_error: 0.0,
         by_norm: 0.0,
+        base: [0.0; 2],
         #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         wide: detected(),
     };
@@ -341,53 +420,91 @@ impl Quantized {
 impl Query {
     pub(crate) fn new(mut vector: Vec<f32>) -> Self {
         normalize(&mut vector);
-        let (scale, error, code) = quantize(&vector, 127.0);
+        Self { normalized: vector }
+    }
+
+    /// docs/spec/search/vector.yaml, Bound
+    pub(crate) fn centred(&self, centre: &[f32]) -> Centred {
+        let vector = &self.normalized;
+        let centred = centred(vector, centre);
+        let (scale, error, code) = quantize(&centred, 127.0);
+        if !error.is_finite() {
+            return Centred { quantized: None };
+        }
         let largest = vector
             .iter()
             .fold(0f64, |held, x| held.max(f64::from(x.abs())));
         let norm = vector
             .iter()
             .fold(0f64, |held, x| add_up(held, f64::from(x.abs())));
+        let spread = centred.iter().fold(0f64, |held, x| add_up(held, x.abs()));
+        let (base, base_error) = summed(
+            &mut vector
+                .iter()
+                .zip(centre)
+                .map(|(q, m)| f64::from(*q) * f64::from(*m)),
+            vector.len(),
+        );
+        let across = vector.iter().zip(centre).fold(0f64, |held, (q, m)| {
+            add_up(held, (f64::from(*q) * f64::from(*m)).abs())
+        });
         #[expect(
             clippy::cast_precision_loss,
             reason = "docs/spec/search/vector.yaml, Bound"
         )]
         let summed = mul_up(2.0 * vector.len() as f64, f64::EPSILON / 2.0);
-        let quantized = error.is_finite().then(|| Quantized {
-            scale: f64::from(scale),
-            code: code
-                .into_iter()
-                .map(|c| i8::try_from(c).unwrap_or_default())
-                .collect(),
-            by_error: mul_up(norm, add_up(1.0, summed)),
-            by_norm: add_up(f64::from(error), mul_up(summed, largest)),
-            #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
-            wide: detected(),
-        });
-        Self {
-            normalized: vector,
-            quantized,
+        let widen = add_up(base_error, mul_up(summed, across));
+        Centred {
+            quantized: Some(Quantized {
+                scale: f64::from(scale),
+                code: code
+                    .into_iter()
+                    .map(|c| i8::try_from(c).unwrap_or_default())
+                    .collect(),
+                by_error: add_up(
+                    mul_up(spread, add_up(1.0, f64::EPSILON)),
+                    mul_up(summed, norm),
+                ),
+                by_norm: add_up(f64::from(error), mul_up(summed, largest)),
+                base: [(base - widen).next_down(), (base + widen).next_up()],
+                #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+                wide: detected(),
+            }),
         }
     }
+}
 
+impl Centred {
     /// docs/spec/search/vector.yaml, Bound
-    fn bounds(&self, scale: f32, error: f32, norm: u32, code: &[u8]) -> Option<Bounds> {
+    fn bounds(
+        &self,
+        scale: f32,
+        error: f32,
+        norm: u32,
+        own: [f32; 2],
+        code: &[u8],
+    ) -> Option<Bounds> {
         let query = self.quantized.as_ref().filter(|_| error.is_finite())?;
         let dot = query.dot(code);
         let product = query.scale * f64::from(scale) * f64::from(dot);
-        let (low, high) = (product.next_down(), product.next_up());
         let dequantized = mul_up(f64::from(scale), f64::from(norm));
         let widen = add_up(
             mul_up(f64::from(error), query.by_error),
             mul_up(dequantized, query.by_norm),
         );
+        let [base_low, base_high] = query.base;
+        let [own_low, own_high] = own.map(f64::from);
+        let low = (((base_low + own_low).next_down() + product.next_down()).next_down() - widen)
+            .next_down();
+        let high =
+            (((base_high + own_high).next_up() + product.next_up()).next_up() + widen).next_up();
         #[expect(
             clippy::cast_possible_truncation,
             reason = "docs/spec/search/vector.yaml, Bound"
         )]
         Some(Bounds {
-            lower: (low - widen).next_down() as f32,
-            upper: (high + widen).next_up() as f32,
+            lower: low as f32,
+            upper: high as f32,
         })
     }
 }
@@ -408,7 +525,7 @@ impl Layout {
         };
         normalize(&mut vector);
         Ok(Some(Entry {
-            coded: Coded::new(&vector),
+            normalized: vector,
             filters,
         }))
     }
@@ -455,46 +572,30 @@ pub(crate) struct Slot<'c> {
     scale: f32,
     error: f32,
     norm: u32,
+    own: [f32; 2],
     code: &'c [u8],
 }
 
 impl Slot<'_> {
-    pub(crate) fn bounds(&self, query: &Query) -> Option<Bounds> {
-        query.bounds(self.scale, self.error, self.norm, self.code)
+    pub(crate) fn bounds(&self, query: &Centred) -> Option<Bounds> {
+        query.bounds(self.scale, self.error, self.norm, self.own, self.code)
     }
 }
 
 fn slot(entry: &[u8]) -> Result<Slot<'_>, StorageError> {
-    let (
-        [
-            n0,
-            n1,
-            n2,
-            n3,
-            n4,
-            n5,
-            n6,
-            n7,
-            s0,
-            s1,
-            s2,
-            s3,
-            e0,
-            e1,
-            e2,
-            e3,
-            m0,
-            m1,
-            m2,
-            m3,
-        ],
-        code,
-    ) = entry.split_first_chunk::<HEAD>().ok_or_else(corrupt)?;
+    let (number, rest) = entry.split_first_chunk::<8>().ok_or_else(corrupt)?;
+    let (scale, rest) = rest.split_first_chunk::<4>().ok_or_else(corrupt)?;
+    let (error, rest) = rest.split_first_chunk::<4>().ok_or_else(corrupt)?;
+    let (norm, rest) = rest.split_first_chunk::<4>().ok_or_else(corrupt)?;
+    let (low, rest) = rest.split_first_chunk::<4>().ok_or_else(corrupt)?;
+    let (high, code) = rest.split_first_chunk::<4>().ok_or_else(corrupt)?;
+    let float = |bytes: &[u8; 4]| f32::from_bits(u32::from_be_bytes(*bytes));
     Ok(Slot {
-        number: u64::from_be_bytes([*n0, *n1, *n2, *n3, *n4, *n5, *n6, *n7]),
-        scale: f32::from_bits(u32::from_be_bytes([*s0, *s1, *s2, *s3])),
-        error: f32::from_bits(u32::from_be_bytes([*e0, *e1, *e2, *e3])),
-        norm: u32::from_be_bytes([*m0, *m1, *m2, *m3]),
+        number: u64::from_be_bytes(*number),
+        scale: float(scale),
+        error: float(error),
+        norm: u32::from_be_bytes(*norm),
+        own: [float(low), float(high)],
         code,
     })
 }
@@ -531,6 +632,37 @@ impl<'k, 't> Vectors<'k, 't> {
 
     fn record_key(&self, number: u64) -> Key {
         self.base.clone().tag(RECORDS).ordinal(number)
+    }
+
+    /// docs/spec/search/vector.yaml, Centre
+    pub(crate) fn centre(&mut self) -> Result<Option<Vec<f32>>, StorageError> {
+        let dimensions = self.dimensions;
+        self.keys.decoded(self.base.clone().tag(CENTRE), |value| {
+            let (floats, rest) = value.as_chunks::<4>();
+            if !rest.is_empty() || floats.len() != dimensions {
+                return Err(corrupt());
+            }
+            Ok(floats
+                .iter()
+                .map(|bytes| f32::from_bits(u32::from_be_bytes(*bytes)))
+                .collect())
+        })
+    }
+
+    /// docs/spec/search/vector.yaml, Centre
+    fn opened(&mut self, normalized: &[f32]) -> Vec<f32> {
+        let centre = if normalized.iter().all(|x| x.is_finite()) {
+            normalized.to_vec()
+        } else {
+            vec![0.0; normalized.len()]
+        };
+        let mut value = Vec::with_capacity(4 * centre.len());
+        for x in &centre {
+            value.extend_from_slice(&x.to_bits().to_be_bytes());
+        }
+        let key = self.base.clone().tag(CENTRE);
+        self.keys.write(key, value);
+        centre
     }
 
     fn slots(&mut self, number: u64) -> Result<Option<Vec<u64>>, StorageError> {
@@ -683,9 +815,14 @@ impl<'k, 't> Vectors<'k, 't> {
             (None, None) => Ok(()),
             (Some(was), Some(now)) if was == now => Ok(()),
             (None, Some(now)) => {
-                let mut slots = vec![self.enter(Group::All, number, &now.coded)?];
+                let centre = match self.centre()? {
+                    Some(centre) => centre,
+                    None => self.opened(&now.normalized),
+                };
+                let coded = Coded::new(&now.normalized, &centre);
+                let mut slots = vec![self.enter(Group::All, number, &coded)?];
                 for (position, value) in now.filters.iter().enumerate() {
-                    slots.push(self.enter(Group::Filter(position, value), number, &now.coded)?);
+                    slots.push(self.enter(Group::Filter(position, value), number, &coded)?);
                 }
                 self.record(row, &slots);
                 Ok(())
@@ -703,27 +840,33 @@ impl<'k, 't> Vectors<'k, 't> {
                 }
                 let key = self.record_key(number);
                 self.keys.delete(key);
+                if self.count(&self.group(Group::All))? == 0 {
+                    let key = self.base.clone().tag(CENTRE);
+                    self.keys.delete(key);
+                }
                 Ok(())
             }
             (Some(was), Some(now)) => {
                 let held = self.held_slots(number, was)?;
                 let mut slots = held.clone();
-                let vector = was.coded != now.coded;
+                let centre = self.centre()?.ok_or_else(corrupt)?;
+                let coded = Coded::new(&now.normalized, &centre);
+                let vector = !was.same_vector(now);
                 if vector {
                     let all = *slots.first().ok_or_else(corrupt)?;
-                    self.overwrite(Group::All, all, number, &now.coded)?;
+                    self.overwrite(Group::All, all, number, &coded)?;
                 }
                 for (field, (old, new)) in was.filters.iter().zip(&now.filters).enumerate() {
                     let position = field + 1;
                     let slot = *slots.get(position).ok_or_else(corrupt)?;
                     if old == new {
                         if vector {
-                            self.overwrite(Group::Filter(field, new), slot, number, &now.coded)?;
+                            self.overwrite(Group::Filter(field, new), slot, number, &coded)?;
                         }
                         continue;
                     }
                     self.leave(Group::Filter(field, old), position, slot)?;
-                    slots[position] = self.enter(Group::Filter(field, new), number, &now.coded)?;
+                    slots[position] = self.enter(Group::Filter(field, new), number, &coded)?;
                 }
                 if slots != held {
                     self.record(row, &slots);

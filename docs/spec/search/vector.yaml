@@ -95,26 +95,40 @@ Exact:
     - Embedded.Vector.left
     - Embedded.Vector.moved
 
+Centre:
+  rule: >-
+    A vector index's centre is the normalized vector of the row whose entry opens its all-rows
+    group, or zero when that vector holds a non-finite element, and stands until the group empties:
+    every group's codes are centred on it and a search reads it once. Any centre leaves the answer
+    Exact's and only moves how many rows the bound keeps, so no measure of the rows ever replaces
+    it: embeddings share one direction that carries most of each vector, and any one row carries
+    it, where the uncentred code spends its scale on it.
+  from: [Exact, principles.OnePath, principles.Cost]
+
 Bound:
   rule: >-
-    A first pass bounds every admitted row's score from the codes of the normalized vectors Score
-    reads: the row's `int8` code with its scale, its largest error rounded up to `f32` and its
-    code's 1-norm as an integer; the query's `int8` code with its own; their exact integer dot
-    product, the same integer on every host, taken with the processor's dot product instructions
-    (ARM's `dotprod`, x86's AVX2) only where it reports them. The cosine lies within the row's error times the query's 1-norm plus the query's error
-    times the row's dequantized 1-norm, widened by the `f64` sum's error over at most the query's
-    largest absolute element times the row's dequantized 1-norm plus the row's error times the
-    query's 1-norm, each step rounded outward, then rounded to `f32`. A row or query holding a
-    non-finite element has a non-finite largest error, has no bound and is never out. Rows are taken
-    once by number; only rows with finite bounds enter the limit-th greatest lower bound, a row whose
-    upper bound is below it by numeric `<` is out. The rest are read and scored unbounded rows first,
-    then by descending upper bound, a scored row standing with its score as both bounds, so a row
-    whose upper bound is below the limit-th greatest score read is out unread; the answer is
-    Exact's.
-  from: [Exact, principles.Cost]
+    A first pass bounds every admitted row's score from codes of the normalized vectors Score reads,
+    centred on the index's centre `m` as `q · v = q · m + m · (v − m) + (q − m) · (v − m)`. The
+    row keeps the `int8` code of `v − m` with its scale, its largest error rounded up to `f32` and its
+    code's 1-norm as an integer, and `m · (v − m)` as an `f32` interval; the query's `q − m` is coded
+    alike and `q · m` summed beside it; their codes' exact integer dot product is the same integer on
+    every host, taken with the processor's dot product instructions (ARM's `dotprod`, x86's AVX2)
+    only where it reports them. The score lies within the two sums and the codes' scaled product,
+    widened by the row's error times `q − m`'s 1-norm plus the query's error times the row's
+    dequantized 1-norm, and by Score's `f64` sum's error over at most `|q|·|m|` summed plus the
+    query's largest absolute element times the row's dequantized 1-norm plus the row's error times
+    the query's 1-norm; every difference, product and sum is rounded outward, and the bounds then to
+    `f32`. A row or query holding a non-finite element has a non-finite largest error, has no bound
+    and is never out. Rows are taken once by number; only rows with finite bounds enter the
+    limit-th greatest lower bound, a row whose upper bound is below it by numeric `<` is out. The
+    rest are read and scored unbounded rows first, then by descending upper bound, a scored row
+    standing with its score as both bounds, so a row whose upper bound is below the limit-th
+    greatest score read is out unread; the answer is Exact's.
+  from: [Exact, Centre, principles.Cost]
   lean:
     - Embedded.Vector.quantized
     - Embedded.Vector.summed
+    - Embedded.Vector.centred
     - Embedded.Vector.pruned
     - Embedded.Vector.enclosed
     - Embedded.Vector.decided

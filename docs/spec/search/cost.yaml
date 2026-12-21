@@ -19,10 +19,11 @@ Write:
 
 Scale:
   rule: >-
-    A vector index with `F` filter fields keeps `(F + 1) × (dimensions + 20)` bytes a row in its
-    chunks, beside one record a row naming its id and slots; a search reads
-    `(dimensions + 20)` bytes a row of the groups its filter names, held after the first search (search/vector.yaml, Resident), and the
-    records and rows its bound keeps, and a write rewrites at most two chunks a group it moves,
+    A vector index with `F` filter fields keeps `(F + 1) × (dimensions + 28)` bytes a row in its
+    chunks, beside one record a row naming its id and slots and one centre of `4 × dimensions`
+    bytes; a search reads the centre and `(dimensions + 28)` bytes a row of the groups its filter
+    names, held after the first search (search/vector.yaml, Resident), and the records and rows its
+    bound keeps, and a write reads the centre and rewrites at most two chunks a group it moves,
     whatever the row count.
   from: [Search, Write, storage/layout.Vectors, search/vector.Resident]
 

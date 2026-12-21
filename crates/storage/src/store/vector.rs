@@ -85,6 +85,10 @@ impl Txn<'_> {
                 let Some(vectors) = vectors else {
                     return Ok(());
                 };
+                let Some(centre) = vectors.centre()? else {
+                    return Ok(());
+                };
+                let centred = query.centred(&centre);
                 let mut groups: Vec<(usize, Vec<u8>)> = Vec::new();
                 for (field, value) in &spec.filter {
                     let position = index
@@ -114,7 +118,7 @@ impl Txn<'_> {
                     {
                         read += 1;
                     }
-                    match slot.bounds(&query) {
+                    match slot.bounds(&centred) {
                         None => candidates.push((slot.number, None)),
                         Some(bounds) => {
                             if !floor.out(bounds.upper) {
