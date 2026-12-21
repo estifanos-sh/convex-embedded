@@ -685,10 +685,12 @@ impl Driver {
         Ok(folds || self.outbox.lock().compacts())
     }
 
-    /// docs/spec/storage/outbox.md, Compact; docs/spec/storage/maintenance.md, Called
+    /// docs/spec/storage/outbox.md, Compact; docs/spec/storage/maintenance.md, Called, Ordered
     pub(crate) fn share(&self) -> Result<bool, StorageError> {
         self.live()?;
-        self.outbox.lock().share(lsm::STEP as u64)
+        let mut outbox = self.outbox.lock();
+        outbox.piece()?;
+        outbox.share(lsm::STEP as u64)
     }
 
     pub(crate) fn owed(&self) -> u64 {
