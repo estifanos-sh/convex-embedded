@@ -129,10 +129,9 @@ impl Deployment {
             }
             Some("Mutation") if self.identified => {
                 let request = &frame["args"][0]["request"];
-                let answers: Vec<String> = request["records"]
-                    .as_array()
+                let answers: Vec<String> = request
+                    .get("record")
                     .into_iter()
-                    .flatten()
                     .map(|record| {
                         let counter = record["c"].as_i64().unwrap_or(-1);
                         let Some(at) = self.inserts.pop_front() else {
@@ -150,7 +149,7 @@ impl Deployment {
                     })
                     .collect();
                 Ok(Some(format!(
-                    r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192,{TRACE}}},"ts":"{}"}}"#,
+                    r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],{TRACE}}},"ts":"{}"}}"#,
                     frame["requestId"].as_u64().unwrap_or(0),
                     answers.join(","),
                     super::driver::timestamp(self.version + 1)

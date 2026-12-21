@@ -2261,7 +2261,7 @@ fn rebound(dir: &Path) -> Result<usize, String> {
     let effects = driver.effects();
     let (query, version) = identity_read(&effects).ok_or("the session read no identity")?;
     let text = format!(
-        r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{{"outcome":"unbound","readyThrough":-1,"rows":[]}}],"room":8192,"unbound":true,{TRACE}}}}}"#
+        r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{{"outcome":"unbound","readyThrough":-1,"rows":[]}}],"unbound":true,{TRACE}}}}}"#
     );
     driver.input(
         now,
@@ -2881,7 +2881,7 @@ fn unbound(dir: &Path) -> Result<usize, String> {
     let request = requested(&flight).ok_or("the driver sent no push")?;
     let now = value::Time::ZERO;
     let text = format!(
-        r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[],"room":8192,"unbound":true,{TRACE}}}}}"#
+        r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[],"unbound":true,{TRACE}}}}}"#
     );
     driver.input(
         now,
