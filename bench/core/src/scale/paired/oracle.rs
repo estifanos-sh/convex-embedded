@@ -9,7 +9,8 @@
 //! signed in locked beside them, which her first approves, and Carol's first launch, links played in process. Every event between them is a choice the driver makes, never an order the
 //! world fixes: a device's host turn (its socket exchanged with the deployment, its host effects
 //! answered, its frames sent), the frames and link events its co-member sent taken, whole or one
-//! stream's next, a link lost with what was in flight on it, the deployment's answers to the
+//! stream's next, a link lost with what was in flight on it or ended idle at its dialer alone, a
+//! host `listen` that does not bind, the deployment's answers to the
 //! queries a commit moved, a network change, a dropped connection, the deployment refusing a
 //! device, a relaunch, a power cut, a marker write the host's file system refuses and the deployment's clock reaching its next scheduled job;
 //! beside the demo's own calls. No timer stands between them (Principle 3), so these are every
@@ -82,10 +83,10 @@ const DEVICES: usize = 3;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 46 kinds, `reauth` as either account and `rewind` late or not, but none
+/// One step. Per device: 48 kinds, `reauth` as either account and `rewind` late or not, but none
 /// of an account's own (`space`, `role`, `invite`, `join`, `leave`, `expel`, `intrude`) on Alice's
 /// second; Alice's `sample` and her sample comment's `react`, `quiet`, `gather`, `elapse` and
-/// `launch`: 143 actions.
+/// `launch`: 149 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -347,6 +348,17 @@ pub(super) enum Act {
     Cut {
         at: usize,
     },
+    /// Device `at`'s host's next `listen` opens nothing, as a socket that does not bind: answered
+    /// closed with its failure (docs/spec/runtime/kernel.yaml, Listened).
+    Unbind {
+        at: usize,
+    },
+    /// A link device `at` dialed ends idle at `at` alone, as QUIC's idle deadline can pass at one
+    /// end first, while the end that accepted it still counts it: what `at` had not taken gone
+    /// with it (docs/spec/sync/peers.yaml, Members, Dialed).
+    Idle {
+        at: usize,
+    },
     /// The deployment hands device `at` the commits that moved its queries.
     Moved {
         at: usize,
@@ -368,7 +380,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 51;
+    pub(super) const KINDS: usize = 53;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -424,6 +436,8 @@ impl Act {
             Self::Unmark { .. } => 48,
             Self::Expel { .. } => 49,
             Self::Intrude { .. } => 50,
+            Self::Unbind { .. } => 51,
+            Self::Idle { .. } => 52,
         }
     }
 }
@@ -854,10 +868,18 @@ impl Rooms {
             }
             for at in (0..DEVICES).filter(|at| *at != by.by) {
                 if self.shows(at, made.page) && self.listed(at, block).is_none() {
+                    // A device no link can reach, its host's endpoint closed, is one defect; a
+                    // frame lost between two that can link is another.
+                    let closed = [at, by.by].iter().any(|end| {
+                        self.world
+                            .peers
+                            .get(*end)
+                            .is_some_and(|peer| !peer.endpoint)
+                    });
                     self.failed.push((
                         "local",
                         format!(
-                            "device {at} does not show a block device {} made by {} amid {} out of the deployment's reach",
+                            "device {at} does not show a block device {} made by {} amid {} out of the deployment's reach{}",
                             by.by,
                             by.call,
                             if by.amid.is_empty() {
@@ -865,6 +887,7 @@ impl Rooms {
                             } else {
                                 by.amid.iter().copied().collect::<Vec<_>>().join(", ")
                             },
+                            if closed { ", an endpoint closed" } else { "" },
                         ),
                     ));
                 }
@@ -2358,6 +2381,14 @@ impl Rooms {
                 }
             }
             Act::Cut { at } => self.cut(at),
+            Act::Unbind { at } => {
+                self.world
+                    .peers
+                    .get_mut(at)
+                    .ok_or("no such device")?
+                    .unbound += 1;
+            }
+            Act::Idle { at } => self.idle(at),
             Act::Refuse { at, refused } => self.refuse(at, refused)?,
             Act::Gather => {
                 self.withheld = Default::default();
@@ -2605,6 +2636,42 @@ impl Rooms {
         }
     }
 
+    /// The first link device `at` dialed, ended idle at `at` alone ([`Act::Idle`]).
+    fn idle(&mut self, at: usize) {
+        let Some((near, far)) = self.dialed(at) else {
+            return;
+        };
+        self.world.links.remove(&near);
+        self.world.links.remove(&far);
+        for end in [near.0, far.0] {
+            self.met(end, "idle");
+        }
+        let Some(peer) = self.world.peers.get_mut(at) else {
+            return;
+        };
+        let unlearned = peer
+            .inbox
+            .iter()
+            .any(|input| matches!(input, CoreInput::Linked { link, .. } if *link == near.1));
+        peer.inbox
+            .retain(|input| stream(input).is_none_or(|(on, _)| on != near.1));
+        if !unlearned {
+            peer.inbox.push(CoreInput::Unlinked {
+                link: near.1,
+                ended: "idle".to_owned(),
+            });
+        }
+    }
+
+    /// The first link device `at` dialed that stands, its end and the far one.
+    fn dialed(&self, at: usize) -> Option<((usize, u32), (usize, u32))> {
+        self.world
+            .links
+            .iter()
+            .find(|(near, _)| near.0 == at && self.world.dialers.contains(near))
+            .map(|(near, far)| (*near, *far))
+    }
+
     /// Device `at` met `event`: each block it made since the last quiet was made amid it.
     fn met(&mut self, at: usize, event: &'static str) {
         if let Some(episode) = self.episodes.get_mut(at) {
@@ -2772,6 +2839,33 @@ impl Rooms {
                     .is_some_and(|made| made.space == self.plain || made.space == self.space))
     }
 
+    /// What device `at`'s host, its links and the deployment's reach can fail at.
+    fn faults(&self, at: usize) -> Vec<(Act, u32)> {
+        let Some(peer) = self.world.peers.get(at) else {
+            return Vec::new();
+        };
+        let mut choices = vec![(
+            Act::Refuse {
+                at,
+                refused: !peer.refused,
+            },
+            1,
+        )];
+        if peer.unbound == 0 {
+            choices.push((Act::Unbind { at }, 1));
+        }
+        if self.world.links.keys().any(|(near, _)| *near == at) {
+            if peer.unmarked == 0 {
+                choices.push((Act::Unmark { at }, 6));
+            }
+            choices.push((Act::Cut { at }, 1));
+        }
+        if self.dialed(at).is_some() {
+            choices.push((Act::Idle { at }, 1));
+        }
+        choices
+    }
+
     /// The page acts device `at`'s screens offer now: each page its sidebar lists trashed, or
     /// restored or purged from its Trash screen while that is open; its view opened or closed,
     /// and what an open view shows offers.
@@ -2862,25 +2956,7 @@ impl Rooms {
                     choices.push((Act::Arrive { at, stream }, 2));
                 }
             }
-            if self.world.links.keys().any(|(near, _)| *near == at)
-                && self
-                    .world
-                    .peers
-                    .get(at)
-                    .is_some_and(|peer| peer.unmarked == 0)
-            {
-                choices.push((Act::Unmark { at }, 6));
-            }
-            if self.world.links.keys().any(|(near, _)| *near == at) {
-                choices.push((Act::Cut { at }, 1));
-            }
-            choices.push((
-                Act::Refuse {
-                    at,
-                    refused: !self.world.peers.get(at).is_some_and(|peer| peer.refused),
-                },
-                1,
-            ));
+            choices.extend(self.faults(at));
             if online {
                 choices.push((Act::Moved { at }, 2));
                 choices.push((Act::Reconnect { at }, 1));

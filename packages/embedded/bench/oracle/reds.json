@@ -1548,5 +1548,114 @@
     "entropy": 239,
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "pages:editTitle in a just-served sample page once the deployment is out of both devices' reach is refused for want of the audience's answer (storage lane's room world: seeds 7, 34, 45, 135 and more)"
+  },
+  {
+    "side": "oracle",
+    "class": "local | device # does not show a block device # made by blocks:insert amid offline, refused out of the deployment's reach, an endpoint closed",
+    "steps": [
+      {
+        "op": "unbind",
+        "at": 1
+      },
+      {
+        "op": "relaunch",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "owner": "peers (livelock T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "a host listen that did not bind leaves its endpoint failed until the network returns, a handle of the session opens or the home relay moves (docs/spec/runtime/kernel.yaml, Listened): Bob's relaunched device whose listen failed meets none of them, so no co-member links to it for good and Alice's offline block never reaches it; no event ends that wait (Principle 3)"
+  },
+  {
+    "side": "planted",
+    "class": "local | device # does not show a block device # made by blocks:insert amid offline, refused out of the deployment's reach, an endpoint closed",
+    "steps": [
+      {
+        "op": "unbind",
+        "at": 1
+      },
+      {
+        "op": "relaunch",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": true
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "118bed10f: a failed listen is asked again once the network returns (crates/kernel/src/peers.rs, retry; docs/spec/runtime/kernel.yaml, Listened): reverted, Bob's device never listens again and Alice's offline block never reaches it"
+  },
+  {
+    "side": "planted",
+    "class": "local | device # does not show a block device # made by blocks:insert amid offline, refused out of the deployment's reach",
+    "steps": [
+      {
+        "op": "approve",
+        "at": 2
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "idle",
+        "at": 2
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "a9c369368: the link Alice's second device dialed ends idle there alone while her first still counts it, and the dialer's new link stands (docs/spec/sync/peers.yaml, Members, Dialed); before it the acceptor closed every new dial as spare and the world never quieted. The rewritten link table (crates/kernel/src/rooms/links.rs) holds no twin rule to revert, so this tape guards the outcome only"
   }
 ]
