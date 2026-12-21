@@ -501,7 +501,7 @@ export class Run {
     const replay = this.#snapshot(key);
     const token = Hex.encode(Run.#draw(new Uint8Array(16)));
     const carried = {
-      ...args,
+      [Transport.ARGS]: args,
       [Transport.FIELD]: Crossed.encode(mutationTransportValidator(), {
         join: {
           token,

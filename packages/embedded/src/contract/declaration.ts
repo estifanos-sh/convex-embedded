@@ -8,7 +8,7 @@ export const WIRE_DECLARATION = {
     },
     transport: "_embedded/transport",
     /** docs/spec/sync/pages.yaml, Transport */
-    read: { module: "_embedded/read", argument: "embeddedRead" },
+    read: { module: "_embedded/read", argument: "embeddedRead", args: "args" },
     recordTag: "embedded-record:",
     pull: {
       identity: {

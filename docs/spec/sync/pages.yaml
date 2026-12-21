@@ -3,17 +3,18 @@
 Transport:
   rule: >-
     A page's read is a call of its query's generated public read, `_embedded/read/<module>:<name>`
-    for the query `<module>:<name>`, whose arguments are the query's own beside the reserved
-    `embeddedRead`, the page's request: Convex checks the query's arguments against its own
-    validator as it checks a call of the query and the request against the wire's, the call loads
-    the query's module alone, and the read runs the handler itself in its own transaction, handing
-    it the arguments as the device passed them, `embeddedRead` taken out (Reduced). A device of
+    for the query `<module>:<name>`, whose call holds the page's request under `embeddedRead` and
+    the query's own arguments apart under `args`, so the query takes any argument a call of it
+    takes: Convex checks the query's arguments against its own validator as it checks a call of
+    the query and the request against the wire's, the call loads the query's module alone, and the
+    read runs the handler itself in its own transaction, handing it the arguments as the device
+    passed them (Reduced). A device of
     another wire never reads a read's refusal as its query's, for the contract's answer holds it
     first (sync/contracts.yaml, Said). Any other
     run of a replicated query goes through its generated internal transport
     (`_embedded/transport/<module>`), the same handler, whose call holds the run's transport under
-    `embeddedTransport` and the query's own arguments apart under `args`, so the query takes any
-    argument a call of it takes. Either way the handler cannot tell its run from a call: `ctx.meta.getFunctionMetadata()`
+    `embeddedTransport` and the query's own arguments apart under `args`, as a replicated
+    mutation's transport holds its own. Either way the handler cannot tell its run from a call: `ctx.meta.getFunctionMetadata()`
     answers the query's own name and visibility, and the run answers the rows and reads it captured,
     or its refusal, each list of that answer in pages of at most Convex's 8,192 items an array
     (sync/push.yaml, Sent), so no count of rows a run reads fails its call untyped where plain

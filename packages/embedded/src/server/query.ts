@@ -190,8 +190,6 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   if (args !== undefined && args.kind !== "object") {
     throw new EmbeddedDefinitionError("Embedded query arguments must be an object validator.");
   }
-  if (args !== undefined && Object.hasOwn(args.fields, Transport.READ))
-    throw new EmbeddedDefinitionError(`Embedded query argument ${Transport.READ} is reserved.`);
   const run = new QueryRun(installation, definition.handler as QueryHandler, args);
   const registered = base({
     ...(args === undefined ? {} : { args }),
@@ -224,11 +222,6 @@ export class QueryRun {
   /** {@link Arguments} */
   within(field: string, validator: GenericValidator): GenericValidator {
     return v.object({ [field]: validator, [Transport.ARGS]: this.args ?? v.any() });
-  }
-
-  /** {@link Arguments} */
-  beside(field: string, validator: GenericValidator): GenericValidator {
-    return this.args === undefined ? v.any() : this.args.extend({ [field]: validator });
   }
 
   /** {@link Hosted} */

@@ -723,9 +723,8 @@ export class Replay {
           const open = async (paginationOpts: Record<string, Value>) =>
             Registry.value(
               await this.#registry.query(`${Transport.READS}/notes:listed`, {
-                paginationOpts,
-                fail: false,
                 [Transport.READ]: { kind: "open" },
+                [Transport.ARGS]: { paginationOpts, fail: false },
               }),
             );
           const rows = (answer: Value): number => {
@@ -838,9 +837,8 @@ export class Replay {
           });
           const answer = Registry.value(
             await this.#registry.query(`${Transport.READS}/notes:listed`, {
-              paginationOpts: { numItems: 1, cursor: null },
-              fail: true,
               [Transport.READ]: { kind: "open" },
+              [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, fail: true },
             }),
           );
           const [page] = valueItems(valueField(answer, "pages"));
@@ -876,8 +874,8 @@ export class Replay {
           const plain = await this.#answer(`${App.PLAIN}:echoed`, ECHOED);
           const echoed = await this.#answer("notes:echoed", ECHOED);
           const read = await this.#answer(`${Transport.READS}/notes:echoed`, {
-            ...ECHOED,
             [Transport.READ]: { kind: "open" },
+            [Transport.ARGS]: ECHOED,
           });
           if (echoed !== plain || !read.includes(plain))
             this.#fail(
@@ -939,8 +937,8 @@ export class Replay {
           for (const [name, args, refused] of cases) {
             const plain = refused ?? (await this.#answer(`${App.PLAIN}:${name}`, args));
             const read = await this.#answer(`${Transport.READS}/notes:${name}`, {
-              ...args,
               [Transport.READ]: { kind: "open" },
+              [Transport.ARGS]: args,
             });
             if (!read.includes(plain.slice(0, 200)))
               this.#fail(

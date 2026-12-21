@@ -274,7 +274,7 @@ export const spent = query({
     else {
       const pulled: { pages?: { code?: string }[] } = await ctx.runQuery(
         makeFunctionReference<"query">(\`_embedded/read/\${name}\`),
-        { ...args, embeddedRead: { kind: "open" } },
+        { embeddedRead: { kind: "open" }, args },
       );
       code = pulled.pages?.[0]?.code ?? null;
     }

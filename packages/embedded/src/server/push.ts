@@ -264,16 +264,11 @@ export class Push {
     const { functionName } = request;
     ensureReplicated(this.installation.manifest, functionName, "mutation");
     const authored = recordOf(request.args) ?? {};
-    if (Object.hasOwn(authored, Transport.FIELD))
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        `Embedded mutation argument ${Transport.FIELD} is reserved.`,
-      );
     const forward = { replicaId: request.replicaId, mutationId: request.mutationId };
     try {
       return await ctx.runMutation(new Transport(functionName).reference<"mutation">(), {
-        ...authored,
         [Transport.FIELD]: { forward },
+        [Transport.ARGS]: authored,
       });
     } catch (error) {
       // docs/spec/storage/outbox.md, Twice

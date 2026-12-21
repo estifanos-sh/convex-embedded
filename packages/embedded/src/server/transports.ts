@@ -8,8 +8,6 @@ import {
 } from "convex/server";
 import { v, type Infer } from "convex/values";
 
-import { type HostedIds, validateJson } from "../client/validate";
-import { encodeValidator } from "../schema/meta";
 import { EmbeddedDefinitionError } from "../lib/error";
 import { steppedValidator, stepValidator } from "./batch";
 import { Crossed } from "./crossed";
@@ -29,8 +27,6 @@ import type {
 } from "../../../../docs/spec/mutations/replay.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
-
-const UNIDENTIFIED: HostedIds = { holds: () => false };
 
 type Carried<Function> = Function extends { isQuery: true }
   ? RegisteredQuery<"internal", Record<string, unknown>, unknown>
@@ -104,7 +100,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
   ): RegisteredQuery<"public", Record<string, unknown>, unknown> {
     return queryGeneric({
       get args() {
-        return run.beside(Transport.READ, readRequestValidator());
+        return run.within(Transport.READ, readRequestValidator());
       },
       get returns() {
         return readAnsweredValidator();
@@ -113,20 +109,12 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
         ctx,
         {
           [Transport.READ]: request,
-          ...authored
-        }: Record<string, unknown> & {
+          [Transport.ARGS]: authored,
+        }: {
           [Transport.READ]: Infer<ReturnType<typeof readRequestValidator>>;
+          [Transport.ARGS]: Record<string, unknown>;
         },
-      ) => {
-        if (run.args === undefined)
-          validateJson(
-            request,
-            encodeValidator(readRequestValidator()),
-            Transport.READ,
-            UNIDENTIFIED,
-          );
-        return await page.serve(ctx, name, authored, request);
-      },
+      ) => await page.serve(ctx, name, authored, request),
     });
   }
 

@@ -142,7 +142,10 @@ export class Replays {
       },
       handler: async (
         ctx: Ctx,
-        { [Transport.FIELD]: crossed, ...authored }: Record<string, unknown>,
+        {
+          [Transport.FIELD]: crossed,
+          [Transport.ARGS]: authored,
+        }: { [Transport.FIELD]: unknown; [Transport.ARGS]: Record<string, unknown> },
       ): Promise<unknown> =>
         Crossed.encode(
           transportedValidator(),

@@ -35,7 +35,10 @@ export class Declared {
     this.#transport ??=
       this.fields === undefined
         ? v.any()
-        : v.object({ ...redactedFields(this.fields), [Transport.FIELD]: v.any() });
+        : v.object({
+            [Transport.FIELD]: v.any(),
+            [Transport.ARGS]: v.object(redactedFields(this.fields)),
+          });
     return this.#transport;
   }
 

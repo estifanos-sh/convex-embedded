@@ -32,11 +32,6 @@ export class Runs {
       new Transport(step.functionName).spelled,
     );
     const authored = recordOf(step.args) ?? {};
-    if (Object.hasOwn(authored, Transport.FIELD))
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        `Embedded mutation argument ${Transport.FIELD} is reserved.`,
-      );
     return await target.replay(guarded, step.functionName, authored, step, opened);
   }
 
