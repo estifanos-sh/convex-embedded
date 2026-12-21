@@ -55,7 +55,6 @@ import { digest } from "../component/chunked/version";
 import { Respelled as Names } from "./respelled";
 import { HeldKind } from "./held";
 import { Inserts } from "./inserts";
-import { Paged } from "./paged";
 import { Taken } from "../component/sequenced/taken";
 import { Run } from "./run";
 import { Swaps } from "./swaps";
@@ -559,10 +558,6 @@ export class Replays {
       ),
       rendering,
       ...(beyond === undefined ? {} : { beyond }),
-      fence: Paged.encode(
-        rendering ? [] : named.filter(({ table, rowId }) => capture.handed(table, rowId)),
-      ),
-      bump: Paged.encode(capture.fenced()),
       tails: Replays.#handed(run.source?.tails(names) ?? [], verdicts, step.replicaId),
       adopted: (run.source?.adopted ?? []).map(({ table, rowId, field, ref, kind, step }) => ({
         field: ref,

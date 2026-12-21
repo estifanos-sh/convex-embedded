@@ -20,7 +20,6 @@ import type { Loads } from "./loads";
 import type { Span } from "./sequenced/lineage";
 import type {
   Born,
-  Collected,
   Hold,
   Owed,
   Settled,
@@ -128,35 +127,6 @@ export class Meter {
     documentsRead: 6,
     bytesRead: 2 * LIMITS.documentBytes + 4 * LIMITS.componentRowBytes,
   };
-
-  /** {@link Replay}, {@link Hold} */
-  static readonly FENCE: Partial<Usage> = {
-    documentsWritten: 1,
-    bytesWritten: 2 * LIMITS.componentRowBytes,
-  };
-
-  /** {@link Replay}, {@link Collected} */
-  static readonly FENCES: Partial<Usage> = {
-    documentsWritten: 1,
-    bytesWritten: LIMITS.componentRowBytes,
-    functionsScheduled: 1,
-    scheduledFunctionArgsBytes: LIMITS.stepArgumentBytes,
-  };
-
-  /** {@link Hold} */
-  static readonly UNFENCED: Partial<Usage> = {
-    databaseQueries: 1,
-    documentsRead: 1,
-    bytesRead: LIMITS.componentRowBytes,
-  };
-
-  /** {@link Replay} */
-  static fences(this: void, rows: number): Partial<Usage> {
-    return Meter.plus(
-      Meter.times(Meter.FENCE, rows),
-      Meter.times(Meter.FENCES, Math.ceil(rows / LIMITS.arrayItems)),
-    );
-  }
 
   /** {@link Started} */
   static record(this: void, spans: readonly Span[]): Partial<Usage> {

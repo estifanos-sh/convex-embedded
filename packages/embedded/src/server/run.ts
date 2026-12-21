@@ -282,11 +282,9 @@ export class Run {
 
   /** {@link Replay}, {@link Hold} */
   #owing(): Partial<Usage> {
-    if (this.replayed === undefined) return Meter.fences(this.capture.fences);
+    if (this.replayed === undefined) return {};
     const unread = this.#holds.filter(({ rowId }) => !this.capture.ledger.wrote(rowId)).length;
-    return Meter.plus(Meter.fences(this.capture.fences), {
-      databaseQueries: unread * LIMITS.heldRowIndexRanges,
-    });
+    return { databaseQueries: unread * LIMITS.heldRowIndexRanges };
   }
 
   /** {@link Replay} */

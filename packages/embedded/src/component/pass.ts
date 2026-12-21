@@ -10,29 +10,19 @@ const RUN = Reference.encode<typeof internal.steps.pass>("steps:pass");
 
 /** {@link Hold} */
 export const workValidator = () =>
-  v.union(
-    v.object({
-      pass: v.literal("collect"),
-      rows: v.array(
-        v.object({ table: v.string(), rowId: v.string(), fields: v.array(v.string()) }),
-      ),
-      resume: v.optional(
-        v.object({
-          row: v.number(),
-          field: v.number(),
-          range: v.number(),
-          after: v.optional(v.any()),
-        }),
-      ),
-      gone: v.optional(v.number()),
-    }),
-    v.object({
-      pass: v.literal("fence"),
-      snapshot: v.int64(),
-      rows: v.array(v.object({ table: v.string(), rowId: v.string() })),
-      resume: v.optional(v.object({ row: v.number() })),
-    }),
-  );
+  v.object({
+    pass: v.literal("collect"),
+    rows: v.array(v.object({ table: v.string(), rowId: v.string(), fields: v.array(v.string()) })),
+    resume: v.optional(
+      v.object({
+        row: v.number(),
+        field: v.number(),
+        range: v.number(),
+        after: v.optional(v.any()),
+      }),
+    ),
+    gone: v.optional(v.number()),
+  });
 
 export type Work = Infer<ReturnType<typeof workValidator>>;
 

@@ -10,12 +10,9 @@ import { envelopeValidator } from "./sequenced/claim";
 import { cutValidator } from "./sequenced/cut";
 import { positionsValidator } from "./sequenced/lineage";
 import { tailValidator } from "./sequenced/tail";
-import { pagedValidator } from "../server/paged";
 import { roomPushValidator } from "./room";
 import { appendValidator } from "./keyring";
 import type { Hold } from "../../../../docs/spec/fields/log.yaml";
-
-export const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
 
 export const ownerValidator = () =>
   v.object({ table: v.string(), rowId: v.string(), name: v.string() });
@@ -95,8 +92,6 @@ export const pushedValidator = () =>
     fields: v.array(writeValidator()),
     rendering: v.boolean(),
     beyond: v.optional(beyondValidator()),
-    fence: pagedValidator(rowValidator()),
-    bump: pagedValidator(rowValidator()),
     adopted: v.array(
       v.object({
         field: v.string(),

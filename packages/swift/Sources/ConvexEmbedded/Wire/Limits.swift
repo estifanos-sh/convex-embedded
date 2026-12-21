@@ -75,7 +75,6 @@ extension Wire {
     static let heldFieldDocumentsWritten: Int = 4
     static let heldFieldBytesWritten: Int = 2048
     static let recordCommands: Int = 256
-    static let pushContexts: Int = 64
     static let settleContexts: Int = 2
     static let sequencerBatch: Int = 32
     static let sequencerRelay: Int = 2000

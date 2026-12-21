@@ -119,7 +119,7 @@ export class Call {
       ...(step === undefined ? {} : { step }),
       places: Paged.encode(record === undefined ? [] : await this.#places(record)),
       rows: Paged.encode(handed),
-      audiences: await this.#audiences(handed, records),
+      audiences: await this.#audiences(handed, record === undefined ? [] : [record]),
       ...(this.installation.kinds.size > 0 ? { caps: true as const } : {}),
     };
     const crossed = await ctx.runMutation(this.installation.component.fields.push, {

@@ -1183,26 +1183,6 @@ export class Capture implements HostedWriter {
     return this.#transaction.has(key) || this.#before.has(key) || this.ledger.plain(rowId);
   }
 
-  /** {@link Hold} */
-  get fences(): number {
-    let rows = 0;
-    for (const table of this.installation.mergeFields.keys()) rows += this.ledger.plainly(table);
-    return rows;
-  }
-
-  /** {@link Hold} */
-  fenced(): { table: string; rowId: string }[] {
-    return [...this.ledger.rows()].flatMap(({ table, id, changed, inserted }) =>
-      changed &&
-      !inserted &&
-      [...(this.installation.kinds.get(table) ?? [])].some(
-        ([, kind]) => HeldKind.decode(kind) === undefined,
-      )
-        ? [{ table, rowId: id }]
-        : [],
-    );
-  }
-
   async paginated(
     read: () => Promise<PaginationResult<GenericDocument>>,
   ): Promise<PaginationResult<GenericDocument>> {

@@ -90,7 +90,6 @@ import type * as sequenced_controls from "../sequenced/controls.js";
 import type * as sequenced_cut from "../sequenced/cut.js";
 import type * as sequenced_display from "../sequenced/display.js";
 import type * as sequenced_dropped from "../sequenced/dropped.js";
-import type * as sequenced_fences from "../sequenced/fences.js";
 import type * as sequenced_field from "../sequenced/field.js";
 import type * as sequenced_fragment from "../sequenced/fragment.js";
 import type * as sequenced_handed from "../sequenced/handed.js";
@@ -223,7 +222,6 @@ const fullApi: ApiFromModules<{
   "sequenced/cut": typeof sequenced_cut;
   "sequenced/display": typeof sequenced_display;
   "sequenced/dropped": typeof sequenced_dropped;
-  "sequenced/fences": typeof sequenced_fences;
   "sequenced/field": typeof sequenced_field;
   "sequenced/fragment": typeof sequenced_fragment;
   "sequenced/handed": typeof sequenced_handed;

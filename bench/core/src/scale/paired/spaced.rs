@@ -67,7 +67,7 @@ const HELD: u64 = 3;
 /// records in one fold and deletes its oldest kept one, reading it and the next it stops at
 /// (fields/merge.yaml, Floor), and notes on its writer's name row how far it folded that writer
 /// (sync/peers.yaml, Placed).
-const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 17] = [
+const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 16] = [
     (
         "blocks",
         [2, 0, 1],
@@ -125,7 +125,6 @@ const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 17] = [
         "mutations/admission.yaml, Resend, Retired",
     ),
     ("contracts", [0, 0, 1], [0, 0, 0], "sync/reset.md, Pushed"),
-    ("fieldFences", [0, 0, 0], [0, 0, 1], "fields/log.yaml, Hold"),
     ("passes", [0, 0, 0], [0, 0, 1], "fields/log.yaml, Collected"),
     (
         "keyrings",

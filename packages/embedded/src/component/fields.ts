@@ -34,7 +34,6 @@ import { Folder, ROWS } from "./chunked/fold";
 import { ensureKind, kindValidator } from "./chunked/kind";
 import { ConvexStore } from "./chunked/store";
 import { versionValidator } from "./chunked/version";
-import { Fences } from "./sequenced/fences";
 import { Rows } from "./sequenced/dropped";
 import { type Cut, cutValidator, applyCuts } from "./sequenced/cut";
 import { Field, STATE_SCALARS, type Owner } from "./sequenced/field";
@@ -73,7 +72,7 @@ import { type Rendered, Room as Rooms } from "./room";
 import { Secret } from "./sequenced/secret";
 import { Display } from "./sequenced/display";
 import { Tail, type Tailed, tailValidator } from "./sequenced/tail";
-import { ownerValidator, rowValidator, stepValidator } from "./pushed";
+import { ownerValidator, stepValidator } from "./pushed";
 import { View } from "./sequenced/view";
 import { type Compiled, stamp, Author } from "./sequenced/author";
 import type {
@@ -781,7 +780,6 @@ export const hosted = mutation({
       /** {@link Hold} */
       held: v.array(hostingFieldValidator()),
       writes: v.array(hostingValidator()),
-      bump: v.array(rowValidator()),
       handles: v.optional(handlesValidator()),
       /** {@link Ranked}: the plain cells of room rows the run wrote, which no room frame made:
        * each takes a synthesized source in the run's transaction. */
@@ -804,7 +802,7 @@ export const hosted = mutation({
   },
   handler: async (
     ctx,
-    { audiences, held, writes, bump, handles, rooms },
+    { audiences, held, writes, handles, rooms },
   ): Promise<Infer<ReturnType<typeof hostedValidator>>> => {
     const keyrings = new Keyrings(ctx);
     for (const [at, { table, row, refuse }] of audiences.entries())
@@ -833,9 +831,6 @@ export const hosted = mutation({
       writes.map((write) => [write.field, write.held !== undefined ? write.held : write.head]),
     );
     const writing = new Author(ctx.db, snapshot);
-    const fences = new Fences(ctx);
-    await fences.bump(await fences.unfenced(bump));
-    await fences.close();
     const logged: { field: string; log: string; digest: string; cuts: Cut[] }[] = [];
     const hosting = new Map(writes.map((write) => [write.field, write]));
     const woken = new Set<string>();

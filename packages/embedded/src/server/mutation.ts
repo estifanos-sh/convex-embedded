@@ -128,14 +128,12 @@ export class Mutation {
       const author = new Writes(run.capture, this.installation);
       const writes = await author.entries();
       await run.close();
-      const bump = run.capture.fenced();
       const logged = writes.filter(
         ({ inserted, kind, value }) =>
           HeldKind.decode(kind) === undefined &&
           (!inserted || (kind !== undefined && unnamedValue(kind, value))),
       );
-      const handles =
-        writes.length === 0 && bump.length === 0 ? undefined : await Settles.handles();
+      const handles = writes.length === 0 ? undefined : await Settles.handles();
       const rooms = [];
       for (const [key, cells] of run.capture.cells) {
         const [table = "", rowId = ""] = key.split("\u0000");
@@ -151,19 +149,15 @@ export class Mutation {
         });
       }
       const asking = await this.asking(run.capture, writes);
-      if (logged.length > 0 || bump.length > 0)
+      if (logged.length > 0)
         Meter.held(
           await ctx.meta.getTransactionMetrics(),
-          Meter.plus(
-            this.installation.loads.of(component.fields.hosted),
-            Meter.plus(Meter.fences(bump.length), Meter.times(Meter.UNFENCED, bump.length)),
-          ),
+          this.installation.loads.of(component.fields.hosted),
         );
       const audiences = run.capture.cross();
       // docs/spec/storage/component/tables.md, Crossed
       const answered =
         logged.length === 0 &&
-        bump.length === 0 &&
         rooms.length === 0 &&
         asking.held.length === 0 &&
         audiences.length === 0
@@ -176,7 +170,6 @@ export class Mutation {
               })),
               held: asking.asked,
               writes: await Promise.all(logged.map(async (write) => await author.hosting(write))),
-              bump,
               ...(handles === undefined ? {} : { handles }),
               ...(rooms.length === 0 ? {} : { rooms }),
             });

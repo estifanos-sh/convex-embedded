@@ -687,7 +687,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             row: string;
             table: string;
           }>;
-          bump: Array<{ rowId: string; table: string }>;
           handles?: { remint: string; run: string };
           held: Array<{
             entry?: { counter: number; nonce: string };

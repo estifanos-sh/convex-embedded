@@ -33,7 +33,6 @@ import { claimedEnvelope, claimedMints, claimedRows, keptRows } from "./sequence
 import { Collect, type Dropped } from "./sequenced/collect";
 import { type Cut, applyCuts, cutValidator } from "./sequenced/cut";
 import { Field } from "./sequenced/field";
-import { Fences } from "./sequenced/fences";
 import { Insertions } from "./sequenced/insertions";
 import { Judged } from "./sequenced/judged";
 import { Handed } from "./sequenced/handed";
@@ -244,8 +243,7 @@ const logged = async (
     replicas,
     admissions,
     insertions,
-    fences,
-  }: { replicas: Replicas; admissions: Admissions; insertions: Insertions; fences: Fences },
+  }: { replicas: Replicas; admissions: Admissions; insertions: Insertions },
   spent: Spent,
   room: (table: string, rowId: string) => ArrayBuffer | undefined = () => undefined,
 ): Promise<
@@ -326,8 +324,6 @@ const logged = async (
     const log = await writing.hosted(field, owner, row, begun.written.digest);
     await stamped(field, begun.cuts, log, false, { value: undefined });
   }
-  for (const row of Paged.decode(args.fence)) await writing.fence(row);
-  await fences.bump(Paged.decode(args.bump));
   for (const { compile, at, refused, cap, upTo, rendered: cuts, held, ...named } of args.fields) {
     if (compile !== undefined) {
       const { cuts, log, passed } = await writing.head(
@@ -430,7 +426,6 @@ export class Cross {
   /** {@link Shared} */
   readonly #insertions: Insertions;
   /** {@link Hold} */
-  readonly #fences: Fences;
   readonly #answers: Answer[] = [];
   /** {@link Admitted}, {@link Resend} */
   #admitted: Admitted = { kind: "unread" };
@@ -470,7 +465,6 @@ export class Cross {
     for (const { table, rowId, row } of this.#snapped.values())
       this.#room.holds(table, rowId, Embedded.decode(row).units);
     this.#insertions = new Insertions(ctx.db);
-    this.#fences = new Fences(ctx);
   }
 
   async run(): Promise<CrossAnswer> {
@@ -794,7 +788,7 @@ export class Cross {
         ctx,
         record,
         tails,
-        { replicas, admissions, insertions: this.#insertions, fences: this.#fences },
+        { replicas, admissions, insertions: this.#insertions },
         this.#spent,
         framed.at,
       );
@@ -1017,7 +1011,6 @@ export class Cross {
   async #finish(pending: Unflushed | undefined): Promise<CrossAnswer> {
     const folded = await this.#flush(pending);
     await new Collect(this.ctx).start(new Pass(this.ctx), [...this.#dropped.values()]);
-    await this.#fences.close();
     if (this.#born.size > 0) await this.#birth();
     const owed = [...this.#owed.values()];
     const landed = [...this.#bare.values(), ...this.#landed];

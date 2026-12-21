@@ -33,24 +33,64 @@ const entries = {
     startSignInWithUsernamePasskey: { kind: "mutation", placement: "remote", visibility: "public" },
   },
   blocks: {
-    convert: { kind: "mutation", placement: "replicated", visibility: "public" },
-    edit: { kind: "mutation", placement: "replicated", visibility: "public" },
+    convert: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+      audiences: { space: "spaces" },
+    },
+    edit: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+      audiences: { space: "spaces" },
+    },
     get: { kind: "query", placement: "replicated", visibility: "public" },
-    image: { kind: "mutation", placement: "replicated", visibility: "public" },
+    image: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+      audiences: { space: "spaces" },
+    },
     indent: { kind: "mutation", placement: "replicated", visibility: "public" },
-    insert: { kind: "mutation", placement: "replicated", visibility: "public" },
-    mark: { kind: "mutation", placement: "replicated", visibility: "public" },
+    insert: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+      audiences: { space: "spaces" },
+    },
+    mark: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+      audiences: { space: "spaces" },
+    },
     merge: { kind: "mutation", placement: "replicated", visibility: "public" },
     move: { kind: "mutation", placement: "replicated", visibility: "public" },
     outdent: { kind: "mutation", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
     search: { kind: "query", placement: "replicated", visibility: "public" },
     set: { kind: "mutation", placement: "replicated", visibility: "public" },
-    split: { kind: "mutation", placement: "replicated", visibility: "public" },
-    type: { kind: "mutation", placement: "replicated", visibility: "public" },
+    split: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+      audiences: { space: "spaces" },
+    },
+    type: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+      audiences: { space: "spaces" },
+    },
   },
   comments: {
-    create: { kind: "mutation", placement: "replicated", visibility: "public" },
+    create: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+      audiences: { space: "spaces" },
+    },
     edit: { kind: "mutation", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
     react: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -84,8 +124,18 @@ const entries = {
     blocks: { kind: "query", placement: "replicated", visibility: "public" },
     cascade: { kind: "mutation", placement: "replicated", visibility: "internal" },
     children: { kind: "query", placement: "replicated", visibility: "public" },
-    create: { kind: "mutation", placement: "replicated", visibility: "public" },
-    editTitle: { kind: "mutation", placement: "replicated", visibility: "public" },
+    create: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+      audiences: { space: "spaces" },
+    },
+    editTitle: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+      audiences: { space: "spaces" },
+    },
     edited: { kind: "query", placement: "replicated", visibility: "public" },
     expire: { kind: "mutation", placement: "replicated", visibility: "internal" },
     get: { kind: "query", placement: "replicated", visibility: "public" },
@@ -149,9 +199,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "8f82fb499f893ff194e8e415d86edf48cea61619f30a0198c17ef8316efdfea8";
+export const moduleGraphHash = "4c4e2d91935419327ca62a80ea198f2de688aecb7099669500e291b4139ee47f";
 
-export const schemaHash = "fd661060bf19f3b74d05cf7c68903d2f7a236ac027141457fb3c83c54b6e052b";
+export const schemaHash = "e7d71f4870cfb78f700dfd2066b85ce91143a130f01996e1aa7e02fdffca703e";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

@@ -44,7 +44,6 @@ const HANDLE = "function://";
 export const CLEARED = [
   "fieldControl",
   "rowControls",
-  "fieldFences",
   "fieldLive",
   "fieldRendered",
   "fieldRoots",

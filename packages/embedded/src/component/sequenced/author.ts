@@ -448,13 +448,4 @@ export class Author {
       digest,
     });
   }
-
-  /** {@link Hold} */
-  async fence({ table, rowId }: { table: string; rowId: string }): Promise<void> {
-    await this.db
-      .query("fieldFences")
-      .withIndex("by_row", (q) => q.eq("table", table).eq("rowId", rowId))
-      .order("desc")
-      .first();
-  }
 }
