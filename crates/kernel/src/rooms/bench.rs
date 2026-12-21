@@ -358,7 +358,11 @@ impl Bench {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Released
-    pub fn land(&mut self, store: &EmbeddedStore, units: &[u8]) -> Result<(), StorageError> {
+    pub fn land(
+        &mut self,
+        store: &EmbeddedStore,
+        units: &[(String, String, Vec<u8>)],
+    ) -> Result<(), StorageError> {
         let moved = crate::broken::stepped(store, |step| self.rooms.land(step, units))?;
         self.moved.join(moved);
         Ok(())

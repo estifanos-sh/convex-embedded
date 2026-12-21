@@ -33,6 +33,8 @@ pub struct PullChange {
     pub entries: Option<Value>,
     /// docs/spec/fields/lineage.yaml, Inline
     pub lineage: Option<String>,
+    /// docs/spec/sync/peers.yaml, Ranked
+    pub units: Option<Vec<u8>>,
 }
 
 /// docs/spec/sync/pages.yaml, Unreturned
@@ -79,6 +81,7 @@ impl PullChange {
                     withheld: true,
                     entries: None,
                     lineage: None,
+                    units: None,
                 });
             }
             Change::Row(wire) => wire,
@@ -116,6 +119,10 @@ impl PullChange {
             withheld: false,
             entries,
             lineage: wire.optional_string("lineage")?,
+            units: wire
+                .present("units")
+                .map(|_| wire.bytes("units"))
+                .transpose()?,
         })
     }
 }
@@ -256,8 +263,13 @@ fn hashes(
                 let text = text(id, "a row's files must be strings")?;
                 named.push((id, held.get(&text).copied().unwrap_or(&[Tag::NULL])));
             }
-            let fingerprint =
-                storage::Fingerprint::new(table, row_id, &Hex::spelled(&plain), &named);
+            let fingerprint = storage::Fingerprint::new(
+                table,
+                row_id,
+                &Hex::spelled(&plain),
+                &named,
+                change.present("units"),
+            );
             Ok((Some(plain), fingerprint))
         })
         .collect()
@@ -465,8 +477,6 @@ pub struct PullPage {
     pub seam: Option<Value>,
     /// docs/spec/fields/feeds.yaml, Tail
     pub tails: Vec<PullTail>,
-    /// docs/spec/sync/peers.yaml, Ranked
-    pub roomed: Option<Vec<u8>>,
 }
 
 /// docs/spec/fields/feeds.yaml, Tail
@@ -769,16 +779,7 @@ impl PullPage {
             read_at: None,
             seam,
             tails: Vec::new(),
-            roomed: Self::roomed(fields)?,
         })
-    }
-    /// docs/spec/sync/pages.yaml, Lean
-    fn roomed(fields: &Spans<'_>) -> RemoteResult<Option<Vec<u8>>> {
-        fields
-            .present("rooms")
-            .is_some()
-            .then(|| fields.bytes("rooms"))
-            .transpose()
     }
 }
 

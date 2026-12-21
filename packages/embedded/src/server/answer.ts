@@ -67,6 +67,8 @@ const changedFields = () => ({
   embedded: v.optional(v.any()),
   ...inlineFields(),
   files: v.optional(v.array(v.string())),
+  /** {@link Ranked} */
+  units: v.optional(v.bytes()),
 });
 
 /** {@link Lean}, {@link Unreturned} */
@@ -128,8 +130,6 @@ export type Ask = Infer<ReturnType<typeof askValidator>>;
 export const answeredValidator = () =>
   v.object({
     prints: v.bytes(),
-    /** {@link Ranked} */
-    rooms: v.optional(v.bytes()),
     members: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
     changes: v.array(
       v.union(
@@ -162,40 +162,22 @@ export class Answer {
   ) {}
 
   /** {@link Ranked} */
-  static rooms(
-    this: void,
-    rows: readonly {
-      table: string;
-      rowId: string;
-      units: readonly {
-        unit: string;
-        marks: ArrayBuffer;
-        sources: ArrayBuffer;
-        cells: readonly { cell: string; source: number }[];
-        epoch?: ArrayBuffer;
-      }[];
-    }[],
-  ): Uint8Array<ArrayBuffer> {
+  static units(this: void, units: NonNullable<QueryRow["units"]>): ArrayBuffer {
     return Writer.encode((out) => {
-      out.count(rows.length);
-      for (const { table, rowId, units } of rows) {
-        out.str(table);
-        out.str(rowId);
-        out.count(units.length);
-        for (const { unit, marks, sources, cells, epoch } of units) {
-          out.str(unit);
-          out.bytes(new Uint8Array(marks));
-          out.bytes(new Uint8Array(sources));
-          out.count(cells.length);
-          for (const { cell, source } of cells) {
-            out.str(cell);
-            out.count(source);
-          }
-          out.bool(epoch !== undefined);
-          if (epoch !== undefined) out.raw(new Uint8Array(epoch));
+      out.count(units.length);
+      for (const { unit, marks, sources, cells, epoch } of units) {
+        out.str(unit);
+        out.bytes(new Uint8Array(marks));
+        out.bytes(new Uint8Array(sources));
+        out.count(cells.length);
+        for (const { cell, source } of cells) {
+          out.str(cell);
+          out.count(source);
         }
+        out.bool(epoch !== undefined);
+        if (epoch !== undefined) out.raw(new Uint8Array(epoch));
       }
-    });
+    }).slice().buffer;
   }
 
   /** {@link Unreturned} */
@@ -243,6 +225,7 @@ export class Answer {
     const hashes = new Prints();
     const sent: Sent[] = [];
     const none: string[] = [];
+    const scoped = new Set((ask.scoped ?? []).map(({ table, rowId }) => memberKey(table, rowId)));
     const part = resultPart(value, rows, returned, minted);
     const sized = new Sized(this.ctx.meta);
     await sized.set("prints", prints.buffer);
@@ -262,8 +245,9 @@ export class Answer {
         continue;
       }
       const files = await this.#stored(row, stored);
+      const units = this.#units(row, scoped);
       if (!printing) {
-        await send({ row, files });
+        await send({ row, files, units });
         continue;
       }
       const print = hashes.member(
@@ -277,9 +261,10 @@ export class Answer {
           const file = stored.get(id) ?? null;
           return [id, file === null ? null : Answer.#sha256(file)];
         }),
+        units,
       );
       prints.set(print, at * 8);
-      if (!known.has(printed, at * 8)) await send({ row, files });
+      if (!known.has(printed, at * 8)) await send({ row, files, units });
     }
     if (ask.follows !== undefined) {
       const follows = new Set(ask.follows);
@@ -300,30 +285,18 @@ export class Answer {
         rows.map(({ table, rowId }) => ({ table, rowId })),
       );
     await this.#files(sent, stored, sized);
-    await this.#roomed(rows, ask.scoped ?? [], sized);
     return sized.answered;
   }
 
   /** {@link Ranked}, {@link Scope} */
-  async #roomed(
-    rows: readonly QueryRow[],
-    scoped: NonNullable<Ask["scoped"]>,
-    sized: Sized,
-  ): Promise<void> {
-    const named = new Set(scoped.map(({ table, rowId }) => memberKey(table, rowId)));
-    let roomed = false;
-    const units = rows.flatMap(({ table, rowId, units }) => {
-      const room = this.installation.roomed(table);
-      roomed ||= room;
-      return units === undefined || (!room && !named.has(memberKey(table, rowId)))
-        ? []
-        : [{ table, rowId, units }];
-    });
-    if (!roomed && units.length === 0) return;
-    await sized.set("rooms", Answer.rooms(units).slice().buffer);
+  #units({ table, rowId, units }: QueryRow, scoped: ReadonlySet<string>): ArrayBuffer | undefined {
+    return units === undefined ||
+      (!this.installation.roomed(table) && !scoped.has(memberKey(table, rowId)))
+      ? undefined
+      : Answer.units(units);
   }
 
-  static #change(this: void, { row, files, text }: Sent): Answered["changes"][number] {
+  static #change(this: void, { row, files, text, units }: Sent): Answered["changes"][number] {
     if (text !== undefined) return text;
     const { table, rowId } = row;
     const { _id: _named, ...body } = record(row.fields) ?? {};
@@ -335,6 +308,7 @@ export class Answer {
       ...Embedded.inline(row),
       ...(files.length === 0 ? {} : { files }),
       ...(row.mergeFields.length === 0 ? {} : { merged: row.mergeFields }),
+      ...(units === undefined ? {} : { units }),
     };
   }
 
@@ -457,7 +431,7 @@ export class Answer {
 
 type Part = ReturnType<typeof resultPart>;
 
-type Sent = { row: QueryRow; files: string[]; text?: string };
+type Sent = { row: QueryRow; files: string[]; text?: string; units?: ArrayBuffer };
 
 function objects(value: unknown, visit: (held: Record<string, unknown>) => void): void {
   if (Array.isArray(value)) {

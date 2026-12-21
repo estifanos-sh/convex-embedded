@@ -825,7 +825,7 @@ impl RemoteDriver {
     }
 
     /// docs/spec/sync/peers.yaml, Ranked
-    pub fn rooms(&mut self) -> Vec<Vec<u8>> {
+    pub fn rooms(&mut self) -> Vec<(String, String, Vec<u8>)> {
         self.rows.rooms()
     }
 

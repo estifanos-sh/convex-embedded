@@ -96,7 +96,6 @@ export const pageResultValidator = () =>
     v.object({
       /** {@link Lean}, {@link Paged} */
       members: v.optional(pagedValidator(rowValidator())),
-      rooms: v.optional(v.bytes()),
       ...pageRowsValidator().fields,
       ...resultPartValidator().fields,
     }),
@@ -138,7 +137,6 @@ const splitValidator = () => v.object({ split: v.literal(true) });
 /** {@link Fingerprint}, {@link Tail} */
 const printed = {
   fingerprints: v.bytes(),
-  rooms: v.optional(v.bytes()),
   tails: v.optional(v.array(tailedValidator())),
 };
 
@@ -356,7 +354,6 @@ export class Page {
       ...(members === undefined ? {} : { members: Paged.encode(members) }),
       ...(await this.answer(ctx, bounds, answered)),
       ...part,
-      ...Page.roomed(answered),
     };
   }
 
@@ -572,7 +569,6 @@ export class Page {
           throw hostedError("EMBEDDED_INVARIANT", "A rows read answered no part of its result.");
         return {
           fingerprints: answered.prints,
-          ...Page.roomed(answered),
           ...(tails.length === 0 ? {} : { tails }),
           ...(await this.answer(ctx, bounds, answered)),
           ...part,
@@ -600,10 +596,6 @@ export class Page {
     const { answered, bytes } = spanned;
     const tails = await this.tails(ctx, request.follows ?? [], answered, bytes);
     return { kind: "whole", rows: { answered, tails } };
-  }
-
-  static roomed(this: void, { rooms }: Answered): { rooms?: ArrayBuffer } {
-    return rooms === undefined ? {} : { rooms };
   }
 
   /** {@link Tail} */

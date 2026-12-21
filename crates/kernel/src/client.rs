@@ -299,7 +299,7 @@ impl Client {
     }
 
     /// docs/spec/sync/peers.yaml, Ranked
-    pub(crate) fn rooms(&mut self) -> Vec<Vec<u8>> {
+    pub(crate) fn rooms(&mut self) -> Vec<(String, String, Vec<u8>)> {
         self.driver.rooms()
     }
 

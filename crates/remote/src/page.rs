@@ -244,7 +244,6 @@ impl Span {
             "resultItems",
             "withheld",
             "resultHash",
-            "rooms",
         ])?;
         let prints = Self::prints(&fields)?;
         let tails = match fields.optional_array("tails")? {
@@ -417,7 +416,6 @@ impl PageAnswer {
             "resultItems",
             "withheld",
             "resultHash",
-            "rooms",
         ])?;
         let members = fields
             .present("members")

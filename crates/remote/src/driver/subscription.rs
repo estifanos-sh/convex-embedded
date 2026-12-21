@@ -177,6 +177,15 @@ impl PullLane {
         let pulled_at = session.clock.now_ms();
         // docs/spec/sync/remote.yaml, Staged
         let authoritative_at = page.read_at;
+        // docs/spec/sync/peers.yaml, Ranked
+        let landed = crate::link::room::landed(
+            page.changes.iter().filter_map(|change| {
+                let units = change.units.as_deref()?;
+                Some((change.row.table.as_str(), change.row.id.as_str(), units))
+            }),
+            authoritative_at.map(i64::from),
+        )
+        .map_err(|_| RemoteError::protocol("a page's roomed units are malformed"))?;
         // docs/spec/sync/remote.yaml, Staged
         let mut holdings = Vec::with_capacity(page.changes.len());
         let mut projections = Vec::with_capacity(page.changes.len());
@@ -217,11 +226,7 @@ impl PullLane {
             observed: session.observed(),
             read_at: authoritative_at.map(i64::from),
             tails: Vec::new(),
-            landed: match page.roomed.as_deref() {
-                Some(units) => crate::link::room::landed(units, authoritative_at.map(i64::from))
-                    .map_err(|_| RemoteError::protocol("a page's roomed units are malformed"))?,
-                None => storage::room::LandedUnits::default(),
-            },
+            landed,
         };
         Ok((write, pull_changes))
     }

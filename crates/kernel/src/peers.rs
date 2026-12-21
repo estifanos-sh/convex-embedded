@@ -91,7 +91,7 @@ pub(crate) struct Peers {
 
 enum RoomWork {
     Down,
-    Land(Vec<u8>),
+    Land(Vec<(String, String, Vec<u8>)>),
     Landed(String, String),
     Settled(remote::link::room::Principal, String, bool, Vec<String>),
     Refused(remote::link::room::Principal),
@@ -361,8 +361,9 @@ impl Peers {
         client: &mut Client,
         broken: &mut Broken,
     ) -> Moved {
-        for bytes in client.rooms() {
-            self.room_work(store, RoomWork::Land(bytes));
+        let units = client.rooms();
+        if !units.is_empty() {
+            self.room_work(store, RoomWork::Land(units));
         }
         self.drive(store, broken)
     }

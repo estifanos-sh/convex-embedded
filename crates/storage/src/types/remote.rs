@@ -380,10 +380,16 @@ impl Fingerprint {
     /// docs/spec/storage/layout.md, Member
     #[must_use]
     #[inline(never)]
-    pub fn new(table: &[u8], id: &[u8], plain: &str, files: &[(&[u8], &[u8])]) -> Self {
+    pub fn new(
+        table: &[u8],
+        id: &[u8],
+        plain: &str,
+        files: &[(&[u8], &[u8])],
+        units: Option<&[u8]>,
+    ) -> Self {
         use value::Tag;
         let mut member = value::Hasher::new(value::Domain::MEMBER);
-        member.fixed(&[Tag::OBJECT, 5]);
+        member.fixed(&[Tag::OBJECT, 5 + u8::from(units.is_some())]);
         Self::spelled(&mut member, b"files");
         member.fixed(&[Tag::ARRAY]);
         Self::count(&mut member, files.len());
@@ -399,6 +405,10 @@ impl Fingerprint {
         member.fixed(id);
         Self::spelled(&mut member, b"table");
         member.fixed(table);
+        if let Some(units) = units {
+            Self::spelled(&mut member, b"units");
+            member.fixed(units);
+        }
         let mut print = [0; 8];
         print.copy_from_slice(&member.finish()[..8]);
         Self { print }

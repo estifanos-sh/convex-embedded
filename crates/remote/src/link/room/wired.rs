@@ -302,52 +302,54 @@ impl Wired {
 /// docs/spec/sync/peers.yaml, Ranked
 pub use storage::room::Unit;
 
-/// docs/spec/sync/link.yaml, Framed
-pub fn units(bytes: &[u8]) -> Result<Vec<(String, String, Vec<Unit>)>, Refusal> {
-    let mut input = Reader::new(bytes);
-    let count = input.count()?;
-    let mut rows = Vec::new();
-    for _ in 0..count {
-        let table = input.str()?;
-        let row = input.str()?;
-        let held = input.count()?;
-        let mut units = Vec::new();
-        for _ in 0..held {
-            let unit = input.str()?;
-            let marks = Marks::read(&mut Reader::new(input.slice()?))?;
-            let mut sources = Reader::new(input.slice()?);
-            let kept = sources.count()?;
-            let references = (0..kept)
-                .map(|_| Reference::read(&mut sources))
-                .collect::<Result<Vec<_>, Refusal>>()?;
-            let cells = input.count()?;
-            let cells = (0..cells)
-                .map(|_| {
-                    let name = input.str()?;
-                    // docs/spec/sync/peers.yaml, Ranked
-                    let at = usize::try_from(input.u32()?).unwrap_or(usize::MAX);
-                    Ok((name, references.get(at).copied()))
-                })
-                .collect::<Result<Vec<_>, Refusal>>()?;
-            let epoch = input.option(&mut |input| {
-                let arrival = Reference::read(input)?;
-                Ok(Epoch {
-                    author: arrival.author,
-                    turn: arrival.turn,
-                    digest: arrival.digest,
-                })
-            })?;
-            units.push((unit, marks, cells, epoch));
-        }
-        rows.push((table, row, units));
-    }
-    input.finish()?;
-    Ok(rows)
+/// docs/spec/sync/link.yaml, Framed; docs/spec/sync/pages.yaml, Lean
+pub fn units<'a>(
+    rows: impl IntoIterator<Item = (&'a str, &'a str, &'a [u8])>,
+) -> Result<Vec<(String, String, Vec<Unit>)>, Refusal> {
+    rows.into_iter()
+        .map(|(table, row, bytes)| {
+            let mut input = Reader::new(bytes);
+            let held = input.count()?;
+            let mut units = Vec::new();
+            for _ in 0..held {
+                let unit = input.str()?;
+                let marks = Marks::read(&mut Reader::new(input.slice()?))?;
+                let mut sources = Reader::new(input.slice()?);
+                let kept = sources.count()?;
+                let references = (0..kept)
+                    .map(|_| Reference::read(&mut sources))
+                    .collect::<Result<Vec<_>, Refusal>>()?;
+                let cells = input.count()?;
+                let cells = (0..cells)
+                    .map(|_| {
+                        let name = input.str()?;
+                        // docs/spec/sync/peers.yaml, Ranked
+                        let at = usize::try_from(input.u32()?).unwrap_or(usize::MAX);
+                        Ok((name, references.get(at).copied()))
+                    })
+                    .collect::<Result<Vec<_>, Refusal>>()?;
+                let epoch = input.option(&mut |input| {
+                    let arrival = Reference::read(input)?;
+                    Ok(Epoch {
+                        author: arrival.author,
+                        turn: arrival.turn,
+                        digest: arrival.digest,
+                    })
+                })?;
+                units.push((unit, marks, cells, epoch));
+            }
+            input.finish()?;
+            Ok((table.to_owned(), row.to_owned(), units))
+        })
+        .collect()
 }
 
 /// docs/spec/sync/peers.yaml, Ranked
-pub fn landed(bytes: &[u8], ts: Option<i64>) -> Result<storage::room::LandedUnits, Refusal> {
-    Ok(units(bytes)?
+pub fn landed<'a>(
+    rows: impl IntoIterator<Item = (&'a str, &'a str, &'a [u8])>,
+    ts: Option<i64>,
+) -> Result<storage::room::LandedUnits, Refusal> {
+    Ok(units(rows)?
         .into_iter()
         .map(|(table, row, units)| {
             let plain = units

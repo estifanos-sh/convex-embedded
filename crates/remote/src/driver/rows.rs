@@ -624,7 +624,6 @@ impl HeldPage {
         if answer.stands()
             && page.changes.is_empty()
             && page.tails.is_empty()
-            && page.roomed.is_none()
             && page.prints.as_deref().is_some_and(|prints| {
                 prints.len() == self.prints.len() * 8
                     && prints.as_chunks::<8>().0.iter().all(|print| {
@@ -826,7 +825,7 @@ pub(crate) struct RowsLane {
     /// docs/spec/principles.yaml, Cost
     pub pages: BTreeMap<Arc<str>, Box<HeldPage>>,
     /// docs/spec/sync/peers.yaml, Ranked
-    roomed: Vec<Vec<u8>>,
+    roomed: Vec<(String, String, Vec<u8>)>,
     /// docs/spec/fields/feeds.yaml, Tail
     pub tails: super::tails::Tails,
     /// docs/spec/fields/feeds.yaml, Tail
@@ -1175,7 +1174,7 @@ impl RowsLane {
     }
 
     /// docs/spec/sync/peers.yaml, Ranked
-    pub(crate) fn rooms(&mut self) -> Vec<Vec<u8>> {
+    pub(crate) fn rooms(&mut self) -> Vec<(String, String, Vec<u8>)> {
         std::mem::take(&mut self.roomed)
     }
 
@@ -3409,9 +3408,10 @@ impl RowsLane {
     }
 
     fn taken(&mut self, page_id: &str, page: &mut pull::PullPage) -> bool {
-        if let Some(units) = &page.roomed {
-            self.roomed.push(units.clone());
-        }
+        self.roomed.extend(page.changes.iter().filter_map(|change| {
+            let units = change.units.clone()?;
+            Some((change.row.table.clone(), change.row.id.clone(), units))
+        }));
         let (tails, again) = self.tails.taken(std::mem::take(&mut page.tails));
         self.tailing.insert(page_id.to_owned(), tails);
         again
@@ -4599,7 +4599,6 @@ impl RowsLane {
             read_at,
             seam: None,
             tails: Vec::new(),
-            roomed: None,
         }
     }
 

@@ -55,6 +55,7 @@ export class Prints {
     plainHash: string,
     merge: readonly Record<string, unknown>[],
     files: readonly (readonly [string, string | null])[],
+    units: ArrayBuffer | undefined,
   ): Uint8Array {
     // docs/spec/runtime/value.yaml, Encoded
     return this.#hash(Domain.MEMBER, {
@@ -63,6 +64,7 @@ export class Prints {
       plainHash,
       rowId,
       table,
+      ...(units === undefined ? {} : { units }),
     }).slice(0, 8);
   }
 

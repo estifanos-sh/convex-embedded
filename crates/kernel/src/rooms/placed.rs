@@ -132,10 +132,13 @@ impl Rooms {
     pub(crate) fn land(
         &mut self,
         store: &storage::Step<'_>,
-        bytes: &[u8],
+        rows: &[(String, String, Vec<u8>)],
     ) -> Result<Moved, StorageError> {
         self.reported = None;
-        let rows = match units(bytes) {
+        let rows = match units(
+            rows.iter()
+                .map(|(table, row, units)| (table.as_str(), row.as_str(), units.as_slice())),
+        ) {
             Ok(rows) => rows,
             Err(refusal) => {
                 self.effects.push(CoreEffect::Trace {
