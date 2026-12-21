@@ -579,6 +579,23 @@ impl EmbeddedStore {
         drop(self.driver.failed(lsm::Error::Indeterminate));
     }
 
+    /// docs/spec/storage/end.md, Sync
+    #[cfg(feature = "counters")]
+    pub fn fail_sync(&self, fault: crate::outbox::Fault) {
+        self.driver.outbox.lock().fail(fault);
+    }
+
+    /// docs/spec/storage/end.md, Sync
+    #[cfg(feature = "counters")]
+    pub fn faulting(&self) -> bool {
+        self.driver.outbox.lock().faulting()
+    }
+
+    /// docs/spec/storage/end.md, Sync
+    pub fn laid(&self) -> (u64, u64) {
+        self.driver.outbox.lock().laid()
+    }
+
     /// docs/spec/storage/lifecycle.yaml, Stepped; docs/spec/storage/end.md, Panic, Corrupt
     pub fn step(
         &self,

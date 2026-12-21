@@ -3379,5 +3379,49 @@
     "entropy": 154,
     "owner": "oracle (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
     "cause": "device 0's view listed device 1's pasted blocks from their room alone while device 1's host was stopped; device 0's corrupt end emptied its store, keeping only its outbox, so its watch published the deployment's page without them, and the oracle read that as a dropped block (docs/spec/storage/end.md, Corrupt)"
+  },
+  {
+    "side": "planted",
+    "class": "unflushed | device # flush whose sync failed answered EMBEDDED_COMMIT_INDETERMINATE, where docs/spec/storage/end.md, Sync answers done",
+    "steps": [
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "unflush",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 0,
+    "owner": "torn-answer (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
+    "cause": "a flush whose sync failed answered EMBEDDED_COMMIT_INDETERMINATE, may have committed, though the reopened store read every frame it covered whole; its answer waits for that read and is done (docs/spec/storage/end.md, Sync; principles.NoLoss, Convex, Events)"
+  },
+  {
+    "side": "planted",
+    "class": "unflushed | device # flush whose sync failed, its frames lost answered EMBEDDED_COMMIT_INDETERMINATE, where docs/spec/storage/end.md, Sync answers EMBEDDED_STORAGE",
+    "steps": [
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "unflush",
+        "at": 0,
+        "lost": true
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 0,
+    "owner": "torn-answer (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
+    "cause": "a flush whose sync failed and whose frames the disk lost answered EMBEDDED_COMMIT_INDETERMINATE; the reopened store reads them torn, so it answers EMBEDDED_STORAGE, nothing of them applied (docs/spec/storage/end.md, Sync; docs/spec/errors/codes.yaml, Storage)"
   }
 ]

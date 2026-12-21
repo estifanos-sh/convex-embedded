@@ -2992,6 +2992,19 @@ pub struct Outbox {
     piece: Vec<u8>,
     pieces: Vec<(usize, Piece<'static>)>,
     records: Vec<(usize, usize, Taken<'static>)>,
+    /// docs/spec/storage/end.md, Sync
+    #[cfg(feature = "counters")]
+    fault: Fault,
+}
+
+/// docs/spec/storage/end.md, Sync
+#[cfg(feature = "counters")]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Fault {
+    #[default]
+    Sound,
+    Fails,
+    Loses,
 }
 
 /// docs/spec/storage/outbox.md, Restored
@@ -3350,6 +3363,40 @@ impl Outbox {
         (self.index.batches.capacity() * size_of::<Batch>()) as u64
     }
 
+    /// docs/spec/storage/end.md, Sync
+    #[cfg(feature = "counters")]
+    pub(crate) const fn fail(&mut self, fault: Fault) {
+        self.fault = fault;
+    }
+
+    /// docs/spec/storage/end.md, Sync
+    #[cfg(feature = "counters")]
+    pub(crate) fn faulting(&self) -> bool {
+        self.fault != Fault::Sound
+    }
+
+    #[cfg(feature = "counters")]
+    fn faulted(&mut self) -> Result<(), StorageError> {
+        match std::mem::take(&mut self.fault) {
+            Fault::Sound => return Ok(()),
+            Fault::Fails => {}
+            Fault::Loses => {
+                let file = self.files[self.current].as_ref();
+                drop(zero(
+                    file,
+                    self.started,
+                    self.end.saturating_sub(self.started),
+                ));
+            }
+        }
+        Err(indeterminate())
+    }
+
+    /// docs/spec/storage/end.md, Sync
+    pub(crate) const fn laid(&self) -> (u64, u64) {
+        (self.epoch, self.end)
+    }
+
     /// docs/spec/storage/outbox.md, Key
     pub fn open(files: [Arc<dyn lsm::File>; 4], cipher: Arc<Cipher>) -> Result<Self, StorageError> {
         let [first, second, kept, other] = files;
@@ -3533,6 +3580,8 @@ impl Outbox {
             piece: Vec::new(),
             pieces: Vec::new(),
             records: Vec::new(),
+            #[cfg(feature = "counters")]
+            fault: Fault::Sound,
         }
     }
 
@@ -5479,6 +5528,8 @@ impl Outbox {
     /// docs/spec/storage/outbox.md, Order, Compact
     pub fn sync(&mut self) -> Result<(), StorageError> {
         if self.durability.owes() {
+            #[cfg(feature = "counters")]
+            self.faulted()?;
             self.files[self.current]
                 .sync()
                 .map_err(|_| indeterminate())?;

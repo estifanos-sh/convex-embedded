@@ -69,6 +69,18 @@ impl Core {
         self.store.unsynced();
     }
 
+    /// docs/spec/storage/end.md, Sync
+    #[cfg(feature = "counters")]
+    pub fn fail_sync(&self, fault: storage::outbox::Fault) {
+        self.store.fail_sync(fault);
+    }
+
+    /// docs/spec/storage/end.md, Sync
+    #[cfg(feature = "counters")]
+    pub fn faulting(&self) -> bool {
+        self.store.faulting()
+    }
+
     /// docs/spec/runtime/kernel.yaml, Freed
     #[cfg(feature = "counters")]
     pub const fn corrupt_after(&mut self, commits: u32) {

@@ -556,11 +556,20 @@ pub(super) enum Act {
     Lapse {
         at: usize,
     },
+    /// Device `at`'s host flushes and its disk fails the sync, the frames laid since the last sync
+    /// lost where `lost`: the instance ends and reopens, and the flush answers done once the
+    /// reopened store reads those frames whole, `EMBEDDED_STORAGE` where they were lost, nothing of
+    /// them applied (docs/spec/storage/end.md, Sync). Offered to tapes alone.
+    Unflush {
+        at: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lost: bool,
+    },
 }
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 78;
+    pub(super) const KINDS: usize = 79;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -643,6 +652,7 @@ impl Act {
             Self::Save { .. } => 75,
             Self::Revert { .. } => 76,
             Self::Lapse { .. } => 77,
+            Self::Unflush { .. } => 78,
         }
     }
 }
@@ -3367,7 +3377,7 @@ impl Rooms {
             Act::Unslot { at } => Some((at, "unslotted")),
             Act::Empty { at } => Some((at, "emptied")),
             Act::Corrupt { at } => Some((at, "corrupt")),
-            Act::Unsync { at } => Some((at, "unsynced")),
+            Act::Unsync { at } | Act::Unflush { at, .. } => Some((at, "unsynced")),
             Act::Expire { at } => Some((at, "expired")),
             Act::Signout { at } => Some((at, "signout")),
             Act::Backup { at } => Some((at, "backup")),
@@ -4304,6 +4314,45 @@ impl Rooms {
                 }
             }
             Act::Foreground { at } => self.world.foreground(at)?,
+            Act::Unflush { at, lost } => {
+                self.unsynced.extend(
+                    self.pending
+                        .iter()
+                        .filter(|(device, ..)| *device == at)
+                        .map(|(_, call, ..)| (at, *call)),
+                );
+                let (answer, met) = self.world.unflush(at, lost)?;
+                let expected = if lost && met {
+                    "EMBEDDED_STORAGE"
+                } else {
+                    "done"
+                };
+                let answered = match &answer {
+                    Some(CoreAnswer::Done) => "done",
+                    Some(CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure }) => {
+                        failure.code.as_deref().unwrap_or("uncoded")
+                    }
+                    Some(_) => "another answer",
+                    None => "nothing",
+                };
+                if answered != expected {
+                    self.failed.push((
+                        "unflushed",
+                        format!(
+                            "device {at}'s flush whose sync failed{} answered {answered}, where docs/spec/storage/end.md, Sync answers {expected}",
+                            if lost && met { ", its frames lost" } else { "" }
+                        ),
+                    ));
+                }
+                if self
+                    .world
+                    .peers
+                    .get(at)
+                    .is_some_and(|peer| peer.driven.ended)
+                {
+                    self.act(&Act::Relaunch { at })?;
+                }
+            }
             Act::Corrupt { at } | Act::Unsync { at } => {
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                 if matches!(act, Act::Unsync { .. }) {
@@ -5444,6 +5493,8 @@ impl Rooms {
             1,
         ));
         choices.push((Act::Unsync { at }, 1));
+        choices.push((Act::Unflush { at, lost: false }, 0));
+        choices.push((Act::Unflush { at, lost: true }, 0));
         choices.push((Act::Expire { at }, 1));
         choices.push((Act::Signout { at }, 1));
         choices.push((Act::Unslot { at }, 1));

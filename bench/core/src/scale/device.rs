@@ -259,6 +259,23 @@ impl Driven {
         self.core.unsynced();
     }
 
+    /// The store's next sync of its outbox fails, the frames laid since the last one lost where
+    /// `lost` (docs/spec/storage/end.md, Sync).
+    pub(super) fn fail_sync(&self, lost: bool) {
+        self.core.fail_sync(if lost {
+            storage::outbox::Fault::Loses
+        } else {
+            storage::outbox::Fault::Fails
+        });
+    }
+
+    /// Whether the fault [`Self::fail_sync`] armed has met no sync yet, which this disarms.
+    pub(super) fn unfaulted(&self) -> bool {
+        let waiting = self.core.faulting();
+        self.core.fail_sync(storage::outbox::Fault::Sound);
+        waiting
+    }
+
     /// As [`Self::relaunch_between`], the core ended with no close, as a host's crash or a power
     /// cut ends it, so its store keeps its marker (docs/spec/storage/durability.md, Marker).
     pub(super) fn relaunch_crashed(self, online: bool) -> Result<Self, String> {

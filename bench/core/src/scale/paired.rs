@@ -1095,6 +1095,22 @@ impl World {
         Ok(flushed)
     }
 
+    /// Device `at`'s host flushes and the disk fails the sync, losing the frames laid since the
+    /// last one where `lost`: the flush's answer once the reopened store has read its outbox, and
+    /// whether any sync met the fault (docs/spec/storage/end.md, Sync).
+    fn unflush(&mut self, at: usize, lost: bool) -> Result<(Option<CoreAnswer>, bool), String> {
+        let peer = self.peers.get_mut(at).ok_or("no such device")?;
+        let call = peer.driven.next_call();
+        peer.driven.fail_sync(lost);
+        peer.driven.drive(vec![CoreInput::Flush { call }])?;
+        let mut answer = peer.driven.settled(call);
+        if answer.is_none() {
+            peer.driven.drive(Vec::new())?;
+            answer = peer.driven.settled(call);
+        }
+        Ok((answer, !peer.driven.unfaulted()))
+    }
+
     fn suspended(&self, at: usize) -> bool {
         self.peers
             .get(at)
