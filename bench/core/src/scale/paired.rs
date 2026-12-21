@@ -90,6 +90,16 @@ enum Marked {
     Refused,
 }
 
+/// Whether a device's keychain answers the core's slot reads (docs/spec/runtime/kernel.yaml,
+/// Slotted).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keychain {
+    Read,
+    /// Refused ([`oracle::Act::Unslot`]): every read until the app opens again, as before the
+    /// device's first unlock, so the core holds no device key until its next open.
+    Refused,
+}
+
 /// One device: its core, the host's slots and endpoint, and what the host saw.
 struct Peer {
     user: &'static str,
@@ -126,8 +136,7 @@ struct Peer {
     listens: u32,
     /// The `listen`s still to fail, as a host whose socket does not bind.
     unbound: u32,
-    /// The device-slot reads still to fail, as a keychain read before the first unlock.
-    unslotted: u32,
+    keychain: Keychain,
     key: Option<[u8; 32]>,
     shares: Vec<String>,
     state: String,
@@ -172,7 +181,7 @@ impl Peer {
             endpoint: false,
             listens: 0,
             unbound: 0,
-            unslotted: 0,
+            keychain: Keychain::Read,
             key: None,
             shares: Vec::new(),
             state: String::new(),
@@ -192,8 +201,7 @@ impl Peer {
     /// found without its marker, or whose marker counts more than its store, is emptied first
     /// (docs/spec/storage/durability.md, Marker).
     fn slotted(&mut self, op: u32, name: &str, count: Option<u32>) -> CoreInput<'static> {
-        if self.unslotted > 0 {
-            self.unslotted -= 1;
+        if self.keychain == Keychain::Refused {
             return CoreInput::Slotted {
                 op,
                 secret: None,

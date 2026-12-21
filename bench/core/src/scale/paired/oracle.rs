@@ -68,7 +68,7 @@ use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Stand};
 use serde::{Deserialize, Serialize};
 use value::Value;
 
-use super::{Driven, Peer, Socket, World, object, request};
+use super::{Driven, Keychain, Peer, Socket, World, object, request};
 
 mod tape;
 
@@ -420,8 +420,8 @@ pub(super) enum Act {
         at: usize,
     },
     /// Device `at`'s app relaunched in the background before the device's first unlock, its
-    /// keychain refusing the device-slot read: the core asks the slot again only at its next open
-    /// (docs/spec/runtime/kernel.yaml, Slotted).
+    /// keychain refusing every slot read until the app opens again, a read the store standing
+    /// elsewhere asks included (docs/spec/runtime/kernel.yaml, Slotted).
     Unslot {
         at: usize,
     },
@@ -665,6 +665,18 @@ enum Then {
     Intruded,
 }
 
+impl Then {
+    /// Whether the call writes a sealed field, which its device signs and seals under its
+    /// audience's key: a move, a removal or a bin change writes none and needs no key
+    /// (docs/spec/fields/sealed.yaml, Call).
+    fn signs(&self) -> bool {
+        matches!(
+            self,
+            Self::Page { .. } | Self::Title { .. } | Self::Block { .. } | Self::Typed { .. }
+        )
+    }
+}
+
 /// A page the history made, the id its call returned, and each device's view of it.
 struct Page {
     id: Value,
@@ -708,16 +720,6 @@ enum Lock {
     /// A new device its account's log does not name, its slot holding no recovery code: its
     /// account's other device approves it ([`Act::Approve`]).
     New,
-}
-
-/// Whether a device's host answered the core's last read of its device slot
-/// (docs/spec/runtime/kernel.yaml, Slotted).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Keychain {
-    Read,
-    /// Refused ([`Act::Unslot`]): the core holds no device key and asks the slot again only at
-    /// its next open.
-    Refused,
 }
 
 /// Whether a device's host keeps replication started ([`Act::Stop`], [`Act::Start`]).
@@ -894,7 +896,6 @@ pub(super) struct Rooms {
     backed: [bool; DEVICES],
     /// Whether each device's keys load, or it is a device its account's log does not name.
     locks: [Lock; DEVICES],
-    keychains: [Keychain; DEVICES],
     /// The calls each device had not answered when its store's durable sync failed
     /// ([`Act::Unsync`]), each `(device, call)` until it settles.
     unsynced: std::collections::BTreeSet<(usize, u32)>,
@@ -1016,7 +1017,6 @@ impl Rooms {
             plain,
             backed: [false; DEVICES],
             locks: std::array::from_fn(|at| if at == SECOND { Lock::New } else { Lock::Open }),
-            keychains: [Keychain::Read; DEVICES],
             unsynced: std::collections::BTreeSet::new(),
             replication: [Replication::Started; DEVICES],
             reacted: std::collections::BTreeMap::new(),
@@ -1418,7 +1418,7 @@ impl Rooms {
                 codes: UNHELD,
                 rule: "docs/spec/sync/keys.yaml, Added",
             },
-            _ if written.is_some() && !self.own(at) => Expect::Refuses {
+            _ if written.is_some() && then.signs() && !self.own(at) => Expect::Refuses {
                 codes: UNHELD,
                 rule: "docs/spec/sync/keys.yaml, Unlocked",
             },
@@ -1428,29 +1428,29 @@ impl Rooms {
                 codes: THROWN,
                 rule: "docs/spec/runtime/kernel.yaml, Admitted; Principle 6",
             },
-            // A device whose host refused its slot holds no key to write with until it opens
-            // again; the refusal names the keys or the slot's own failure.
-            Then::Space | Then::Left if self.keychains[at] == Keychain::Refused => {
-                Expect::Refuses {
-                    codes: UNSLOTTED,
-                    rule: "docs/spec/runtime/kernel.yaml, Slotted",
-                }
-            }
-            _ if written.is_some() && self.keychains[at] == Keychain::Refused => Expect::Refuses {
+            // A device whose host refused its slot holds no key to sign a field with until it
+            // opens again; the refusal names the keys or the slot's own failure.
+            Then::Space | Then::Left if self.unslotted(at) => Expect::Refuses {
+                codes: UNSLOTTED,
+                rule: "docs/spec/runtime/kernel.yaml, Slotted",
+            },
+            _ if written.is_some() && then.signs() && self.unslotted(at) => Expect::Refuses {
                 codes: UNSLOTTED,
                 rule: "docs/spec/runtime/kernel.yaml, Slotted",
             },
             // A locked device trusts no account until its own secret's proof arrives, so it
             // writes into no audience, a keyless one included, whose root it cannot tell from
             // one the deployment forged (docs/spec/fields/sealed.yaml, Rooted).
-            _ if self.locks[at] != Lock::Open && written.is_some() => Expect::Refuses {
-                codes: UNHELD,
-                rule: if written.is_some_and(|space| self.keyless(&space)) {
-                    "docs/spec/sync/keys.yaml, Trusted"
-                } else {
-                    "docs/spec/fields/sealed.yaml, Unkeyed"
-                },
-            },
+            _ if self.locks[at] != Lock::Open && written.is_some() && then.signs() => {
+                Expect::Refuses {
+                    codes: UNHELD,
+                    rule: if written.is_some_and(|space| self.keyless(&space)) {
+                        "docs/spec/sync/keys.yaml, Trusted"
+                    } else {
+                        "docs/spec/fields/sealed.yaml, Unkeyed"
+                    },
+                }
+            }
             Then::Invited { .. } | Then::Unlocked | Then::Approved { .. } if !self.reached(at) => {
                 Expect::Refuses {
                     codes: UNHELD,
@@ -3183,8 +3183,6 @@ impl Rooms {
                 // rows and revisions are its own; one to the account already signed in moves none.
                 if moved {
                     self.forget(at);
-                    // A store standing elsewhere asks its slot again (kernel.yaml, Slotted).
-                    self.keychains[at] = Keychain::Read;
                 }
             }
             Act::Expire { at } => {
@@ -3208,7 +3206,6 @@ impl Rooms {
                 }])?;
             }
             Act::Signout { at } => {
-                self.keychains[at] = Keychain::Read;
                 // docs/spec/runtime/kernel.yaml, Gated
                 let identified = self
                     .world
@@ -3409,20 +3406,17 @@ impl Rooms {
                         peer.unanswered = Some(Vec::new());
                     }
                 }
-                // The keychain refuses the Unslot launch's read alone, not a later launch's.
+                // The keychain refuses the Unslot launch's reads, not a later launch's.
                 let unslot = matches!(act, Act::Unslot { .. });
                 self.world
                     .peers
                     .get_mut(at)
                     .ok_or("no such device")?
-                    .unslotted = u32::from(unslot);
-                if let Some(keychain) = self.keychains.get_mut(at) {
-                    *keychain = if unslot {
-                        Keychain::Refused
-                    } else {
-                        Keychain::Read
-                    };
-                }
+                    .keychain = if unslot {
+                    Keychain::Refused
+                } else {
+                    Keychain::Read
+                };
                 let online = self.online(at);
                 let crash = matches!(act, Act::Crash { .. });
                 let empty = matches!(act, Act::Empty { .. });
@@ -4799,12 +4793,21 @@ impl Rooms {
         })
     }
 
-    /// Whether device `at` is signed in as its own account.
     /// Whether device `at`'s host stopped replication and the world has not started it again.
     fn stopping(&self, at: usize) -> bool {
         self.replication.get(at) == Some(&Replication::Asked)
     }
 
+    /// Whether device `at`'s keychain refuses its slot reads until it opens again
+    /// (docs/spec/runtime/kernel.yaml, Slotted).
+    fn unslotted(&self, at: usize) -> bool {
+        self.world
+            .peers
+            .get(at)
+            .is_some_and(|peer| peer.keychain == Keychain::Refused)
+    }
+
+    /// Whether device `at` is signed in as its own account.
     fn own(&self, at: usize) -> bool {
         self.world
             .peers
