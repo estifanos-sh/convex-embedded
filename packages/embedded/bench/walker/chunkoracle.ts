@@ -31,7 +31,7 @@ import { Directory } from "../../src/sequence/chunk/shelves";
 import { type Slot, Slots } from "../../src/sequence/chunk/slots";
 import type { Kind } from "../../src/sequence/schema";
 
-type Json = null | boolean | number | string | Json[] | { readonly [key: string]: Json };
+import { type Json, decodeJson } from "./json";
 
 const OWN = "=";
 const SAFE = Number.MAX_SAFE_INTEGER;
@@ -39,17 +39,6 @@ const BOUND: Bound = { bytes: 96, chars: 4096, runs: Fold.RUNS };
 
 const broken = (what: string): never => {
   throw new EmbeddedInvariantError(`chunk oracle: ${what}`);
-};
-
-const decodeJson = (input: unknown): Json => {
-  if (input === null || typeof input === "boolean" || typeof input === "string") return input;
-  if (typeof input === "number") return input;
-  if (Array.isArray(input)) return input.map(decodeJson);
-  if (typeof input === "object")
-    return Object.fromEntries(
-      Object.entries(input).map(([key, value]) => [key, decodeJson(value)]),
-    );
-  return broken("a fixture that is not JSON");
 };
 
 const list = (json: Json | undefined): readonly Json[] =>

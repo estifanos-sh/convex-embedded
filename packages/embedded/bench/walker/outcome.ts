@@ -24,26 +24,10 @@ import {
   type Verdict,
 } from "../../src/component/outcome";
 
-type Json = null | boolean | number | string | Json[] | { readonly [key: string]: Json };
+import { type Json, decodeJson } from "./json";
 
 const broken = (what: string): never => {
   throw new EmbeddedInvariantError(`outcome trace: ${what}`);
-};
-
-const decodeJson = (input: unknown): Json => {
-  if (
-    input === null ||
-    typeof input === "boolean" ||
-    typeof input === "string" ||
-    typeof input === "number"
-  )
-    return input;
-  if (Array.isArray(input)) return input.map(decodeJson);
-  if (typeof input === "object")
-    return Object.fromEntries(
-      Object.entries(input).map(([key, value]) => [key, decodeJson(value)]),
-    );
-  return broken("a trace that is not JSON");
 };
 
 const text = (json: Json | undefined): string =>
