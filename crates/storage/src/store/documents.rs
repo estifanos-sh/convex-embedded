@@ -897,7 +897,20 @@ impl Txn<'_> {
         if items.is_empty() {
             return Ok(());
         }
-        let mut record = ItemRecord::new(&self.identity_key.read());
+        let identity = self.identity_key.read();
+        // docs/spec/storage/outbox.md, Restored
+        self.driver.keys(&mut |keys| {
+            if !keys.restore_owes(&identity)? {
+                return Ok(());
+            }
+            for ((table, id), carry) in &items {
+                let table = if table.is_empty() { REVISIONS } else { table };
+                let gone = matches!(carry, Carry::Gone | Carry::Retracted);
+                keys.restore_skip(&identity, (table, id), gone)?;
+            }
+            Ok(())
+        })?;
+        let mut record = ItemRecord::new(&identity);
         for ((table, id), carry) in items {
             match carry {
                 Carry::Row(created, fields) => record.row(table, id, created, fields),

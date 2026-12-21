@@ -789,7 +789,7 @@ impl Txn<'_> {
                     &crate::keyspace::bootstrap::number(i64::from(sends)),
                 )?;
             }
-            Ok(())
+            self.restores_owe()
         })();
         match written {
             Ok(()) => self.commit_transaction()?,

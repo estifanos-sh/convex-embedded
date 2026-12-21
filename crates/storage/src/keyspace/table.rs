@@ -97,6 +97,7 @@ pub(crate) enum Table {
     FieldWindow = 131,
     RemoteHeldPrintsByRow = 132,
     Sourced = 134,
+    Restores = 135,
 }
 
 impl Table {
@@ -109,7 +110,7 @@ impl Table {
         Self::FileHolds,
     ];
 
-    pub(crate) const GENERATION: [Self; 64] = [
+    pub(crate) const GENERATION: [Self; 65] = [
         Self::Meta,
         Self::Mutations,
         Self::Revs,
@@ -174,10 +175,11 @@ impl Table {
         Self::Keyrings,
         Self::RoomFrames,
         Self::RoomFacts,
+        Self::Restores,
     ];
 
     /// docs/spec/storage/migration.md, Carried
-    pub(crate) const CARRIED: [Self; 46] = [
+    pub(crate) const CARRIED: [Self; 47] = [
         Self::FieldMeta,
         Self::FieldWindow,
         Self::FieldBases,
@@ -224,6 +226,7 @@ impl Table {
         Self::RoomFacts,
         Self::Counts,
         Self::Meta,
+        Self::Restores,
     ];
 
     /// docs/spec/storage/layout.md, Identity

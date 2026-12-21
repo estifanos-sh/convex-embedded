@@ -15,6 +15,7 @@ use crate::store::{
     MigrationCandidate, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, StorageError, StoreContract,
     StoreSchema, Txn, contract_matches_current_layout,
 };
+use crate::types::TablePlacement;
 
 pub(crate) struct MigrationSource {
     pub(crate) active_generation: i64,
@@ -230,6 +231,17 @@ impl Txn<'_> {
         target: &StoreContract,
     ) -> Result<(), StorageError> {
         let previous_generation = self.driver.generation();
+        // docs/spec/storage/outbox.md, Restored
+        let relocated = {
+            let previous = self.store().tables.lock();
+            schema.tables.iter().any(|table| {
+                table.placement == TablePlacement::Device
+                    && previous.def(&table.name).is_none_or(|before| {
+                        before.placement != TablePlacement::Device
+                            || before.document != table.document
+                    })
+            })
+        };
         self.store().tables.write(Tables::new(schema));
         self.driver.generation_write(generation);
         let highs = self
@@ -240,8 +252,16 @@ impl Txn<'_> {
 
         self.driver.synchronous(true);
         let contract = target.encode();
-        let cutover =
-            self.atomic(|| self.bootstrap_activate(active_generation, generation, &contract));
+        let cutover = self.atomic(|| {
+            self.bootstrap_activate(active_generation, generation, &contract)?;
+            if !relocated {
+                return Ok(());
+            }
+            self.driver.generation_write(generation);
+            let owed = self.restores_owe();
+            self.driver.generation_write(previous_generation);
+            owed
+        });
         self.driver.synchronous(false);
         cutover?;
         self.driver.generation_write(generation);

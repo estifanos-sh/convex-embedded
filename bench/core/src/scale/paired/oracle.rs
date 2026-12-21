@@ -1105,9 +1105,9 @@ pub(super) struct Rooms {
     /// The purges devices ran since the last quiet, each `(device, page)`.
     archived: Vec<(usize, usize)>,
     /// What only each device's store holds, read at the last quiet: the `rejected` revisions of
-    /// each page, and the pages it pinned (**kept**).
+    /// each page, and each page whose pin it toggled, whether its answer left it pinned (**kept**).
     kept: [BTreeMap<usize, Kept>; DEVICES],
-    pins: [BTreeSet<usize>; DEVICES],
+    pins: [BTreeMap<usize, bool>; DEVICES],
     /// The keystrokes typing a `z` made since the last quiet, each `(device, block)`, and those
     /// of them made before their device's app closed, with no rewrite of the block since: the
     /// outbox sends each again, so once quiet the deployment's text holds a `z` or the device's
@@ -2082,11 +2082,7 @@ impl Rooms {
             }
             Then::Pinned { page } => {
                 if let (Some(pins), Value::Boolean(pinned)) = (self.pins.get_mut(at), value) {
-                    if pinned {
-                        pins.insert(page);
-                    } else {
-                        pins.remove(&page);
-                    }
+                    pins.insert(page, pinned);
                 }
             }
             Then::Role { role } => {
@@ -3847,6 +3843,11 @@ impl Rooms {
                     self.untaken(act, "its device names no such page");
                     return Ok(());
                 };
+                if let Some(pins) = self.pins.get_mut(at)
+                    && pins.get(&page) == Some(&false)
+                {
+                    pins.remove(&page);
+                }
                 self.call(
                     at,
                     "local/pins:toggle",
@@ -4352,23 +4353,29 @@ impl Rooms {
         Ok(listed.zip(newest))
     }
 
-    /// Each pin device `at` made, still held (**kept**).
+    /// Each pin device `at` made, still held, and each it deleted, still gone (**kept**;
+    /// docs/spec/storage/outbox.md, Restored).
     fn pinned(&mut self, at: usize) {
-        for page in self.pins[at].clone() {
+        for (page, pinned) in self.pins[at].clone() {
             let Some(id) = self.pages.get(page).map(|made| made.id.clone()) else {
                 continue;
             };
-            if let Ok(Some(Value::Boolean(false))) = self.world.loaded(
+            if let Ok(Some(Value::Boolean(holds))) = self.world.loaded(
                 at,
                 CallKind::Query,
                 "local/pins:holds",
                 &object(&[("page", id)]),
-            ) {
+            ) && holds != pinned
+            {
                 self.failed.push((
                     "kept",
-                    format!(
-                        "device {at} no longer holds a pin of page {page} its store alone held"
-                    ),
+                    if pinned {
+                        format!(
+                            "device {at} no longer holds a pin of page {page} its store alone held"
+                        )
+                    } else {
+                        format!("device {at} holds a pin of page {page} it deleted")
+                    },
                 ));
             }
         }

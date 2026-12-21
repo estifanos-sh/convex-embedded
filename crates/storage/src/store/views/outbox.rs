@@ -106,6 +106,9 @@ impl Outbox<'_> {
     pub fn open(&self) -> Result<Option<Opened>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read().as_ref().to_owned();
+            if !txn.driver.keys(&mut |keys| keys.restore_owes(&identity))? {
+                return Ok(None);
+            }
             Ok(txn
                 .driver
                 .outbox_open(&identity)?
@@ -134,11 +137,11 @@ impl Outbox<'_> {
     /// docs/spec/storage/outbox.md, Restored
     pub fn shelve(&self, restoring: &Opened) -> Result<Restored, StorageError> {
         self.store.read(|txn| {
-            txn.driver.outbox_shelve(
-                &restoring.pinned,
-                restoring.items.identity(),
-                &restoring.unshelved,
-            )?;
+            let identity = restoring.items.identity();
+            txn.driver
+                .outbox_shelve(&restoring.pinned, identity, &restoring.unshelved)?;
+            // docs/spec/storage/outbox.md, Restored
+            txn.atomic(|| txn.driver.keys(&mut |keys| keys.restore_settle(identity)))?;
             Ok(Restored {
                 written: restoring.written,
                 damaged: restoring.damaged,
@@ -570,6 +573,19 @@ struct Restore<'a> {
 }
 
 impl Txn<'_> {
+    /// docs/spec/storage/outbox.md, Restored
+    pub(crate) fn restores_owe(&self) -> Result<(), StorageError> {
+        let partitions = self
+            .driver
+            .outbox_read(&mut crate::outbox::Outbox::partitions);
+        self.driver.keys(&mut |keys| {
+            for partition in &partitions {
+                keys.restore_owe(partition)?;
+            }
+            Ok(())
+        })
+    }
+
     fn keep_all(&self) -> Result<usize, StorageError> {
         let mut kept = 0;
         let identities = self
@@ -669,10 +685,15 @@ impl Txn<'_> {
                     } else {
                         (table, id)
                     };
-                    if latest.get(&key) == Some(&extent.0) {
+                    let table = if key.0.is_empty() { REVISIONS } else { &key.0 };
+                    // docs/spec/storage/outbox.md, Restored
+                    if latest.get(&key) == Some(&extent.0)
+                        && !self.driver.keys(&mut |keys| {
+                            keys.restore_skips(items.identity(), (table, &key.1))
+                        })?
+                    {
                         self.driver
                             .outbox_read(&mut |outbox| outbox.rename(items.identity(), &mut value));
-                        let table = if key.0.is_empty() { REVISIONS } else { &key.0 };
                         written += self
                             .restore_row(&mut rows, table, &key.1, value)?
                             .unwrap_or(0);

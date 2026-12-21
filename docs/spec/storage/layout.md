@@ -278,6 +278,13 @@ byte, then each retired writer's id, the commit sequence of its last queued reco
 a call naming it sealed was answered, the draw its frames went under and the frame its record
 0 took less one.
 
+## Restores
+
+What each partition owes a restore (docs/spec/storage/outbox.md, Restored): `[Restores][identity]`
+→ empty while it owes one, and `[Restores][identity][table][id]` → empty for each row deleted since,
+which the restore writes no more. A write of the row drops its key; the restore's end and a clear
+drop the partition's keys.
+
 ## Results
 
 The retained query results, per identity: `[Results][identity][key][position]` → a part of a

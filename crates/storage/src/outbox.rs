@@ -5117,6 +5117,19 @@ impl Outbox {
         self.still.strong_count() > 0
     }
 
+    /// docs/spec/storage/outbox.md, Restored
+    pub(crate) fn partitions(&mut self) -> Vec<String> {
+        let mut partitions: Vec<String> = self
+            .kept_now()
+            .runs
+            .iter()
+            .map(|run| run.identity.clone())
+            .collect();
+        partitions.sort_unstable();
+        partitions.dedup();
+        partitions
+    }
+
     pub fn items(&self, identity: &str) -> Option<Items> {
         let kept = self.kept_now();
         let runs: Vec<(u64, u64)> = kept

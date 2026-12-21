@@ -2110,5 +2110,47 @@
     ],
     "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "a settle that found a second acknowledged forwarded receipt scheduled steps:retire each time, so settles committing while a lagging scheduler held the first step started a second chain (a507f0b4); the admission row now holds its collection, idle or collecting, and a settle starts a pass only from idle (docs/spec/mutations/admission.yaml, Retired)"
+  },
+  {
+    "side": "planted",
+    "class": "kept | device # holds a pin of page # it deleted",
+    "steps": [
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "pin",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "empty",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "pin",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "corrupt",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "final-ids (T-01a27736-0040-77ec-bfd2-bd8bf33ecf31)",
+    "cause": "a restore read the outbox's kept runs alone, so a row deleted after one restore, its delete not yet kept, came back at the next restore (docs/spec/storage/outbox.md, Restored; lean/Embedded/Shelf.lean, skipped_gone): the partition now owes its restore until the shelving settles, and each row deleted meanwhile is skipped"
   }
 ]

@@ -24,6 +24,7 @@ pub(crate) mod record;
 pub(crate) mod refs;
 pub(crate) mod remote;
 pub(crate) mod replicas;
+pub(crate) mod restores;
 pub(crate) mod results;
 pub(crate) mod revisions;
 pub(crate) mod rooms;
