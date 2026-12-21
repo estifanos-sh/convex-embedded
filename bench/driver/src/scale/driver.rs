@@ -576,17 +576,13 @@ pub fn request(add: &serde_json::Value) -> serde_json::Value {
         return args["request"].clone();
     };
     let mut request = args["embeddedRead"].clone();
-    let mut authored = args.clone();
-    if let Some(authored) = authored.as_object_mut() {
-        authored.remove("embeddedRead");
-    }
     let named = if request["kind"] == "open" {
         "functionName"
     } else {
         "query"
     };
     request[named] = query.into();
-    request["args"] = authored;
+    request["args"] = args["args"].clone();
     request
 }
 
@@ -1562,7 +1558,7 @@ impl Deployment {
             r#"{{"pages":[{}],"spans":[{}]}}"#,
             pages.join(","),
             ats.iter()
-                .map(|at| format!(r#"{{"at":{at}}}"#))
+                .map(|at| format!(r#"{{"at":{at},"query":"notes:list","args":{{"n":{at}}}}}"#))
                 .collect::<Vec<_>>()
                 .join(",")
         )
@@ -1678,11 +1674,51 @@ impl Deployment {
         })
     }
 
+    /// Whether a keyring batch holds a read keyed `fail:`, whose run fails the whole batch query
+    /// as a read or byte limit inside one read does.
+    fn failing(add: &serde_json::Value) -> bool {
+        add["udfPath"] == "_embedded/keyrings:reads"
+            && add["args"][0]["reads"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|read| {
+                    read["key"]
+                        .as_str()
+                        .is_some_and(|key| key.starts_with("fail:"))
+                })
+    }
+
+    /// The queries `failed` failed, in one transition after the current version.
+    fn failed(&mut self, failed: &[u64]) {
+        if failed.is_empty() {
+            return;
+        }
+        let (set, ts) = self.version;
+        let modifications = failed
+            .iter()
+            .map(|query| {
+                format!(
+                    r#"{{"type":"QueryFailed","queryId":{query},"errorMessage":"Too many bytes read in a single function execution","logLines":[]}}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let text = format!(
+            r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"modifications":[{modifications}]}}"#,
+            timestamp(ts),
+            timestamp(ts + 1)
+        );
+        self.version = (set, ts + 1);
+        self.feed(&text);
+    }
+
     fn answer(&mut self, frame: &serde_json::Value) -> Result<(), String> {
         match frame["type"].as_str() {
             Some("ModifyQuerySet") => {
                 let new = u32::try_from(frame["newVersion"].as_u64().unwrap_or(0)).unwrap_or(0);
                 let mut updates = Vec::new();
+                let mut failed = Vec::new();
                 for add in frame["modifications"].as_array().into_iter().flatten() {
                     let query = add["queryId"].as_u64().unwrap_or(0);
                     if add["type"] == "Remove" {
@@ -1743,10 +1779,12 @@ impl Deployment {
                         Some("follow" | "status" | "owed") => {
                             self.held.insert(query, request.clone());
                         }
+                        _ if Self::failing(add) => failed.push(query),
                         _ => updates.extend(Self::keyring(add, query)),
                     }
                 }
                 self.transition(new, &updates);
+                self.failed(&failed);
             }
             Some("Mutation") if frame["udfPath"] == "embedded:push" => self.pushed(frame),
             Some("Mutation") => {
@@ -3429,6 +3467,67 @@ fn watched(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
+/// The reads answered, the reads refused and the failing read's refusals when `n` keyring reads are
+/// handed with one more whose run fails (docs/spec/sync/remote.yaml, Keyrings): only that one is
+/// refused, as its own query would be.
+fn refused_alone(dir: &Path, n: usize) -> Result<(usize, usize, usize), String> {
+    let mut deployment = watching(dir, &format!("refused-{n}"), 1, Some("unauthenticated"))?;
+    let read = |row: String| {
+        let mut args = Object::with_capacity(1);
+        args.insert("row", value::Value::String(row));
+        remote::KeyringRead {
+            path: "_embedded/keyrings:find".to_owned(),
+            args,
+        }
+    };
+    let reads = (0..n)
+        .map(|at| (format!("find:t:{at}"), read(at.to_string())))
+        .chain(std::iter::once((
+            "fail:t".to_owned(),
+            read("fail".to_owned()),
+        )))
+        .collect();
+    deployment
+        .driver
+        .keyrings(value::Time::ZERO, reads, Vec::new(), false);
+    for _ in 0..8 {
+        deployment.drain()?;
+    }
+    let (mut answered, mut refused, mut failed) = (0, 0, 0);
+    for answer in deployment.driver.keyring_answers() {
+        match answer {
+            remote::KeyringAnswer::Read { result: Ok(_), .. } => answered += 1,
+            remote::KeyringAnswer::Read {
+                key,
+                result: Err(_),
+            } if key == "fail:t" => failed += 1,
+            remote::KeyringAnswer::Read { result: Err(_), .. } => refused += 1,
+            _ => {}
+        }
+    }
+    Ok((answered, refused, failed))
+}
+
+/// The keyring gates: a read whose run fails is refused alone (docs/spec/sync/remote.yaml, Keyrings).
+fn keyrings(dir: &Path) -> Result<bool, String> {
+    let n = 100;
+    let (answered, refused, failed) = refused_alone(dir, n)?;
+    let (answered_m, refused_m, failed_m) = refused_alone(dir, 10 * n)?;
+    Ok(report(
+        "keyrings: a read whose run fails refuses it alone",
+        "reads refused beside it",
+        n,
+        as_i64(refused),
+        as_i64(refused_m),
+        "none, every other read answered and the failing one refused once",
+        refused + refused_m == 0
+            && answered == n
+            && answered_m == 10 * n
+            && failed == 1
+            && failed_m == 1,
+    ))
+}
+
 /// The keyring subscriptions sent, the restarts kept and the reads answered again when a session
 /// holding `n` keyring reads authenticates in place and keeps the store's partition, and whether
 /// the restart came before every answer (docs/spec/sync/remote.yaml, Keyrings).
@@ -4348,12 +4447,13 @@ type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 6] = [
+const GROUPS: [Group; 7] = [
     ("placed", placed),
     ("paired", paired),
     ("held", held),
     ("dispatches", dispatches),
     ("authenticated", |dir| authenticated(dir, 100)),
+    ("keyrings", keyrings),
     ("sharing", sharing),
 ];
 

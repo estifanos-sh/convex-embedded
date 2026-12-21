@@ -137,10 +137,20 @@ impl Borne {
 /// docs/spec/sync/remote.yaml, Keyrings
 struct Held {
     read: KeyringRead,
-    /// The batch that asks it, none until the next turn asks it.
-    batch: Option<u64>,
+    batch: Place,
     /// The result last handed to the core since the read was asked afresh or restarted.
     handed: Option<Result<Value, KeyringRefusal>>,
+}
+
+/// docs/spec/sync/remote.yaml, Keyrings: where a held read is asked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Asked in the next turn's batch.
+    Unasked,
+    /// A read of a batch whose run failed, asked in a batch of its own at the next turn.
+    Alone,
+    /// Asked by the batch of this number.
+    In(u64),
 }
 
 /// docs/spec/sync/remote.yaml, Keyrings: the reads one turn asked, asked together while they
@@ -247,7 +257,7 @@ impl Keyrings {
         for (key, read) in reads {
             self.reads.entry(key).or_insert(Held {
                 read,
-                batch: None,
+                batch: Place::Unasked,
                 handed: None,
             });
         }
@@ -282,6 +292,9 @@ impl Keyrings {
     }
 
     pub(crate) fn turn(&mut self, session: &mut Session) -> RemoteResult<()> {
+        for id in self.gone.drain(..) {
+            session.base.unsubscribe(id);
+        }
         let mut needed = false;
         let taken: Vec<(u64, SubscriberId, Option<u64>)> = self
             .batches
@@ -307,17 +320,24 @@ impl Keyrings {
         }
         let mut owned: BTreeMap<u64, Vec<String>> = BTreeMap::new();
         let mut unasked = Vec::new();
+        let mut alone = Vec::new();
         for (key, held) in &self.reads {
-            match held.batch.filter(|at| self.batches.contains_key(at)) {
-                Some(at) => owned.entry(at).or_default().push(key.clone()),
-                None => unasked.push(key.clone()),
+            match held.batch {
+                Place::In(at) if self.batches.contains_key(&at) => {
+                    owned.entry(at).or_default().push(key.clone());
+                }
+                Place::Alone => alone.push(vec![key.clone()]),
+                Place::In(_) | Place::Unasked => unasked.push(key.clone()),
             }
         }
-        if !unasked.is_empty() {
+        for keys in alone
+            .into_iter()
+            .chain((!unasked.is_empty()).then_some(unasked))
+        {
             let at = self.next;
             self.next += 1;
             self.batches.insert(at, Batch::default());
-            owned.insert(at, unasked);
+            owned.insert(at, keys);
         }
         let batches = std::mem::take(&mut self.batches);
         for (at, mut batch) in batches {
@@ -367,7 +387,7 @@ impl Keyrings {
             let Some(held) = self.reads.get_mut(key) else {
                 continue;
             };
-            held.batch = Some(at);
+            held.batch = Place::In(at);
             let Some((named, kind)) = held.read.path.rsplit_once(':') else {
                 return Err(crate::RemoteError::protocol(
                     "a keyring read names no function",
@@ -397,15 +417,19 @@ impl Keyrings {
     fn take(&mut self, at: u64, answered: &FunctionResult) {
         let results: Vec<(String, Result<Value, KeyringRefusal>)> = match result(answered) {
             Ok(Value::Array(items)) => items.iter().filter_map(answer).collect(),
-            Ok(_) => self.refuse(at, &unlisted()),
-            Err(refusal) => self.refuse(at, &refusal),
+            failed => {
+                if self.split(at) {
+                    return;
+                }
+                self.refuse(at, &failed.err().unwrap_or_else(unlisted))
+            }
         };
         let mut answered = std::collections::BTreeSet::new();
         for (key, result) in results {
             let Some(held) = self
                 .reads
                 .get_mut(&key)
-                .filter(|held| held.batch == Some(at))
+                .filter(|held| held.batch == Place::In(at))
             else {
                 continue;
             };
@@ -418,8 +442,8 @@ impl Keyrings {
         }
         let mut unread = std::collections::BTreeSet::new();
         for (key, held) in &mut self.reads {
-            if held.batch == Some(at) && !answered.contains(key) {
-                held.batch = None;
+            if held.batch == Place::In(at) && !answered.contains(key) {
+                held.batch = Place::Unasked;
                 unread.insert(key.clone());
             }
         }
@@ -434,6 +458,31 @@ impl Keyrings {
         }
     }
 
+    /// docs/spec/sync/remote.yaml, Keyrings: a batch of several reads whose run failed leaves
+    /// each read to a batch of its own, so only a read whose own run fails is refused; a batch of
+    /// one is not split.
+    fn split(&mut self, at: u64) -> bool {
+        let mut asked: Vec<&mut Held> = self
+            .reads
+            .values_mut()
+            .filter(|held| held.batch == Place::In(at))
+            .collect();
+        if asked.len() < 2 {
+            return false;
+        }
+        for held in &mut asked {
+            held.batch = Place::Alone;
+        }
+        if let Some(asked) = self
+            .batches
+            .get_mut(&at)
+            .and_then(|batch| batch.asked.as_mut())
+        {
+            asked.keys.clear();
+        }
+        true
+    }
+
     /// docs/spec/sync/remote.yaml, Keyrings
     fn refuse(
         &self,
@@ -442,7 +491,7 @@ impl Keyrings {
     ) -> Vec<(String, Result<Value, KeyringRefusal>)> {
         self.reads
             .iter()
-            .filter(|(_, held)| held.batch == Some(at))
+            .filter(|(_, held)| held.batch == Place::In(at))
             .map(|(key, _)| (key.clone(), Err(refusal.clone())))
             .collect()
     }

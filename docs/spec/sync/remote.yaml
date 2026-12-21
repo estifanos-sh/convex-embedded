@@ -396,7 +396,9 @@ Keyrings:
     answered or refused as its own query would be, until the next would not fit the transaction's
     limits; a read it leaves unanswered is asked in the next turn's subscription. A subscription
     keeps the reads it asked together: one the core no longer names, or whose arguments moved,
-    leaves it, and it is asked again without that read, never merged with another; a read's
+    leaves it, and it is asked again without that read, never merged with another; a
+    subscription of several reads whose run fails whole leaves each of its reads to a subscription
+    of its own at the next turn, so a read is refused only for its own run; a read's
     answer is handed to the core only when it differs from the one
     last handed. Each answer and each signed
     append's answer is kept until the core takes them, and a refusal carries the code its
