@@ -243,6 +243,17 @@ impl Driven {
         self.core.corrupted();
     }
 
+    /// The host lets the store's lease go at its background edge, the store left open
+    /// (docs/spec/storage/owner.yaml, Suspended).
+    pub(super) fn suspend(&mut self) -> Result<(), String> {
+        self.core.suspend().map_err(|error| error.to_string())
+    }
+
+    /// The host takes the lease again at its foreground edge.
+    pub(super) fn resume(&mut self) -> Result<(), String> {
+        self.core.resume().map_err(|error| error.to_string())
+    }
+
     /// The store's next durable sync fails, as a disk that cannot flush answers.
     pub(super) fn unsynced(&self) {
         self.core.unsynced();

@@ -13,6 +13,7 @@ import type * as chunked_addressed from "../chunked/addressed.js";
 import type * as chunked_admit from "../chunked/admit.js";
 import type * as chunked_answer from "../chunked/answer.js";
 import type * as chunked_applied from "../chunked/applied.js";
+import type * as chunked_asks from "../chunked/asks.js";
 import type * as chunked_authors from "../chunked/authors.js";
 import type * as chunked_bodies from "../chunked/bodies.js";
 import type * as chunked_check from "../chunked/check.js";
@@ -145,6 +146,7 @@ const fullApi: ApiFromModules<{
   "chunked/admit": typeof chunked_admit;
   "chunked/answer": typeof chunked_answer;
   "chunked/applied": typeof chunked_applied;
+  "chunked/asks": typeof chunked_asks;
   "chunked/authors": typeof chunked_authors;
   "chunked/bodies": typeof chunked_bodies;
   "chunked/check": typeof chunked_check;

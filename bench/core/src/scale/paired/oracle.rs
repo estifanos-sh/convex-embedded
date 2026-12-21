@@ -431,6 +431,17 @@ pub(super) enum Act {
     Unsync {
         at: usize,
     },
+    /// Device `at`'s app leaves for the background: its host flushes the store at the edge and
+    /// lets its lease go, and hands its core nothing until it returns
+    /// (docs/spec/storage/durability.md, Edges; docs/spec/storage/owner.yaml, Suspended).
+    Background {
+        at: usize,
+    },
+    /// Device `at`'s app returns to the foreground: the lease taken again, the socket the system
+    /// closed meanwhile reconnecting.
+    Foreground {
+        at: usize,
+    },
     /// `page` pinned or unpinned from its open view (`local/pins:toggle`): a row of a local table,
     /// which only device `at`'s store holds (docs/spec/runtime/local.yaml, Device).
     Pin {
@@ -470,7 +481,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 66;
+    pub(super) const KINDS: usize = 68;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -540,6 +551,8 @@ impl Act {
             Self::Drag { .. } => 62,
             Self::Late { .. } => 63,
             Self::Unsync { .. } => 65,
+            Self::Background { .. } => 66,
+            Self::Foreground { .. } => 67,
         }
     }
 }
@@ -1348,6 +1361,7 @@ impl Rooms {
         then: Then,
     ) -> Result<Option<Value>, String> {
         self.calls += 1;
+        self.world.foreground(at)?;
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         let call = peer.driven.next_call();
         let mut asked = request(CallKind::Mutation, name, args);
@@ -3531,6 +3545,15 @@ impl Rooms {
                     .unbound += 1;
             }
             Act::Idle { at } => self.idle(at),
+            Act::Background { at } => {
+                if !self.world.background(at)? {
+                    self.failed.push((
+                        "flushed",
+                        format!("device {at}'s flush at its background edge was not answered done"),
+                    ));
+                }
+            }
+            Act::Foreground { at } => self.world.foreground(at)?,
             Act::Corrupt { at } | Act::Unsync { at } => {
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                 if matches!(act, Act::Unsync { .. }) {
@@ -3768,6 +3791,7 @@ impl Rooms {
             }
             Act::Quiet => {
                 for at in 0..DEVICES {
+                    self.world.foreground(at)?;
                     self.start(at)?;
                     self.late(at)?;
                     let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
@@ -4359,6 +4383,12 @@ impl Rooms {
             choices.push((Act::Launch, 1));
         }
         for at in 0..DEVICES {
+            // A suspended app is handed nothing: it returns, or the system ends it.
+            if self.world.suspended(at) {
+                choices.extend([(Act::Foreground { at }, 4), (Act::Crash { at }, 1)]);
+                continue;
+            }
+            choices.push((Act::Background { at }, 1));
             let online = self.online(at);
             choices.push((
                 Act::Network {

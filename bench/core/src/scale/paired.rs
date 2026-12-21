@@ -90,6 +90,14 @@ enum Marked {
     Refused,
 }
 
+/// Where a device's app stands in its lifecycle (docs/spec/storage/owner.yaml, Suspended).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum App {
+    Foreground,
+    /// Backgrounded: its store's lease let go until the foreground edge.
+    Background,
+}
+
 /// Whether a device's keychain answers the core's slot reads (docs/spec/runtime/kernel.yaml,
 /// Slotted).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -137,6 +145,10 @@ struct Peer {
     /// The `listen`s still to fail, as a host whose socket does not bind.
     unbound: u32,
     keychain: Keychain,
+    /// Its app's lifecycle: in the background its store's lease is let go, and the host hands its
+    /// core nothing and wakes it at no clock until the foreground edge
+    /// (docs/spec/storage/owner.yaml, Suspended).
+    app: App,
     key: Option<[u8; 32]>,
     shares: Vec<String>,
     state: String,
@@ -182,6 +194,7 @@ impl Peer {
             listens: 0,
             unbound: 0,
             keychain: Keychain::Read,
+            app: App::Foreground,
             key: None,
             shares: Vec::new(),
             state: String::new(),
@@ -354,7 +367,7 @@ impl World {
                 let Some(peer) = self.peers.get_mut(at) else {
                     continue;
                 };
-                if !peer.online || peer.socket.is_none() {
+                if !peer.online || peer.socket.is_none() || peer.app == App::Background {
                     continue;
                 }
                 self.socket.seat(peer.session);
@@ -407,6 +420,9 @@ impl World {
     fn reconnect(&mut self, resting: &mut [bool]) -> Result<bool, String> {
         let mut asked = false;
         for (peer, rests) in self.peers.iter_mut().zip(resting.iter_mut()) {
+            if peer.app == App::Background {
+                continue;
+            }
             let silent = f64::from(peer.driven.listened) + value::Clocks::SILENCE_MS as f64;
             let Some(at) = peer
                 .driven
@@ -483,7 +499,11 @@ impl World {
             .peers
             .get(at)
             .map_or_else(String::new, |peer| self.renewed(&peer.token));
-        let Some(peer) = self.peers.get_mut(at) else {
+        let Some(peer) = self
+            .peers
+            .get_mut(at)
+            .filter(|peer| peer.app == App::Foreground)
+        else {
             return Ok(false);
         };
         let mut inputs = std::mem::take(&mut peer.inbox);
@@ -935,10 +955,51 @@ impl World {
         }
         let mut peer = self.peers.remove(at);
         peer.driven = relaunch(peer.driven)?;
+        peer.app = App::Foreground;
         peer.online = online;
         peer.boot()?;
         self.peers.insert(at, peer);
         Ok(())
+    }
+
+    /// Device `at`'s app leaves for the background: its host hands the core the edge's flush and
+    /// lets the store's lease go (docs/spec/storage/durability.md, Edges; owner.yaml, Suspended).
+    /// Whether the flush was answered once its commits synced (docs/spec/runtime/calls.yaml,
+    /// Store).
+    fn background(&mut self, at: usize) -> Result<bool, String> {
+        let peer = self.peers.get_mut(at).ok_or("no such device")?;
+        let call = peer.driven.next_call();
+        peer.driven.drive(vec![CoreInput::Flush { call }])?;
+        let flushed = matches!(peer.driven.settled(call), Some(CoreAnswer::Done));
+        peer.driven.suspend()?;
+        peer.app = App::Background;
+        Ok(flushed)
+    }
+
+    fn suspended(&self, at: usize) -> bool {
+        self.peers
+            .get(at)
+            .is_some_and(|peer| peer.app == App::Background)
+    }
+
+    /// Device `at`'s app returns to the foreground: its host takes the lease again, and the
+    /// socket the system closed while it was suspended reconnects.
+    fn foreground(&mut self, at: usize) -> Result<(), String> {
+        let peer = self.peers.get_mut(at).ok_or("no such device")?;
+        if peer.app == App::Foreground {
+            return Ok(());
+        }
+        peer.app = App::Foreground;
+        peer.driven.resume()?;
+        let mut inputs = Vec::new();
+        if let Some(socket) = peer.socket.take() {
+            inputs.push(CoreInput::Closed {
+                socket,
+                reason: "suspended".to_owned(),
+                code: None,
+            });
+        }
+        peer.driven.drive(inputs)
     }
 
     /// The deployment refuses device `at`'s sockets, its open one ended, or takes them again,
