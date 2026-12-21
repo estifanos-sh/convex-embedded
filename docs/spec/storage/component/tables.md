@@ -13,7 +13,8 @@ and each replica's admission row and receipts.
 Embedded's hot tables stay in `components.embedded`, and every write or rerun crosses into the
 component exactly once: a call into `components.embedded` beyond the calls the same function makes
 without Embedded is a crossing, and the application's own component calls, its authentication's
-among them, are not.
+among them, are not. A call one function of `components.embedded` makes to another, a nested query
+or mutation, is a crossing too, since it runs as a function of its own.
 
 ## Schema
 
