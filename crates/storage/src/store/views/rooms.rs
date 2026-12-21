@@ -69,6 +69,14 @@ impl Rooms<'_> {
         })
     }
 
+    /// docs/spec/sync/sealer.yaml, Needed
+    pub fn framed(&self) -> Result<Vec<String>, StorageError> {
+        self.store.read(|txn| {
+            txn.driver
+                .keys(&mut |keys| keys.room_framed(&txn.identity_key.read()))
+        })
+    }
+
     /// docs/spec/sync/peers.yaml, Ranked, Superseded
     pub fn pushed(&self, mutation_id: &str) -> Result<Vec<crate::room::Pushed>, StorageError> {
         self.store.read(|txn| txn.queued_frames(mutation_id))

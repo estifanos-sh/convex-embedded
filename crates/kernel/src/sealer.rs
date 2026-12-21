@@ -680,10 +680,11 @@ impl Sealer {
         })
     }
 
-    /// docs/spec/sync/sealer.yaml, Owes; docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/sealer.yaml, Owes, Needed; docs/spec/sync/keys.yaml, Added
     fn queued(&mut self, store: &storage::Step<'_>) -> Result<(), storage::StorageError> {
         if let Some(keys) = self.held.keys_mut() {
             queued((&self.readers, &self.audiences), store, keys)?;
+            placed((&self.readers, &self.audiences), store, keys)?;
         }
         Ok(())
     }
@@ -2933,6 +2934,25 @@ fn queued(
         previous = Some(push.commit_seq);
     }
     keys.sweep(&named);
+    Ok(())
+}
+
+/// docs/spec/sync/sealer.yaml, Needed
+fn placed(
+    (readers, audiences): Tables<'_>,
+    store: &storage::Step<'_>,
+    keys: &mut Keys,
+) -> Result<(), storage::StorageError> {
+    let tables: BTreeSet<&str> = (readers.values().map(|readers| readers.table.as_str()))
+        .chain(audiences.values().map(|audience| audience.table.as_str()))
+        .collect();
+    for room in store.rooms().framed()? {
+        for table in &tables {
+            if keys.length(table, Some(room.clone())) > 0 {
+                keys.met(table, &room);
+            }
+        }
+    }
     Ok(())
 }
 

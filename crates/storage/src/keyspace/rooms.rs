@@ -160,6 +160,28 @@ impl Keys<'_> {
         }
     }
 
+    /// docs/spec/sync/sealer.yaml, Needed
+    pub(crate) fn room_framed(&self, identity: &str) -> Result<Vec<String>, StorageError> {
+        let mut rooms: Vec<u64> = Vec::new();
+        self.range(
+            self.scoped(Table::RoomFrames, identity)?,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, bytes| {
+                let room = fields.ordinal()?;
+                if Values::new(bytes).int()? & FRAMED != 0 && rooms.last() != Some(&room) {
+                    rooms.push(room);
+                }
+                Ok(true)
+            },
+        )?;
+        rooms
+            .into_iter()
+            .map(|room| self.named(Kind::Room, room))
+            .collect()
+    }
+
     pub(crate) fn room_read(&self, identity: &str, room: &str) -> Result<Stored, StorageError> {
         let mut stored = Stored::default();
         let Some(frames) = self.room_held(Table::RoomFrames, identity, room)? else {
