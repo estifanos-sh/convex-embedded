@@ -12,7 +12,7 @@ import { type Failure } from "../../lib/failure";
 import { Icon } from "./icon";
 import { Pushed } from "./screens";
 import { icon, layout, space as spacing, usePalette, useWide } from "./theme";
-import { Banner, Empty, Further, Group, IconButton, Loading, Row } from "./ui";
+import { Banner, Cell, Empty, IconButton, Loading, Row, Rule } from "./ui";
 
 import { place, type Page, type Place, type Seated, type Space } from "../../lib/workspace";
 
@@ -50,6 +50,9 @@ function Opened({ screen, space }: { screen: string; space: Space & Seated }) {
   const [failure, setFailure] = useState<Failure | null>(null);
   const unseated = useCallback((error: unknown) => setFailure(failures.decode(error)), []);
   useSeat(space, unseated);
+  const level = useLevel(space, null, top, setFailure);
+  const loading = level.status === "LoadingFirstPage";
+  const empty = level.results.length === 0 && level.status === "Exhausted";
   return (
     <Pushed
       actions={
@@ -72,6 +75,20 @@ function Opened({ screen, space }: { screen: string; space: Space & Seated }) {
           ) : null}
         </>
       }
+      list={{
+        data: level.results,
+        keyExtractor: (page) => page._id,
+        renderItem: ({ item, index }) => (
+          <Cell first={index === 0} last={index === level.results.length - 1}>
+            {level.row(item, index)}
+          </Cell>
+        ),
+        ItemSeparatorComponent: Rule,
+        ...(level.status === "LoadingMore" ? { ListFooterComponent: <Loading /> } : {}),
+        onEnd: () => {
+          if (level.status === "CanLoadMore") level.loadMore(PAGE);
+        },
+      }}
       screen={screen}
       subtitle={
         space.space.kind === "private" ? "Private. Sealed to its members’ devices." : undefined
@@ -81,35 +98,28 @@ function Opened({ screen, space }: { screen: string; space: Space & Seated }) {
       {failure === null ? null : (
         <Banner action="Dismiss" failure={failure} onPress={() => setFailure(null)} />
       )}
-      <Pages onFailed={setFailure} space={space} />
+      {loading ? <Loading /> : null}
+      {empty ? (
+        <Empty body="Pages you make here appear in this list." title="No pages yet" />
+      ) : null}
     </Pushed>
   );
 }
 
-/** How many pages of one level of a space's tree the screen asks for at a time. */
-
 const top: readonly Id<"pages">[] = [];
-
-function Pages({ space, onFailed }: { space: Space; onFailed: (failure: Failure) => void }) {
-  return <Level above={top} onFailed={onFailed} parent={null} space={space} />;
-}
 
 /**
  * One level of a space's tree, a page of it at a time: the pages under `parent` (the top level
- * when null) in their order, `above` the pages over them, the topmost first. A page's chevron
- * shows the level under it.
+ * when null) in their order, `above` the pages over them, the topmost first, and each page's row:
+ * its chevron shows the level under it, inside the row, and a long press moves, favorites or
+ * trashes it. The top level is the screen's own list, which mounts the rows in view only.
  */
-function Level({
-  space,
-  parent,
-  above,
-  onFailed,
-}: {
-  space: Space;
-  parent: Id<"pages"> | null;
-  above: readonly Id<"pages">[];
-  onFailed: (failure: Failure) => void;
-}) {
+function useLevel(
+  space: Space,
+  parent: Id<"pages"> | null,
+  above: readonly Id<"pages">[],
+  onFailed: (failure: Failure) => void,
+) {
   const wide = useWide();
   const { results, status, loadMore } = usePaginatedQuery(
     api.pages.children,
@@ -183,15 +193,8 @@ function Level({
         : []),
     ]);
   };
-  if (status === "LoadingFirstPage") return depth === 0 ? <Loading /> : null;
-  if (results.length === 0 && status === "Exhausted")
-    return depth === 0 ? (
-      <Empty body="Pages you make here appear in this list." title="No pages yet" />
-    ) : (
-      <Row depth={depth} title="No pages inside" />
-    );
-  const rows = results.map((page, at) => (
-    <Fragment key={page._id}>
+  const row = (page: Page, at: number) => (
+    <>
       <Row
         depth={depth}
         emoji={page.icon}
@@ -203,29 +206,43 @@ function Level({
       {open.has(page._id) ? (
         <Level above={[...above, page._id]} onFailed={onFailed} parent={page._id} space={space} />
       ) : null}
-    </Fragment>
-  ));
-  // The top level closes the screen's scroll, so it reads on at its end; a level inside it ends
-  // above its next sibling, where no scroll reaches an end, so it keeps its row to press.
-  const more =
-    depth === 0 ? (
-      <Further onMore={() => loadMore(PAGE)} status={status} />
-    ) : status === "Exhausted" ? null : (
-      <Row
-        depth={depth}
-        {...(status === "CanLoadMore" ? { onPress: () => loadMore(PAGE) } : {})}
-        title={status === "LoadingMore" ? "Loading…" : "More pages"}
-      />
-    );
-  return depth === 0 ? (
-    <Group>
-      {rows}
-      {more}
-    </Group>
-  ) : (
+    </>
+  );
+  return { results, status, loadMore, row };
+}
+
+/**
+ * A level under an open page, inside its row: it ends above the page's next sibling, where no
+ * scroll reaches an end, so it keeps a row to press for its next page.
+ */
+function Level({
+  space,
+  parent,
+  above,
+  onFailed,
+}: {
+  space: Space;
+  parent: Id<"pages">;
+  above: readonly Id<"pages">[];
+  onFailed: (failure: Failure) => void;
+}) {
+  const { results, status, loadMore, row } = useLevel(space, parent, above, onFailed);
+  const depth = above.length;
+  if (status === "LoadingFirstPage") return null;
+  if (results.length === 0 && status === "Exhausted")
+    return <Row depth={depth} title="No pages inside" />;
+  return (
     <>
-      {rows}
-      {more}
+      {results.map((page, at) => (
+        <Fragment key={page._id}>{row(page, at)}</Fragment>
+      ))}
+      {status === "Exhausted" ? null : (
+        <Row
+          depth={depth}
+          {...(status === "CanLoadMore" ? { onPress: () => loadMore(PAGE) } : {})}
+          title={status === "LoadingMore" ? "Loading…" : "More pages"}
+        />
+      )}
     </>
   );
 }

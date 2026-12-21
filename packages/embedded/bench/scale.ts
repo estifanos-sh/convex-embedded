@@ -2179,15 +2179,17 @@ const devicesAxis = async (size: number): Promise<void> => {
       }
     }
   });
+  // Each device pulls the change it is shown, so the work a change grows with the devices by
+  // construction; counted a device a change, it is judged on a unit that does not.
   report(
     {
       axis: "devices",
       size,
-      operation: "remote change shown on every device",
+      operation: "remote change shown on every device, counted a device",
       ms: spread(latencies),
     },
     `devices ${size} remote`,
-    SAMPLES,
+    SAMPLES * size,
   );
   const rss = await Promise.all(devices.map(memory));
   report({
@@ -2204,8 +2206,11 @@ let browsing: { web: Web; hosted: Hosted; passkey: Passkey; user: string } | und
 /** The plain control page (`scale/plain`), opened once the first space is measured. */
 let plainWeb: Web | undefined;
 
-/** The web list's rows and its scroller (`web/src/page.tsx`, `SpaceView`). */
-const ROWS = `(document.querySelector(".max-w-3xl.flex-col")?.children.length ?? 0)`;
+/**
+ * The web list's loaded rows, as its `data-loaded` says (it mounts only those in view,
+ * `web/src/rows.tsx`), and its scroller (`web/src/page.tsx`, `SpaceView`).
+ */
+const ROWS = `Number(document.querySelector(".max-w-3xl.flex-col")?.dataset.loaded ?? 0)`;
 const SCROLLER = `document.querySelector(".max-w-3xl.flex-col").parentElement`;
 const SIDEBAR = `document.querySelector('[data-sidebar="content"]')`;
 /**

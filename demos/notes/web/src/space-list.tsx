@@ -1,6 +1,6 @@
 import { usePaginatedQuery, useQuery } from "convex/react";
 import { Plus, ShieldCheck, Users } from "lucide-react";
-import { memo, useMemo, type ReactElement } from "react";
+import { memo, useMemo, useRef, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
@@ -21,6 +21,7 @@ import { client, clock, router } from "./lib/client";
 import { useSignal } from "./lib/signal";
 import { useLock } from "./keys";
 import { Line } from "./line";
+import { Rows } from "./rows";
 import { useShell } from "./shell";
 import { Loading, More } from "./ui";
 
@@ -38,6 +39,7 @@ export const SpaceList = memo(function SpaceList(props: {
   const answer = useQuery(api.spaces.get, { id: props.space });
   const pages = usePages(props.space);
   const lock = useLock();
+  const scroller = useRef<HTMLDivElement>(null);
   if (answer === undefined)
     return (
       <aside className="w-75 shrink-0 border-r max-[1099px]:hidden" aria-label="Pages">
@@ -80,7 +82,11 @@ export const SpaceList = memo(function SpaceList(props: {
           </Tooltip>
         ) : null}
       </header>
-      <div className="flex min-h-0 flex-1 flex-col overflow-auto px-2 pb-6">
+      <div
+        ref={scroller}
+        className="flex min-h-0 flex-1 flex-col overflow-auto px-2 pb-6"
+        data-loaded={pages.results.length}
+      >
         {pages.status === "LoadingFirstPage" ? (
           <Loading />
         ) : pages.results.length === 0 && pages.status === "Exhausted" ? (
@@ -91,14 +97,18 @@ export const SpaceList = memo(function SpaceList(props: {
           </p>
         ) : (
           <>
-            {pages.results.map((page) => (
-              <PageLine
-                key={page._id}
-                page={page}
-                edit={pages.edits.get(page._id)}
-                open={page._id === props.open}
-              />
-            ))}
+            <Rows
+              items={pages.results}
+              scroller={scroller}
+              id={(page) => page._id}
+              row={(page) => (
+                <PageLine
+                  page={page}
+                  edit={pages.edits.get(page._id)}
+                  open={page._id === props.open}
+                />
+              )}
+            />
             <More status={pages.status} onMore={() => pages.loadMore(PAGE)} />
           </>
         )}

@@ -42,6 +42,7 @@ function Space(props: { space: string }): ReactElement {
       "div",
       {
         className: "mx-auto flex w-full max-w-3xl flex-col",
+        "data-loaded": rows.length,
         style: { maxWidth: 768, margin: "0 auto" },
       },
       ...rows.map((row) =>

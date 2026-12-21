@@ -93,6 +93,7 @@ import { AddNotice, AddSheet, useLock } from "./keys";
 import { client, clock, router } from "./lib/client";
 import { useSignal } from "./lib/signal";
 import { Line } from "./line";
+import { Rows } from "./rows";
 import { FirstSpace } from "./new-space";
 import { PageLine, SpaceList, usePages, write } from "./space-list";
 import { Badge } from "./status";
@@ -236,6 +237,7 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
   useSeat(answer);
   const pages = usePages(props.id);
   const lock = useLock();
+  const scroller = useRef<HTMLDivElement>(null);
   if (answer === undefined)
     return (
       <div className={canvas}>
@@ -262,8 +264,11 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
           ) : null}
         </>
       </TopBar>
-      <div className="min-h-0 flex-1 overflow-auto">
-        <div className="mx-auto flex w-full max-w-3xl flex-col px-3 pt-2 pb-24">
+      <div ref={scroller} className="min-h-0 flex-1 overflow-auto">
+        <div
+          className="mx-auto flex w-full max-w-3xl flex-col px-3 pt-2 pb-24"
+          data-loaded={pages.results.length}
+        >
           {pages.status === "LoadingFirstPage" ? (
             <Loading />
           ) : pages.results.length === 0 && pages.status === "Exhausted" ? (
@@ -283,14 +288,14 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
             </Empty>
           ) : (
             <>
-              {pages.results.map((page) => (
-                <PageLine
-                  key={page._id}
-                  page={page}
-                  edit={pages.edits.get(page._id)}
-                  open={false}
-                />
-              ))}
+              <Rows
+                items={pages.results}
+                scroller={scroller}
+                id={(page) => page._id}
+                row={(page) => (
+                  <PageLine page={page} edit={pages.edits.get(page._id)} open={false} />
+                )}
+              />
               <More status={pages.status} onMore={() => pages.loadMore(PAGE)} />
             </>
           )}

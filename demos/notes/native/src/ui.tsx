@@ -377,6 +377,40 @@ export function Group({ children, inset = 0 }: { children: ReactNode; inset?: nu
   );
 }
 
+/**
+ * One row of a {@link Group} that a list mounts a row at a time (a `FlatList`'s item): the group's
+ * paper on iOS, rounded at the top on the first row and at the bottom on the last; Android's flat
+ * list item as it is.
+ */
+export function Cell({
+  first,
+  last,
+  children,
+}: {
+  first: boolean;
+  last: boolean;
+  children: ReactNode;
+}) {
+  const styles = sheets[useScheme()];
+  if (!ios) return <View>{children}</View>;
+  return (
+    <View style={[styles.cell, first ? styles.first : null, last ? styles.last : null]}>
+      {children}
+    </View>
+  );
+}
+
+/** The hairline between two {@link Cell}s, on the group's paper on iOS; none on Android. */
+export function Rule() {
+  const styles = sheets[useScheme()];
+  if (!ios) return null;
+  return (
+    <View style={styles.cell}>
+      <View style={[styles.rule, { marginLeft: space.lg }]} />
+    </View>
+  );
+}
+
 /** A text field: filled paper on iOS's grouped page, Material 3's filled field on Android. */
 export function Field(props: TextInputProps) {
   const colors = usePalette();
@@ -499,6 +533,21 @@ function sheet(colors: Palette) {
       borderCurve: "continuous",
     },
     rule: { height: StyleSheet.hairlineWidth, backgroundColor: colors.line.standard },
+    cell: {
+      marginHorizontal: space.lg,
+      overflow: "hidden",
+      backgroundColor: colors.background.secondary,
+    },
+    first: {
+      borderTopLeftRadius: corner.group,
+      borderTopRightRadius: corner.group,
+      borderCurve: "continuous",
+    },
+    last: {
+      borderBottomLeftRadius: corner.group,
+      borderBottomRightRadius: corner.group,
+      borderCurve: "continuous",
+    },
     gap: ios
       ? { height: space.xl }
       : {

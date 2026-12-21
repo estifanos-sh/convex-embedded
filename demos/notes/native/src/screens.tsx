@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  FlatList,
+  type FlatListProps,
   Keyboard,
   type LayoutChangeEvent,
   type NativeScrollEvent,
@@ -59,9 +61,10 @@ function useEnd() {
  * edge swipe. Android: a Material top app bar with its back arrow and the system back, the title
  * at headline size under it. `subtitle` says the screen's state in a line under the title; `bar`
  * replaces iOS's header items (a search bar), and `field` is Android's search field, which takes
- * the top app bar's place and the headline's.
+ * the top app bar's place and the headline's. `list` is a long list the screen scrolls as one
+ * `FlatList`, which mounts the rows in view only, its head and `children` above its rows.
  */
-export function Pushed({
+export function Pushed<Item>({
   screen,
   title,
   subtitle,
@@ -70,6 +73,7 @@ export function Pushed({
   bar,
   field,
   scrolls = true,
+  list,
 }: {
   screen: string;
   title: string;
@@ -79,6 +83,10 @@ export function Pushed({
   bar?: ReactNode;
   field?: ReactNode;
   scrolls?: boolean;
+  list?: Pick<
+    FlatListProps<Item>,
+    "data" | "keyExtractor" | "renderItem" | "ItemSeparatorComponent" | "ListFooterComponent"
+  > & { onEnd: () => void };
 }) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
@@ -129,7 +137,23 @@ export function Pushed({
           {actions}
         </TopBar>
       )}
-      {scrolls ? (
+      {list !== undefined ? (
+        <FlatList
+          {...list}
+          contentContainerStyle={{ paddingBottom: insets.bottom + space.xxxl }}
+          contentInsetAdjustmentBehavior="automatic"
+          keyboardShouldPersistTaps="handled"
+          ListHeaderComponentStyle={styles.content}
+          ListHeaderComponent={
+            <>
+              {head}
+              {children}
+            </>
+          }
+          onEndReached={list.onEnd}
+          style={styles.ground}
+        />
+      ) : scrolls ? (
         <ScrollView
           {...scroll}
           contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + space.xxxl }]}
