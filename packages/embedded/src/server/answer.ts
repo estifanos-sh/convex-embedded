@@ -206,6 +206,9 @@ export class Answer {
   ): Promise<{ answered: Answered; bytes: number }> {
     const crossed = refusal(value);
     if (crossed !== undefined) throw crossed;
+    /** {@link Grown} */
+    const own = DocumentSize.value(value);
+    if (own > LIMITS.functionResultBytes) return await new Sized(this.ctx.meta).refuse(own);
     const stored = new Map<string, StoredFile | null>();
     const sent: Sent[] = [];
     const none: string[] = [];
@@ -231,11 +234,9 @@ export class Answer {
     await this.#files(sent, stored, sized);
     if (!sized.over) return { answered: sized.answered, bytes: sized.bytes };
     /** {@link Grown} */
-    const own = DocumentSize.value(value);
     const page = record(value);
     const items = Array.isArray(page?.page) ? page.page.length : 0;
-    if (own > LIMITS.functionResultBytes || items < 2 || typeof page?.continueCursor !== "string")
-      return await sized.refuse(Math.max(own, sized.bytes));
+    if (items < 2 || typeof page?.continueCursor !== "string") return await sized.refuse();
     const splitCursor = typeof page.splitCursor === "string" ? page.splitCursor : null;
     return await this.read(
       {

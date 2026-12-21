@@ -232,6 +232,7 @@ const MODULE = "notes";
 const NAMES = [
   "listed",
   "padded",
+  "repeated",
   "skimmed",
   "count",
   "echoed",
@@ -289,6 +290,7 @@ const NAMES = [
 const QUERIES: ReadonlySet<string> = new Set([
   "listed",
   "padded",
+  "repeated",
   "count",
   "echoed",
   "omitted",
@@ -428,6 +430,15 @@ const notes = {
     handler: async (ctx, { paginationOpts, fail }) => {
       if (fail) throw new ConvexError({ code: "EMBEDDED_COMMIT_INDETERMINATE" });
       return await ctx.db.query("notes").paginate(paginationOpts);
+    },
+  }),
+  /** docs/spec/queries/pagination.yaml, Grown: one row returned `times` times, so the answer holds
+   * it once while the handler's value holds it every time. */
+  repeated: replicated.query({
+    args: { id: v.id("notes"), times: v.number() },
+    handler: async (ctx, { id, times }) => {
+      const row = await ctx.db.get(id);
+      return Array.from({ length: times }, () => row);
     },
   }),
   /** docs/spec/queries/pagination.yaml, Grown: a page of `notes` beside `pad` characters a row it

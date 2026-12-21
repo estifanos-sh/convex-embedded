@@ -228,8 +228,9 @@ Grown:
     none, and the device, holding that answer, reads the page's range once more at half its
     count with no journal and no `endCursor`, a top-level read of its own whose `continueCursor`
     it answers as the `splitCursor`, halving again while that read reaches the range's end; the
-    hook splits the page there (Split) and reads each half whole. Only a value past the limit, or
-    a page of one row whose answer is, is refused `limitExceeded`.
+    hook splits the page there (Split) and reads each half whole. The handler's value is sized
+    before its answer is built, so a value past the limit is refused `limitExceeded` however few
+    times its answer carries a row; so is a page of one row whose answer is past it.
   from: [Pin, Single, principles.Convex, principles.OnePath, runtime/limits/transactions.Line]
 
 Asked:

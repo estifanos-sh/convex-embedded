@@ -1579,6 +1579,46 @@ export class Replay {
     });
   }
 
+  /** docs/spec/queries/pagination.yaml, Grown: an open of `repeated`, whose handler returns one
+   * 900 KiB row 20 times, past Convex's return limit, refused `limitExceeded` though its answer
+   * carries the row once. */
+  async repeated(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          const key = this.#key();
+          await this.#registry.mutation("notes:insert", { key });
+          const page = Registry.value(
+            await this.#registry.query("notes:padded", {
+              paginationOpts: { numItems: 1, cursor: null },
+              pad: 0,
+            }),
+          );
+          const id = valueText(valueField(valueItems(valueField(page, "page"))[0] ?? null, "_id"));
+          await this.#registry.mutation("notes:label", { id, label: "x".repeat(900 * 1024) });
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          const answer = Registry.value(
+            await this.#registry.query(`${Transport.READS}/notes:repeated`, {
+              [Transport.READ]: { kind: "open" },
+              [Transport.ARGS]: { id, times: 20 },
+            }),
+          );
+          if (valueText(valueField(answer, "refusal")) !== "limitExceeded")
+            this.#fail(
+              "refused",
+              `repeated's 20 copies of a 900 KiB row answered ${JSON.stringify(answer, int64s).slice(0, 300)}, not limitExceeded`,
+            );
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
   /** docs/spec/runtime/limits/transactions.yaml, Query: an open of `skimmed`, whose handler spends
    * every index range `PAGE_LIMITS` leaves it before its page, answered its page, and one whose
    * handler reads one range more beside its page refused `limitExceeded`. */
