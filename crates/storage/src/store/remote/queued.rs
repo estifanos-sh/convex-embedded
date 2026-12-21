@@ -344,6 +344,21 @@ impl Txn<'_> {
         }
     }
 
+    /// docs/spec/mutations/revisions.yaml, Called
+    pub(in super::super) fn forward_refused(
+        &self,
+        mutation_id: &str,
+        refused: (&str, &value::Value),
+    ) -> Result<(), StorageError> {
+        let Some(call) = self
+            .driver
+            .outbox_read(&mut |outbox| outbox.read(mutation_id))?
+        else {
+            return Ok(());
+        };
+        self.rev_called(mutation_id, (&call.path, call.args), refused)
+    }
+
     /// docs/spec/mutations/online.yaml, Offline
     pub(in super::super) fn forward_settle(&self, mutation_id: &str) -> Result<(), StorageError> {
         self.driver

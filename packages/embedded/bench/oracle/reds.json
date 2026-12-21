@@ -2342,5 +2342,52 @@
     ],
     "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
     "cause": "device 0, offline from a quiet world it held whole, ranks its own pages:search for a one-letter title: two pages whose terms the query only prefixes score alike, and the tie ranks the newer first (docs/spec/search/rank.yaml, Order; search/parity.yaml)"
+  },
+  {
+    "side": "planted",
+    "class": "called | device #'s visit to page # the deployment refused NOT_FOUND with no caller left is kept as no revision: # of the calls [\"#\"] kept, # heard",
+    "steps": [
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "visit",
+        "at": 0,
+        "page": 1
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "trash",
+        "at": 1,
+        "page": 1
+      },
+      {
+        "op": "trashes",
+        "at": 1,
+        "open": true
+      },
+      {
+        "op": "purge",
+        "at": 1,
+        "page": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a forwarded call the deployment refused once no caller was left (its device relaunched while it waited) is kept as a rejected revision of the call, keyed by its path and mutation id, in the transaction that settles it (docs/spec/mutations/revisions.yaml, Called; docs/spec/mutations/online.yaml, Offline); without it the refusal reaches no one and the write is lost"
   }
 ]

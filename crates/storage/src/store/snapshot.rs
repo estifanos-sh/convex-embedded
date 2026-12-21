@@ -183,6 +183,13 @@ pub(crate) fn refused_rev_id(mutation_id: &str, table: &str, document_id: &str) 
     archived(&hasher.finish())
 }
 
+/// docs/spec/mutations/revisions.yaml, Called
+pub(crate) fn called_rev_id(mutation_id: &str, path: &str) -> String {
+    let mut hasher = value::Hasher::new(value::Domain::REFUSED);
+    hasher.bytes(mutation_id.as_bytes()).bytes(path.as_bytes());
+    archived(&hasher.finish())
+}
+
 fn archived(digest: &value::Digest) -> String {
     const ARCHIVE: &str = "archive:";
     let mut id = String::with_capacity(ARCHIVE.len() + 32);

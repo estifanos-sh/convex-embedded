@@ -226,10 +226,20 @@ impl Outbox<'_> {
         })
     }
 
-    /// docs/spec/mutations/online.yaml, Offline
-    pub fn forwarded(&self, mutation_id: &str) -> Result<(), StorageError> {
-        self.store
-            .read(|txn| txn.atomic(|| txn.forward_settle(mutation_id)))
+    /// docs/spec/mutations/online.yaml, Offline; docs/spec/mutations/revisions.yaml, Called
+    pub fn forwarded(
+        &self,
+        mutation_id: &str,
+        refused: Option<(&str, &value::Value)>,
+    ) -> Result<(), StorageError> {
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                if let Some(refused) = refused {
+                    txn.forward_refused(mutation_id, refused)?;
+                }
+                txn.forward_settle(mutation_id)
+            })
+        })
     }
 
     /// docs/spec/storage/outbox.md, Reconcile; docs/spec/mutations/online.yaml, Offline

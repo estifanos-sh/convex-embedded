@@ -198,6 +198,61 @@ impl Txn<'_> {
         .map(Some)
     }
 
+    /// docs/spec/mutations/revisions.yaml, Called
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    pub(super) fn rev_called(
+        &self,
+        mutation_id: &str,
+        (path, args): (&str, value::Value),
+        (code, failure): (&str, &value::Value),
+    ) -> Result<(), StorageError> {
+        let Ok(def) = self.store().def(REVISIONS) else {
+            return Ok(());
+        };
+        let (now_ms, created) = {
+            let mut clock = self.store().clock.lock();
+            (clock.reading.now_ms(), clock.next())
+        };
+        let rev_id = super::snapshot::called_rev_id(mutation_id, path);
+        let text = |text: &str| value::Value::String(text.to_owned());
+        let mut row = Fields::new();
+        row.insert("revId".to_owned(), text(&rev_id));
+        row.insert("mutationId".to_owned(), text(mutation_id));
+        row.insert("subject".to_owned(), text("call"));
+        row.insert("path".to_owned(), text(path));
+        row.insert("origin".to_owned(), text("rejected"));
+        row.insert("status".to_owned(), text("retained"));
+        row.insert("createdAt".to_owned(), value::Value::Float64(created));
+        row.insert("code".to_owned(), text(code));
+        row.insert(
+            "data".to_owned(),
+            value::Value::Object(value::Object::from([
+                ("args", args),
+                ("failure", failure.clone()),
+            ])),
+        );
+        let id = self.rev_local_id(&rev_id)?;
+        // docs/spec/errors/codes.yaml, Settled
+        self.commit(
+            &mut WriteBatch {
+                doc_writes: vec![DocWrite::encoded(
+                    &def,
+                    &id,
+                    &value::Value::Object(row).encode(),
+                    now_ms,
+                )?],
+                ..WriteBatch::default()
+            },
+            &CommitOptions {
+                source: CommitSource::Remote,
+                ..CommitOptions::default()
+            },
+        )?;
+        Ok(())
+    }
+
     /// docs/spec/mutations/revisions.yaml, Kept
     pub(super) fn rev_refused_value(
         &self,

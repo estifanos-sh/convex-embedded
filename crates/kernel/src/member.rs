@@ -153,9 +153,22 @@ impl Core {
                     answer,
                     reopened,
                 } => {
+                    // docs/spec/mutations/revisions.yaml, Called
+                    let refused = match &answer {
+                        CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }
+                            if reopened =>
+                        {
+                            Some(refusal(failure))
+                        }
+                        _ => None,
+                    };
                     if self.phase == Phase::Open
-                        && let Err(error) =
-                            self.stored(&mut |step| step.outbox().forwarded(&durable))
+                        && let Err(error) = self.stored(&mut |step| {
+                            step.outbox().forwarded(
+                                &durable,
+                                refused.as_ref().map(|(code, failure)| (*code, failure)),
+                            )
+                        })
                     {
                         self.outbox.effect(&binding::CoreEffect::Trace {
                             span: "store.forwarded".to_owned(),
@@ -420,4 +433,17 @@ impl Core {
             self.watch(CoreInput::Unwatch { watch });
         }
     }
+}
+
+/// docs/spec/mutations/revisions.yaml, Called
+fn refusal(failure: &Failure) -> (&str, value::Value) {
+    let mut kept =
+        value::Object::from([("message", value::Value::String(failure.message.clone()))]);
+    if let Some(data) = &failure.data {
+        kept.insert("data", data.clone());
+    }
+    (
+        failure.code.as_deref().unwrap_or("EMBEDDED_REJECTED"),
+        value::Value::Object(kept),
+    )
 }
