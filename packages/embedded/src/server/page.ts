@@ -498,14 +498,14 @@ export class Page {
         return { tiled: { span, run, endCursor: continueCursor }, run };
       }
     }
-    const left = rows === undefined ? undefined : rows - run.count;
+    const left = rows === undefined || pinned !== undefined ? undefined : rows - run.count;
     if (
       paged === undefined ||
       continueCursor === null ||
       run.refused !== undefined ||
       run.isDone ||
       run.count === 0 ||
-      (pinned === undefined && left !== undefined && left <= 0)
+      (left !== undefined && left <= 0)
     ) {
       return { tiled: { span, run, endCursor: run.isDone ? null : continueCursor }, run };
     }
