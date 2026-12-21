@@ -3277,7 +3277,10 @@ impl Rooms {
                 )?;
             }
             Act::Trash { at, page } => {
-                let Some(id) = self.named(at, page) else {
+                let Some(id) = self
+                    .named(at, page)
+                    .filter(|_| self.pages.get(page).is_some_and(|made| made.seen[at]))
+                else {
                     self.untaken(act, "its device names no such page");
                     return Ok(());
                 };
@@ -6003,7 +6006,7 @@ fn samples(socket: &mut Socket, space: &Value) -> Result<Vec<Sample>, String> {
                         String::new()
                     }
                 }),
-                seen: std::array::from_fn(|at| at == 0),
+                seen: [false; DEVICES],
                 bin: Bin::Out,
                 pasted: false,
                 titled: Some(title.chars().count()),
