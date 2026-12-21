@@ -503,11 +503,14 @@ pub(super) enum Act {
         at: usize,
     },
     /// A second tab of device `at`'s app opens on its core: its own token provider arrives and
-    /// signs in, and the tab inserts a block in `page` as that provider before its admission
-    /// (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked).
+    /// signs in, and the tab inserts a block in `page`, or when `visit` visits it, as that provider
+    /// before its admission (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md,
+    /// Parked).
     Tab {
         at: usize,
         page: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        visit: bool,
     },
     /// Device `at`'s second tab closes: its host retires its provider, whose laid calls the core
     /// keeps and runs as the next live provider's (docs/spec/runtime/kernel.yaml, Gated).
@@ -1860,6 +1863,26 @@ impl Rooms {
             _ if taken => Expect::Either(vec![(THROWN, "Principle 1")]),
             _ => Expect::Returns,
         }
+    }
+
+    /// Device `at` visits `page`, counted by its [`Page::id`] whatever id the device names it by.
+    fn visit(&mut self, act: &Act, at: usize, page: usize) -> Result<(), String> {
+        let (Some(named @ Value::String(_)), Some(Value::String(id))) = (
+            self.named(at, page),
+            self.pages.get(page).map(|made| made.id.clone()),
+        ) else {
+            self.untaken(act, "its device names no such page");
+            return Ok(());
+        };
+        *self.visited.entry(id.clone()).or_default() += 1;
+        // A visit landing after a purge is the handler's own NOT_FOUND, as Convex's.
+        self.call(
+            at,
+            "pages:visit",
+            &object(&[("page", named)]),
+            true,
+            Then::Visited { page: id },
+        )
     }
 
     /// `act`, offered, not taken, as its arm found nothing to run on (**taken**): the world offered
@@ -3632,7 +3655,7 @@ impl Rooms {
                     },
                 )?;
             }
-            Act::Tab { at, page } => {
+            Act::Tab { at, page, visit } => {
                 let Some(id) = self.named(at, page) else {
                     self.untaken(act, "its device names no such page");
                     return Ok(());
@@ -3656,28 +3679,32 @@ impl Rooms {
                 let first = std::mem::replace(&mut peer.provider, provider);
                 let before = self.pending.len();
                 let key = self.key();
-                let made = self.call(
-                    at,
-                    "blocks:insert",
-                    &object(&[
-                        ("space", self.place(page)),
-                        ("page", id),
-                        ("parent", Value::Null),
-                        ("after", Value::Null),
-                        ("key", Value::String(key.clone())),
-                        ("type", Value::String("paragraph".to_owned())),
-                        ("props", object(&[])),
-                        ("text", Value::String(String::new())),
-                    ]),
-                    self.trashed(page),
-                    Then::Block {
-                        page,
-                        key,
-                        text: String::new(),
-                        from: None,
-                        pasted: false,
-                    },
-                );
+                let made = if visit {
+                    self.visit(act, at, page)
+                } else {
+                    self.call(
+                        at,
+                        "blocks:insert",
+                        &object(&[
+                            ("space", self.place(page)),
+                            ("page", id),
+                            ("parent", Value::Null),
+                            ("after", Value::Null),
+                            ("key", Value::String(key.clone())),
+                            ("type", Value::String("paragraph".to_owned())),
+                            ("props", object(&[])),
+                            ("text", Value::String(String::new())),
+                        ]),
+                        self.trashed(page),
+                        Then::Block {
+                            page,
+                            key,
+                            text: String::new(),
+                            from: None,
+                            pasted: false,
+                        },
+                    )
+                };
                 self.world
                     .peers
                     .get_mut(at)
@@ -4069,24 +4096,7 @@ impl Rooms {
                     Then::Reacted { comment: id },
                 )?;
             }
-            Act::Visit { at, page } => {
-                let (Some(named @ Value::String(_)), Some(Value::String(id))) = (
-                    self.named(at, page),
-                    self.pages.get(page).map(|made| made.id.clone()),
-                ) else {
-                    self.untaken(act, "its device names no such page");
-                    return Ok(());
-                };
-                *self.visited.entry(id.clone()).or_default() += 1;
-                // A visit landing after a purge is the handler's own NOT_FOUND, as Convex's.
-                self.call(
-                    at,
-                    "pages:visit",
-                    &object(&[("page", named)]),
-                    true,
-                    Then::Visited { page: id },
-                )?;
-            }
+            Act::Visit { at, page } => self.visit(act, at, page)?,
             Act::Take { at } => {
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                 let inbox = std::mem::take(&mut peer.inbox);
@@ -5245,7 +5255,24 @@ impl Rooms {
             if self.drawn() < BLOCKS {
                 offered.push((Act::Block { at, page }, 1));
                 if self.tabs[at].is_none() {
-                    offered.push((Act::Tab { at, page }, 1));
+                    offered.push((
+                        Act::Tab {
+                            at,
+                            page,
+                            visit: false,
+                        },
+                        1,
+                    ));
+                    // Offered unweighted: a draw never takes it, so a seed's history stays what it
+                    // was.
+                    offered.push((
+                        Act::Tab {
+                            at,
+                            page,
+                            visit: true,
+                        },
+                        0,
+                    ));
                 }
             }
         }

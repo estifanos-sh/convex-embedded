@@ -2828,5 +2828,64 @@
     "entropy": 19,
     "owner": "seed-47 (trust queue)",
     "cause": "red on main 1d4757cc: a device whose keychain read failed at launch (unslot), with the other device signed out, never quiets, as seed 3 does: seed-47's resend loop (72b35a61, sealing's plant rift/tab-plant e62e257a); this row is deleted when seed-47 lands"
+  },
+  {
+    "side": "planted",
+    "class": "called | device #'s visit to page # the deployment refused NOT_FOUND with no caller left is kept as no revision: # of the calls [\"#\"] kept, # heard",
+    "steps": [
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "open",
+        "at": 0,
+        "page": 1,
+        "split": false
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "tab",
+        "at": 0,
+        "page": 1,
+        "visit": true
+      },
+      {
+        "op": "retire",
+        "at": 0
+      },
+      {
+        "op": "trash",
+        "at": 1,
+        "page": 1
+      },
+      {
+        "op": "trashes",
+        "at": 1,
+        "open": true
+      },
+      {
+        "op": "purge",
+        "at": 1,
+        "page": 1
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": true
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a forwarded call whose tab closed before the deployment refused it has no caller left, under a core that never relaunched, so its device keeps a rejected revision of the call (docs/spec/mutations/revisions.yaml, Called); without it the refusal reaches no one and the write is lost"
   }
 ]
