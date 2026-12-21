@@ -3790,10 +3790,7 @@ impl Rooms {
             | Act::Empty { at }
             | Act::Backup { at }
             | Act::Rewind { at, .. } => {
-                // The fresh core starts replicating as the host's open starts it.
-                if let Some(replication) = self.replication.get_mut(at) {
-                    *replication = Replication::Started;
-                }
+                // A rewind's quiet starts a stopped host first, so the writes it made land.
                 if let Act::Rewind { late, .. } = *act {
                     self.act(&Act::Quiet)?;
                     if !self.own(at) {
@@ -3803,6 +3800,10 @@ impl Rooms {
                         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                         peer.unanswered = Some(Vec::new());
                     }
+                }
+                // The fresh core starts replicating as the host's open starts it.
+                if let Some(replication) = self.replication.get_mut(at) {
+                    *replication = Replication::Started;
                 }
                 // The keychain refuses the Unslot launch's reads, not a later launch's.
                 let unslot = matches!(act, Act::Unslot { .. });
