@@ -145,7 +145,8 @@ struct Peer {
     overlaps: u32,
     /// The marker writes still to fail, as a device's file system refuses one.
     unmarked: u32,
-    /// The marker writes that failed, each its slot's name.
+    /// The marker writes that failed since the oracle last judged the device's calls, each its
+    /// slot's name.
     failed: Vec<String>,
     /// The host's last marker write of the core's slot, as it performed it.
     marked: Marked,

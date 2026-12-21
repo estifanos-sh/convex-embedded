@@ -3903,7 +3903,7 @@
     "cause": "b426 seed 101: a split on a store corrupted since it joined, its co-member's uploads held, is refused for the trust the corrupted store lost; red on main c6cc2846, holds here (docs/spec/sync/keys.yaml, Trusted)"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "written | device # spaces:create: EMBEDDED_STORE_ENDED the store instance ended after a durable sync failed or a store job panicked; reopen it",
     "steps": [
       {
@@ -3936,10 +3936,10 @@
     ],
     "entropy": 1,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "a marker write the host refuses a round late ends the instance as a failed sync does, and the oracle grants the calls it held no ended answer, as it does a failed sync's (docs/spec/storage/end.md, Sync)"
+    "cause": "the oracle grants the calls an instance a refused marker write ended held the ended answers a failed sync's end grants them (docs/spec/storage/end.md, Sync)"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "written | device # blocks:insert: EMBEDDED_STORE_ENDED the store instance ended after a durable sync failed or a store job panicked; reopen it",
     "steps": [
       {
@@ -3966,10 +3966,10 @@
     ],
     "entropy": 169,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "a marker write the host refuses a round late ends the instance as a failed sync does, and the oracle grants the calls it held no ended answer, as it does a failed sync's (docs/spec/storage/end.md, Sync)"
+    "cause": "the oracle grants the calls an instance a refused marker write ended held the ended answers a failed sync's end grants them (docs/spec/storage/end.md, Sync)"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "written | device # pages:visit: EMBEDDED_STORE_ENDED the store instance ended after a durable sync failed or a store job panicked; reopen it",
     "steps": [
       {
@@ -3993,10 +3993,10 @@
     ],
     "entropy": 260,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "a marker write the host refuses a round late ends the instance as a failed sync does, and the oracle grants the calls it held no ended answer, as it does a failed sync's (docs/spec/storage/end.md, Sync)"
+    "cause": "the oracle grants the calls an instance a refused marker write ended held the ended answers a failed sync's end grants them (docs/spec/storage/end.md, Sync)"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "written | device # _embedded/keys:invite: EMBEDDED_STORE_ENDED the store instance ended after a durable sync failed or a store job panicked; reopen it",
     "steps": [
       {
@@ -4026,6 +4026,6 @@
     ],
     "entropy": 263,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "a marker write the host refuses a round late ends the instance as a failed sync does, and the oracle grants the calls it held no ended answer, as it does a failed sync's (docs/spec/storage/end.md, Sync)"
+    "cause": "the oracle grants the calls an instance a refused marker write ended held the ended answers a failed sync's end grants them (docs/spec/storage/end.md, Sync)"
   }
 ]

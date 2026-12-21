@@ -2241,6 +2241,23 @@ impl Rooms {
 
     /// The calls that settled since the last step.
     fn collect(&mut self) -> Result<(), String> {
+        // A marker write its host refused ended the instance as a failed sync does, answering the
+        // calls it held ended (docs/spec/storage/end.md, Sync).
+        for at in 0..DEVICES {
+            let Some(peer) = self.world.peers.get_mut(at) else {
+                continue;
+            };
+            if std::mem::take(&mut peer.failed).is_empty() {
+                continue;
+            }
+            self.unsynced.extend(
+                self.pending
+                    .iter()
+                    .filter(|(device, ..)| *device == at)
+                    .map(|(_, call, ..)| (at, *call)),
+            );
+            self.met(at, "unsynced");
+        }
         for (at, peer) in self.world.peers.iter().enumerate().take(DEVICES) {
             if peer.socket.is_some() {
                 self.attempts[at] = Attempt::Answered;
