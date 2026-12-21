@@ -758,6 +758,12 @@ pub(super) struct Rooms {
     /// only it changes: once quiet, a role the deployment holds otherwise is a change it refused,
     /// which its sheet must show (docs/spec/mutations/revisions.yaml, Archive, Own).
     asked: [Option<&'static str>; DEVICES],
+    /// The first comment the deployment holds outside the room and in it, by `room`, with its
+    /// reactions, as the count beside it showed at the last step: what a reaction offers.
+    comments: [Option<(String, i64)>; 2],
+    /// The watch of `_embedded/keys:state` each device's app holds, which its locked screen
+    /// shows (docs/spec/sync/keys.yaml, Unlocked).
+    keyed: [u32; DEVICES],
     /// Each device's own space to share and whether it is sealed, the links minted and not opened, each `(the device it is
     /// for, its text)`, and the co-member's space each device is in.
     shared: [Option<(Value, bool)>; DEVICES],
@@ -860,6 +866,8 @@ impl Rooms {
             keys: 0,
             sheets: [0; DEVICES],
             asked: Default::default(),
+            comments: Default::default(),
+            keyed: [0; DEVICES],
             shared: Default::default(),
             links: Vec::new(),
             inside: Default::default(),
@@ -879,7 +887,11 @@ impl Rooms {
             rooms.view(at, 0)?;
             rooms.sheet(at)?;
         }
+        for at in 0..DEVICES {
+            rooms.keyed(at)?;
+        }
         rooms.world.settle()?;
+        rooms.screens()?;
         Ok(rooms)
     }
 
@@ -1168,6 +1180,13 @@ impl Rooms {
                 ) && !self.reached(at))
     }
 
+    /// `act`, offered, not taken, as its arm found nothing to run on (**taken**): the world offered
+    /// what it could not do, so the history the replay reports is not the one it ran.
+    fn untaken(&mut self, act: &Act, why: &str) {
+        self.failed
+            .push(("taken", format!("{act:?} was offered and not taken: {why}")));
+    }
+
     /// The space a page or block write lands in.
     fn written(&self, then: &Then) -> Option<Value> {
         let page = match *then {
@@ -1234,6 +1253,8 @@ impl Rooms {
         self.seat()?;
         self.join()?;
         self.load()?;
+        self.argued();
+        self.screens()?;
         for (at, call, name, excused, then) in std::mem::take(&mut self.pending) {
             let settled = self
                 .world
@@ -1246,6 +1267,79 @@ impl Rooms {
             }
         }
         Ok(())
+    }
+
+    /// The comments the deployment holds now ([`Self::comments`]).
+    fn screens(&mut self) -> Result<(), String> {
+        let space = self.space.clone();
+        let rows = self.world.socket.rows("comments")?;
+        self.comments = [false, true].map(|room| {
+            rows.iter()
+                .find(|row| (row["space"].as_str() == space.as_str()) == room)
+                .and_then(|row| Some((row["_id"].as_str()?.to_owned(), row["reactions"].as_i64()?)))
+        });
+        Ok(())
+    }
+
+    /// Device `at`'s app's watch of its keys' state opened ([`Self::keyed`]).
+    fn keyed(&mut self, at: usize) -> Result<(), String> {
+        let watch = self.watches;
+        self.watches += 1;
+        if let Some(keyed) = self.keyed.get_mut(at) {
+            *keyed = watch;
+        }
+        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+        let provider = peer.provider;
+        peer.driven.drive(vec![CoreInput::Watch {
+            watch,
+            provider,
+            request: request(CallKind::Query, "_embedded/keys:state", &object(&[])),
+            hosted: true,
+        }])
+    }
+
+    /// The `field` device `at`'s locked screen shows, a request or a recovery code, once its keys'
+    /// state answered one.
+    fn screen(&self, at: usize, field: &str) -> Option<Value> {
+        let Some(CoreAnswer::Returned { value }) = self.answer(at, *self.keyed.get(at)?) else {
+            return None;
+        };
+        Value::decode(value)
+            .ok()?
+            .get(field)
+            .filter(|value| matches!(value, Value::String(_)))
+            .cloned()
+    }
+
+    /// No view's watch refused for its arguments (**argued**): the world asks what the demo's page
+    /// view asks, so such a refusal is the world's request out of step with the demo, or the core
+    /// refusing what its deployment admits, and the acts it offers from that view go unoffered.
+    fn argued(&mut self) {
+        for page in 0..self.pages.len() {
+            for at in 0..DEVICES {
+                let Some(view) = self.pages[page].views[at].as_ref() else {
+                    continue;
+                };
+                for watch in [view.get, view.blocks].into_iter().chain(
+                    view.levels
+                        .iter()
+                        .flat_map(|(_, pages)| pages.iter().copied()),
+                ) {
+                    if let Some(CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure }) =
+                        self.answer(at, watch)
+                        && failure.code.as_deref() == Some("EMBEDDED_INVALID_ARGUMENT")
+                    {
+                        self.failed.push((
+                            "argued",
+                            format!(
+                                "device {at}'s view of page {page} refused a watch: {}",
+                                failure.message
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
     }
 
     /// What device `at`'s call made, once it returned `value`.
@@ -2142,6 +2236,7 @@ impl Rooms {
         match *act {
             Act::Page { at, foreign: true } => {
                 let Some(space) = self.foreign(at)? else {
+                    self.untaken(act, "no foreign space to name");
                     return Ok(());
                 };
                 self.call(
@@ -2177,6 +2272,7 @@ impl Rooms {
             }
             Act::Comment { at, page } => {
                 let Some(id) = self.named(at, page) else {
+                    self.untaken(act, "its device names no such page");
                     return Ok(());
                 };
                 let landed = self
@@ -2200,6 +2296,7 @@ impl Rooms {
                     Then::Commented,
                 )?
                 else {
+                    // The box types on once its create returned.
                     return Ok(());
                 };
                 for typed in 2..=1 + BURST {
@@ -2218,6 +2315,7 @@ impl Rooms {
             }
             Act::Sample { at } => {
                 let Some((page, blocks)) = self.samples.pop() else {
+                    self.untaken(act, "no sample left");
                     return Ok(());
                 };
                 let made = self.pages.len();
@@ -2253,6 +2351,7 @@ impl Rooms {
                     .listed_member(at, self.co(at))
                     .filter(|_| self.owner(at))
                 else {
+                    self.untaken(act, "its sheet offers no role change");
                     return Ok(());
                 };
                 let role = if held == "owner" { "editor" } else { "owner" };
@@ -2282,6 +2381,7 @@ impl Rooms {
             },
             Act::Join { at } => {
                 let Some(index) = self.links.iter().rposition(|(to, _)| *to == at) else {
+                    self.untaken(act, "no invite link reached its device");
                     return Ok(());
                 };
                 let (_, link) = self.links.remove(index);
@@ -2295,9 +2395,11 @@ impl Rooms {
             }
             Act::Leave { at } => {
                 let Some(joined) = self.inside.get(at).cloned().flatten() else {
+                    self.untaken(act, "its device joined no space");
                     return Ok(());
                 };
                 let Some(id) = self.membership(at, &joined)? else {
+                    self.untaken(act, "its device holds no membership row");
                     return Ok(());
                 };
                 self.call(
@@ -2312,9 +2414,11 @@ impl Rooms {
                 // The co-member is inside the space `at` shared, the only one it is sent links to.
                 let other = self.co(at);
                 let Some(space) = self.inside.get(other).cloned().flatten() else {
+                    self.untaken(act, "its co-member joined no space");
                     return Ok(());
                 };
                 let Some(id) = self.sheeted(at, other, &space)? else {
+                    self.untaken(act, "its sheet lists no co-member");
                     return Ok(());
                 };
                 self.call(
@@ -2327,6 +2431,7 @@ impl Rooms {
             }
             Act::Intrude { at } => {
                 let Some(space) = self.removed.get(at).cloned().flatten() else {
+                    self.untaken(act, "its device was removed from no space");
                     return Ok(());
                 };
                 self.call(
@@ -2349,6 +2454,7 @@ impl Rooms {
                     let base = self.pages.get(page)?.title.get(at)?.clone();
                     Some((id, base))
                 }) else {
+                    self.untaken(act, "its device names no such page");
                     return Ok(());
                 };
                 let typed = format!("{base}t");
@@ -2367,6 +2473,7 @@ impl Rooms {
             }
             Act::Trash { at, page } => {
                 let Some(id) = self.named(at, page) else {
+                    self.untaken(act, "its device names no such page");
                     return Ok(());
                 };
                 let excused = self.trashed(page);
@@ -2380,6 +2487,7 @@ impl Rooms {
             }
             Act::Restore { at, page } => {
                 let Some(id) = self.named(at, page) else {
+                    self.untaken(act, "its device names no such page");
                     return Ok(());
                 };
                 self.call(
@@ -2392,6 +2500,7 @@ impl Rooms {
             }
             Act::Purge { at, page } => {
                 let Some(id) = self.named(at, page) else {
+                    self.untaken(act, "its device names no such page");
                     return Ok(());
                 };
                 self.call(
@@ -2413,6 +2522,7 @@ impl Rooms {
             Act::Trashes { at, open } => self.trashes(at, open)?,
             Act::Block { at, page } => {
                 let Some(id) = self.named(at, page) else {
+                    self.untaken(act, "its device names no such page");
                     return Ok(());
                 };
                 let key = self.key();
@@ -2441,6 +2551,7 @@ impl Rooms {
             }
             Act::Paste { at, page } => {
                 let Some(id) = self.named(at, page) else {
+                    self.untaken(act, "its device names no such page");
                     return Ok(());
                 };
                 if let Some(made) = self.pages.get_mut(page) {
@@ -2474,6 +2585,7 @@ impl Rooms {
             }
             Act::Type { at, block } | Act::Retype { at, block } | Act::Clear { at, block } => {
                 let Some((key, base)) = self.typed(at, block) else {
+                    self.untaken(act, "its device shows no such block");
                     return Ok(());
                 };
                 let typed = match act {
@@ -2501,6 +2613,7 @@ impl Rooms {
             }
             Act::Split { at, block } | Act::Break { at, block } => {
                 let Some((key, base)) = self.typed(at, block) else {
+                    self.untaken(act, "its device shows no such block");
                     return Ok(());
                 };
                 let page = self.blocks.get(block).map_or(0, |made| made.page);
@@ -2537,6 +2650,7 @@ impl Rooms {
             }
             Act::Remove { at, block } => {
                 let Some(key) = self.blocks.get(block).map(|made| made.key.clone()) else {
+                    self.untaken(act, "no such block");
                     return Ok(());
                 };
                 let excused = self.away(block);
@@ -2598,18 +2712,8 @@ impl Rooms {
                 served?;
             }
             Act::React { at, room } => {
-                let space = self.space.clone();
-                let Some((id, held)) = self
-                    .world
-                    .socket
-                    .rows("comments")?
-                    .iter()
-                    .find(|row| (row["space"].as_str() == space.as_str()) == room)
-                    .and_then(|row| {
-                        let held = row["reactions"].as_i64()?;
-                        Some((row["_id"].as_str()?.to_owned(), held))
-                    })
-                else {
+                let Some((id, held)) = self.comments[usize::from(room)].clone() else {
+                    self.untaken(act, "the deployment holds no comment to react to");
                     return Ok(());
                 };
                 self.reacted.entry(id.clone()).or_insert((held, 0)).1 += 1;
@@ -2634,6 +2738,7 @@ impl Rooms {
                     .find(|row| row["space"].as_str() == room.as_str())
                     .and_then(|row| row["_id"].as_str().map(str::to_owned))
                 else {
+                    self.untaken(act, "the deployment holds no page in the room");
                     return Ok(());
                 };
                 *self.visited.entry(id.clone()).or_default() += 1;
@@ -2680,6 +2785,7 @@ impl Rooms {
             }
             Act::Pin { at, page } => {
                 let Some(id) = self.named(at, page) else {
+                    self.untaken(act, "its device names no such page");
                     return Ok(());
                 };
                 self.call(
@@ -2818,6 +2924,7 @@ impl Rooms {
                         self.view(at, page)?;
                     }
                 }
+                self.keyed(at)?;
                 if self.locks[at] == Lock::Open {
                     self.sheet(at)?;
                     if self.trashes.get(at).is_some_and(Option::is_some) {
@@ -2828,14 +2935,10 @@ impl Rooms {
                 }
             }
             Act::Recover { at } => {
-                let state =
-                    self.world
-                        .call(at, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
-                // A screen still loading its slot's answer offers no code to type.
-                let Some(code) = state.get("recovery").and_then(Value::as_str) else {
+                let Some(code) = self.screen(at, "recovery") else {
+                    self.untaken(act, "its locked screen shows no recovery code");
                     return Ok(());
                 };
-                let code = Value::String(code.to_owned());
                 self.call(
                     at,
                     "_embedded/keys:unlock",
@@ -2846,21 +2949,13 @@ impl Rooms {
             }
             Act::Approve { at } => {
                 let Some(by) = self.twin(at) else {
+                    self.untaken(act, "its account has no other device to approve it");
                     return Ok(());
                 };
-                // A screen still loading shows no request to approve (docs/spec/sync/keys.yaml,
-                // Unlocked; docs/spec/runtime/dispatch.yaml, Reach).
-                let state =
-                    self.world
-                        .loaded(at, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
-                let Some(asked) = state
-                    .as_ref()
-                    .and_then(|state| state.get("request"))
-                    .and_then(Value::as_str)
-                else {
+                let Some(asked) = self.screen(at, "request") else {
+                    self.untaken(act, "its locked screen shows no request");
                     return Ok(());
                 };
-                let asked = Value::String(asked.to_owned());
                 self.call(
                     by,
                     "_embedded/keys:unlock",
@@ -3281,6 +3376,7 @@ impl Rooms {
     fn locked(&self, at: usize) -> Vec<(Act, u32)> {
         let mut offered = Vec::new();
         if self.locks[at] == Lock::Rewound
+            && self.screen(at, "recovery").is_some()
             && self
                 .world
                 .peers
@@ -3289,7 +3385,7 @@ impl Rooms {
         {
             offered.push((Act::Recover { at }, 1));
         }
-        if self.twin(at).is_some() {
+        if self.twin(at).is_some() && self.screen(at, "request").is_some() {
             offered.push((Act::Approve { at }, 1));
         }
         offered
@@ -3441,9 +3537,14 @@ impl Rooms {
                 choices.extend([false, true].map(|late| (Act::Rewind { at, late }, 1)));
             }
             if at == 0 && !self.samples.is_empty() && self.pages.len() < PAGES {
-                choices.extend([(Act::Sample { at }, 1), (Act::React { at, room: false }, 1)]);
+                choices.push((Act::Sample { at }, 1));
+                if self.comments[0].is_some() {
+                    choices.push((Act::React { at, room: false }, 1));
+                }
             }
-            choices.push((Act::React { at, room: true }, 1));
+            if self.comments[1].is_some() {
+                choices.push((Act::React { at, room: true }, 1));
+            }
             if self.busy(at) {
                 choices.push((Act::Serve { at }, 4));
                 if online {

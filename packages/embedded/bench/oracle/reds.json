@@ -1142,36 +1142,6 @@
     "cause": "Alice types offline into a block of a sample page whose space's audience her device was just served, and the keystroke is refused for want of a verified keyring (seed 23)"
   },
   {
-    "side": "oracle",
-    "class": "settled | device # blocks:type never settled once the world is quiet",
-    "steps": [
-      {
-        "op": "sample",
-        "at": 0
-      },
-      {
-        "op": "open",
-        "at": 2,
-        "page": 1
-      },
-      {
-        "op": "approve",
-        "at": 2
-      },
-      {
-        "op": "retype",
-        "at": 2,
-        "block": 2
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 148,
-    "owner": "held fields (T-01a291cc-c644-760d-a1e0-a9306eb31b1f)",
-    "cause": "Alice's second device opens a sample page while locked, is approved, and a paste over a block's text never settles (seed 148)"
-  },
-  {
     "side": "planted",
     "class": "settled | device # pages:create never settled once the world is quiet",
     "steps": [
