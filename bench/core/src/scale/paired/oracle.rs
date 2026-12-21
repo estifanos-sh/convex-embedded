@@ -1274,6 +1274,10 @@ pub(super) struct Rooms {
     /// device has left since, waits laid for that partition's keys or next session
     /// (docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/auth/partitions.yaml, Unpushed).
     orphaned: Vec<(usize, bool)>,
+    /// The calls whose app went before they settled, each `(device, path)` with how many went:
+    /// one its device refuses once no caller is left keeps a `rejected` revision of its own,
+    /// which no refusal of the deployment's names (docs/spec/mutations/revisions.yaml, Called).
+    went: BTreeMap<(usize, String), usize>,
     /// The purges devices ran since the last quiet, each `(device, page)`.
     archived: Vec<(usize, usize)>,
     /// What only each device's store holds, read at the last quiet: the `rejected` revisions of
@@ -1401,6 +1405,7 @@ impl Rooms {
             inside: Default::default(),
             joining: Vec::new(),
             orphaned: Vec::new(),
+            went: BTreeMap::new(),
             archived: Vec::new(),
             kept: Default::default(),
             pins: Default::default(),
@@ -4417,6 +4422,9 @@ impl Rooms {
                         _ => behind = true,
                     }
                 }
+                for (_, _, name, _, _) in self.pending.iter().filter(|pending| pending.0 == at) {
+                    *self.went.entry((at, name.clone())).or_default() += 1;
+                }
                 self.pending.retain(|(device, ..)| *device != at);
                 self.unsynced.retain(|(device, _)| *device != at);
                 self.joining.retain(|(device, ..)| *device != at);
@@ -4829,6 +4837,13 @@ impl Rooms {
     /// mutation id, with that refusal's path and code, each once; and each visit the deployment
     /// refused that no caller heard is one of them (**called**; docs/spec/mutations/revisions.yaml,
     /// Called).
+    /// Whether a call of `path` from device `at` whose app went is left to keep a revision of its
+    /// own, counting it kept (docs/spec/mutations/revisions.yaml, Called).
+    fn went(went: &mut BTreeMap<(usize, String), usize>, at: usize, path: Option<String>) -> bool {
+        path.and_then(|path| went.get_mut(&(at, path)))
+            .is_some_and(|left| left.checked_sub(1).map(|rest| *left = rest).is_some())
+    }
+
     fn called(&mut self) -> Result<(), String> {
         let refused = self.world.socket.refused()?;
         let pages = self.world.socket.rows("pages")?;
@@ -4859,7 +4874,7 @@ impl Rooms {
                 continue;
             };
             self.unsaved(at, &listed);
-            let mut kept: BTreeSet<String> = BTreeSet::new();
+            let (mut kept, mut went) = (BTreeSet::<String>::new(), self.went.clone());
             for revision in match listed.get("page") {
                 Some(Value::Array(revisions)) => revisions.as_slice(),
                 _ => &[],
@@ -4885,7 +4900,10 @@ impl Rooms {
                         }),
                     )
                 });
-                if named != Some((text("path"), text("code"))) || !kept.insert(mutation.clone()) {
+                let own = named.is_none() && Self::went(&mut went, at, text("path"));
+                if !own && named != Some((text("path"), text("code")))
+                    || !kept.insert(mutation.clone())
+                {
                     self.failed.push((
                         "called",
                         format!(
