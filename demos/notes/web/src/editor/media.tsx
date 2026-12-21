@@ -3,6 +3,7 @@ import { Dialog } from "@base-ui/react/dialog";
 import { useQuery } from "convex/react";
 
 import { api } from "~convex/_generated/api";
+import type { Id } from "~convex/_generated/dataModel";
 
 import { Icon } from "../icon";
 import { useSignal } from "../lib/signal";
@@ -145,8 +146,12 @@ export function FileView(props: { props: Props }): ReactElement {
   );
 }
 
-/** A table, read only: each cell's text in a grid that scrolls sideways. */
-export function TableView(props: { table: Row["table"] }): ReactElement {
+/**
+ * A table: each cell's text in a grid that scrolls sideways, edited in place where the editor takes
+ * edits, its text written when the cell loses focus.
+ */
+export function TableView(props: { id: Id<"blocks">; table: Row["table"] }): ReactElement {
+  const { body, editable } = useEditor();
   return (
     <div className={styles.tableScroll} contentEditable={false}>
       <table className={styles.table}>
@@ -154,7 +159,28 @@ export function TableView(props: { table: Row["table"] }): ReactElement {
           {(props.table ?? []).map(({ _id, cells }, at) => (
             <tr key={_id ?? at}>
               {cells.map((text, column) => (
-                <td key={column}>{text}</td>
+                <td key={column}>
+                  {_id === undefined || !editable ? (
+                    text
+                  ) : (
+                    <input
+                      key={text}
+                      className={styles.cell}
+                      defaultValue={text}
+                      aria-label={`Row ${String(at + 1)}, column ${String(column + 1)}`}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") event.currentTarget.blur();
+                        if (event.key === "Escape") {
+                          event.currentTarget.value = text;
+                          event.currentTarget.blur();
+                        }
+                      }}
+                      onBlur={(event) =>
+                        body.cell(props.id, _id, column, event.currentTarget.value)
+                      }
+                    />
+                  )}
+                </td>
               ))}
             </tr>
           ))}

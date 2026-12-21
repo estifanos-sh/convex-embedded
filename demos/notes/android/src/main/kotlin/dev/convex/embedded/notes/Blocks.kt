@@ -32,6 +32,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.material3.Checkbox
@@ -85,6 +87,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -98,6 +101,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -419,7 +423,11 @@ fun BlockItem(
         val content = Modifier.weight(1f)
         when {
             currentRow.type == "divider" -> HorizontalDivider(content.padding(vertical = 14.dp), color = colors.outlineVariant)
-            currentRow.table != null -> Table(currentRow.table, content.padding(vertical = 6.dp))
+            currentRow.table != null -> Table(
+                currentRow.table,
+                content.padding(vertical = 6.dp),
+                if (editable) { line, column, text -> body.cell(entry.id, line, column, text) } else null,
+            )
             currentRow.type == "image" -> Picture(body, currentRow, content.padding(vertical = 6.dp))
             !currentRow.line -> FileCard(body, currentRow, content.padding(vertical = 6.dp))
             else -> {
@@ -681,9 +689,14 @@ fun slashKinds(query: String): List<Kind> {
     }
 }
 
+/**
+ * A table's cells in a grid that scrolls sideways; with [edit], each cell of a keyed row a field
+ * whose text is written when it loses focus or its keyboard's Done is pressed.
+ */
 @Composable
-private fun Table(table: JsonElement, modifier: Modifier) {
+private fun Table(table: JsonElement, modifier: Modifier, edit: ((String, Int, String) -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
+    val focus = LocalFocusManager.current
     val rows = (table as? JsonArray).orEmpty()
     Column(
         modifier
@@ -693,25 +706,40 @@ private fun Table(table: JsonElement, modifier: Modifier) {
     ) {
         rows.forEachIndexed { index, line ->
             val cells = ((line as? JsonObject)?.get("cells") as? JsonArray).orEmpty()
+            val key = ((line as? JsonObject)?.get("_id") as? JsonPrimitive)?.content
             Row(
                 Modifier
                     .height(IntrinsicSize.Min)
                     .background(if (index == 0) colors.surfaceContainerHigh else Color.Transparent),
             ) {
-                for (cell in cells) {
-                    Text(
-                        (cell as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty(),
-                        style = if (index == 0) {
-                            MaterialTheme.typography.labelLarge
-                        } else {
-                            MaterialTheme.typography.bodyMedium
-                        },
-                        modifier = Modifier
-                            .width(136.dp)
-                            .fillMaxHeight()
-                            .border(0.5.dp, colors.outlineVariant)
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                    )
+                cells.forEachIndexed { column, cell ->
+                    val text = (cell as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+                    val style = if (index == 0) {
+                        MaterialTheme.typography.labelLarge
+                    } else {
+                        MaterialTheme.typography.bodyMedium
+                    }
+                    val box = Modifier
+                        .width(136.dp)
+                        .fillMaxHeight()
+                        .border(0.5.dp, colors.outlineVariant)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                    if (edit == null || key == null) {
+                        Text(text, style = style, modifier = box)
+                    } else {
+                        var typed by remember(text) { mutableStateOf(text) }
+                        BasicTextField(
+                            value = typed,
+                            onValueChange = { typed = it },
+                            textStyle = style.copy(color = colors.onSurface),
+                            cursorBrush = SolidColor(colors.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
+                            modifier = box
+                                .semantics { contentDescription = "Row ${index + 1}, column ${column + 1}" }
+                                .onFocusChanged { if (!it.isFocused && typed != text) edit(key, column, typed) },
+                        )
+                    }
                 }
             }
         }

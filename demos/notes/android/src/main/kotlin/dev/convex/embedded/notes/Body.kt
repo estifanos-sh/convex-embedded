@@ -851,6 +851,18 @@ class Body(
         set(id, row.type, mapOf("checked" to !checked))
     }
 
+    /** The cell at [column] of the table row keyed [line] set to [text], unless it already holds it. */
+    fun cell(id: BlockId, line: String, column: Int, text: String) {
+        val row = blocks[id]?.row ?: return
+        val held = (row.table as? JsonArray).orEmpty()
+            .mapNotNull { it as? JsonObject }
+            .firstOrNull { (it["_id"] as? JsonPrimitive)?.content == line }
+            ?.let { (it["cells"] as? JsonArray)?.getOrNull(column) as? JsonPrimitive }
+            ?.content ?: return
+        if (held == text) return
+        send("blocks:cell", mapOf("space" to space.raw, "block" to row.key, "row" to line, "column" to column, "text" to text))
+    }
+
     private fun slashed(key: String, text: String, cursor: Int) {
         val before = text.substring(0, minOf(cursor, text.length))
         val start = before.lastIndexOf('/')

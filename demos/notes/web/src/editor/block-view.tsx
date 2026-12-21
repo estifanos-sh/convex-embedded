@@ -306,7 +306,7 @@ function Present(props: {
   ) : look.type === "image" ? (
     <ImageView props={look.props} />
   ) : look.type === "table" || look.table !== undefined ? (
-    <TableView table={look.table} />
+    <TableView id={block.id} table={look.table} />
   ) : (
     <FileView props={look.props} />
   );

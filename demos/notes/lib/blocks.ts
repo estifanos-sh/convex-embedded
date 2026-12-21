@@ -101,6 +101,11 @@ export class Blocks {
     return this.client.mutation(api.blocks.edit, { space: this.space, block, content });
   }
 
+  /** The cell at `column` of the table row keyed `row` in the block keyed `block` set to `text`. */
+  cell(block: string, row: string, column: number, text: string): Promise<null> {
+    return this.client.mutation(api.blocks.cell, { space: this.space, block, row, column, text });
+  }
+
   set(block: string, type: string, props: Props) {
     return this.client.mutation(api.blocks.set, { block, type, props });
   }

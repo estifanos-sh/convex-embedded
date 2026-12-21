@@ -136,7 +136,10 @@ final class EditorController: UIViewController, UICollectionViewDataSource, UICo
     }
     let media = UICollectionView.CellRegistration<MediaCell, String> { [unowned self] cell, path, _ in
       guard let line = line(at: path), let row = row(line.id) else { return }
-      cell.fill(row, line, file: content.file) { [weak self] in self?.collection.collectionViewLayout.invalidateLayout() }
+      cell.fill(
+        row, line, file: content.file,
+        edit: { [weak self] key, column, text in self?.cell(line.id, line: key, column: column, text: text) }
+      ) { [weak self] in self?.collection.collectionViewLayout.invalidateLayout() }
     }
     cell = { [unowned self] path in
       let id = lines[path.item].id
@@ -729,6 +732,17 @@ final class EditorController: UIViewController, UICollectionViewDataSource, UICo
     props["checked"] = .bool(row.props["checked"] != .bool(true))
     content.post("blocks:set", ["block": .string(row.key), "type": .string(row.type), "props": .object(props)])
     UISelectionFeedbackGenerator().selectionChanged()
+  }
+
+  /// The cell at `column` of the table row keyed `line` set to `text`, unless it already holds it.
+  func cell(_ id: String, line: String, column: Int, text: String) {
+    guard let row = row(id),
+      let held = Typeset.cells(row.table).first(where: { $0.key == line })?.cells,
+      held.indices.contains(column), held[column] != text
+    else { return }
+    content.post("blocks:cell", [
+      "block": .string(row.key), "row": .string(line), "column": .number(Double(column)), "text": .string(text),
+    ])
   }
 
   func fold(_ id: String) {

@@ -461,7 +461,10 @@ final class MediaCell: UICollectionViewCell {
     handle.show(state)
   }
 
-  func fill(_ row: BlockRow, _ line: Line, file: (String) -> URL?, loaded: @escaping () -> Void) {
+  func fill(
+    _ row: BlockRow, _ line: Line, file: (String) -> URL?, edit: @escaping (String, Int, String) -> Void,
+    loaded: @escaping () -> Void
+  ) {
     lead.constant = 16 + CGFloat(line.depth) * 26
     let address = row.props["url"]?.string ?? ""
     let url = address.hasPrefix(Self.attached) ? file(String(address.dropFirst(Self.attached.count))) : URL(string: address)
@@ -472,7 +475,7 @@ final class MediaCell: UICollectionViewCell {
     let name = row.props["name"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? url?.lastPathComponent ?? "Untitled"
     switch row.type {
     case "table":
-      stack.addArrangedSubview(Self.table(Typeset.cells(row.table)))
+      stack.addArrangedSubview(Self.table(Typeset.cells(row.table), edit: edit))
     case "image" where !address.isEmpty:
       let image = UIImageView()
       image.contentMode = .scaleAspectFit
@@ -527,7 +530,11 @@ final class MediaCell: UICollectionViewCell {
     }
   }
 
-  private static func table(_ cells: [[String]]) -> UIView {
+  /// A table's grid that scrolls sideways, each cell of a keyed row a field whose text is written
+  /// when its editing ends.
+  private static func table(_ rows: [(key: String?, cells: [String])], edit: @escaping (String, Int, String) -> Void)
+    -> UIView
+  {
     let scroll = UIScrollView()
     scroll.showsHorizontalScrollIndicator = false
     let grid = UIStackView()
@@ -538,19 +545,35 @@ final class MediaCell: UICollectionViewCell {
     grid.layer.borderWidth = 1
     grid.layer.cornerRadius = Theme.radiusSmall
     grid.clipsToBounds = true
-    for (index, row) in cells.enumerated() {
+    for (index, row) in rows.enumerated() {
       let line = UIStackView()
       line.axis = .horizontal
       line.spacing = 1
       line.distribution = .fillEqually
-      for cell in row {
-        let label = PaddedLabel()
-        label.text = cell
-        label.numberOfLines = 0
-        label.font = .preferredFont(forTextStyle: index == 0 ? .headline : .body)
-        label.backgroundColor = index == 0 ? .tertiarySystemBackground : .secondarySystemBackground
-        label.widthAnchor.constraint(greaterThanOrEqualToConstant: 110).isActive = true
-        line.addArrangedSubview(label)
+      let font = UIFont.preferredFont(forTextStyle: index == 0 ? .headline : .body)
+      let background: UIColor = index == 0 ? .tertiarySystemBackground : .secondarySystemBackground
+      for (column, cell) in row.cells.enumerated() {
+        let view: UIView
+        if let key = row.key {
+          let field = PaddedField()
+          field.text = cell
+          field.font = font
+          field.adjustsFontForContentSizeCategory = true
+          field.returnKeyType = .done
+          field.accessibilityLabel = "Row \(index + 1), column \(column + 1)"
+          field.addAction(UIAction { [weak field] _ in field?.resignFirstResponder() }, for: .editingDidEndOnExit)
+          field.addAction(UIAction { [weak field] _ in edit(key, column, field?.text ?? "") }, for: .editingDidEnd)
+          view = field
+        } else {
+          let label = PaddedLabel()
+          label.text = cell
+          label.numberOfLines = 0
+          label.font = font
+          view = label
+        }
+        view.backgroundColor = background
+        view.widthAnchor.constraint(greaterThanOrEqualToConstant: 110).isActive = true
+        line.addArrangedSubview(view)
       }
       grid.addArrangedSubview(line)
     }
@@ -577,6 +600,11 @@ final class MediaCell: UICollectionViewCell {
     holder.accessibilityLabel = "Table"
     return holder
   }
+}
+
+private final class PaddedField: UITextField {
+  override func textRect(forBounds bounds: CGRect) -> CGRect { bounds.insetBy(dx: 10, dy: 8) }
+  override func editingRect(forBounds bounds: CGRect) -> CGRect { bounds.insetBy(dx: 10, dy: 8) }
 }
 
 private final class PaddedLabel: UILabel {

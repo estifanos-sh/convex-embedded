@@ -312,7 +312,7 @@ function Shown({
       <Handle body={body} id={block.id} />
       <View style={styles.content}>
         {solid.has(row.type) ? (
-          <Media body={body} row={row} />
+          <Media body={body} id={block.id} row={row} />
         ) : (
           <Typed body={body} block={block} entry={entry} view={view} />
         )}
@@ -481,11 +481,11 @@ function useFile(row: Row): string | undefined {
   return typeof resolved === "string" ? reachable(resolved) : undefined;
 }
 
-function Media({ body, row }: { body: Body; row: Row }) {
+function Media({ body, id, row }: { body: Body; id: BlockId; row: Row }) {
   const styles = sheets[useScheme()];
   if (row.type === "divider") return <View style={styles.divider} />;
   if (row.type === "image") return <Picture body={body} row={row} />;
-  if (row.type === "table") return <Table table={row.table} />;
+  if (row.type === "table") return <Table table={row.table} edits={{ body, id }} />;
   return <FileCard row={row} />;
 }
 
@@ -547,18 +547,53 @@ function FileCard({ row }: { row: Row }) {
   );
 }
 
-function Table({ table }: { table: Row["table"] }) {
+/**
+ * A table's cells in a grid that scrolls sideways; with `edits`, each cell of a keyed row an input
+ * whose text is written when its editing ends.
+ */
+function Table({
+  table,
+  edits,
+}: {
+  table: Row["table"];
+  edits?: { readonly body: Body; readonly id: BlockId };
+}) {
+  const colors = usePalette();
   const styles = sheets[useScheme()];
   return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.table}>
+    <ScrollView
+      horizontal
+      keyboardShouldPersistTaps="handled"
+      showsHorizontalScrollIndicator={false}
+      style={styles.table}
+    >
       <View>
         {(table ?? []).map(({ _id, cells }, at) => (
           <View key={_id ?? at} style={styles.tableRow}>
-            {cells.map((text, column) => (
-              <Text key={column} style={[styles.cell, at === 0 && styles.headCell]}>
-                {text}
-              </Text>
-            ))}
+            {cells.map((text, column) => {
+              const style = [styles.cell, at === 0 && styles.headCell];
+              if (edits === undefined || _id === undefined)
+                return (
+                  <Text key={column} style={style}>
+                    {text}
+                  </Text>
+                );
+              return (
+                <TextInput
+                  key={`${String(column)}:${text}`}
+                  accessibilityLabel={`Row ${String(at + 1)}, column ${String(column + 1)}`}
+                  defaultValue={text}
+                  onEndEditing={({ nativeEvent }) =>
+                    edits.body.cell(edits.id, _id, column, nativeEvent.text)
+                  }
+                  returnKeyType="done"
+                  submitBehavior="blurAndSubmit"
+                  {...caret(colors)}
+                  style={style}
+                  underlineColorAndroid="transparent"
+                />
+              );
+            })}
           </View>
         ))}
       </View>

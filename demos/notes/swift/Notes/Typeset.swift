@@ -140,15 +140,13 @@ enum Typeset {
     return Rich(text: String(text[index...]), marks: marks)
   }
 
-  /// The text a table's cells hold, a row of cells per row (`blocks.table`).
-  static func cells(_ table: JSON?) -> [[String]] {
+  /// A table's rows (`blocks.table`), each its key, absent on a row written before rows had keys,
+  /// and the text of its cells.
+  static func cells(_ table: JSON?) -> [(key: String?, cells: [String])] {
     guard case .array(let rows)? = table else { return [] }
     return rows.map { row in
-      guard case .array(let cells)? = row["cells"] else { return [] }
-      return cells.map { cell in
-        if case .string(let text) = cell { return text }
-        return ""
-      }
+      guard case .array(let cells)? = row["cells"] else { return (row["_id"]?.string, []) }
+      return (row["_id"]?.string, cells.map { $0.string ?? "" })
     }
   }
 }

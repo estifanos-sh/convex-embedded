@@ -1,8 +1,10 @@
 import type { ConvexReactClient } from "convex/react";
 import type { PaginationOptions } from "convex/server";
+import type { Infer } from "convex/values";
 
 import { api } from "../convex/_generated/api.ts";
 import type { Id } from "../convex/_generated/dataModel.ts";
+import type { tableRows } from "../convex/schema.ts";
 import type { Blocks } from "./blocks.ts";
 import type { Failure, Failures } from "./failure.ts";
 import {
@@ -817,6 +819,16 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
     void this.run(() =>
       this.blocks.set(block.key, type, { ...props, checked: props.checked !== true }),
     );
+  }
+
+  /** The cell at `column` of the table row keyed `row` set to `text`, unless it already holds it. */
+  cell(id: BlockId, row: string, column: number, text: string): void {
+    const block = this.#blocks.get(id);
+    if (block === undefined) return;
+    const rows: Infer<typeof tableRows> = block.row.table ?? [];
+    const held = rows.find((line) => line._id === row)?.cells[column];
+    if (held === undefined || held === text) return;
+    void this.run(() => this.blocks.cell(block.key, row, column, text));
   }
 
   /**
