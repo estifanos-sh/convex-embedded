@@ -433,6 +433,17 @@ fn full(n: usize) -> Result<bool, String> {
 
 /// Whether its calls stay live is this gate's (an answer
 /// refused on a disk refusing every write leaves its call in the next open's queue).
+/// docs/spec/storage/end.md, Sync: F67, a failed sync whose calls the disk rotted one of in the
+/// middle is not answered read whole by the reopened store's scan, though the frames after it are.
+fn gapped(n: usize) -> Result<bool, String> {
+    let read = |calls: usize| crate::probe::gapped(calls).map_err(|error| error.to_string());
+    Ok(each(
+        "F67",
+        "a failed sync's rotted middle call is not read whole",
+        (!read(n)?, !read(10 * n)?),
+    ))
+}
+
 fn withdrawn(n: usize) -> Result<bool, String> {
     let small = crate::probe::withdrawn(n).map_err(|error| error.to_string())?;
     let large = crate::probe::withdrawn(10 * n).map_err(|error| error.to_string())?;
@@ -2146,7 +2157,7 @@ pub fn run(args: &[String]) -> ExitCode {
         parked(10),
         failing(4),
         full(n),
-        withdrawn(n),
+        withdrawn(n).and_then(|pass| Ok(gapped(n.max(3))? & pass)),
         filled(n),
         unpaid(1),
         unheaded(10),

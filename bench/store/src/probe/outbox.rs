@@ -82,6 +82,42 @@ pub fn torn(stale: usize) -> Result<usize, StorageError> {
         .count())
 }
 
+/// docs/spec/storage/end.md, Sync: `n` calls laid unsynced, a sync that fails, the middle call's
+/// frame rotted on the disk after it: whether the reopened store's scan answers the failed sync's
+/// calls read whole.
+pub fn gapped(n: usize) -> Result<bool, StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let files = || probed(&memory, "gapped", &|file| file);
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    let mut starts = Vec::with_capacity(n);
+    for at in 0..n {
+        starts.push(outbox.end);
+        outbox.probe(&[Frame::call(
+            format!("gapped{at}"),
+            "probe".to_owned(),
+            "probe:write",
+            &probe_args(&[("at", &at.to_string())]),
+            &[],
+            &[],
+            None,
+            crate::probe::CLAIM,
+        )])?;
+    }
+    let laid = outbox.laid();
+    outbox.fail(storage::outbox::Fault::Fails);
+    if outbox.sync().is_ok() {
+        return Err(unreadable("the probe's failing sync answered done"));
+    }
+    let file = Arc::clone(&outbox.files[outbox.current]);
+    drop(outbox);
+    let at = starts[n / 2] + HEAD as u64;
+    let mut byte = [0];
+    file.read(at, &mut byte).map_err(io)?;
+    file.write(at, &[!byte[0]]).map_err(io)?;
+    let outbox = Outbox::open(files()?, keyed())?;
+    Ok(outbox.reaches(laid))
+}
+
 struct Full {
     file: Arc<dyn lsm::File>,
     full: Arc<std::sync::atomic::AtomicBool>,

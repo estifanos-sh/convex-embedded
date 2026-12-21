@@ -1148,12 +1148,17 @@ impl World {
         Ok((answer, !peer.driven.unfaulted()))
     }
 
-    /// Device `at`'s next commit's outbox write and its cut fail, its frame zeroed where `lost`
-    /// (docs/spec/storage/outbox.md, Withdrawn).
-    fn uncut(&mut self, at: usize, lost: bool) -> Result<(), String> {
+    /// Device `at`'s next commit's outbox write fails as `tear` says (docs/spec/storage/outbox.md,
+    /// Withdrawn).
+    fn uncut(&mut self, at: usize, tear: oracle::Tear) -> Result<(), String> {
+        use storage::outbox::{Fault, Tear};
         let peer = self.peers.get(at).ok_or("no such device")?;
-        peer.driven
-            .fail_sync(storage::outbox::Fault::Uncut { lost });
+        peer.driven.fail_sync(match tear {
+            oracle::Tear::Whole => Fault::Uncut(Tear::Whole),
+            oracle::Tear::Lost => Fault::Uncut(Tear::Lost),
+            oracle::Tear::Rot => Fault::Uncut(Tear::Rots),
+            oracle::Tear::Unstaged => Fault::Unstaged,
+        });
         Ok(())
     }
 

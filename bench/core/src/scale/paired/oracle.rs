@@ -590,15 +590,16 @@ pub(super) enum Act {
         at: usize,
         block: usize,
     },
-    /// Device `at` makes a page in the room whose commit's outbox write fails and whose cut fails
-    /// too, its frame left whole or, where `lost`, lost: the instance ends and reopens, and the
-    /// call answers its own value once the reopened store reads the frame, `EMBEDDED_STORAGE`
-    /// where the frame was lost, nothing of it applied (docs/spec/storage/outbox.md, Withdrawn;
-    /// docs/spec/storage/end.md, Sync). Offered to tapes alone.
+    /// Device `at` makes a page in the room whose commit's outbox write fails as `tear` says: the
+    /// instance ends and reopens, and the call answers its own value once the reopened store reads
+    /// its frames whole, `EMBEDDED_STORAGE` where the cut's frames were lost or one rotted, and
+    /// `EMBEDDED_COMMIT_INDETERMINATE` where the write failed before it staged a frame, nothing of
+    /// it applied (docs/spec/storage/outbox.md, Withdrawn; docs/spec/storage/end.md, Sync).
+    /// Offered to tapes alone.
     Uncut {
         at: usize,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        lost: bool,
+        #[serde(default, skip_serializing_if = "Tear::whole")]
+        tear: Tear,
     },
 }
 
@@ -980,16 +981,14 @@ struct Page {
     titled: Option<usize>,
 }
 
-/// The call whose commit's frame [`Act::Uncut`] lost: the next device `Armed` makes, then that
-/// call until it settles.
+/// The call whose commit [`Act::Uncut`] failed so that its frames are not read whole: the next
+/// device `Armed` makes, then that call until it settles.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Torn {
     Idle,
-    Armed(usize),
-    Made(usize, u32),
+    Armed(usize, Tear),
+    Made(usize, u32, Tear),
 }
-
-const TORN: &[Refused] = &[Refused::Code("EMBEDDED_STORAGE")];
 
 /// What a pending call's world did to it since it was made, beside what [`Rooms::expect`] finds
 /// when it settles.
@@ -1101,6 +1100,40 @@ impl Paint {
             Self::Head => (0..length / 2, true),
             Self::Tail => (length / 2..length, true),
             Self::Cleared => (0..length, false),
+        }
+    }
+}
+
+/// How an [`Act::Uncut`] fails its commit's outbox write.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Tear {
+    /// Its cut fails, its frames left whole.
+    #[default]
+    Whole,
+    /// Its cut fails, its frames lost.
+    Lost,
+    /// Its cut fails, the first of its frames rotted and the rest whole.
+    Rot,
+    /// It fails before it stages a frame, so no cut is tried.
+    Unstaged,
+}
+
+impl Tear {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if hands the field by reference"
+    )]
+    const fn whole(&self) -> bool {
+        matches!(self, Self::Whole)
+    }
+
+    /// What the call answers where its frames are not read whole.
+    const fn allowed(self) -> Option<&'static [Refused]> {
+        match self {
+            Self::Whole => None,
+            Self::Lost | Self::Rot => Some(&[Refused::Code("EMBEDDED_STORAGE")]),
+            Self::Unstaged => Some(&[Refused::Code("EMBEDDED_COMMIT_INDETERMINATE")]),
         }
     }
 }
@@ -1411,7 +1444,8 @@ pub(super) struct Rooms {
     /// The calls each device had not answered when its store's durable sync failed
     /// ([`Act::Unsync`]), each `(device, call)` until it settles.
     unsynced: std::collections::BTreeSet<(usize, u32)>,
-    /// The page call whose frame [`Act::Uncut`] lost, until it settles.
+    /// The page call whose commit [`Act::Uncut`] failed so that its frames are not read whole,
+    /// until it settles.
     torn: Torn,
     /// Whether each device's host keeps replication started.
     replication: [Replication; DEVICES],
@@ -1939,8 +1973,10 @@ impl Rooms {
             call,
             request: asked,
         }])?;
-        if self.torn == Torn::Armed(at) {
-            self.torn = Torn::Made(at, call);
+        if let Torn::Armed(armed, tear) = self.torn
+            && armed == at
+        {
+            self.torn = Torn::Made(at, call, tear);
         }
         let signing = self.signing[at].map(|signing| signing.0) == Some(peer.driven.identified);
         if signing {
@@ -2012,9 +2048,12 @@ impl Rooms {
         // Reopened).
         let expect = if self.unsynced.remove(&(at, call)) {
             Expect::Either(vec![(ENDED, "docs/spec/storage/end.md, Sync")])
-        } else if self.torn == Torn::Made(at, call) {
+        } else if let Torn::Made(device, made, tear) = self.torn
+            && (device, made) == (at, call)
+            && let Some(allowed) = tear.allowed()
+        {
             self.torn = Torn::Idle;
-            Expect::Either(vec![(TORN, "docs/spec/storage/end.md, Sync")])
+            Expect::Either(vec![(allowed, "docs/spec/storage/end.md, Sync")])
         } else {
             self.excused(at, excuse, &then)
         };
@@ -4789,10 +4828,10 @@ impl Rooms {
                 }
             }
             Act::Foreground { at } => self.world.foreground(at)?,
-            Act::Uncut { at, lost } => {
-                self.world.uncut(at, lost)?;
-                if lost {
-                    self.torn = Torn::Armed(at);
+            Act::Uncut { at, tear } => {
+                self.world.uncut(at, tear)?;
+                if tear.allowed().is_some() {
+                    self.torn = Torn::Armed(at, tear);
                 }
                 self.act(&Act::Page {
                     at,
@@ -6161,8 +6200,9 @@ impl Rooms {
         choices.push((Act::Unsync { at }, 1));
         choices.push((Act::Unflush { at, lost: false }, 0));
         choices.push((Act::Unflush { at, lost: true }, 0));
-        choices.push((Act::Uncut { at, lost: false }, 0));
-        choices.push((Act::Uncut { at, lost: true }, 0));
+        for tear in [Tear::Whole, Tear::Lost, Tear::Rot, Tear::Unstaged] {
+            choices.push((Act::Uncut { at, tear }, 0));
+        }
         choices.push((Act::Expire { at }, 1));
         choices.push((Act::Signout { at }, 1));
         choices.push((Act::Unslot { at }, 1));

@@ -2981,9 +2981,18 @@ pub enum Fault {
     Fails,
     Loses,
     /// docs/spec/storage/outbox.md, Withdrawn
-    Uncut {
-        lost: bool,
-    },
+    Uncut(Tear),
+    /// docs/spec/storage/outbox.md, Withdrawn
+    Unstaged,
+}
+
+/// docs/spec/storage/outbox.md, Withdrawn, Rot
+#[cfg(feature = "counters")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tear {
+    Whole,
+    Lost,
+    Rots,
 }
 
 /// docs/spec/storage/outbox.md, Restored
@@ -3344,7 +3353,7 @@ impl Outbox {
 
     /// docs/spec/storage/end.md, Sync
     #[cfg(feature = "counters")]
-    pub(crate) const fn fail(&mut self, fault: Fault) {
+    pub const fn fail(&mut self, fault: Fault) {
         self.fault = fault;
     }
 
@@ -3356,11 +3365,11 @@ impl Outbox {
 
     #[cfg(feature = "counters")]
     fn faulted(&mut self) -> Result<(), StorageError> {
-        if matches!(self.fault, Fault::Uncut { .. }) {
+        if matches!(self.fault, Fault::Uncut(_) | Fault::Unstaged) {
             return Ok(());
         }
         match std::mem::take(&mut self.fault) {
-            Fault::Sound | Fault::Uncut { .. } => return Ok(()),
+            Fault::Sound | Fault::Uncut(_) | Fault::Unstaged => return Ok(()),
             Fault::Fails => {}
             Fault::Loses => {
                 let file = self.files[self.current].as_ref();
@@ -3375,12 +3384,12 @@ impl Outbox {
     }
 
     /// docs/spec/storage/end.md, Sync
-    pub(crate) const fn reaches(&self, laid: (u64, u64)) -> bool {
+    pub const fn reaches(&self, laid: (u64, u64)) -> bool {
         self.scanned.0 == laid.0 && self.scanned.1 >= laid.1
     }
 
     /// docs/spec/storage/end.md, Sync
-    pub(crate) const fn laid(&self) -> (u64, u64) {
+    pub const fn laid(&self) -> (u64, u64) {
         (self.epoch, self.end)
     }
 
@@ -4094,6 +4103,11 @@ impl Outbox {
         }
         let naming = self.naming.clone();
         #[cfg(feature = "counters")]
+        if self.fault == Fault::Unstaged {
+            self.fault = Fault::Sound;
+            return Err(indeterminate());
+        }
+        #[cfg(feature = "counters")]
         let stage = crate::Phase::enter("outbox stage");
         let mut staged = Self::staging(
             frames,
@@ -4144,7 +4158,7 @@ impl Outbox {
             Err(error) => return Err(self.withdraw(writer.end(), error)),
         };
         #[cfg(feature = "counters")]
-        if matches!(self.fault, Fault::Uncut { .. }) {
+        if matches!(self.fault, Fault::Uncut(_)) {
             return Err(self.withdraw(writer.end(), indeterminate()));
         }
         #[cfg(feature = "counters")]
@@ -4366,9 +4380,17 @@ impl Outbox {
         let zeros = to.min(self.held).saturating_sub(self.end);
         let file = self.files[self.current].as_ref();
         #[cfg(feature = "counters")]
-        if let Fault::Uncut { lost } = std::mem::take(&mut self.fault) {
-            if lost {
-                drop(zero(file, self.end, to.saturating_sub(self.end)));
+        if let Fault::Uncut(tear) = std::mem::take(&mut self.fault) {
+            match tear {
+                Tear::Whole => {}
+                Tear::Lost => drop(zero(file, self.end, to.saturating_sub(self.end))),
+                Tear::Rots => {
+                    let at = self.end + HEAD as u64;
+                    let mut byte = [0];
+                    if at < to && file.read(at, &mut byte).is_ok() {
+                        drop(file.write(at, &[!byte[0]]));
+                    }
+                }
             }
             self.end = to;
             return indeterminate();
