@@ -4101,6 +4101,12 @@ impl Rooms {
                     self.pending.iter_mut().filter(|pending| pending.0 == at)
                 {
                     let (codes, rule) = match (&*excuse, &*then) {
+                        // The laid call runs signed out, in a partition mapping none of the
+                        // account's rows: a sealed one's lookup seats no caller, so it is refused.
+                        (Excuse::Unadmitted, then) if superseded && then.signs() => (
+                            SIGNED_OUT,
+                            "docs/spec/runtime/kernel.yaml, Gated; docs/spec/fields/sealed.yaml, Looked",
+                        ),
                         (Excuse::Unadmitted, _) if superseded => {
                             (THROWN, "docs/spec/runtime/kernel.yaml, Gated")
                         }
