@@ -71,7 +71,7 @@ import type {
 } from "../../../../docs/spec/sync/peers.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Opened, Image, Rooted } from "../../../../docs/spec/fields/sealed.yaml";
-import type { CapabilityRefused, Reasked } from "../../../../docs/spec/fields/feeds.yaml";
+import type { CapabilityRefused, Reasked, Renewed } from "../../../../docs/spec/fields/feeds.yaml";
 
 /**
  * The wire contract id every request carries ({@link EnvelopeLaw}). Any string here, so a replica
@@ -527,6 +527,9 @@ export const refusedFollowValidator = () =>
     kind: v.literal("refused"),
     refusal: v.union(v.literal("capabilityMissing"), v.literal("capabilityForeign")),
   });
+
+/** {@link Renewed} */
+export const renewedFollowValidator = () => v.object({ kind: v.literal("renew") });
 
 /** {@link Follow} */
 export const followedValidator = () =>

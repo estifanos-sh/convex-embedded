@@ -20,7 +20,12 @@ import { Folds } from "./chunked/folds";
 import { pairValidator, sameVersion, versionValidator } from "./chunked/version";
 import { bareValidator, judgedValidator } from "./sequenced/answers";
 import { Paged, pagedValidator } from "../server/paged";
-import { followedValidator, refusedFollowValidator, startedValidator } from "../server/batch";
+import {
+  followedValidator,
+  refusedFollowValidator,
+  renewedFollowValidator,
+  startedValidator,
+} from "../server/batch";
 import {
   askedValidator,
   type Folded as HeldFolds,
@@ -56,6 +61,7 @@ import type { Folded, Hosted as HostedReset } from "../../../../docs/spec/sync/r
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Verdicts } from "../../../../docs/spec/fields/merge.yaml";
+import type { Renewed } from "../../../../docs/spec/fields/feeds.yaml";
 
 export const experimental_reuseContext = true;
 
@@ -595,6 +601,7 @@ const answered = () =>
     shippedValidator().extend({ adopted: v.boolean() }),
     followedValidator(),
     refusedFollowValidator(),
+    renewedFollowValidator(),
   );
 
 const wired = (answer: Chunks): Infer<ReturnType<typeof answered>> => {
@@ -614,7 +621,7 @@ const wired = (answer: Chunks): Infer<ReturnType<typeof answered>> => {
   return { ...shipped(answer), adopted: answer.adopted };
 };
 
-/** {@link Follow}, {@link Wait} */
+/** {@link Follow}, {@link Wait}, {@link Renewed} */
 export const follow = query({
   get args() {
     return {
@@ -646,7 +653,8 @@ export const follow = query({
   },
   handler: async (ctx, args) => {
     const capabilities = await Capabilities.open(ctx.db);
-    const answers = new Answers(new ConvexReads(ctx));
+    const reads = new ConvexReads(ctx);
+    const answers = new Answers(reads);
     const meter = new Meter(ctx);
     const rows = [];
     let costliest: Partial<Usage> = {};
@@ -656,9 +664,9 @@ export const follow = query({
       const out = [];
       for (const asked of row.fields) {
         const owner = { ...row.owner, name: asked.name };
-        const refusal = capabilities.refusal(args.identity, owner, asked.upTo, asked.cap);
-        if (refusal !== undefined) {
-          out.push({ kind: "refused" as const, refusal });
+        const bound = await capabilities.bound(reads, args.identity, owner, asked);
+        if (bound.kind !== "read") {
+          out.push(bound);
           continue;
         }
         out.push(

@@ -284,7 +284,8 @@ Follow:
     refused under that query once the deployment refused a field of it (fields/feeds.yaml,
     CapabilityRefused), its typed code that field's place in the answer, so one row's refusal
     leaves the query's other rows answered, until the query answers or a held query returns the row
-    again; ungranted while a field of the row holds no capability, asked
+    again; renewed under that query once it answered a field of the row `renew` (fields/feeds.yaml,
+    Renewed), until the query answers or a held query returns the row again; ungranted while a field of the row holds no capability, asked
     under no query and waiting on its row until a page carrying the row hands one or the device
     goes offline; unheld once offline refused it (fields/feeds.yaml, Reasked), until a page
     carrying the row hands a capability. The row leaves (`Left`) once no held page discloses it
@@ -303,6 +304,7 @@ Follow:
     [
       fields/merge.Holds,
       fields/disclosure.Capability,
+      fields/feeds.Renewed,
       Ends,
       principles.Explicit,
       principles.OnePath,
@@ -310,23 +312,54 @@ Follow:
   machine:
     states:
       Unasked: {}
-      Asked: { holds: { query: id, versions: opaque }, ends: [Answered, Refusal] }
-      Current: { holds: { query: id, versions: opaque }, ends: [Answered, Refusal] }
-      Refused: { holds: { query: id, versions: opaque }, ends: [Answered, Refusal] }
+      Asked: { holds: { query: id, versions: opaque }, ends: [Answered, Refusal, Renewal] }
+      Current: { holds: { query: id, versions: opaque }, ends: [Answered, Refusal, Renewal] }
+      Refused: { holds: { query: id, versions: opaque }, ends: [Answered, Refusal, Renewal] }
+      Renewed: { holds: { query: id, versions: opaque }, ends: [Answered, Refusal, Renewal] }
       Ungranted: { holds: { row: id, versions: opaque }, ends: [Paged] }
       Unheld: { holds: { row: id }, ends: [Paged] }
     inputs:
       Returned: {}
       Answered: { holds: { query: id } }
       Refusal: { holds: { query: id } }
+      Renewal: { holds: { query: id } }
       Paged: { holds: { row: id } }
       Offline: {}
       Left: {}
     transitions:
       Unasked: { Returned: [Asked, Ungranted], Left: Unasked }
-      Asked: { Answered: [Current, Asked], Refusal: Refused, Returned: Asked, Left: Unasked }
-      Current: { Answered: [Current, Asked], Refusal: Refused, Returned: Current, Left: Unasked }
-      Refused: { Answered: [Current, Asked], Refusal: Refused, Returned: Asked, Left: Unasked }
+      Asked:
+        {
+          Answered: [Current, Asked],
+          Refusal: Refused,
+          Renewal: Renewed,
+          Returned: Asked,
+          Left: Unasked,
+        }
+      Current:
+        {
+          Answered: [Current, Asked],
+          Refusal: Refused,
+          Renewal: Renewed,
+          Returned: Current,
+          Left: Unasked,
+        }
+      Refused:
+        {
+          Answered: [Current, Asked],
+          Refusal: Refused,
+          Renewal: Renewed,
+          Returned: Asked,
+          Left: Unasked,
+        }
+      Renewed:
+        {
+          Answered: [Current, Asked],
+          Refusal: Refused,
+          Renewal: Renewed,
+          Returned: Asked,
+          Left: Unasked,
+        }
       Ungranted:
         { Paged: [Asked, Ungranted], Offline: Unheld, Returned: [Asked, Ungranted], Left: Unasked }
       Unheld: { Paged: [Asked, Unheld], Offline: Unheld, Returned: [Asked, Unheld], Left: Unasked }

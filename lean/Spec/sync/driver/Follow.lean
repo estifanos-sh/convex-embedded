@@ -7,6 +7,7 @@ inductive State where
   | Asked (query : Nat)
   | Current (query : Nat)
   | Refused (query : Nat)
+  | Renewed (query : Nat)
   | Ungranted (row : Nat)
   | Unheld (row : Nat)
   deriving DecidableEq, Repr
@@ -15,6 +16,7 @@ inductive Input where
   | Returned
   | Answered (query : Nat)
   | Refusal (query : Nat)
+  | Renewal (query : Nat)
   | Paged (row : Nat)
   | Offline
   | Left
@@ -33,6 +35,8 @@ inductive Step : State → Input → State → Prop where
       Step (.Asked s_query) (.Answered i_query) (.Asked t_query)
   | Asked_Refusal_Refused {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :
       Step (.Asked s_query) (.Refusal i_query) (.Refused t_query)
+  | Asked_Renewal_Renewed {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :
+      Step (.Asked s_query) (.Renewal i_query) (.Renewed t_query)
   | Asked_Returned_Asked {s_query : Nat} {t_query : Nat} :
       Step (.Asked s_query) .Returned (.Asked t_query)
   | Asked_Left_Unasked {s_query : Nat} :
@@ -43,6 +47,8 @@ inductive Step : State → Input → State → Prop where
       Step (.Current s_query) (.Answered i_query) (.Asked t_query)
   | Current_Refusal_Refused {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :
       Step (.Current s_query) (.Refusal i_query) (.Refused t_query)
+  | Current_Renewal_Renewed {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :
+      Step (.Current s_query) (.Renewal i_query) (.Renewed t_query)
   | Current_Returned_Current {s_query : Nat} {t_query : Nat} :
       Step (.Current s_query) .Returned (.Current t_query)
   | Current_Left_Unasked {s_query : Nat} :
@@ -53,10 +59,24 @@ inductive Step : State → Input → State → Prop where
       Step (.Refused s_query) (.Answered i_query) (.Asked t_query)
   | Refused_Refusal_Refused {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :
       Step (.Refused s_query) (.Refusal i_query) (.Refused t_query)
+  | Refused_Renewal_Renewed {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :
+      Step (.Refused s_query) (.Renewal i_query) (.Renewed t_query)
   | Refused_Returned_Asked {s_query : Nat} {t_query : Nat} :
       Step (.Refused s_query) .Returned (.Asked t_query)
   | Refused_Left_Unasked {s_query : Nat} :
       Step (.Refused s_query) .Left .Unasked
+  | Renewed_Answered_Current {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :
+      Step (.Renewed s_query) (.Answered i_query) (.Current t_query)
+  | Renewed_Answered_Asked {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :
+      Step (.Renewed s_query) (.Answered i_query) (.Asked t_query)
+  | Renewed_Refusal_Refused {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :
+      Step (.Renewed s_query) (.Refusal i_query) (.Refused t_query)
+  | Renewed_Renewal_Renewed {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :
+      Step (.Renewed s_query) (.Renewal i_query) (.Renewed t_query)
+  | Renewed_Returned_Asked {s_query : Nat} {t_query : Nat} :
+      Step (.Renewed s_query) .Returned (.Asked t_query)
+  | Renewed_Left_Unasked {s_query : Nat} :
+      Step (.Renewed s_query) .Left .Unasked
   | Ungranted_Paged_Asked {s_row : Nat} {i_row : Nat} {t_query : Nat} (h : s_row = i_row) :
       Step (.Ungranted s_row) (.Paged i_row) (.Asked t_query)
   | Ungranted_Paged_Ungranted {s_row : Nat} {i_row : Nat} {t_row : Nat} (h : s_row = i_row) :
@@ -85,14 +105,26 @@ inductive Step : State → Input → State → Prop where
       Step (.Asked s_query) (.Answered i_query) (.Asked s_query)
   | Asked_Refusal_stale {s_query : Nat} {i_query : Nat} (h : s_query ≠ i_query) :
       Step (.Asked s_query) (.Refusal i_query) (.Asked s_query)
+  | Asked_Renewal_stale {s_query : Nat} {i_query : Nat} (h : s_query ≠ i_query) :
+      Step (.Asked s_query) (.Renewal i_query) (.Asked s_query)
   | Current_Answered_stale {s_query : Nat} {i_query : Nat} (h : s_query ≠ i_query) :
       Step (.Current s_query) (.Answered i_query) (.Current s_query)
   | Current_Refusal_stale {s_query : Nat} {i_query : Nat} (h : s_query ≠ i_query) :
       Step (.Current s_query) (.Refusal i_query) (.Current s_query)
+  | Current_Renewal_stale {s_query : Nat} {i_query : Nat} (h : s_query ≠ i_query) :
+      Step (.Current s_query) (.Renewal i_query) (.Current s_query)
   | Refused_Answered_stale {s_query : Nat} {i_query : Nat} (h : s_query ≠ i_query) :
       Step (.Refused s_query) (.Answered i_query) (.Refused s_query)
   | Refused_Refusal_stale {s_query : Nat} {i_query : Nat} (h : s_query ≠ i_query) :
       Step (.Refused s_query) (.Refusal i_query) (.Refused s_query)
+  | Refused_Renewal_stale {s_query : Nat} {i_query : Nat} (h : s_query ≠ i_query) :
+      Step (.Refused s_query) (.Renewal i_query) (.Refused s_query)
+  | Renewed_Answered_stale {s_query : Nat} {i_query : Nat} (h : s_query ≠ i_query) :
+      Step (.Renewed s_query) (.Answered i_query) (.Renewed s_query)
+  | Renewed_Refusal_stale {s_query : Nat} {i_query : Nat} (h : s_query ≠ i_query) :
+      Step (.Renewed s_query) (.Refusal i_query) (.Renewed s_query)
+  | Renewed_Renewal_stale {s_query : Nat} {i_query : Nat} (h : s_query ≠ i_query) :
+      Step (.Renewed s_query) (.Renewal i_query) (.Renewed s_query)
   | Ungranted_Paged_stale {s_row : Nat} {i_row : Nat} (h : s_row ≠ i_row) :
       Step (.Ungranted s_row) (.Paged i_row) (.Ungranted s_row)
   | Unheld_Paged_stale {s_row : Nat} {i_row : Nat} (h : s_row ≠ i_row) :

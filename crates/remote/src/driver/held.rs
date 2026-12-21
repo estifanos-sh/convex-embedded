@@ -269,6 +269,11 @@ enum Follow {
         query: QueryId,
         versions: Versions,
     },
+    /// docs/spec/fields/feeds.yaml, Renewed
+    Renewed {
+        query: QueryId,
+        versions: Versions,
+    },
     /// docs/spec/fields/feeds.yaml, Reasked
     Ungranted {
         row: Row,
@@ -349,6 +354,8 @@ struct Changes {
 enum Response {
     Current,
     Refused,
+    /// docs/spec/fields/feeds.yaml, Renewed
+    Renewed,
     Unheld,
     /// docs/spec/sync/driver.yaml, Follow
     Unreached,
@@ -433,8 +440,12 @@ impl Watch {
         }
     }
 
-    fn refused(&self, name: Name) -> bool {
-        matches!(self.follow(name), Follow::Refused { .. })
+    /// docs/spec/fields/feeds.yaml, Reasked, Renewed
+    fn spent(&self, name: Name) -> bool {
+        matches!(
+            self.follow(name),
+            Follow::Refused { .. } | Follow::Renewed { .. }
+        )
     }
 
     /// docs/spec/sync/driver.yaml, Follow
@@ -489,9 +500,11 @@ impl Watch {
                 *follow = match std::mem::take(follow) {
                     Follow::Asked { query, versions }
                     | Follow::Current { query, versions }
-                    | Follow::Refused { query, versions } => match response {
+                    | Follow::Refused { query, versions }
+                    | Follow::Renewed { query, versions } => match response {
                         Response::Current => Follow::Current { query, versions },
                         Response::Refused => Follow::Refused { query, versions },
+                        Response::Renewed => Follow::Renewed { query, versions },
                         Response::Unheld | Response::Unreached => Follow::Unasked,
                     },
                     Follow::Ungranted { row, .. } if matches!(response, Response::Unheld) => {
@@ -499,6 +512,11 @@ impl Watch {
                     }
                     other => other,
                 };
+            }
+            // docs/spec/fields/feeds.yaml, Renewed
+            if matches!(response, Response::Renewed) {
+                let names: Vec<Name> = self.names(&row).collect();
+                self.deferred.extend(names);
             }
             self.stirred.insert(row);
         }
@@ -580,7 +598,8 @@ impl Watch {
                 let Some(
                     Follow::Asked { query, versions }
                     | Follow::Current { query, versions }
-                    | Follow::Refused { query, versions },
+                    | Follow::Refused { query, versions }
+                    | Follow::Renewed { query, versions },
                 ) = self.follows.get(row).map(|followed| &followed.follow)
                 else {
                     continue;
@@ -651,9 +670,10 @@ impl Watch {
         }
         session.store.step(Partition, |store| {
             while let Some(row) = self.stirred.first().cloned() {
+                // docs/spec/fields/feeds.yaml, Renewed; docs/spec/queries/watches.yaml, Late
                 let asked = matches!(
                     self.follows.get(&row).map(|followed| &followed.follow),
-                    Some(Follow::Asked { .. })
+                    Some(Follow::Asked { .. } | Follow::Renewed { .. })
                 );
                 if asked && !self.told.contains_key(&row) {
                     let mut stored = None;
@@ -975,19 +995,33 @@ impl Watch {
                 .insert(std::sync::Arc::clone(row), Response::Unreached);
             return Ok(false);
         }
-        let refused = Spans::open(answer, "follow answer")?.word("kind")? == "refused";
-        if refused {
-            changes
-                .follows
-                .insert(std::sync::Arc::clone(row), Response::Refused);
-            transition.refused.push(name.owned());
-        } else {
-            changes
-                .follows
-                .entry(std::sync::Arc::clone(row))
-                .or_insert(Response::Current);
+        match Spans::open(answer, "follow answer")?.word("kind")? {
+            "refused" => {
+                changes
+                    .follows
+                    .insert(std::sync::Arc::clone(row), Response::Refused);
+                transition.refused.push(name.owned());
+                Ok(false)
+            }
+            // docs/spec/fields/feeds.yaml, Renewed
+            "renew" => {
+                let response = changes
+                    .follows
+                    .entry(std::sync::Arc::clone(row))
+                    .or_insert(Response::Renewed);
+                if matches!(response, Response::Current) {
+                    *response = Response::Renewed;
+                }
+                Ok(false)
+            }
+            _ => {
+                changes
+                    .follows
+                    .entry(std::sync::Arc::clone(row))
+                    .or_insert(Response::Current);
+                Ok(true)
+            }
         }
-        Ok(!refused)
     }
 
     /// docs/spec/fields/feeds.yaml, Reasked
@@ -1154,7 +1188,7 @@ impl Watch {
                     let asks = Self::reads(name, &next, held.writer);
                     let placement = if asks.iter().any(|want| {
                         matches!(want, Want::Chunks(..))
-                            && (!self.open.contains_key(want) || self.refused(name))
+                            && (!self.open.contains_key(want) || self.spent(name))
                     }) {
                         Self::placed(store, name)?
                     } else {
@@ -1216,7 +1250,7 @@ impl Watch {
             for want in asks {
                 if let Some(open) = self.open.get(&want) {
                     if !matches!(want, Want::Chunks(..))
-                        || !self.refused(name)
+                        || !self.spent(name)
                         || placement.as_ref().and_then(|placed| placed.2.as_ref())
                             == open.grant.as_ref()
                     {
@@ -1377,7 +1411,8 @@ impl Watch {
         };
         let (Follow::Asked { query, .. }
         | Follow::Current { query, .. }
-        | Follow::Refused { query, .. }) = *follow
+        | Follow::Refused { query, .. }
+        | Follow::Renewed { query, .. }) = *follow
         else {
             return;
         };
@@ -1543,7 +1578,8 @@ impl Watch {
             Some(
                 Follow::Asked { versions: held, .. }
                 | Follow::Current { versions: held, .. }
-                | Follow::Refused { versions: held, .. },
+                | Follow::Refused { versions: held, .. }
+                | Follow::Renewed { versions: held, .. },
             ) => *held == versions,
             Some(Follow::Unasked | Follow::Ungranted { .. } | Follow::Unheld { .. }) | None => {
                 false

@@ -405,6 +405,8 @@ export default defineSchema({
         collected: v.optional(v.number()),
       }),
     ),
+    /** docs/spec/fields/feeds.yaml, Renewed */
+    at: v.optional(v.commitTs()),
   })
     .index("by_field", ["field"])
     .index("by_row", ["rowId", "field"]),

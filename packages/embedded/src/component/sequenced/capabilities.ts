@@ -6,7 +6,9 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { QueryCtx } from "../server";
 import { Stamp } from "../stamp";
 import { Secret } from "./secret";
+import type { Reads } from "../chunked/store";
 import type { Capability, Compared } from "../../../../../docs/spec/fields/disclosure.yaml";
+import type { Renewed } from "../../../../../docs/spec/fields/feeds.yaml";
 import type { Refused } from "../../../../../docs/spec/sync/reset.md";
 
 export const CAPABILITY_CODES = ["capabilityMissing", "capabilityForeign"] as const;
@@ -14,6 +16,12 @@ export type CapabilityCode = (typeof CAPABILITY_CODES)[number];
 
 /** {@link Capability} */
 type Row = { readonly table: string; readonly rowId: string; readonly name: string };
+
+/** {@link Capability}, {@link Renewed} */
+export type Bound =
+  | { readonly kind: "refused"; readonly refusal: CapabilityCode }
+  | { readonly kind: "renew" }
+  | { readonly kind: "read"; readonly upTo: bigint };
 
 export type CapabilityRefusal = {
   code: "EMBEDDED_INVALID_ARGUMENT";
@@ -63,6 +71,22 @@ export class Capabilities {
     for (let at = 0; at < expected.length; at += 1)
       difference |= expected.charCodeAt(at) ^ cap.charCodeAt(at);
     return difference === 0 ? undefined : "capabilityForeign";
+  }
+
+  /** {@link Capability}, {@link Renewed} */
+  async bound(
+    reads: Pick<Reads, "head">,
+    identity: string | undefined,
+    row: Row,
+    asked: { readonly field: string; readonly cap?: string; readonly upTo?: bigint },
+  ): Promise<Bound> {
+    const { field, cap, upTo } = asked;
+    if (cap === undefined || upTo === undefined)
+      return { kind: "refused", refusal: "capabilityMissing" };
+    const refusal = this.refusal(identity, row, upTo, cap);
+    if (refusal !== undefined) return { kind: "refused", refusal };
+    const at = (await reads.head(field))?.at;
+    return typeof at === "bigint" && at > upTo ? { kind: "renew" } : { kind: "read", upTo };
   }
 
   check(

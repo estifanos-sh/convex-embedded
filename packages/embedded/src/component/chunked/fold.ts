@@ -583,7 +583,7 @@ export class Folder {
     );
     const patch = {
       version,
-      ...(entered ? { row: version } : {}),
+      ...(entered ? { row: version, at: this.store.commit } : {}),
       digest: named ? handed : digested,
       state: state.state,
       parts: state.parts,

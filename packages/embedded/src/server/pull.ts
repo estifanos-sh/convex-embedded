@@ -26,6 +26,7 @@ import { Meter, readValidator as costValidator } from "../component/meter";
 import {
   followedValidator,
   refusedFollowValidator,
+  renewedFollowValidator,
   startedValidator,
   unstartedValidator,
 } from "./batch";
@@ -193,6 +194,7 @@ const pullReturnsValidator = () =>
               startedValidator(),
               followedValidator(),
               refusedFollowValidator(),
+              renewedFollowValidator(),
             ),
           ),
         ),

@@ -1,6 +1,7 @@
-import { CommitTsPlaceholder, type Value } from "convex/values";
+import type { CommitTsPlaceholder, Value } from "convex/values";
 
 import { IndexKey } from "../../server/key";
+import { commitTsPlaceholder } from "../../lib/commit";
 import { DocumentSize } from "../../lib/size";
 import { LIMITS } from "../../lib/limits";
 import { EmbeddedInvariantError } from "../../lib/error";
@@ -51,7 +52,6 @@ export class Draft extends ConvexReads implements Store {
   readonly #written = new Map<string, Written>();
   readonly #changes = new Map<string, Change>();
   readonly #flips: Flip[] = [];
-  readonly #commit = new CommitTsPlaceholder();
   #minted = 0;
   #documents = 0;
   #bytes = 0;
@@ -65,7 +65,7 @@ export class Draft extends ConvexReads implements Store {
   }
 
   get commit(): CommitTsPlaceholder {
-    return this.#commit;
+    return commitTsPlaceholder;
   }
 
   nonce(): string {
@@ -161,6 +161,7 @@ export class Draft extends ConvexReads implements Store {
 
   static #decode(this: void, field: unknown): Value | undefined {
     if (field === null || typeof field === "string" || typeof field === "number") return field;
+    if (field === commitTsPlaceholder) return commitTsPlaceholder;
     if (typeof field === "boolean" || typeof field === "bigint") return field;
     if (field instanceof ArrayBuffer) return field;
     if (Array.isArray(field)) {
