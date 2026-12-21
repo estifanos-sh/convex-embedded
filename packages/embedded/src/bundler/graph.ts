@@ -1,7 +1,7 @@
 import { EmbeddedDefinitionError, EmbeddedInvariantError } from "../lib/error";
 import { readFile } from "node:fs/promises";
 
-import { Lexical } from "./lexical";
+import { EVALUATION, Lexical } from "./lexical";
 import { Project } from "./project";
 import type { Resolver } from "./resolver";
 import type { Evaluated, Reached, Spelled } from "../../../../docs/spec/runtime/bundler.yaml";
@@ -55,25 +55,75 @@ export class ModuleGraph {
   }
 
   /** {@link Reached} {@link Spelled} {@link Bundled} */
-  async visit(entry: string): Promise<void> {
+  async visit(entry: string, runs: readonly string[]): Promise<void> {
     const closure = new Map<string, boolean>();
     await this.walk(entry, entry, closure, true);
-    const local = this.placements.get(entry) === "local";
-    for (const [file, own] of closure) {
-      const source = own && !Project.codegen(file) ? this.source(file) : undefined;
-      const refused =
-        source === undefined ? [] : [...source.refused, ...(local ? source.mutating : [])];
-      if (refused.length > 0)
-        throw new EmbeddedDefinitionError(
-          `device function ${this.project.relative(entry)} reaches ${this.project.relative(file)}, which uses ${refused.join(", ")} outside a replicated mutation: only the deployment answers a function handle, its audit log or a component but the embedded one and Convex Auth's getSession, so call it from a replicated mutation, which the deployment decides, or from a function the deployment runs`,
-        );
-    }
+    this.refuse(entry, runs, closure);
     this.reach.set(
       entry,
       [...closure].flatMap(([file, own]) =>
         own && !Project.codegen(file) ? this.source(file).references : [],
       ),
     );
+  }
+
+  /** {@link Bundled} */
+  private refuse(entry: string, runs: readonly string[], closure: Map<string, boolean>): void {
+    const reached = new Map<string, string>();
+    const queue: Array<[string, string, string]> = [];
+    const enter = (file: string, binding: string, run: string): void => {
+      const key = `${file}\0${binding}`;
+      if (reached.has(key)) return;
+      reached.set(key, run);
+      queue.push([file, binding, run]);
+    };
+    const exported = (file: string, name: string, run: string, seen: Set<string>): void => {
+      if (seen.has(file)) return;
+      seen.add(file);
+      const { calls, stars } = this.source(file);
+      if (name === "*") {
+        for (const binding of calls.exported.values()) enter(file, binding, run);
+        return;
+      }
+      const binding = calls.exported.get(name);
+      if (binding !== undefined) return enter(file, binding, run);
+      for (const specifier of stars) {
+        const target = this.imported(file, specifier, closure);
+        if (target !== undefined) exported(target, name, run, seen);
+      }
+    };
+    for (const run of runs) exported(entry, run, run, new Set());
+    for (const file of closure.keys()) enter(file, EVALUATION, "");
+    for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
+      const [file, binding, run] = next;
+      const { calls } = this.source(file);
+      const used = calls.uses.get(binding) ?? [];
+      if (used.length > 0 && closure.get(file) === true && !Project.codegen(file))
+        throw new EmbeddedDefinitionError(
+          `device function ${this.project.relative(entry)}${run === "" ? "" : `:${run}`} reaches ${this.project.relative(file)}, which uses ${used.join(", ")}: only the deployment answers a function handle, its audit log or a component but the embedded one and Convex Auth's getSession, so call it from a replicated mutation, which the deployment decides, or from a function the deployment runs`,
+        );
+      for (const name of [binding, ...(calls.names.get(binding) ?? [])]) {
+        const from = calls.imported.get(name);
+        if (from === undefined) {
+          if (name !== binding) enter(file, name, run);
+          continue;
+        }
+        const target = this.imported(file, from.specifier, closure);
+        if (target !== undefined) exported(target, from.name, run, new Set());
+      }
+    }
+  }
+
+  /** {@link Bundled} */
+  private imported(
+    file: string,
+    specifier: string,
+    closure: Map<string, boolean>,
+  ): string | undefined {
+    if (this.project.generated(file, specifier) || this.project.builders(file, specifier))
+      return undefined;
+    const target = this.resolver.resolve(file, specifier);
+    return target !== undefined && closure.has(target) ? target : undefined;
   }
 
   private async walk(

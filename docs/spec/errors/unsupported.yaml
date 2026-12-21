@@ -42,14 +42,15 @@ Bundled:
   rule: >-
     What a replicated query or a local function would be refused on every device (Syscalls;
     mutations/replay.yaml, Deployment) is refused before it ships where an application's own text
-    spells it: a device function whose own closure (runtime/bundler.yaml, Spelled: never a linked
-    package's or a generated file's) imports `createFunctionHandle` from `convex/server`, calls
-    convex/server's `log.audit`, or names
-    `components.<mount>` of `_generated/api` for any mount but `embedded` and
-    `auth.public.getSession`, outside a replicated mutation's builder call, fails its bundle
-    `EMBEDDED_DEFINITION` naming the function, the file and what it uses, so a function that would
-    be refused on every device never deploys; one a linked package reaches at run time is refused
-    there.
+    spells it. Such a function reaches, within its closure (runtime/bundler.yaml, Spelled), each
+    top-level binding its definition names, through an import the export it names, and so on, and
+    every module's own top-level statements; a replicated mutation's definition it never reaches,
+    since the deployment decides that run. One whose reach in its own text (never a linked package's
+    or a generated file's) imports `createFunctionHandle` from `convex/server`, calls convex/server's
+    `log.audit`, or names `components.<mount>` of `_generated/api` for any mount but `embedded` and
+    `auth.public.getSession` fails its bundle `EMBEDDED_DEFINITION` naming the function, the file and
+    what it uses, so a function that would be refused on every device never deploys; one a linked
+    package reaches at run time is refused there.
   from: [Syscalls, mutations/replay.Deployment, runtime/bundler.Spelled, principles.Typed]
 
 Devtools:

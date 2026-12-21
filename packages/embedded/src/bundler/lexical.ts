@@ -23,9 +23,7 @@ export class Lexical {
   /** {@link Spelled} */
   readonly references: ReadonlyArray<readonly string[]>;
   /** {@link Bundled} */
-  readonly refused: readonly string[];
-  /** {@link Bundled} */
-  readonly mutating: readonly string[];
+  readonly calls: CallGraph;
 
   private constructor(
     readonly source: string,
@@ -86,7 +84,7 @@ export class Lexical {
     this.star = star;
     this.stars = stars;
     this.references = references(module, program);
-    [this.refused, this.mutating] = refused(module, program);
+    this.calls = calls(module, program);
   }
 
   /** {@link Reached} */
@@ -101,7 +99,19 @@ const GENERATED_API = /(?:^|\/)_generated\/api(?:\.[cm]?[jt]s)?$/;
 /** {@link Bundled} */
 const SESSION = ["public", "getSession"];
 /** {@link Bundled} */
-const MUTATIONS = new Set(["mutation", "internalMutation"]);
+export const EVALUATION = "";
+
+/** {@link Bundled} */
+export interface CallGraph {
+  /** {@link Bundled} */
+  uses: ReadonlyMap<string, readonly string[]>;
+  /** {@link Bundled} */
+  names: ReadonlyMap<string, readonly string[]>;
+  /** {@link Bundled} */
+  exported: ReadonlyMap<string, string>;
+  /** {@link Bundled} */
+  imported: ReadonlyMap<string, { specifier: string; name: string }>;
+}
 /** {@link Spelled} */
 const TYPE_KEYS = new Set([
   "returnType",
@@ -146,14 +156,11 @@ function references(
     )
       found.push([]);
   if (roots.size === 0 && named.size === 0) return found;
-  const visit = (node: unknown): void => {
-    if (Array.isArray(node)) {
-      for (const child of node) visit(child);
-      return;
-    }
-    if (typeof node !== "object" || node === null) return;
+  const visit = (value: unknown): void => {
+    for (const node of nodes(value)) enter(node);
+  };
+  const enter = (node: object): void => {
     const type: unknown = Reflect.get(node, "type");
-    if (typeof type === "string" && TYPE_DECLARATIONS.has(type)) return;
     if (type === "Identifier") {
       const name = String(Reflect.get(node, "name"));
       if (roots.has(name) || named.has(name)) found.push([]);
@@ -180,13 +187,7 @@ function references(
       member(node);
       return;
     }
-    const keyed =
-      (type === "Property" || type === "PropertyDefinition" || type === "MethodDefinition") &&
-      Reflect.get(node, "computed") !== true;
-    for (const [key, child] of Object.entries(node)) {
-      if (TYPE_KEYS.has(key) || (keyed && key === "key")) continue;
-      visit(child);
-    }
+    visit(children(node));
   };
   // docs/spec/runtime/bundler.yaml, Spelled
   const member = (outer: object): void => {
@@ -223,16 +224,26 @@ function references(
 }
 
 /** {@link Bundled} */
-function refused(
-  { staticImports }: ParseResult["module"],
+function calls(
+  { staticExports, staticImports }: ParseResult["module"],
   program: ParseResult["program"],
-): [string[], string[]] {
+): CallGraph {
   const handles = new Set<string>();
   const logs = new Set<string>();
   const components = new Set<string>();
+  const imported = new Map<string, { specifier: string; name: string }>();
   for (const { entries, moduleRequest } of staticImports)
     for (const { importName, isType, localName } of entries) {
       if (isType) continue;
+      imported.set(localName.value, {
+        specifier: moduleRequest.value,
+        name:
+          importName.kind === "NamespaceObject"
+            ? "*"
+            : importName.kind === "Default"
+              ? "default"
+              : (importName.name ?? ""),
+      });
       if (moduleRequest.value === "convex/server" && importName.name === "createFunctionHandle")
         handles.add(localName.value);
       if (moduleRequest.value === "convex/server" && importName.name === "log")
@@ -240,49 +251,138 @@ function refused(
       if (GENERATED_API.test(moduleRequest.value) && importName.name === "components")
         components.add(localName.value);
     }
-  const found = new Set<string>();
-  const mutating = new Set<string>();
-  const visit = (node: unknown, inside: boolean): void => {
-    if (Array.isArray(node)) {
-      for (const child of node) visit(child, inside);
-      return;
-    }
-    if (typeof node !== "object" || node === null) return;
-    const type: unknown = Reflect.get(node, "type");
-    if (typeof type === "string" && TYPE_DECLARATIONS.has(type)) return;
-    const into = inside ? mutating : found;
-    if (type === "Identifier" && handles.has(String(Reflect.get(node, "name"))))
-      into.add("createFunctionHandle");
-    if (type === "MemberExpression" && Reflect.get(node, "computed") !== true) {
-      const path = chain(node);
-      if (path !== undefined && logs.has(path[0] ?? "") && path[1] === "audit") {
-        into.add("log.audit");
-        return;
-      }
-      if (path !== undefined && components.has(path[0] ?? "")) {
-        const [, mount, ...rest] = path;
-        const answered =
-          mount === "embedded" ||
-          (mount === "auth" &&
-            rest.length === SESSION.length &&
-            rest.every((segment, at) => segment === SESSION[at]));
-        if (mount !== undefined && !answered) into.add(`components.${mount}`);
-        return;
+  const exported = new Map<string, string>();
+  for (const { entries } of staticExports)
+    for (const { exportName, importName, isType, localName, moduleRequest } of entries) {
+      const name = exportName.kind === "Default" ? "default" : named(exportName);
+      if (isType || name === undefined) continue;
+      if (moduleRequest === null) {
+        exported.set(name, localName.kind === "Name" ? (localName.name ?? name) : "default");
+      } else if (importName.kind === "Name" || importName.kind === "All") {
+        const binding = `${moduleRequest.value}#${name}`;
+        imported.set(binding, {
+          specifier: moduleRequest.value,
+          name: importName.kind === "All" ? "*" : (importName.name ?? name),
+        });
+        exported.set(name, binding);
       }
     }
-    const builder =
-      type === "CallExpression" ? chain(Object(Reflect.get(node, "callee")))?.at(-1) : undefined;
-    const within = inside || (builder !== undefined && MUTATIONS.has(builder));
-    const keyed =
-      (type === "Property" || type === "PropertyDefinition" || type === "MethodDefinition") &&
-      Reflect.get(node, "computed") !== true;
-    for (const [key, child] of Object.entries(node)) {
-      if (TYPE_KEYS.has(key) || (keyed && key === "key")) continue;
-      visit(child, within);
+  const declared: Array<[string[], unknown]> = [];
+  const evaluated: unknown[] = [];
+  for (const statement of program.body) {
+    const type: unknown = Reflect.get(statement, "type");
+    const declaration: unknown =
+      type === "ExportNamedDeclaration" || type === "ExportDefaultDeclaration"
+        ? Reflect.get(statement, "declaration")
+        : statement;
+    if (typeof declaration !== "object" || declaration === null) continue;
+    const kind: unknown = Reflect.get(declaration, "type");
+    if (typeof kind === "string" && TYPE_DECLARATIONS.has(kind)) continue;
+    const id = identifier(Reflect.get(declaration, "id"));
+    if (kind === "VariableDeclaration") {
+      const declarators: unknown = Reflect.get(declaration, "declarations");
+      for (const declarator of Array.isArray(declarators) ? declarators : [])
+        declared.push([bound(Reflect.get(Object(declarator), "id")), declarator]);
+    } else if (type === "ExportDefaultDeclaration")
+      declared.push([id === undefined ? ["default"] : ["default", id], declaration]);
+    else if ((kind === "FunctionDeclaration" || kind === "ClassDeclaration") && id !== undefined)
+      declared.push([[id], declaration]);
+    else evaluated.push(declaration);
+  }
+  const known = new Set([...imported.keys(), ...declared.flatMap(([names]) => names)]);
+  const uses = new Map<string, string[]>();
+  const names = new Map<string, string[]>();
+  const walk = (bindings: readonly string[], root: unknown): void => {
+    const used = new Set<string>();
+    const reached = new Set<string>();
+    const visit = (value: unknown): void => {
+      for (const node of nodes(value)) {
+        const name = identifier(node);
+        if (Reflect.get(node, "type") === "Identifier" && name !== undefined) {
+          if (handles.has(name)) used.add("createFunctionHandle");
+          if (known.has(name)) reached.add(name);
+          continue;
+        }
+        const path =
+          Reflect.get(node, "type") === "MemberExpression" && Reflect.get(node, "computed") !== true
+            ? chain(node)
+            : undefined;
+        const uses = path === undefined ? undefined : deployed(path, logs, components);
+        if (uses !== undefined) {
+          for (const use of uses) used.add(use);
+          continue;
+        }
+        visit(path === undefined ? children(node) : Reflect.get(node, "object"));
+      }
+    };
+    visit(root);
+    for (const binding of bindings) {
+      uses.set(binding, [...(uses.get(binding) ?? []), ...used].sort());
+      names.set(binding, [...(names.get(binding) ?? []), ...reached]);
     }
   };
-  visit(program, false);
-  return [[...found].sort(), [...mutating].sort()];
+  for (const [bindings, root] of declared) walk(bindings, root);
+  walk([EVALUATION], evaluated);
+  return { exported, imported, names, uses };
+}
+
+/** {@link Bundled} */
+function deployed(
+  path: readonly string[],
+  logs: ReadonlySet<string>,
+  components: ReadonlySet<string>,
+): readonly string[] | undefined {
+  const [root, mount, ...rest] = path;
+  if (logs.has(root ?? "") && mount === "audit") return ["log.audit"];
+  if (!components.has(root ?? "")) return undefined;
+  const answered =
+    mount === undefined ||
+    mount === "embedded" ||
+    (mount === "auth" &&
+      rest.length === SESSION.length &&
+      rest.every((segment, at) => segment === SESSION[at]));
+  return answered ? [] : [`components.${mount}`];
+}
+
+/** {@link Spelled} */
+function nodes(value: unknown): object[] {
+  if (Array.isArray(value)) return value.flatMap(nodes);
+  if (typeof value !== "object" || value === null) return [];
+  const type: unknown = Reflect.get(value, "type");
+  return typeof type === "string" && TYPE_DECLARATIONS.has(type) ? [] : [value];
+}
+
+/** {@link Spelled} */
+function children(node: object): unknown[] {
+  const type: unknown = Reflect.get(node, "type");
+  const keyed =
+    (type === "Property" || type === "PropertyDefinition" || type === "MethodDefinition") &&
+    Reflect.get(node, "computed") !== true;
+  return Object.entries(node).flatMap(([key, child]) =>
+    TYPE_KEYS.has(key) || (keyed && key === "key") ? [] : [child],
+  );
+}
+
+/** {@link Bundled} */
+function bound(pattern: unknown): string[] {
+  if (typeof pattern !== "object" || pattern === null) return [];
+  const type: unknown = Reflect.get(pattern, "type");
+  if (type === "Identifier") return [String(Reflect.get(pattern, "name"))];
+  if (type === "AssignmentPattern") return bound(Reflect.get(pattern, "left"));
+  if (type === "RestElement") return bound(Reflect.get(pattern, "argument"));
+  if (type === "ArrayPattern") {
+    const elements: unknown = Reflect.get(pattern, "elements");
+    return (Array.isArray(elements) ? elements : []).flatMap(bound);
+  }
+  if (type === "ObjectPattern") {
+    const properties: unknown = Reflect.get(pattern, "properties");
+    return (Array.isArray(properties) ? properties : []).flatMap((property: unknown) =>
+      Reflect.get(Object(property), "type") === "RestElement"
+        ? bound(property)
+        : bound(Reflect.get(Object(property), "value")),
+    );
+  }
+  return [];
 }
 
 /** {@link Bundled} */

@@ -233,11 +233,17 @@ export class Bundle {
       if (placement !== undefined) graph.place(file, placement);
     }
 
-    const entrypoints = [
-      ...Object.values(modules),
-      ...Object.values(localModules).map((module) => module.file),
-    ];
-    for (const file of entrypoints) await graph.visit(file);
+    for (const [moduleId, file] of Object.entries(modules))
+      await graph.visit(
+        file,
+        Object.entries(manifest[moduleId] ?? {}).flatMap(([name, registration]) =>
+          registration.kind === "mutation" ? [] : [name],
+        ),
+      );
+    for (const { file } of Object.values(localModules)) {
+      const source = graph.source(file);
+      await graph.visit(file, source.default ? [...source.exports, "default"] : source.exports);
+    }
 
     return new Bundle(project, graph, { localModules, manifest, modules, node });
   }
