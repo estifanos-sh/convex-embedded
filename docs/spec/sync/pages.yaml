@@ -623,7 +623,8 @@ Reduced:
     an open's or re-run's every withheld row, as one text of its table and id, and its members too.
     An open names no fingerprint and answers none, so its runs hash no row. So each row is hashed
     at most once and tested for disclosure once, where it was read, and the read seals each
-    capability as it builds the answer, one keyed seal a field under the key its crossing read
+    capability as it builds the answer, a keyed seal begun once a row over its identity and row
+    and finished for each field, under the key its crossing read
     (fields/disclosure.yaml, Capability), for the identity of the run (Caller): the session the
     handler's own `getSession` answered in the same transaction, read by the read itself only where
     the handler read none. A value the run returns that is no Convex value is refused as Convex's

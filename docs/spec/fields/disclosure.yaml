@@ -22,9 +22,14 @@ Lazy:
 Capability:
   rule: >-
     A page discloses `{field, cap, upTo}` for each field of a row it returns (Returned;
-    sync/pages.yaml, Unreturned): `cap(I, F, upTo)` is the deployment's keyed seal of identity, field
-    and the page run's snapshot, under a key derived from its secret that the page read already
-    holds (sync/pages.yaml, Sealed), never because the run read or returned the field on another row. A
+    sync/pages.yaml, Unreturned): `cap(I, F, upTo)` is the deployment's keyed seal of identity, the
+    field (its row's table and hosted id, fields/lineage.yaml, FieldRef, and its name) and the page
+    run's snapshot, under a key derived from its secret that the page read already holds
+    (sync/pages.yaml, Sealed), never because the run read or returned the field on another row. A
+    seal names the field, not its row: a field's bound moves alone (fields/log.yaml, Seeded) and an
+    absent field is disclosed by no page (Absent), so a row's seal would pass a field the row
+    never disclosed at that bound. A request naming a field names its row and name, against which
+    its capability is checked. A
     page's tail answers only rows at or below its run's snapshot, read only for a row the run returned
     (fields/feeds.yaml, Tail), so losing access stops what a device can read at
     the last page it was given: it reads no later row, and no capability is refused for age, a stale
@@ -129,6 +134,6 @@ Behind:
 Compared:
   rule: >-
     A capability a request names is compared with the one the deployment would issue for its
-    identity, field and snapshot at a cost that does not depend on how many leading characters
+    identity, field and bound at a cost that does not depend on how many leading characters
     match, so no refusal tells a forger how near a guess came.
   from: [Capability, principles.Authorization]
