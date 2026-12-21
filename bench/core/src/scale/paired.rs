@@ -135,7 +135,8 @@ struct Peer {
     reach: String,
     /// Every failure the core traced to its host.
     traces: Vec<String>,
-    /// The token the host answers the core's auth with.
+    /// The token the host answers the core's auth with; none while it is empty, as a host whose
+    /// source is signed out answers none.
     token: String,
     /// The routes the device's rooms report: none once no room seats it.
     rooms: usize,
@@ -525,7 +526,7 @@ impl World {
                     }
                     inputs.push(CoreInput::Token {
                         op,
-                        token: Some(peer.token.clone()),
+                        token: (!peer.token.is_empty()).then(|| peer.token.clone()),
                         failure: None,
                     });
                 }

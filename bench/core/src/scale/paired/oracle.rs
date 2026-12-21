@@ -3049,8 +3049,10 @@ impl Rooms {
             }
             Act::Signout { at } => {
                 self.keychains[at] = Keychain::Read;
+                let mut held = String::new();
                 for source in [false, true] {
                     let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                    std::mem::swap(&mut peer.token, &mut held);
                     let call = peer.driven.next_call();
                     let provider = peer.provider;
                     peer.driven.drive(vec![CoreInput::Auth {
