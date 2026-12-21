@@ -1188,7 +1188,9 @@ Borne:
     (fields/sealed.yaml, Looked). Signing in, which any user can, roots nothing keyless. A
     peer's carried copy of a record holds no root, so a peer roots no row; when the record's own
     author pushes it afterwards and a receipt of that copy answers it, the component appends the
-    roots that push carries, checked as its replay checks them, while no root names their rows. A
+    roots that push carries, checked as its replay checks them, while no root names their rows, and
+    only where the receipt answering it is that record's own, committed, and holds among its inserts
+    the membership each keyless root it carries names. A
     record its own push committed, whose answer a closed socket lost, goes again with its roots
     (sync/push.yaml, Lost) and is answered from its receipt: the component appends none of the
     roots it already holds, which that commit appended, so the resend never fails on them.

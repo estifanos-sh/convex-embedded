@@ -280,6 +280,8 @@ export class Replay {
       [App.TABLE, App.NUMBER],
       [App.BLOCKS, App.BLOCKS_NUMBER],
       [App.PARENTS, App.PARENTS_NUMBER],
+      [App.ROOMS, App.ROOMS_NUMBER],
+      [App.SEATS, App.SEATS_NUMBER],
     ]),
     this.#app.indexes,
   );
@@ -704,11 +706,17 @@ export class Replay {
             return entry.buffer;
           };
           const append = async (
-            op: Op,
+            op: Op | readonly Op[],
             anchor?: Anchor,
           ): Promise<{ root?: string; code?: unknown; message?: unknown; data?: string }> =>
             await this.#registry
-              .mutation(App.APPEND, { entries: [await sign(op, anchor)], wraps: [], senders: [] })
+              .mutation(App.APPEND, {
+                entries: await Promise.all(
+                  (Array.isArray(op) ? op : [op]).map(async (each) => await sign(each, anchor)),
+                ),
+                wraps: [],
+                senders: [],
+              })
               .then(
                 (head) => ({ root: valueText(valueField(Registry.value(head), "root")) }),
                 (error: unknown) => {
@@ -758,9 +766,9 @@ export class Replay {
             await ctx.app.delete(App.PARENTS, gone);
             return gone;
           });
-          const keyless = (named: string): Op => ({
+          const keyless = (named: string, table: string = App.PARENTS): Op => ({
             op: "root",
-            name: { kind: "row", table: App.PARENTS, row: named, keyed: false },
+            name: { kind: "row", table, row: named, keyed: false },
             member,
           });
           for (const [caller, identity] of [
@@ -797,11 +805,22 @@ export class Replay {
             issuer: "oracle",
           };
           // A record's receipt answers its resend, whose roots go only where every one names a
-          // lineage: a hosted id of no row and an alias alike, a self-named row's taken.
-          const plain = await this.#store.write(
-            async (ctx) => await ctx.app.insert(App.PARENTS, { key: "plain", n: 0 }),
-          );
-          const resend = async (roots?: readonly Op[]): Promise<string> =>
+          // lineage, and only once the receipt of that very record, committed, answers it: a
+          // hosted id of no row and an alias alike, a self-named row's taken; another record's
+          // receipt, a refused one and a membership the record did not insert take none.
+          const keyrooted = (table: string, named: string): boolean =>
+            this.#store.docs("keyrings").some((doc) => doc.table === table && doc.row === named);
+          const send = async (
+            record: {
+              c: number;
+              n: string;
+              a: Record<string, Value>;
+              s?: string;
+              i?: string;
+              replayed?: true;
+            },
+            roots?: readonly Op[],
+          ): Promise<string> =>
             await this.#registry
               .mutation(App.PUSH, {
                 request: {
@@ -811,14 +830,16 @@ export class Replay {
                   ...(roots === undefined
                     ? { partition: Partition.encode(principal) }
                     : { acked: 0 }),
+                  ...(record.replayed === undefined ? {} : { replayed: record.replayed }),
                   record: {
-                    n: "notes:parent",
-                    a: { key: "resent" },
-                    c: 0,
-                    k: 0,
-                    s: "0".repeat(32),
-                    t: EPOCH,
+                    n: `notes:${record.n}`,
+                    a: record.a,
+                    c: record.c,
+                    k: record.c,
+                    s: record.s ?? "0".repeat(32),
+                    t: EPOCH + record.c,
                     p: new ArrayBuffer(8),
+                    ...(record.i === undefined ? {} : { i: record.i, m: 1 }),
                     ...(roots === undefined
                       ? {}
                       : {
@@ -837,18 +858,59 @@ export class Replay {
                 (answer) => JSON.stringify(valueField(Registry.value(answer), "answers"), int64s),
                 (error: unknown) => `threw ${message(error)}`,
               );
-          const first = await resend();
-          const [gone, aliasing] = [await resend([row(missing)]), await resend([row(hosted)])];
+          const resent = { c: 0, n: "parent", a: { key: "resent" } };
+          const first = await send(resent);
+          const [gone, aliasing] = [
+            await send(resent, [row(missing)]),
+            await send(resent, [row(hosted)]),
+          ];
           if (gone !== aliasing)
             this.#fail(
               "refused",
               `a resend whose root names no row answered ${gone}, one naming a row by its hosted id ${aliasing} (first ${first})`,
             );
-          const taken = await resend([row(plain)]);
-          if (!this.#store.docs("keyrings").some((doc) => doc.row === plain))
+          const [plain, other] = await this.#store.write(async (ctx) => [
+            await ctx.app.insert(App.PARENTS, { key: "plain", n: 0 }),
+            await ctx.app.insert(App.PARENTS, { key: "other", n: 0 }),
+          ]);
+          await send({ c: 1, n: "forge", a: {} });
+          for (const [what, record] of [
+            ["another record's", { ...resent, a: { key: "other" } }],
+            ["a taken counter's", { ...resent, s: "1".repeat(32) }],
+            ["a refused record's", { c: 1, n: "forge", a: {} }],
+          ] as const) {
+            const answered = await send(record, [row(other)]);
+            if (keyrooted(App.PARENTS, other))
+              return this.#fail("refused", `${what} receipt rooted ${other}: ${answered}`);
+          }
+          const taken = await send(resent, [row(plain)]);
+          if (!keyrooted(App.PARENTS, plain))
             this.#fail(
               "refused",
-              `a resend's root naming self-named row ${plain} was not taken: ${taken} (keyrings ${JSON.stringify(this.#store.docs("keyrings"), int64s).slice(0, 600)})`,
+              `a resend's root naming self-named row ${plain} was not taken: ${taken}`,
+            );
+          const joined = Minted.text(
+            App.SEATS,
+            Uint8Array.of(0xe2, 0xe2, 0xe2, 0xe2, ...new Array(11).fill(0), 3),
+          );
+          const room = await this.#store.write(
+            async (ctx) => await ctx.app.insert(App.ROOMS, { kind: "shared" }),
+          );
+          const seat = { c: 2, n: "seat", a: { room, user: principal }, i: joined };
+          await send(seat);
+          const forged = await send({ ...resent, i: joined, replayed: true }, [
+            keyless(room, App.ROOMS),
+          ]);
+          if (keyrooted(App.ROOMS, room))
+            return this.#fail(
+              "refused",
+              `a resend claiming membership ${joined}, which another record inserted, rooted ${room}: ${forged}`,
+            );
+          const reseated = await send(seat, [keyless(room, App.ROOMS)]);
+          if (!keyrooted(App.ROOMS, room))
+            this.#fail(
+              "refused",
+              `a resend of the record that seated its caller in ${room} did not root it: ${reseated}`,
             );
           const rooted = await append(row(lineage), anchor);
           if (rooted.root === undefined)
@@ -873,6 +935,72 @@ export class Replay {
               "refused",
               `a lookup of plain row ${hosted}, whose keyring seats its caller under ${lineage}, answered ${JSON.stringify(seated ?? null)}`,
             );
+          // A root stating it succeeds a root of its row, the newest, an older one, or one of
+          // another row, tells a caller its row's keyring seats nothing of which.
+          const stale = "b".repeat(64);
+          await this.#store.write(
+            async (ctx) =>
+              await ctx.db.insert("keyrings", {
+                root: stale,
+                table: App.PARENTS,
+                row: lineage,
+                members: 1,
+                head: stale,
+                length: 1,
+                generations: 0,
+                status: { kind: "reaped" },
+              }),
+          );
+          const bob = "oracle|bob";
+          this.#registry.identity = { tokenIdentifier: bob, subject: "bob", issuer: "oracle" };
+          const bobs = await append({
+            op: "root",
+            name: { kind: "account", user: bob },
+            member: { kind: "device", key: signer },
+          });
+          const own = bobs.root === undefined ? undefined : Hex.decode(bobs.root);
+          if (own === undefined) return this.#fail("refused", `bob's account root ${bobs.data}`);
+          const theirs = {
+            member: { kind: "account" as const, key: own },
+            anchor: { length: 1, tip: own },
+          };
+          const unseated = await append(
+            {
+              op: "root",
+              name: { kind: "row", table: App.PARENTS, row: hosted, keyed: true },
+              member: theirs.member,
+            },
+            theirs.anchor,
+          );
+          const others = this.#store
+            .docs("keyrings")
+            .flatMap((doc) =>
+              doc.row === plain && typeof doc.root === "string" ? [doc.root] : [],
+            );
+          for (const succeeded of [rooted.root, stale, ...others]) {
+            const at = Hex.decode(succeeded) ?? new Uint8Array(32);
+            const answered = await append(
+              [
+                {
+                  op: "root",
+                  name: { kind: "row", table: App.PARENTS, row: lineage, keyed: true },
+                  member: theirs.member,
+                },
+                { op: "succeeds", root: at, length: 1, tip: at, successions: 1, generations: 0 },
+              ],
+              theirs.anchor,
+            );
+            if (answered.root !== undefined || answered.data !== unseated.data)
+              this.#fail(
+                "refused",
+                `a non-member's root of ${lineage} succeeding ${succeeded} answered ${answered.root ?? answered.data}, an unauthorized root ${unseated.data}`,
+              );
+          }
+          this.#registry.identity = {
+            tokenIdentifier: principal,
+            subject: "alice",
+            issuer: "oracle",
+          };
           const moved = Minted.text(App.PARENTS, new Uint8Array(16).fill(8));
           const named = "k57moved0000000000000000000000000";
           const entry = await sign(

@@ -381,12 +381,25 @@ export class Replicas {
   /** {@link Resend} {@link Counter} {@link Clock} */
   answer(): Answered | undefined {
     if (this.unbound) return Replicas.unbound();
-    const readyThrough = this.row?.readyThrough ?? -1;
+    return Replicas.#answered(
+      Outcome.admit({ kind: "pushed" }, this.#admitted),
+      this.row?.readyThrough ?? -1,
+      this.row?.clock ?? 0,
+      this.claimed.keyed,
+    );
+  }
+
+  /** {@link Resend} */
+  get receipted(): Receipt | undefined {
+    const admit = this.unbound ? undefined : this.#admitted;
+    return admit?.kind === "receipted" ? admit.receipt : undefined;
+  }
+
+  get #admitted(): Admit<Receipt> {
     const { envelope, clock, rows, replayed } = this.claimed;
-    const held = this.row?.clock ?? 0;
-    const admit = Replicas.#admit(
+    return Replicas.#admit(
       envelope.mutationId,
-      readyThrough,
+      this.row?.readyThrough ?? -1,
       this.receipt,
       (receipt) =>
         Hex.encode(new Uint8Array(receipt.seed)) !== Hex.encode(new Uint8Array(envelope.randomSeed))
@@ -395,15 +408,9 @@ export class Replicas {
             ? "receipted"
             : "other",
       {
-        behind: clock < held,
+        behind: clock < (this.row?.clock ?? 0),
         sealed: this.row?.sealed === true,
       },
-    );
-    return Replicas.#answered(
-      Outcome.admit({ kind: "pushed" }, admit),
-      readyThrough,
-      held,
-      this.claimed.keyed,
     );
   }
 

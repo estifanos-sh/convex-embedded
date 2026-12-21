@@ -181,18 +181,25 @@ export class Call {
       ],
       "",
     );
-    const admitted = new Set<string>();
+    const joins = new Map<string, string[]>();
     for (const { table, localId } of minted) {
       const readers = installation.memberships.get(table);
       const id = ctx.db.normalizeId(table, lineages.spelled(localId) ?? localId);
       if (readers === undefined || id === null) continue;
       const row = await ctx.db.get(id);
       const audience = row?.[readers.audience];
-      if (row?.[readers.field] === principal.name && typeof audience === "string")
-        admitted.add(`${readers.table}\u0000${audience}`);
+      if (row?.[readers.field] !== principal.name || typeof audience !== "string") continue;
+      const key = `${readers.table}\u0000${audience}`;
+      joins.set(key, [...(joins.get(key) ?? []), id]);
     }
-    for (const op of roots) {
-      if (op?.op !== "root") continue;
+    const carried: NonNullable<Crossed["resent"]> = [];
+    for (const [at, op] of roots.entries()) {
+      const call = resent[at];
+      if (call === undefined) return undefined;
+      if (op?.op !== "root") {
+        carried.push(call);
+        continue;
+      }
       if (op.name.kind !== "row") return undefined;
       const { table, row, keyed } = op.name;
       const id = ctx.db.normalizeId(table, lineages.spelled(row) ?? row);
@@ -200,17 +207,22 @@ export class Call {
       if (id === null || stands === null) return undefined;
       const rooted = await ctx.runQuery(installation.component.keyrings.rooted, { table, row });
       if (rooted !== "unrooted") return undefined;
+      if (keyed) {
+        carried.push(call);
+        continue;
+      }
       const placed = installation.placements.keyed[table];
+      const joined = joins.get(`${table}\u0000${id}`);
       if (
-        !keyed &&
-        (placed === undefined ||
-          stands[placed.field] === undefined ||
-          stands[placed.field] === placed.keyed ||
-          !admitted.has(`${table}\u0000${id}`))
+        placed === undefined ||
+        stands[placed.field] === undefined ||
+        stands[placed.field] === placed.keyed ||
+        joined === undefined
       )
         return undefined;
+      carried.push({ ...call, joins: joined });
     }
-    return resent;
+    return carried;
   }
 
   /** {@link FieldRef}, {@link Shared} */

@@ -218,6 +218,12 @@ const schema = defineEmbeddedSchema({
     ref: v.optional(v.string()),
     under: v.optional(v.string()),
   }).index("by_key", ["key"]),
+  /** docs/spec/sync/keys.yaml, Borne: an audience row, keyless while `kind` is shared. */
+  rooms: replicatedTable({
+    kind: e.keyed(v.union(v.literal("shared"), v.literal("private")), "private"),
+  }),
+  /** docs/spec/sync/keys.yaml, Borne: a membership of a room, naming its member. */
+  seats: replicatedTable({ room: v.id("rooms"), user: e.readers("room") }),
 });
 
 const MODULE = "notes";
@@ -274,6 +280,7 @@ const NAMES = [
   "save",
   "restore",
   "keep",
+  "seat",
 ] as const;
 const QUERIES: ReadonlySet<string> = new Set([
   "listed",
@@ -844,6 +851,10 @@ const notes = {
     args: { key: v.string() },
     handler: async (ctx, { key }) => await ctx.db.insert("parents", { key, n: 0 }),
   }),
+  seat: replicated.mutation({
+    args: { room: v.id("rooms"), user: v.string() },
+    handler: async (ctx, { room, user }) => await ctx.db.insert("seats", { room, user }),
+  }),
   rank: replicated.mutation({
     args: { key: v.string(), n: v.number() },
     handler: async (ctx, { key, n }) => {
@@ -1023,6 +1034,10 @@ export class App {
   /** The table of the `child` shape, which no collaborative field names. */
   static readonly PARENTS = "parents";
   static readonly PARENTS_NUMBER = 10_103;
+  static readonly ROOMS = "rooms";
+  static readonly ROOMS_NUMBER = 10_104;
+  static readonly SEATS = "seats";
+  static readonly SEATS_NUMBER = 10_105;
   static readonly PUSH = "embedded:push";
   /** The module of plain Convex's controls of `notes:echoed` and `notes:echo`. */
   static readonly PLAIN = "plain";

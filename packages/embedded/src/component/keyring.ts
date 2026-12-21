@@ -112,6 +112,8 @@ export const appendValidator = () =>
     principal: v.string(),
     /** docs/spec/sync/keys.yaml, Borne */
     unlineaged: v.optional(v.literal(true)),
+    /** docs/spec/sync/keys.yaml, Borne */
+    joins: v.optional(v.array(v.string())),
     ...appendedValidator().fields,
   });
 export const headValidator = () =>
@@ -194,7 +196,7 @@ const HANDLE_DIGITS = 16;
 const SENDER_DIGITS = 32;
 const SENDER_ID = /^[0-9a-f]{32}$/;
 /** docs/spec/sync/keys.yaml, Borne */
-const UNROOTED = "a root its row does not take from this call";
+const DENIED = "a keyring call its caller may not make";
 /** {@link Strict} */
 export const SIGNED_ENTRY = new TextEncoder().encode("convex-embedded/seal/signed-entry\0");
 /** {@link Invited} */
@@ -662,7 +664,7 @@ export class Keyrings {
   /** {@link Invited} */
   async #audience(root: string | undefined): Promise<Head> {
     const head = root === undefined ? null : await this.#head(root);
-    if (head === null || head.user !== undefined) throw refused(`no audience ${root ?? "named"}`);
+    if (head === null || head.user !== undefined) throw refused(DENIED);
     return head;
   }
 
@@ -1031,8 +1033,7 @@ export class Keyrings {
     keys: readonly string[],
   ): Promise<Array<{ key: string; relay?: string }>> {
     const { head, seat } = await this.#admitted(principal, root);
-    if (head.user !== undefined || seat !== "member")
-      throw refused(`keyring ${root} is no audience naming the caller a member`);
+    if (head.user !== undefined || seat !== "member") throw refused(DENIED);
     const named = new Named(this.ctx, head._id, false);
     const homes: Array<{ key: string; relay?: string }> = [];
     for (const key of new Set(keys)) {
@@ -1113,42 +1114,40 @@ export class Keyrings {
     const root = digest;
     if (call.root !== undefined && call.root !== root)
       throw refused(`a root that is not ${call.root}`);
-    if ((await this.#head(root)) !== null) throw refused(`keyring ${root} exists`);
     const { name, member } = op;
     let succeeds: string | undefined;
     if (name.kind === "account") {
-      if (name.user !== call.principal) throw refused("an account root naming another user");
+      if (name.user !== call.principal) throw refused(DENIED);
     } else {
       if (member.kind !== "account" || !(await this.#owns(call.principal, Hex.encode(member.key))))
-        throw refused("an audience root naming no account of the caller");
+        throw refused(DENIED);
       // docs/spec/sync/keys.yaml, Borne; docs/spec/fields/sealed.yaml, Looked
       if (
         (!name.keyed && !borne) ||
         call.unlineaged === true ||
         (!name.keyed && (await this.rooted(name.table, name.row)) !== "unrooted")
       )
-        throw refused(UNROOTED);
+        throw refused(DENIED);
       const newest = await this.#newest(name.table, name.row);
       if (newest !== null) {
         const second = call.entries[1];
         const op = second === undefined ? undefined : Keyrings.#entry(second).entry.body.op;
-        if (op?.op !== "succeeds") throw refused(UNROOTED);
+        if (op?.op !== "succeeds" || !(await this.#joined(call.principal, newest)))
+          throw refused(DENIED);
         const named = Hex.encode(op.root);
         if (named !== newest.root) {
           const other = await this.#head(named);
-          if (other?.table !== name.table || other.row !== name.row)
-            throw refused(`a successor of ${named}, which names another row`);
+          if (other?.table !== name.table || other.row !== name.row) throw refused(DENIED);
           return newest;
         }
-        if (!(await this.#joined(call.principal, newest)))
-          throw refused(`keyring ${newest.root} does not name the caller a member`);
         await this.#succeeds(newest, op);
         succeeds = newest.root;
       } else if (call.entries[1] !== undefined) {
         const op = Keyrings.#entry(call.entries[1]).entry.body.op;
-        if (op.op === "succeeds") throw refused(UNROOTED);
+        if (op.op === "succeeds") throw refused(DENIED);
       }
     }
+    if ((await this.#head(root)) !== null) throw refused(`keyring ${root} exists`);
     const id = await ctx.db.insert("keyrings", {
       root,
       ...(name.kind === "account"
@@ -1279,9 +1278,8 @@ export class Keyrings {
     root: string | undefined,
   ): Promise<{ head: Head; seat: Seat }> {
     const head = root === undefined ? null : await this.#head(root);
-    if (head === null) throw refused(`no keyring ${root ?? "named"}`);
-    const seat = await this.#seat(principal, head);
-    if (seat === undefined) throw refused(`keyring ${head.root} does not name the caller a member`);
+    const seat = head === null ? undefined : await this.#seat(principal, head);
+    if (head === null || seat === undefined) throw refused(DENIED);
     return { head, seat };
   }
 
@@ -1323,13 +1321,12 @@ export class Keyrings {
   /** {@link Appended} */
   async #through(principal: string, via: string): Promise<Head> {
     const head = await this.#head(via);
-    if (head === null) throw refused(`no keyring ${via}`);
-    const named = new Named(this.ctx, head._id, false);
     if (
-      (await this.#seat(principal, head)) === undefined &&
-      (await this.#removal(principal, head, named)) === undefined
+      head === null ||
+      ((await this.#seat(principal, head)) === undefined &&
+        (await this.#removal(principal, head, new Named(this.ctx, head._id, false))) === undefined)
     )
-      throw refused(`keyring ${head.root} does not name the caller a member`);
+      throw refused(DENIED);
     return head;
   }
 
@@ -1361,10 +1358,9 @@ export class Keyrings {
   async #departed(principal: string, head: Head, { from, count }: { from: number; count: number }) {
     const named = new Named(this.ctx, head._id, false);
     const removal = await this.#removal(principal, head, named);
-    const message = `keyring ${head.root} does not name the caller a member`;
-    if (removal === undefined) return refused(message);
+    if (removal === undefined) return refused(DENIED);
     const entries = await this.#page(head, named, { from, count }, removal + 1);
-    return removedRefused(message, { length: removal + 1, entries });
+    return removedRefused(DENIED, { length: removal + 1, entries });
   }
 
   /** {@link Appended} */

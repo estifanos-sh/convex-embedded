@@ -15,6 +15,7 @@ import { Embedded } from "../schema/embedded";
 import { type Id, type MutationCtx, type QueryCtx } from "./server";
 import { Keyrings } from "./keyring";
 import { Secret } from "./sequenced/secret";
+import { Taken } from "./sequenced/taken";
 import { Pass } from "./pass";
 import { Heads } from "./chunked/heads";
 import type { Prepared } from "./chunked/push";
@@ -919,11 +920,17 @@ export class Cross {
 
   /** {@link Resend}, {@link Born} */
   async #resent(pushed: Sent, roots: NonNullable<Entry["resent"]>): Promise<void> {
-    const told = (await this.#admissions.next(await this.#claimed(pushed))).answer();
+    const replicas = await this.#admissions.next(await this.#claimed(pushed));
+    const told = replicas.answer();
     if (told === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "a resent record its admission row admits to run");
     this.#answer({ ...told, rows: [] });
     // docs/spec/sync/keys.yaml, Borne
+    const receipt = replicas.receipted;
+    if (receipt === undefined || receipt.error !== undefined) return;
+    const inserted = new Set(Taken.decode(receipt.effects?.inserts ?? ""));
+    if (roots.some(({ joins }) => joins !== undefined && !joins.some((id) => inserted.has(id))))
+      return;
     const keyrings = new Keyrings(this.ctx);
     for (const root of await keyrings.unfiled(roots)) await keyrings.append(this.ctx, root, true);
   }
