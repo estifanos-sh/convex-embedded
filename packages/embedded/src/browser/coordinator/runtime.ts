@@ -217,7 +217,7 @@ export class Coordinator {
       id: this.workerId,
       observed: false,
       post: (response) => this.answer(response),
-      remoteConfigured: init.remote !== undefined,
+      remote: init.remote,
       landing: new Map(),
       framing: new Map(),
       watches: new Map(),
@@ -733,7 +733,6 @@ export class Coordinator {
       this.control?.send({ op: "lead", term });
       // docs/spec/sync/upgrade.yaml, Tabs
       this.post({ frame: { protocol: "current" }, op: "connection" });
-      if (this.init.remote !== undefined) current.ensureRemote(this.init.remote);
       await current.attach(this.runner, this.carry(), {
         carries: true,
         held: this.held,

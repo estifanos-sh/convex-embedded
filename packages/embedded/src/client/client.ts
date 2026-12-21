@@ -434,10 +434,11 @@ export class EmbeddedClient implements QuerySource {
 
   private async start(): Promise<void> {
     if (this.ended) throw new EmbeddedClosedError();
-    if (this.opened) {
-      await this.started;
-      return;
-    }
+    await (this.launched ?? this.begin());
+  }
+
+  /** {@link Opened} */
+  private begin(): Promise<ClientState> {
     const started = Promise.resolve().then(() => {
       if (this.ended) throw new EmbeddedClosedError();
       return this.launch();
@@ -452,7 +453,7 @@ export class EmbeddedClient implements QuerySource {
       (state) => this.apply(this.readyFrame(state)),
       (error) => this.failLocalStart(error),
     );
-    await started;
+    return started;
   }
 
   private get ended(): boolean {
@@ -693,7 +694,7 @@ export class EmbeddedClient implements QuerySource {
     publish: (value: unknown, error: unknown, transition: Transition | undefined) => void,
   ): Promise<StopOnUpdate> {
     this.ensureNotClosed();
-    if (!this.opened) this.start().catch(() => undefined);
+    if (!this.opened) void this.begin();
     this.watches.add(watch);
     return this.current().then(
       async ({ runner }) => {
@@ -945,7 +946,7 @@ export class EmbeddedClient implements QuerySource {
   /** {@link Surface} {@link Opened} */
   private async runner(): Promise<Runner> {
     this.ensureNotClosed();
-    if (!this.opened) this.start().catch(() => undefined);
+    if (!this.opened) void this.begin();
     const { runner } = await this.current();
     await this.installing;
     return runner;
@@ -956,7 +957,7 @@ export class EmbeddedClient implements QuerySource {
     this.ensureNotClosed();
     const { runner } = this.settings;
     if (runner === undefined) return undefined;
-    if (!this.opened) this.start().catch(() => undefined);
+    if (!this.opened) void this.begin();
     else if (runner.held === true) this.revive();
     return runner;
   }
@@ -1003,7 +1004,7 @@ export class EmbeddedClient implements QuerySource {
     this.held = undefined;
     const { runner } = this.settings;
     const opened = this.opened;
-    if (!opened) this.start().catch(() => undefined);
+    if (!opened) void this.begin();
     if (runner !== undefined) {
       this.installing = this.hand(runner, source);
       return;

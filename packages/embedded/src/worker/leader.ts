@@ -65,7 +65,8 @@ export interface RunnerState {
   hidden: boolean;
   peer?: Peer;
   post: (response: WorkerResponse) => void;
-  remoteConfigured: boolean;
+  /** {@link Dialed} */
+  remote: RemoteInit | undefined;
   /** {@link Relayed} */
   watches: Map<number, RunnerWatch>;
   /** {@link Relayed} {@link TransitionLaw} */
@@ -155,10 +156,11 @@ export class Leader {
     this.runners.set(runner.id, runner);
     let answer: { provider: number; fates: Fate[] };
     try {
+      if (runner.remote !== undefined) await this.dial(runner.remote);
       answer = await this.runtime.store.scope.attach(runner.id, {
         client: runner.client,
         generation: runner.generation,
-        hosted: runner.remoteConfigured,
+        hosted: runner.remote !== undefined,
         ...attach,
         carried: held.map(({ request, sent }) => ({
           ...carry(request, sent),
@@ -216,7 +218,6 @@ export class Leader {
         "ConvexEmbeddedClient cannot attach to an existing browser runtime with a different remote configuration.",
       );
     }
-    if (remote !== undefined) this.ensureRemote(remote);
     return {
       client: message.client,
       generation: message.generation,
@@ -226,7 +227,7 @@ export class Leader {
       observed: false,
       peer,
       post: (response) => peer.send({ op: "response", response, term: this.term }),
-      remoteConfigured: remote !== undefined,
+      remote,
       landing: new Map(),
       framing: new Map(),
       watches: new Map(),
@@ -410,7 +411,7 @@ export class Leader {
     // docs/spec/runtime/client.yaml, Relayed
     runner.post({ op: "owner", runner: this.owner });
     const frame = this.runtime.remote.frame;
-    if (!runner.remoteConfigured || frame === undefined) return;
+    if (runner.remote === undefined || frame === undefined) return;
     runner.post({ frame, op: "connection" });
   }
 
@@ -422,11 +423,9 @@ export class Leader {
   }
 
   /** {@link Dialed} */
-  ensureRemote(remote: RemoteInit): void {
+  private async dial(remote: RemoteInit): Promise<void> {
     if (remote.offline === true) this.runtime.remote.network.write(false);
-    void Promise.resolve()
-      .then(() => this.runtime.remote.ensure(remote))
-      .catch(() => undefined);
+    await this.runtime.remote.ensure(remote);
   }
 
   /** {@link Leave} */
@@ -544,7 +543,7 @@ export class Leader {
             { error: serializeError(error), watchId: request.watchId },
             info?.transition,
           ),
-        { hosted: runner.remoteConfigured, patched: true, provider },
+        { hosted: runner.remote !== undefined, patched: true, provider },
       ),
     });
   }
@@ -613,7 +612,7 @@ export class Leader {
       return;
     }
     for (const runner of this.runners.values()) {
-      if (runner.remoteConfigured || frame.replication === undefined)
+      if (runner.remote !== undefined || frame.replication === undefined)
         runner.post({ frame, op: "connection" });
     }
   }

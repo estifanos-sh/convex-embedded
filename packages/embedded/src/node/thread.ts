@@ -168,7 +168,7 @@ export class Thread {
       id: init.runnerId,
       observed: false,
       post,
-      remoteConfigured: init.remote !== undefined,
+      remote: init.remote,
       landing: new Map(),
       framing: new Map(),
       watches: new Map(),
@@ -243,7 +243,6 @@ export class Thread {
         throw new EmbeddedClosedError();
       }
       this.state = { kind: "live", init, runner, leader: current };
-      if (init.remote !== undefined) current.ensureRemote(init.remote);
       await current.attach(runner, this.carry(), { carries: false, held: false, reset: false });
       return local.local.configured;
     } catch (error) {
