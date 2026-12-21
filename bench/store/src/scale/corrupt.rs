@@ -281,10 +281,9 @@ const CASES: [Case; 28] = [
     ),
 ];
 
-/// A held text whose stored cell names an incarnation its router does not rank: the follow that
-/// reads the routed chunk beside it meets the store's own bytes contradicting each other, which
-/// end the instance (docs/spec/storage/end.md, Corrupt).
-fn followed() -> Result<bool, String> {
+/// A held text whose stored chunk names an incarnation its router does not rank ends the instance
+/// where the held field is installed from it (docs/spec/storage/end.md, Corrupt).
+fn followed() -> bool {
     let run = |inc| -> Run { Rc::from([El::inc(inc)].as_slice()) };
     let router = Router::new(vec![Entry {
         inc: 1,
@@ -292,45 +291,15 @@ fn followed() -> Result<bool, String> {
         chars: 1,
     }]);
     let stray = Chunk::new(2, Text::new(vec![Seg::new(run(2), 0, "x".to_owned())]));
-    let mut chars =
-        Chars::install(router, &[stray], Maps::default()).map_err(|error| error.to_string())?;
-    let records = [Landed {
-        writer: sequence::Writer([0; sequence::WRITER]),
-        index: 0,
-        counter: 1,
-        edits: vec![Edited {
-            address: Vec::new(),
-            ops: vec![Op::Delete {
-                spans: vec![Span {
-                    run: run(1),
-                    off: 0,
-                    len: 1,
-                }],
-            }],
-        }],
-        rank: None,
-    }];
-    let answered = chars
-        .replay(&records, (&mut 2, 1))
+    let installed = Chars::install(router, &[stray], Maps::default())
         .err()
         .map(|error| error.code());
-    let met = answered == Some("EMBEDDED_STORE_ENDED");
-    println!(
-        "{}",
-        super::gate(
-            "D5",
-            &format!(
-                "corrupt followed: a follow over a cell its router does not rank answered {}",
-                answered.unwrap_or("nothing")
-            ),
-            "calls",
-            (1, 1),
-            (u64::from(met), u64::from(met)),
-            "= 1",
-            met
-        )
-    );
-    Ok(met)
+    answered(
+        "D5",
+        "corrupt followed: a held chunk whose cell its router does not rank",
+        installed,
+        "EMBEDDED_STORE_ENDED",
+    )
 }
 
 fn answered(item: &str, name: &str, answered: Option<&str>, want: &str) -> bool {
@@ -361,8 +330,8 @@ fn door() -> Result<bool, String> {
         chars: 1,
     }]);
     let chunk = Chunk::new(1, Text::new(vec![Seg::new(run(1), 0, "x".to_owned())]));
-    let mut chars =
-        Chars::install(router, &[chunk], Maps::default()).map_err(|error| error.to_string())?;
+    let mut chars = Chars::install(router.clone(), &[chunk], Maps::default())
+        .map_err(|error| error.to_string())?;
     let records = [Landed {
         writer: sequence::Writer([0; sequence::WRITER]),
         index: 0,
@@ -381,11 +350,38 @@ fn door() -> Result<bool, String> {
         }],
         rank: None,
     }];
+    let landed = Chars::install(router.clone(), &[], Maps::default())
+        .map_err(|error| error.to_string())?
+        .apply(
+            &[(
+                0,
+                None,
+                &[Op::Insert {
+                    spans: vec![Span {
+                        run: run(2),
+                        off: 0,
+                        len: 1,
+                    }],
+                    text: "y".to_owned(),
+                }],
+            )],
+            Vec::new(),
+            router,
+            None,
+        )
+        .err()
+        .map(|error| remote::RemoteError::from(error).code());
+    let mut pass = answered(
+        "D5",
+        "door landed: a segment of an incarnation the landed router does not rank",
+        landed,
+        "EMBEDDED_REPLICATION",
+    );
     let followed = chars
         .replay(&records, (&mut 1, 1))
         .err()
         .map(|error| remote::RemoteError::from(error).code());
-    let mut pass = answered(
+    pass &= answered(
         "D5",
         "door followed: a record that does not fold over the held text",
         followed,
@@ -410,7 +406,7 @@ fn door() -> Result<bool, String> {
 }
 
 pub fn run(dir: &Path) -> Result<bool, String> {
-    let mut pass = followed()?;
+    let mut pass = followed();
     pass &= door()?;
     for (n, flaw, name, answered, opens, replayed, refused) in CASES {
         let run = |n: usize| -> Result<Recovery, String> {

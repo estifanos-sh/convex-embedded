@@ -227,6 +227,13 @@ impl Chars {
         for chunk in chunks {
             field.unsaved.received(chunk);
             for seg in &chunk.text.segs {
+                // docs/spec/storage/end.md, Corrupt
+                if !field.view.router.holds(inc_of(&seg.run)?) {
+                    return Err(StorageError::corrupt(
+                        "a held chunk's segment",
+                        "names an incarnation its router does not rank".to_owned(),
+                    ));
+                }
                 field.work.placed += field.view.place(seg, State::Head)? as u64;
             }
         }
@@ -559,7 +566,15 @@ impl Chars {
                                 let cut = sequence::chunk::text::byte(from, piece.len);
                                 let (part, after) = from.split_at(cut);
                                 from = after;
-                                self.unsaved.changed(inc_of(&piece.run)?);
+                                let inc = inc_of(&piece.run)?;
+                                // docs/spec/sync/link.yaml, Failed
+                                if !router.holds(inc) {
+                                    return Err(StorageError::undecoded(
+                                        "a landed segment",
+                                        format!("incarnation {inc} its router does not rank"),
+                                    ));
+                                }
+                                self.unsaved.changed(inc);
                                 let seg = Seg::new(piece.run, piece.off, part.to_owned());
                                 self.work.placed += self.view.place_into(
                                     &seg,

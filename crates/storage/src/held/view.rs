@@ -663,8 +663,8 @@ impl View {
     #[inline(never)]
     fn unranked(&self, key: &Key<'_>, error: &sequence::Error) -> StorageError {
         match key.inc().map(|inc| self.router.rank(inc)) {
-            Some(Err(refused)) => crate::fields::engine(refused),
-            _ => StorageError::corrupt("a held field's cell", error.to_string()),
+            Some(Ok(_)) => StorageError::corrupt("a held field's cell", error.to_string()),
+            _ => StorageError::Invariant(error.to_string()),
         }
     }
 
