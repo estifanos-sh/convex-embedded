@@ -94,7 +94,7 @@ export class Queried {
       return ineligible("foreign");
     const stack = [...transport.stack, name];
     let ran = await this.run.carried(ctx, authored, transport, stack);
-    let answered: Answered | undefined;
+    let answered: { answered: Answered; bytes: number } | undefined;
     if (
       ran.kind === "returned" &&
       transport.ask !== undefined &&
@@ -137,8 +137,7 @@ export class Queried {
       const result = record(ran.value);
       return {
         embeddedResult: "answered",
-        ...(answered === undefined ? {} : { answered }),
-        ...(answered === undefined ? {} : { bytes: DocumentSize.value(answered) }),
+        ...(answered === undefined ? {} : answered),
         continueCursor: typeof result?.continueCursor === "string" ? result.continueCursor : null,
         isDone: result?.isDone !== false,
         reads: capture.reads?.list() ?? [],

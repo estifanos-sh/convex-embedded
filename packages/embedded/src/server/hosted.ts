@@ -344,7 +344,7 @@ export class ProjectedQuery implements HostedQuery {
       order: this.source.order,
       ...(end === undefined ? {} : { end }),
     });
-    return await this.capture.paginated(() =>
+    return await this.capture.scanned(() =>
       this.staged(seek, rebuild, fields, options, end, settled),
     );
   }
@@ -404,13 +404,14 @@ export class ProjectedQuery implements HostedQuery {
       return await page(false, last === undefined ? at : key(last));
     };
     const budget = await this.capture.walk(this.table);
-    for (const range of seek.stages())
+    for (const range of seek.stages()) {
+      this.capture.paged.databaseQueries += 1;
       for await (const row of rebuild.build(range)) {
         const bytes = DocumentSize.value(row);
         budget.read(bytes);
-        if (!seek.past(row) || row._id === settled) continue;
-        if (pin !== undefined && this.past(row, fields, pin.near, undefined))
-          return pinned(pin.end);
+        const at = seek.key(row);
+        if (!seek.past(at) || row._id === settled) continue;
+        if (pin !== undefined && this.beyond(at, pin.near)) return pinned(pin.end);
         scan.read(row, bytes);
         this.capture.paged.documentsRead += 1;
         this.capture.paged.bytesRead += bytes;
@@ -427,6 +428,7 @@ export class ProjectedQuery implements HostedQuery {
           return await page(false, key(row));
         }
       }
+    }
     if (end !== undefined) return pinned(end);
     const last = rows.at(-1);
     return await page(true, last === undefined ? seek.at : key(last));
@@ -498,10 +500,12 @@ export class ProjectedQuery implements HostedQuery {
     settled: string | undefined,
   ): boolean {
     if (settled !== undefined && row._id === settled) return false;
-    const order = IndexKey.compare(
-      IndexKey.encode(fields.map((field) => fieldValue(row, field))),
-      near,
-    );
+    return this.beyond(IndexKey.encode(fields.map((field) => fieldValue(row, field))), near);
+  }
+
+  /** {@link Seeked} */
+  private beyond(at: Uint8Array, near: Uint8Array): boolean {
+    const order = IndexKey.compare(at, near);
     return this.source.order === "asc" ? order > 0 : order <= 0;
   }
 

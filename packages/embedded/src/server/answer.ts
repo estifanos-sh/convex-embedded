@@ -214,7 +214,7 @@ export class Answer {
     returned: ReadonlySet<QueryRow>,
     minted: readonly Minted[],
     ask: Ask,
-  ): Promise<Answered> {
+  ): Promise<{ answered: Answered; bytes: number }> {
     const crossed = refusal(value);
     if (crossed !== undefined) throw crossed;
     const stored = new Map<string, StoredFile | null>();
@@ -285,7 +285,7 @@ export class Answer {
         rows.map(({ table, rowId }) => ({ table, rowId })),
       );
     await this.#files(sent, stored, sized);
-    return sized.answered;
+    return { answered: sized.answered, bytes: sized.bytes };
   }
 
   /** {@link Ranked}, {@link Scope} */

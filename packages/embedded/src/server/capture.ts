@@ -1193,6 +1193,12 @@ export class Capture implements HostedWriter {
     return this.#transaction.has(key) || this.#before.has(key) || this.ledger.plain(rowId);
   }
 
+  /** {@link Single} */
+  async scanned<T>(read: () => Promise<T>): Promise<T> {
+    if (this.writes === undefined) this.page();
+    return await read();
+  }
+
   async paginated(
     read: () => Promise<PaginationResult<GenericDocument>>,
   ): Promise<PaginationResult<GenericDocument>> {

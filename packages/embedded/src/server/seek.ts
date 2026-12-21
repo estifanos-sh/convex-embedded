@@ -162,11 +162,12 @@ export class Seek {
     return built;
   }
 
-  past(row: GenericDocument): boolean {
-    const order = IndexKey.compare(
-      IndexKey.encode(this.fields.map((field) => fieldValue(row, field))),
-      this.near,
-    );
+  key(row: GenericDocument): Uint8Array {
+    return IndexKey.encode(this.fields.map((field) => fieldValue(row, field)));
+  }
+
+  past(at: Uint8Array): boolean {
+    const order = IndexKey.compare(at, this.near);
     if (this.order === "asc") return order > 0;
     return order <= 0;
   }

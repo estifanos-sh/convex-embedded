@@ -219,6 +219,7 @@ const schema = defineEmbeddedSchema({
 const MODULE = "notes";
 const NAMES = [
   "listed",
+  "skimmed",
   "count",
   "echoed",
   "echo",
@@ -266,7 +267,7 @@ const NAMES = [
   "restore",
   "keep",
 ] as const;
-const QUERIES: ReadonlySet<string> = new Set(["listed", "count", "echoed"]);
+const QUERIES: ReadonlySet<string> = new Set(["listed", "count", "echoed", "skimmed"]);
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
 const write = makeFunctionReference<"mutation", { key: string; field: string; value: Value }, null>(
@@ -378,6 +379,26 @@ const notes = {
     handler: async (ctx, { paginationOpts, fail }) => {
       if (fail) throw new ConvexError({ code: "EMBEDDED_COMMIT_INDETERMINATE" });
       return await ctx.db.query("notes").paginate(paginationOpts);
+    },
+  }),
+  /** docs/spec/runtime/limits/transactions.yaml, Query: the handler's own index ranges at
+   * `PAGE_LIMITS`, then a page, whose ranges count toward Convex's limits alone, and with
+   * `sibling` one range more of its own, read while the page reads. */
+  skimmed: replicated.query({
+    args: { paginationOpts: paginationOptsValidator, sibling: v.boolean() },
+    handler: async (ctx, { paginationOpts, sibling }) => {
+      const skim = async (key: string) =>
+        await ctx.db
+          .query("notes")
+          .withIndex("by_key", (q) => q.eq("key", key))
+          .first();
+      for (let at = 0; at < LIMITS.indexRanges - LIMITS.pageIndexRanges; at += 1)
+        await skim(`skim${at}`);
+      const [page] = await Promise.all([
+        ctx.db.query("notes").paginate(paginationOpts),
+        sibling ? skim("sibling") : null,
+      ]);
+      return page;
     },
   }),
   count: replicated.query({

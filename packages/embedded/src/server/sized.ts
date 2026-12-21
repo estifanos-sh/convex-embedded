@@ -25,6 +25,11 @@ export class Sized {
     return this.#answered;
   }
 
+  /** {@link Cost} */
+  get bytes(): number {
+    return this.#bytes;
+  }
+
   async set<K extends keyof Answered>(key: K, value: NonNullable<Answered[K]>): Promise<void> {
     const held = this.#answered[key];
     await this.#count(

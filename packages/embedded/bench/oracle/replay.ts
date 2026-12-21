@@ -782,6 +782,51 @@ export class Replay {
     });
   }
 
+  /** docs/spec/runtime/limits/transactions.yaml, Query: an open of `skimmed`, whose handler spends
+   * every index range `PAGE_LIMITS` leaves it before its page, answered its page, and one whose
+   * handler reads one range more beside its page refused `limitExceeded`. */
+  async skimmed(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          const open = async (sibling: boolean) => {
+            const answer = Registry.value(
+              await this.#registry.query(`${Transport.READS}/notes:skimmed`, {
+                paginationOpts: { numItems: 1, cursor: null },
+                sibling,
+                [Transport.READ]: { kind: "open" },
+              }),
+            );
+            const [page] = valueItems(valueField(answer, "pages"));
+            return page ?? null;
+          };
+          const within = await open(false);
+          if (valueField(within, "result") === undefined)
+            this.#fail(
+              "refused",
+              `skimmed answered ${JSON.stringify(within, int64s).slice(0, 300)}, its page refused`,
+            );
+          const beyond = await open(true);
+          if (
+            record(JSON.parse(valueText(valueField(beyond, "data")) || "null"))?.refusal !==
+            "limitExceeded"
+          )
+            this.#fail(
+              "refused",
+              `skimmed with a sibling range answered ${JSON.stringify(beyond, int64s).slice(0, 300)}, not limitExceeded`,
+            );
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
   /** docs/spec/errors/codes.yaml, Forged: a page of `listed`, whose handler throws a `ConvexError`
    * naming `EMBEDDED_COMMIT_INDETERMINATE`, answered the application's error, no code of it. */
   async listed(): Promise<Failure | undefined> {
