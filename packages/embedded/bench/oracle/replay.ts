@@ -10,7 +10,7 @@
  * order, {@link Replay.labels} a `jot` then plain `label`s of its row, each counted by the
  * transport functions they cross (`Registry.crossings`) and held to plain Convex's rows.
  */
-import { type Value } from "convex/values";
+import { ConvexError, type Value } from "convex/values";
 
 import { Addressed } from "../../src/component/chunked/addressed";
 import { Field, PENDING, type Row as Opened } from "../../src/component/chunked/field";
@@ -24,6 +24,7 @@ import { Hex } from "../../src/lib/digest";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Minted } from "../../src/lib/minted";
+import { record } from "../../src/lib/record";
 import { Writer } from "../../src/sequence/writer";
 import { Author } from "../../src/sequence/chunk/author";
 import type { Edited } from "../../src/sequence/chunk/fold";
@@ -67,6 +68,10 @@ const WRITER = Hex.encode(Writer.replica(REPLICA).bytes);
 /** The `pair` shape's text once a hosted write grew it, and what the other device's record adds
  * over it: together past a document's 1 MiB, each alone within it. */
 const GROWN = 600_000;
+/** docs/spec/storage/outbox.md, Twice: the `bytesWritten` a `heavy` leaves its kept value, and how
+ * far its value falls short of it or passes it. */
+const ROOM = 1_048_576;
+const MARGIN = 4096;
 /** The most job runs one settle takes before it is no settle. */
 const JOBS = 400;
 
@@ -614,6 +619,62 @@ export class Replay {
                 "refused",
                 `${name} answered ${code} ${refusal} carrying ${JSON.stringify(data ?? null)}, the application's ${JSON.stringify(FORGED)} rejected`,
               );
+          }
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/storage/outbox.md, Twice: a forwarded `heavy` whose writes leave {@link ROOM} of
+   * `bytesWritten`, answering a value whose kept parts fit it, answered with its receipt kept, and
+   * one whose parts pass it, refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with nothing written,
+   * though its writes alone fit. */
+  async kept(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          for (const [key, value, fits] of [
+            ["under", ROOM - MARGIN, true],
+            ["over", ROOM + MARGIN, false],
+          ] as const) {
+            const request = {
+              kind: "forward",
+              replicaId: REPLICA,
+              mutationId: key,
+              partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+              contract: CURRENT_WIRE_CONTRACT_ID,
+              functionName: "notes:heavy",
+              args: { key, room: ROOM, value },
+            };
+            const answered = await this.#registry.mutation(App.PUSH, { request }).then(
+              (answer) => ({ answer: Registry.value(answer) }),
+              (error: unknown) => ({ error: error instanceof ConvexError ? error.data : error }),
+            );
+            const rows = this.#store
+              .docs(this.#store.scoped(App.PARENTS))
+              .filter((doc) => doc.key === key).length;
+            const receipts = this.#store
+              .docs("receipts")
+              .filter((doc) => doc.forwarded === key).length;
+            const text = JSON.stringify(answered, int64s).slice(0, 300);
+            if (fits) {
+              const answer = "answer" in answered ? answered.answer : null;
+              if (valueText(valueField(answer, "value")).length !== value || receipts === 0)
+                this.#fail("refused", `heavy ${key} answered ${text}, ${receipts} receipts kept`);
+            } else {
+              const data = record("error" in answered ? answered.error : undefined);
+              if (data?.code !== "EMBEDDED_INADMISSIBLE" || data.refusal !== "limitExceeded")
+                this.#fail("refused", `heavy ${key} answered ${text}, not limitExceeded`);
+              if (rows + receipts > 0)
+                this.#fail(
+                  "refused",
+                  `heavy ${key} refused, ${rows} rows and ${receipts} receipts written`,
+                );
+            }
           }
         });
         return undefined;

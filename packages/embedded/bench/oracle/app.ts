@@ -52,7 +52,9 @@
  * `notes` whose handler throws a `ConvexError` naming `EMBEDDED_COMMIT_INDETERMINATE` when asked
  * (docs/spec/errors/codes.yaml, Forged; the `forged` shape), and `save` and `restore`: a savepoint
  * of a row, and a restore of one (the `restore` shape), and `keep`: a row's rich text and
- * {@link REFS} read and cut to their last characters and first items (the `rewrite` shape). Each
+ * {@link REFS} read and cut to their last characters and first items (the `rewrite` shape), and
+ * `heavy`: `parents` rows written until the transaction's `bytesWritten` leaves `room`, answering
+ * `value` characters (docs/spec/storage/outbox.md, Twice; the `kept` shape). Each
  * is registered in a {@link Registry} as Convex registers the application's
  * modules: its functions, their transports, the module's run, the settle module and the push
  * endpoint.
@@ -74,6 +76,9 @@ import { EmbeddedInvariantError } from "../../src/lib/error";
 import { LIMITS } from "../../src/lib/limits";
 import type { Kind } from "../../src/sequence/schema";
 import type { Registry } from "./registry";
+
+/** What a `heavy` row costs beside its `pin`: its writes leave their room within it. */
+const PADDED = 256;
 
 /** What `forge` throws: Embedded's limit refusal, named by the application. */
 export const FORGED = { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded" };
@@ -248,6 +253,7 @@ const NAMES = [
   "relabel",
   "forge",
   "forgeNested",
+  "heavy",
   "save",
   "restore",
   "keep",
@@ -591,6 +597,22 @@ const notes = {
     handler: async (ctx) => {
       await ctx.runMutation(forged, {});
       return null;
+    },
+  }),
+  heavy: replicated.mutation({
+    args: { key: v.string(), room: v.number(), value: v.number() },
+    handler: async (ctx, { key, room, value }) => {
+      for (
+        let left = (await ctx.meta.getTransactionMetrics()).bytesWritten.remaining - room;
+        left > PADDED;
+        left = (await ctx.meta.getTransactionMetrics()).bytesWritten.remaining - room
+      )
+        await ctx.db.insert("parents", {
+          key,
+          n: 0,
+          pin: "p".repeat(Math.min(left - PADDED, LIMITS.documentBytes / 2)),
+        });
+      return "v".repeat(value);
     },
   }),
   span: replicated.mutation({

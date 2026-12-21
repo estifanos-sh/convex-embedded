@@ -851,9 +851,13 @@ acknowledgement reaches that `readyThrough`, or the writer is sealed (mutations/
 Retired), for its device sends no push past the call before it holds the answer (runtime/kernel.yaml,
 Barred): a settle deletes one such receipt and hands any other to the collection pass a sealed
 writer's receipts go by, since calls waiting at one barrier share one `readyThrough`. The value is kept as its JSON text in parts of one document each, written in the run's
-own transaction, so no document bound limits it but Convex's bound on the bytes one transaction
-writes does: a run whose own writes and kept value together cross it fails as that transaction,
-though Convex alone, keeping no value, would have answered it.
+own transaction, so no document bound limits it but Convex's, which the run's own writes share:
+the 16 MiB `bytesWritten` and 16,000 `documentsWritten` of one transaction
+(runtime/limits/transactions.yaml, Declared). A run whose own writes and kept parts together
+cross either is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, as the component answers a
+Convex limit its run crossed (errors/codes.yaml, Bridged), its transaction and
+every write of its run unwound, so nothing of it is half-written and a resend finds no receipt and
+runs again (principles.yaml, OnePath).
 
 ## Dropped
 

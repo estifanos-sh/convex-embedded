@@ -723,6 +723,20 @@ export class Growth {
     return { pairs: 0, failed: 1 };
   }
 
+  /** docs/spec/storage/outbox.md, Twice: a forwarded call whose writes and kept value fit the
+   * transaction's `bytesWritten` answered and kept, and one whose kept value passes it refused
+   * `limitExceeded` with nothing written. */
+  static async kept(
+    this: void,
+    _found: (red: Red) => void,
+    print: (line: string) => void,
+  ): Promise<{ pairs: number; failed: number }> {
+    const failure = await new Replay(SEED).kept();
+    if (failure === undefined) return { pairs: 0, failed: 0 };
+    print(`growth: RED deployment kept: ${failure.check}: ${failure.message}; replay: sweep kept`);
+    return { pairs: 0, failed: 1 };
+  }
+
   /** The items axis of {@link FIELDED}, a list and a tree whose items declare a collaborative
    * kind, over the plain list's and tree's histories at `s` and `10s` items. */
   static async fielded(
@@ -864,6 +878,8 @@ export class Growth {
       reds += forged.failed;
       const viewed = Growth.viewed(report, print);
       reds += viewed.failed;
+      const kept = await Growth.kept(report, print);
+      reds += kept.failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const units = await Growth.units(report);
