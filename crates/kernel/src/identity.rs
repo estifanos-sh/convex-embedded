@@ -574,6 +574,11 @@ impl Identity {
         let Some(entry) = self.providers.get_mut(&provider) else {
             return;
         };
+        if !authenticated {
+            stage
+                .calls
+                .end_unread(provider, (stage.store, &mut *stage.broken), stage.outbox);
+        }
         let was = entry.state == State::Admitted;
         entry.state = State::Admitted;
         gate(&mut self.claims, provider, Gate::Admitted, stage);

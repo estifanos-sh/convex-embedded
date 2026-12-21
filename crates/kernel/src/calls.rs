@@ -693,6 +693,28 @@ impl Calls {
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated
+    pub(crate) fn end_unread(
+        &mut self,
+        provider: u32,
+        (store, broken): (&EmbeddedStore, &mut Broken),
+        outbox: &mut Outbox,
+    ) {
+        let ended: Vec<CallId> = self
+            .blocked
+            .by_provider
+            .values()
+            .chain(&self.loading)
+            .filter(|waiting| {
+                matches!(waiting.account, Some(Account::Unread { provider: of }) if of == provider)
+            })
+            .map(|waiting| waiting.call)
+            .collect();
+        for call in ended {
+            self.end(call, (store, &mut *broken), outbox);
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated
     fn bind(
         &mut self,
         provider: u32,
