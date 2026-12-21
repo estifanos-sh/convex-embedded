@@ -28,6 +28,7 @@ import * as steps from "../../src/component/steps";
 import { ApplicationError, EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
+import { Transport } from "../../src/server/transport";
 import { type Ctx, type Doc, type Tabled, type Used, Versions } from "./store";
 import { Validator } from "./validator";
 
@@ -105,6 +106,11 @@ export class Registry {
    * (docs/spec/fields/log.yaml, Hold): their count, the bytes of their arguments and answers as
    * Convex's JSON carries them, and the documents they read and wrote. */
   readonly stepped = { calls: 0, bytes: 0, read: 0, written: 0 };
+  /** The application mutations a caller's request ran through their transport, each the function
+   * a record's step names or a forward calls and the subject of the identity it ran as, `null`
+   * signed out: who each push's records and forwards ran as (docs/spec/runtime/kernel.yaml,
+   * Gated). */
+  readonly applied: { path: string; subject: string | null }[] = [];
   /** The documents each function's calls read, by the function called, those of the calls it
    * made included. */
   readonly read = new Map<string, number>();
@@ -371,6 +377,14 @@ export class Registry {
         try {
           const answered = ranges === undefined ? await nested() : await ctx.bound(ranges, nested);
           this.#cross(called, given, answered);
+          if (job === null && called.startsWith(`${Transport.MODULE}/`)) {
+            const step: unknown = Reflect.get(Object(given), Transport.FIELD);
+            const named: unknown = Reflect.get(Object(step), "functionName");
+            this.applied.push({
+              path: typeof named === "string" ? named : new Transport(called).target,
+              subject: this.identity?.subject ?? null,
+            });
+          }
           if (this.component(name) && !this.component(called)) {
             this.stepped.calls += 1;
             this.stepped.bytes +=

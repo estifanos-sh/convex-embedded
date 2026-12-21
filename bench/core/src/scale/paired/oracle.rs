@@ -61,7 +61,9 @@
 //! joined it and the deployment holds its membership, whatever it left before; **removed**, a
 //! device its co-member removed from a space holds no membership of it at the deployment;
 //! **called**, each call revision a device keeps names a forward of its own the deployment
-//! refused, by mutation id, and each refused visit no caller heard is one. At `gather`, every
+//! refused, by mutation id, and each refused visit no caller heard is one; **identity**, every
+//! application mutation a device's push ran ran as the account one of its calls was bound to as
+//! it was made (docs/spec/runtime/kernel.yaml, Gated). At `gather`, every
 //! device's network up and the deployment refusing each, the world settled between the devices
 //! alone: **local**, each shows every block another made out of the deployment's reach, and none
 //! another removed there.
@@ -685,6 +687,18 @@ impl Kept {
     fn holds(&self) -> bool {
         !self.rows.is_empty() || self.block.is_some()
     }
+}
+
+/// The accounts one device's calls of one function were bound to as they were made
+/// (docs/spec/runtime/kernel.yaml, Gated; **identity**).
+#[derive(Default)]
+struct Bound {
+    /// The calls bound to each account by its subject, `None` the signed-out partition's.
+    named: BTreeMap<Option<String>, u32>,
+    /// The calls made while their provider's token was unread, bound to the first account it names
+    /// before the app ends, else the account of the partition an open finds them in
+    /// (docs/spec/storage/outbox.md, Parked).
+    unread: u32,
 }
 
 /// What a call's success makes of the world, applied once it settles returned: a call refused or
@@ -1427,6 +1441,10 @@ pub(super) struct Rooms {
     /// The calls each device made while its provider's token was unread, by device and call:
     /// laid naming no account (docs/spec/storage/outbox.md, Parked).
     unread: BTreeSet<(usize, u32)>,
+    /// The accounts each device's calls were bound to, by device and function (**identity**).
+    bound: BTreeMap<(usize, String), Bound>,
+    /// The application mutations the world's setup ran, which no call of the oracle's made.
+    setup: usize,
     /// The paths of the calls an open ended `signedOut`, by device: laid naming no account in the
     /// signed-out partition, they run as no account and keep a `rejected` revision
     /// (docs/spec/runtime/kernel.yaml, Gated; **called**).
@@ -1499,6 +1517,7 @@ impl Rooms {
         let locks = (0..SECOND)
             .filter_map(|at| Some(((at, world.peers.get(at)?.user), Lock::Open)))
             .collect();
+        let setup = world.socket.applied()?.len();
         let mut rooms = Self {
             world,
             seated: (0..SECOND).map(|at| (at, space.clone())).collect(),
@@ -1553,6 +1572,8 @@ impl Rooms {
             formatted: BTreeMap::new(),
             dismissed: BTreeSet::new(),
             unread: BTreeSet::new(),
+            bound: BTreeMap::new(),
+            setup,
             unnamed: Default::default(),
             searches: Searches::default(),
             attached: Vec::new(),
@@ -1805,8 +1826,26 @@ impl Rooms {
         self.world.foreground(at)?;
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         let call = peer.driven.next_call();
-        if self.world.unread(at, None) {
+        let token = match &peer.tab {
+            Some((provider, token)) if *provider == peer.provider => token.clone(),
+            _ => peer.token.clone(),
+        };
+        let unread = self.world.unread(at, None);
+        if unread {
             self.unread.insert((at, call));
+        }
+        let bound = self.bound.entry((at, name.to_owned())).or_default();
+        if unread {
+            bound.unread += 1;
+        } else {
+            let renewed = self.world.renewed(&token);
+            let subject = self
+                .world
+                .peers
+                .iter()
+                .find(|peer| super::token(peer.user) == renewed)
+                .map(|peer| format!("session-{}", peer.user));
+            *bound.named.entry(subject).or_default() += 1;
         }
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         let mut asked = request(CallKind::Mutation, name, args);
@@ -4316,17 +4355,20 @@ impl Rooms {
                 let held = &self.world.peers.get(at).ok_or("no such device")?.token;
                 let moved = self.world.renewed(held) != super::token(user);
                 let own = self.own(at);
-                // A call made awaiting the sign-in to the account the device leaves is bound to
-                // it, and waits for it (docs/spec/runtime/kernel.yaml, Gated).
+                // A call made as the account the device leaves, or awaiting the sign-in to it, is
+                // bound to it, and waits for it (docs/spec/runtime/kernel.yaml, Gated).
                 if let (true, Some(left)) = (moved, self.account(at)) {
                     for pending in &mut self.pending {
-                        if pending.0 == at && matches!(pending.3, Excuse::Unadmitted) {
+                        if pending.0 != at {
+                            continue;
+                        }
+                        if matches!(pending.3, Excuse::Unadmitted) {
                             pending.3 = Excuse::Closed(left);
-                            if let Then::Reacted { comment: id } | Then::Visited { page: id } =
-                                &pending.4
-                            {
-                                *self.unrun.entry(id.clone()).or_default() += 1;
-                            }
+                        }
+                        if let Then::Reacted { comment: id } | Then::Visited { page: id } =
+                            &pending.4
+                        {
+                            *self.unrun.entry(id.clone()).or_default() += 1;
                         }
                     }
                 }
@@ -4968,6 +5010,7 @@ impl Rooms {
                     self.world.socket.release()?;
                     self.scheduler = Scheduler::Prompt;
                 }
+                self.identified()?;
                 self.quiet()?;
                 self.kept()?;
                 self.titles()?;
@@ -5259,6 +5302,39 @@ impl Rooms {
             })
             .map(|(_, heard)| *heard)
             .sum()
+    }
+
+    /// Every application mutation a device's push ran ran as an account one of its calls of that
+    /// function was bound to as it was made, or as the first its provider named where its token
+    /// was unread then (docs/spec/runtime/kernel.yaml, Gated; **identity**).
+    fn identified(&mut self) -> Result<(), String> {
+        let applied = self.world.socket.applied()?;
+        for (at, peer) in self.world.peers.iter().enumerate().take(DEVICES) {
+            let seat = u64::from(peer.session);
+            for run in applied
+                .iter()
+                .skip(self.setup)
+                .filter(|run| run["seat"].as_u64() == Some(seat))
+            {
+                let Some(path) = run["path"].as_str() else {
+                    continue;
+                };
+                let subject = run["subject"].as_str().map(str::to_owned);
+                let Some(bound) = self.bound.get(&(at, path.to_owned())) else {
+                    continue;
+                };
+                if bound.unread == 0 && !bound.named.contains_key(&subject) {
+                    self.failed.push((
+                        "identity",
+                        format!(
+                            "device {at}'s {path} ran as {}, an account none of its calls was bound to",
+                            subject.as_deref().unwrap_or("no account")
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Each call revision a device holds names a forward of its own the deployment refused, by

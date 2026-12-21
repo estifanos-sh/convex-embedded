@@ -177,6 +177,13 @@ impl Socket {
         Ok(answer["refused"].as_array().cloned().unwrap_or_default())
     }
 
+    /// Each application mutation a device core's push ran so far, in order: its seat, function and
+    /// the subject it ran as, `null` signed out.
+    pub(super) fn applied(&mut self) -> Result<Vec<serde_json::Value>, String> {
+        let answer = self.line(r#"{"applied":true}"#)?;
+        Ok(answer["applied"].as_array().cloned().unwrap_or_default())
+    }
+
     /// Each scheduled job the deployment ran so far, in commit order, with its calls and documents.
     pub(super) fn settles(&mut self) -> Result<Vec<serde_json::Value>, String> {
         let answer = self.line(r#"{"settles":true}"#)?;
