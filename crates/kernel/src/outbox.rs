@@ -73,8 +73,7 @@ pub(crate) enum Ended {
     },
 }
 
-/// The client a call was made by, and whether it is still there to hear the call's answer
-/// (docs/spec/mutations/revisions.yaml, Called).
+/// docs/spec/mutations/revisions.yaml, Called
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Caller {
     Live(Client),
