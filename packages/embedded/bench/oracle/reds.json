@@ -3292,5 +3292,36 @@
     "entropy": 187,
     "owner": "seed-187 (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
     "cause": "seed 187: the journal dropped a host's stop with its start, so the instance a failed sync reopened had no deployment configured and answered a reaction naming an unheld comment EMBEDDED_UNHELD itself; a stopped host's deployment stays paused across the reopen and decides the call once started (docs/spec/runtime/kernel.yaml, Journaled; docs/spec/mutations/online.yaml, Offline, Unheld)"
+  },
+  {
+    "side": "planted",
+    "class": "closed | device #'s keystroke in block # went with its app's close: the deployment holds Some(\"\") and its view's rev:newest shows Some(Null)",
+    "steps": [
+      {
+        "op": "split",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 2
+      },
+      {
+        "op": "split",
+        "at": 0,
+        "block": 2
+      },
+      {
+        "op": "empty",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 61,
+    "owner": "oracle (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+    "cause": "the oracle dropped a split its app's close took, so its closed check looked for the keystroke only in the typed block and the splits it had seen answer: the outbox landed the closed split, which carried the keystroke past its cut into the new block (docs/spec/storage/outbox.md, Recovery; demos/notes/convex/blocks.ts, split)"
   }
 ]

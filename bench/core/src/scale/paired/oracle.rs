@@ -1320,6 +1320,9 @@ pub(super) struct Rooms {
     /// page view shows its refusal (**closed**).
     typed: Vec<(usize, usize)>,
     closed: Vec<(usize, usize)>,
+    /// A split whose call went with its app's close, by the block it splits and the key of the
+    /// block it makes: the outbox lands it, carrying what its app typed past the cut (**closed**).
+    unanswered_splits: Vec<(usize, String)>,
     /// Each device's Trash screen, while it is open: its `pages:trashed` watch.
     trashes: [Option<u32>; DEVICES],
     /// The mark each block's writes made since the last quiet (**marked**).
@@ -1443,6 +1446,7 @@ impl Rooms {
             reverts: Vec::new(),
             typed: Vec::new(),
             closed: Vec::new(),
+            unanswered_splits: Vec::new(),
             trashes: Default::default(),
             formatted: BTreeMap::new(),
             dismissed: BTreeSet::new(),
@@ -4509,6 +4513,17 @@ impl Rooms {
                     {
                         self.closed.push((at, *block));
                     }
+                    if let (
+                        true,
+                        Then::Block {
+                            key,
+                            from: Some((block, _)),
+                            ..
+                        },
+                    ) = (*device == at, then)
+                    {
+                        self.unanswered_splits.push((*block, key.clone()));
+                    }
                     if let (true, Then::Remove { block }) = (*device == at, then)
                         && let Some(made) = self.blocks.get_mut(*block)
                         && matches!(made.removed, Removal::Kept)
@@ -5725,7 +5740,21 @@ impl Rooms {
                 .and_then(|row| row["text"].as_str().map(str::to_owned));
             // A split another device made carries the keystroke into its new block where the
             // app's own merge cuts before it (demos/notes/convex/blocks.ts, split).
-            let split = self.split_from(block);
+            let mut split = self.split_from(block);
+            let mut from = vec![block];
+            from.extend(
+                self.blocks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, made)| split.contains(&made.key))
+                    .map(|(at, _)| at),
+            );
+            split.extend(
+                self.unanswered_splits
+                    .iter()
+                    .filter(|(of, _)| from.contains(of))
+                    .map(|(_, key)| key.clone()),
+            );
             if text.as_deref().is_some_and(|text| text.contains('z'))
                 || rows.iter().any(|row| {
                     split.iter().any(|key| row["key"].as_str() == Some(key))
