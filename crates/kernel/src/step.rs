@@ -433,6 +433,8 @@ impl Core {
         self.then(|core| core.settled_turn(now));
         self.then(Self::serve);
         if self.phase == Phase::Open && !self.reconciling() {
+            // docs/spec/sync/sealer.yaml, Needed
+            self.then(Self::stand_keys);
             self.then(|core| core.expire_jobs(now));
             self.then(|core| core.run_job(now));
             self.then(|core| core.run_watches(now));
@@ -497,7 +499,8 @@ impl Core {
             seed,
             self.calls.changes(),
         );
-        if loaded || self.reach_keys() {
+        let reached = self.reach_keys();
+        if loaded || reached {
             self.outbox.unsealed((&self.store, &mut self.broken));
             self.calls.landed();
         }

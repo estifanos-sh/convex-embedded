@@ -8,3 +8,7 @@
 - 22:45Z b453 queue: follow-upto-2 30c1ace9 (Astra LAND)
 - 22:46Z b453 queue += sized 6f7aca87
 - 22:48Z b453: sized now 6f643294
+- 23:04Z queue after b455: admitted d937aa5e (Astra reviewing); joined: keys-kept-fix-4 f05de22e, looked-bounded-3 d65c2afe (rebase after b454)
+- 23:05Z queue: follow-upto-2 22c356be (+ spanned fix coming) after account-binding-3
+- 23:05Z admitted d937aa5e Astra LAND
+- 23:07Z follow-upto-2 now e568b22e
