@@ -2998,44 +2998,37 @@
   {
     "side": "scale",
     "harness": "enterprise scale",
-    "gate": "spaces cold: spaces:list first answer runsPerOp",
-    "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the first answer opens its page's sealed names, and each space on the page costs its keyring's find, wrap, entries, senders and recipients reads, about 6 runs and 37 documents a space; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so the page costs 71 runs and 407 documents at 10 and 400 and 2,339 at 1,000, flat a space and no larger past 64 spaces (the homes subscriptions an account gaining a device re-asked for every room, 607 pulls at 1,000, are gone: docs/spec/sync/peers.yaml, Homes)"
-  },
-  {
-    "side": "scale",
-    "harness": "enterprise scale",
     "gate": "spaces cold: spaces:list first answer docsReadPerOp",
     "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the first answer opens its page's sealed names, and each space on the page costs its keyring's find, wrap, entries, senders and recipients reads, about 6 runs and 37 documents a space; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so the page costs 71 runs and 407 documents at 10 and 400 and 2,339 at 1,000, flat a space and no larger past 64 spaces (the homes subscriptions an account gaining a device re-asked for every room, 607 pulls at 1,000, are gone: docs/spec/sync/peers.yaml, Homes)"
+    "cause": "the first answer opens its page's sealed names: its keyring reads are one batched read set a step (docs/spec/sync/remote.yaml, Keyrings), 14 runs at N=10 and 17 at 1,000, but each space on the page still reads its own keyring's entries, wrap, senders and recipients documents, about 34 documents a space; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so documents (402 and 2,199), bytes (278k and 1.58M) and the room rows written (2 and 5) grow with the page's rows, flat a space and no larger past a full page"
   },
   {
     "side": "scale",
     "harness": "enterprise scale",
     "gate": "spaces cold: spaces:list first answer docsWrittenPerOp",
     "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the first answer opens its page's sealed names, and each space on the page costs its keyring's find, wrap, entries, senders and recipients reads, about 6 runs and 37 documents a space; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so the page costs 71 runs and 407 documents at 10 and 400 and 2,339 at 1,000, flat a space and no larger past 64 spaces (the homes subscriptions an account gaining a device re-asked for every room, 607 pulls at 1,000, are gone: docs/spec/sync/peers.yaml, Homes)"
+    "cause": "the first answer opens its page's sealed names: its keyring reads are one batched read set a step (docs/spec/sync/remote.yaml, Keyrings), 14 runs at N=10 and 17 at 1,000, but each space on the page still reads its own keyring's entries, wrap, senders and recipients documents, about 34 documents a space; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so documents (402 and 2,199), bytes (278k and 1.58M) and the room rows written (2 and 5) grow with the page's rows, flat a space and no larger past a full page"
   },
   {
     "side": "scale",
     "harness": "enterprise scale",
     "gate": "spaces cold: spaces:list first answer bytesReadPerOp",
     "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the first answer opens its page's sealed names, and each space on the page costs its keyring's find, wrap, entries, senders and recipients reads, about 6 runs and 37 documents a space; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so the page costs 71 runs and 407 documents at 10 and 400 and 2,339 at 1,000, flat a space and no larger past 64 spaces (the homes subscriptions an account gaining a device re-asked for every room, 607 pulls at 1,000, are gone: docs/spec/sync/peers.yaml, Homes)"
+    "cause": "the first answer opens its page's sealed names: its keyring reads are one batched read set a step (docs/spec/sync/remote.yaml, Keyrings), 14 runs at N=10 and 17 at 1,000, but each space on the page still reads its own keyring's entries, wrap, senders and recipients documents, about 34 documents a space; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so documents (402 and 2,199), bytes (278k and 1.58M) and the room rows written (2 and 5) grow with the page's rows, flat a space and no larger past a full page"
   },
   {
     "side": "scale",
     "harness": "enterprise scale",
     "gate": "spaces warm reopen: spaces:list first answer docsReadPerOp",
     "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the reopened first answer reads its page again, 10 spaces at N=10 and 64 (PAGE) at 1,000 (spaces:list's handler reads 57 and 165 ranges), so its documents (75 and 261) and bytes (25.8k and 114k) grow with the page's rows, not past a full page"
+    "cause": "the reopened first answer reads its page again, 10 spaces at N=10 and 64 (PAGE) at 1,000 (spaces:list's handler reads 58 and 166 ranges), so its documents (74 and 267) and bytes (25.6k and 116k) grow with the page's rows, not past a full page"
   },
   {
     "side": "scale",
     "harness": "enterprise scale",
     "gate": "spaces warm reopen: spaces:list first answer bytesReadPerOp",
     "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the reopened first answer reads its page again, 10 spaces at N=10 and 64 (PAGE) at 1,000 (spaces:list's handler reads 57 and 165 ranges), so its documents (75 and 261) and bytes (25.8k and 114k) grow with the page's rows, not past a full page"
+    "cause": "the reopened first answer reads its page again, 10 spaces at N=10 and 64 (PAGE) at 1,000 (spaces:list's handler reads 58 and 166 ranges), so its documents (74 and 267) and bytes (25.6k and 116k) grow with the page's rows, not past a full page"
   },
   {
     "side": "planted",

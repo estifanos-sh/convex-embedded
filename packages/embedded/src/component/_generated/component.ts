@@ -454,13 +454,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         boolean,
         Name
       >;
-      published: FunctionReference<
-        "query",
-        "internal",
-        { name: string; principal: string },
-        { public: ArrayBuffer } | null,
-        Name
-      >;
       read: FunctionReference<
         "query",
         "internal",
@@ -1976,38 +1969,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { head: string; length: number; root: string },
         Name
       >;
-      entries: FunctionReference<
-        "query",
-        "internal",
-        {
-          count: number;
-          from: number;
-          principal: string;
-          root: string;
-          token?: string;
-          via?: string;
-        },
-        {
-          entries: Array<{ at: number; bytes: ArrayBuffer }>;
-          length: number;
-          successor?: string;
-        },
-        Name
-      >;
-      escrow: FunctionReference<
-        "query",
-        "internal",
-        { principal: string; token: string },
-        {
-          admitted?: boolean;
-          escrow?: { bytes: ArrayBuffer; key: string };
-          invite: string;
-          root: string;
-          row?: string;
-          table?: string;
-        } | null,
-        Name
-      >;
       find: FunctionReference<
         "query",
         "internal",
@@ -2038,25 +1999,57 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Name
       >;
-      recipients: FunctionReference<
+      reads: FunctionReference<
         "query",
         "internal",
         {
-          after: string;
-          count: number;
           key: string;
           principal: string;
-          root: string;
-          token?: string;
-        },
-        {
-          done: boolean;
-          recipients: Array<{
-            kind: "device" | "link" | "recovery" | "account";
-            member: string;
-            recipient: ArrayBuffer;
+          reads: Array<{
+            key: string;
+            read:
+              | {
+                  args: {
+                    count: number;
+                    from: number;
+                    root: string;
+                    token?: string;
+                    via?: string;
+                  };
+                  kind: "entries";
+                }
+              | { args: { member: string; root: string }; kind: "wrap" }
+              | {
+                  args: {
+                    after: string;
+                    count: number;
+                    key: string;
+                    root: string;
+                    token?: string;
+                  };
+                  kind: "recipients";
+                }
+              | {
+                  args: {
+                    after: string;
+                    count: number;
+                    key: string;
+                    root: string;
+                  };
+                  kind: "senders";
+                }
+              | {
+                  args: { name?: { row: string; table: string }; user?: string };
+                  kind: "find";
+                }
+              | { args: { name: string }; kind: "published" }
+              | { args: { token: string }; kind: "escrow" };
           }>;
         },
+        Array<
+          | { key: string; value: any }
+          | { key: string; refused: { data?: any; message: string } }
+        >,
         Name
       >;
       rooted: FunctionReference<
@@ -2064,26 +2057,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { row: string; table: string },
         "keyed" | "keyless" | "unrooted",
-        Name
-      >;
-      senders: FunctionReference<
-        "query",
-        "internal",
-        {
-          after: string;
-          count: number;
-          key: string;
-          principal: string;
-          root: string;
-        },
-        Array<{ bytes: ArrayBuffer; sender: string }>,
-        Name
-      >;
-      wrap: FunctionReference<
-        "query",
-        "internal",
-        { member: string; principal: string; root: string },
-        { bytes: ArrayBuffer; key: string; recipient: ArrayBuffer } | null,
         Name
       >;
     };

@@ -391,17 +391,31 @@ Downloaded:
 
 Keyrings:
   rule: >-
-    The keyring reads the core wants held are subscribed by key at the next turn: one it no longer
-    names is dropped, and one whose arguments moved subscribed afresh. Each answer and each signed
+    The keyring reads the core wants held are asked at the next turn, the reads not yet asked in
+    one subscription of the keyrings module's `reads` query, which answers them in order, each
+    answered or refused as its own query would be, until the next would not fit the transaction's
+    limits; a read it leaves unanswered is asked in the next turn's subscription. A subscription
+    keeps the reads it asked together: one the core no longer names, or whose arguments moved,
+    leaves it, and it is asked again without that read, never merged with another; a read's
+    answer is handed to the core only when it differs from the one
+    last handed. Each answer and each signed
     append's answer is kept until the core takes them, and a refusal carries the code its
     `ConvexError` data names, so the keys answer it typed. When a socket some answer was taken over
     closes, or the session's identity is replaced or the session ends after one, the driver keeps
-    a restart after every answer it kept and subscribes each read it holds afresh, so the core
+    a restart after every answer it kept and subscribes each of its subscriptions afresh, so the core
     takes the restart before any answer of the next socket or identity and every read is answered
     again over it, even one whose result did not change (sync/sealer.yaml, Needed); a socket that
     carried no answer ends with none, so a restart costs the reads held, never the sockets lived
     (principles.Cost).
-  from: [sync/keys.Held, sync/sealer.Needed, principles.Typed, principles.Events, principles.Cost]
+  from:
+    [
+      sync/keys.Held,
+      sync/sealer.Needed,
+      principles.OnePath,
+      principles.Typed,
+      principles.Events,
+      principles.Cost,
+    ]
 
 Listed:
   rule: >-

@@ -9,7 +9,7 @@ import { homeValidator, listedValidator } from "./listed";
 import { mutation, query } from "./server";
 import type { Admitted, Homes, Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
-import type { Published as Rule, Requested } from "../../../../docs/spec/sync/seal.yaml";
+import type { Published as Rule } from "../../../../docs/spec/sync/seal.yaml";
 
 export const experimental_reuseContext = true;
 
@@ -132,23 +132,6 @@ export const homes = query({
     return v.array(homeValidator());
   },
   handler: async (ctx, { principal, root, keys }) => new Keyrings(ctx).homes(principal, root, keys),
-});
-
-/** {@link Rule}, {@link Requested} */
-export const published = query({
-  get args() {
-    return { principal: v.string(), name: v.string() };
-  },
-  get returns() {
-    return v.union(v.object({ public: v.bytes() }), v.null());
-  },
-  handler: async (ctx, { principal, name }) => {
-    const held = await ctx.db
-      .query("published")
-      .withIndex("by_principal_and_name", (q) => q.eq("principal", principal).eq("name", name))
-      .unique();
-    return held === null ? null : { public: held.public };
-  },
 });
 
 /** {@link Admitted} */

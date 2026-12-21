@@ -1664,9 +1664,18 @@ impl Deployment {
         self.requests.push(request.clone());
     }
 
-    /// The answer of a keyring `find` the core's keys hold: no keyring of that name.
+    /// The answer of the keyring reads the core's keys hold, each a `find`: no keyring of that
+    /// name (docs/spec/sync/remote.yaml, Keyrings).
     fn keyring(add: &serde_json::Value, query: u64) -> Option<(u64, String)> {
-        (add["udfPath"] == "_embedded/keyrings:find").then(|| (query, "[]".to_owned()))
+        (add["udfPath"] == "_embedded/keyrings:reads").then(|| {
+            let answers: Vec<serde_json::Value> = add["args"][0]["reads"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|read| serde_json::json!({ "key": read["key"], "value": [] }))
+                .collect();
+            (query, serde_json::Value::Array(answers).to_string())
+        })
     }
 
     fn answer(&mut self, frame: &serde_json::Value) -> Result<(), String> {
@@ -3435,8 +3444,9 @@ fn rekeyed(dir: &Path, n: usize) -> Result<(usize, usize, usize, bool), String> 
                     .cloned()
                     .unwrap_or_default()
             })
-            .filter(|add| add["type"] == "Add" && add["udfPath"] == "_embedded/keyrings:find")
-            .count()
+            .filter(|add| add["type"] == "Add" && add["udfPath"] == "_embedded/keyrings:reads")
+            .map(|add| add["args"][0]["reads"].as_array().map_or(0, Vec::len))
+            .sum::<usize>()
     };
     let mut deployment = watching(dir, &format!("rekeyed-{n}"), 1, Some("unauthenticated"))?;
     let reads = (0..n)
@@ -3551,7 +3561,7 @@ fn authenticated(dir: &Path, n: usize) -> Result<bool, String> {
     let (keyed_m, restarts_m, read_m, first_m) = rekeyed(dir, 10 * n)?;
     held &= report(
         "authenticate: keyring reads subscribed again",
-        "subscriptions",
+        "reads",
         n,
         as_i64(keyed),
         as_i64(keyed_m),

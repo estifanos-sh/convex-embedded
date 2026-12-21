@@ -234,7 +234,7 @@ Requested:
     document of its own beside the row, written and dropped with it, so no directory read carries
     it, names it itself from its bytes (a caller names none, and bytes that are no public layout
     are refused `EMBEDDED_PEER_REFUSED`), holds one public a name under a principal, and answers
-    `_embedded/keyrings:published` with the one a name names among the caller's own principal's
+    the keyrings module's `published` read (sync/remote.yaml, Keyrings) with the one a name names among the caller's own principal's
     devices, one indexed read, and no other principal's.
     A locked device shows its request only after that read answers its own public under its name;
     while the public is absent it keeps the subscription, whose publication answer ends the wait.

@@ -1,4 +1,4 @@
-import { v, type Infer } from "convex/values";
+import { v, type Infer, type Value } from "convex/values";
 
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
@@ -42,6 +42,8 @@ import type {
   Strict,
   Succeeded,
 } from "../../../../docs/spec/sync/keys.yaml";
+import type { Keyrings as KeyringReads } from "../../../../docs/spec/sync/remote.yaml";
+import type { Requested } from "../../../../docs/spec/sync/seal.yaml";
 
 /** docs/spec/sync/keys.yaml, Recipient */
 export const recipientValidator = () =>
@@ -121,6 +123,55 @@ export const recipientsValidator = () =>
     recipients: v.array(recipientValidator()),
     done: v.boolean(),
   });
+
+/** {@link KeyringReads}: one read of a batch, named by what it reads. */
+export const keyringReadValidator = () =>
+  v.union(
+    v.object({
+      kind: v.literal("entries"),
+      args: v.object({
+        root: v.string(),
+        from: v.number(),
+        count: v.number(),
+        via: v.optional(v.string()),
+        token: v.optional(v.string()),
+      }),
+    }),
+    v.object({ kind: v.literal("wrap"), args: v.object({ root: v.string(), member: v.string() }) }),
+    v.object({
+      kind: v.literal("recipients"),
+      args: v.object({
+        root: v.string(),
+        key: v.string(),
+        after: v.string(),
+        count: v.number(),
+        token: v.optional(v.string()),
+      }),
+    }),
+    v.object({
+      kind: v.literal("senders"),
+      args: v.object({ root: v.string(), key: v.string(), after: v.string(), count: v.number() }),
+    }),
+    v.object({
+      kind: v.literal("find"),
+      args: v.object({
+        name: v.optional(v.object({ table: v.string(), row: v.string() })),
+        user: v.optional(v.string()),
+      }),
+    }),
+    v.object({ kind: v.literal("published"), args: v.object({ name: v.string() }) }),
+    v.object({ kind: v.literal("escrow"), args: v.object({ token: v.string() }) }),
+  );
+
+/** {@link KeyringReads}: one read's part of a batch's answer, its value or its refusal. */
+export const keyringAnswerValidator = () =>
+  v.union(
+    v.object({ key: v.string(), value: v.any() }),
+    v.object({
+      key: v.string(),
+      refused: v.object({ message: v.string(), data: v.optional(v.any()) }),
+    }),
+  );
 
 type Append = Infer<ReturnType<typeof appendValidator>>;
 type Head = Doc<"keyrings">;
@@ -518,6 +569,47 @@ export class Keyrings {
       admitted = true;
     }
     return admitted;
+  }
+
+  /**
+   * {@link KeyringReads}: one read of a batch for the caller signed in as `principal`, whose
+   * directory key is `key`.
+   */
+  async read(
+    { principal, key }: { principal: string; key: string },
+    read: Infer<ReturnType<typeof keyringReadValidator>>,
+  ): Promise<Value> {
+    switch (read.kind) {
+      case "entries": {
+        const { root, from, count, via, token } = read.args;
+        return await this.entries(principal, root, from, count, via, token);
+      }
+      case "wrap":
+        return await this.wrap(principal, read.args.root, read.args.member);
+      case "recipients": {
+        const { root, key: wrapped, after, count, token } = read.args;
+        return await this.recipients(principal, root, wrapped, after, count, token);
+      }
+      case "senders": {
+        const { root, key: generation, after, count } = read.args;
+        return await this.senders(principal, root, generation, after, count);
+      }
+      case "find":
+        return await this.find(principal, read.args.name, read.args.user);
+      case "published":
+        return await this.published(key, read.args.name);
+      case "escrow":
+        return await this.escrow(principal, read.args.token);
+    }
+  }
+
+  /** {@link Requested} */
+  async published(principal: string, name: string): Promise<{ public: ArrayBuffer } | null> {
+    const held = await this.ctx.db
+      .query("published")
+      .withIndex("by_principal_and_name", (q) => q.eq("principal", principal).eq("name", name))
+      .unique();
+    return held === null ? null : { public: held.public };
   }
 
   /** {@link Invited} */

@@ -201,8 +201,11 @@ Asked:
     read ends the refusal and delivers again what waited (sync/keys.yaml, Held). A turn builds
     and hands the reads again only once a field they are derived from changed, or the store read
     building them failed; a turn that changed none hands nothing, so a keystroke costs no read set
-    whatever the number of audiences held.
-  from: [sync/keys.Held, sync/keys.Staged, sync/keys.Sender, principles.Events]
+    whatever the number of audiences held. The reads a turn hands are asked together
+    (sync/remote.yaml, Keyrings), so the audiences one answer names cost one read set a step, never
+    one crossing an audience.
+  from:
+    [sync/keys.Held, sync/keys.Staged, sync/keys.Sender, sync/remote.Keyrings, principles.Events]
 
 Turn:
   rule: >-

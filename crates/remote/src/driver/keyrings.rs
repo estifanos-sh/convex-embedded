@@ -134,15 +134,34 @@ impl Borne {
     }
 }
 
+/// docs/spec/sync/remote.yaml, Keyrings
 struct Held {
     read: KeyringRead,
-    id: Option<SubscriberId>,
+    /// The batch that asks it, none until the next turn asks it.
+    batch: Option<u64>,
+    /// The result last handed to the core since the read was asked afresh or restarted.
+    handed: Option<Result<Value, KeyringRefusal>>,
+}
+
+/// docs/spec/sync/remote.yaml, Keyrings: the reads one turn asked, asked together while they
+/// stand, re-asked without each that moves.
+#[derive(Default)]
+struct Batch {
+    asked: Option<Asked>,
+}
+
+/// docs/spec/sync/remote.yaml, Keyrings
+struct Asked {
+    id: SubscriberId,
+    keys: Vec<String>,
     taken: Option<u64>,
 }
 
 #[derive(Default)]
 pub(crate) struct Keyrings {
     reads: BTreeMap<String, Held>,
+    batches: BTreeMap<u64, Batch>,
+    next: u64,
     gone: Vec<SubscriberId>,
     appends: Vec<KeyringAppend>,
     answers: Vec<KeyringAnswer>,
@@ -161,6 +180,32 @@ fn result(result: &FunctionResult) -> Result<Value, KeyringRefusal> {
     }
 }
 
+/// docs/spec/sync/remote.yaml, Keyrings: the one query a batch of keyring reads asks.
+const READS: &str = ":reads";
+
+/// docs/spec/sync/remote.yaml, Keyrings
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unlisted() -> KeyringRefusal {
+    KeyringRefusal::plain("a keyring batch answered no list".to_owned())
+}
+
+/// docs/spec/sync/remote.yaml, Keyrings: one read's part of a batch's answer.
+fn answer(item: &Value) -> Option<(String, Result<Value, KeyringRefusal>)> {
+    let key = item.get("key")?.as_str()?.to_owned();
+    if let Some(value) = item.get("value") {
+        return Some((key, Ok(value.clone())));
+    }
+    let refused = item.get("refused")?;
+    let message = refused.get("message")?.as_str()?;
+    let refusal = match refused.get("data") {
+        Some(data) => KeyringRefusal::thrown(message, data),
+        None => KeyringRefusal::plain(message.to_owned()),
+    };
+    Some((key, Err(refusal)))
+}
+
 impl Keyrings {
     /// docs/spec/sync/remote.yaml, Keyrings
     pub(crate) fn want(
@@ -171,7 +216,14 @@ impl Keyrings {
     ) -> bool {
         if reloaded {
             for held in self.reads.values_mut() {
-                held.taken = None;
+                held.handed = None;
+            }
+            for asked in self
+                .batches
+                .values_mut()
+                .filter_map(|batch| batch.asked.as_mut())
+            {
+                asked.taken = None;
             }
         }
         let unmoved = !reloaded
@@ -184,19 +236,19 @@ impl Keyrings {
             return false;
         }
         let held = std::mem::take(&mut self.reads);
-        for (key, mut kept) in held {
+        for (key, kept) in held {
             match reads.get(&key) {
                 Some(read) if *read == kept.read => {
                     self.reads.insert(key, kept);
                 }
-                _ => self.gone.extend(kept.id.take()),
+                _ => {}
             }
         }
         for (key, read) in reads {
             self.reads.entry(key).or_insert(Held {
                 read,
-                id: None,
-                taken: None,
+                batch: None,
+                handed: None,
             });
         }
         self.appends.extend(appends);
@@ -215,9 +267,11 @@ impl Keyrings {
         if self.socket.take().is_none() {
             return;
         }
+        for batch in self.batches.values_mut() {
+            self.gone.extend(batch.asked.take().map(|asked| asked.id));
+        }
         for held in self.reads.values_mut() {
-            self.gone.extend(held.id.take());
-            held.taken = None;
+            held.handed = None;
         }
         self.answers.push(KeyringAnswer::Restarted);
     }
@@ -228,29 +282,63 @@ impl Keyrings {
     }
 
     pub(crate) fn turn(&mut self, session: &mut Session) -> RemoteResult<()> {
-        for id in self.gone.drain(..) {
-            session.base.unsubscribe(id);
-        }
         let mut needed = false;
-        for (key, held) in &mut self.reads {
-            let Some(id) = &held.id else {
-                let path = RemoteFunction::parse(&held.read.path)?.into_udf_path();
-                held.id = Some(session.base.subscribe(path, held.read.args.clone()));
-                needed = true;
+        let taken: Vec<(u64, SubscriberId, Option<u64>)> = self
+            .batches
+            .iter()
+            .filter_map(|(at, batch)| {
+                let asked = batch.asked.as_ref()?;
+                let stamp = session.base.latest_results().stamp(&asked.id);
+                (stamp.is_some() && stamp != asked.taken).then_some((*at, asked.id, stamp))
+            })
+            .collect();
+        for (at, id, stamp) in taken {
+            if let Some(asked) = self
+                .batches
+                .get_mut(&at)
+                .and_then(|batch| batch.asked.as_mut())
+            {
+                asked.taken = stamp;
+            }
+            self.socket = session.socket();
+            if let Some(answered) = session.base.latest_results().get(&id) {
+                self.take(at, answered);
+            }
+        }
+        let mut owned: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+        let mut unasked = Vec::new();
+        for (key, held) in &self.reads {
+            match held.batch.filter(|at| self.batches.contains_key(at)) {
+                Some(at) => owned.entry(at).or_default().push(key.clone()),
+                None => unasked.push(key.clone()),
+            }
+        }
+        if !unasked.is_empty() {
+            let at = self.next;
+            self.next += 1;
+            self.batches.insert(at, Batch::default());
+            owned.insert(at, unasked);
+        }
+        let batches = std::mem::take(&mut self.batches);
+        for (at, mut batch) in batches {
+            let Some(keys) = owned.remove(&at) else {
+                self.gone.extend(batch.asked.map(|asked| asked.id));
                 continue;
             };
-            let stamp = session.base.latest_results().stamp(id);
-            if stamp.is_none() || stamp == held.taken {
-                continue;
-            }
-            held.taken = stamp;
-            self.socket = session.socket();
-            if let Some(answered) = session.base.latest_results().get(id) {
-                self.answers.push(KeyringAnswer::Read {
-                    key: key.clone(),
-                    result: result(answered),
+            if batch.asked.as_ref().is_none_or(|asked| asked.keys != keys) {
+                self.gone.extend(batch.asked.take().map(|asked| asked.id));
+                let id = self.ask(session, at, &keys)?;
+                batch.asked = Some(Asked {
+                    id,
+                    keys,
+                    taken: None,
                 });
+                needed = true;
             }
+            self.batches.insert(at, batch);
+        }
+        for id in self.gone.drain(..) {
+            session.base.unsubscribe(id);
         }
         for append in self.appends.drain(..) {
             session.mutation(
@@ -263,6 +351,100 @@ impl Keyrings {
             session.need()?;
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/remote.yaml, Keyrings: one subscription of the keyrings module's `reads`
+    /// over `keys`, which each name a read of that module.
+    fn ask(
+        &mut self,
+        session: &mut Session,
+        at: u64,
+        keys: &[String],
+    ) -> RemoteResult<SubscriberId> {
+        let mut module = None;
+        let mut items = Vec::with_capacity(keys.len());
+        for key in keys {
+            let Some(held) = self.reads.get_mut(key) else {
+                continue;
+            };
+            held.batch = Some(at);
+            let Some((named, kind)) = held.read.path.rsplit_once(':') else {
+                return Err(crate::RemoteError::protocol(
+                    "a keyring read names no function",
+                ));
+            };
+            module.get_or_insert_with(|| named.to_owned());
+            let mut read = ::value::Object::with_capacity(2);
+            read.insert("kind", Value::String(kind.to_owned()));
+            read.insert("args", Value::Object(held.read.args.clone()));
+            let mut item = ::value::Object::with_capacity(2);
+            item.insert("key", Value::String(key.clone()));
+            item.insert("read", Value::Object(read));
+            items.push(Value::Object(item));
+        }
+        let Some(module) = module else {
+            return Err(crate::RemoteError::protocol(
+                "a keyring batch names no read",
+            ));
+        };
+        let path = RemoteFunction::parse(&[module.as_str(), READS].concat())?.into_udf_path();
+        let mut args = ::value::Object::with_capacity(1);
+        args.insert("reads", Value::Array(items));
+        Ok(session.base.subscribe(path, args))
+    }
+
+    /// docs/spec/sync/remote.yaml, Keyrings
+    fn take(&mut self, at: u64, answered: &FunctionResult) {
+        let results: Vec<(String, Result<Value, KeyringRefusal>)> = match result(answered) {
+            Ok(Value::Array(items)) => items.iter().filter_map(answer).collect(),
+            Ok(_) => self.refuse(at, &unlisted()),
+            Err(refusal) => self.refuse(at, &refusal),
+        };
+        let mut answered = std::collections::BTreeSet::new();
+        for (key, result) in results {
+            let Some(held) = self
+                .reads
+                .get_mut(&key)
+                .filter(|held| held.batch == Some(at))
+            else {
+                continue;
+            };
+            answered.insert(key.clone());
+            if held.handed.as_ref() == Some(&result) {
+                continue;
+            }
+            held.handed = Some(result.clone());
+            self.answers.push(KeyringAnswer::Read { key, result });
+        }
+        let mut unread = std::collections::BTreeSet::new();
+        for (key, held) in &mut self.reads {
+            if held.batch == Some(at) && !answered.contains(key) {
+                held.batch = None;
+                unread.insert(key.clone());
+            }
+        }
+        // A read the answer left unread is asked in the next batch, and its own subscription reads
+        // only what it answered, so leaving it re-asks nothing.
+        if let Some(asked) = self
+            .batches
+            .get_mut(&at)
+            .and_then(|batch| batch.asked.as_mut())
+        {
+            asked.keys.retain(|key| !unread.contains(key));
+        }
+    }
+
+    /// docs/spec/sync/remote.yaml, Keyrings
+    fn refuse(
+        &self,
+        at: u64,
+        refusal: &KeyringRefusal,
+    ) -> Vec<(String, Result<Value, KeyringRefusal>)> {
+        self.reads
+            .iter()
+            .filter(|(_, held)| held.batch == Some(at))
+            .map(|(key, _)| (key.clone(), Err(refusal.clone())))
+            .collect()
     }
 
     /// docs/spec/sync/remote.yaml, Ended
