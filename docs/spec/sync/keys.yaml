@@ -1200,12 +1200,13 @@ Borne:
     as Ordered keeps a root's, never in the outbox (storage/outbox.md, Frozen), and a reopen that
     finds their carrier still unfiled binds them to it again. An audience row no filed root names
     is owed one, whoever inserted it: a queued insert of it sends the root its store holds, from
-    the kept bytes, whether or not keys are loaded; with no root held, the device signs one once
-    its keys load, carried by that insert; and the push waits meanwhile, read from the queued
-    insert's image while a replay writes no row (storage/outbox.md, Hidden). A replay that mints
-    a fresh id holds no root of it, since an entry signed over the earlier id never names the new
-    one, so it is owed one so; a record that seals into an audience row the replay renamed, keyed
-    as its image states, is refused (storage/outbox.md, Replay).
+    the kept bytes, whether or not keys are loaded, with the sender records signed under it; with
+    no root held, the device signs one once its keys load, carried by that insert; and the push
+    waits meanwhile, read from the queued insert's image while a replay writes no row
+    (storage/outbox.md, Hidden). A replay that mints a fresh id holds no root of it, since an
+    entry signed over the earlier id never names the new one, so it is owed one so; a record that
+    seals into an audience row the replay renamed, keyed as its image states, is refused
+    (storage/outbox.md, Replay).
   from:
     [
       Ordered,

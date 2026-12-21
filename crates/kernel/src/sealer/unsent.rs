@@ -1,23 +1,47 @@
-//! docs/spec/sync/keys.yaml, Ordered
+//! docs/spec/sync/keys.yaml, Ordered, Borne
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use remote::{KeyringAnswer, KeyringAppend};
-use storage::{KeyringUnsent, KeyringsHeld, StorageError};
-use value::{Hex, Object, Value};
+use seal::layout::{Entry, Name, Op};
+use storage::{KeyringProposed, KeyringUnsent, KeyringsHeld, StorageError};
+use value::{Digest, Hex, Object, Value};
+
+use super::keys::{queued, unfiled_row};
 
 /// docs/spec/sync/sealer.yaml, Turn
 const APART: u64 = 1 << 63;
 
 const APPEND: &str = "_embedded/keyrings:append";
 
+type Carrier = (String, String);
+
+/// docs/spec/sync/keys.yaml, Borne
+struct Root {
+    carrier: Carrier,
+    calls: Vec<Object>,
+}
+
+/// docs/spec/sync/keys.yaml, Borne
+enum Carried {
+    Rides(Carrier),
+    Alone,
+    Refused,
+}
+
 /// docs/spec/sync/keys.yaml, Ordered
 pub(crate) struct Unsent {
     partition: String,
-    sending: BTreeMap<u64, (KeyringUnsent, Vec<u8>)>,
+    sending: BTreeMap<u64, (KeyringUnsent, Vec<u8>, Option<Carrier>)>,
     again: Vec<(KeyringUnsent, Vec<u8>)>,
     appends: Vec<KeyringAppend>,
     next: u64,
+    /// docs/spec/sync/keys.yaml, Borne
+    roots: BTreeMap<Digest, Root>,
+    /// docs/spec/sync/keys.yaml, Borne
+    flying: BTreeMap<u64, Digest>,
+    /// docs/spec/sync/keys.yaml, Borne
+    owed: BTreeSet<Digest>,
     /// docs/spec/sync/keys.yaml, Ordered; docs/spec/storage/end.md, Failed
     unkept: Vec<KeyringUnsent>,
     /// docs/spec/sync/sealer.yaml, Turn; docs/spec/storage/end.md, Failed
@@ -25,7 +49,7 @@ pub(crate) struct Unsent {
 }
 
 impl Unsent {
-    /// docs/spec/sync/keys.yaml, Ordered
+    /// docs/spec/sync/keys.yaml, Ordered, Borne
     pub(crate) fn open(store: &storage::Step<'_>, partition: &str) -> Result<Self, StorageError> {
         let held = store.keyrings().held(partition)?;
         let bytes: BTreeMap<([u8; 32], [u8; 16], String), Vec<u8>> = held
@@ -33,19 +57,29 @@ impl Unsent {
             .into_iter()
             .map(|sender| ((sender.root, sender.key, sender.sender), sender.bytes))
             .collect();
+        let user = super::principal(store)?;
+        let mut roots = BTreeMap::new();
+        for proposed in held.proposed.into_values() {
+            if let Some((root, carried)) = Self::borne(store, user.as_deref(), proposed)? {
+                roots.insert(root, carried);
+            }
+        }
         let mut unsent = Self {
             partition: partition.to_owned(),
             sending: BTreeMap::new(),
             again: Vec::new(),
             appends: Vec::new(),
             next: 0,
+            owed: roots.keys().copied().collect(),
+            roots,
+            flying: BTreeMap::new(),
             unkept: Vec::new(),
             untold: false,
         };
         let mut gone = Vec::new();
         for record in held.unsent {
             match bytes.get(&(record.root, record.key, record.sender.clone())) {
-                Some(bytes) => unsent.send(record, bytes.clone()),
+                Some(bytes) => unsent.again.push((record, bytes.clone())),
                 None => gone.push(record),
             }
         }
@@ -61,9 +95,86 @@ impl Unsent {
         Ok(unsent)
     }
 
-    fn send(&mut self, record: KeyringUnsent, bytes: Vec<u8>) {
+    /// docs/spec/sync/keys.yaml, Borne
+    fn borne(
+        store: &storage::Step<'_>,
+        user: Option<&str>,
+        proposed: KeyringProposed,
+    ) -> Result<Option<(Digest, Root)>, StorageError> {
+        let KeyringProposed {
+            root,
+            append,
+            entries,
+            owed,
+            staged,
+        } = proposed;
+        let first = entries
+            .first()
+            .and_then(|entry| seal::read(&entry.bytes, Entry::decode).ok());
+        let Some(Op::Root {
+            name: Name::Row { table, row, .. },
+            ..
+        }) = first.map(|entry| entry.body.op)
+        else {
+            return Ok(None);
+        };
+        let calls: Option<Vec<Object>> = staged
+            .iter()
+            .chain([&append])
+            .map(|call| match Value::decode(call) {
+                Ok(Value::Object(call)) => Some(call),
+                _ => None,
+            })
+            .collect();
+        let Some(calls) = calls else {
+            return Ok(None);
+        };
+        let carrier = if unfiled_row(store, &table, &row)? {
+            Some((table, row))
+        } else {
+            let mut found = None;
+            for each in owed {
+                if !each.removed
+                    && user == Some(each.user.as_str())
+                    && unfiled_row(store, &each.members, &each.member)?
+                {
+                    found = Some((each.members, each.member));
+                    break;
+                }
+            }
+            found
+        };
+        Ok(carrier.map(|carrier| (root, Root { carrier, calls })))
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne, Ordered
+    fn carried(&self, store: &storage::Step<'_>, root: &Digest) -> Result<Carried, StorageError> {
+        let Some(Root { carrier, .. }) = self.roots.get(root) else {
+            return Ok(Carried::Alone);
+        };
+        if queued(store, carrier)? {
+            return Ok(Carried::Rides(carrier.clone()));
+        }
+        Ok(if unfiled_row(store, &carrier.0, &carrier.1)? {
+            Carried::Refused
+        } else {
+            Carried::Alone
+        })
+    }
+
+    fn call(&mut self, args: Object, carried: Option<Carrier>) -> u64 {
         self.next += 1;
         let id = APART | self.next;
+        self.appends.push(KeyringAppend {
+            id,
+            path: APPEND,
+            args,
+            carried,
+        });
+        id
+    }
+
+    fn send(&mut self, record: KeyringUnsent, bytes: Vec<u8>, carried: Option<Carrier>) {
         let mut entry = Object::with_capacity(3);
         entry.insert("key", Value::String(Hex::encode(&record.key)));
         entry.insert("sender", Value::String(record.sender.clone()));
@@ -73,13 +184,8 @@ impl Unsent {
         call.insert("entries", Value::Array(Vec::new()));
         call.insert("wraps", Value::Array(Vec::new()));
         call.insert("senders", Value::Array(vec![Value::Object(entry)]));
-        self.appends.push(KeyringAppend {
-            id,
-            path: APPEND,
-            args: call,
-            carried: None,
-        });
-        self.sending.insert(id, (record, bytes));
+        let id = self.call(call, carried.clone());
+        self.sending.insert(id, (record, bytes, carried));
     }
 
     #[must_use]
@@ -93,12 +199,41 @@ impl Unsent {
         !self.sending.is_empty() || !self.again.is_empty()
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered
-    pub(crate) fn appends(&mut self) -> Vec<KeyringAppend> {
-        for (record, bytes) in std::mem::take(&mut self.again) {
-            self.send(record, bytes);
+    /// docs/spec/sync/keys.yaml, Ordered, Borne
+    #[must_use]
+    pub(crate) fn withholds(&self) -> bool {
+        !self.again.is_empty()
+            || !self.owed.is_empty()
+            || self.sending.values().any(|(.., carried)| carried.is_none())
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered, Borne
+    pub(crate) fn appends(
+        &mut self,
+        store: &storage::Step<'_>,
+    ) -> Result<Vec<KeyringAppend>, StorageError> {
+        for root in std::mem::take(&mut self.owed) {
+            let Carried::Rides(carrier) = self.carried(store, &root)? else {
+                continue;
+            };
+            let calls = self
+                .roots
+                .get(&root)
+                .map_or_default(|held| held.calls.clone());
+            for call in calls {
+                let id = self.call(call, Some(carrier.clone()));
+                self.flying.insert(id, root);
+            }
         }
-        std::mem::take(&mut self.appends)
+        for (record, bytes) in std::mem::take(&mut self.again) {
+            match self.carried(store, &record.root)? {
+                Carried::Rides(carrier) => self.send(record, bytes, Some(carrier)),
+                Carried::Alone => self.send(record, bytes, None),
+                Carried::Refused => self.unkept.push(record),
+            }
+        }
+        self.keep(store)?;
+        Ok(std::mem::take(&mut self.appends))
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
@@ -114,7 +249,14 @@ impl Unsent {
                 KeyringAnswer::Unanswered { id } => (id, false),
                 KeyringAnswer::Read { .. } | KeyringAnswer::Restarted => continue,
             };
-            if let Some((record, bytes)) = self.sending.remove(id) {
+            // docs/spec/sync/keys.yaml, Borne
+            if let Some(root) = self.flying.remove(id) {
+                if !kept {
+                    self.owed.insert(root);
+                }
+                continue;
+            }
+            if let Some((record, bytes, _)) = self.sending.remove(id) {
                 if kept {
                     self.unkept.push(record);
                 } else {
@@ -123,17 +265,23 @@ impl Unsent {
             }
         }
         self.untold |= held && !self.holds();
-        if !self.unkept.is_empty() {
-            let kept = KeyringsHeld {
-                sent: std::mem::take(&mut self.unkept),
-                ..KeyringsHeld::default()
-            };
-            if let Err(error) = store.keyrings().keep(&self.partition, &kept) {
-                self.unkept = kept.sent;
-                return Err(error);
-            }
-        }
+        self.keep(store)?;
         Ok(std::mem::take(&mut self.untold))
+    }
+
+    fn keep(&mut self, store: &storage::Step<'_>) -> Result<(), StorageError> {
+        if self.unkept.is_empty() {
+            return Ok(());
+        }
+        let kept = KeyringsHeld {
+            sent: std::mem::take(&mut self.unkept),
+            ..KeyringsHeld::default()
+        };
+        if let Err(error) = store.keyrings().keep(&self.partition, &kept) {
+            self.unkept = kept.sent;
+            return Err(error);
+        }
+        Ok(())
     }
 }
 
@@ -153,8 +301,11 @@ impl Resent {
         self.0.holds()
     }
 
-    pub fn appends(&mut self) -> Vec<KeyringAppend> {
-        self.0.appends()
+    pub fn appends(
+        &mut self,
+        store: &storage::EmbeddedStore,
+    ) -> Result<Vec<KeyringAppend>, StorageError> {
+        crate::broken::stepped(store, |step| self.0.appends(step))
     }
 
     /// docs/spec/sync/keys.yaml, Ordered

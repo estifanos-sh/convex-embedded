@@ -719,7 +719,7 @@ pub(crate) fn unfiled_row(
 }
 
 /// docs/spec/sync/keys.yaml, Borne
-pub(super) fn queued(
+pub(crate) fn queued(
     store: &storage::Step<'_>,
     (table, row): &(String, String),
 ) -> Result<bool, StorageError> {

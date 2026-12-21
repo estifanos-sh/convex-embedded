@@ -667,7 +667,7 @@ impl Sealer {
         let floor = match (self.held.keys(), self.unsent.as_ref()) {
             (Some(keys), _) => keys.withheld(),
             (None, Some(unsent)) if self.stood.as_deref() == Some(unsent.partition()) => {
-                unsent.holds().then_some(0)
+                unsent.withholds().then_some(0)
             }
             (None, _) => self
                 .stood
@@ -2951,7 +2951,7 @@ impl Sealer {
                 }
                 (keys.reads(), appends, reloaded)
             }
-            (None, Some(unsent)) => (BTreeMap::new(), unsent.appends(), reloaded),
+            (None, Some(unsent)) => (BTreeMap::new(), unsent.appends(store)?, reloaded),
             (None, None) => (BTreeMap::new(), Vec::new(), reloaded),
         }))
     }
