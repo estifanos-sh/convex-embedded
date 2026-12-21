@@ -1355,8 +1355,13 @@ impl Rooms {
         };
         let code = failure.code.as_deref().or(thrown);
         // A refused reaction or visit counts nothing at the deployment, but one a stop answered
-        // offline stays laid and may run yet (docs/spec/runtime/kernel.yaml, Admitted).
-        let laid = code == Some("EMBEDDED_OFFLINE") && self.own(at);
+        // offline, or an ending store answered as it ended, stays laid and may run yet
+        // (docs/spec/runtime/kernel.yaml, Admitted; docs/spec/mutations/online.yaml, Offline).
+        let laid = (code == Some("EMBEDDED_OFFLINE")
+            || ENDED
+                .iter()
+                .any(|ended| matches!(*ended, Refused::Code(ended) if code == Some(ended))))
+            && self.own(at);
         if let Then::Reacted { comment: ref id } | Then::Visited { page: ref id } = then
             && laid
         {
