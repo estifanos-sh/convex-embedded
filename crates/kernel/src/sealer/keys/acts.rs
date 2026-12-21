@@ -203,7 +203,7 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Unlocked
     pub(crate) fn status(&self, answerable: bool) -> Read<Status> {
-        Read::of(self.stated(), answerable, self.refusal())
+        Read::of(self.stated(answerable), answerable, self.refusal())
     }
 
     /// docs/spec/sync/keys.yaml, Unlocked
@@ -211,8 +211,24 @@ impl Keys {
         self.own_root().is_none().then(|| self.halted()).flatten()
     }
 
-    fn stated(&self) -> Option<Status> {
-        let root = self.own_root()?;
+    /// docs/spec/sync/keys.yaml, Unlocked, Held
+    fn kept_root(&self) -> Option<Digest> {
+        if self.found.is_some() {
+            return None;
+        }
+        let mut kept = self
+            .logs
+            .get(&self.user)?
+            .iter()
+            .filter(|root| self.holdings.accounts.contains_key(*root));
+        let root = kept.next().copied();
+        kept.next().is_none().then_some(root).flatten()
+    }
+
+    fn stated(&self, answerable: bool) -> Option<Status> {
+        let root = self
+            .own_root()
+            .or_else(|| (!answerable).then(|| self.kept_root()).flatten())?;
         if self.unlocked() {
             return Some(Status {
                 unlocked: true,

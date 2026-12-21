@@ -916,7 +916,10 @@ Unlocked:
     device reads for them, a member admitted under a key since replaced, and `unpinned` otherwise, a
     key this device has not pinned, and no request; `locked`, with the fingerprint of the
     account its user's log roots, the request it shows for that root (Texts, Approved) and
-    `recovery`, the code its slot holds for that root or `null` (Recovery), once that log is verified and does not admit it; and loading while either is unanswered and the deployment or the slot may still answer it,
+    `recovery`, the code its slot holds for that root or `null` (Recovery), once that log is verified and does not admit it, the
+    log its user's `find` answers or, out of the deployment's reach before `find` answered, the one
+    verified account log of its user its store holds (Held), for no answer will come until reach
+    returns, its user holding two or none there loading as before; and loading while either is unanswered and the deployment or the slot may still answer it,
     refused `EMBEDDED_UNHELD` once neither can, a device that holds no keys of its account being
     offline. Online, keys left with no root of their account and nothing to come that would give
     one answer the refusal that ended the wait, typed, never loading: a principal whose root entry
