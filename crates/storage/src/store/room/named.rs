@@ -83,7 +83,14 @@ impl Named {
             3 => Motion::Withdraw(input.array()?),
             _ => return Err(input.refusal_at(input.at(), "a room write's motion")),
         };
+        let at = input.at();
         let value = input.option(&mut |input| Value::decode(&input.bytes()?))?;
+        // docs/spec/sync/peers.yaml, Projected; docs/spec/errors/codes.yaml, PeerRefused
+        if let (true, Some(Value::Bytes(row))) = (own, &value)
+            && sequence::fold::Row::decode(row).is_err()
+        {
+            return Err(input.refusal_at(at, "an own write's field row"));
+        }
         Ok(Self {
             table,
             row,

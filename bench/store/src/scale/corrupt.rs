@@ -437,10 +437,48 @@ fn started() -> Result<bool, String> {
     ))
 }
 
+/// The peer door (docs/spec/errors/codes.yaml, PeerRefused): a frame's own write whose field row does
+/// not decode is refused where the frame is decoded, never kept for a later read to meet as the
+/// store's damage.
+fn peered() -> bool {
+    let named = |row: Vec<u8>| storage::room::Named {
+        table: "notes".to_owned(),
+        row: "row".to_owned(),
+        field: "body".to_owned(),
+        own: true,
+        effect: storage::room::Effect::Reset,
+        epoch: None,
+        motion: storage::room::Motion::Stay,
+        value: Some(storage::Value::Bytes(row)),
+    };
+    let decoded = |write: &storage::room::Named| {
+        let mut out = value::Writer::new();
+        write.encode(&mut out);
+        let bytes = out.finish();
+        storage::room::Named::decode(&mut value::Reader::new(&bytes)).is_ok()
+    };
+    let refused = !decoded(&named(vec![0xff; 3]));
+    let row = sequence::fold::Row {
+        writer: sequence::Writer([1; sequence::WRITER]),
+        counter: 1,
+        stamp: 0,
+        frontier: sequence::fold::Frontier::default(),
+        ops: Vec::new(),
+    };
+    let kept = decoded(&named(row.encode()));
+    answered(
+        "D5",
+        "door peered: a frame's own write whose field row does not decode",
+        (refused && kept).then_some("refused"),
+        "refused",
+    )
+}
+
 pub fn run(dir: &Path) -> Result<bool, String> {
     let mut pass = followed();
     pass &= door()?;
     pass &= started()?;
+    pass &= peered();
     for (n, flaw, name, answered, opens, replayed, refused) in CASES {
         let run = |n: usize| -> Result<Recovery, String> {
             probe(dir, n, flaw).map_err(|error| format!("corrupt {name}: {error}"))
