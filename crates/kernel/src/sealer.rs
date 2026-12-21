@@ -694,6 +694,11 @@ impl Sealer {
         })
     }
 
+    /// docs/spec/sync/keys.yaml, Borne; docs/spec/sync/push.yaml, Settles
+    pub(crate) fn settled(&mut self, seq: i64) {
+        self.queue.settled(seq);
+    }
+
     /// docs/spec/sync/keys.yaml, Borne
     fn caught(&mut self, store: &storage::Step<'_>) -> Result<(), storage::StorageError> {
         let readers = &self.readers;

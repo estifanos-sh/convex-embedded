@@ -9,17 +9,11 @@ use super::keys::unfiled_row;
 
 pub(crate) type Carrier = (String, String);
 
-/// docs/spec/sync/keys.yaml, Borne
-struct Pushed {
-    counter: u64,
-    inserts: Vec<Carrier>,
-}
-
 /// docs/spec/sync/keys.yaml, Borne; docs/spec/sync/sealer.yaml, Owes
 #[derive(Default)]
 pub(crate) struct Queue {
     read: Option<i64>,
-    pushes: BTreeMap<i64, Pushed>,
+    pushes: BTreeMap<i64, Vec<Carrier>>,
     rows: BTreeSet<Carrier>,
     /// docs/spec/sync/keys.yaml, Borne
     unrooted: BTreeMap<i64, Vec<Carrier>>,
@@ -38,20 +32,7 @@ impl Queue {
         if self.read.zip(last).is_some_and(|(read, last)| last < read) {
             *self = Self::default();
         }
-        let front = envelope
-            .whole(Bound::Unbounded)?
-            .map(|queued| queued.push.commit_seq);
-        while let Some(entry) = self.pushes.first_entry() {
-            if front.is_some_and(|front| *entry.key() >= front) {
-                break;
-            }
-            let (seq, gone) = entry.remove_entry();
-            for row in &gone.inserts {
-                self.rows.remove(row);
-            }
-            self.unrooted.remove(&seq);
-        }
-        let mut previous = self.read.max(front.map(|front| front - 1));
+        let mut previous = self.read;
         while let Some(queued) =
             envelope.whole(previous.map_or(Bound::Unbounded, Bound::Excluded))?
         {
@@ -71,17 +52,19 @@ impl Queue {
                 self.unrooted.insert(seq, unrooted);
             }
             self.rows.extend(inserts.iter().cloned());
-            self.pushes.insert(
-                seq,
-                Pushed {
-                    counter: queued.push.counter,
-                    inserts,
-                },
-            );
+            self.pushes.insert(seq, inserts);
             previous = Some(seq);
         }
         self.read = previous;
         Ok(())
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne; docs/spec/sync/push.yaml, Settles
+    pub(crate) fn settled(&mut self, seq: i64) {
+        for row in self.pushes.remove(&seq).into_iter().flatten() {
+            self.rows.remove(&row);
+        }
+        self.unrooted.remove(&seq);
     }
 
     /// docs/spec/sync/keys.yaml, Borne
@@ -110,10 +93,19 @@ impl Queue {
             if rows.is_empty() {
                 emptied.push(*seq);
             }
-            if unrooted {
-                found = self.pushes.get(seq).map(|pushed| pushed.counter);
+            if !unrooted {
+                continue;
+            }
+            found = store
+                .remote()
+                .envelope()
+                .whole(Bound::Included(*seq))?
+                .filter(|queued| queued.push.commit_seq == *seq)
+                .map(|queued| queued.push.counter);
+            if found.is_some() {
                 break;
             }
+            emptied.push(*seq);
         }
         for seq in emptied {
             self.unrooted.remove(&seq);

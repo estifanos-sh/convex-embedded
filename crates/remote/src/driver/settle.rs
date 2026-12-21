@@ -126,6 +126,7 @@ impl Settlement<'_> {
         retained_revisions.extend(settled.flipped);
         tick.settlement(RemoteMutationSettlement {
             mutation_id: self.envelope.mutation_id.clone(),
+            commit_seq: self.envelope.commit_seq,
             function: self.envelope.function.clone(),
             outcome,
             cause,

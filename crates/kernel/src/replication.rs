@@ -670,6 +670,7 @@ impl Core {
                     TickEvent::Kept(row) => self.roomed(&row.table, &row.document_id),
                     TickEvent::Settlement(settlement) => {
                         self.shared(now, settlement);
+                        self.outbox.sealer.settled(settlement.commit_seq);
                         self.authors.remove(&settlement.mutation_id);
                         self.hosted.settled();
                         for (table, id, _) in &settlement.mapped {
