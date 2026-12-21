@@ -439,8 +439,10 @@ impl Calls {
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/fields/sealed.yaml, Looked
     pub(crate) fn parks(&mut self, loading: &Unready) -> bool {
-        let Unready::Unmapped(rows) = loading else {
-            return true;
+        let rows = match loading {
+            Unready::Unlanded => return true,
+            Unready::Unheld => return false,
+            Unready::Unmapped(rows) => rows,
         };
         if rows
             .iter()

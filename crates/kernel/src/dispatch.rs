@@ -179,7 +179,7 @@ impl Core {
                 .iter()
                 .find(|settled| settled.runner == Runner::Call(call))
                 .map(|settled| &settled.ran);
-            let loading = ran.and_then(|ran| ran.loading.as_ref());
+            let loading = ran.and_then(|ran| ran.unready.as_ref());
             let parks = loading.is_some_and(|loading| self.waits() && self.calls.parks(loading));
             let waited =
                 self.outbox.waited(call).is_some() && self.terminal().is_none() && !self.reaches();
@@ -193,7 +193,7 @@ impl Core {
                 self.load(call, request, arrival);
             } else if let Some(ran) = ran.filter(|ran| self.decides(&request, ran)) {
                 let refusal = match &ran.done {
-                    _ if ran.unheld => "unheld",
+                    _ if ran.unheld() => "unheld",
                     Done::Threw(failure) | Done::Failed(failure) => {
                         failure.code.as_deref().unwrap_or("threw")
                     }
@@ -255,7 +255,7 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/mutations/online.yaml, Deployment, Offline, Unheld, Own; docs/spec/fields/disclosure.yaml, Forwarded; docs/spec/fields/base.yaml, Trailed; docs/spec/fields/sealed.yaml, Unkeyed
     fn decides(&self, request: &CallRequest, ran: &Ran) -> bool {
         const UNHELD: Option<&str> = Some("EMBEDDED_UNHELD");
-        let deployment = ran.unheld
+        let deployment = ran.unheld()
             || match &ran.done {
                 Done::Threw(failure) => matches!(
                     failure.code.as_deref(),
@@ -1028,8 +1028,7 @@ fn fetch_reply(reply: FetchReply) -> Value {
 
 /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
 fn unheld(ran: &Ran) -> bool {
-    ran.loading.is_some()
-        || ran.unheld
+    ran.unready.is_some()
         || matches!(&ran.done, Done::Threw(failure) | Done::Failed(failure)
             if failure.code.as_deref() == Some("EMBEDDED_UNHELD"))
 }

@@ -246,10 +246,8 @@ pub(crate) struct Ran {
     pub(crate) commit: Option<Commit>,
     /// docs/spec/runtime/kernel.yaml, Validated
     pub(crate) value: Option<Value>,
-    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/disclosure.yaml, Unlanded; docs/spec/fields/sealed.yaml, Unkeyed
-    pub(crate) loading: Option<Unready>,
-    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/mutations/online.yaml, Unheld
-    pub(crate) unheld: bool,
+    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/disclosure.yaml, Unlanded; docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/mutations/online.yaml, Unheld
+    pub(crate) unready: Option<Unready>,
     /// docs/spec/runtime/kernel.yaml, Decided
     pub(crate) members: bool,
 }
@@ -257,25 +255,24 @@ pub(crate) struct Ran {
 /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/disclosure.yaml, Unlanded; docs/spec/fields/sealed.yaml, Unkeyed
 pub(crate) enum Unready {
     Unlanded,
-    /// docs/spec/fields/sealed.yaml, Looked
+    /// docs/spec/mutations/online.yaml, Unheld
+    Unheld,
+    /// docs/spec/mutations/online.yaml, Unheld; docs/spec/fields/sealed.yaml, Looked
     Unmapped(Vec<(String, String)>),
 }
 
 /// docs/spec/runtime/kernel.yaml, Recorded
 struct Refused {
     fault: Fault,
-    /// docs/spec/runtime/kernel.yaml, Recorded
-    unheld: bool,
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/sealed.yaml, Unkeyed
-    loading: Option<Unready>,
+    unready: Option<Unready>,
 }
 
 impl From<Fault> for Refused {
     fn from(fault: Fault) -> Self {
         Self {
             fault,
-            unheld: false,
-            loading: None,
+            unready: None,
         }
     }
 }
@@ -284,8 +281,7 @@ impl From<crate::sealer::Unsealed> for Refused {
     fn from(unsealed: crate::sealer::Unsealed) -> Self {
         Self {
             fault: unsealed.failure,
-            unheld: false,
-            loading: unsealed.loading.then_some(Unready::Unlanded),
+            unready: unsealed.loading.then_some(Unready::Unlanded),
         }
     }
 }
@@ -304,6 +300,11 @@ pub(crate) struct Commit {
 }
 
 impl Ran {
+    /// docs/spec/mutations/online.yaml, Unheld
+    pub(crate) const fn unheld(&self) -> bool {
+        matches!(self.unready, Some(Unready::Unheld | Unready::Unmapped(_)))
+    }
+
     fn threw(failure: Fault, members: bool) -> Self {
         Self {
             members,
@@ -317,8 +318,7 @@ impl Ran {
             reads: None,
             commit: None,
             value: None,
-            loading: None,
-            unheld: false,
+            unready: None,
             members: false,
         }
     }
@@ -1012,8 +1012,11 @@ impl Handlers {
                 };
                 return Err(Refused {
                     fault: authored(StorageError::Unheld(shown)),
-                    unheld: true,
-                    loading: sealed.then_some(Unready::Unmapped(rows)),
+                    unready: Some(if sealed {
+                        Unready::Unmapped(rows)
+                    } else {
+                        Unready::Unheld
+                    }),
                 });
             }
         }
@@ -1122,8 +1125,7 @@ impl Handlers {
             Ok(args) => args,
             Err(refused) => {
                 return Ran {
-                    unheld: refused.unheld,
-                    loading: refused.loading,
+                    unready: refused.unready,
                     ..Ran::failed(refused.fault)
                 };
             }
@@ -1191,7 +1193,7 @@ impl Handlers {
                 cx.store.run().finish(RunFinish::Threw).ok();
             }
             return Ran {
-                loading: loading(cx.store, loads, &message).then_some(Unready::Unlanded),
+                unready: loading(cx.store, loads, &message).then_some(Unready::Unlanded),
                 ..Ran::failed(message)
             };
         }
@@ -1354,8 +1356,7 @@ impl Handlers {
             reads: Some(reads),
             commit: None,
             value,
-            loading: None,
-            unheld: false,
+            unready: None,
             members: false,
         }
     }
@@ -1719,8 +1720,7 @@ impl Handlers {
             {
                 failure(cx);
                 return Ran {
-                    loading: Some(Unready::Unlanded),
-                    unheld: false,
+                    unready: Some(Unready::Unlanded),
                     ..Ran::done(Done::Threw(failed))
                 };
             }
@@ -1753,7 +1753,7 @@ impl Handlers {
             Err(unsealed) => {
                 failure(cx);
                 return Ran {
-                    loading: unsealed.loading.then_some(Unready::Unlanded),
+                    unready: unsealed.loading.then_some(Unready::Unlanded),
                     ..Ran::threw(unsealed.failure, state.members)
                 };
             }
@@ -1841,8 +1841,7 @@ impl Handlers {
                 rendered,
             }),
             value: (!resolved).then_some(value),
-            loading: None,
-            unheld: false,
+            unready: None,
             members: false,
         }
     }
