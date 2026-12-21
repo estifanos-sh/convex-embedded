@@ -1484,6 +1484,18 @@ impl Rooms {
                     rule: "docs/spec/sync/keys.yaml, Invited",
                 }
             }
+            // Once a stop judges it, the device's own run answers a call whose target the world took
+            // away, or that names a row the device never held.
+            _ if taken && self.replication.get(at) != Some(&Replication::Started) => {
+                Expect::Either {
+                    codes: &[
+                        Refused::Thrown,
+                        Refused::Code("EMBEDDED_UNHELD"),
+                        Refused::Code("EMBEDDED_OFFLINE"),
+                    ],
+                    rule: "docs/spec/mutations/online.yaml, Offline",
+                }
+            }
             _ if self.stopping(at) => Expect::Either {
                 codes: STOPPED,
                 rule: "docs/spec/runtime/kernel.yaml, Loaded",
