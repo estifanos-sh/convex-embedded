@@ -906,6 +906,25 @@
     "cause": "after an open empties Bob store he no longer trusts the account that admitted him to the room (docs/spec/sync/keys.yaml, Trusted), so a sealed call that waits for the room keyring (docs/spec/fields/sealed.yaml, Unkeyed) is refused once the keyring answers"
   },
   {
+    "side": "oracle",
+    "class": "written | device # comments:create: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
+    "steps": [
+      {
+        "op": "refuse",
+        "at": 0,
+        "refused": true
+      },
+      {
+        "op": "comment",
+        "at": 0,
+        "page": 0
+      }
+    ],
+    "entropy": 36,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d; tape from engine T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a refused socket ends the session's keyring reads, so a seal to the room the device rooted asks a fresh answer (docs/spec/sync/sealer.yaml, Needed); the sealer counts the host network as online while the call is out of reach (docs/spec/sync/driver.yaml, Reach), so the call is refused EMBEDDED_UNHELD instead of sealing against the kept log; rift/seal-reach makes the sealer's online the kernel's reach and flips this row to planted"
+  },
+  {
     "side": "planted",
     "class": "written | device # spaces:create:  {\"code\":\"UNAUTHENTICATED\"}",
     "steps": [
