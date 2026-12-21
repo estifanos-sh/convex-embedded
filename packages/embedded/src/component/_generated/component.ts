@@ -710,20 +710,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             value: any;
             written: any;
           }>;
-          rooms?: Array<{
-            cells: Array<string>;
-            room?: string;
-            rowId: string;
-            table: string;
-            units?: Array<{
-              cells: Array<{ cell: string; source: number }>;
-              epoch?: ArrayBuffer;
-              marks: ArrayBuffer;
-              room?: string;
-              sources: ArrayBuffer;
-              unit: string;
-            }>;
-          }>;
           writes: Array<{
             digest: string;
             field: string;
@@ -821,18 +807,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               log: string;
             }>;
             named: Array<{ id: string; lineage: string; table: string }>;
-            units: Array<{
-              rowId: string;
-              table: string;
-              unit: {
-                cells: Array<{ cell: string; source: number }>;
-                epoch?: ArrayBuffer;
-                marks: ArrayBuffer;
-                room?: string;
-                sources: ArrayBuffer;
-                unit: string;
-              };
-            }>;
             woken: Array<string>;
           },
         Name

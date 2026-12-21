@@ -764,8 +764,6 @@ const hostedValidator = () =>
       ),
       named: v.array(namedValidator()),
       woken: v.array(v.string()),
-      /** {@link Ranked} */
-      units: v.array(writtenValidator()),
     }),
   );
 
@@ -781,20 +779,6 @@ export const hosted = mutation({
       held: v.array(hostingFieldValidator()),
       writes: v.array(hostingValidator()),
       handles: v.optional(handlesValidator()),
-      /** {@link Ranked}: the plain cells of room rows the run wrote, which no room frame made:
-       * each takes a synthesized source in the run's transaction. */
-      rooms: v.optional(
-        v.array(
-          v.object({
-            table: v.string(),
-            rowId: v.string(),
-            room: v.optional(v.string()),
-            cells: v.array(v.string()),
-            /** {@link Ranked} */
-            units: v.optional(v.array(unitValidator())),
-          }),
-        ),
-      ),
     };
   },
   get returns() {
@@ -802,7 +786,7 @@ export const hosted = mutation({
   },
   handler: async (
     ctx,
-    { audiences, held, writes, handles, rooms },
+    { audiences, held, writes, handles },
   ): Promise<Infer<ReturnType<typeof hostedValidator>>> => {
     const keyrings = new Keyrings(ctx);
     for (const [at, { table, row, refuse }] of audiences.entries())
@@ -814,11 +798,6 @@ export const hosted = mutation({
         : { kind: "owed", index: reminting.index ?? 0 };
     }
     const hostedHeld = await hostedFields(ctx, held);
-    const room = new Rooms(ctx);
-    for (const { table, rowId, room: named, cells, units } of rooms ?? []) {
-      room.holds(table, rowId, units ?? []);
-      await room.render({ table, rowId, unit: "", room: named }, [{}], cells);
-    }
     await Secret.open(ctx.db);
     const snapshot = ctx.meta.getSnapshotTs();
     const stale: Infer<ReturnType<typeof compiledValidator>> =
@@ -885,7 +864,6 @@ export const hosted = mutation({
       logged,
       named,
       woken: [...woken],
-      units: room.written,
     };
   },
 });

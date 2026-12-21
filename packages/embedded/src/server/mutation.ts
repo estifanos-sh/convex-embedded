@@ -120,6 +120,7 @@ export class Mutation {
     const { component } = this.installation;
     const run = new Run(ctx, this.installation, undefined);
     run.capture.deferRoots();
+    run.capture.place();
     try {
       await this.declaration.sealed.ensure(run.capture, authored);
       const result = await run.handle(this.handler, authored);
@@ -134,20 +135,6 @@ export class Mutation {
           (!inserted || (kind !== undefined && unnamedValue(kind, value))),
       );
       const handles = writes.length === 0 ? undefined : await Settles.handles();
-      const rooms = [];
-      for (const [key, cells] of run.capture.cells) {
-        const [table = "", rowId = ""] = key.split("\u0000");
-        if (!this.installation.roomed(table) || cells.size === 0) continue;
-        const room = this.installation.room(table, rowId, run.capture.left(table, rowId));
-        const { units } = Embedded.decode(await run.capture.found(table, rowId));
-        rooms.push({
-          table,
-          rowId,
-          ...(typeof room === "string" ? { room } : {}),
-          cells: [...cells],
-          ...(units.length === 0 ? {} : { units: [...units] }),
-        });
-      }
       const asking = await this.asking(run.capture, writes);
       if (logged.length > 0)
         Meter.held(
@@ -157,10 +144,7 @@ export class Mutation {
       const audiences = run.capture.cross();
       // docs/spec/storage/component/tables.md, Crossed
       const answered =
-        logged.length === 0 &&
-        rooms.length === 0 &&
-        asking.held.length === 0 &&
-        audiences.length === 0
+        logged.length === 0 && asking.held.length === 0 && audiences.length === 0
           ? undefined
           : await ctx.runMutation(component.fields.hosted, {
               audiences: audiences.map(({ table, row, refuse }) => ({
@@ -171,7 +155,6 @@ export class Mutation {
               held: asking.asked,
               writes: await Promise.all(logged.map(async (write) => await author.hosting(write))),
               ...(handles === undefined ? {} : { handles }),
-              ...(rooms.length === 0 ? {} : { rooms }),
             });
       if (answered?.kind === "refused")
         throw hostedError(
@@ -189,7 +172,7 @@ export class Mutation {
       );
       const appended =
         answered === undefined
-          ? { logged: [], named: [], woken: [], units: [] }
+          ? { logged: [], named: [], woken: [] }
           : answered.kind === "reset"
             ? null
             : answered.kind === "owed"
@@ -218,7 +201,7 @@ export class Mutation {
       }
       for (const { table, rowId } of rows.values())
         await new Settles(ctx.scheduler).logged(table, rowId);
-      await this.units(run.capture, renders, held?.units ?? []);
+      await this.units(run.capture, renders, run.capture.placed);
       await run.capture.render(renders);
       await run.capture.unseat();
       if (stamped.length > 0) await ctx.runMutation(component.fields.rendered, { writes: stamped });

@@ -786,7 +786,9 @@ export class Replays {
   ): { room?: RoomPush } {
     const { frames, claims } = pushed;
     const accounted = (frames ?? []).some(({ room }) => decodeNamed(room).kind === "account");
-    const written = new Map(capture.cells);
+    const written = new Map<string, ReadonlySet<string>>(
+      [...capture.cells].map(([key, { cells }]) => [key, cells]),
+    );
     for (const { table, rowId } of verdicts)
       if (!written.has(`${table}\u0000${rowId}`)) written.set(`${table}\u0000${rowId}`, new Set());
     const units = [];

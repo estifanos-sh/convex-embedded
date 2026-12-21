@@ -11,7 +11,7 @@ import type {
 
 import { ensureReplicatedTable } from "../schema/define";
 import { fieldValue } from "../schema/field";
-import { EMBEDDED, Embedded } from "../schema/embedded";
+import { EMBEDDED, Embedded, type Unit, type Written as Placed } from "../schema/embedded";
 import { root } from "../schema/disclosure";
 import { ProjectedQuery } from "./hosted";
 import { DocumentSize } from "../lib/size";
@@ -34,6 +34,7 @@ import { Folds } from "./folds";
 import { digest } from "../component/chunked/version";
 import { Field } from "../component/chunked/field";
 import { Meter } from "../component/meter";
+import { Room } from "../component/room";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
 import { emptyValue } from "../sequence/schema";
@@ -140,7 +141,9 @@ export class Capture implements HostedWriter {
   /** {@link Written} */
   readonly #replaced = new Set<string>();
   /** {@link Ranked} */
-  readonly #cells = new Map<string, Set<string>>();
+  readonly #cells = new Map<string, { cells: Set<string>; found: readonly Unit[] }>();
+  /** {@link Ranked} */
+  #placing = false;
   /** {@link SupersededLaw} */
   readonly #watched = new Watched();
   /** {@link Patch} */
@@ -339,7 +342,7 @@ export class Capture implements HostedWriter {
     await this.#plain(table, value, null, id);
     if (lineage !== undefined) this.lineages.filed(table, id, lineage);
     this.#inserted.set(id, written);
-    this.#cell(table, id, Object.keys(value));
+    this.#cell(table, id, Object.keys(value), null);
     this.ledger.insert(table, id);
     if (declared !== undefined) this.recordInitialMerge(declared, table, id, value);
     return id;
@@ -562,7 +565,7 @@ export class Capture implements HostedWriter {
     }
     this.ledger.track(table, id, true, false);
     const plain = this.plainValue(table, value);
-    this.#cell(table, id, Object.keys(plain));
+    this.#cell(table, id, Object.keys(plain), current);
     this.#keep(table, plain, current, (field) => Object.hasOwn(plain, root(field)));
     for (const [field, held] of presence) assignField(plain, field, held);
     const patched: GenericDocument = { ...current };
@@ -577,6 +580,11 @@ export class Capture implements HostedWriter {
       else patched[EMBEDDED] = referenced.value;
     }
     if (this.#changes(table, id, current, patched)) this.ledger.track(table, id, true, true);
+    const placed = this.#placed(table, id, patched);
+    if (placed !== undefined) {
+      plain[EMBEDDED] = placed;
+      patched[EMBEDDED] = placed;
+    }
     bounded(
       this.#headed(table, id, patched, (field) => Object.hasOwn(plain, root(field))),
       id.length,
@@ -665,8 +673,8 @@ export class Capture implements HostedWriter {
     this.ledger.track(table, id, true, false);
     this.#replaced.add(memberKey(table, id));
     const next: GenericDocument = this.plainValue(table, value);
-    this.#cell(table, id, Object.keys(next));
     const current = await this.row(table, id);
+    this.#cell(table, id, Object.keys(next), current);
     const presence = this.#presence(table, value, true, current);
     this.#unkeyed(table, id, current, presence);
     this.#keep(table, next, current, (field) => !presence.has(field));
@@ -686,6 +694,8 @@ export class Capture implements HostedWriter {
       )
     )
       this.ledger.track(table, id, true, true);
+    const placed = this.#placed(table, id, next);
+    if (placed !== undefined) next[EMBEDDED] = placed;
     bounded(
       this.#headed(
         table,
@@ -1425,8 +1435,50 @@ export class Capture implements HostedWriter {
   }
 
   /** {@link Ranked} */
-  get cells(): ReadonlyMap<string, ReadonlySet<string>> {
+  get cells(): ReadonlyMap<string, { readonly cells: ReadonlySet<string> }> {
     return this.#cells;
+  }
+
+  /** {@link Ranked} */
+  place(): void {
+    this.#placing = true;
+  }
+
+  /** {@link Ranked} */
+  get placed(): Placed[] {
+    if (!this.#placing) return [];
+    return [...this.#cells.keys()].flatMap((key) => {
+      const [table = "", rowId = ""] = key.split("\u0000");
+      if (!this.ledger.inserted(rowId)) return [];
+      const unit = this.#unit(table, rowId, this.left(table, rowId));
+      return unit === undefined ? [] : [{ table, rowId, unit }];
+    });
+  }
+
+  /** {@link Ranked} */
+  #placed(table: string, id: string, row: GenericDocument): ConvexValue | undefined {
+    const unit = this.#unit(table, id, row);
+    return unit === undefined ? undefined : decodeValue(Embedded.decode(row).placing([unit]).value);
+  }
+
+  /** {@link Ranked} */
+  #unit(table: string, rowId: string, row: GenericDocument | undefined): Unit | undefined {
+    const written = this.#cells.get(memberKey(table, rowId));
+    if (
+      !this.#placing ||
+      row === undefined ||
+      written === undefined ||
+      written.cells.size === 0 ||
+      !this.installation.roomed(table)
+    )
+      return undefined;
+    const room = this.installation.room(table, rowId, row);
+    return Room.unit(
+      { table, rowId, unit: "", ...(typeof room === "string" ? { room } : {}) },
+      written.found.find(({ unit }) => unit === "") ?? null,
+      [{}],
+      [...written.cells],
+    );
   }
 
   /** {@link Ranked} */
@@ -1455,10 +1507,18 @@ export class Capture implements HostedWriter {
     return this.#watched.row(table, rowId, row);
   }
 
-  #cell(table: string, id: string, fields: readonly string[]): void {
+  #cell(
+    table: string,
+    id: string,
+    fields: readonly string[],
+    current: GenericDocument | null,
+  ): void {
     const key = memberKey(table, id);
-    const held = this.#cells.get(key) ?? new Set<string>();
-    for (const field of fields) if (!field.startsWith("_")) held.add(field);
+    const held = this.#cells.get(key) ?? {
+      cells: new Set<string>(),
+      found: Embedded.decode(current).units,
+    };
+    for (const field of fields) if (!field.startsWith("_")) held.cells.add(field);
     this.#cells.set(key, held);
   }
 

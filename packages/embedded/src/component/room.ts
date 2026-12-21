@@ -397,10 +397,25 @@ export class Room {
     records: readonly Rendered[],
     cells: readonly string[],
   ): Promise<void> {
-    const last = records.at(-1);
-    if (last === undefined) return;
+    if (records.length === 0) return;
     const key = `${table}\u0000${rowId}\u0000${unit}`;
     const held = this.#units.get(key)?.unit ?? this.#stored(table, rowId, unit);
+    this.#units.set(key, {
+      table,
+      rowId,
+      unit: Room.unit({ table, rowId, unit, room }, held, records, cells),
+    });
+  }
+
+  /** {@link Ranked} */
+  static unit(
+    this: void,
+    { table, rowId, unit, room }: Pick<RoomUnit, "table" | "rowId" | "unit" | "room">,
+    held: Unit | null,
+    records: readonly Rendered[],
+    cells: readonly string[],
+  ): Unit {
+    const last = records.at(-1) ?? {};
     const marks =
       held === null ? new Marks() : Marks.decode(new Reader(new Uint8Array(held.marks)));
     for (const { frame } of records)
@@ -436,21 +451,17 @@ export class Room {
         : Writer.encode((out) => arrival.encode(out), REFERENCE).slice().buffer
       : held?.epoch;
     const placed = room ?? held?.room;
-    this.#units.set(key, {
-      table,
-      rowId,
-      unit: {
-        unit,
-        ...(placed === undefined ? {} : { room: placed }),
-        ...(epoch === undefined ? {} : { epoch }),
-        marks: Writer.encode((out) => marks.encode(out)).slice().buffer,
-        sources: Writer.encode((out) => {
-          out.count(kept.length);
-          for (const source of kept) out.raw(source);
-        }).slice().buffer,
-        cells: cellsOut,
-      },
-    });
+    return {
+      unit,
+      ...(placed === undefined ? {} : { room: placed }),
+      ...(epoch === undefined ? {} : { epoch }),
+      marks: Writer.encode((out) => marks.encode(out)).slice().buffer,
+      sources: Writer.encode((out) => {
+        out.count(kept.length);
+        for (const source of kept) out.raw(source);
+      }).slice().buffer,
+      cells: cellsOut,
+    };
   }
 
   /** {@link Ranked} */
