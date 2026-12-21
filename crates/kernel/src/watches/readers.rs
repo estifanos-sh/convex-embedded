@@ -124,7 +124,7 @@ pub(crate) struct Readers {
     whole_fields: ByTable<ByTable<Filers>>,
     rows: Vec<ByRow<Filers>>,
     /// docs/spec/runtime/dispatch.yaml, Readers
-    fields: ByTable<ByRow<ByField>>,
+    naming: BTreeMap<(Reader, usize), Vec<String>>,
     points: ByTable<ByTable<Scans>>,
     windows: ByTable<ByTable<Index>>,
     /// docs/spec/runtime/dispatch.yaml, Readers
@@ -151,8 +151,8 @@ impl Readers {
         }
         self.delete_whole(reader, reads);
         for (table, ids) in &reads.docs {
-            let named = named(reads, table);
-            self.delete_rows(reader, table, ids.iter(), &named);
+            self.delete_rows(reader, table, ids.iter());
+            self.name(reader, table, &[]);
         }
         self.delete_points(reader, reads);
         self.delete_windows(reader, reads);
@@ -181,40 +181,25 @@ impl Readers {
             match order {
                 Ordering::Less => {
                     if let Some((table, ids)) = olds.next() {
-                        let named = named(old, table);
-                        self.delete_rows(reader, table, ids.iter(), &named);
+                        self.delete_rows(reader, table, ids.iter());
+                        self.name(reader, table, &[]);
                     }
                 }
                 Ordering::Greater => {
                     if let Some((table, ids)) = news.next() {
-                        let named = named(new, table);
-                        self.add_rows(reader, table, ids.iter(), &named);
+                        self.add_rows(reader, table, ids.iter());
+                        self.name(reader, table, &named(new, table));
                     }
                 }
                 Ordering::Equal => {
                     let (Some((table, left)), Some((_, right))) = (olds.next(), news.next()) else {
                         break;
                     };
-                    let (was, now) = (named(old, table), named(new, table));
                     if left != right {
-                        self.delete_rows(reader, table, left.difference(right), &was);
-                        self.add_rows(reader, table, right.difference(left), &now);
+                        self.delete_rows(reader, table, left.difference(right));
+                        self.add_rows(reader, table, right.difference(left));
                     }
-                    if was != now {
-                        let gone: Vec<&String> = was
-                            .iter()
-                            .copied()
-                            .filter(|field| !now.contains(field))
-                            .collect();
-                        let came: Vec<&String> = now
-                            .iter()
-                            .copied()
-                            .filter(|field| !was.contains(field))
-                            .collect();
-                        let kept = left.intersection(right);
-                        self.delete_fields(reader, table, kept.clone(), &gone);
-                        self.add_fields(reader, table, kept, &came);
-                    }
+                    self.name(reader, table, &named(new, table));
                 }
             }
         }
@@ -418,38 +403,12 @@ impl Readers {
         &mut self,
         reader: Reader,
         table: &str,
-        ids: impl Iterator<Item = &'a Arc<str>> + Clone,
-        named: &[&String],
+        ids: impl Iterator<Item = &'a Arc<str>>,
     ) {
         let number = self.number(table);
         if let Some(rows) = self.rows.get_mut(number) {
-            for id in ids.clone() {
+            for id in ids {
                 rows.entry(Arc::clone(id)).or_default().insert(reader);
-            }
-        }
-        self.add_fields(reader, table, ids, named);
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Readers
-    fn add_fields<'a>(
-        &mut self,
-        reader: Reader,
-        table: &str,
-        ids: impl Iterator<Item = &'a Arc<str>>,
-        named: &[&String],
-    ) {
-        if named.is_empty() {
-            return;
-        }
-        let by_row = self.fields.entry(table.to_owned()).or_default();
-        for id in ids {
-            let by_field = by_row.entry(Arc::clone(id)).or_default();
-            for field in named {
-                if let Some((_, readers)) = by_field.iter_mut().find(|(held, _)| held == *field) {
-                    readers.insert(reader);
-                } else {
-                    by_field.push(((*field).clone(), Filers::one(reader)));
-                }
             }
         }
     }
@@ -458,49 +417,29 @@ impl Readers {
         &mut self,
         reader: Reader,
         table: &str,
-        ids: impl Iterator<Item = &'a Arc<str>> + Clone,
-        named: &[&String],
+        ids: impl Iterator<Item = &'a Arc<str>>,
     ) {
         if let Some(number) = self.numbers.get(table)
             && let Some(rows) = self.rows.get_mut(*number)
         {
-            for id in ids.clone() {
+            for id in ids {
                 leave(rows, id, reader);
             }
         }
-        self.delete_fields(reader, table, ids, named);
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
-    fn delete_fields<'a>(
-        &mut self,
-        reader: Reader,
-        table: &str,
-        ids: impl Iterator<Item = &'a Arc<str>>,
-        named: &[&String],
-    ) {
+    fn name(&mut self, reader: Reader, table: &str, named: &[&String]) {
+        let number = self.number(table);
         if named.is_empty() {
-            return;
-        }
-        let Some(by_row) = self.fields.get_mut(table) else {
-            return;
-        };
-        for id in ids {
-            let Some(by_field) = by_row.get_mut(id) else {
-                continue;
-            };
-            for field in named {
-                if let Some((_, readers)) = by_field.iter_mut().find(|(held, _)| held == *field) {
-                    readers.remove(&reader);
-                }
-            }
-            by_field.retain(|(_, readers)| !readers.is_empty());
-            if by_field.is_empty() {
-                by_row.remove(id);
-            }
-        }
-        if by_row.is_empty() {
-            self.fields.remove(table);
+            self.naming.remove(&(reader, number));
+        } else if self
+            .naming
+            .get(&(reader, number))
+            .is_none_or(|held| !held.iter().eq(named.iter().copied()))
+        {
+            let fields = named.iter().map(|field| (*field).clone()).collect();
+            self.naming.insert((reader, number), fields);
         }
     }
 
@@ -611,10 +550,10 @@ impl Readers {
         for row in &change.rows {
             let table = row.table.as_str();
             if let Some(fields) = &row.fields {
-                let by_field = self
-                    .fields
-                    .get(table)
-                    .and_then(|by_row| by_row.get(row.id.as_str()));
+                let number = self.numbers.get(table).copied();
+                let by_row = self
+                    .rows_of(table)
+                    .and_then(|held| held.get(row.id.as_str()));
                 let whole_by = self.whole_fields.get(table);
                 let shown = self
                     .shown
@@ -630,15 +569,13 @@ impl Readers {
                                 .map(|(_, readers)| readers)
                         }),
                     );
-                    extend(
-                        into,
-                        by_field.and_then(|by_field| {
-                            by_field
-                                .iter()
-                                .find(|(held, _)| held == field)
-                                .map(|(_, readers)| readers)
-                        }),
-                    );
+                    if let (Some(number), Some(readers)) = (number, by_row) {
+                        into.extend(readers.iter().filter(|reader| {
+                            self.naming
+                                .get(&(**reader, number))
+                                .is_some_and(|named| named.contains(field))
+                        }));
+                    }
                     extend(into, whole_by.and_then(|whole_by| whole_by.get(field)));
                 }
                 continue;
