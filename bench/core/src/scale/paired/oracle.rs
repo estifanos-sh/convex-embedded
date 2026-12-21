@@ -1658,18 +1658,6 @@ impl Rooms {
                 if at != by.by && (self.unslotted(at) || self.unslotted(by.by)) {
                     continue;
                 }
-                // A core whose host refused its last marker write holds its frames until a write
-                // is answered, asked again with its next send (docs/spec/storage/durability.md,
-                // Marker).
-                if at != by.by
-                    && self
-                        .world
-                        .peers
-                        .get(by.by)
-                        .is_some_and(|peer| peer.marked == super::Marked::Refused)
-                {
-                    continue;
-                }
                 if self.shows(at, made.page) && self.listed(at, block).is_some() != lists {
                     // A device no link can reach, its host's endpoint closed, is one defect; a
                     // frame lost between two that can link is another.
