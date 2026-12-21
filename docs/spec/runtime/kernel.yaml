@@ -236,9 +236,10 @@ Dispatched:
   rule: >-
     A scheduled job's run, a watch's run and the core's own replay of an input answer under ids no
     host numbers (`u32::MAX`, one less, two less); one job runs at a time. A job's failure is spelled
-    as convex-backend's `JsError` spells an uncaught one. The calls and watches taken while the pack
-    an install names is placed or set up wait for its functions and are routed once it is installed,
-    since only they tell the deployment's queries from the device's. The engine's settled calls are
+    as convex-backend's `JsError` spells an uncaught one. While the pack an install names is placed
+    or set up and none serves, the calls and watches taken and the peers' lane wait for it and run
+    once it is installed, since only its functions tell the deployment's queries from the device's
+    and only its schema names the tables a room's rows are filed in. The engine's settled calls are
     answered in order behind the watches their commits reached, and jobs the scheduler wrote reach
     the watches as the same table change a commit of a job makes.
   from: [runtime/handlers.Owned, Released, queries/watches.Fan]

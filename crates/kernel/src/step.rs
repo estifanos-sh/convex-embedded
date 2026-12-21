@@ -627,7 +627,8 @@ impl Core {
         self.release_firsts();
         self.coordinate();
         self.then(|core| {
-            if core.phase == Phase::Open && core.turn_peers(now) {
+            // docs/spec/runtime/kernel.yaml, Dispatched
+            if core.phase == Phase::Open && !core.routing() && core.turn_peers(now) {
                 step = Step::Busy;
             }
         });
