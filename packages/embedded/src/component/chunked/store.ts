@@ -114,7 +114,13 @@ export class ConvexStore extends ConvexReads implements Store, Admitted<Doc<"adm
     held: Patch<"admissions">,
   ): Promise<void> {
     if (row === null)
-      await this.insert("admissions", { writer, clock: 0, readyThrough: 0, ...held });
+      await this.insert("admissions", {
+        writer,
+        clock: 0,
+        readyThrough: 0,
+        collection: "idle",
+        ...held,
+      });
     else await this.patch("admissions", row._id, held);
   }
 

@@ -110,12 +110,10 @@ export class Admissions implements Admitted<Logged> {
   /** {@link Retired} {@link Convex} */
   async retire(writer: string, retired: number, acked: number): Promise<number> {
     const { through, owed } = await this.receipts(writer).retire(retired, acked);
-    if (owed)
-      await this.ctx.scheduler.runAfter(0, internal.steps.retire, {
-        writer,
-        after: retired,
-        acked,
-      });
+    if (owed && (await this.#merged(writer))?.collection === "idle") {
+      this.settle({ collection: "collecting" });
+      await this.ctx.scheduler.runAfter(0, internal.steps.retire, { writer, after: retired });
+    }
     return through;
   }
 
@@ -139,7 +137,11 @@ export class Admissions implements Admitted<Logged> {
   }
 
   /** {@link Hold} */
-  async admitted(writer: string): Promise<Logged | null> {
+  admitted(writer: string): Promise<Logged | null> {
+    return this.#merged(writer);
+  }
+
+  async #merged(writer: string): Promise<Fields<"admissions"> | null> {
     const row = await this.#held(writer);
     switch (row?.kind) {
       case undefined:
@@ -156,7 +158,7 @@ export class Admissions implements Admitted<Logged> {
   /** {@link Hold} */
   async owe(writer: string, _row: Logged | null, held: Patch<"admissions">): Promise<void> {
     if ((await this.#held(writer)) === undefined)
-      this.insert({ writer, clock: 0, readyThrough: 0, ...held });
+      this.insert({ writer, clock: 0, readyThrough: 0, collection: "idle", ...held });
     else this.settle(held);
   }
 

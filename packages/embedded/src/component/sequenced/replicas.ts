@@ -240,17 +240,17 @@ export class Replicas {
           readyThrough: -1,
           clock: 0,
           sealed: true,
+          collection: "collecting",
         });
         // docs/spec/storage/outbox.md, Twice
-        await scheduler.runAfter(0, RETIRE, { writer, after: -1, acked: -1 });
+        await scheduler.runAfter(0, RETIRE, { writer, after: -1 });
         continue;
       }
       if (row.sealed === true || row.root !== root || row.identity !== identity) continue;
-      const after = row.acked ?? -1;
-      const acked = Math.max(after, row.readyThrough);
-      await db.patch("admissions", row._id, { sealed: true, acked });
-      const retired = row.retiredThrough ?? -1;
-      await scheduler.runAfter(0, RETIRE, { writer, after: retired, acked });
+      const acked = Math.max(row.acked ?? -1, row.readyThrough);
+      await db.patch("admissions", row._id, { sealed: true, acked, collection: "collecting" });
+      if (row.collection === "idle")
+        await scheduler.runAfter(0, RETIRE, { writer, after: row.retiredThrough ?? -1 });
     }
   }
 
@@ -515,6 +515,7 @@ export class Replicas {
         root,
         readyThrough: held.readyThrough,
         clock: held.clock,
+        collection: "idle" as const,
         ...(retires ? { acked } : {}),
       };
       this.owner.insert(inserted);

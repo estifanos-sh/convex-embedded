@@ -8,6 +8,7 @@ import { Reset } from "./reset";
 import { Retirement } from "./retirement";
 import { Collect } from "./sequenced/collect";
 import { Receipts } from "./sequenced/receipts";
+import { Replicas } from "./sequenced/replicas";
 import { internalMutation } from "./server";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Gone } from "../../../../docs/spec/sync/keys.yaml";
@@ -66,14 +67,17 @@ export const reset = internalMutation({
 /** {@link Retired} */
 export const retire = internalMutation({
   get args() {
-    return { writer: v.string(), after: v.number(), acked: v.number() };
+    return { writer: v.string(), after: v.number() };
   },
   get returns() {
     return v.null();
   },
-  handler: async (ctx, { writer, after, acked }) => {
-    const next = await Receipts.collect(ctx, writer, after, acked);
-    if (next !== undefined) await ctx.scheduler.runAfter(0, RETIRE, { writer, after: next, acked });
+  handler: async (ctx, { writer, after }) => {
+    const row = await Replicas.row(ctx.db, writer);
+    if (row === null) return null;
+    const next = await Receipts.collect(ctx, writer, after, row.acked ?? -1);
+    if (next !== undefined) await ctx.scheduler.runAfter(0, RETIRE, { writer, after: next });
+    else await ctx.db.patch("admissions", row._id, { collection: "idle" });
     return null;
   },
 });

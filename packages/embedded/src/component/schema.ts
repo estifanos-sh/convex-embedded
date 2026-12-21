@@ -236,6 +236,8 @@ export default defineSchema({
     acked: v.optional(v.number()),
     /** docs/spec/mutations/admission.yaml, Retired */
     retiredThrough: v.optional(v.number()),
+    /** docs/spec/mutations/admission.yaml, Retired */
+    collection: v.union(v.literal("idle"), v.literal("collecting")),
     /** docs/spec/fields/ids.yaml, Deployed */
     deployed: v.optional(v.number()),
     /** docs/spec/fields/log.yaml, Snapshot */

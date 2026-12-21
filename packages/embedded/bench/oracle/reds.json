@@ -2065,5 +2065,50 @@
     ],
     "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
     "cause": "a page device 1 made offline in the space it joined, pushed after its co-member expelled it, is refused by the app's own pages:create (ConvexError NOT_FOUND, Principle 6) and kept as a rejected revision (Principle 5); lost counted a kept refusal only when its code began EMBEDDED_, and read it back through the app's rev:newest, which the same access check now refuses, so it counted the page lost. A kept refusal now counts whatever its code, and a page in a space its device was expelled from counts as kept, its view excused from online"
+  },
+  {
+    "side": "planted",
+    "class": "retired | writer \"#\"'s receipts went by two collection passes at once",
+    "steps": [
+      {
+        "op": "lag"
+      },
+      {
+        "op": "visit",
+        "at": 0
+      },
+      {
+        "op": "visit",
+        "at": 0
+      },
+      {
+        "op": "visit",
+        "at": 0
+      },
+      {
+        "op": "visit",
+        "at": 0
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a settle that found a second acknowledged forwarded receipt scheduled steps:retire each time, so settles committing while a lagging scheduler held the first step started a second chain (a507f0b4); the admission row now holds its collection, idle or collecting, and a settle starts a pass only from idle (docs/spec/mutations/admission.yaml, Retired)"
   }
 ]
