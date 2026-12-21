@@ -1843,6 +1843,16 @@ impl Rooms {
             _ if self.replication[at] == Replication::Stopped && then.signs() => {
                 Expect::Either(vec![(UNHELD, "docs/spec/fields/sealed.yaml, Unkeyed")])
             }
+            // A sealed write naming a space whose row no view of the device loaded waits on the
+            // lookup of its hosted id, refused once the device is unreachable.
+            _ if then.signs()
+                && !self.reached(at)
+                && written
+                    .as_ref()
+                    .is_some_and(|space| !self.seated.contains(&(at, space.clone()))) =>
+            {
+                Expect::Either(vec![(UNHELD, "docs/spec/fields/sealed.yaml, Looked, Unkeyed")])
+            }
             Then::Space | Then::Left if !self.own(at) => Expect::Refuses {
                 codes: UNHELD,
                 rule: "docs/spec/sync/keys.yaml, Added",
