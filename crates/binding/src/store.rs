@@ -269,6 +269,7 @@ impl TryFrom<Schema> for storage::StoreSchema {
                 search_indexes,
                 vector_indexes,
                 staged_vectors,
+                scope: table.scope,
                 name: table.name,
                 placement: match table.placement {
                     crate::Placement::Replicated => storage::TablePlacement::Replicated,

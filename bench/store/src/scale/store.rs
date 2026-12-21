@@ -57,6 +57,7 @@ fn items() -> StoreSchema {
             search_indexes: Vec::new(),
             vector_indexes: Vec::new(),
             staged_vectors: Vec::new(),
+            scope: None,
         })],
     }
 }

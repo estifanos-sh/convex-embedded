@@ -10,6 +10,7 @@ import { Kinds } from "./kinds";
 import { Embedded } from "../schema/embedded";
 import type { Filed, Inline } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Projected } from "../../../../docs/spec/sync/peers.yaml";
+import type { Scope } from "../../../../docs/spec/mutations/revisions.yaml";
 
 type Readers = NonNullable<StoreTables["tables"][number]["readers"]>;
 
@@ -152,6 +153,11 @@ export class Installation {
 
   get audiences(): Readonly<Record<string, string>> {
     return this.derived.placements.audiences;
+  }
+
+  /** {@link Scope} */
+  get scopes(): Readonly<Record<string, string>> {
+    return this.derived.placements.scopes;
   }
 
   /** {@link Projected} */

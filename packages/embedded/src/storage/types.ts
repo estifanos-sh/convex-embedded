@@ -63,6 +63,7 @@ import type { Answered as Settled } from "../../../../docs/spec/mutations/settle
 import type { Network } from "../../../../docs/spec/sync/driver.yaml";
 import type { Local } from "../../../../docs/spec/files/reads.yaml";
 import type { Defined } from "../../../../docs/spec/search/vector.yaml";
+import type { Scope } from "../../../../docs/spec/mutations/revisions.yaml";
 
 export interface PendingCommitTs {
   readonly kind: "commitTs";
@@ -118,6 +119,8 @@ export interface TableDef {
   keyed?: { field: string; keyed: string | number | boolean };
   /** {@link Audiences} */
   audience?: { field: string; table: string };
+  /** {@link Scope} */
+  scope?: string;
   document?: ValidatorJSON;
   indexes: IndexDef[];
   /** {@link Crossed} */

@@ -42,6 +42,7 @@ fn schema(placement: TablePlacement, dimensions: usize) -> StoreSchema {
                 filters: vec!["tag".to_owned(), "kind".to_owned()],
             }],
             staged_vectors: Vec::new(),
+            scope: None,
         })],
     }
 }

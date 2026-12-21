@@ -54,6 +54,7 @@ fn listed() -> StoreSchema {
             search_indexes: Vec::new(),
             vector_indexes: Vec::new(),
             staged_vectors: Vec::new(),
+            scope: None,
         })],
     }
 }
@@ -79,6 +80,7 @@ fn indexed() -> StoreSchema {
             search_indexes: Vec::new(),
             vector_indexes: Vec::new(),
             staged_vectors: Vec::new(),
+            scope: None,
         })],
     }
 }

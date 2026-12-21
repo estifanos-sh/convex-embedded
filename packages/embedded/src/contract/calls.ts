@@ -161,6 +161,8 @@ export const BINDING_DECLARATION = {
         readers: "ReadersDef?",
         keyed: "KeyedDef?",
         audience: "AudienceDef?",
+        // docs/spec/mutations/revisions.yaml, Scope
+        scope: "str?",
         document: "str?",
         indexes: "IndexDef[]",
         searchIndexes: "str[]?",

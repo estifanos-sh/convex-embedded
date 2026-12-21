@@ -111,7 +111,7 @@ fn table(mut record: Record, table: &TableDef) -> Record {
             &index.filters,
         );
     }
-    texts(record, &table.staged_vectors)
+    texts(record, &table.staged_vectors).opt_text(table.scope.as_deref())
 }
 
 fn read_vector_indexes(values: &mut Values<'_>) -> Result<Vec<VectorIndexDef>, StorageError> {
@@ -174,6 +174,7 @@ fn read_table(values: &mut Values<'_>) -> Result<TableDef, StorageError> {
         search_indexes: read_indexes(values)?,
         vector_indexes: read_vector_indexes(values)?,
         staged_vectors: read_texts(values)?,
+        scope: values.opt_text()?,
     })
 }
 

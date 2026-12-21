@@ -313,6 +313,19 @@ Newest:
     charges no lineage lookup.
   from: [Helpers, Replicas, principles.Cost, runtime/limits/transactions.Guarded]
 
+Scope:
+  rule: >-
+    `e.scope(v.id(table))` names, in a replicatedTable, the one required top-level `v.id` field
+    whose row a revision of its rows belongs to, as a block belongs to its page; the bundler refuses
+    a second one, one below another field or one of a `localTable` `EMBEDDED_DEFINITION`. Every
+    revision of such a row, whoever writes it (a savepoint, a displaced value, or a refused write
+    its device archives from the after-image, Archive), stores that field's value as its `scope`,
+    and a deleted row's revision stores none. `scoped(ctx, id)` answers the newest revision of any
+    row whose scope is `id`, or `null`, as the first of their `list`s merged newest first would, in
+    one call of the component and one index range, so a page's thousands of blocks cost what their
+    newest revision costs, never a read a block (principles.Cost).
+  from: [Newest, Archive, Helpers, principles.Cost]
+
 Kept:
   rule: >-
     A revision is kept until the application `remove`s it; nothing collects one, the active one is

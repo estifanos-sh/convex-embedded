@@ -32,6 +32,7 @@ import {
   audienceMeta,
   keyedMeta,
   readersMeta,
+  scopeMeta,
   sealedMeta,
   type EmbeddedMergeValidator,
 } from "./meta";
@@ -48,6 +49,7 @@ import type { Schema as Untouched } from "../../../../docs/spec/storage/componen
 import type { Deployment } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Audience, Unindexed } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Defined as Vectored } from "../../../../docs/spec/search/vector.yaml";
+import type { Scope } from "../../../../docs/spec/mutations/revisions.yaml";
 import type {
   Analyzed,
   Defined,
@@ -155,6 +157,8 @@ export interface EmbeddedSchemaPlacements {
   audiences: Record<string, string>;
   /** {@link Analyzed} {@link Audience} */
   keyed: Record<string, { field: string; keyed: string | number | boolean }>;
+  /** {@link Scope} */
+  scopes: Record<string, string>;
   indexes: Record<string, EmbeddedIndexPlacements>;
 }
 
@@ -291,6 +295,7 @@ function place(
     sealed: {},
     audiences: {},
     keyed: {},
+    scopes: {},
   };
   const stored: TableDef[] = [];
   ensureAudiences(tables);
@@ -345,6 +350,8 @@ function place(
       placements.keyed[name] = keyedDef;
     }
     placements.indexes[name] = indexes;
+    const scope = scoped(name, placement, fields);
+    if (scope !== undefined) placements.scopes[name] = scope;
     if (placement === "remote") continue;
     const readers = Object.entries(fields).flatMap(([field, validator]) => {
       const meta = readersMeta.decode(validator);
@@ -368,6 +375,7 @@ function place(
       ...(readers[0] === undefined ? {} : { readers: readers[0] }),
       ...(keyedDef === undefined ? {} : { keyed: keyedDef }),
       ...(audience === undefined ? {} : { audience }),
+      ...(scope === undefined ? {} : { scope }),
     });
   }
   for (const list of [
@@ -652,6 +660,29 @@ function stagedValidator(table: TableDefinition): GenericValidator | undefined {
   return decodeValidator(staged);
 }
 
+/** {@link Scope} */
+function scoped(
+  name: string,
+  placement: string,
+  fields: Record<string, GenericValidator>,
+): string | undefined {
+  const marked = Object.entries(fields).filter(
+    ([, validator]) => scopeMeta.decode(validator) !== undefined,
+  );
+  const [first, second] = marked;
+  if (first === undefined) return undefined;
+  const [field, validator] = first;
+  if (second !== undefined)
+    throw new EmbeddedDefinitionError(
+      `table ${name} marks two e.scope fields, ${field} and ${second[0]}`,
+    );
+  if (placement !== "replicated" || validator.kind !== "id" || validator.isOptional !== "required")
+    throw new EmbeddedDefinitionError(
+      `e.scope field ${name}.${field} must be a required v.id of a replicatedTable`,
+    );
+  return field;
+}
+
 /** {@link Audience} */
 function markedFields(table: TableDefinition): Record<string, GenericValidator> {
   const members = (validator: GenericValidator): Array<Record<string, GenericValidator>> =>
@@ -697,6 +728,8 @@ function markedFields(table: TableDefinition): Record<string, GenericValidator> 
 function mark(validator: GenericValidator): string | undefined {
   const audienced = audienceMeta.decode(validator);
   if (audienced !== undefined) return `audience ${audienced.table}`;
+  const scope = scopeMeta.decode(validator);
+  if (scope !== undefined) return `scope ${scope.table}`;
   const sealing = sealedMeta.decode(validator);
   if (sealing === undefined) return undefined;
   return `sealed ${sealing.audience} ${JSON.stringify(encodeValidator(sealing.validator))}`;

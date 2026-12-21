@@ -329,6 +329,8 @@ pub struct TableDef {
     pub vector_indexes: Vec<VectorIndexDef>,
     /// docs/spec/runtime/schema.yaml, Stored
     pub staged_vectors: Vec<String>,
+    /// docs/spec/mutations/revisions.yaml, Scope
+    pub scope: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

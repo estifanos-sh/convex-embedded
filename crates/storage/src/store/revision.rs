@@ -550,6 +550,14 @@ impl Txn<'_> {
                 }
                 let held = self.doc_before(table, local_id)?;
                 let def = self.store().def(table)?;
+                // docs/spec/mutations/revisions.yaml, Scope
+                if let Some(value::Value::String(scope)) = def
+                    .scope
+                    .as_ref()
+                    .and_then(|scope| fields.get(scope.as_str()))
+                {
+                    row.insert("scope".to_owned(), value::Value::String(scope.clone()));
+                }
                 for field in &def.merge_fields {
                     if !fields.contains_key(&field.field)
                         && let Some(value) =

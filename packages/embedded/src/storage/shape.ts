@@ -169,6 +169,7 @@ export function encodeSchema(schema: StoreSchema): Call.Schema {
       if (table.readers !== undefined) encodedTable.readers = table.readers;
       if (table.keyed !== undefined) encodedTable.keyed = table.keyed;
       if (table.audience !== undefined) encodedTable.audience = table.audience;
+      if (table.scope !== undefined) encodedTable.scope = table.scope;
       if (table.document !== undefined) encodedTable.document = JSON.stringify(table.document);
       return encodedTable;
     }),

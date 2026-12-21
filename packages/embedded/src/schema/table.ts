@@ -5,7 +5,15 @@ import type { GenericValidator, ObjectType, Validator, VObject } from "convex/va
 
 import { EmbeddedDefinitionError } from "../lib/error";
 import { EMBEDDED, embeddedValidator } from "./embedded";
-import { Annotated, audienceMeta, fieldMeta, keyedMeta, readersMeta, sealedMeta } from "./meta";
+import {
+  Annotated,
+  audienceMeta,
+  fieldMeta,
+  keyedMeta,
+  readersMeta,
+  scopeMeta,
+  sealedMeta,
+} from "./meta";
 import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
 import type {
   Collaborative,
@@ -137,11 +145,12 @@ function documentFields(
 }
 
 /** {@link Audience} */
-function audienceMark(validator: GenericValidator): string | undefined {
+export function audienceMark(validator: GenericValidator): string | undefined {
   if (sealedMeta.decode(validator) !== undefined) return "e.sealed";
   if (readersMeta.decode(validator) !== undefined) return "e.readers";
   if (audienceMeta.decode(validator) !== undefined) return "e.audience";
   if (keyedMeta.decode(validator) !== undefined) return "e.keyed";
+  if (scopeMeta.decode(validator) !== undefined) return "e.scope";
   return undefined;
 }
 
@@ -152,7 +161,8 @@ function nestedMark(validator: GenericValidator, below: boolean): boolean {
     (sealedMeta.decode(validator) !== undefined ||
       readersMeta.decode(validator) !== undefined ||
       audienceMeta.decode(validator) !== undefined ||
-      keyedMeta.decode(validator) !== undefined)
+      keyedMeta.decode(validator) !== undefined ||
+      scopeMeta.decode(validator) !== undefined)
   )
     return true;
   switch (validator.kind) {

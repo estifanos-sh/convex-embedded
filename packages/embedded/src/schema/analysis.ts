@@ -92,11 +92,18 @@ export function decodePlacements(value: unknown): EmbeddedSchemaPlacements | und
     sealed: {},
     audiences: {},
     keyed: {},
+    scopes: {},
     indexes: {},
   };
-  for (const [table, field] of Object.entries(audiences)) {
-    if (typeof field !== "string") return undefined;
-    placed.audiences[table] = field;
+  for (const [into, held] of [
+    [placed.audiences, audiences],
+    [placed.scopes, record(placements?.scopes)],
+  ] as const) {
+    if (held === undefined) return undefined;
+    for (const [table, field] of Object.entries(held)) {
+      if (typeof field !== "string") return undefined;
+      into[table] = field;
+    }
   }
   for (const [table, held] of Object.entries(keyed)) {
     const marked = record(held);
@@ -190,6 +197,10 @@ export function decodeTable(value: unknown): TableDef | undefined {
     const named = text(audience?.table);
     if (field === undefined || named === undefined) return undefined;
     decoded.audience = { field, table: named };
+  }
+  if (table.scope !== undefined) {
+    if (typeof table.scope !== "string") return undefined;
+    decoded.scope = table.scope;
   }
   if (table.document !== undefined) {
     const document = decodeValidator(table.document);

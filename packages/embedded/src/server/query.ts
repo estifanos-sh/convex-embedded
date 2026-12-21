@@ -637,7 +637,8 @@ async function disclosedRevisions(
   const path = componentPath(reference) ?? "";
   const listed = path.endsWith("/rev/list");
   const newest = path.endsWith("/rev/newest");
-  if (!listed && !newest && !path.endsWith("/rev/get")) return await read(reference, args, options);
+  const single = path.endsWith("/rev/get") || path.endsWith("/rev/scoped");
+  if (!listed && !newest && !single) return await read(reference, args, options);
   const answered = await read(reference, { ...args, disclose: true }, options);
   const held = record(answered);
   const revisions = newest
@@ -678,7 +679,8 @@ export function projectComponentQueryResult(
   path: string,
   result: unknown,
 ): unknown {
-  if (path.endsWith("/rev/get")) return projectRevision(tableNames, result);
+  if (path.endsWith("/rev/get") || path.endsWith("/rev/scoped"))
+    return projectRevision(tableNames, result);
   if (path.endsWith("/rev/newest")) {
     if (!Array.isArray(result))
       throw hostedError(

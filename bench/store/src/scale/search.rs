@@ -53,6 +53,7 @@ fn notes() -> StoreSchema {
             }],
             vector_indexes: Vec::new(),
             staged_vectors: Vec::new(),
+            scope: None,
         })],
     }
 }

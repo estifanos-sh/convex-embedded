@@ -18,6 +18,8 @@ const row = {
   rowId: v.string(),
   value: v.any().optional(),
   deleted: v.boolean(),
+  // docs/spec/mutations/revisions.yaml, Scope
+  scope: v.string().optional(),
 };
 const replay = v.object({ mutationId: v.string(), createdAt: v.number() });
 // docs/spec/mutations/revisions.yaml, Content
@@ -30,6 +32,8 @@ const listed = {
 };
 // docs/spec/mutations/revisions.yaml, Newest
 const newest = { table: v.string(), rowIds: v.array(v.string()) };
+// docs/spec/mutations/revisions.yaml, Scope
+const scoped = { table: v.string(), scope: v.string() };
 /** docs/spec/mutations/revisions.yaml, Replicas */
 const disclose = { disclose: v.optional(v.boolean()) };
 const disclosed = v.object({
@@ -75,6 +79,14 @@ export const revisionFunctions = {
     returns: v.array(v.union(disclosed, v.null())),
     handler: (ctx: QueryCtx, args: ObjectType<typeof newest> & ObjectType<typeof disclose>) =>
       new Revisions(ctx).newest(args.table, args.rowIds, args.disclose),
+  },
+
+  /** docs/spec/mutations/revisions.yaml, Scope */
+  scoped: {
+    args: { ...scoped, ...disclose },
+    returns: v.union(disclosed, v.null()),
+    handler: (ctx: QueryCtx, args: ObjectType<typeof scoped> & ObjectType<typeof disclose>) =>
+      new Revisions(ctx).scoped(args.table, args.scope, args.disclose),
   },
 
   restore: {

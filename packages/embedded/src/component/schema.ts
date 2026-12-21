@@ -360,11 +360,14 @@ export default defineSchema({
     createdAt: v.number(),
     code: revisionCodeValidator.optional(),
     data: v.any().optional(),
+    /** docs/spec/mutations/revisions.yaml, Scope */
+    scope: v.string().optional(),
   })
     .index("by_revid", ["revId"])
     .index("by_table_and_rowid_and_revid", ["table", "rowId", "revId"])
     .index("by_table_and_rowid_and_status", ["table", "rowId", "status"])
-    .index("by_table_and_rowid_and_createdat_and_revid", ["table", "rowId", "createdAt", "revId"]),
+    .index("by_table_and_rowid_and_createdat_and_revid", ["table", "rowId", "createdAt", "revId"])
+    .index("by_table_and_scope_and_createdat_and_revid", ["table", "scope", "createdAt", "revId"]),
   /** docs/spec/fields/log.yaml, Control */
   chunkHeads: defineTable({
     field: v.string(),

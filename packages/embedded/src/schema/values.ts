@@ -14,13 +14,14 @@ import type {
 } from "convex/values";
 
 import { mapOf, type Shape } from "./shape";
-import { decodeValidator } from "./table";
+import { audienceMark, decodeValidator } from "./table";
 import {
   Annotated,
   audienceMeta,
   fieldMeta,
   keyedMeta,
   readersMeta,
+  scopeMeta,
   sealedMeta,
   type EmbeddedAnnotatedValidator,
   type EmbeddedFieldMeta,
@@ -31,6 +32,7 @@ import { Veil } from "./veil";
 import type { Audience, File, Unindexed } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Collaborative, Empty, Kinds } from "../../../../docs/spec/runtime/schema.yaml";
 import type { Added, Sealer, Trusted } from "../../../../docs/spec/sync/keys.yaml";
+import type { Scope } from "../../../../docs/spec/mutations/revisions.yaml";
 
 export type { Opened, Sealed, SealedValidator } from "./sealed";
 
@@ -176,11 +178,7 @@ function marked<T extends GenericValidator, Meta, Marked extends object>(
 /** {@link Collaborative} */
 function annotated(validator: GenericValidator): string | undefined {
   if (fieldMeta.decode(validator) !== undefined) return "a collaborative kind";
-  if (sealedMeta.decode(validator) !== undefined) return "e.sealed";
-  if (readersMeta.decode(validator) !== undefined) return "e.readers";
-  if (audienceMeta.decode(validator) !== undefined) return "e.audience";
-  if (keyedMeta.decode(validator) !== undefined) return "e.keyed";
-  return below(validator);
+  return audienceMark(validator) ?? below(validator);
 }
 
 /** {@link Unindexed} */
@@ -275,6 +273,15 @@ function audience<TableName extends string>(
   return marked(validator, audienceMeta, { table: validator.tableName });
 }
 
+/** {@link Scope} */
+function scope<TableName extends string>(
+  validator: VId<GenericId<TableName>, "required">,
+): VId<GenericId<TableName>, "required"> {
+  if (decodeValidator(validator)?.kind !== "id")
+    throw new EmbeddedDefinitionError("e.scope takes a v.id of the table its rows belong to");
+  return marked(validator, scopeMeta, { table: validator.tableName });
+}
+
 /** {@link Audience} */
 function keyed<T extends GenericValidator & { isOptional: "required" }>(
   validator: T,
@@ -320,6 +327,7 @@ export const e = Object.freeze({
   object,
   readers,
   rich,
+  scope,
   sealed,
   sealers,
   set,

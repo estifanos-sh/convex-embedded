@@ -18,6 +18,7 @@ import type {
   Newest,
   Replicas,
   Restore,
+  Scope,
   Stored,
 } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Scoped } from "../../../../docs/spec/queries/pagination.yaml";
@@ -59,6 +60,18 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     return newest;
   }
 
+  /** {@link Scope} */
+  async scoped(table: string, scope: string, disclose = false) {
+    const row = await this.ctx.db
+      .query("revisions")
+      .withIndex("by_table_and_scope_and_createdat_and_revid", (q) =>
+        q.eq("table", table).eq("scope", scope),
+      )
+      .order("desc")
+      .first();
+    return row === null ? null : Revisions.#value(row, disclose);
+  }
+
   /** {@link Content} */
   async create(
     this: Revisions<MutationCtx>,
@@ -67,6 +80,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       rowId: string;
       value?: unknown;
       deleted: boolean;
+      scope?: string;
       origin: Origin;
       revId?: string;
       replay?: { mutationId: string; createdAt: number };
@@ -92,6 +106,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       ...(encoded === undefined ? {} : { value: encoded.bytes }),
       deleted: args.deleted,
       createdAt: args.replay?.createdAt ?? readTime(),
+      ...(args.scope === undefined ? {} : { scope: args.scope }),
     };
     Revisions.#fits(revision, encoded?.hosted ?? 0);
     await this.ctx.db.insert("revisions", revision);

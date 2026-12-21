@@ -15,6 +15,7 @@ import type { Both } from "../../../../docs/spec/fields/merge.yaml";
 import type { Audience, Bound, Call, Redacted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Sealer } from "../../../../docs/spec/sync/keys.yaml";
 import type { Exported, Marked } from "../../../../docs/spec/runtime/schema.yaml";
+import type { Scope } from "../../../../docs/spec/mutations/revisions.yaml";
 
 declare const EMBEDDED_MERGE_TYPE: unique symbol;
 
@@ -130,6 +131,9 @@ export interface Audienced {
 }
 
 export const audienceMeta = new Annotated<Audienced>("convex-embedded:audience");
+
+/** {@link Scope} */
+export const scopeMeta = new Annotated<Audienced>("convex-embedded:scope");
 
 /** {@link Audience} */
 export interface Keyed {

@@ -20,6 +20,7 @@ import type {
   Replayed,
   Restore,
   Replicas,
+  Scope,
   Content,
   Helpers,
 } from "../../../../docs/spec/mutations/revisions.yaml";
@@ -101,6 +102,19 @@ export class Revisions<
       const held = found[at];
       return held === undefined || held === null ? null : { ...held, rowId: id };
     });
+  }
+
+  /** {@link Scope} */
+  async scoped(
+    ctx: EmbeddedQueryCtx<DataModel>,
+    scope: GenericId<TableNamesInDataModel<DataModel>>,
+  ): Promise<Revision<DataModel, Table> | null> {
+    const held = await ctx.runQuery(this.installation.component.rev.scoped, {
+      table: this.table,
+      scope,
+    });
+    const rowId = held === null ? null : ctx.db.normalizeId(this.table, held.rowId);
+    return held === null || rowId === null ? null : { ...held, rowId };
   }
 
   /** {@link Restore}, {@link Patch} */

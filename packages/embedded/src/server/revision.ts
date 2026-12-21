@@ -13,6 +13,7 @@ import type {
   Derived,
   Replayed as ReplayedLaw,
   Restore,
+  Scope,
 } from "../../../../docs/spec/mutations/revisions.yaml";
 
 type Replayed = {
@@ -34,6 +35,7 @@ type RevisionRow = {
   rowId: string;
   deleted: boolean;
   value?: Record<string, unknown>;
+  scope?: string;
 };
 
 /** {@link Made} */
@@ -162,11 +164,15 @@ export class RevisionCapture {
       );
     }
     const deleted = args.deleted === true;
+    const value = deleted ? undefined : record(args.value);
+    /** {@link Scope} */
+    const scope = value?.[this.installation.scopes[table] ?? ""];
     return {
       table,
       rowId: String(args.rowId),
       deleted,
-      ...(deleted ? {} : { value: record(args.value) }),
+      ...(value === undefined ? {} : { value }),
+      ...(typeof scope === "string" ? { scope } : {}),
     };
   }
 

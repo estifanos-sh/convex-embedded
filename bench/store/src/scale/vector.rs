@@ -45,6 +45,7 @@ fn indexed(dimensions: usize, index: bool) -> StoreSchema {
                 Vec::new()
             },
             staged_vectors: Vec::new(),
+            scope: None,
         })],
     }
 }

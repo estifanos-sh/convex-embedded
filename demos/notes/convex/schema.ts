@@ -128,7 +128,8 @@ const schema = defineEmbeddedSchema({
   }).index("by_page", ["page"]),
   blocks: replicatedTable({
     space: e.audience(v.id("spaces")),
-    page: v.id("pages"),
+    // A block's revisions belong to its page, so the page reads its blocks' newest in one range.
+    page: e.scope(v.id("pages")),
     // The block whose `orders` row lists this one; absent at the top level. A replay reads it as
     // the deployment holds it, so `blocks.ts` finds where a block is now, not where it was.
     parent: v.optional(v.id("blocks")),

@@ -10,5 +10,6 @@ export const retain = mutation(functions.retain);
 export const get = query(functions.get);
 export const list = query(functions.list);
 export const newest = query(functions.newest);
+export const scoped = query(functions.scoped);
 export const restore = mutation(functions.restore);
 export const remove = mutation(functions.remove);
