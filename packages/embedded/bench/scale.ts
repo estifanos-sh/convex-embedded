@@ -220,7 +220,8 @@ writeFileSync(
 // The demo's functions with one bench module beside them: `ranges:spent`, which runs a query with
 // `args` through `embedded:pull`, or its handler as plain Convex does, and answers the index ranges
 // Convex counted (`ctx.meta.getTransactionMetrics`); and `ranges:rooted`, how the component roots
-// an audience row: keyed, keyless or unrooted (docs/spec/fields/sealed.yaml, Rooted). The copy sits under `target/` so the
+// an audience row, named by the lineage every member and the deployment name its room by
+// (docs/spec/sync/peers.yaml, Room): keyed, keyless or unrooted (docs/spec/fields/sealed.yaml, Rooted). The copy sits under `target/` so the
 // repository's packages resolve, with the demo's `lib/` beside it as its `../../lib` imports
 // expect.
 const demo = join(ROOT, "target/bench/scale-app/convex");
@@ -232,11 +233,20 @@ writeFileSync(
   `import { makeFunctionReference } from "convex/server";
 import { v } from "convex/values";
 import { components } from "./_generated/api";
+import type { TableNames } from "./_generated/dataModel";
 import { query } from "./_generated/server";
 
 export const rooted = query({
   args: { table: v.string(), row: v.string() },
-  handler: async (ctx, args) => await ctx.runQuery(components.embedded.keyrings.rooted, args),
+  handler: async (ctx, { table, row }) => {
+    const id = ctx.db.normalizeId(table as TableNames, row);
+    const held: unknown = id === null ? null : (await ctx.db.get(id))?.embedded;
+    const lineage =
+      typeof held === "object" && held !== null && "lineage" in held && typeof held.lineage === "string"
+        ? held.lineage
+        : row;
+    return await ctx.runQuery(components.embedded.keyrings.rooted, { table, row: lineage });
+  },
 });
 
 export const spent = query({
