@@ -34,3 +34,6 @@
 - seed 280: ruled (a) reopen carries watch last answer -> rift/split-readback; one-name-11, own-root-6 to push now.
 - b460 queue: keys-kept-fix-5 cfd1c869 (2) E1 LAND, looked-bounded-4 60dc76d4 (3) E1 LAND. storage ruling reversed to (1): trims+projectRows.
 - keyed-writer-5 69090f30 (5): E3 reviewing
+- loading-renamed 111ce662: E3 FIX (end_unread before forget; clear ends unread) -> durable. replay-allocated fb9b3b0e: E3 FIX (format rotate, cancel/terminal outcomes, job args hosted_value) -> durable
+- b461 queue: keyring-batch-3 4b635ed2 (4, E1 LAND). sessions-hosts 2d120c0f, sessions-worker 8107162e wait on sessions kernel.
+- b461 queue += signout-keys a560ac2d (1, oracle only, no review)

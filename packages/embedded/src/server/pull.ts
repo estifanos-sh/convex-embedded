@@ -250,11 +250,16 @@ export class Pull {
       if (row === null) return null;
       // docs/spec/fields/lineage.yaml, Inline
       const lineage = Embedded.decode(row).lineage ?? rowId;
-      const seated = await ctx.runQuery(component.keyrings.find, {
-        principal: principal.name,
-        name: { table, row: lineage },
-      });
-      return seated.length === 0 ? null : lineage;
+      try {
+        const seated = await ctx.runQuery(component.keyrings.find, {
+          principal: principal.name,
+          name: { table, row: lineage },
+        });
+        return seated.length === 0 ? null : lineage;
+      } catch (error) {
+        if (Limit.named(errorMessage(error)) !== undefined) throw error;
+        return null;
+      }
     };
     return {
       looked: await Promise.all(
