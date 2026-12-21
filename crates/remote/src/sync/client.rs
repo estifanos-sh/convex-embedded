@@ -70,8 +70,7 @@ pub struct SyncClient {
     authenticated: bool,
     /// docs/spec/sync/link.yaml, Requests
     withheld: BTreeMap<SessionRequestSeqNumber, bool>,
-    /// docs/spec/sync/link.yaml, Requests
-    paused: Option<BTreeSet<SessionRequestSeqNumber>>,
+    hold: Hold,
     /// docs/spec/sync/link.yaml, Requests; docs/spec/sync/reset.md, Refused
     refused: BTreeMap<SessionRequestSeqNumber, (UdfPath, SerializedArgs)>,
     /// docs/spec/sync/link.yaml, Requests; docs/spec/sync/reset.md, Refused
@@ -80,6 +79,20 @@ pub struct SyncClient {
     /// docs/spec/sync/link.yaml, Counted
     #[cfg(feature = "counters")]
     looks: std::cell::Cell<u64>,
+}
+
+/// docs/spec/sync/link.yaml, Requests
+#[derive(Default)]
+enum Hold {
+    #[default]
+    Open,
+    Paused(BTreeSet<SessionRequestSeqNumber>),
+    /// docs/spec/sync/push.yaml, Resent
+    Alone {
+        request: Option<SessionRequestSeqNumber>,
+        paused: Option<BTreeSet<SessionRequestSeqNumber>>,
+        token: Option<AuthenticationToken>,
+    },
 }
 
 impl Default for SyncClient {
@@ -115,7 +128,7 @@ impl SyncClient {
             older_auth: false,
             authenticated: false,
             withheld: BTreeMap::new(),
-            paused: None,
+            hold: Hold::Open,
             refused: BTreeMap::new(),
             reset_refused: false,
             heard: Vec::new(),
@@ -270,6 +283,10 @@ impl SyncClient {
 
     /// docs/spec/sync/driver.yaml, Modified
     fn modify(&mut self, modification: QuerySetModification) {
+        // docs/spec/sync/push.yaml, Resent
+        if self.alone() {
+            return;
+        }
         let base_version = self.query_set_version;
         self.query_set_version += 1;
         if let Some(ClientMessage::ModifyQuerySet {
@@ -360,7 +377,12 @@ impl SyncClient {
         self.own.remove(&request);
         self.withheld.remove(&request);
         self.older_mutations.remove(&request);
-        if let Some(paused) = &mut self.paused {
+        if let Hold::Paused(paused)
+        | Hold::Alone {
+            paused: Some(paused),
+            ..
+        } = &mut self.hold
+        {
             paused.remove(&request);
         }
         self.outgoing.retain(|message| {
@@ -380,28 +402,169 @@ impl SyncClient {
 
     /// docs/spec/sync/link.yaml, Requests
     pub fn pause(&mut self) {
-        self.paused.get_or_insert_default();
+        match &mut self.hold {
+            Hold::Open => self.hold = Hold::Paused(BTreeSet::new()),
+            Hold::Alone { paused, .. } => {
+                paused.get_or_insert_default();
+            }
+            Hold::Paused(_) => {}
+        }
     }
 
     /// docs/spec/sync/link.yaml, Requests
     fn request(&mut self, request: SessionRequestSeqNumber, message: &ClientMessage) {
-        match &mut self.paused {
-            Some(paused) => {
+        match &mut self.hold {
+            Hold::Open => self.outgoing.push_back(message.clone()),
+            Hold::Paused(paused)
+            | Hold::Alone {
+                paused: Some(paused),
+                ..
+            } => {
                 paused.insert(request);
             }
-            None => self.outgoing.push_back(message.clone()),
+            Hold::Alone { paused: None, .. } => {}
         }
     }
 
     /// docs/spec/sync/link.yaml, Requests
     fn unpause(&mut self) {
-        for request in self.paused.take().into_iter().flatten() {
-            if let Some((message, _)) = self.mutations.get(&request) {
-                self.outgoing.push_back(message.clone());
-            } else if let Some(action) = self.actions.get(&request) {
-                self.outgoing.push_back(action.message.clone());
+        match &mut self.hold {
+            Hold::Paused(paused) => {
+                let paused = std::mem::take(paused);
+                self.hold = Hold::Open;
+                for request in paused {
+                    self.send(request);
+                }
             }
+            Hold::Open | Hold::Alone { .. } => {}
         }
+    }
+
+    fn send(&mut self, request: SessionRequestSeqNumber) {
+        if let Some((message, _)) = self.mutations.get(&request) {
+            self.outgoing.push_back(message.clone());
+        } else if let Some(action) = self.actions.get(&request) {
+            self.outgoing.push_back(action.message.clone());
+        }
+    }
+
+    /// docs/spec/sync/push.yaml, Resent
+    pub fn leave(&mut self) {
+        self.hold = match std::mem::take(&mut self.hold) {
+            Hold::Paused(paused) => Hold::Alone {
+                request: None,
+                paused: Some(paused),
+                token: None,
+            },
+            Hold::Alone { paused, token, .. } => Hold::Alone {
+                request: None,
+                paused,
+                token,
+            },
+            Hold::Open => Hold::Alone {
+                request: None,
+                paused: None,
+                token: None,
+            },
+        };
+    }
+
+    /// docs/spec/sync/push.yaml, Resent
+    #[must_use]
+    pub const fn alone(&self) -> bool {
+        matches!(self.hold, Hold::Alone { .. })
+    }
+
+    /// docs/spec/sync/push.yaml, Resent
+    pub fn carry(&mut self, carried: SessionRequestSeqNumber) {
+        if let Hold::Alone {
+            request, paused, ..
+        } = &mut self.hold
+        {
+            *request = Some(carried);
+            if let Some(paused) = paused {
+                paused.remove(&carried);
+            }
+            self.send(carried);
+            self.older_mutations.insert(carried);
+        }
+    }
+
+    /// docs/spec/sync/push.yaml, Resent
+    pub fn rejoin(&mut self) {
+        let Hold::Alone {
+            request,
+            paused,
+            token,
+        } = std::mem::take(&mut self.hold)
+        else {
+            return;
+        };
+        if let Some(token) = token {
+            self.identify(token);
+        }
+        self.older_queries = self.queries.keys().copied().collect();
+        self.outgoing.push_back(self.query_set());
+        self.query_set_version = 1;
+        let held = |id: &SessionRequestSeqNumber| {
+            Some(*id) == request
+                || self.withheld.contains_key(id)
+                || paused.as_ref().is_some_and(|paused| paused.contains(id))
+        };
+        let replayed = self.replayed(&held);
+        self.older_mutations
+            .extend(replayed.iter().map(|(id, _)| *id));
+        self.outgoing
+            .extend(replayed.into_iter().map(|(_, message)| message));
+        self.hold = paused.map_or(Hold::Open, Hold::Paused);
+    }
+
+    fn query_set(&self) -> ClientMessage {
+        ClientMessage::ModifyQuerySet {
+            base_version: 0,
+            new_version: 1,
+            modifications: self
+                .queries
+                .iter()
+                .map(|(id, query)| {
+                    QuerySetModification::Add(Query {
+                        query_id: *id,
+                        udf_path: query.path.clone(),
+                        args: query.args.clone(),
+                    })
+                })
+                .collect(),
+        }
+    }
+
+    /// docs/spec/sync/link.yaml, Chains
+    fn replayed(
+        &self,
+        held: &dyn Fn(&SessionRequestSeqNumber) -> bool,
+    ) -> Vec<(SessionRequestSeqNumber, ClientMessage)> {
+        let mut mutations = self
+            .mutations
+            .iter()
+            .filter(|(id, _)| !held(id))
+            .map(|(id, (message, _))| (*id, message))
+            .peekable();
+        let mut actions = self
+            .actions
+            .iter()
+            .filter(|(id, action)| !action.sent && !held(id))
+            .map(|(id, action)| (*id, &action.message))
+            .peekable();
+        let mut replayed = Vec::new();
+        loop {
+            let next = match (mutations.peek(), actions.peek()) {
+                (Some((mutation, _)), Some((action, _))) if mutation > action => actions.next(),
+                (Some(_), _) => mutations.next(),
+                (None, Some(_)) => actions.next(),
+                (None, None) => break,
+            };
+            replayed.extend(next.map(|(id, message)| (id, message.clone())));
+        }
+        replayed
     }
 
     /// docs/spec/sync/link.yaml, Chains
@@ -455,6 +618,17 @@ impl SyncClient {
 
     /// docs/spec/sync/link.yaml, Requests
     pub fn authenticate(&mut self, token: AuthenticationToken) {
+        // docs/spec/sync/push.yaml, Resent
+        if let Hold::Alone {
+            paused,
+            token: held,
+            ..
+        } = &mut self.hold
+        {
+            *held = Some(token);
+            *paused = None;
+            return;
+        }
         self.identify(token);
         self.unpause();
     }
@@ -483,68 +657,47 @@ impl SyncClient {
         if let Some(token) = token.filter(|token| *token != AuthenticationToken::None) {
             self.identify(token);
             self.older_auth = true;
-            self.paused = None;
+            match &mut self.hold {
+                Hold::Paused(_) => self.hold = Hold::Open,
+                Hold::Alone { paused, .. } => *paused = None,
+                Hold::Open => {}
+            }
         }
-        self.older_queries = self.queries.keys().copied().collect();
         for (request, passed) in &mut self.withheld {
             *passed = self.mutations.contains_key(request);
         }
-        let paused = self.paused.take();
-        let held = |request: &SessionRequestSeqNumber| {
-            self.withheld.contains_key(request)
-                || paused
-                    .as_ref()
-                    .is_some_and(|paused| paused.contains(request))
-        };
-        self.older_mutations = self
-            .mutations
-            .keys()
-            .chain(self.actions.keys())
-            .filter(|request| !held(request))
-            .copied()
-            .collect();
-        let modifications = self
-            .queries
-            .iter()
-            .map(|(id, query)| {
-                QuerySetModification::Add(Query {
-                    query_id: *id,
-                    udf_path: query.path.clone(),
-                    args: query.args.clone(),
-                })
-            })
-            .collect();
-        self.outgoing.push_back(ClientMessage::ModifyQuerySet {
-            base_version: 0,
-            new_version: 1,
-            modifications,
-        });
-        self.query_set_version = 1;
         self.version = StateVersion::initial();
-        let mut mutations = self
-            .mutations
-            .iter()
-            .filter(|(id, _)| !held(id))
-            .map(|(id, (message, _))| (*id, message))
-            .peekable();
-        let mut actions = self
-            .actions
-            .iter()
-            .filter(|(id, action)| !action.sent && !held(id))
-            .map(|(id, action)| (*id, &action.message))
-            .peekable();
-        loop {
-            let next = match (mutations.peek(), actions.peek()) {
-                (Some((mutation, _)), Some((action, _))) if mutation > action => actions.next(),
-                (Some(_), _) => mutations.next(),
-                (None, Some(_)) => actions.next(),
-                (None, None) => break,
-            };
-            if let Some((_, message)) = next {
-                self.outgoing.push_back(message.clone());
+        let replayed: Vec<_> = match &self.hold {
+            // docs/spec/sync/push.yaml, Resent
+            Hold::Alone { request, .. } => {
+                self.older_queries.clear();
+                self.query_set_version = 0;
+                request
+                    .iter()
+                    .filter_map(|id| {
+                        self.mutations
+                            .get(id)
+                            .map(|(message, _)| (*id, message.clone()))
+                    })
+                    .collect()
             }
-        }
-        self.paused = paused;
+            Hold::Open | Hold::Paused(_) => {
+                self.older_queries = self.queries.keys().copied().collect();
+                self.outgoing.push_back(self.query_set());
+                self.query_set_version = 1;
+                let paused = match &self.hold {
+                    Hold::Paused(paused) => Some(paused),
+                    Hold::Open | Hold::Alone { .. } => None,
+                };
+                self.replayed(&|id| {
+                    self.withheld.contains_key(id)
+                        || paused.is_some_and(|paused| paused.contains(id))
+                })
+            }
+        };
+        self.older_mutations = replayed.iter().map(|(id, _)| *id).collect();
+        self.outgoing
+            .extend(replayed.into_iter().map(|(_, message)| message));
     }
 
     /// docs/spec/sync/link.yaml, Requests; docs/spec/sync/remote.yaml, Clocked

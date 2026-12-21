@@ -413,34 +413,45 @@ impl Member {
     }
 }
 
-/// docs/spec/sync/push.yaml, Untyped, Refused
+/// docs/spec/sync/push.yaml, Resent
 #[derive(Clone, Default)]
-enum Failed {
+enum Resent {
     #[default]
-    None,
+    Piped,
+    /// docs/spec/sync/push.yaml, Resent
+    Alone {
+        counter: u64,
+    },
     /// docs/spec/sync/push.yaml, Untyped, Refused
-    Refuse {
+    Stubbed {
         counter: u64,
         refusal: Refusal,
         failed: value::Value,
     },
+    /// docs/spec/fields/log.yaml, Hold
+    Parked {
+        counter: u64,
+        table: String,
+        row: String,
+        ts: i64,
+        version: i64,
+        backlog: u64,
+    },
+    Ended,
 }
 
-impl Failed {
-    const fn through(&self) -> Option<u64> {
-        match self {
-            Self::None => None,
-            Self::Refuse { counter, .. } => Some(*counter),
-        }
-    }
-
+impl Resent {
     /// docs/spec/sync/remote.yaml, Batched
     fn state(&self, envelope: &PushEnvelope) -> State {
         match self {
-            Self::Refuse {
+            Self::Stubbed {
                 counter, refusal, ..
             } if *counter == envelope.counter => State::Stub(*refusal),
-            Self::None | Self::Refuse { .. } => State::Queued,
+            Self::Piped
+            | Self::Alone { .. }
+            | Self::Stubbed { .. }
+            | Self::Parked { .. }
+            | Self::Ended => State::Queued,
         }
     }
 
@@ -448,24 +459,48 @@ impl Failed {
     fn entry<'a>(&'a self, envelope: &'a PushEnvelope, went: Entry) -> Json<'a> {
         match (self, went) {
             (_, Entry::Asked) => envelope.asked(),
-            (Self::Refuse { failed, .. }, Entry::Stub(_)) => envelope.failed(Json::Value(failed)),
+            (Self::Stubbed { failed, .. }, Entry::Stub(_)) => envelope.failed(Json::Value(failed)),
             (_, Entry::Pushed | Entry::Stub(_) | Entry::Oversize) => envelope.pushed(),
         }
     }
 
-    /// docs/spec/sync/push.yaml, Untyped
-    fn refuse(&mut self, front: &PushEnvelope, reason: &str) {
-        *self = Self::Refuse {
-            counter: front.counter,
-            refusal: Refusal::Rejected,
-            failed: rejected(reason),
+    /// docs/spec/sync/push.yaml, Resent
+    fn untyped(&mut self, front: &PushEnvelope, entry: Entry, reason: &str) -> bool {
+        let alone = matches!(self, Self::Alone { counter, .. } | Self::Stubbed { counter, .. } if *counter == front.counter);
+        *self = if alone {
+            let (_, effects) = State::Wire(entry, Wire::Sent).step(Event::Fail);
+            match effects.iter().next() {
+                Some(Effect::Stubbed) => Self::Stubbed {
+                    counter: front.counter,
+                    refusal: Refusal::Rejected,
+                    failed: rejected(reason),
+                },
+                _ => Self::Ended,
+            }
+        } else {
+            Self::Alone {
+                counter: front.counter,
+            }
         };
+        !matches!(self, Self::Ended)
     }
 
-    /// docs/spec/sync/push.yaml, Refused
-    fn settled(&mut self, counter: u64) {
-        if self.through().is_some_and(|through| counter >= through) {
-            *self = Self::None;
+    /// docs/spec/sync/push.yaml, Resent
+    fn answered(&mut self, counter: u64) {
+        let through = match self {
+            Self::Alone { counter, .. } | Self::Stubbed { counter, .. } => Some(*counter),
+            Self::Piped | Self::Parked { .. } | Self::Ended => None,
+        };
+        if through.is_some_and(|through| counter >= through) {
+            *self = Self::Piped;
+        }
+    }
+
+    /// docs/spec/sync/push.yaml, Resent
+    const fn through(&self) -> Option<u64> {
+        match self {
+            Self::Alone { counter, .. } | Self::Stubbed { counter, .. } => Some(*counter),
+            Self::Piped | Self::Parked { .. } | Self::Ended => None,
         }
     }
 }
@@ -513,8 +548,8 @@ pub(crate) struct PushLane {
     reclaimed: Option<u64>,
     /// docs/spec/sync/reclaim.yaml, Taken
     taken: Option<u64>,
-    /// docs/spec/sync/push.yaml, Untyped
-    failure: Failed,
+    /// docs/spec/sync/push.yaml, Resent
+    resent: Resent,
     /// docs/spec/sync/remote.yaml, Settled
     carried: RemoteTick,
     /// docs/spec/fields/log.yaml, Hold
@@ -550,37 +585,62 @@ pub(crate) struct PushLane {
     /// docs/spec/fields/sequencer.yaml, Lag
     gone: BTreeSet<String>,
     /// docs/spec/fields/log.yaml, Hold
-    waiting: Option<Stall>,
-}
-
-/// docs/spec/fields/log.yaml, Hold
-struct Stall {
-    counter: u64,
-    wait: crate::push::Wait,
-    passed: bool,
+    waited: Option<(u64, u64)>,
 }
 
 impl PushLane {
     /// docs/spec/fields/log.yaml, Owed
-    pub(crate) fn waits(&self) -> Option<&crate::push::Wait> {
-        self.waiting
-            .as_ref()
-            .filter(|waiting| !waiting.passed)
-            .map(|waiting| &waiting.wait)
+    pub(crate) fn waits(&self) -> Option<crate::push::Wait> {
+        match &self.resent {
+            Resent::Parked {
+                table,
+                row,
+                ts,
+                version,
+                backlog,
+                ..
+            } => Some(crate::push::Wait {
+                table: table.clone(),
+                row_id: row.clone(),
+                ts: *ts,
+                seq: *version,
+                backlog: *backlog,
+            }),
+            Resent::Piped | Resent::Alone { .. } | Resent::Stubbed { .. } | Resent::Ended => None,
+        }
     }
 
     /// docs/spec/fields/log.yaml, Hold
     fn waited(&self, front: Option<u64>) -> Option<(u64, u64)> {
-        self.waiting
-            .as_ref()
-            .filter(|waiting| front.is_none_or(|front| front == waiting.counter))
-            .map(|waiting| (waiting.counter, waiting.wait.backlog))
+        let waited = match &self.resent {
+            Resent::Parked {
+                counter, backlog, ..
+            } => Some((*counter, *backlog)),
+            Resent::Piped | Resent::Alone { .. } | Resent::Stubbed { .. } | Resent::Ended => {
+                self.waited
+            }
+        };
+        waited.filter(|(counter, _)| front.is_none_or(|front| front == *counter))
     }
 
-    /// docs/spec/fields/log.yaml, Hold
+    /// docs/spec/sync/push.yaml, Resent
+    pub(crate) fn alone(&self, session: &mut Session) -> RemoteResult<()> {
+        match (self.resent.through().is_some(), session.base.alone()) {
+            (true, false) => session.leave()?,
+            (false, true) => session.base.rejoin(),
+            (true, true) | (false, false) => {}
+        }
+        Ok(())
+    }
+
+    /// docs/spec/fields/log.yaml, Hold; docs/spec/sync/push.yaml, Resent
     pub(crate) fn pass(&mut self) {
-        if let Some(waiting) = self.waiting.as_mut() {
-            waiting.passed = true;
+        if let Resent::Parked {
+            counter, backlog, ..
+        } = self.resent
+        {
+            self.waited = Some((counter, backlog));
+            self.resent = Resent::Piped;
         }
     }
 
@@ -1157,7 +1217,7 @@ impl PushLane {
             // docs/spec/mutations/admission.yaml, Counter
             let gap = first
                 && i64::try_from(wire).is_ok_and(|counter| counter > answer.ready_through + 1);
-            self.waiting.take_if(|waiting| waiting.counter == wire);
+            self.waited.take_if(|(counter, _)| *counter == wire);
             let (_, effects) =
                 State::Wire(entry, Wire::Answered(answer.outcome)).step(Event::Deliver { gap });
             for effect in effects.iter() {
@@ -1200,11 +1260,14 @@ impl PushLane {
                     // docs/spec/fields/log.yaml, Hold
                     Effect::Owe => {
                         if let Some(wait) = answer.wait.take() {
-                            self.waiting = Some(Stall {
+                            self.resent = Resent::Parked {
                                 counter: wire,
-                                wait,
-                                passed: false,
-                            });
+                                table: wait.table,
+                                row: wait.row_id,
+                                ts: wait.ts,
+                                version: wait.seq,
+                                backlog: wait.backlog,
+                            };
                         }
                         self.crossed = None;
                         break 'answers;
@@ -1252,7 +1315,7 @@ impl PushLane {
                 }
             }
             first = false;
-            self.failure.settled(wire);
+            self.resent.answered(wire);
             if !call.retired {
                 self.crossed.take_if(|crossed| wire >= crossed.counter);
                 self.answers.settled(fences, wire);
@@ -1377,7 +1440,6 @@ impl PushLane {
         let Some((front, entry)) = call.sent.front() else {
             return Err(refused(failed));
         };
-        let (_, effects) = State::Wire(entry, Wire::Sent).step(Event::Fail);
         let message = match failed {
             FunctionResult::ErrorMessage(message) => message.clone(),
             thrown => {
@@ -1390,11 +1452,8 @@ impl PushLane {
         };
         let reason = crate::tick::bounded_cause(&message);
         let line = format!("{WIRE_ENDPOINT_PUSH} failed: {reason}");
-        for effect in effects.iter() {
-            match effect {
-                Effect::Stubbed => self.failure.refuse(front, &reason),
-                _ => return Err(refused(failed)),
-            }
+        if !self.resent.untyped(front, entry, &reason) {
+            return Err(refused(failed));
         }
         tick.push_error(line);
         self.call = None;
@@ -1481,7 +1540,7 @@ impl PushLane {
             held.rotate(Writer::replica(&value::Hex::encode(&fresh)), released);
             held.respelled(unkeyed);
         }
-        self.failure = Failed::default();
+        self.resent = Resent::default();
         self.crossed = None;
         self.reclaimed = None;
         self.acked = None;
@@ -1497,7 +1556,7 @@ impl PushLane {
         if self.replica.as_ref() == Some(&replica) {
             return Ok(());
         }
-        self.failure = Failed::default();
+        self.resent = Resent::default();
         self.crossed = None;
         let (reclaimed, answered, begun) = session.store.step(Partition, |store| {
             Ok((
@@ -1531,7 +1590,7 @@ impl PushLane {
     }
 
     /// docs/spec/sync/remote.yaml, Batched
-    fn limit(&self, failed: &Failed, retired: bool) -> Limit {
+    fn limit(&self, failed: &Resent, retired: bool) -> Limit {
         if retired {
             return Limit {
                 through: failed.through(),
@@ -1569,7 +1628,7 @@ impl PushLane {
                 Ok(!store.replica().retired()?.is_empty())
             })?;
         if !queued && !sealing {
-            self.failure = Failed::default();
+            self.resent = Resent::default();
             return Ok(false);
         }
         session.need()?;
@@ -1602,7 +1661,7 @@ impl PushLane {
             .is_none()
             .then(|| session.store.partition())
             .transpose()?;
-        let failed = self.failure.clone();
+        let failed = self.resent.clone();
         let limit = self.limit(&failed, retired);
         let batch = Writer::replica(replica.as_str());
         let waited = self.waited(None);
@@ -1670,6 +1729,8 @@ impl PushLane {
         }
         .args();
         let request = session.mutation_args(Waiter::Push, protocol::push_function()?, args)?;
+        // docs/spec/sync/push.yaml, Resent
+        session.base.carry(request);
         session
             .borne
             .fly(record.as_ref().map_or_default(Ready::borne));
@@ -1685,7 +1746,7 @@ impl PushLane {
 
     /// docs/spec/sync/remote.yaml, Batched
     fn drained(&mut self) {
-        self.failure = Failed::default();
+        self.resent = Resent::default();
         self.crossed = None;
     }
 
@@ -1715,7 +1776,7 @@ impl PushLane {
         let retired = front.is_some();
         let replica = front.unwrap_or(current);
         if self.batch.as_ref() != Some(&replica) {
-            self.failure = Failed::default();
+            self.resent = Resent::default();
             self.batch = Some(replica.clone());
         }
         let sealing = if retired { Vec::new() } else { drained };
@@ -1759,7 +1820,7 @@ impl PushLane {
         (writer, batch, held): (Writer, Writer, &mut Held),
         (runtime, borne): (&RuntimeWireIdentity, &super::keyrings::Borne),
         frame: usize,
-        failed: &Failed,
+        failed: &Resent,
         limit: Limit,
     ) -> RemoteResult<Next> {
         let fields = store.fields();

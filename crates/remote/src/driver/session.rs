@@ -733,6 +733,18 @@ impl Session {
         self.down(reason, close, end);
     }
 
+    /// docs/spec/sync/push.yaml, Resent
+    pub(crate) fn leave(&mut self) -> RemoteResult<()> {
+        self.base.leave();
+        if matches!(self.link, Link::Open { .. } | Link::Dialed { .. }) {
+            self.restart("Resent".to_owned(), Close::Client, End::Closed);
+            if self.link == Link::Down(Down::Failed) {
+                self.begin(Dial::Fresh)?;
+            }
+        }
+        Ok(())
+    }
+
     /// docs/spec/sync/remote.yaml, Clocked
     pub(crate) fn silent(&mut self) -> bool {
         let open = self.open();

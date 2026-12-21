@@ -2672,9 +2672,13 @@ impl RemoteDriver {
         if self.pushes.answered != answered {
             self.rows.unpark(&mut self.session)?;
         }
-        if self.owed.passed(&mut self.session, self.pushes.waits())? {
+        if self
+            .owed
+            .passed(&mut self.session, self.pushes.waits().as_ref())?
+        {
             self.pushes.pass();
         }
+        self.pushes.alone(&mut self.session)?;
         if !self.replay.fenced() {
             tick.merge(self.pushes.dispatch(&mut self.session)?);
         }
