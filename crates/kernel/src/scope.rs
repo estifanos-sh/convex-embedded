@@ -35,7 +35,7 @@ struct Client {
     /// docs/spec/runtime/kernel.yaml, Fenced
     attended: bool,
     /// docs/spec/runtime/tabs.yaml, Superseded
-    generation: i64,
+    generation: Option<i64>,
 }
 
 pub(crate) struct Judged {
@@ -147,7 +147,7 @@ impl Scope {
 
     /// docs/spec/runtime/tabs.yaml, Superseded
     pub(crate) fn superseded(&self, client: &str, generation: i64) -> Option<Failure> {
-        (self.clients.get(client)?.generation > generation).then(older)
+        (self.clients.get(client)?.generation? > generation).then(older)
     }
 
     pub(crate) fn attach(&mut self, attaching: &Attachment<'_>) -> Judged {
@@ -167,7 +167,7 @@ impl Scope {
             (false, Presence::Plain | Presence::Carries) => Presence::Plain,
         };
         entry.provider = Some(attaching.provider);
-        entry.generation = attaching.generation;
+        entry.generation = Some(attaching.generation);
         let fates = attaching
             .carried
             .iter()
@@ -245,7 +245,7 @@ impl Scope {
     pub(crate) fn ended(&mut self, client: &str) -> bool {
         let entry = self.clients.entry(client.to_owned()).or_default();
         entry.presence = Presence::Ended;
-        entry.generation = 0;
+        entry.generation = None;
         entry.replays.clear();
         entry.running.is_empty()
     }
