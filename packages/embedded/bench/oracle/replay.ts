@@ -28,8 +28,8 @@ import { Partition } from "../../src/lib/partition";
 import { record } from "../../src/lib/record";
 import { Writer } from "../../src/sequence/writer";
 import { Writer as Bytes } from "../../src/lib/writer";
-import { type Anchor, type Op, writeBody } from "../../src/lib/sealed";
-import { SIGNED_ENTRY } from "../../src/component/keyring";
+import { type Anchor, type Op, writeBody, writeWrap } from "../../src/lib/sealed";
+import { type Append, Keyrings, SIGNED_ENTRY } from "../../src/component/keyring";
 import { CLEARED } from "../../src/component/stamp";
 import { Author } from "../../src/sequence/chunk/author";
 import type { Edited } from "../../src/sequence/chunk/fold";
@@ -86,6 +86,8 @@ const ENDED = 6;
 const JOBS = 400;
 
 type Row = Record<string, Value>;
+/** A keyring call a record carries (docs/spec/sync/keys.yaml, Borne). */
+type Carried = Partial<Omit<Append, "principal" | "unlineaged">>;
 /** A `JSON.stringify` replacer spelling an int64 as Convex's JSON does not, for a log line. */
 const int64s = (_: string, each: unknown): unknown =>
   typeof each === "bigint" ? `${each}n` : each;
@@ -693,9 +695,13 @@ export class Replay {
           const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
           if (!("privateKey" in pair)) return this.#fail("threw", "no Ed25519 key pair");
           const signer = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
-          const sign = async (op: Op, anchor?: Anchor): Promise<ArrayBuffer> => {
+          const sign = async (
+            op: Op,
+            anchor?: Anchor,
+            prev: Uint8Array = new Uint8Array(32),
+          ): Promise<ArrayBuffer> => {
             const out = new Bytes();
-            writeBody(out, { suite: 2, prev: new Uint8Array(32), signer, op, anchor });
+            writeBody(out, { suite: 2, prev, signer, op, anchor });
             const body = out.finish();
             const message = new Uint8Array(SIGNED_ENTRY.length + body.length);
             message.set(SIGNED_ENTRY);
@@ -820,7 +826,7 @@ export class Replay {
               i?: string;
               replayed?: true;
             },
-            roots?: readonly (Op | { root: string })[],
+            roots?: readonly (Op | Carried)[],
           ): Promise<string> =>
             await this.#registry
               .mutation(App.PUSH, {
@@ -848,7 +854,7 @@ export class Replay {
                             roots.map(async (op) =>
                               "op" in op
                                 ? { entries: [await sign(op, anchor)], wraps: [], senders: [] }
-                                : { root: op.root, entries: [], wraps: [], senders: [] },
+                                : { entries: [], wraps: [], senders: [], ...op },
                             ),
                           ),
                         }),
@@ -899,6 +905,76 @@ export class Replay {
             this.#fail(
               "refused",
               `a resend's root naming self-named row ${plain} was not taken: ${taken}`,
+            );
+          // docs/spec/sync/keys.yaml, Paged: a root naming more members than one call holds goes
+          // as its root's page of 1,024 entries, then its `Key` alone with every member's wrap.
+          const crowded = await this.#store.write(
+            async (ctx) => await ctx.app.insert(App.PARENTS, { key: "crowded", n: 0 }),
+          );
+          const members = [
+            key,
+            ...Array.from({ length: 1023 }, (_, at) =>
+              new Uint8Array(32)
+                .fill(0xa5)
+                .fill(at >> 8, 0, 1)
+                .fill(at & 0xff, 1, 2),
+            ),
+          ];
+          const generation = new Uint8Array(16).fill(0x4b);
+          const chained: ArrayBuffer[] = [];
+          let prev: Uint8Array = new Uint8Array(32);
+          for (const op of [
+            {
+              op: "root",
+              name: { kind: "row", table: App.PARENTS, row: crowded, keyed: true },
+              member,
+            },
+            ...members.slice(1).map((each): Op => ({
+              op: "add",
+              member: { kind: "account", key: each },
+              via: [],
+            })),
+            {
+              op: "key",
+              id: generation,
+              recipient: { suite: 2, key: new Uint8Array(1216) },
+              members: new Uint8Array(32),
+            },
+          ] satisfies Op[]) {
+            const bytes = await sign(op, anchor, prev);
+            chained.push(bytes);
+            prev = Hex.decode(Keyrings.entry(bytes).digest) ?? prev;
+          }
+          const wrapped = new Bytes();
+          writeWrap(wrapped, { suite: 2, enc: new Uint8Array(32), sealed: new Uint8Array(48) });
+          const sealed = wrapped.finish().slice().buffer;
+          const keyEntry = chained.pop();
+          const [rootEntry] = chained;
+          if (keyEntry === undefined || rootEntry === undefined)
+            return this.#fail("threw", "no paged root");
+          const paged = await send(resent, [
+            { entries: chained },
+            {
+              root: Keyrings.entry(rootEntry).digest,
+              entries: [keyEntry],
+              wraps: members.map((each) => ({
+                key: Hex.encode(generation),
+                kind: "account" as const,
+                member: Hex.encode(each),
+                recipient: new Uint8Array(32).buffer,
+                bytes: sealed,
+                filed: true as const,
+              })),
+              stage: { key: Hex.encode(generation), device: Hex.encode(signer), entries: [] },
+            },
+          ]);
+          const filedPaged = this.#store
+            .docs("keyrings")
+            .find((doc) => doc.table === App.PARENTS && doc.row === crowded);
+          if (filedPaged?.length !== 1025 || record(filedPaged.status)?.kind !== "keyed")
+            this.#fail(
+              "refused",
+              `a resend carrying the root of ${crowded} and its 1,023 \`Add\`s in one page, its \`Key\` in the next, filed ${JSON.stringify(filedPaged?.length ?? null)} entries, ${JSON.stringify(filedPaged?.status ?? null)}: ${paged}`,
             );
           const minted = new Uint8Array(16);
           minted.fill(0xe2, 0, 4);
