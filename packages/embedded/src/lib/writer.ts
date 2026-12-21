@@ -232,12 +232,8 @@ export class Writer {
   str(value: string): void {
     const length = Writer.#counted(value);
     this.reserve(Writer.width(length) + length);
-    const buffer = this.buffer;
-    let at = this.at;
-    let rest = length;
-    for (; rest >= 0x80; rest = Math.floor(rest / 0x80)) buffer[at++] = (rest % 0x80) | 0x80;
-    buffer[at++] = rest;
-    this.at = this.#text(value, at);
+    this.varint(length);
+    this.at = this.#text(value, this.at);
   }
 
   /** {@link Buffer} */
@@ -475,11 +471,9 @@ export class Writer {
   private field(key: string): void {
     const length = key.length;
     this.reserve(length + 8);
+    this.varint(length);
     const buffer = this.buffer;
     let at = this.at;
-    let rest = length;
-    for (; rest >= 0x80; rest = Math.floor(rest / 0x80)) buffer[at++] = (rest % 0x80) | 0x80;
-    buffer[at++] = rest;
     for (let index = 0; index < length; index++) {
       const code = key.charCodeAt(index);
       if (code >= 0x80) {
