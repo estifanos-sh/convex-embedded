@@ -2251,6 +2251,11 @@ impl Sealer {
         self.held.keys().map_or_default(|keys| keys.moves + 1)
     }
 
+    /// docs/spec/sync/sealer.yaml, Needed; docs/spec/sync/peers.yaml, Room
+    pub(crate) fn needs(&self) -> u64 {
+        self.held.keys().map_or_default(|keys| keys.needs)
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Keyrings
     #[cfg(feature = "counters")]
     pub(crate) fn hold(

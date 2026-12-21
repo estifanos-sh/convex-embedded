@@ -90,7 +90,7 @@ pub(crate) struct Peers {
     stale: bool,
     /// docs/spec/sync/peers.yaml, Room
     pub(crate) rooms: Rooms,
-    seated: Option<([u8; 32], u64)>,
+    seated: Option<([u8; 32], u64, u64)>,
     /// docs/spec/sync/peers.yaml, Book
     browsing: BTreeSet<[u8; 32]>,
     /// docs/spec/sync/peers.yaml, Book
@@ -559,7 +559,7 @@ impl Peers {
             .listed()
             .map(|(_, key, ..)| *key)
             .zip(slot.seed(store).map(|seed| *seed.bytes()));
-        let at = held.map(|(key, _)| (key, outbox.sealer.moves()));
+        let at = held.map(|(key, _)| (key, outbox.sealer.moves(), outbox.sealer.needs()));
         if self.seated == at {
             return Ok(Moved::default());
         }

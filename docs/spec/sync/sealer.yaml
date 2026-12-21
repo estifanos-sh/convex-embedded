@@ -149,7 +149,8 @@ Needed:
     the queue at each load as Owes is, so its room stays seated until that push's landing reaches
     it (sync/peers.yaml, Released, Departed); or an
     invite or join of it (sync/keys.yaml, Invited). It stays needed until the keys load again. Only a needed audience is read (Asked) and
-    seated as a room (sync/peers.yaml, Room); the logs, wraps and sender records the store keeps of
+    seated as a room (sync/peers.yaml, Room), seated in the step it comes to be needed, whatever
+    the keys keep; the logs, wraps and sender records the store keeps of
     every other stay kept, are verified at each load and open and seal offline as before
     (sync/keys.yaml, Held), and the load reads no audience's rows to find them, so an open costs the
     audiences its session's answers name, never every one the store holds (principles.Cost).

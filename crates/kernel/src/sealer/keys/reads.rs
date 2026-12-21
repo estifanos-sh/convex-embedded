@@ -135,6 +135,7 @@ impl Keys {
             .entry(name.clone())
             .or_insert_with(Tended::kept)
             .need = Need::Asked;
+        self.needs += 1;
         true
     }
 
