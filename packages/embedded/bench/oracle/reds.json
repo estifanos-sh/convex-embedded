@@ -1513,5 +1513,80 @@
     ],
     "owner": "oracle (T-01a29263-1ba9)",
     "cause": "paired's unmarked (6dda8f51e): a refused marker write keeps the frames it held until a write of it is answered (crates/kernel/src/outbox.rs, Hold::Failed; docs/spec/storage/durability.md, Marker)"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
+    "steps": [
+      {
+        "op": "sample",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "gather"
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 2
+      }
+    ],
+    "entropy": 239,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "blocks:type in a just-served sample page once the deployment is out of both devices' reach is refused for want of the audience's answer (storage lane's room world: seeds 7, 34, 45, 135 and more)"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # blocks:insert: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
+    "steps": [
+      {
+        "op": "sample",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "gather"
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 1
+      }
+    ],
+    "entropy": 239,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "blocks:insert in a just-served sample page once the deployment is out of both devices' reach is refused for want of the audience's answer (storage lane's room world: seeds 7, 34, 45, 135 and more)"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # pages:editTitle: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
+    "steps": [
+      {
+        "op": "sample",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "gather"
+      },
+      {
+        "op": "title",
+        "at": 0,
+        "page": 1
+      }
+    ],
+    "entropy": 239,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "pages:editTitle in a just-served sample page once the deployment is out of both devices' reach is refused for want of the audience's answer (storage lane's room world: seeds 7, 34, 45, 135 and more)"
   }
 ]
