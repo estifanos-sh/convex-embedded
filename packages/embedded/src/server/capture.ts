@@ -1417,7 +1417,8 @@ export class Capture implements HostedWriter {
       };
       const versions = embedded.shown;
       if (versions !== undefined) captured.embedded = versions;
-      if (embedded.units.length > 0) captured.units = [...embedded.units];
+      const units = embedded.units;
+      if (units.length > 0) captured.units = units;
       Object.assign(captured, Embedded.inline(embedded));
       this.#members.set(rowId, captured);
       /** {@link Owned} */
@@ -1501,7 +1502,7 @@ export class Capture implements HostedWriter {
     const versions = valueObject(valueObject(row[EMBEDDED])?.["versions"]);
     return {
       ...(versions === undefined || Object.keys(versions).length === 0 ? {} : { versions }),
-      units: [...embedded.placing([unit]).units],
+      units: embedded.placing([unit]).units,
       ...Embedded.inline(embedded),
     };
   }

@@ -44,7 +44,8 @@ export const embeddedValidator = () =>
 export class Embedded {
   constructor(
     readonly versions: Record<string, unknown>,
-    readonly units: readonly Unit[],
+    /** {@link Ranked} */
+    readonly held: readonly unknown[],
     /** {@link Inline} */
     readonly lineage: string | undefined,
     /** {@link Inline} */
@@ -60,16 +61,22 @@ export class Embedded {
       if (typeof named === "string") refs[path] = named;
     return new Embedded(
       record(held?.["versions"]) ?? {},
-      Array.isArray(units) ? units.flatMap((unit) => Embedded.#unit(unit) ?? []) : [],
+      Array.isArray(units) ? units : [],
       typeof lineage === "string" ? lineage : undefined,
       refs,
     );
   }
 
+  /** {@link Ranked} */
+  get units(): Unit[] {
+    return this.held.flatMap((unit) => Embedded.#unit(unit) ?? []);
+  }
+
   /** {@link Versioned} */
   get value(): Record<string, unknown> | undefined {
     const versions = Object.keys(this.versions).length === 0 ? {} : { versions: this.versions };
-    const units = this.units.length === 0 ? {} : { units: [...this.units] };
+    const held = this.units;
+    const units = held.length === 0 ? {} : { units: held };
     const value = { ...versions, ...units, ...Embedded.inline(this) };
     return Object.keys(value).length === 0 ? undefined : value;
   }
@@ -80,7 +87,7 @@ export class Embedded {
   }
 
   with(versions: Record<string, unknown>): Embedded {
-    return new Embedded(versions, this.units, this.lineage, this.refs);
+    return new Embedded(versions, this.held, this.lineage, this.refs);
   }
 
   /** {@link Inline} */
@@ -100,7 +107,7 @@ export class Embedded {
 
   /** {@link Inline} */
   filed(lineage: string | undefined, refs: Readonly<Record<string, string>>): Embedded {
-    return new Embedded(this.versions, this.units, lineage, refs);
+    return new Embedded(this.versions, this.held, lineage, refs);
   }
 
   /** {@link Ranked} */
