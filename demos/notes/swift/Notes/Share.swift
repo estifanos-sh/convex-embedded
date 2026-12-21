@@ -73,7 +73,7 @@ struct ShareSheet: View {
         if let failure = workspace.failure {
           Section { FailureRow(failure: failure) { workspace.failure = nil } }
         }
-        if space.role == .owner, space.editable {
+        if space.role == .owner, space.writable {
           Links(workspace: workspace, space: space, open: links)
         }
         Section {
@@ -100,7 +100,7 @@ struct ShareSheet: View {
       if refused == nil {
         refused = Live(workspace.client, "members:refused", ["space": space.id])
       }
-      if links == nil, space.role == .owner, space.editable {
+      if links == nil, space.role == .owner, space.writable {
         links = Pages(workspace.client, "invites:list", ["space": space.id], numItems: Lists.page)
       }
     }
@@ -155,49 +155,52 @@ private struct Links: View {
   @State private var minted = Minted.none
 
   var body: some View {
-    Section {
-      Picker("Anyone with the link joins as", selection: $role) {
-        Text(Role.editor.label).tag(Role.editor)
-        Text(Role.viewer.label).tag(Role.viewer)
-      }
-      .pickerStyle(.menu)
-      .foregroundStyle(Theme.contentPrimary)
-      if case .failed(let failure) = minted {
-        FailureRow(failure: failure) { minted = .none }
-      }
-    } header: {
-      Header("Invite with a link")
-    } footer: {
-      Footer("Editors write pages. Viewers read them.")
-    }
-    Section {
-      Button(action: share) {
-        if minted == .asked {
-          ProgressView().tint(Theme.contentOnAccent)
-        } else {
-          Label("Share link", systemImage: "square.and.arrow.up")
-        }
-      }
-      .buttonStyle(Ink())
-      .disabled(minted == .asked || workspace.app?.site == nil)
-      .listRowInsets(EdgeInsets())
-      .listRowBackground(Color.clear)
-    } footer: {
-      Footer(
-        workspace.app?.site == nil
-          ? "This build names no web address for links, so it can't make one."
-          : "Share opens AirDrop and Messages. Each link adds one person. Turn a link off to stop anyone joining with it.")
-    }
-    if case .shown(let link, let joins) = minted {
+    // A locked device mints no invite (docs/spec/sync/keys.yaml, Invited); it still turns one off.
+    if space.editable {
       Section {
-        CodeView(text: link)
-          .frame(maxWidth: .infinity)
-          .padding(.vertical, Theme.spaceMd)
+        Picker("Anyone with the link joins as", selection: $role) {
+          Text(Role.editor.label).tag(Role.editor)
+          Text(Role.viewer.label).tag(Role.viewer)
+        }
+        .pickerStyle(.menu)
+        .foregroundStyle(Theme.contentPrimary)
+        if case .failed(let failure) = minted {
+          FailureRow(failure: failure) { minted = .none }
+        }
       } header: {
-        Header("Scan to join")
+        Header("Invite with a link")
+      } footer: {
+        Footer("Editors write pages. Viewers read them.")
+      }
+      Section {
+        Button(action: share) {
+          if minted == .asked {
+            ProgressView().tint(Theme.contentOnAccent)
+          } else {
+            Label("Share link", systemImage: "square.and.arrow.up")
+          }
+        }
+        .buttonStyle(Ink())
+        .disabled(minted == .asked || workspace.app?.site == nil)
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.clear)
       } footer: {
         Footer(
-          "Someone beside you can scan this with their camera to join as \(joins.label). It's the link you just shared, so it adds one person too.")
+          workspace.app?.site == nil
+            ? "This build names no web address for links, so it can't make one."
+            : "Share opens AirDrop and Messages. Each link adds one person. Turn a link off to stop anyone joining with it.")
+      }
+      if case .shown(let link, let joins) = minted {
+        Section {
+          CodeView(text: link)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, Theme.spaceMd)
+        } header: {
+          Header("Scan to join")
+        } footer: {
+          Footer(
+            "Someone beside you can scan this with their camera to join as \(joins.label). It's the link you just shared, so it adds one person too.")
+        }
       }
     }
     if let open, !open.results.isEmpty {
@@ -281,14 +284,16 @@ private struct MemberLine: View {
         }
       }
       Spacer(minLength: 0)
-      if space.role == .owner, space.editable, !(me && alone) {
+      if space.role == .owner, space.writable, !(me && alone) {
         Menu {
           Picker("Role", selection: Binding(get: { member.role }, set: { set($0) })) {
             ForEach(Role.allCases) { Text($0.label).tag($0) }
           }
-          Divider()
-          Button(me ? "Leave space" : "Remove from space", role: .destructive) {
-            Task { await workspace.run("members:remove", ["id": member.id]) }
+          if space.editable {
+            Divider()
+            Button(me ? "Leave space" : "Remove from space", role: .destructive) {
+              Task { await workspace.run("members:remove", ["id": member.id]) }
+            }
           }
         } label: {
           HStack(spacing: 3) {

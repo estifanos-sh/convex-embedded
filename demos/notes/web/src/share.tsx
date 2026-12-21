@@ -37,7 +37,7 @@ import {
   type Minted,
   type Role,
 } from "../../lib/invites";
-import { PAGE, spaceEditable, spaceTitle } from "../../lib/workspace";
+import { PAGE, spaceEditable, spaceTitle, spaceWritable } from "../../lib/workspace";
 
 import { Group } from "./group";
 import { useLock, Verify } from "./keys";
@@ -89,7 +89,8 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
   const lock = useLock();
   if (space === undefined) return <Loading />;
   const sealed = space.space.kind === "private";
-  const owner = space.member.role === "owner" && spaceEditable(space, lock);
+  const owner = space.member.role === "owner" && spaceWritable(space);
+  const editable = spaceEditable(space, lock);
   const unverified = unverifiedOf(keys);
   if (verifying !== null)
     return (
@@ -137,6 +138,7 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
                 member={member}
                 me={member._id === space.member._id}
                 owner={owner}
+                editable={editable}
                 sealed={sealed}
                 unverified={unverified.get(member.user)}
                 onVerify={() => setVerifying(member.name)}
@@ -147,7 +149,7 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
           <More status={members.status} onMore={() => members.loadMore(PAGE)} />
         </>
       )}
-      {owner ? <Links space={props.space} /> : null}
+      {owner ? <Links space={props.space} editable={editable} /> : null}
     </>
   );
 }
@@ -160,7 +162,7 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
  * its own; the code shown is the `link` the mint answers beside it (docs/spec/sync/keys.yaml,
  * Invited).
  */
-function Links(props: { space: Id<"spaces"> }): ReactElement {
+function Links(props: { space: Id<"spaces">; editable: boolean }): ReactElement {
   const { open, remove } = useLinks(props.space);
   const [role, setRole] = useState<Linked>("editor");
   const [minted, setMinted] = useState<Minted>({ kind: "none" });
@@ -170,33 +172,37 @@ function Links(props: { space: Id<"spaces"> }): ReactElement {
   };
   return (
     <>
-      <Group
-        label="Invite with a link"
-        foot="Each link adds one person. Share opens your system's share sheet, or copies the link where there is none."
-        rows={[
-          <Item key="role" size="sm">
-            <ItemContent>
-              <ItemTitle>Joins as</ItemTitle>
-            </ItemContent>
-            <ItemActions>
-              <RoleMenu roles={LINKED} role={role} onChange={setRole} />
-            </ItemActions>
-          </Item>,
-        ]}
-      />
-      {minted.kind === "failed" ? <Banner failure={minted.failure} /> : null}
-      <Button className="w-full" disabled={minted.kind === "asked"} onClick={invite}>
-        {minted.kind === "asked" ? <Spinner /> : <Link2 />}
-        Share link
-      </Button>
-      {minted.kind === "shown" ? (
-        <section className="flex flex-col items-center gap-2 rounded-lg border p-4 text-center">
-          <QrCode text={minted.link} size={200} label="The link you just shared" />
-          <p className="text-xs text-muted-foreground">
-            Someone beside you can scan this to join as {roleName(minted.role)}. It's the link you
-            just shared, so it adds one person too.
-          </p>
-        </section>
+      {props.editable ? (
+        <>
+          <Group
+            label="Invite with a link"
+            foot="Each link adds one person. Share opens your system's share sheet, or copies the link where there is none."
+            rows={[
+              <Item key="role" size="sm">
+                <ItemContent>
+                  <ItemTitle>Joins as</ItemTitle>
+                </ItemContent>
+                <ItemActions>
+                  <RoleMenu roles={LINKED} role={role} onChange={setRole} />
+                </ItemActions>
+              </Item>,
+            ]}
+          />
+          {minted.kind === "failed" ? <Banner failure={minted.failure} /> : null}
+          <Button className="w-full" disabled={minted.kind === "asked"} onClick={invite}>
+            {minted.kind === "asked" ? <Spinner /> : <Link2 />}
+            Share link
+          </Button>
+          {minted.kind === "shown" ? (
+            <section className="flex flex-col items-center gap-2 rounded-lg border p-4 text-center">
+              <QrCode text={minted.link} size={200} label="The link you just shared" />
+              <p className="text-xs text-muted-foreground">
+                Someone beside you can scan this to join as {roleName(minted.role)}. It's the link
+                you just shared, so it adds one person too.
+              </p>
+            </section>
+          ) : null}
+        </>
       ) : null}
       {open.results.length === 0 ? null : (
         <Group
@@ -233,6 +239,8 @@ function Member(props: {
   member: Doc<"members">;
   me: boolean;
   owner: boolean;
+  /** Whether this device adds or removes a member (`spaceEditable`), which a locked one does not. */
+  editable: boolean;
   sealed: boolean;
   unverified: Unverified | undefined;
   onVerify: () => void;
@@ -265,7 +273,9 @@ function Member(props: {
             roles={ROLES}
             role={member.role}
             onChange={(role) => update({ id: member._id, role }).catch(props.onFailure)}
-            onRemove={() => remove({ id: member._id }).catch(props.onFailure)}
+            onRemove={
+              props.editable ? () => remove({ id: member._id }).catch(props.onFailure) : undefined
+            }
           />
         ) : (
           <span className="text-sm text-muted-foreground">{roleName(member.role)}</span>

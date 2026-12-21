@@ -216,7 +216,8 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
     DisposableEffect(share) { onDispose { share.close() } }
     val entry by share.entry.collectAsStateWithLifecycle()
     val keys by workspace.keys.state.collectAsStateWithLifecycle()
-    val owner = entry?.member?.role?.isOwner == true && entry?.editable(keys.valueOrNull) == true
+    val owner = entry?.member?.role?.isOwner == true && entry?.writable == true
+    val editable = entry?.editable(keys.valueOrNull) == true
     val isPrivate = entry?.space?.isPrivate == true
     val membersState by share.members.state.collectAsStateWithLifecycle()
     val refusedState by share.refused.state.collectAsStateWithLifecycle()
@@ -310,7 +311,7 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                                                     RoleMenu(
                                                         role = member.role,
                                                         roles = MemberRole.entries,
-                                                        remove = { share.remove(member) },
+                                                        remove = if (editable) ({ share.remove(member) }) else null,
                                                     ) { next -> share.update(member, next) }
                                                 }
                                             } else {
@@ -334,43 +335,46 @@ fun ShareDialog(workspace: Workspace, space: SpaceId, close: () -> Unit) {
                             }
                         }
                         if (owner && links != null) {
-                            item(key = "invite-header") { SectionLabel("Invite link") }
-                            item(key = "invite-card") {
-                                SectionCard {
-                                    ListItem(
-                                        content = { Text("Joins as") },
-                                        supportingContent = if (LINK.isEmpty()) null else ({ Text("$LINK/join", maxLines = 1, overflow = TextOverflow.Ellipsis) }),
-                                        trailingContent = {
-                                            RoleMenu(current.role, MemberRole.inviteRoles, change = share::choose)
-                                        },
-                                        colors = itemColors,
-                                    )
-                                    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                                        Primary(
-                                            "Share one-time link",
-                                            share::mint,
-                                            Modifier.fillMaxWidth(),
-                                            enabled = current.minted != Minted.Asked && LINK.isNotEmpty(),
+                            // A locked device mints no link (docs/spec/sync/keys.yaml, Invited); it still revokes one.
+                            if (editable) {
+                                item(key = "invite-header") { SectionLabel("Invite link") }
+                                item(key = "invite-card") {
+                                    SectionCard {
+                                        ListItem(
+                                            content = { Text("Joins as") },
+                                            supportingContent = if (LINK.isEmpty()) null else ({ Text("$LINK/join", maxLines = 1, overflow = TextOverflow.Ellipsis) }),
+                                            trailingContent = {
+                                                RoleMenu(current.role, MemberRole.inviteRoles, change = share::choose)
+                                            },
+                                            colors = itemColors,
                                         )
-                                        when (val minted = current.minted) {
-                                            is Minted.Failed -> ErrorText(minted.failure, Modifier.padding(top = 12.dp))
-                                            Minted.Offline -> if (offline) {
-                                                ErrorText(
-                                                    Failure.Said("You’re offline. Share a link once you’re back online."),
-                                                    Modifier.padding(top = 12.dp),
-                                                )
+                                        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                            Primary(
+                                                "Share one-time link",
+                                                share::mint,
+                                                Modifier.fillMaxWidth(),
+                                                enabled = current.minted != Minted.Asked && LINK.isNotEmpty(),
+                                            )
+                                            when (val minted = current.minted) {
+                                                is Minted.Failed -> ErrorText(minted.failure, Modifier.padding(top = 12.dp))
+                                                Minted.Offline -> if (offline) {
+                                                    ErrorText(
+                                                        Failure.Said("You’re offline. Share a link once you’re back online."),
+                                                        Modifier.padding(top = 12.dp),
+                                                    )
+                                                }
+                                                Minted.None, Minted.Asked, is Minted.Shown -> Unit
                                             }
-                                            Minted.None, Minted.Asked, is Minted.Shown -> Unit
                                         }
                                     }
                                 }
-                            }
-                            val shown = current.minted as? Minted.Shown
-                            if (shown != null) {
-                                item(key = "scan") {
-                                    SectionLabel("Scan to join")
-                                    Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                                        Qr(shown.link, size = 220.dp)
+                                val shown = current.minted as? Minted.Shown
+                                if (shown != null) {
+                                    item(key = "scan") {
+                                        SectionLabel("Scan to join")
+                                        Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                            Qr(shown.link, size = 220.dp)
+                                        }
                                     }
                                 }
                             }

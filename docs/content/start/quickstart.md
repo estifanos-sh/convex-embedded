@@ -312,6 +312,7 @@ function Properties(props: {
   meta: Meta;
   sealed: boolean;
   editable: boolean;
+  writable: boolean;
 }): ReactElement {
   const shell = useShell();
   const tag = useMutation(api.pages.tag);

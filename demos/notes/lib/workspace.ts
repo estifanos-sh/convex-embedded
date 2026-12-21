@@ -108,13 +108,23 @@ export function spaceLocked(space: Space): boolean {
 }
 
 /**
- * Whether this device writes in a space: an editor's or an owner's, while its keys are not locked.
- * A locked device takes no account as its own, so it trusts no audience and every write it makes
- * there is refused (docs/spec/sync/keys.yaml, Approved, Trusted; docs/spec/fields/sealed.yaml,
- * Unkeyed): it reads the space and changes nothing.
+ * Whether this device's role writes in a space: an editor's or an owner's. A write that seals no
+ * value, adds no member and removes none (an icon, a tag, a page's lock, a move, the trash, a role,
+ * a link turned off) takes no key, so a locked device makes it too (docs/spec/fields/sealed.yaml,
+ * Rooted).
+ */
+export function spaceWritable(space: Space): boolean {
+  return space.member.role !== "viewer";
+}
+
+/**
+ * Whether this device writes what a space seals, adds or removes a member there: its role writes
+ * and its keys are not locked. A locked device takes no account as its own, so it trusts no
+ * audience, a keyless one included, and seals to none and adds or removes no member there
+ * (docs/spec/sync/keys.yaml, Approved, Trusted; docs/spec/fields/sealed.yaml, Rooted).
  */
 export function spaceEditable(space: Space, lock: Lock): boolean {
-  return space.member.role !== "viewer" && lock.kind !== "locked";
+  return spaceWritable(space) && lock.kind !== "locked";
 }
 
 /** A space's detail line: "Sealed · Locked · View only". */

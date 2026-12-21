@@ -160,6 +160,8 @@ final class PageModel {
   var tags: [String] { head?.tags ?? [] }
   var locked: Bool { head?.locked == true }
   var editable: Bool { space.editable && !locked && head?.trashed != true }
+  /// Whether this device sets the page's icon and tags (`SpaceModel.writable`).
+  var writable: Bool { space.writable && !locked && head?.trashed != true }
 
   /// Whether the row and the body's first page both answered.
   var loaded: Bool { head != nil && body.loaded }

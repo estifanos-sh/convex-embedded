@@ -557,6 +557,7 @@ fun SpaceScreen(workspace: Workspace, id: SpaceId) {
     val spaceTitle = entry?.name?.shown?.takeIf { it.isNotEmpty() }
         ?: if (entry?.space?.isPrivate == true) "Sealed space" else "Space"
     val editor = entry?.editable(keysState.valueOrNull) != false
+    val writer = entry?.writable != false
     val owner = entry?.member?.role?.isOwner == true
 
     Scaffold(
@@ -646,6 +647,7 @@ fun SpaceScreen(workspace: Workspace, id: SpaceId) {
                                 expanded = space.expanded(line.row.page),
                                 isPinned = line.row.page in pinned,
                                 editable = editor,
+                                writable = writer,
                             )
                             // The top level closes the list, so it reads on as its end composes; a
                             // level inside it ends above its next sibling, so it keeps its row to press.
@@ -674,6 +676,7 @@ private fun TreeItem(
     expanded: Boolean,
     isPinned: Boolean,
     editable: Boolean,
+    writable: Boolean,
 ) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
@@ -744,6 +747,8 @@ private fun TreeItem(
                                 scope.launch { workspace.createPage(entry.space.id, row.page, replace = false) }
                             },
                         )
+                    }
+                    if (writable) {
                         for ((step, label) in listOf(
                             TreeRow.Step.Up to "Move up",
                             TreeRow.Step.Down to "Move down",

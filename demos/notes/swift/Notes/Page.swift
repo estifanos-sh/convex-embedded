@@ -189,11 +189,11 @@ private struct PageActions: View {
         Task { await workspace.toggleFavorite(page.id) }
       }
       Button("Comments", systemImage: Icon.comment.symbol) { page.sheet = .comments }
-      if page.editable {
+      if page.writable {
         Button("Icon…", systemImage: Icon.reaction.symbol) { page.sheet = .icon }
         Button("Tags…", systemImage: Icon.tag.symbol) { page.sheet = .tags }
       }
-      if page.space.editable {
+      if page.space.writable {
         Button(page.locked ? "Unlock" : "Lock", systemImage: page.locked ? "lock.open" : Icon.locked.symbol) {
           Task { await page.lock(!page.locked) }
         }
@@ -202,7 +202,7 @@ private struct PageActions: View {
       Divider()
       if page.head?.trashed == true {
         Button("Restore", systemImage: Icon.restore.symbol) { Task { await workspace.restore(page.id) } }
-          .disabled(!page.space.editable)
+          .disabled(!page.space.writable)
       } else {
         Button("Move to Trash", systemImage: Icon.trash.symbol, role: .destructive) {
           trash = page.space.trashRefusal(page.id).map(Trash.refused) ?? .asked
@@ -669,14 +669,13 @@ private struct CommentsSheet: View {
                   .font(.footnote).foregroundStyle(Theme.contentSecondary)
               }
               .buttonStyle(.borderless)
-              .disabled(workspace.lock == .locked)
               .padding(.top, 2)
               .sensoryFeedback(.increase, trigger: comment.reactions)
             }
           }
           .padding(.vertical, 2)
           .swipeActions {
-            if workspace.lock != .locked, comment.name.lowercased() == workspace.name.lowercased() || page.space.role == .owner {
+            if comment.name.lowercased() == workspace.name.lowercased() || page.space.role == .owner {
               Button("Delete", systemImage: Icon.trash.symbol) {
                 Task { await page.uncomment(comment.id) }
               }

@@ -701,7 +701,7 @@ private struct PageTree: UIViewRepresentable {
           title: favorite ? "Remove from Favorites" : "Add to Favorites",
           image: UIImage(systemName: favorite ? Icon.favorited.symbol : Icon.favorite.symbol)
         ) { _ in Task { await tree.workspace.toggleFavorite(page) } })
-        if tree.space.editable, row.depth > 0 {
+        if tree.space.writable, row.depth > 0 {
           actions.append(UIAction(title: "Move to top level", image: UIImage(systemName: "arrow.up.left")) { _ in
             Task { await tree.workspace.lift(page) }
           })
@@ -724,7 +724,7 @@ private struct PageTree: UIViewRepresentable {
 
     func tableView(_ view: UITableView, canMoveRowAt path: IndexPath) -> Bool {
       guard let tree, page(at: path) != nil else { return false }
-      return tree.space.editable
+      return tree.space.writable
     }
 
     func tableView(

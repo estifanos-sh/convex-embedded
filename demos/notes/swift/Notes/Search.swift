@@ -273,20 +273,20 @@ struct TrashScreen: View {
               }
               .padding(.vertical, 2)
               .contextMenu {
-                if item.space.editable {
+                if item.space.writable {
                   Button("Restore", systemImage: Icon.restore.symbol) { Task { await workspace.restore(item.page.id) } }
                   Button("Delete for good", systemImage: Icon.trash.symbol, role: .destructive) { purging = item.page }
                 }
               }
               .swipeActions(edge: .leading) {
-                if item.space.editable {
+                if item.space.writable {
                   Button("Restore", systemImage: Icon.restore.symbol) { Task { await workspace.restore(item.page.id) } }
                     .labelStyle(.iconOnly)
                     .tint(.blue)
                 }
               }
               .swipeActions(edge: .trailing) {
-                if item.space.editable {
+                if item.space.writable {
                   Button("Delete for good", systemImage: Icon.trash.symbol) { purging = item.page }
                     .labelStyle(.iconOnly)
                     .tint(.red)

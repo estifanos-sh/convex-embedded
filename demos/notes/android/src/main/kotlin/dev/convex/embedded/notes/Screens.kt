@@ -265,7 +265,7 @@ fun TrashScreen(workspace: Workspace, trash: TrashModel) {
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     },
-                                    trailingContent = if (!item.entry.editable(keysState.valueOrNull)) null else ({
+                                    trailingContent = if (!item.entry.writable) null else ({
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             TextButton(onClick = { scope.launch { workspace.restore(item.page.id) } }) {
                                                 Text("Restore")

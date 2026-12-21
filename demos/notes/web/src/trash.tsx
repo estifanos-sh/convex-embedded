@@ -19,14 +19,13 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/co
 
 import {
   PAGE,
-  spaceEditable,
+  spaceWritable,
   spaceTitle,
   pageTitle,
   type Page,
   type Space,
 } from "../../lib/workspace";
 import { Group } from "./group";
-import { useLock } from "./keys";
 import { clock, router } from "./lib/client";
 import { useSignal } from "./lib/signal";
 import { useShell } from "./shell";
@@ -127,7 +126,7 @@ function SpaceTrash(props: {
     { initialNumItems: PAGE },
   );
   const restore = useMutation(api.pages.restore);
-  const editable = spaceEditable(props.space, useLock());
+  const writable = spaceWritable(props.space);
   if (trashed.status === "LoadingFirstPage") return <Loading />;
   const more = <More status={trashed.status} onMore={() => trashed.loadMore(PAGE)} />;
   if (trashed.results.length === 0)
@@ -161,7 +160,7 @@ function SpaceTrash(props: {
                 </ItemDescription>
               )}
             </ItemContent>
-            {editable ? (
+            {writable ? (
               <ItemActions>
                 <Button
                   variant="ghost"

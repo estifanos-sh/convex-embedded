@@ -78,6 +78,7 @@ import {
   place,
   PAGE,
   spaceEditable,
+  spaceWritable,
   spaceTitle,
   pageTitle,
   unsealed,
@@ -100,8 +101,10 @@ const pageType = "application/x-convex-embedded-notes-page";
 
 /** A space's tree actions, which every level of it shares. */
 interface Actions {
-  /** Whether this device writes in the space (`spaceEditable`): its rows add, move and trash. */
+  /** Whether this device writes what the space seals (`spaceEditable`): its rows add pages. */
   readonly editable: boolean;
+  /** Whether this device's role writes in the space (`spaceWritable`): its rows move and trash. */
+  readonly writable: boolean;
   readonly add: (parent: Id<"pages">) => void;
   readonly drag: (page: Id<"pages">) => void;
   /** A drop of the dragged page at `to`, `above` the pages over that place, which it must not be. */
@@ -314,6 +317,7 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
   const create = useMutation(api.pages.create);
   const move = useMutation(api.pages.move);
   const editable = spaceEditable(space, useLock());
+  const writable = spaceWritable(space);
   const opened = useQuery(api.pages.get, route.kind === "page" ? { id: route.id } : "skip");
   const here = route.kind === "space" && route.id === id;
   const inside = here || (route.kind === "page" && opened?.page.space === id);
@@ -341,6 +345,7 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
   const actions = useMemo<Actions>(
     () => ({
       editable,
+      writable,
       add,
       drag: (page) => {
         dragged.current = page;
@@ -353,7 +358,7 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
         move({ id: page, ...to }).catch(shell.report);
       },
     }),
-    [add, editable, move, shell],
+    [add, editable, move, shell, writable],
   );
   const Glyph = sealed ? ShieldCheck : Users;
   return (
@@ -572,7 +577,7 @@ const TreeRow = memo(function TreeRow(
                 render={<button type="button" />}
                 isActive={active(props.route, page._id)}
                 style={{ paddingInlineStart: 8 + depth * 12 }}
-                draggable={actions.editable}
+                draggable={actions.writable}
                 onClick={() => router.go({ kind: "page", id: page._id })}
                 onDragStart={(event) => {
                   event.dataTransfer.setData(pageType, page._id);
@@ -580,7 +585,7 @@ const TreeRow = memo(function TreeRow(
                   actions.drag(page._id);
                 }}
                 onDragOver={(event) => {
-                  if (!actions.editable || !event.dataTransfer.types.includes(pageType)) return;
+                  if (!actions.writable || !event.dataTransfer.types.includes(pageType)) return;
                   event.preventDefault();
                   event.dataTransfer.dropEffect = "move";
                 }}
@@ -613,7 +618,7 @@ const TreeRow = memo(function TreeRow(
                 <Favorite page={page._id} />
               </ContextMenuItem>
             </ContextMenuGroup>
-            {actions.editable ? (
+            {actions.writable ? (
               <>
                 <ContextMenuSeparator />
                 <ContextMenuGroup>

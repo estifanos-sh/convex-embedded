@@ -197,11 +197,19 @@ data class NameRow(val name: Sealed<String>) {
 @Serializable
 data class SpaceEntry(val member: MemberRow, val space: SpaceRow, val name: NameRow? = null, val seated: Boolean? = null) {
     /**
-     * Whether this device writes here: an editor's, while its keys are not locked, for a locked
-     * device trusts no audience (docs/spec/sync/keys.yaml, Approved, Trusted;
-     * docs/spec/fields/sealed.yaml, Unkeyed).
+     * Whether this device's role writes here: an editor's or an owner's. A write that seals no
+     * value, adds no member and removes none (an icon, a tag, a page's lock, a move, the trash, a
+     * role, a link revoked) takes no key, so a locked device makes it too
+     * (docs/spec/fields/sealed.yaml, Rooted).
      */
-    fun editable(keys: KeysState?): Boolean = member.role.canEdit && keys?.locked != true
+    val writable: Boolean get() = member.role.canEdit
+
+    /**
+     * Whether this device writes what this space seals, adds or removes a member: its role writes
+     * and its keys are not locked, since a locked device trusts no audience
+     * (docs/spec/sync/keys.yaml, Approved, Trusted; docs/spec/fields/sealed.yaml, Rooted).
+     */
+    fun editable(keys: KeysState?): Boolean = writable && keys?.locked != true
 }
 
 @Serializable

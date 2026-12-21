@@ -169,6 +169,7 @@ fun PageScreen(workspace: Workspace, page: PageModel) {
     }
     val keysState by workspace.keys.state.collectAsStateWithLifecycle()
     val memberCanEdit = spaceEntry?.editable(keysState.valueOrNull) != false
+    val memberCanWrite = spaceEntry?.writable != false
     val readyPhase = phase as? PagePhase.Ready
     val editable = memberCanEdit && readyPhase?.locked != true
 
@@ -188,8 +189,8 @@ fun PageScreen(workspace: Workspace, page: PageModel) {
             workspace = workspace,
             page = page,
             ready = readyPhase,
-            memberCanEdit = memberCanEdit,
-            editable = editable,
+            memberCanWrite = memberCanWrite,
+            writable = memberCanWrite && readyPhase?.locked != true,
             scrollBehavior = scrollBehavior,
         )
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -286,8 +287,8 @@ private fun PageBar(
     workspace: Workspace,
     page: PageModel,
     ready: PagePhase.Ready?,
-    memberCanEdit: Boolean,
-    editable: Boolean,
+    memberCanWrite: Boolean,
+    writable: Boolean,
     scrollBehavior: TopAppBarScrollBehavior,
 ) {
     val scope = rememberCoroutineScope()
@@ -325,7 +326,7 @@ private fun PageBar(
                             page.openComments()
                         },
                     )
-                    if (editable) {
+                    if (writable) {
                         DropdownMenuItem(
                             text = { Text("Icon") },
                             leadingIcon = { Glyph(Icon.reaction, size = 20.dp) },
@@ -343,7 +344,7 @@ private fun PageBar(
                             },
                         )
                     }
-                    if (memberCanEdit) {
+                    if (memberCanWrite) {
                         DropdownMenuItem(
                             text = { Text(if (locked) "Unlock" else "Lock") },
                             leadingIcon = { if (locked) Glyph(R.drawable.ic_lock_open, size = 20.dp) else Glyph(Icon.locked, size = 20.dp) },
@@ -1001,10 +1002,10 @@ private fun CommentsSheet(workspace: Workspace, page: PageModel, sheet: PageOver
                                         Spacer(Modifier.height(4.dp))
                                         Text(comment.text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            TextButton(enabled = !locked, onClick = { scope.launch { page.react(comment.id) } }) {
+                                            TextButton(onClick = { scope.launch { page.react(comment.id) } }) {
                                                 Text("👍 ${comment.reactions.toInt().takeIf { it > 0 } ?: ""}".trim())
                                             }
-                                            if (!locked && comment.author == workspace.user) {
+                                            if (comment.author == workspace.user) {
                                                 TextButton(onClick = { scope.launch { page.removeComment(comment.id) } }) {
                                                     Text("Delete")
                                                 }

@@ -36,7 +36,9 @@ export function Comments(props: {
   const react = useMutation(api.comments.react);
   const drop = useMutation(api.comments.remove);
   const kept = useQuery(drafted, { page: props.page });
-  // A locked device writes in no space (docs/spec/sync/keys.yaml, Approved, Trusted).
+  // A locked device seals to no audience, so it writes no comment there; a reaction and a delete
+  // seal nothing (docs/spec/sync/keys.yaml, Approved, Trusted; docs/spec/fields/sealed.yaml,
+  // Rooted).
   const locked = useLock().kind === "locked";
   const [failure, setFailure] = useState<Failure | null>(null);
   const report = (error: unknown): void => setFailure(failures.decode(error));
@@ -85,13 +87,12 @@ export function Comments(props: {
                         className="chip"
                         type="button"
                         aria-label="React"
-                        disabled={locked}
                         onClick={() => react({ id: comment._id, delta: 1 }).catch(report)}
                       >
                         <ThumbsUp className="size-4" />
                         {comment.reactions > 0 ? comment.reactions : null}
                       </button>
-                      {comment.author === props.me && !locked ? (
+                      {comment.author === props.me ? (
                         <Button
                           variant="ghost"
                           size="sm"

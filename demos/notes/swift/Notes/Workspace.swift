@@ -520,15 +520,18 @@ final class SpaceModel: Identifiable {
     let shown = entry.name?.shown ?? ""
     return shown.isEmpty ? "Untitled space" : shown
   }
-  /// Whether this device writes here: an editor's, while its keys are not locked (docs/spec/sync/keys.yaml,
-  /// Approved, Trusted; docs/spec/fields/sealed.yaml, Unkeyed).
-  var editable: Bool { role.rank >= Role.editor.rank && workspace?.lock != .locked }
+  /// Whether this device's role writes here: an editor's or an owner's. A write that seals no value, adds
+  /// no member and removes none (an icon, a tag, a page's lock, a move, the trash, a role, a link turned
+  /// off) takes no key, so a locked device makes it too (docs/spec/fields/sealed.yaml, Rooted).
+  var writable: Bool { role.rank >= Role.editor.rank }
+  /// Whether this device writes what this space seals, adds or removes a member: its role writes and its
+  /// keys are not locked, since a locked device trusts no audience (docs/spec/sync/keys.yaml, Approved,
+  /// Trusted; docs/spec/fields/sealed.yaml, Rooted).
+  var editable: Bool { writable && workspace?.lock != .locked }
 
-  /// Why this account can't move `page` to Trash, nil when it can: a locked device and a viewer
-  /// change nothing.
+  /// Why this account can't move `page` to Trash, nil when it can: a viewer changes nothing.
   func trashRefusal(_ page: PageID) -> String? {
-    if workspace?.lock == .locked { return "Add this device from one of your devices to change \(name) here." }
-    if !editable { return "You can read \(name) but not change it. Ask its owner to make you an editor." }
+    if !writable { return "You can read \(name) but not change it. Ask its owner to make you an editor." }
     return nil
   }
 

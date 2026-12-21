@@ -62,6 +62,7 @@ import { cn } from "@/lib/utils";
 import {
   spaceDetail,
   spaceEditable,
+  spaceWritable,
   spaceLocked,
   PAGE,
   spaceTitle,
@@ -311,6 +312,7 @@ const Opened = memo(function Opened(props: {
   }, [title]);
   const sealed = space.space.kind === "private";
   const editable = spaceEditable(space, useLock());
+  const writable = spaceWritable(space);
   const [reopen, setReopen] = useState(0);
   const editor = useRef<EditorPaneHandle | null>(null);
   const record = useMutation(visit);
@@ -336,7 +338,14 @@ const Opened = memo(function Opened(props: {
       )}
       <div className={canvas}>
         <TopBar crumbs={crumbs}>
-          <PageActions id={id} meta={meta} space={home} sealed={sealed} editable={editable} />
+          <PageActions
+            id={id}
+            meta={meta}
+            space={home}
+            sealed={sealed}
+            editable={editable}
+            writable={writable}
+          />
         </TopBar>
         <div className="min-h-0 flex-1 overflow-auto">
           <article className={cn(column, "group/page relative")}>
@@ -356,9 +365,15 @@ const Opened = memo(function Opened(props: {
               </Alert>
             ) : null}
             <Refusal page={id} />
-            <PageIcon id={id} icon={props.icon} editable={editable} />
+            <PageIcon id={id} icon={props.icon} writable={writable} />
             <TitleField title={title} editable={editable} onEnter={enter} />
-            <Properties id={id} meta={meta} sealed={sealed} editable={editable} />
+            <Properties
+              id={id}
+              meta={meta}
+              sealed={sealed}
+              editable={editable}
+              writable={writable}
+            />
             <Together space={home} />
             <EditorPane
               ref={editor}
@@ -529,6 +544,7 @@ function PageActions(props: {
   space: Id<"spaces">;
   sealed: boolean;
   editable: boolean;
+  writable: boolean;
 }): ReactElement {
   const shell = useShell();
   const { id, meta } = props;
@@ -583,13 +599,13 @@ function PageActions(props: {
             <DropdownMenuItem onClick={() => pin({ page: id }).catch(shell.report)}>
               {favorite ? "Remove from favorites" : "Add to favorites"}
             </DropdownMenuItem>
-            {props.editable ? (
+            {props.writable ? (
               <DropdownMenuItem onClick={() => lock({ id, locked: !locked }).catch(shell.report)}>
                 {locked ? "Unlock page" : "Lock page"}
               </DropdownMenuItem>
             ) : null}
           </DropdownMenuGroup>
-          {props.editable ? (
+          {props.writable ? (
             <>
               <DropdownMenuSeparator />
               <DropdownMenuGroup>
@@ -617,7 +633,7 @@ function PageActions(props: {
 function PageIcon(props: {
   id: Id<"pages">;
   icon: string | undefined;
-  editable: boolean;
+  writable: boolean;
 }): ReactElement | null {
   const shell = useShell();
   const update = useMutation(api.pages.update);
@@ -627,7 +643,7 @@ function PageIcon(props: {
     update({ id: props.id, icon }).catch(shell.report);
   };
   const empty = props.icon === undefined;
-  if (!props.editable)
+  if (!props.writable)
     return empty ? null : <span className="mb-1 block text-3xl">{props.icon}</span>;
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -716,6 +732,7 @@ function Properties(props: {
   meta: Meta;
   sealed: boolean;
   editable: boolean;
+  writable: boolean;
 }): ReactElement {
   const shell = useShell();
   const tag = useMutation(api.pages.tag);
@@ -740,7 +757,7 @@ function Properties(props: {
       {tags.map((name) => (
         <ShadBadge key={name} variant="secondary" className="pr-0.5">
           {name}
-          {props.editable ? (
+          {props.writable ? (
             <Button
               variant="ghost"
               size="icon-xs"
@@ -753,7 +770,7 @@ function Properties(props: {
           ) : null}
         </ShadBadge>
       ))}
-      {!props.editable ? null : draft === null ? (
+      {!props.writable ? null : draft === null ? (
         <Button
           variant="ghost"
           size="xs"
