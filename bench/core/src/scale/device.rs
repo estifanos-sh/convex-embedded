@@ -83,6 +83,9 @@ pub(super) struct Driven {
     /// The time the core's last reply asked to be woken at, if it asked (docs/spec/runtime/kernel.yaml,
     /// Woken).
     pub(super) wake: Option<f64>,
+    /// The step the core was last handed its socket's open or a frame at, which its silence
+    /// deadline counts from (docs/spec/sync/remote.yaml, Clocked).
+    pub(super) listened: u32,
     call: u32,
     answers: Vec<(u32, CoreAnswer)>,
     /// The sockets the core asked for and the frames it sent, kept only for a gate that plays the
@@ -390,6 +393,7 @@ impl Driven {
             taken: 0,
             step,
             wake: None,
+            listened: 0,
             call: 0,
             answers: Vec::new(),
             wire: Vec::new(),
@@ -467,6 +471,12 @@ impl Driven {
     pub(super) fn drive(&mut self, mut inputs: Vec<CoreInput>) -> Result<(), String> {
         for _ in 0..10_000 {
             self.step += 1;
+            if inputs
+                .iter()
+                .any(|input| matches!(input, CoreInput::Connected { .. } | CoreInput::Frame { .. }))
+            {
+                self.listened = self.step;
+            }
             inputs.extend(std::mem::take(&mut self.owed));
             let reply = self.core.run(now(self.step), std::mem::take(&mut inputs));
             bench_trace::phases::enter("harness read");

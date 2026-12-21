@@ -307,6 +307,7 @@ impl World {
 
     /// [`Self::settle`], stalled only past `rounds`.
     fn settle_within(&mut self, rounds: usize) -> Result<(), String> {
+        let mut resting = vec![false; self.peers.len()];
         for _ in 0..rounds {
             let mut busy = false;
             for at in 0..self.peers.len() {
@@ -337,37 +338,49 @@ impl World {
                         })
                     });
             }
-            if !busy && !self.reconnect()? {
+            if !busy && !self.reconnect(&mut resting)? {
                 return Ok(());
             }
         }
         Err(format!("the world never quieted in {rounds} rounds"))
     }
 
-    /// Each device online that the deployment does not refuse and that holds no socket, its
-    /// clock moved to the wake it asked for and run: the reconnect backoff a wanted start waits
-    /// for, the one clock that runs while the network is up and the deployment unreachable
-    /// (docs/spec/runtime/kernel.yaml, Woken; Principle 3). Whether any woke.
+    /// Each device's clock moved to the wake it asked for and run (docs/spec/runtime/kernel.yaml,
+    /// Woken; Principle 3), except where the deployment settles the wait itself: its heartbeat
+    /// keeps a socket it holds from falling silent, so a wake a minute or more past the frame the
+    /// core last heard is that deadline, never due; and a device it refuses rests, for the rest of
+    /// the settle, once a wake did nothing but dial into that refusal, as Convex's reconnect
+    /// backoff would dial into it again for as long as it lasts. Whether any woke.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
         reason = "a wake is a whole millisecond past one this clock handed the core"
     )]
-    fn reconnect(&mut self) -> Result<bool, String> {
+    fn reconnect(&mut self, resting: &mut [bool]) -> Result<bool, String> {
         let mut asked = false;
-        for peer in &mut self.peers {
-            if !peer.online || peer.refused || peer.socket.is_some() {
-                continue;
-            }
+        for (peer, rests) in self.peers.iter_mut().zip(resting.iter_mut()) {
+            let silent = f64::from(peer.driven.listened) + value::Clocks::SILENCE_MS as f64;
             let Some(at) = peer
                 .driven
                 .wake
-                .filter(|wake| *wake > f64::from(peer.driven.step))
+                .filter(|wake| !*rests && (peer.socket.is_none() || *wake < silent))
             else {
                 continue;
             };
-            peer.driven.step = (at.ceil() as u32).saturating_sub(1);
+            peer.driven.step = peer.driven.step.max((at.ceil() as u32).saturating_sub(1));
             peer.driven.drive(Vec::new())?;
+            *rests = peer.refused
+                && peer
+                    .driven
+                    .wire
+                    .iter()
+                    .all(|effect| matches!(effect, CoreEffect::Connect { .. }))
+                && peer.driven.others.as_ref().is_none_or(|others| {
+                    others
+                        .iter()
+                        .all(|effect| matches!(effect, CoreEffect::Peers { .. }))
+                });
             asked = true;
         }
         Ok(asked)
