@@ -3685,8 +3685,14 @@ impl Rooms {
                 if rewound {
                     self.forget(at);
                 }
+                // A device standing in an account it never rooted has no slot of that account's
+                // code (docs/spec/sync/keys.yaml, Slot): its other device approves it.
                 if rewound && self.locks[at] == Lock::Open {
-                    self.locks[at] = Lock::Rewound;
+                    self.locks[at] = if self.own(at) {
+                        Lock::Rewound
+                    } else {
+                        Lock::New
+                    };
                 }
                 // The app's process went with its core: its calls answer no one, and it opens
                 // its views again as it reopens its screens.
