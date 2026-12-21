@@ -27,7 +27,6 @@ import { Keyrings } from "./keyring";
 import { hostedFields, hostedFieldValidator, hostingFieldValidator } from "./chunks";
 import { cursorValidator, tailsValidator } from "./sequenced/answers";
 import { Capabilities } from "./sequenced/capabilities";
-import { ConvexReads } from "./chunked/reads";
 import { Collect } from "./sequenced/collect";
 import { type Begun, Controls, type Key } from "./sequenced/controls";
 import { Lines, type Logs } from "./sequenced/lines";
@@ -1814,23 +1813,15 @@ export const tails = query({
   },
   handler: async (ctx, { identity, fields, room }) => {
     const capabilities = await Capabilities.open(ctx.db);
-    const reads = new ConvexReads(ctx);
     const lineage = new Lineage(ctx.db);
     let left = logWithin(room);
     let stopped = false;
     const out: Infer<ReturnType<typeof tailsValidator>> = [];
     for (const { owner, field, cap, upTo: capped, cursor, own, bound } of fields) {
       /** {@link CapabilityRefused} */
-      const checked = await capabilities.bound(reads, identity, owner, {
-        field,
-        cap,
-        upTo: capped,
-      });
-      if (checked.kind === "refused" || capped === undefined) {
-        out.push({
-          field,
-          refusal: checked.kind === "refused" ? checked.refusal : "capabilityMissing",
-        });
+      const refusal = capabilities.refusal(identity, owner, capped, cap);
+      if (refusal !== undefined || capped === undefined) {
+        out.push({ field, refusal: refusal ?? "capabilityMissing" });
         continue;
       }
       const upTo = bound !== undefined && bound < capped ? bound : capped;
