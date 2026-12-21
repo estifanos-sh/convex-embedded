@@ -3700,5 +3700,57 @@
     "entropy": 143,
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "a store emptied, expired or corrupted and opened again trusts the account that admitted it to the room once its link pin, counted in its room alone, is owed sealed from its filing again (docs/spec/sync/keys.yaml, Trusted, Linked), so a sealed write into the room waits for its keyring and lands, never refused \"no keyring a member this device trusts admitted\" (b395 seed 143)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # pages:create: EMBEDDED_UNHELD this device holds no keyring a member this device trusts admitted it to of audience spaces.#",
+    "steps": [
+      {
+        "op": "corrupt",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "the open that empties Bob's corrupt store restores his link pin of the room he joined from his account's sealed Joined entry (docs/spec/sync/keys.yaml, Trusted), so his next page in it is sealed and lands; without it the device trusts no keyring of the room again and refuses every write to it EMBEDDED_UNHELD"
+  },
+  {
+    "side": "planted",
+    "class": "closed | device #'s keystroke in block # went with its app's close: the deployment holds # and its view's rev:newest shows #",
+    "steps": [
+      {
+        "op": "empty",
+        "at": 1
+      },
+      {
+        "op": "launch"
+      },
+      {
+        "op": "type",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "close",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "crash",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 154,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "Bob's keystroke after his store emptied, its app closed and crashed, lands once the relaunched device trusts the room again by its account's sealed Joined entry (docs/spec/sync/keys.yaml, Trusted); without it the parked keystroke is refused EMBEDDED_UNHELD and nothing keeps it"
   }
 ]
