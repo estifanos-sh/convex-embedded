@@ -1293,8 +1293,8 @@ pub(super) struct Rooms {
     /// The join pages open, each `(device, its invites:get watch, the token)`: the page runs
     /// `spaces:join` once it shows the invite, as every app's Join button does.
     joining: Vec<(usize, u32, Value)>,
-    /// The room's page creations whose app went before they settled, which this world never
-    /// learns the pages of, each `(device, own)`: its device, and whether that device stood in
+    /// The room's page creations whose app went, or whose store ended, before they settled
+    /// (docs/spec/storage/end.md, Sync), which this world never learns the pages of, each `(device, own)`: its device, and whether that device stood in
     /// its own account's partition then. Each lands once or is refused
     /// (docs/spec/storage/outbox.md, Twice), or, made in another account's partition or one its
     /// device has left since, waits laid for that partition's keys or next session
@@ -1780,6 +1780,12 @@ impl Rooms {
             && laid
         {
             *self.unrun.entry(id.clone()).or_default() += 1;
+        } else if let Then::Page { ref space, .. } = then
+            && laid
+            && code == Some("EMBEDDED_STORE_ENDED")
+            && *space == self.space
+        {
+            self.orphaned.push((at, true));
         } else if let Then::Reacted { comment: ref id } = then
             && let Some((_, made)) = self.reacted.get_mut(id)
         {
