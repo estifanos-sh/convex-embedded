@@ -87,8 +87,9 @@ const SEED = 1;
 const SLACK = 2;
 /** The counters each operation spends on the row's value whole, judged per byte of it: a push,
  * and a refused write's push, hands its replayed handler the row (the wire); a hosted write takes
- * the value whole and reads every chunk to diff it, and writes the row; a settle writes the row; a
- * sync's output is the field whole. Every other count of theirs is judged per operation. The
+ * the value whole and writes the row, reading only the chunks its changed runs cover
+ * (docs/spec/fields/log.yaml, Intervals); a settle writes the row; a sync's output is the field
+ * whole. Every other count of theirs is judged per operation. The
  * device's sweep (`bench/store/src/twin/growth.rs`, `LANDS`) judges a held reopen too, by the
  * pending records and kept landing spans it places again, as a held field keeps each landing since
  * its first own record pending (docs/spec/mutations/revisions.yaml, Shown); the deployment has no
@@ -96,8 +97,7 @@ const SLACK = 2;
 const WHOLE: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["push", new Set(["wire"])],
   ["refuse", new Set(["wire"])],
-  ["hosted", new Set(["ranges", "gets", "read", "bytes", "wire"])],
-  ["hosted:far", new Set(["wire"])],
+  ["hosted", new Set(["wire"])],
   ["settle", new Set(["bytes", "wire"])],
   ["sync", new Set(["ranges", "gets", "read", "written", "bytes", "calls", "wire"])],
   ["sync:held", new Set(["ranges", "gets", "read", "written", "bytes", "calls", "wire"])],
@@ -294,6 +294,12 @@ const median = (values: readonly number[]): number => {
       : ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2;
 };
 
+/** Operations judged against another at the same size, never across sizes: a write of two
+ * far-apart edits reads at most what two writes of one edit read (docs/spec/fields/log.yaml,
+ * Intervals), however far apart; a tree's one-edit write reads its node's path to the root, which
+ * the one-edit row judges across sizes. */
+const PAIRED: ReadonlyMap<string, string> = new Map([["hosted:far", "hosted"]]);
+
 /** The growth of one counter of one operation kind between `s` and `10s`: the medians of its
  * per-operation counts, of its units, and its per-unit growth. */
 export class Judged {
@@ -407,6 +413,7 @@ export class Growth {
   ): number {
     let pairs = 0;
     for (const [op, at] of small) {
+      if (PAIRED.has(op)) continue;
       const grown = big.get(op) ?? [];
       for (const counter of COUNTERS) {
         const units = (sample: Sample): number =>
@@ -420,6 +427,22 @@ export class Growth {
         found(op, counter, judged);
       }
     }
+    for (const [op, alone] of PAIRED)
+      for (const [size, samples] of [
+        ["s", small],
+        ["10s", big],
+      ] as const) {
+        const [one, two] = [samples.get(alone), samples.get(op)];
+        if (one === undefined || two === undefined) continue;
+        for (const counter of ["ranges", "gets", "read", "bytes"] as const) {
+          const pick = (taken: readonly Sample[]) =>
+            taken.map((sample) => [sample.counts[counter], 1] as const);
+          const judged = new Judged(pick(one), pick(two));
+          if (judged.small === 0 && judged.big === 0) continue;
+          pairs += 1;
+          found(`${op} over ${alone} at ${size}`, counter, judged);
+        }
+      }
     return pairs;
   }
 
