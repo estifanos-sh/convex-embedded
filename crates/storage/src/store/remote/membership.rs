@@ -1,6 +1,7 @@
 use super::super::{
     AuthoritativeApplyResult, FxHashSet, RemoteMember, ResultEntry, StorageError, Txn,
 };
+use crate::keyspace::table::Table;
 use crate::types::{Membership, PageRow};
 
 use super::{Membered, ResultDisclosure};
@@ -25,10 +26,10 @@ impl Txn<'_> {
         let mut held = Vec::new();
         match members {
             None => {}
-            Some((Membership::Changed { removed, .. }, carried, withheld)) => {
+            Some((Membership::Changed { members, .. }, carried, withheld)) => {
                 held.extend(carried);
                 (entered, exited) =
-                    self.membership_changed(&identity, subscription, carried, removed, withheld)?;
+                    self.membership_changed(&identity, subscription, carried, members, withheld)?;
             }
             Some((Membership::Whole(members), carried, _)) => {
                 let incoming = members.iter().collect::<FxHashSet<_>>();
@@ -119,7 +120,7 @@ impl Txn<'_> {
         identity: &str,
         subscription: &str,
         carried: &[PageRow],
-        removed: &[RemoteMember],
+        members: &[crate::types::RemotePrint],
         withheld: &[RemoteMember],
     ) -> Result<(Vec<RemoteMember>, Vec<RemoteMember>), StorageError> {
         let (mut entered, mut exited) = (Vec::new(), Vec::new());
@@ -139,6 +140,8 @@ impl Txn<'_> {
                     entered.push(member.clone());
                 }
             }
+            // docs/spec/sync/pages.yaml, Unchanged
+            let removed = keys.members_left(identity, page, Table::Memberships, members)?;
             for member in removed.iter().chain(withheld) {
                 if keys.membership_holds(
                     identity,
@@ -181,7 +184,9 @@ impl Txn<'_> {
                         }
                     }
                 }
-                Membership::Changed { removed, .. } => {
+                Membership::Changed { members, .. } => {
+                    // docs/spec/sync/pages.yaml, Unchanged
+                    let removed = keys.members_left(identity, page, Table::Withheld, members)?;
                     let left = carried.iter().map(|holding| &holding.member);
                     for member in removed.iter().chain(left) {
                         if keys.withheld_holds(identity, page, member)? {

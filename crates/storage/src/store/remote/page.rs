@@ -15,10 +15,8 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let mut members = FxHashSet::default();
         let named = match &pull.members {
-            Membership::Whole(members)
-            | Membership::Changed {
-                removed: members, ..
-            } => members,
+            Membership::Whole(members) => members.as_slice(),
+            Membership::Changed { .. } => &[],
         };
         for member in named {
             self.store().replicated_def(&member.table)?;

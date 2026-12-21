@@ -14,7 +14,7 @@ use super::{
     pages::{self, Effect, Event, Names, Seen},
     scope::{Key, ResultKey, Scope},
     session::{Session, read_failure},
-    subscription::{PendingRemoteWrite, PullLane, RemoteWrite, Settle, WriteQueue},
+    subscription::{PendingRemoteWrite, Prints, PullLane, RemoteWrite, Settle, WriteQueue},
 };
 
 use crate::{
@@ -404,11 +404,8 @@ struct Stash {
     kept: bool,
     part: Option<pull::PullResult>,
     /// docs/spec/sync/pages.yaml, Unchanged
-    removed: Option<Removed>,
+    removed: Option<Prints>,
 }
-
-/// docs/spec/sync/pages.yaml, Unchanged
-type Removed = (Vec<storage::RemoteMember>, Arc<[storage::RemotePrint]>);
 
 impl HeldPage {
     /// docs/spec/sync/remote.yaml, Opened
@@ -556,45 +553,32 @@ impl HeldPage {
     }
 
     /// docs/spec/sync/pages.yaml, Unchanged
-    fn unchanged(&self, prints: &[storage::RemotePrint], page: &mut pull::PullPage) -> Removed {
+    fn unchanged(&self, prints: &Arc<[storage::RemotePrint]>, page: &mut pull::PullPage) -> Prints {
         let held = |print: &[u8; 8]| {
             self.prints
                 .binary_search_by(|held| held.print.cmp(print))
                 .is_ok()
         };
+        let again = self.again.as_ref().map(|again| {
+            let mut rows = again
+                .rows
+                .iter()
+                .map(|(table, id)| (table.as_str(), id.as_str()))
+                .collect::<Vec<_>>();
+            rows.sort_unstable();
+            rows
+        });
         // docs/spec/fields/disclosure.yaml, Capability; docs/spec/sync/peers.yaml, Ranked
         page.changes.retain(|change| {
             !held(&change.fingerprint.print)
                 || !change.caps.is_empty()
                 || change.units.is_some()
-                || self.again.as_ref().is_some_and(|again| {
-                    again
-                        .rows
-                        .iter()
-                        .any(|(table, id)| *table == change.row.table && *id == change.row.id)
+                || again.as_ref().is_some_and(|rows| {
+                    rows.binary_search(&(change.row.table.as_str(), change.row.id.as_str()))
+                        .is_ok()
                 })
         });
-        let mut staged = page
-            .changes
-            .iter()
-            .map(|change| (change.row.table.as_str(), change.row.id.as_str()))
-            .collect::<Vec<_>>();
-        staged.sort_unstable();
-        let removed = self
-            .prints
-            .iter()
-            .filter(|print| {
-                prints
-                    .binary_search_by(|held| held.print.cmp(&print.print))
-                    .is_err()
-                    && staged.binary_search(&(&*print.table, &*print.id)).is_err()
-            })
-            .map(|print| storage::RemoteMember {
-                table: print.table.to_string(),
-                server_document_id: print.id.to_string(),
-            })
-            .collect();
-        (removed, Arc::clone(&self.prints))
+        (Arc::clone(&self.prints), Arc::clone(prints))
     }
 
     /// docs/spec/sync/pages.yaml, Fingerprint
@@ -4324,7 +4308,7 @@ impl RowsLane {
                     let removed = self
                         .pages
                         .get(&*page_id)
-                        .filter(|_| printed && !self.unprinted.contains(&*page_id))
+                        .filter(|_| printed)
                         .map(|before| before.unchanged(&held.prints, &mut page));
                     self.taken(&page);
                     Some((page_id, page, false, part, removed))

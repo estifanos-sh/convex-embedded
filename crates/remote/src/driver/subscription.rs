@@ -141,6 +141,9 @@ impl WriteQueue {
     }
 }
 
+/// docs/spec/sync/pages.yaml, Unchanged
+pub(crate) type Prints = (Arc<[storage::RemotePrint]>, Arc<[storage::RemotePrint]>);
+
 #[derive(Default)]
 pub(crate) struct PullLane {
     pub scope: Scope,
@@ -156,7 +159,7 @@ impl PullLane {
         session: &Session,
         page: pull::PullPage,
         subscription: &str,
-        removed: Option<(Vec<storage::RemoteMember>, Arc<[storage::RemotePrint]>)>,
+        removed: Option<Prints>,
     ) -> RemoteResult<(storage::RemotePageWrite, usize)> {
         let rows = |members: &[pull::PullMember]| {
             members
@@ -177,8 +180,8 @@ impl PullLane {
             })
             .collect();
         // docs/spec/sync/pages.yaml, Unchanged
-        let members = if let Some((removed, over)) = removed {
-            storage::Membership::Changed { removed, over }
+        let members = if let Some((over, members)) = removed {
+            storage::Membership::Changed { over, members }
         } else {
             let hidden = withheld.iter().collect::<BTreeSet<_>>();
             let mut whole: Vec<storage::RemoteMember> = rows(&page.members);

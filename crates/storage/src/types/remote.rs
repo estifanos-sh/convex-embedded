@@ -371,8 +371,8 @@ pub enum Membership {
     Whole(Vec<RemoteMember>),
     /// docs/spec/sync/pages.yaml, Watch
     Changed {
-        removed: Vec<RemoteMember>,
         over: std::sync::Arc<[RemotePrint]>,
+        members: std::sync::Arc<[RemotePrint]>,
     },
 }
 
