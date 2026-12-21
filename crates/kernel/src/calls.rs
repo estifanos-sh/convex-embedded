@@ -48,12 +48,15 @@ enum Verdict {
     Offline,
 }
 
-/// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
+/// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked, Reconcile
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Arrival {
-    Relaunched(u64),
-    Made(u64),
+pub(crate) enum Origin {
+    Relaunched,
+    Made,
 }
+
+/// docs/spec/runtime/kernel.yaml, Gated, Loaded
+pub(crate) type Arrival = (Origin, u64);
 
 /// docs/spec/runtime/kernel.yaml, Gated
 struct Ticket {
@@ -96,7 +99,7 @@ impl Blocked {
     fn take(&mut self, provider: u32) -> Vec<Ticket> {
         let keys: Vec<(u32, Arrival)> = self
             .by_provider
-            .range((provider, Arrival::Relaunched(0))..)
+            .range((provider, (Origin::Relaunched, 0))..)
             .map(|(key, _)| *key)
             .take_while(|(of, _)| *of == provider)
             .collect();
@@ -375,7 +378,7 @@ impl Calls {
     /// docs/spec/runtime/kernel.yaml, Gated
     fn made(&mut self) -> Arrival {
         self.made += 1;
-        Arrival::Made(self.made)
+        (Origin::Made, self.made)
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded
@@ -478,7 +481,7 @@ impl Calls {
             loading.push_back(Ticket {
                 call,
                 request,
-                arrival: Arrival::Relaunched(self.relaunched),
+                arrival: (Origin::Relaunched, self.relaunched),
             });
         }
         loading.append(&mut self.loading);
@@ -656,7 +659,7 @@ impl Untaken {
         for call in 1..=self.count {
             self.calls.untaken.insert(call);
             self.calls
-                .load(call, Self::request(), Arrival::Made(u64::from(call)));
+                .load(call, Self::request(), (Origin::Made, u64::from(call)));
             self.calls.took(&[]);
         }
         self.calls.visits

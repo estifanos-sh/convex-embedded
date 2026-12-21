@@ -103,8 +103,20 @@ pub(crate) struct Push {
     pub(crate) function: String,
     pub(crate) schema_hash: String,
     pub(crate) module_graph_hash: String,
-    /// docs/spec/storage/outbox.md, Parked
-    pub(crate) parked: bool,
+}
+
+/// docs/spec/runtime/kernel.yaml, Pushed; docs/spec/storage/outbox.md, Parked
+pub(crate) enum Pushed {
+    Minted(String),
+    Parked(String),
+}
+
+impl Pushed {
+    pub(crate) fn id(&self) -> &str {
+        match self {
+            Self::Minted(id) | Self::Parked(id) => id,
+        }
+    }
 }
 
 /// docs/spec/runtime/kernel.yaml, Validated
@@ -114,7 +126,7 @@ pub(crate) struct Options {
     pub(crate) internal: bool,
     pub(crate) replay: Option<storage::RunCall>,
     /// docs/spec/runtime/kernel.yaml, Pushed
-    pub(crate) push: Option<(String, Push)>,
+    pub(crate) push: Option<(Pushed, Push)>,
     /// docs/spec/runtime/kernel.yaml, Leased
     pub(crate) job: Option<String>,
     pub(crate) pins: Pins,
@@ -785,7 +797,6 @@ impl Handlers {
                 function: name.to_owned(),
                 schema_hash: self.schema_hash.clone(),
                 module_graph_hash: self.module_graph_hash.clone(),
-                parked: false,
             },
         ))
     }
@@ -1146,7 +1157,7 @@ impl Handlers {
         let seed = match (&call.options.push, call.kind) {
             (Some((mutation_id, _)), Kind::Mutation) if placement != Placement::Local => {
                 time = time.trunc();
-                seed_of(mutation_id)
+                seed_of(mutation_id.id())
             }
             _ => {
                 let mut seed = [0u8; 16];
@@ -1199,14 +1210,14 @@ impl Handlers {
                 args: push.is_some().then(|| args.clone()),
                 call: call.options.replay.clone(),
                 push: push.map(|(mutation_id, push)| RunPush {
-                    mutation_id: mutation_id.clone(),
+                    mutation_id: mutation_id.id().to_owned(),
                     function: push.function.clone(),
                     id_paths: paths.to_vec(),
                     schema_hash: push.schema_hash.clone(),
                     module_graph_hash: push.module_graph_hash.clone(),
                     handed: call.options.handed,
                     declared: merged.to_vec(),
-                    parked: push.parked,
+                    parked: matches!(mutation_id, Pushed::Parked(_)),
                 }),
             })
             .map_err(authored)?;
@@ -1220,7 +1231,7 @@ impl Handlers {
         if !device {
             state.replay = push.map(|(mutation_id, _)| Replay {
                 created_at: started.time,
-                mutation_id: mutation_id.clone(),
+                mutation_id: mutation_id.id().to_owned(),
                 checkpoints: Vec::new(),
                 files: Vec::new(),
             });
@@ -2343,12 +2354,11 @@ impl Handlers {
         if kind == Kind::Mutation && placement == Some(Placement::Replicated) {
             let id = format!("action_{}", Hex::encode(&self.entropy.read()[..12]));
             options.push = Some((
-                id,
+                Pushed::Minted(id),
                 Push {
                     function: name.clone(),
                     schema_hash: self.schema_hash.clone(),
                     module_graph_hash: self.module_graph_hash.clone(),
-                    parked: false,
                 },
             ));
         }

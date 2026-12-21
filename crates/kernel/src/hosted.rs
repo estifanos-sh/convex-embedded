@@ -7,6 +7,7 @@ use remote::{ActionEnd, RemoteError};
 use storage::{Carried, EmbeddedStore, Locus, StorageError};
 use value::{Time, Value};
 
+use crate::calls::Origin;
 use crate::{ClientState, Core};
 
 /// docs/spec/runtime/kernel.yaml, Sessioned
@@ -27,6 +28,8 @@ pub(crate) struct Asked {
     forward: Option<remote::Forward>,
     /// docs/spec/runtime/kernel.yaml, Sessioned
     provider: Option<u32>,
+    /// docs/spec/mutations/online.yaml, Offline; docs/spec/storage/outbox.md, Reconcile
+    origin: Origin,
 }
 
 impl Asked {
@@ -40,7 +43,13 @@ impl Asked {
             request: None,
             receipt: None,
             forward: None,
+            origin: Origin::Made,
         }
+    }
+
+    /// docs/spec/mutations/online.yaml, Offline; docs/spec/storage/outbox.md, Reconcile
+    pub(crate) fn arrived(self, origin: Origin) -> Self {
+        Self { origin, ..self }
     }
 
     /// docs/spec/runtime/tabs.yaml, Receipt
@@ -263,10 +272,10 @@ pub(crate) struct Hosted {
     /// docs/spec/runtime/kernel.yaml, Barred
     deferred: Vec<(Asked, i64)>,
     /// docs/spec/runtime/kernel.yaml, Barred
-    barriers: VecDeque<(u32, i64)>,
+    barriers: VecDeque<(u32, i64, Origin)>,
     barred: BTreeSet<u32>,
     /// docs/spec/runtime/kernel.yaml, Barred
-    anchors: Vec<(u32, Option<String>)>,
+    anchors: Vec<(u32, Option<String>, Origin)>,
     /// docs/spec/runtime/kernel.yaml, Barred
     placing: BTreeMap<u32, Asked>,
     /// docs/spec/mutations/online.yaml, Offline
@@ -304,8 +313,8 @@ impl Hosted {
 
     /// docs/spec/mutations/online.yaml, Offline; docs/spec/storage/outbox.md, Parked
     pub(crate) const fn relaunched(&mut self) -> u32 {
-        let call = RELAUNCHED + self.relaunches;
-        self.relaunches += 1;
+        let call = RELAUNCHED | (self.relaunches & !RELAUNCHED);
+        self.relaunches = self.relaunches.wrapping_add(1);
         call
     }
 
@@ -340,6 +349,7 @@ impl Hosted {
             ));
             placed.push((
                 Asked::new(call, carried.path, carried.args, None)
+                    .arrived(Origin::Relaunched)
                     .kept(receipt)
                     .forwarded(remote::Forward {
                         mutation: carried.id,
@@ -353,19 +363,23 @@ impl Hosted {
         let ahead = self
             .barriers
             .iter()
-            .take_while(|(call, _)| *call >= RELAUNCHED)
+            .take_while(|(_, _, origin)| *origin == Origin::Relaunched)
             .count();
         let since = self.barriers.split_off(ahead);
-        let mut barriers: Vec<(u32, i64)> = self.barriers.drain(..).collect();
-        barriers.extend(placed.iter().map(|(asked, barrier)| (asked.call, *barrier)));
-        barriers.sort_by_key(|(_, barrier)| *barrier);
+        let mut barriers: Vec<(u32, i64, Origin)> = self.barriers.drain(..).collect();
+        barriers.extend(
+            placed
+                .iter()
+                .map(|(asked, barrier)| (asked.call, *barrier, Origin::Relaunched)),
+        );
+        barriers.sort_by_key(|(_, barrier, _)| *barrier);
         self.barred
             .extend(placed.iter().map(|(asked, _)| asked.call));
         self.barriers = barriers.into_iter().chain(since).collect();
         let ahead = self
             .deferred
             .iter()
-            .take_while(|(asked, _)| asked.call >= RELAUNCHED)
+            .take_while(|(asked, _)| asked.origin == Origin::Relaunched)
             .count();
         let since = self.deferred.split_off(ahead);
         self.deferred.append(&mut placed);
@@ -381,7 +395,7 @@ impl Hosted {
         for call in calls {
             held |= self.barred.remove(call);
         }
-        while let Some((call, _)) = self.barriers.front() {
+        while let Some((call, _, _)) = self.barriers.front() {
             if self.barred.contains(call) {
                 break;
             }
@@ -456,7 +470,7 @@ impl Hosted {
 
     /// docs/spec/runtime/kernel.yaml, Sessioned, Barred; docs/spec/mutations/online.yaml, Offline
     pub(crate) fn mutate(&mut self, asked: Asked, barrier: i64) {
-        self.barriers.push_back((asked.call, barrier));
+        self.barriers.push_back((asked.call, barrier, asked.origin));
         self.barred.insert(asked.call);
         self.deferred.push((asked, barrier));
         self.stirred = true;
@@ -534,7 +548,7 @@ impl Hosted {
     /// docs/spec/runtime/kernel.yaml, Sessioned; docs/spec/sync/reset.md, Carried
     pub(crate) fn carry(&mut self, ended: &mut Self) {
         self.barred
-            .extend(ended.anchors.iter().map(|(call, _)| *call));
+            .extend(ended.anchors.iter().map(|(call, _, _)| *call));
         self.anchors.append(&mut ended.anchors);
         self.placing.append(&mut ended.placing);
         self.placing.extend(
@@ -843,17 +857,17 @@ impl Core {
             hosted
                 .anchors
                 .iter()
-                .map(|(call, anchor)| {
+                .map(|(call, anchor, origin)| {
                     let seq = match anchor {
                         Some(id) => envelope.seq(id)?,
                         None => None,
                     };
-                    Ok((*call, seq.map_or(high, |seq| seq - 1)))
+                    Ok((*call, seq.map_or(high, |seq| seq - 1), *origin))
                 })
                 .collect::<Result<Vec<_>, StorageError>>()
         })?;
         // docs/spec/storage/outbox.md, Forwarded
-        for (call, barrier) in &placed {
+        for (call, barrier, _) in &placed {
             if let Some(asked) = hosted.placing.get(call)
                 && let Some(forwarding) = &asked.forward
             {
@@ -865,11 +879,11 @@ impl Core {
         // docs/spec/runtime/kernel.yaml, Barred
         let mut barriers = VecDeque::with_capacity(placed.len() + hosted.barriers.len());
         let mut deferred = Vec::with_capacity(placed.len() + hosted.deferred.len());
-        for (call, barrier) in placed {
+        for (call, barrier, origin) in placed {
             if !hosted.barred.contains(&call) {
                 continue;
             }
-            barriers.push_back((call, barrier));
+            barriers.push_back((call, barrier, origin));
             if let Some(asked) = hosted.placing.remove(&call) {
                 deferred.push((asked, barrier));
             }
@@ -891,8 +905,8 @@ impl Core {
             .hosted
             .barriers
             .iter()
-            .filter(|(call, _)| barred.contains(call))
-            .map(|(call, barrier)| Ok((*call, envelope.past(*barrier)?)))
+            .filter(|(call, _, _)| barred.contains(call))
+            .map(|(call, barrier, origin)| Ok((*call, envelope.past(*barrier)?, *origin)))
             .collect::<Result<Vec<_>, StorageError>>()?;
         self.hosted.anchors.append(&mut named);
         Ok(())
@@ -938,7 +952,7 @@ impl Core {
         self.deferred.retain(|(call, _)| !refused.contains(call));
         self.hosted
             .anchors
-            .retain(|(call, _)| !refused.contains(call));
+            .retain(|(call, _, _)| !refused.contains(call));
         self.unbar(calls);
     }
 
