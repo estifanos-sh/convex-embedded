@@ -329,10 +329,19 @@ Stepped:
     total step, the device's ports of `lean/Embedded/Outcome.lean` and `lean/Embedded/Pages.lean`.
     A record's admission and run are the deployment's (mutations/admission.Verdict), so the
     device's port of the outcome holds no admit, run or hold event: its record steps from the
-    answer the deployment sent, and the deployment's port alone takes those. A caller performs the
-    effects a step returns, a fixed-length array checked as it compiles so none is dropped, and
-    decides nothing the step decided; an event a state does not take changes nothing.
-  from: [principles.Explicit, mutations/admission.Verdict, sync/pages.Watch]
+    answer the deployment sent, and the deployment's port alone takes those. Nor does it hold a
+    close or a lost answer: Convex's client sends an unanswered call again as it was, in the same
+    state (sync/push.Resent, sync/push.Lost), so neither moves the device's record. A caller
+    performs the effects a step returns, a fixed-length array checked as it compiles so none is
+    dropped, and decides nothing the step decided; an event a state does not take changes nothing.
+  from:
+    [
+      principles.Explicit,
+      mutations/admission.Verdict,
+      sync/pages.Watch,
+      sync/push.Resent,
+      sync/push.Lost,
+    ]
 
 Transited:
   rule: >-

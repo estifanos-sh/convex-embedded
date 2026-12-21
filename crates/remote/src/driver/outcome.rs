@@ -47,15 +47,12 @@ pub enum Event {
     /// docs/spec/fields/log.yaml, Owed
     Pass,
     /// docs/spec/sync/remote.yaml, Stepped
-    Deliver {
-        gap: bool,
-    },
-    Lose,
+    Deliver { gap: bool },
     /// docs/spec/sync/push.yaml, Untyped
     Fail,
-    /// docs/spec/sync/push.yaml, Lost
-    Close,
+    /// docs/spec/storage/outbox.md, Reconcile
     Replay,
+    /// docs/spec/sync/reclaim.yaml, Rotate
     Rotate,
 }
 
@@ -172,19 +169,12 @@ impl State {
             (Self::Wire(entry, Wire::Answered(answer)), Event::Deliver { gap }) => {
                 delivered(entry, answer, gap)
             }
-            (Self::Wire(entry, Wire::Answered(_)), Event::Lose) => {
-                (Self::Wire(entry, Wire::Sent), Effects::default())
-            }
             (Self::Wire(Entry::Stub(_), _), Event::Fail) => {
                 (Self::Ended, Effects::one(Effect::End))
             }
             (Self::Wire(_, _), Event::Fail) => {
                 (Self::Stub(Refusal::Rejected), Effects::one(Effect::Stubbed))
             }
-            (Self::Wire(Entry::Stub(refusal), _), Event::Close) => {
-                (Self::Stub(refusal), Effects::default())
-            }
-            (Self::Wire(_, _), Event::Close) => (Self::Queued, Effects::default()),
             (Self::Parked, Event::Pass) => (Self::Queued, Effects::one(Effect::Resend)),
             (
                 Self::Queued
@@ -212,9 +202,7 @@ impl State {
                 | Event::Past
                 | Event::Pass
                 | Event::Deliver { .. }
-                | Event::Lose
                 | Event::Fail
-                | Event::Close
                 | Event::Replay
                 | Event::Rotate,
             ) => (self, Effects::default()),

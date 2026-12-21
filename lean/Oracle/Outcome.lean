@@ -10,8 +10,10 @@ names a record and is drawn for the state the record stands in (its send, admiss
 answer delivered or lost, a failed or closed call, its store replayed, its replica rotated), and
 now and then one the state does not take, which changes nothing. `check <trace>` steps each
 record's `Embedded.Outcome.State` and prints one line per event: the record, the state it steps
-to and the effects of the step. `packages/embedded/src/component/outcome.ts` (through
-`packages/embedded/bench/walker/outcome.ts`) prints the same lines over the real steps.
+to and the effects of the step. Its ports are the deployment's,
+`packages/embedded/src/component/outcome.ts`, which takes every event, and the device's,
+`crates/remote/src/driver/outcome.rs`, which takes only the events the device meets (send, ask,
+past, deliver, fail, pass, replay, rotate; `docs/spec/sync/remote.yaml`, Stepped).
 
 The trace: `domain`, `seed`, `n` and `ops`, each `["send", r]`, `["ask", r]`, `["past", r]`,
 `["admit", r, admit]` (`admit` one of `unbound`, `after`, `retired`, `other`, `taken`, `past`, `behind`,

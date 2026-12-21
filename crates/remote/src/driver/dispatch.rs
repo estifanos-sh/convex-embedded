@@ -384,6 +384,28 @@ enum Resent {
 }
 
 impl Resent {
+    /// docs/spec/sync/remote.yaml, Stepped
+    const fn outcome(&self) -> State {
+        match self {
+            Self::Stubbed { refusal, .. } => State::Stub(*refusal),
+            Self::Parked { .. } => State::Parked,
+            Self::Ended => State::Ended,
+            Self::Piped | Self::Alone { .. } => State::Queued,
+        }
+    }
+
+    /// docs/spec/sync/remote.yaml, Stepped; docs/spec/sync/reclaim.yaml, Rotate;
+    /// docs/spec/storage/outbox.md, Reconcile
+    fn moved(&mut self, event: Event) {
+        let (_, effects) = self.outcome().step(event);
+        if effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Renamed | Effect::Replayed))
+        {
+            *self = Self::default();
+        }
+    }
+
     /// docs/spec/sync/remote.yaml, Batched
     fn state(&self, envelope: &PushEnvelope) -> State {
         match self {
@@ -576,10 +598,14 @@ impl PushLane {
 
     /// docs/spec/fields/log.yaml, Hold; docs/spec/sync/push.yaml, Resent
     pub(crate) fn pass(&mut self) {
-        if let Resent::Parked {
+        let Resent::Parked {
             counter, backlog, ..
         } = self.resent
-        {
+        else {
+            return;
+        };
+        let (_, effects) = self.resent.outcome().step(Event::Pass);
+        if effects.iter().any(|effect| effect == Effect::Resend) {
             self.waited = Some((counter, backlog));
             self.resent = Resent::Piped;
         }
@@ -1458,7 +1484,7 @@ impl PushLane {
             held.rotate(Writer::replica(&value::Hex::encode(&fresh)), released);
             held.respelled(unkeyed);
         }
-        self.resent = Resent::default();
+        self.resent.moved(Event::Rotate);
         self.reclaimed = None;
         self.acked = None;
         self.answers = Answers::default();
@@ -1473,7 +1499,7 @@ impl PushLane {
         if self.replica.as_ref() == Some(&replica) {
             return Ok(());
         }
-        self.resent = Resent::default();
+        self.resent.moved(Event::Replay);
         let (reclaimed, answered, begun) = session.store.step(Partition, |store| {
             Ok((
                 store.fields().reclaim()?,
