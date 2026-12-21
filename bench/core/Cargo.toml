@@ -24,6 +24,7 @@ seal = { workspace = true }
 sequence = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 storage = { workspace = true, features = ["counters"] }
 value = { workspace = true, features = ["counters"] }
 

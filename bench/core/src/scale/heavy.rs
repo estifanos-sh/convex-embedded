@@ -189,6 +189,23 @@ impl Socket {
         Ok(answer["rows"].as_array().cloned().unwrap_or_default())
     }
 
+    /// Convex's upload endpoint posted `bytes`: the stored file's id.
+    pub(super) fn upload(
+        &mut self,
+        content_type: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<String, String> {
+        let posted = serde_json::json!({ "upload": {
+            "contentType": content_type,
+            "bytes": super::driver::base64(bytes),
+        }});
+        let answer = self.line(&posted.to_string())?;
+        answer["storageId"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "the upload endpoint answered no file".to_owned())
+    }
+
     fn exchange(&mut self, line: &str) -> Result<Vec<String>, String> {
         let answer = self.line(line)?;
         self.closed = answer["closed"]["code"]

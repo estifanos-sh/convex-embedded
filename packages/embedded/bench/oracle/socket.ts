@@ -75,6 +75,7 @@
  * the index ranges and point reads it spent and whether a commit since its last run wrote into what
  * that run read (`invalidated`), the run Convex makes of a subscription, on stderr at the end.
  */
+import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
@@ -1030,6 +1031,22 @@ class Socket {
     return [];
   }
 
+  /**
+   * Convex's upload endpoint: a POST's bytes stored as a `_storage` document, its digest as Convex
+   * spells it (docs/spec/files/storage.yaml, Digest), answered with the file's id.
+   */
+  async upload(contentType: string | undefined, bytes: Uint8Array): Promise<string> {
+    const sha256 = createHash("sha256").update(bytes).digest("base64");
+    return await this.#store.write(
+      async (ctx) =>
+        await ctx.db.insert("_storage", {
+          sha256,
+          size: bytes.byteLength,
+          ...(contentType === undefined ? {} : { contentType }),
+        }),
+    );
+  }
+
   /** The stamp's contract rotated: the next `contracts:reset` begins a reset of the state. */
   async rotate(): Promise<string[]> {
     await this.#store.write(async (ctx) => {
@@ -1141,6 +1158,16 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (wedged !== undefined) {
     await socket.wedge(text(wedged, "table"), text(wedged, "id"), text(wedged, "name"));
     process.stdout.write(`${JSON.stringify({ frames: [] })}\n`);
+    continue;
+  }
+  const posted: unknown = Reflect.get(Object(asked), "upload");
+  if (posted !== undefined) {
+    const type: unknown = Reflect.get(Object(posted), "contentType");
+    const storageId = await socket.upload(
+      typeof type === "string" ? type : undefined,
+      Buffer.from(text(posted, "bytes"), "base64"),
+    );
+    process.stdout.write(`${JSON.stringify({ frames: [], storageId })}\n`);
     continue;
   }
   if (Reflect.get(Object(asked), "snapshot") === true) {

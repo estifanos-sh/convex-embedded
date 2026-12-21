@@ -736,9 +736,9 @@ class Txn {
       tableOf.delete(id);
     },
     system: {
-      normalizeId: (table: string, id: string) => (id.startsWith(`${table}:`) ? id : null),
+      normalizeId: (table: string, id: string) => this.#id(table, id),
       get: async (table: string, id?: string) =>
-        this.table(id === undefined ? (table.split(":")[0] ?? "") : table).get(id ?? table) ?? null,
+        this.table(id === undefined ? this.#owner(table) : table).get(id ?? table) ?? null,
     },
     vars: { commitTs: commitTsPlaceholder },
   };
@@ -889,7 +889,11 @@ export class Versions implements HostedIds {
     indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>> = new Map(),
     mounted: ReadonlyMap<string, ReadonlyMap<string, string[]>> = new Map(),
   ) {
-    this.numbers = new Map([...numbers].map(([table, number]) => [ROOT + table, number]));
+    this.numbers = new Map([
+      ...[...numbers].map(([table, number]) => [ROOT + table, number] as const),
+      // Convex's file table, a system table its uploads number as an application's table is.
+      ["_storage", Versions.STORAGE],
+    ]);
     this.indexes = new Map([
       ...[...indexes].map(([table, held]) => [ROOT + table, held] as const),
       ...mounted,
@@ -898,6 +902,8 @@ export class Versions implements HostedIds {
 
   /** Each application table's number, which its inserts' ids spell as Convex's do, by its key. */
   readonly numbers: ReadonlyMap<string, number>;
+  /** `_storage`'s number, below every application table's (from 10,001). */
+  static readonly STORAGE = 10_000;
   /** Each application table's indexes, by name, with the fields each orders by, by its key. */
   private readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
 

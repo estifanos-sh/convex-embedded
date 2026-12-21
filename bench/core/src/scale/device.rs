@@ -573,6 +573,7 @@ impl Driven {
                         None => answer(effect, slots, owed),
                     },
                     effect @ (CoreEffect::Auth { .. }
+                    | CoreEffect::Upload { .. }
                     | CoreEffect::Close { .. }
                     | CoreEffect::Tick { .. }
                     | CoreEffect::Moved { .. }
@@ -653,6 +654,29 @@ impl Driven {
             Ok(busy)
         })
         .map_err(|failure| failure.message)
+    }
+
+    /// The bytes a POST of the upload `op` sends, `size` its content length: read chunk by chunk as
+    /// a host reads them, each after its `storage::CHUNK_ROOM` bytes of nonce space
+    /// (docs/spec/runtime/host.yaml, Chunked).
+    pub(super) fn posted(&mut self, op: u32, size: usize) -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::with_capacity(size);
+        let mut piece = Vec::new();
+        let mut index = 0;
+        while bytes.len() < size {
+            let read = self
+                .core
+                .transfer(now(self.step), op, index, &mut piece)
+                .map_err(|error| error.to_string())?;
+            let chunk = piece.get(storage::CHUNK_ROOM..).unwrap_or_default();
+            if !read || chunk.is_empty() {
+                return Err(format!("upload {op} left the store"));
+            }
+            bytes.extend_from_slice(chunk);
+            index += 1;
+        }
+        bytes.truncate(size);
+        Ok(bytes)
     }
 
     /// A note inserted offline: its local id, which no settlement maps.

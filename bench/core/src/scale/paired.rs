@@ -592,6 +592,31 @@ impl World {
                         failure: None,
                     });
                 }
+                // Convex's upload endpoint, a POST of the file's bytes, which only an online device
+                // reaches (docs/spec/files/upload.yaml, One).
+                CoreEffect::Upload { op, upload } => {
+                    let reply = if peer.online && !peer.refused {
+                        let size =
+                            usize::try_from(upload.size).map_err(|error| error.to_string())?;
+                        let bytes = peer.driven.posted(op, size)?;
+                        let storage_id =
+                            self.socket.upload(upload.content_type.as_deref(), &bytes)?;
+                        Ok(binding::UploadReply {
+                            status: 200,
+                            body: serde_json::json!({ "storageId": storage_id }).to_string(),
+                        })
+                    } else {
+                        Err(binding::HostFailure {
+                            kind: binding::HostFailureKind::Network,
+                            message: "the network is down".to_owned(),
+                        })
+                    };
+                    inputs.push(CoreInput::Uploaded {
+                        op,
+                        failure: reply.as_ref().err().cloned(),
+                        reply: reply.ok(),
+                    });
+                }
                 CoreEffect::Close { socket } => {
                     if peer.socket == Some(socket) {
                         peer.socket = None;

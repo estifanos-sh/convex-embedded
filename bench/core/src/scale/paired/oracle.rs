@@ -204,6 +204,13 @@ pub(super) enum Act {
         at: usize,
         open: bool,
     },
+    /// A file attached to `page` in the room from its view (`local/attachments:image`): stored on
+    /// the device, then placed as a block naming it, its upload going before the block's replay
+    /// (docs/spec/files/upload.yaml, Order).
+    Attach {
+        at: usize,
+        page: usize,
+    },
     /// Device `at`'s search palette asked for `page`'s title as the device knows it, in the room:
     /// `pages:search`, held while the palette is open, as the demo's palette holds it. A later
     /// search replaces it.
@@ -506,7 +513,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 70;
+    pub(super) const KINDS: usize = 71;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -581,6 +588,7 @@ impl Act {
             Self::Foreground { .. } => 67,
             Self::Lag => 68,
             Self::Search { .. } => 69,
+            Self::Attach { .. } => 70,
         }
     }
 }
@@ -605,6 +613,12 @@ impl Kept {
 /// What a call's success makes of the world, applied once it settles returned: a call refused or
 /// failed changes nothing.
 enum Then {
+    /// A file attached to `page` under `token`, `bytes` its content.
+    Attached {
+        page: usize,
+        token: String,
+        bytes: Vec<u8>,
+    },
     /// A pin toggled on `page`: its answer whether the page is pinned now.
     Pinned {
         page: usize,
@@ -719,8 +733,20 @@ impl Then {
     fn signs(&self) -> bool {
         matches!(
             self,
-            Self::Page { .. } | Self::Title { .. } | Self::Block { .. } | Self::Typed { .. }
+            Self::Page { .. }
+                | Self::Title { .. }
+                | Self::Block { .. }
+                | Self::Typed { .. }
+                | Self::Attached { .. }
         )
+    }
+
+    /// The kind of call it is: an attachment is the demo's local action, every other a mutation.
+    fn kind(&self) -> CallKind {
+        match self {
+            Self::Attached { .. } => CallKind::Action,
+            _ => CallKind::Mutation,
+        }
     }
 
     /// Whether the call needs the device's key: it seals a field, or it creates, seats in,
@@ -738,6 +764,14 @@ impl Then {
                     | Self::Shared { .. }
             )
     }
+}
+
+/// A file a device attached ([`Act::Attach`]) whose call returned.
+struct Attached {
+    by: usize,
+    page: usize,
+    token: String,
+    bytes: Vec<u8>,
 }
 
 /// A device's open search palette: its `pages:search` watch, its query, and who ranked its answer.
@@ -1179,6 +1213,8 @@ pub(super) struct Rooms {
     /// Each device's Trash screen, while it is open: its `pages:trashed` watch.
     trashes: [Option<u32>; DEVICES],
     searches: Searches,
+    /// The files the devices attached (**filed**).
+    attached: Vec<Attached>,
     /// The space each device was removed from, until it joins one again.
     removed: [Option<Value>; DEVICES],
     /// The private spaces an emptying or rewound store took before the deployment held them: the
@@ -1291,6 +1327,7 @@ impl Rooms {
             closed: Vec::new(),
             trashes: Default::default(),
             searches: Searches::default(),
+            attached: Vec::new(),
             removed: Default::default(),
             moved: Vec::new(),
             pack: pack.to_owned(),
@@ -1531,7 +1568,7 @@ impl Rooms {
         self.world.foreground(at)?;
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         let call = peer.driven.next_call();
-        let mut asked = request(CallKind::Mutation, name, args);
+        let mut asked = request(then.kind(), name, args);
         asked.landed = landed;
         // docs/spec/runtime/kernel.yaml, Gated
         asked.stand = Stand::Provider {
@@ -1674,9 +1711,10 @@ impl Rooms {
                 from: Some((block, _)),
                 ..
             } => self.away(block),
-            Then::Block { page, .. } | Then::Title { page, .. } | Then::Trash { page } => {
-                self.trashed(page)
-            }
+            Then::Block { page, .. }
+            | Then::Title { page, .. }
+            | Then::Trash { page }
+            | Then::Attached { page, .. } => self.trashed(page),
             _ => false,
         }
     }
@@ -1803,7 +1841,8 @@ impl Rooms {
             | Then::Trash { page }
             | Then::Restore { page }
             | Then::Purge { page }
-            | Then::Block { page, .. } => page,
+            | Then::Block { page, .. }
+            | Then::Attached { page, .. } => page,
             Then::Typed { block, .. } | Then::Remove { block } | Then::Dragged { block } => {
                 self.blocks.get(block)?.page
             }
@@ -2158,6 +2197,14 @@ impl Rooms {
                 if let Some(made) = self.blocks.get_mut(block) {
                     made.removed = Removal::Removed(removed);
                 }
+            }
+            Then::Attached { page, token, bytes } => {
+                self.attached.push(Attached {
+                    by: at,
+                    page,
+                    token,
+                    bytes,
+                });
             }
             Then::Pinned { page } => {
                 if let (Some(pins), Value::Boolean(pinned)) = (self.pins.get_mut(at), value) {
@@ -3954,6 +4001,32 @@ impl Rooms {
                     self.act(&Act::Relaunch { at })?;
                 }
             }
+            Act::Attach { at, page } => {
+                let Some(id) = self.named(at, page) else {
+                    self.untaken(act, "its device names no such page");
+                    return Ok(());
+                };
+                let key = self.key();
+                let token = format!("token-{key}");
+                let bytes = format!("the file {key} attaches").into_bytes();
+                self.call(
+                    at,
+                    "local/attachments:image",
+                    &object(&[
+                        ("bytes", Value::Bytes(bytes.clone())),
+                        ("contentType", Value::String("text/plain".to_owned())),
+                        ("space", self.place(page)),
+                        ("page", id),
+                        ("token", Value::String(token.clone())),
+                        ("parent", Value::Null),
+                        ("after", Value::Null),
+                        ("key", Value::String(key)),
+                        ("props", object(&[])),
+                    ]),
+                    self.trashed(page),
+                    Then::Attached { page, token, bytes },
+                )?;
+            }
             Act::Pin { at, page } => {
                 let Some(id) = self.named(at, page) else {
                     self.untaken(act, "its device names no such page");
@@ -5009,6 +5082,9 @@ impl Rooms {
             if !made.pasted {
                 offered.push((Act::Paste { at, page }, 1));
             }
+            if made.space == self.space {
+                offered.push((Act::Attach { at, page }, 1));
+            }
             if self.drawn() < BLOCKS {
                 offered.push((Act::Block { at, page }, 1));
                 if self.tabs[at].is_none() {
@@ -5682,7 +5758,65 @@ impl Rooms {
                 }
             }
         }
+        self.filed()?;
         self.copied()
+    }
+
+    /// Each file a device attached to a room page that stands, the deployment holds as the device
+    /// stored it (**filed**, Principle 5): its `files` row under the attachment's token names a
+    /// `_storage` file of the bytes' size whose sha256, which the oracle computes, Convex spells in
+    /// base64 (docs/spec/files/upload.yaml, Order, Bind; files/storage.yaml, Digest).
+    fn filed(&mut self) -> Result<(), String> {
+        use sha2::Digest as _;
+        let files = self.world.socket.rows("files")?;
+        let stored = self.world.socket.rows("_storage")?;
+        for attached in &self.attached {
+            if self
+                .pages
+                .get(attached.page)
+                .is_none_or(|made| made.bin != Bin::Out)
+                || !self.own(attached.by)
+            {
+                continue;
+            }
+            let file = files
+                .iter()
+                .find(|row| row["token"].as_str() == Some(attached.token.as_str()))
+                .and_then(|row| row["file"].as_str());
+            let Some(file) = file else {
+                self.failed.push((
+                    "filed",
+                    format!(
+                        "the deployment holds no file of attachment {} device {} made",
+                        attached.token, attached.by
+                    ),
+                ));
+                continue;
+            };
+            let held = stored
+                .iter()
+                .find(|row| row["_id"].as_str() == Some(file))
+                .map(|row| {
+                    (
+                        row["sha256"].as_str().map(str::to_owned),
+                        row["size"].as_u64(),
+                    )
+                });
+            let made = (
+                Some(super::base64(&sha2::Sha256::digest(&attached.bytes))),
+                u64::try_from(attached.bytes.len()).ok(),
+            );
+            if held.as_ref() != Some(&made) {
+                self.failed.push((
+                    "filed",
+                    format!(
+                        "the deployment's file of attachment {} device {} made is not the file it stored\n  holds {held:?}, stored {made:?}",
+                        attached.token, attached.by
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Each open view of a quiet world shows what the deployment answers another client of the

@@ -80,6 +80,8 @@ const crossed = (value: unknown): unknown =>
   value === undefined ? null : jsonToConvex(convexToJson(Registry.value(value)));
 
 export class Registry {
+  /** Where the deployment's files read and its uploads post: a host the World answers itself. */
+  static readonly FILES = "https://oracle.invalid/files";
   readonly #handlers = new Map<string, Handler>();
   /** The jobs {@link drain} ran, by name. */
   readonly ran = new Map<string, number>();
@@ -283,8 +285,9 @@ export class Registry {
       },
       auth: { getUserIdentity: async () => (job === null ? this.identity : null) },
       storage: {
-        getUrl: async () => null,
-        generateUploadUrl: async () => "oracle:upload",
+        getUrl: async (id: string) =>
+          (await ctx.db.system.get("_storage", id)) === null ? null : `${Registry.FILES}/${id}`,
+        generateUploadUrl: async () => `${Registry.FILES}/upload`,
         delete: async () => undefined,
       },
       ...(writable
