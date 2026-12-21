@@ -499,16 +499,8 @@ export class Cross {
     if (
       (args.partition === undefined ? args.acked < 0 : args.partition !== partition) ||
       !(await this.#admit())
-    ) {
-      for (const _ of [...(args.asked ?? []), ...args.records]) this.#answer(Cross.#unbound());
-      return { ...(await this.#finish()), unbound: true };
-    }
-    if ((args.retired ?? []).length > 0)
-      await Replicas.seal(this.ctx, {
-        ...(args.identity === undefined ? {} : { identity: args.identity }),
-        root: args.replicaRoot,
-        retired: args.retired ?? [],
-      });
+    )
+      return await this.#unbind();
     for (const { pushed } of args.records)
       if (this.#through === undefined || pushed.counter > this.#through)
         for (const { table, localId } of Inserts.decode(pushed.inserts))
@@ -526,20 +518,40 @@ export class Cross {
         this.#inserted,
         this.#room,
       );
-    if (this.#admitted.kind === "unread" && args.records.length > 0) {
+    if (
+      this.#admitted.kind === "unread" &&
+      (args.records.length > 0 || args.partition === undefined)
+    ) {
       let viewed;
       try {
         viewed =
-          this.#heads === undefined
-            ? await Admissions.view(this.ctx, new Writer(new Uint8Array(this.#writer)).hex)
-            : await this.#heads.view();
+          args.records.length === 0
+            ? await Replicas.named(this.ctx.db, args.replicaId)
+            : this.#heads === undefined
+              ? await Admissions.view(this.ctx, new Writer(new Uint8Array(this.#writer)).hex)
+              : await this.#heads.view();
       } catch (error) {
         if (Unpushed.decode(error)?.kind !== "unsnapshot") throw error;
         this.#end();
         return await this.#finish();
       }
-      this.#admitted = { kind: "viewed", admissions: new Admissions(this.ctx, undefined, viewed) };
+      if (
+        args.partition === undefined &&
+        !(await Replicas.binds(this.ctx.db, viewed, args.replicaRoot, args.identity))
+      )
+        return await this.#unbind();
+      if (args.records.length > 0)
+        this.#admitted = {
+          kind: "viewed",
+          admissions: new Admissions(this.ctx, undefined, viewed),
+        };
     }
+    if ((args.retired ?? []).length > 0)
+      await Replicas.seal(this.ctx, {
+        ...(args.identity === undefined ? {} : { identity: args.identity }),
+        root: args.replicaRoot,
+        retired: args.retired ?? [],
+      });
     await this.#rooting(args.audiences);
     for (let at = 0; !this.#cut && at < args.records.length; at += 1) {
       const step = await this.#record(at);
@@ -552,16 +564,7 @@ export class Cross {
   /** {@link Admitted}, {@link Bound} */
   async #admit(): Promise<boolean> {
     const { args } = this;
-    if ((args.asked ?? []).length === 0)
-      return (
-        args.partition !== undefined ||
-        (await Replicas.binds(
-          this.ctx.db,
-          await Replicas.named(this.ctx.db, args.replicaId),
-          args.replicaRoot,
-          args.identity,
-        ))
-      );
+    if ((args.asked ?? []).length === 0) return true;
     const admitting = this.#spent.now();
     const { bound, answers, admission } = await Replicas.admit(this.ctx, {
       replicaId: args.replicaId,
@@ -583,6 +586,13 @@ export class Cross {
         this.#reclaimed = Math.max(this.#reclaimed ?? told.readyThrough, told.readyThrough);
     }
     return true;
+  }
+
+  /** {@link Bound} */
+  async #unbind(): Promise<CrossAnswer> {
+    for (const _ of [...(this.args.asked ?? []), ...this.args.records])
+      this.#answer(Cross.#unbound());
+    return { ...(await this.#finish()), unbound: true };
   }
 
   /** {@link Admitted} */
