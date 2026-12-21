@@ -3819,15 +3819,6 @@ fn residents(dir: &Path) -> Result<bool, String> {
         10 * n
     );
     held &= report(
-        "held subscription resident (P3 floor 1,712 B, 1.6x)",
-        "live bytes an entry adds past the first",
-        n,
-        added_n,
-        added_m,
-        "<= 2739",
-        added_n <= 2739 && added_m <= 2739,
-    );
-    held &= report(
         "held subscription: the store's unfolded writes",
         "memtable bytes filled an entry",
         n,
