@@ -21,6 +21,7 @@ use super::heavy::Socket;
 pub(super) mod answers;
 pub(super) mod created;
 pub(super) mod followed;
+pub(super) mod left;
 pub(super) mod oracle;
 pub(super) mod spaced;
 
@@ -928,10 +929,6 @@ impl World {
 
     /// Device `at`'s host holds each upload its core asks from here on in flight, or, `held` false,
     /// lets each it holds land and posts the rest at once.
-    #[expect(
-        dead_code,
-        reason = "the oracle's upload act, drawn in its own lane, calls it"
-    )]
     fn hold_uploads(&mut self, at: usize, held: bool) -> Result<(), String> {
         let peer = self.peers.get_mut(at).ok_or("no such device")?;
         let kept = std::mem::replace(&mut peer.posting, held.then(Vec::new));
