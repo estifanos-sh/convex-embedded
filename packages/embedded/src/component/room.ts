@@ -129,6 +129,17 @@ export class Room {
   }
 
   /** {@link Ranked} */
+  #stored(table: string, rowId: string, unit: string): Unit | null {
+    const units = this.#held.get(`${table}\u0000${rowId}`);
+    if (units === undefined)
+      throw hostedError(
+        "EMBEDDED_INVARIANT",
+        "a room unit renders over a row its call does not hold",
+      );
+    return units.find((each) => each.unit === unit) ?? null;
+  }
+
+  /** {@link Ranked} */
   get written(): Written[] {
     return [...this.#units.values()];
   }
@@ -389,10 +400,7 @@ export class Room {
     const last = records.at(-1);
     if (last === undefined) return;
     const key = `${table}\u0000${rowId}\u0000${unit}`;
-    const held =
-      this.#units.get(key)?.unit ??
-      this.#held.get(`${table}\u0000${rowId}`)?.find((each) => each.unit === unit) ??
-      null;
+    const held = this.#units.get(key)?.unit ?? this.#stored(table, rowId, unit);
     const marks =
       held === null ? new Marks() : Marks.decode(new Reader(new Uint8Array(held.marks)));
     for (const { frame } of records)
