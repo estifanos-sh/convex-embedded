@@ -64,17 +64,24 @@ impl Txn<'_> {
                 ));
             }
         }
-        let disclosed = pull
-            .results
+        let outside = projections
             .iter()
-            .flat_map(ResultEntry::disclosed)
-            .collect::<FxHashSet<_>>();
-        let disclosed = disclosed
-            .iter()
-            .map(|member| (member.table.as_str(), member.server_document_id.as_str()))
-            .chain(members.iter().copied())
-            .collect::<FxHashSet<_>>();
-        if !projections.is_subset(&disclosed) {
+            .filter(|projection| !members.contains(*projection))
+            .collect::<Vec<_>>();
+        let disclosed = if outside.is_empty() {
+            FxHashSet::default()
+        } else {
+            pull.results
+                .iter()
+                .flat_map(ResultEntry::disclosed)
+                .collect::<FxHashSet<_>>()
+        };
+        if !outside.iter().all(|(table, id)| {
+            disclosed.contains(&RemoteMember {
+                table: (*table).to_owned(),
+                server_document_id: (*id).to_owned(),
+            })
+        }) {
             return Err(StorageError::Unsatisfiable(
                 "remote pull projections must belong to complete membership".to_owned(),
             ));
@@ -293,13 +300,20 @@ impl Txn<'_> {
                 }
             }
         }
-        let retained = results
+        // docs/spec/sync/pages.yaml, Unchanged
+        let mut changed = Vec::with_capacity(results.len());
+        for entry in results {
+            if !self.result_unchanged(entry)? {
+                changed.push(entry);
+            }
+        }
+        let retained = changed
             .iter()
-            .flat_map(ResultEntry::disclosed)
+            .flat_map(|entry| entry.disclosed())
             .collect::<FxHashSet<_>>();
         let mut previous = FxHashSet::default();
-        let mut replacing = Vec::with_capacity(results.len() + dropped.len());
-        for (key, position) in results
+        let mut replacing = Vec::with_capacity(changed.len() + dropped.len());
+        for (key, position) in changed
             .iter()
             .map(|entry| (entry.key.as_str(), entry.position.as_str()))
             .chain(

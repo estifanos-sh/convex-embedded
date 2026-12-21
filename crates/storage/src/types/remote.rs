@@ -180,6 +180,18 @@ impl ResultEntry {
         record.bytes(&self.skeleton_hash)
     }
 
+    /// docs/spec/sync/pages.yaml, Unchanged
+    pub(crate) fn same(&self, bytes: &[u8]) -> Result<bool, StorageError> {
+        let mut values = Values::new(bytes);
+        if values.flag()? != self.page.is_some() || values.flag()? != self.withheld {
+            return Ok(false);
+        }
+        if self.withheld && values.text()? != self.page.as_deref().unwrap_or_default() {
+            return Ok(false);
+        }
+        Ok(bytes.ends_with(&self.skeleton_hash))
+    }
+
     pub(crate) fn holds(bytes: &[u8]) -> Result<bool, StorageError> {
         Values::new(bytes).flag()
     }

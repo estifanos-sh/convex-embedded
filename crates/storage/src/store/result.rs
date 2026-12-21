@@ -119,6 +119,17 @@ impl Txn<'_> {
         Ok(true)
     }
 
+    /// docs/spec/sync/pages.yaml, Unchanged
+    pub(super) fn result_unchanged(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            Ok(keys
+                .result_kept(&identity, &entry.key, &entry.position)?
+                .is_empty()
+                && keys.result_part_same(&identity, entry)?)
+        })
+    }
+
     fn result_held(&self, entry: &ResultEntry) -> Result<Vec<bool>, StorageError> {
         let Some(page) = &entry.page else {
             return Ok(Vec::new());
@@ -128,11 +139,7 @@ impl Txn<'_> {
             let Some(held) = keys.membership_page(&identity, page)? else {
                 return Ok(vec![false; entry.rows.len()]);
             };
-            entry
-                .rows
-                .iter()
-                .map(|row| keys.membership_holds(&identity, held, &row.table, &row.row_id))
-                .collect()
+            keys.memberships_hold(&identity, held, &entry.rows)
         })
     }
 

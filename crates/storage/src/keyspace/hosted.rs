@@ -2,7 +2,7 @@
 
 const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 
-const TEXT: u8 = 0;
+pub(super) const TEXT: u8 = 0;
 const HOSTED: u8 = 1;
 const DIGEST: u8 = 2;
 
@@ -93,16 +93,6 @@ impl Hosted {
             b'v'..=b'z' => Some(char - b'v' + 27),
             _ => None,
         }
-    }
-
-    pub(crate) fn column(text: &str) -> Vec<u8> {
-        if let Some((bytes, len)) = Self::fixed(text) {
-            return bytes[..len].to_vec();
-        }
-        let mut bytes = Vec::with_capacity(1 + text.len());
-        bytes.push(TEXT);
-        bytes.extend_from_slice(text.as_bytes());
-        bytes
     }
 
     pub(crate) fn fixed(text: &str) -> Option<([u8; 33], usize)> {

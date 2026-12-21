@@ -164,6 +164,27 @@ impl Keys<'_> {
         self.read_with(&key, &mut |_| {})
     }
 
+    /// docs/spec/storage/layout.md, Parts
+    pub(crate) fn memberships_hold(
+        &self,
+        identity: &str,
+        page: u64,
+        rows: &[crate::types::ResultRow],
+    ) -> Result<Vec<bool>, StorageError> {
+        let base = self.scoped(Table::Memberships, identity)?.ordinal(page);
+        let at = base.as_bytes().len();
+        let mut key = base;
+        rows.iter()
+            .map(|row| {
+                key.truncate(at);
+                key = self
+                    .table_named(std::mem::take(&mut key), &row.table)?
+                    .packed(&row.row_id);
+                self.read_with(&key, &mut |_| {})
+            })
+            .collect()
+    }
+
     fn withheld_keys(
         &self,
         identity: &str,

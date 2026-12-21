@@ -287,6 +287,20 @@ impl Keys<'_> {
         .map(Some)
     }
 
+    /// docs/spec/sync/pages.yaml, Unchanged
+    pub(crate) fn result_part_same(
+        &mut self,
+        identity: &str,
+        entry: &ResultEntry,
+    ) -> Result<bool, StorageError> {
+        let mut same = Ok(false);
+        self.read_with(
+            self.result_key(identity, &entry.key, &entry.position)?,
+            &mut |bytes| same = entry.same(bytes),
+        )?;
+        same
+    }
+
     pub(crate) fn result_part_holds(
         &mut self,
         identity: &str,

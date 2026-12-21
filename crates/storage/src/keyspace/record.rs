@@ -92,11 +92,14 @@ impl Record {
     }
 
     #[must_use]
-    pub(crate) fn packed(self, value: &str) -> Self {
-        match Hosted::fixed(value) {
-            Some((bytes, len)) => self.bytes(&bytes[..len]),
-            None => self.bytes(&Hosted::column(value)),
+    pub(crate) fn packed(mut self, value: &str) -> Self {
+        if let Some((bytes, len)) = Hosted::fixed(value) {
+            return self.bytes(&bytes[..len]);
         }
+        self.0.count(1 + value.len());
+        self.0.byte(super::hosted::TEXT);
+        self.0.raw(value.as_bytes());
+        self
     }
 
     #[must_use]

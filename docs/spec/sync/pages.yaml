@@ -253,8 +253,10 @@ Unchanged:
     fingerprints it changes, never the page's. The device stages of an answer only the rows whose
     fingerprint its page does not hold, and those carrying what the run stamps beside the
     fingerprint (a capability, fields/disclosure.yaml, Capability; room units landed at the read,
-    sync/peers.yaml, Ranked), and lets go of the held rows the answer no longer lists, so a watch
-    whose one row changed costs that row, whatever its page holds.
+    sync/peers.yaml, Ranked), and lets go of the held rows the answer no longer lists; the store
+    skips a part whose stored digest matches the answer's and whose rows' held state the write
+    leaves as it was, so it neither replaces nor releases a row. So a watch whose one row changed
+    costs that row, whatever its page holds.
   from: [Watch, principles.Cost]
 
 Untaken:
