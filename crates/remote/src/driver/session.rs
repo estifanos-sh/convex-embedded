@@ -362,6 +362,8 @@ pub(crate) struct Session {
     pub(crate) lost: Option<(String, SessionRequestSeqNumber)>,
     /// docs/spec/sync/keys.yaml, Borne
     pub(crate) borne: super::keyrings::Borne,
+    /// docs/spec/sync/remote.yaml, Keyrings; docs/spec/sync/sealer.yaml, Needed
+    pub(crate) ended: Vec<OpId>,
     /// docs/spec/mutations/online.yaml, Offline
     drops: u32,
     following: Trail,
@@ -407,6 +409,7 @@ impl Session {
             last_close_reason: "InitialConnect".to_owned(),
             lost: None,
             borne: super::keyrings::Borne::default(),
+            ended: Vec::new(),
             drops: 0,
             following: Trail::default(),
             results_ts: None,
@@ -691,10 +694,12 @@ impl Session {
         let answered = match self.link {
             Link::Open { socket, answered } => {
                 self.ops.abandon(socket);
+                self.ended.push(socket);
                 answered
             }
             Link::Dialed { socket, .. } => {
                 self.ops.abandon(socket);
+                self.ended.push(socket);
                 None
             }
             Link::Token { op, .. } => {
@@ -762,6 +767,7 @@ impl Session {
         match self.link {
             Link::Open { socket, .. } | Link::Dialed { socket, .. } => {
                 self.ops.abandon(socket);
+                self.ended.push(socket);
                 self.effects.push(Effect::Close { socket });
             }
             Link::Token { op, .. } => self.ops.abandon(op),

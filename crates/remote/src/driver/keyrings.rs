@@ -204,8 +204,11 @@ impl Keyrings {
     }
 
     /// docs/spec/sync/remote.yaml, Keyrings; docs/spec/sync/sealer.yaml, Needed
-    pub(crate) fn linked(&mut self, socket: Option<OpId>) {
-        if self.socket.is_some() && self.socket != socket {
+    pub(crate) fn closed(&mut self, sockets: Vec<OpId>) {
+        if sockets
+            .into_iter()
+            .any(|socket| self.socket == Some(socket))
+        {
             self.restarted();
         }
     }
