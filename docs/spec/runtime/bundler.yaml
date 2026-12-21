@@ -96,6 +96,17 @@ Mounted:
     they install where the endpoints do; any other shape is refused `EMBEDDED_DEFINITION`.
   from: [principles.Typed]
 
+Sandboxed:
+  rule: >-
+    A component the application installs, each `use` of its `convex.config.ts` and of every config
+    those reach, keeps only the deployment's tables: one whose `schema` imports `replicatedTable`,
+    `localTable` or `defineEmbeddedSchema` from the package's schema entry fails the bundle
+    `EMBEDDED_DEFINITION` naming it and its schema, since a row a device holds lives in the
+    application's schema, where each write and rerun crosses into `components.embedded` once and
+    into no other component (storage/component/tables.md, Crossed). A package built for Embedded
+    hands its tables to the application's schema and its functions to the application's builders.
+  from: [principles.Typed, principles.Cost, principles.OnePath]
+
 Counted:
   rule: >-
     The index ranges each module's reused context adds to a call (runtime/limits/transactions.yaml,

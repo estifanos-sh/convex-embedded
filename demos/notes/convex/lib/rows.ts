@@ -3,7 +3,6 @@ import { v } from "convex/values";
 import {
   inviteRoleValidator,
   roleValidator,
-  sealedComment,
   sealedFile,
   sealedName,
   sealedProps,
@@ -116,15 +115,3 @@ const fileFields = {
 };
 
 export const fileRow = v.object({ ...fileFields, file: sealedFile });
-
-export const commentRow = v.object({
-  _id: v.id("comments"),
-  _creationTime: v.number(),
-  space: v.id("spaces"),
-  page: v.id("pages"),
-  block: v.optional(v.id("blocks")),
-  author: v.string(),
-  name: v.string(),
-  body: sealedComment,
-  reactions: v.number(),
-});

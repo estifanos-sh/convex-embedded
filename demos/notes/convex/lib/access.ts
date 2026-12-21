@@ -47,6 +47,14 @@ export function edited(writer: Member): { editedAt: number; editedBy: string } {
   return { editedAt: readTime(), editedBy: writer.user };
 }
 
+/** The space `page` is in, or `null` once it is gone. */
+export async function spaceOf(
+  ctx: Pick<QueryCtx, "db">,
+  page: GenericId<"pages">,
+): Promise<GenericId<"spaces"> | null> {
+  return (await ctx.db.get(page))?.space ?? null;
+}
+
 /** The caller's membership of `space`, or `null`. */
 export async function membership(
   ctx: Pick<QueryCtx, "auth" | "db" | "runQuery">,

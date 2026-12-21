@@ -9,6 +9,7 @@ import type {
   Hashed,
   Reached,
   Rendered,
+  Sandboxed,
   Spelled,
   Watched,
   Written,
@@ -24,6 +25,7 @@ import path from "node:path";
 
 import { Evaluator, type Registration } from "./evaluate";
 import { Generated } from "./generated";
+import { Installed } from "./installed";
 import { Packer, type Packed } from "./packer";
 import { ModuleGraph, type FunctionPlacement } from "./graph";
 import { Project } from "./project";
@@ -133,7 +135,7 @@ export class Bundle {
     this.virtual = new Virtual(this);
   }
 
-  /** {@link Evaluated} {@link Reached} {@link Entries} */
+  /** {@link Evaluated} {@link Reached} {@link Entries} {@link Sandboxed} */
   static async open(project: Project): Promise<Bundle> {
     await exists(project.schemaPath, `Could not find Convex schema at ${project.schemaPath}`);
     await exists(
@@ -141,6 +143,7 @@ export class Bundle {
       `Could not find Convex embedded entrypoint at ${project.embeddedPath}. Create convex/embedded.ts and export pull and push.`,
     );
     const resolver = new Resolver();
+    await new Installed(resolver).refuse(path.join(project.convexDir, "convex.config.ts"));
     const graph = new ModuleGraph(project, resolver);
     const convexFiles = await project.entries();
     await graph.read(project.schemaPath);

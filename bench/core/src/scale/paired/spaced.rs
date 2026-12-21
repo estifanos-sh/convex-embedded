@@ -51,6 +51,7 @@ const OUTLINE: u32 = 14;
 const MEMBERS: u32 = 15;
 const LISTED: u32 = 16;
 const SPACES: u32 = 18;
+const COMMENTS: u32 = 19;
 /// The held fields each push folds: the block's `content`, `text` and `seen`.
 const HELD: u64 = 3;
 /// The most documents a warm push of `n` records over `f` held fields reads and writes of each
@@ -154,6 +155,7 @@ const CALLS: &str = "a push and a settle each make exactly one component call (m
 const CUT: &str = "F3: a member whose socket the deployment refuses while its network stays up shows a co-member's new page in its watched page list, from its store (sync/status.yaml, States; queries/watches.yaml, Connected)";
 const SEALED: &str = "a private space's name, a page's title and a block's text each reach the deployment sealed from the one mutation that writes it, and its creator's other device reads the title (fields/sealed.yaml, Call, Blind, Opened)";
 const LANDED: &str = "every keystroke of both members lands at depths 1, 19 and 1000";
+const COMMENTED: &str = "C1: a member's reaction to a comment, a write through the comments package, makes exactly one component call a push and a settle, as the same write inline does, and the deployment counts every member's (storage/component/tables.md, Crossed)";
 const PLACED: &str = "P1: a member's write to a co-member's block waits for the block's held field, never pushed keyed on a seed while no answer reached it, and lands merged once one does (storage/ids.md, Settled; fields/log.yaml, Unlanded)";
 
 /// One depth's pushes and settles, summed.
@@ -1012,6 +1014,99 @@ fn placed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     ran
 }
 
+/// C1, in a fresh world: Alice comments on the room's page (`comments:create`, the package
+/// `demos/notes/comments` mounted), both members watch its comments as the demo's page view does
+/// (`comments:list`), go offline, each reacts to it (`comments:react`)
+/// and both return: every push and settle that return makes crosses into the component exactly
+/// once, as an inline write does, and the deployment counts both reactions
+/// (storage/component/tables.md, Crossed).
+fn commented(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let dir = dir.join("commented");
+    let (mut world, space, _) = space(pack, program, &dir, 0)?;
+    let ran = (|| -> Result<bool, String> {
+        let page = within(&mut world.socket, "pages", "space", &space)?;
+        world.call(
+            0,
+            CallKind::Mutation,
+            "comments:create",
+            &object(&[
+                ("space", space.clone()),
+                ("page", page.clone()),
+                ("body", Value::String("c".to_owned())),
+            ]),
+        )?;
+        world.settle()?;
+        let comment = within(&mut world.socket, "comments", "space", &space)?;
+        let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", Value::Null)]);
+        for peer in &mut world.peers {
+            let provider = peer.provider;
+            peer.driven.drive(vec![CoreInput::Watch {
+                watch: COMMENTS,
+                provider,
+                request: request(
+                    CallKind::Query,
+                    "comments:list",
+                    &object(&[("page", page.clone()), ("paginationOpts", opts.clone())]),
+                ),
+                hosted: true,
+            }])?;
+        }
+        world.settle()?;
+        for at in 0..2 {
+            world.network(at, false)?;
+        }
+        for peer in &mut world.peers {
+            let call = peer.driven.next_call();
+            peer.driven.drive(vec![CoreInput::Call {
+                call,
+                request: request(
+                    CallKind::Mutation,
+                    "comments:react",
+                    &object(&[("id", comment.clone()), ("delta", Value::Float64(1.0))]),
+                ),
+            }])?;
+        }
+        let before = world.socket.pushes()?.len();
+        let settled = world.socket.settles()?.len();
+        for at in 0..2 {
+            world.network(at, true)?;
+        }
+        world.settle()?;
+        let pushes = world.socket.pushes()?.split_off(before);
+        let settles: Vec<serde_json::Value> = world
+            .socket
+            .settles()?
+            .split_off(settled)
+            .into_iter()
+            .filter(|settle| {
+                settle["name"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with(SETTLE))
+            })
+            .collect();
+        let mut crossed = BTreeMap::new();
+        let each: Vec<u64> = pushes
+            .iter()
+            .chain(&settles)
+            .map(|op| components(&mut crossed, &op["crossed"]))
+            .collect();
+        let reactions = world
+            .socket
+            .rows("comments")?
+            .iter()
+            .find(|row| Some(row["_id"].clone()) == json(&comment))
+            .and_then(|row| row["reactions"].as_i64());
+        println!(
+            "commented {}",
+            serde_json::json!({ "pushes": pushes.len(), "settles": settles.len(), "component calls each": each, "by name": crossed, "reactions": reactions })
+        );
+        Ok(!pushes.is_empty() && each.iter().all(|calls| *calls == 1) && reactions == Some(2))
+    })();
+    world.socket.close();
+    std::fs::remove_dir_all(&dir).ok();
+    ran
+}
+
 /// F3, in a fresh world: Alice's second device, approved by its request, watches the page list
 /// (`pages:list`, its first page, as the demo's space list asks it) of a private space her first
 /// device made after, whose titles are sealed; the deployment resets the second device's socket and
@@ -1301,6 +1396,10 @@ fn formula([n, f, one]: [u64; 3]) -> String {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one row: its depths, its scenarios and their gates"
+)]
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale spaced <notes pack> <socket.mjs> [dir]");
@@ -1331,6 +1430,13 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Ok(placed) => placed,
         Err(error) => {
             eprintln!("placed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let commented = match commented(pack, program, &dir) {
+        Ok(commented) => commented,
+        Err(error) => {
+            eprintln!("commented: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -1394,10 +1500,11 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         (CUT, shown),
         (SEALED, sealed),
         (PLACED, placed),
+        (COMMENTED, commented),
     ] {
         println!("gate {}", serde_json::json!({ "gate": gate, "pass": pass }));
     }
-    if documents && conflicts && calls && landed && shown && sealed && placed {
+    if documents && conflicts && calls && landed && shown && sealed && placed && commented {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

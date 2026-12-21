@@ -7,6 +7,8 @@ import { defineTable } from "convex/server";
 import { v } from "convex/values";
 import { e } from "@estifanos-sh/convex-embedded/values";
 
+import { Comments } from "../comments/index.ts";
+
 export const roleValidator = v.union(v.literal("owner"), v.literal("editor"), v.literal("viewer"));
 
 /** The roles an invite link joins as: an owner is made by another owner, never by a link. */
@@ -36,9 +38,11 @@ export const sealedValue = e.sealed(
   "space",
 );
 export const sealedFile = e.sealed(v.id("_storage"), "space");
-export const sealedComment = e.sealed(e.text(), "space");
 export const savedRich = e.sealed(e.rich(), "space");
 export const savedProps = e.sealed(v.record(v.string(), v.any()), "space");
+// Comments, a package built for Embedded (`../comments`), its table named `comments` here and its
+// functions mounted in `comments.ts`.
+export const comments = new Comments("comments");
 const attached = { space: e.audience(v.id("spaces")), page: v.id("pages"), token: v.string() };
 
 const schema = defineEmbeddedSchema({
@@ -176,15 +180,7 @@ const schema = defineEmbeddedSchema({
   files: replicatedTable({ ...attached, file: sealedFile })
     .index("by_page", ["page"])
     .index("by_token", ["token"]),
-  comments: replicatedTable({
-    space: e.audience(v.id("spaces")),
-    page: v.id("pages"),
-    block: v.optional(v.id("blocks")),
-    author: v.string(),
-    name: v.string(),
-    body: sealedComment,
-    reactions: e.count(),
-  }).index("by_page", ["page"]),
+  comments: comments.table,
   // A savepoint's blocks, by value, under the revision of their page it was taken with.
   savedBlocks: replicatedTable({
     space: e.audience(v.id("spaces")),
