@@ -506,24 +506,29 @@ export const hostedFields = async (
   const out: HostedField[] = [];
   for (const { rest, ...args } of fields) {
     const hosted = { ...args, kind: ensureKind(args.kind) };
-    const written = await new Host(new ConvexStore(ctx)).write(hosted);
+    const store = new ConvexStore(ctx);
+    const read = await store.head(args.field);
+    const written = await new Host(store).write(hosted, read);
     if (typeof written === "string") {
       out.push(written);
       continue;
     }
     const { field, table, rowId, name, value, entry } = args;
     const folding = new Folder(new ConvexStore(ctx, new Map([[field, rowId]])));
-    const folded = await folding.run({
-      field,
-      table,
-      rowId,
-      name,
-      kind: hosted.kind,
-      value,
-      rest,
-      ...(entry === undefined ? {} : { entry }),
-      own: [written],
-    });
+    const folded = await folding.run(
+      {
+        field,
+        table,
+        rowId,
+        name,
+        kind: hosted.kind,
+        value,
+        rest,
+        ...(entry === undefined ? {} : { entry }),
+        own: [written],
+      },
+      read,
+    );
     const index = folding.named(written.writer);
     if (!folding.held || index === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "a hosted run's row its field's fold did not take");
