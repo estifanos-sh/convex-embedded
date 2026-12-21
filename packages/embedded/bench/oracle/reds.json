@@ -4242,26 +4242,6 @@
     "cause": "seed 42: a relaunch leaves a page its app no longer asks dormant, still listing a block another device removed; the live page's drop keeps the row for it, and an online run read that row and answered over the deployment's copy. Online a run reading a row no awake page returns is withheld (docs/spec/queries/watches.yaml, Upgraded); red on main e94e3815, holds here"
   },
   {
-    "side": "oracle",
-    "class": "kept | device # holds no rejected revision of page # its replay moved",
-    "steps": [
-      {
-        "op": "space",
-        "at": 1
-      },
-      {
-        "op": "empty",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "entropy": 8,
-    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3; rev:newest reads the refused insert through reach (docs/spec/mutations/revisions.yaml, Kept))",
-    "cause": "rev:newest reads the refused insert through reach (docs/spec/mutations/revisions.yaml, Kept): spaces:create and pages:create are both refused EMBEDDED_REJECTED moved (docs/spec/storage/outbox.md, Replay), but a refused insert writes no row, so the page's rev:newest answers null"
-  },
-  {
     "side": "planted",
     "class": "act | the world never quieted in # rounds",
     "steps": [
@@ -4280,5 +4260,25 @@
     "entropy": 204,
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "a reopen without its device key binds each root it proposed to the carrier the outbox still holds, and the sender records signed under it ride that push, so the push is not held behind a sender record whose keyring only that push creates (docs/spec/sync/keys.yaml, Borne, Ordered; principles.NoLoss)"
+  },
+  {
+    "side": "planted",
+    "class": "keyed | the deployment holds no keyring of private space #",
+    "steps": [
+      {
+        "op": "space",
+        "at": 1
+      },
+      {
+        "op": "empty",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 8,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "a private space an emptying replays under a fresh id is owed a root over that id, and the calls that seal into it are refused moved and kept as rejected revisions, so the deployment never holds the space without its keyring (docs/spec/sync/keys.yaml, Borne; docs/spec/storage/outbox.md, Replay)"
   }
 ]
