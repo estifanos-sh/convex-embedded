@@ -106,6 +106,8 @@ pub(super) struct Driven {
     pub(super) logged: BTreeMap<Option<u32>, u64>,
     /// The landing the core's last `landed` effect named (docs/spec/fields/base.yaml, Landed).
     pub(super) landed: Option<i64>,
+    /// Whether the core said its store ended for good (docs/spec/runtime/calls.yaml, Ended).
+    pub(super) ended: bool,
     /// Each call settled and what the core had published for every watch as it settled, kept
     /// only for a gate that reads them.
     pub(super) settles: Option<Vec<Settlement>>,
@@ -400,6 +402,7 @@ impl Driven {
             refused: BTreeMap::new(),
             logged: BTreeMap::new(),
             landed: None,
+            ended: false,
             settles: None,
             turns: None,
             db: db.to_owned(),
@@ -492,6 +495,7 @@ impl Driven {
         let refused = &mut self.refused;
         let logged = &mut self.logged;
         let landed = &mut self.landed;
+        let ended = &mut self.ended;
         let settles = &mut self.settles;
         let turns = &mut self.turns;
         let wake = &mut self.wake;
@@ -545,6 +549,7 @@ impl Driven {
                     | CoreEffect::Terminal { .. }
                     | CoreEffect::Keys { .. }
                     | CoreEffect::Trace { .. }) => {
+                        *ended |= matches!(effect, CoreEffect::Ended { .. });
                         if let Some(heard) = heard.as_mut() {
                             heard.push(effect);
                         }

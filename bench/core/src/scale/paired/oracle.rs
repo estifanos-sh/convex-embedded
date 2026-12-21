@@ -2648,6 +2648,11 @@ impl Rooms {
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                 peer.driven.corrupted();
                 peer.driven.drive(Vec::new())?;
+                // A store ended for good: its host reports the runtime failed and the app
+                // relaunches (docs/spec/runtime/calls.yaml, Ended; docs/spec/storage/end.md, Corrupt).
+                if peer.driven.ended {
+                    self.act(&Act::Relaunch { at })?;
+                }
             }
             Act::Pin { at, page } => {
                 let Some(id) = self.named(at, page) else {

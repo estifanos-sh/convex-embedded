@@ -34,7 +34,9 @@ Carried), a scheduled job's run excepted.
 Once: damage met again in an instance whose open emptied the store refuses the next open
 `EMBEDDED_STORE_ENDED`. The refusal lasts as long as the path is held: a launch that meets
 damage again empties once more, since a refusal kept across launches would need an event to end it
-and would leave a device with one bad write unusable.
+and would leave a device with one bad write unusable. A call carried into a reopen that fails is
+answered as a close answers it: `EMBEDDED_HOSTED_INDETERMINATE` once it left the device for the
+deployment, `EMBEDDED_STORE_ENDED` when it never did (storage/close.md, Settled).
 
 ## Failed
 

@@ -23,7 +23,8 @@ pub(crate) struct Asked {
     args: Value,
     /// docs/spec/runtime/kernel.yaml, Mapped
     mapped: bool,
-    request: Option<u32>,
+    /// docs/spec/runtime/kernel.yaml, Sessioned; docs/spec/storage/end.md, Corrupt
+    request: Option<(u32, bool)>,
     receipt: Option<(String, String)>,
     forward: Option<remote::Forward>,
     /// docs/spec/runtime/kernel.yaml, Sessioned
@@ -73,9 +74,9 @@ impl Asked {
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned
-    pub(crate) fn numbered(self, request: u32) -> Self {
+    pub(crate) fn numbered(self, request: u32, sent: bool) -> Self {
         Self {
-            request: Some(request),
+            request: Some((request, sent)),
             ..self
         }
     }
@@ -99,8 +100,13 @@ impl Asked {
         &self.args
     }
 
-    pub(crate) const fn request(&self) -> Option<u32> {
-        self.request
+    pub(crate) fn request(&self) -> Option<u32> {
+        self.request.map(|(request, _)| request)
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    fn sent(&self) -> bool {
+        self.request.is_some_and(|(_, sent)| sent)
     }
 
     pub(crate) fn receipt(&self) -> Option<&(String, String)> {
@@ -727,7 +733,7 @@ impl Core {
         for asked in std::mem::take(&mut self.hosted.waiting).into_values() {
             #[cfg(feature = "counters")]
             self.hosted.visit();
-            if self.unsent(open, deployed, asked.call) {
+            if self.unsent(open, deployed, &asked) {
                 continue;
             }
             let Some(asked) = self.map_args(asked, Parked::Action) else {
@@ -972,9 +978,12 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned
-    fn unsent(&mut self, open: bool, deployed: Deployed, call: u32) -> bool {
+    fn unsent(&mut self, open: bool, deployed: Deployed, asked: &Asked) -> bool {
+        let call = asked.call;
         if !open {
-            self.refuse(call);
+            let answer = unanswered(asked.sent(), self.refused());
+            self.outbox
+                .settle((&self.store, &mut self.broken), call, answer);
             return true;
         }
         let answer = match deployed {
@@ -992,7 +1001,7 @@ impl Core {
         for asked in std::mem::take(&mut self.hosted.mutations) {
             #[cfg(feature = "counters")]
             self.hosted.visit();
-            if self.unsent(open, deployed, asked.call) {
+            if self.unsent(open, deployed, &asked) {
                 continue;
             }
             let running = matches!(&self.client, ClientState::Active(client) if client.running());
@@ -1303,6 +1312,15 @@ fn unmapped() -> CoreAnswer {
         "EMBEDDED_DEPENDENCY_FAILED",
         "A local ID will never map to Convex: no pending insert or upload names it.",
     ))
+}
+
+/// docs/spec/storage/end.md, Corrupt; docs/spec/storage/close.md, Settled
+pub(crate) fn unanswered(sent: bool, refused: StorageError) -> CoreAnswer {
+    if sent {
+        indeterminate()
+    } else {
+        crate::failed(&refused.into())
+    }
 }
 
 #[cold]

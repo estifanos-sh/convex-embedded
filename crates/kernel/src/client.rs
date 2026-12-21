@@ -944,19 +944,11 @@ impl Client {
                 outbox.settle_at((store, broken), call, answer, at, On::Deployment);
             }
             Ok(Answered::Unanswered { sent, .. }) if self.state.closed() => {
-                let end = if sent {
-                    Ok(remote::ActionEnd::Lost)
-                } else {
-                    Err(RemoteError::Closed)
-                };
-                outbox.settle(
-                    (store, broken),
-                    call,
-                    crate::hosted::answer(asked.path(), end, true),
-                );
+                let answer = crate::hosted::unanswered(sent, storage::StorageError::Closed);
+                outbox.settle((store, broken), call, answer);
             }
-            Ok(Answered::Unanswered { request, .. }) => {
-                self.report.unsent.push(asked.numbered(request));
+            Ok(Answered::Unanswered { request, sent }) => {
+                self.report.unsent.push(asked.numbered(request, sent));
             }
             Ok(Answered::Unbound) if self.state.closed() => {
                 let answer = crate::hosted::answer(asked.path(), Err(RemoteError::Closed), true);

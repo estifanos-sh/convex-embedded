@@ -104,18 +104,15 @@ impl Core {
         self.carried.push(CoreInput::Call { call, request });
     }
 
-    /// docs/spec/runtime/kernel.yaml, Reopened
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Corrupt
     pub(super) fn refuse_carried(&mut self) {
-        let refused = failed(&self.refused().into());
         for input in std::mem::take(&mut self.carried) {
             if let CoreInput::Call { call, .. } = input {
-                self.outbox
-                    .settle((&self.store, &mut self.broken), call, refused.clone());
+                self.refuse(call);
             }
         }
         for (call, _) in std::mem::take(&mut self.deferred) {
-            self.outbox
-                .settle((&self.store, &mut self.broken), call, refused.clone());
+            self.refuse(call);
         }
     }
 

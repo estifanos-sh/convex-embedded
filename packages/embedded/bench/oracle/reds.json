@@ -1658,27 +1658,6 @@
   },
   {
     "side": "oracle",
-    "class": "written | device # pages:visit: EMBEDDED_STORE_ENDED the store instance ended after a durable sync failed or a store job panicked; reopen it",
-    "steps": [
-      {
-        "op": "empty",
-        "at": 1
-      },
-      {
-        "op": "visit",
-        "at": 1
-      },
-      {
-        "op": "corrupt",
-        "at": 1
-      }
-    ],
-    "entropy": 27,
-    "owner": "durable (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "a pages:visit made after an emptying relaunch, in flight as the engine reads corrupt and the core reopens the store in place, is refused EMBEDDED_STORE_ENDED, a refusal Reopened gives only calls made once the instance ended (docs/spec/runtime/kernel.yaml, Reopened; Principle 5)"
-  },
-  {
-    "side": "oracle",
     "class": "kept | device # no longer holds a rejected revision of a block of page # its store alone held",
     "steps": [
       {
