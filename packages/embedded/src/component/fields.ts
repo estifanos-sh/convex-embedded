@@ -779,6 +779,8 @@ export const hosted = mutation({
       held: v.array(hostingFieldValidator()),
       writes: v.array(hostingValidator()),
       handles: v.optional(handlesValidator()),
+      /** {@link Collected} */
+      dropped: v.optional(v.bytes()),
     };
   },
   get returns() {
@@ -786,8 +788,11 @@ export const hosted = mutation({
   },
   handler: async (
     ctx,
-    { audiences, held, writes, handles },
+    { audiences, held, writes, handles, dropped },
   ): Promise<Infer<ReturnType<typeof hostedValidator>>> => {
+    if (dropped !== undefined) await collected(ctx, dropped);
+    if (audiences.length === 0 && held.length === 0 && writes.length === 0)
+      return { kind: "hosted", held: [], logged: [], named: [], woken: [] };
     const keyrings = new Keyrings(ctx);
     for (const [at, { table, row, refuse }] of audiences.entries())
       if (refuse.includes(await keyrings.rooted(table, row))) return { kind: "refused", at };
@@ -1734,13 +1739,18 @@ export const collect = mutation({
     return v.null();
   },
   handler: async (ctx, { rows }) => {
-    const dropped = Rows.decode(rows);
-    if (dropped === undefined)
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "collect: rows are not a list of rows");
-    await new Collect(ctx).start(new Pass(ctx), dropped);
+    await collected(ctx, rows);
     return null;
   },
 });
+
+/** {@link Collected} */
+async function collected(ctx: MutationCtx, rows: ArrayBuffer): Promise<void> {
+  const dropped = Rows.decode(rows);
+  if (dropped === undefined)
+    throw hostedError("EMBEDDED_INVALID_ARGUMENT", "collect: rows are not a list of rows");
+  await new Collect(ctx).start(new Pass(ctx), dropped);
+}
 
 /** {@link Wedged}: the row's; {@link Folded}: none once a reset's clearing began, the slice
  * waiting on a field of the row woken to pass its rows. */

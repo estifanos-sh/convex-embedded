@@ -1132,8 +1132,8 @@ Judged:
 Collected:
   rule: >-
     Deleting a row with collaborative fields, or a row of an audience table (sync/keys.yaml, Gone),
-    through a replicated function enters it in collection passes in one call that takes the rows as
-    bytes (Convex bounds an array, not bytes) and inserts and schedules a pass per `documentBytes`
+    through a replicated function enters it in collection passes within the run's one crossing of the
+    component, which takes the rows as bytes (Convex bounds an array, not bytes) and inserts and schedules a pass per `documentBytes`
     less a component row of them, reading nothing, so a delete costs the run what the application's
     own delete does plus its share of a pass's insert, on the device's meter and the deployment's
     alike. Each pass resumes and ends on its own,

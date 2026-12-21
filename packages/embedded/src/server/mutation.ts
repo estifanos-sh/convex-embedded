@@ -9,6 +9,7 @@ import type {
   RegisteredMutation,
 } from "convex/server";
 
+import { Rows } from "../component/sequenced/dropped";
 import { Meter } from "../component/meter";
 import { type Cut, applyCuts } from "../component/sequenced/cut";
 import { Domain } from "../lib/domain";
@@ -125,6 +126,8 @@ export class Mutation {
       await run.settle();
       const author = new Writes(run.capture, this.installation);
       const writes = await author.entries();
+      // docs/spec/fields/log.yaml, Collected; docs/spec/runtime/limits/transactions.yaml, Overhead
+      const dropped = run.capture.dropped.splice(0);
       await run.close();
       const logged = writes.filter(
         ({ inserted, kind, value }) =>
@@ -141,7 +144,10 @@ export class Mutation {
       const audiences = run.capture.cross();
       // docs/spec/storage/component/tables.md, Crossed
       const answered =
-        logged.length === 0 && asking.held.length === 0 && audiences.length === 0
+        logged.length === 0 &&
+        asking.held.length === 0 &&
+        audiences.length === 0 &&
+        dropped.length === 0
           ? undefined
           : await ctx.runMutation(component.fields.hosted, {
               audiences: audiences.map(({ table, row, refuse }) => ({
@@ -152,6 +158,7 @@ export class Mutation {
               held: asking.asked,
               writes: await Promise.all(logged.map(async (write) => await author.hosting(write))),
               ...(handles === undefined ? {} : { handles }),
+              ...(dropped.length === 0 ? {} : { dropped: Rows.encode(dropped) }),
             });
       if (answered?.kind === "refused")
         throw hostedError(

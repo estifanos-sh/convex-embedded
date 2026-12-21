@@ -975,15 +975,18 @@ export class Keyrings {
     const [hosted] = await lineages.hosted([{ table, lineage: row }]);
     let rooted: "keyless" | "unrooted" = "unrooted";
     for (const named of new Set([row, lineage, hosted ?? row]))
-      for (const kind of ["staged", "keyed", "succeeded", "keyless"] as const) {
+      for (const [low, high] of [
+        ["keyed", "keyless"],
+        ["staged", "succeeded"],
+      ] as const) {
         const head = await this.ctx.db
           .query("keyrings")
           .withIndex("by_table_and_row_and_status", (q) =>
-            q.eq("table", table).eq("row", named).eq("status.kind", kind),
+            q.eq("table", table).eq("row", named).gte("status.kind", low).lte("status.kind", high),
           )
           .first();
         if (head === null) continue;
-        if (kind !== "keyless") return "keyed";
+        if (head.status.kind !== "keyless") return "keyed";
         rooted = "keyless";
       }
     return rooted;

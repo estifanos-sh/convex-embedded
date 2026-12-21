@@ -237,6 +237,17 @@ Guarded:
       what: the bundle Convex deploys, whose chunks a module's imports reach
       url: https://github.com/get-convex/convex-js/blob/main/src/bundler/debugBundle.ts
 
+Overhead:
+  rule: >-
+    A replicated mutation spends Convex's own 4,096 index ranges (Convex) on its handler's reads and
+    on a fixed overhead its handler's reads do not grow: the context reads Convex counts for loading
+    the run's module graph, and one crossing of the component a run, which carries the run's held
+    fields, audiences, writes and collected rows together (fields/log.yaml, Collected). A run that
+    fits plain Convex but not its overhead is refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with
+    Convex's text (Guarded), writing nothing; the overhead is measured, never a limit of its own
+    (principles.Cost): 71 ranges beyond plain Convex's for the notes demo's `blocks:merge`.
+  from: [Convex, Guarded, principles.Cost]
+
 Started:
   rule: >-
     A push starts its record only while its transaction holds back, past a refusal's settling cost
