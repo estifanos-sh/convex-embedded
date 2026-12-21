@@ -913,6 +913,7 @@ export class Cross {
       ...keptRows(pushed),
       acked: args.acked,
       epoch: args.epoch,
+      ...(args.replayed === undefined ? {} : { replayed: args.replayed }),
     };
   }
 

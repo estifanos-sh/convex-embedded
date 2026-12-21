@@ -65,6 +65,8 @@ export interface Claimed {
   readonly rows: readonly ArrayBuffer[];
   /** {@link Reminted} */
   readonly keyed?: Keyed | undefined;
+  /** {@link Resend} */
+  readonly replayed?: true | undefined;
 }
 
 /** {@link Retired} */
@@ -380,21 +382,20 @@ export class Replicas {
   answer(): Answered | undefined {
     if (this.unbound) return Replicas.unbound();
     const readyThrough = this.row?.readyThrough ?? -1;
-    const { envelope, clock, rows } = this.claimed;
+    const { envelope, clock, minted, rows, replayed } = this.claimed;
     const held = this.row?.clock ?? 0;
     const admit = Replicas.#admit(
       envelope.mutationId,
       readyThrough,
       this.receipt,
       (receipt) =>
-        receipt.claim === claimDigest(envelope, rows)
-          ? "receipted"
-          : Hex.encode(new Uint8Array(receipt.seed)) ===
-              Hex.encode(new Uint8Array(envelope.randomSeed))
-            ? "other"
-            : "taken",
+        Hex.encode(new Uint8Array(receipt.seed)) !== Hex.encode(new Uint8Array(envelope.randomSeed))
+          ? "taken"
+          : replayed === true || receipt.claim === claimDigest(envelope, rows)
+            ? "receipted"
+            : "other",
       {
-        behind: clock < held,
+        behind: minted > 0 && clock < held,
         sealed: this.row?.sealed === true,
       },
     );
@@ -503,7 +504,7 @@ export class Replicas {
       this.row === null ? retired : await this.owner.retire(hex, retired, Math.max(after, acked));
     const held = {
       readyThrough: counter,
-      clock: clock + minted,
+      clock: Math.max(clock + minted, this.row?.clock ?? 0),
       ...(retires ? { acked } : {}),
       ...(through > retired ? { retiredThrough: through } : {}),
     };

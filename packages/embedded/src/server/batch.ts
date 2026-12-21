@@ -34,6 +34,7 @@ import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml
 import type {
   Carried as CarriedLaw,
   Claim,
+  Resend,
   Unbound,
 } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
@@ -358,16 +359,17 @@ function decodeReads(q: string): { table: string; rowId: string }[] {
 /**
  * A device's push: its replica and the root that replica was first minted as, which a reclaim's
  * fresh replica keeps and every id prefix it inserts under belongs to, the newest counter whose
- * answer it holds, and its one record ({@link Batch}), absent where the call only asks answers;
- * a device pushing another replica of its own principal's record marks its push `carried`
- * ({@link CarriedLaw}); one carrying push 0 of a writer its rotation moved records to states the
- * retired writer's push it took over ({@link Moved}); the current writer's names the writers it
- * retired whose records it no longer holds ({@link Sealed}).
+ * answer it holds, its one record ({@link Batch}), absent where the call only asks answers, marked
+ * `replayed` for a retired writer's ({@link Resend}); a device pushing another replica of its own
+ * principal's record marks its push `carried` ({@link CarriedLaw}); one carrying push 0 of a writer
+ * its rotation moved records to states the retired writer's push it took over ({@link Moved}); the
+ * current writer's names the writers it retired whose records it no longer holds ({@link Sealed}).
  */
 const pushValidator = () =>
   v.object({
     kind: v.literal("push"),
     epoch: epochValidator(),
+    replayed: v.optional(v.literal(true)),
     partition: v.optional(v.string()),
     replicaId: v.string(),
     replicaRoot: v.string(),

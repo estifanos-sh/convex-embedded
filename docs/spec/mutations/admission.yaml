@@ -114,7 +114,8 @@ Counter:
 Clock:
   rule: >-
     A record minting below its replica's clock is answered `clock` with it, writing nothing; every
-    settled record, whatever its outcome, moves the clock past every id it minted.
+    settled record, whatever its outcome, moves the clock past every id it minted and never back, so
+    a record that mints nothing, a replay among them (Resend), is never behind it.
   from: [Verdict]
 
 Claim:
@@ -143,7 +144,11 @@ Resend:
     scheduled functions, upload URLs, revisions, a refusal's
     error, each field its record left bare with the index the judge gave its pusher:
     sync/reclaim.yaml, Resent), and its handler does not run again; one resent with another claim of its seed is
-    answered `reclaimed` (`EMBEDDED_REPLAY_RECLAIMED`), one whose receipt holds another seed,
+    answered `reclaimed` (`EMBEDDED_REPLAY_RECLAIMED`), unless the call marks its record `replayed`,
+    the record of a writer its store retired (sync/reclaim.yaml, Fresh), which its store may hold
+    only as its outbox kept the call (storage/outbox.md, Reconcile) and so cannot spell as first
+    sent: a replay is answered from the receipt its seed holds, as a stub and Asked are, and one at
+    an unfiled counter runs as any record, one whose receipt holds another seed,
     another record, `taken` (sync/reclaim.yaml, Taken), and one at or below the acknowledged
     counter `acked`, which retired its receipt, `acked`. A held field's minted rows are no part
     of the claim; one resent with rows minted again is answered as Reminted says. A writer keeps its receipts in pages by counter range, each within Convex's 1,024 fields and 1 MiB a document, beside its admission naming its next counter: each call patches the page of its record's counter with its outcome and the admission with the next (sync/push.yaml, Behind), and a resend of a filed counter is answered from that page, so a writer's documents grow only with the receipts `acked` has not covered, which leave as it covers them (Retired), never with the records it pushed (principles.Cost). A receipt keeps its
