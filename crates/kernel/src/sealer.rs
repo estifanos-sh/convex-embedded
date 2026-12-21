@@ -2877,6 +2877,29 @@ impl Sealer {
     }
 }
 
+/// docs/spec/sync/sealer.yaml, Owes
+fn written<'a>(
+    images: &'a [storage::push::Image],
+    readers: &BTreeMap<String, Readers>,
+    keys: &mut Keys,
+) -> BTreeMap<(&'a str, &'a str), &'a Value> {
+    let mut written = BTreeMap::new();
+    for image in images {
+        keys.counted.imaged += 1;
+        if let storage::push::Image::Value {
+            table,
+            row_id,
+            value,
+            ..
+        } = image
+            && readers.contains_key(table)
+        {
+            written.insert((table.as_str(), row_id.as_str()), value);
+        }
+    }
+    written
+}
+
 /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
 fn queued(
     tables: Tables<'_>,
@@ -2916,20 +2939,9 @@ fn queued(
             .iter()
             .map(|insert| (insert.table.as_str(), insert.local_id.as_str()))
             .collect();
+        let written = written(&push.after_images, readers, keys);
         for insert in &push.inserts {
-            if !readers.contains_key(&insert.table) {
-                continue;
-            }
-            let written = push.after_images.iter().find_map(|image| match image {
-                storage::push::Image::Value {
-                    table,
-                    row_id,
-                    value,
-                    ..
-                } if *table == insert.table && *row_id == insert.local_id => Some(value),
-                _ => None,
-            });
-            if let Some(doc) = written {
+            if let Some(doc) = written.get(&(insert.table.as_str(), insert.local_id.as_str())) {
                 owing(keys, &insert.table, &insert.local_id, doc, (false, seq))?;
             }
         }

@@ -22,6 +22,7 @@ mod frozen;
 pub(super) mod layouts;
 mod needed;
 mod ops;
+mod queued;
 mod unrootable;
 
 const TABLE: &str = "vaults";
@@ -938,7 +939,8 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     let unrooted = unrootable::run(&mut lines)?;
     let opened = rotations(&mut lines)?;
     let read = kept(&mut lines)?;
-    if needed::run(&mut lines)? && attacked && unrooted && opened && read {
+    let owed = queued::run(&mut lines)?;
+    if needed::run(&mut lines)? && attacked && unrooted && opened && read && owed {
         Ok(lines)
     } else {
         for line in &lines {

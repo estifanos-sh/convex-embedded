@@ -550,6 +550,12 @@ impl Bench {
         self.keys.owed.len()
     }
 
+    /// docs/spec/sync/sealer.yaml, Owes, Counted
+    #[must_use]
+    pub const fn imaged(&self) -> u64 {
+        self.keys.counted.imaged
+    }
+
     /// docs/spec/sync/sealer.yaml, Counted
     pub fn queued(
         &mut self,

@@ -239,7 +239,7 @@ Counted:
   rule: >-
     The keys count the work an open and each act cost: entries verified, keys unwrapped, values
     opened and sealed, keys wrapped, pending deletes and account logs a turn looked at, owes looked
-    at, generations taken as the account's newest, lookups' visits, and entries re-appended or
+    at and the after-images their rebuild read, generations taken as the account's newest, lookups' visits, and entries re-appended or
     dropped by why; and the sealed values delivered unopened since the store opened, which the keys report
     (sync/keys.yaml, Observed). Built with the bench's `counters` feature alone, a harness handle
     (`kernel::Sealing`, which `bench-core scale sealer` drives) loads, extends, seals, opens and
