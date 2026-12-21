@@ -154,7 +154,15 @@ Snapshot:
 Intervals:
   rule: >-
     A view reads each op's own interval of a page, a range delete or a multi-op record a run of
-    intervals, never their hull, so a record's cost is what its ops touch.
+    intervals, never their hull, so a record's cost is what its ops touch. A correction, a record's
+    or a hosted run's row, diffs the whole value written over the value it read (fields/kinds.yaml, Diff)
+    and reads its changed runs the same way. A text's diff is one window, its prefix and suffix
+    trimmed, so it reads the chunks that window covers: for contiguous edits what they touch, for
+    two far edits in one write the text between them. A list reads each changed run of items with
+    its neighbours, the runs parted at the items that stand unchanged and once on each side, in
+    order, and joined where an item, by its `_id` or else its value, stands in two runs or between
+    them, so each run diffs as the window from the first to the last would; a tree reads each
+    sibling list's changed runs so, with the nodes they stand under.
   from: [principles.Cost, Settled]
 
 Paged:
@@ -821,9 +829,9 @@ Hosted:
     a mixed record's push does (Hold): to each collaborative field it wrote it folds, after the
     row's unfolded rows, a row under the deployment's writer at head compiled from what its handler
     read of the field (Reads, its writer the deployment's) to the whole value it wrote, as a
-    record's correction is, reading only the chunks the change between the two covers (Intervals),
-    and the field's head once for both the row and its fold, so its cost is what it touches and
-    never the field's history, and renders
+    record's correction is, reading only the chunks its changed runs cover (Intervals), and the
+    field's head once for both the row and its fold, so its cost is what it touches and never the
+    field's history, and renders
     the row, a write that does not fit the row throwing in the run as plain Convex's write of the
     row throws; it conflicts with a settle of the row as two plain writes of the row do. So the row
     already holds every hosted write committed before the run, as Convex's next mutation reads the

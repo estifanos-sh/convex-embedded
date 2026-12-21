@@ -634,7 +634,7 @@ export class System {
         return;
       }
       case "hosted":
-        return await this.#hosted(step.pick, step.at, step.stale);
+        return await this.#hosted(step.pick, step.at, step.stale, step.also);
       case "plain":
         return await this.#plain(step.pick, step.at);
       case "settle":
@@ -1243,7 +1243,7 @@ export class System {
 
   /** A server mutation's write of the field, the component's `hostedFields` as
    * `server/mutation.ts` calls it: its `S` read on a snapshot `stale` versions back. */
-  async #hosted(pick: number, at: number, stale: number): Promise<void> {
+  async #hosted(pick: number, at: number, stale: number, also?: number): Promise<void> {
     this.#change((model) => model.adopt());
     const before = this.#row;
     const viewed = await this.#store.read(this.#store.now, async (ctx) => {
@@ -1260,8 +1260,13 @@ export class System {
       await opened.all();
       return await opened.render();
     });
-    const view = viewed;
-    const { next, intent } = this.#tokens.write(this.history.kind, view, pick, at);
+    const first = this.#tokens.write(this.history.kind, viewed, pick, at);
+    const second =
+      also === undefined
+        ? undefined
+        : this.#tokens.write(this.history.kind, first.next, pick, also);
+    const next = second?.next ?? first.next;
+    const intents = second === undefined ? [first.intent] : [first.intent, second.intent];
     const version = Math.max(this.#born, this.#store.now - stale);
     this.#store.op = "hosted";
     const logged = await this.#store.write(
@@ -1276,7 +1281,7 @@ export class System {
           written: next,
         }),
     );
-    const resolved = this.#model.ids(intent);
+    const resolved = intents.map((intent) => this.#model.ids(intent));
     const owner: Hosted = {};
     const row =
       typeof logged === "string" && logged !== "unchanged" && logged !== "reset"
@@ -1284,7 +1289,9 @@ export class System {
         : undefined;
     if (row !== undefined) this.#hostings.set(row, owner);
     if (row !== undefined) this.#stood(this.#store.now);
-    this.#change((model) => model.apply(resolved), owner);
+    this.#change((model) => {
+      for (const intent of resolved) model.apply(intent);
+    }, owner);
     const folded: unknown = Reflect.get(Object(logged), "folded");
     const shown =
       Reflect.get(Object(folded), "kind") === "folded" &&
@@ -1318,7 +1325,7 @@ export class System {
       const rendered = Tokens.observe(this.history.kind, this.#row.value);
       this.#change((model) => model.base(rendered));
     }
-    this.#say(`hosted ${JSON.stringify(intent)} (read at v${version})`);
+    this.#say(`hosted ${JSON.stringify(intents)} (read at v${version})`);
   }
 
   async #plain(pick: number, at: number): Promise<void> {

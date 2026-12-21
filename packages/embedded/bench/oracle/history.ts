@@ -36,8 +36,15 @@ export type Step =
     }
   /** A device writes and pushes at once, its handler refusing the write (unauthorised). */
   | { readonly t: "refuse"; readonly d: number; readonly pick: number; readonly at: number }
-  /** A server mutation writes the field through the component's hosted path. */
-  | { readonly t: "hosted"; readonly pick: number; readonly at: number; readonly stale: number }
+  /** A server mutation writes the field through the component's hosted path, and at `also` a
+   * second edit of the same write, far from the first. */
+  | {
+      readonly t: "hosted";
+      readonly pick: number;
+      readonly at: number;
+      readonly stale: number;
+      readonly also?: number;
+    }
   /** A write the component never saw: the row moved plainly, adopted by the next reader. */
   | { readonly t: "plain"; readonly pick: number; readonly at: number }
   /** The settle: the field's log folded into its head until idle, the row taking its value. */
@@ -210,7 +217,13 @@ export class Histories {
           break;
         }
         case "hosted":
-          decoded.push({ t, pick: number("pick"), at: number("at"), stale: number("stale") });
+          decoded.push({
+            t,
+            pick: number("pick"),
+            at: number("at"),
+            stale: number("stale"),
+            ...(typeof Reflect.get(step, "also") === "number" ? { also: number("also") } : {}),
+          });
           break;
         case "plain":
           decoded.push({ t, pick: number("pick"), at: number("at") });
@@ -263,7 +276,7 @@ export class Histories {
       case "push":
         return `push d${step.d + 1} stale=${step.stale}${step.raced === undefined ? "" : ` raced by plain pick=${f(step.raced.pick)} at=${f(step.raced.at)}`}${step.ahead === true ? " runs of one" : ""}${step.with === undefined ? "" : ` with d${step.with + 1} beside`}`;
       case "hosted":
-        return `hosted pick=${f(step.pick)} at=${f(step.at)} stale=${step.stale}`;
+        return `hosted pick=${f(step.pick)} at=${f(step.at)} stale=${step.stale}${step.also === undefined ? "" : ` also=${f(step.also)}`}`;
       case "plain":
         return `plain pick=${f(step.pick)} at=${f(step.at)}`;
       case "settle":

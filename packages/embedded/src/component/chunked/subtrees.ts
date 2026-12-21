@@ -7,7 +7,9 @@ import { ItemId } from "../../sequence/chunk/items";
 import { Flat } from "../../sequence/flat";
 import type { Vertex } from "../../sequence/chunk/tree";
 import { equalValues, valueObject } from "../../sequence/values";
+import { Runs } from "./runs";
 import type { Diff } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Intervals } from "../../../../../docs/spec/fields/log.yaml";
 
 interface Was {
   readonly id: string;
@@ -98,24 +100,20 @@ export class Subtrees {
     if (node.id !== undefined) this.#viewed.add(node.id.text);
   }
 
+  /** {@link Intervals} */
   #stretch(olds: readonly string[], parent: Now | undefined, nows: readonly Now[]): void {
-    const same = (was: string | undefined, now: Now | undefined): boolean =>
-      was !== undefined && now?.id?.text === was;
-    let prefix = 0;
-    while (prefix < olds.length && prefix < nows.length && same(olds[prefix], nows[prefix]))
-      prefix += 1;
-    if (prefix === olds.length && prefix === nows.length) return;
-    let suffix = 0;
-    while (
-      suffix < Math.min(olds.length, nows.length) - prefix &&
-      same(olds[olds.length - 1 - suffix], nows[nows.length - 1 - suffix])
-    )
-      suffix += 1;
-    const from = Math.max(0, prefix - 1);
-    for (const id of olds.slice(from, Math.min(olds.length, olds.length - suffix + 1)))
-      this.#viewed.add(id);
-    for (const node of nows.slice(from, Math.min(nows.length, nows.length - suffix + 1)))
-      this.#take(node);
+    const keys = nows.map((node) => node.id?.text);
+    const runs = new Runs(
+      olds.length,
+      keys.length,
+      (at, to) => keys[to] !== undefined && keys[to] === olds[at],
+    ).changed(olds, keys);
+    if (runs.length === 0) return;
+    for (const run of runs) {
+      for (const id of olds.slice(Math.max(0, run.old[0] - 1), run.old[1] + 1))
+        this.#viewed.add(id);
+      for (const node of nows.slice(Math.max(0, run.now[0] - 1), run.now[1] + 1)) this.#take(node);
+    }
     if (parent !== undefined) this.#take(parent);
   }
 

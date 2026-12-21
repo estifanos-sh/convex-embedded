@@ -31,7 +31,7 @@ import { type Span, Text } from "../../sequence/chunk/text";
 import { textSeg } from "../../sequence/chunk/seg";
 import type { Tie } from "../../sequence/chunk/tie";
 import { type Kind, emptyValue, fieldKind, unnamedValue } from "../../sequence/schema";
-import { Values, equalValues, valueItems, valueObject } from "../../sequence/values";
+import { Values, equalValues, valueField, valueItems, valueObject } from "../../sequence/values";
 import { Writer } from "../../sequence/writer";
 import type { Kept, Moved } from "./applied";
 import { Asks, type Asked } from "./asks";
@@ -43,6 +43,7 @@ import { Parts } from "./parts";
 import { type Nested, State } from "./state";
 import { type Fields, type Reads, housed, stored } from "./store";
 import { writerTie } from "./records";
+import { type Hunk, Runs } from "./runs";
 import { Snapshot } from "./snapshot";
 import { Subtrees } from "./subtrees";
 import { FIRST, UNFOLDED, digest, reseeded } from "./version";
@@ -54,6 +55,7 @@ import type {
   Bounded,
   Hold,
   Hosted,
+  Intervals,
   Named,
   Parted,
   Raw,
@@ -165,6 +167,13 @@ export interface First {
 }
 
 /** {@link Composed} */
+/** {@link Intervals} */
+interface Window {
+  readonly entries: readonly { readonly inc: Inc; readonly at: number }[];
+  readonly past: number;
+  readonly hunks: readonly Hunk[];
+}
+
 interface Items {
   news: [ItemId, Value][];
   written: readonly Value[];
@@ -1250,43 +1259,70 @@ export class Field {
     if (equalValues(old, now)) return [];
     if (container.content === "list") items.written = valueItems(now);
     const units = Field.#units(container.content, old, now);
-    let prefix = 0;
-    while (prefix < units.old && prefix < units.now && units.same(prefix, prefix)) prefix += 1;
-    let suffix = 0;
-    while (
-      suffix < Math.min(units.old, units.now) - prefix &&
-      units.same(units.old - 1 - suffix, units.now - 1 - suffix)
-    )
-      suffix += 1;
-    const covering = this.#covering(part, Math.max(0, prefix - 1), units.old - suffix + 1);
+    const runs = new Runs(units.old, units.now, units.same);
+    const hunks =
+      Array.isArray(old) && Array.isArray(now)
+        ? runs.changed(old.map(Field.#keyOf), now.map(Field.#keyOf))
+        : [runs.hull];
+    const windows: Window[] = [];
+    for (const hunk of hunks) {
+      const covering = this.#covering(part, Math.max(0, hunk.old[0] - 1), hunk.old[1] + 1);
+      const last = windows[windows.length - 1];
+      const first = covering.entries[0];
+      if (last !== undefined && first !== undefined && first.at <= (last.entries.at(-1)?.at ?? -1))
+        windows[windows.length - 1] = {
+          entries: [
+            ...last.entries,
+            ...covering.entries.filter((entry) => entry.at > (last.entries.at(-1)?.at ?? -1)),
+          ],
+          past: covering.past,
+          hunks: [...last.hunks, hunk],
+        };
+      else windows.push({ entries: covering.entries, past: covering.past, hunks: [hunk] });
+    }
     const wanted = new Map<Inc, Payload>();
-    for (const entry of covering.entries)
-      if (!container.holds(entry.inc, "chunk")) wanted.set(entry.inc, "chunk");
+    for (const window of windows)
+      for (const entry of window.entries)
+        if (!container.holds(entry.inc, "chunk")) wanted.set(entry.inc, "chunk");
     await this.#read(part, wanted);
-    const chunks = covering.entries.map((entry) => part.fold.chunk(entry.inc));
-    const first = covering.entries[0];
-    const start = first?.at ?? covering.past;
-    let end = covering.past;
-    const last = covering.entries[covering.entries.length - 1];
-    if (last !== undefined) end = last.at + part.fold.chunk(last.inc).text.chars;
-    const view = {
-      router: part.fold.router,
-      maps: part.fold.maps,
-      chunks,
-      ids: [],
-      slots: [],
-      values: part.container.named(chunks),
-    };
-    return Fold.ops(
-      kind,
-      view,
-      units.part(start, units.now - (units.old - end)),
-      author,
-      tie,
-      counter,
-      false,
-      items.news,
-    );
+    const ops: Op[] = [];
+    for (const window of windows) {
+      const chunks = window.entries.map((entry) => part.fold.chunk(entry.inc));
+      const start = window.entries[0]?.at ?? window.past;
+      let end = window.past;
+      const last = window.entries[window.entries.length - 1];
+      if (last !== undefined) end = last.at + part.fold.chunk(last.inc).text.chars;
+      const [first] = window.hunks;
+      const final = window.hunks[window.hunks.length - 1];
+      if (first === undefined || final === undefined) continue;
+      const view = {
+        router: part.fold.router,
+        maps: part.fold.maps,
+        chunks,
+        ids: [],
+        slots: [],
+        values: part.container.named(chunks),
+      };
+      ops.push(
+        ...Fold.ops(
+          kind,
+          view,
+          units.part(start + first.now[0] - first.old[0], end + final.now[1] - final.old[1]),
+          author,
+          tie,
+          counter,
+          false,
+          items.news,
+        ),
+      );
+    }
+    return ops;
+  }
+
+  /** {@link Intervals} */
+  static #keyOf(this: void, value: Value): string {
+    const id = valueField(value, "_id");
+    return typeof id === "string" ? `$${id}` : Values.encode(value).join(",");
   }
 
   static #units(
