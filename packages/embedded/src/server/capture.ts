@@ -319,7 +319,7 @@ export class Capture implements HostedWriter {
       return await this.turn.after(() => this.writer().insert(table, handed));
     ensureReplicatedTable(this.installation.tableNames, table);
     const declared = this.installation.mergeFields.get(table);
-    const value = Capture.#unversioned(owned(handed));
+    const value = Capture.#bare(owned(handed));
     if (declared !== undefined)
       for (const field of declared.keys()) {
         const held = fieldValue(value, field);
@@ -1362,10 +1362,7 @@ export class Capture implements HostedWriter {
     const roomed = this.installation.roomed(table);
     const declared = this.installation.mergeFields.get(table);
     if (declared === undefined && this.writes === undefined && this.reads === undefined)
-      return values.map((value) => {
-        const held = queried ? value : Value.clone(value);
-        return Object.hasOwn(held, EMBEDDED) ? Capture.#unversioned({ ...held }) : held;
-      });
+      return values.map((value) => Capture.#bare(queried ? value : Value.clone(value)));
     const out: GenericDocument[] = [];
     const mergeFields = declared === undefined ? [] : [...declared.keys()];
     const viewed =
@@ -1375,8 +1372,7 @@ export class Capture implements HostedWriter {
     for (const value of values) {
       const rowId = typeof value._id === "string" ? value._id : "";
       this.lineages.learn(table, rowId);
-      const row: GenericDocument =
-        declared === undefined && !Object.hasOwn(value, EMBEDDED) ? value : { ...value };
+      const row: GenericDocument = declared === undefined ? value : { ...value };
       if (declared !== undefined) {
         const key = memberKey(table, rowId);
         this.#miss(table, rowId, key);
@@ -1400,17 +1396,17 @@ export class Capture implements HostedWriter {
           this.#snapshot.delete(key);
         }
         this.#read.add(key);
-        const handed = Capture.#unversioned(Value.clone(row));
+        const handed = Value.clone(Capture.#bare(row));
         out.push(roomed ? this.#watch(table, rowId, handed, met) : handed);
         continue;
       }
       const embedded = Embedded.decode(row);
-      Capture.#unversioned(row);
+      const fields = Capture.#bare(row);
       const captured: QueryRow = {
         table,
         rowId,
-        fields: row,
-        mergeFields: mergeFields.filter((field) => Veiled.decode(row[field]) === undefined),
+        fields,
+        mergeFields: mergeFields.filter((field) => Veiled.decode(fields[field]) === undefined),
       };
       const versions = embedded.shown;
       if (versions !== undefined) captured.embedded = versions;
@@ -1418,21 +1414,22 @@ export class Capture implements HostedWriter {
       Object.assign(captured, Embedded.inline(embedded));
       this.#members.set(rowId, captured);
       /** {@link Owned} */
-      out.push(this.#tracked(rowId, declared, Value.clone(row)));
+      out.push(this.#tracked(rowId, declared, Value.clone(fields)));
     }
     return out;
+  }
+
+  /** {@link Versioned} */
+  static #bare(this: void, row: GenericDocument): GenericDocument {
+    if (!Object.hasOwn(row, EMBEDDED)) return row;
+    const { [EMBEDDED]: _held, ...rest } = row;
+    return rest;
   }
 
   /** {@link Versioned} */
   static #entries(this: void, row: GenericDocument): { entries?: Record<string, unknown> } {
     const entries = Embedded.decode(row).shown;
     return entries === undefined ? {} : { entries };
-  }
-
-  /** {@link Versioned} */
-  static #unversioned(this: void, row: GenericDocument): GenericDocument {
-    Reflect.deleteProperty(row, EMBEDDED);
-    return row;
   }
 
   add(rows: QueryRow[]): void {
@@ -1589,7 +1586,7 @@ export class Capture implements HostedWriter {
     const changes = [];
     for (const { table, id, inserted } of this.ledger.rows()) {
       const known = this.#inserted.get(id) ?? (await this.known(table, id));
-      const current = known === null ? null : this.#unstood(table, id, known);
+      const current = known === null ? null : Capture.#bare(this.#unstood(table, id, known));
       if (
         current === null
           ? inserted
