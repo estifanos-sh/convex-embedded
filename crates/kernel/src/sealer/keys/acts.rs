@@ -911,14 +911,10 @@ impl Keys {
             .links
             .keys()
             .map(|(name, invite)| {
-                let ring = &self.audiences.get(name)?.ring;
-                let admitted = ring.log.as_ref().is_some_and(|log| match ring.name() {
-                    Some(seal::layout::Name::Row { keyed: false, .. }) => {
-                        log.admitted_while(&own, invite)
-                    }
-                    _ => log.admitted_invite(&own) == Some(invite),
-                });
-                Some((ring.root()?, admitted))
+                Some((
+                    self.audiences.get(name)?.ring.root()?,
+                    self.admitted(name, invite),
+                ))
             })
             .collect();
         let mut paid = Vec::new();

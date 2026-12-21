@@ -775,7 +775,7 @@ impl Keys {
         let dropped: Vec<((String, String), Digest)> = self
             .links
             .iter()
-            .filter(|((name, _), link)| link.token == token && !self.admitted(name))
+            .filter(|((name, invite), link)| link.token == token && !self.admitted(name, invite))
             .map(|(key, _)| key.clone())
             .collect();
         for key in dropped {
@@ -785,14 +785,17 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Invited, Trusted
-    pub(super) fn admitted(&self, name: &(String, String)) -> bool {
+    pub(super) fn admitted(&self, name: &(String, String), invite: &Digest) -> bool {
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
             return false;
         };
-        self.audiences
-            .get(name)
-            .and_then(|audience| audience.ring.log.as_ref().zip(audience.ring.name()))
-            .is_some_and(|(log, named)| log.rooted(named, &own).is_ok())
+        let Some(ring) = self.audiences.get(name).map(|audience| &audience.ring) else {
+            return false;
+        };
+        ring.log.as_ref().is_some_and(|log| match ring.name() {
+            Some(seal::layout::Name::Row { keyed: false, .. }) => log.admitted_while(&own, invite),
+            _ => log.admitted_invite(&own) == Some(invite),
+        })
     }
 
     /// docs/spec/sync/keys.yaml, Trusted
@@ -910,7 +913,7 @@ impl Keys {
             .entering
             .get(token)
             .and_then(Join::named)
-            .is_some_and(|(name, _)| self.admitted(name));
+            .is_some_and(|(name, invite)| self.admitted(name, &invite));
         let Some(entering) = self.entering.get_mut(token) else {
             return false;
         };
@@ -1036,7 +1039,7 @@ impl Keys {
                         .get(&token)
                         .and_then(Join::named)
                         .map(|(name, invite)| (name.clone(), invite))
-                        && self.admitted(&name)
+                        && self.admitted(&name, &invite)
                         && self.links.contains_key(&(name, invite))
                     {
                         continue;

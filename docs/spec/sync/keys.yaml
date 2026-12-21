@@ -104,8 +104,8 @@ Trusted:
     admission until its account log orders it, a later void of the invite included, and owes none
     for a join refused or voided before it; one the log refuses on a tip stays unsigned until the
     tip moves, its typed refusal answering a `keys.unlock` that waits on it (Unlock;
-    principles.Explicit); a join the deployment refuses or voids before its audience admits the
-    account drops its link pin, and one it admitted keeps it until its `Joined` is ordered. A
+    principles.Explicit); a join ends dropping its link pin unless its audience admits the account
+    under that join's own `Invite` as above, which keeps it until its `Joined` is ordered. A
     device holds its link pins by audience root and invite, so a trust check reads one audience's
     pins at a logarithmic cost however many audiences the device joined (principles.Cost);
     or via, from an `Add{member, via}` signed by a device of a root it pins, in an audience it
