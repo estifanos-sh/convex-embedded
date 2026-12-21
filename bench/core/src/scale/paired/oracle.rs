@@ -90,10 +90,10 @@ const DEVICES: usize = 3;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 52 kinds, `reauth` as either account and `rewind` and `withhold` of
+/// One step. Per device: 54 kinds, `reauth` as either account and `rewind` and `withhold` of
 /// either kind, but none of an account's own (`space`, `role`, `invite`, `join`, `leave`, `expel`,
 /// `intrude`) on Alice's second; Alice's `sample` and her sample comment's `react`, `quiet`,
-/// `gather`, `elapse` and `launch`: 164 actions.
+/// `gather`, `elapse` and `launch`: 170 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -384,6 +384,18 @@ pub(super) enum Act {
     Corrupt {
         at: usize,
     },
+    /// Device `at`'s cached token runs past its lifetime and its provider hands it over unforced,
+    /// as a sign-in refresh hands a cached token: the deployment refuses it (`AuthError`) and the
+    /// core's forced refetch renews it (docs/spec/sync/auth/switch.yaml, Refreshed).
+    Expire {
+        at: usize,
+    },
+    /// Device `at`'s account signs out with its writes still unpushed, the world settles, and it
+    /// signs in again: its partition's writes wait unpushed while it is out and land once it is
+    /// back (docs/spec/sync/auth/partitions.yaml, Answered, Unpushed; switch.yaml, Refused).
+    Signout {
+        at: usize,
+    },
     /// `page` pinned or unpinned from its open view (`local/pins:toggle`): a row of a local table,
     /// which only device `at`'s store holds (docs/spec/runtime/local.yaml, Device).
     Pin {
@@ -411,7 +423,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 57;
+    pub(super) const KINDS: usize = 59;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -473,6 +485,8 @@ impl Act {
             Self::Start { .. } => 54,
             Self::Corrupt { .. } => 55,
             Self::Pin { .. } => 56,
+            Self::Expire { .. } => 57,
+            Self::Signout { .. } => 58,
         }
     }
 }
@@ -2271,6 +2285,8 @@ impl Rooms {
             Act::Relaunch { at } => Some((at, "relaunch")),
             Act::Empty { at } => Some((at, "emptied")),
             Act::Corrupt { at } => Some((at, "corrupt")),
+            Act::Expire { at } => Some((at, "expired")),
+            Act::Signout { at } => Some((at, "signout")),
             Act::Backup { at } => Some((at, "backup")),
             Act::Rewind { at, .. } => Some((at, "rewound")),
             Act::Crash { at } => Some((at, "crash")),
@@ -2749,8 +2765,9 @@ impl Rooms {
                     .get(if other { self.co(at) } else { at })
                     .ok_or("no such device")?
                     .user;
+                let held = &self.world.peers.get(at).ok_or("no such device")?.token;
+                let moved = self.world.renewed(held) != super::token(user);
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
-                let moved = peer.token != super::token(user);
                 peer.token = super::token(user);
                 let call = peer.driven.next_call();
                 let provider = peer.provider;
@@ -2764,6 +2781,43 @@ impl Rooms {
                 // rows and revisions are its own; one to the account already signed in moves none.
                 if moved {
                     self.forget(at);
+                }
+            }
+            Act::Expire { at } => {
+                let users: Vec<&'static str> =
+                    self.world.peers.iter().map(|peer| peer.user).collect();
+                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                let Some(user) = users
+                    .into_iter()
+                    .find(|user| super::token(user) == peer.token)
+                else {
+                    return Ok(());
+                };
+                peer.token = super::expired(user);
+                let call = peer.driven.next_call();
+                let provider = peer.provider;
+                peer.driven.drive(vec![CoreInput::Auth {
+                    call,
+                    provider,
+                    source: true,
+                    fresh: true,
+                }])?;
+            }
+            Act::Signout { at } => {
+                for source in [false, true] {
+                    let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                    let call = peer.driven.next_call();
+                    let provider = peer.provider;
+                    peer.driven.drive(vec![CoreInput::Auth {
+                        call,
+                        provider,
+                        source,
+                        fresh: true,
+                    }])?;
+                    if !source {
+                        self.world.settle()?;
+                        self.collect()?;
+                    }
                 }
             }
             Act::Serve { at } => self.serve(at)?,
@@ -3522,6 +3576,8 @@ impl Rooms {
             choices.push((Act::Idle { at }, 1));
         }
         choices.push((Act::Corrupt { at }, 1));
+        choices.push((Act::Expire { at }, 1));
+        choices.push((Act::Signout { at }, 1));
         choices
     }
 
@@ -4195,11 +4251,7 @@ impl Rooms {
     fn deployed(&mut self, at: usize, name: &str, args: &Value) -> Result<Option<Value>, String> {
         let token = self
             .world
-            .peers
-            .get(at)
-            .ok_or("no such device")?
-            .token
-            .clone();
+            .renewed(&self.world.peers.get(at).ok_or("no such device")?.token);
         let args: serde_json::Value =
             serde_json::from_str(&storage::json::text(args)).map_err(|error| error.to_string())?;
         let frame = serde_json::json!({
@@ -4299,7 +4351,7 @@ impl Rooms {
         self.world
             .peers
             .get(at)
-            .is_some_and(|peer| peer.token == super::token(peer.user))
+            .is_some_and(|peer| self.world.renewed(&peer.token) == super::token(peer.user))
     }
 
     /// Whether device `at` is its account's first device, the one whose screens share its spaces

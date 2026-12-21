@@ -866,6 +866,17 @@ class Socket {
       payload === undefined ? null : JSON.parse(Buffer.from(payload, "base64url").toString());
     const issuer: unknown = Reflect.get(Object(claims), "iss");
     const subject: unknown = Reflect.get(Object(claims), "sub");
+    const expires: unknown = Reflect.get(Object(claims), "exp");
+    // Convex's sync worker refuses a token past its `exp`, the session's identity unmoved.
+    if (typeof expires === "number" && expires * 1000 <= this.#registry.clock)
+      return [
+        JSON.stringify({
+          type: "AuthError",
+          error: "Could not verify token claim: the token has expired",
+          baseVersion: frame.baseVersion,
+          authUpdateAttempted: true,
+        }),
+      ];
     const from = this.#session.identity;
     this.#session.identity = from + 1;
     this.#session.user =

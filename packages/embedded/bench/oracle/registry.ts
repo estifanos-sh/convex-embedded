@@ -122,6 +122,11 @@ export class Registry {
    * job scheduled past it waits (Principle 3: a wake at the next deadline). */
   #now = 0;
 
+  /** The deployment's clock in milliseconds from its start. */
+  get clock(): number {
+    return this.#now;
+  }
+
   /** The caller's identity every function run from here on reads, `null` signed out; a scheduled
    * job reads none, as Convex runs it with no auth. */
   identity: UserIdentity | null = null;

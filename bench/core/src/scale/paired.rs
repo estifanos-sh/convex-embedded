@@ -36,9 +36,21 @@ pub(super) fn token(user: &str) -> String {
     signed(ISSUER, &format!("session-{user}"))
 }
 
+/// [`token`] past its lifetime, its `exp` the deployment's start, which the deployment refuses
+/// (`AuthError`) and a forced refetch replaces with [`token`] (docs/spec/sync/auth/switch.yaml,
+/// Refreshed).
+pub(super) fn expired(user: &str) -> String {
+    let payload = format!(r#"{{"iss":"{ISSUER}","sub":"session-{user}","exp":0}}"#);
+    jwt(&payload)
+}
+
 /// An access token of `subject` from `issuer`, as the socket's deployment reads it.
 fn signed(issuer: &str, subject: &str) -> String {
-    let payload = base64(format!(r#"{{"iss":"{issuer}","sub":"{subject}"}}"#).as_bytes())
+    jwt(&format!(r#"{{"iss":"{issuer}","sub":"{subject}"}}"#))
+}
+
+fn jwt(claims: &str) -> String {
+    let payload = base64(claims.as_bytes())
         .replace('+', "-")
         .replace('/', "_");
     format!("e30.{}.c2ln", payload.trim_end_matches('='))
@@ -345,6 +357,16 @@ impl World {
         Err(format!("the world never quieted in {rounds} rounds"))
     }
 
+    /// The token of the account `held` names that the deployment takes: [`token`] of it where
+    /// `held` ran past its lifetime ([`expired`]), else `held`.
+    pub(super) fn renewed(&self, held: &str) -> String {
+        self.peers
+            .iter()
+            .map(|peer| peer.user)
+            .find(|user| expired(user) == held)
+            .map_or_else(|| held.to_owned(), token)
+    }
+
     /// Each device's clock moved to the wake it asked for and run (docs/spec/runtime/kernel.yaml,
     /// Woken; Principle 3), except where the deployment settles the wait itself: its heartbeat
     /// keeps a socket it holds from falling silent, so a wake a minute or more past the frame the
@@ -398,6 +420,10 @@ impl World {
             .iter()
             .map(|peer| (peer.key, peer.endpoint))
             .collect();
+        let renewed = self
+            .peers
+            .get(at)
+            .map_or_else(String::new, |peer| self.renewed(&peer.token));
         let Some(peer) = self.peers.get_mut(at) else {
             return Ok(false);
         };
@@ -438,7 +464,6 @@ impl World {
                 }
             }
         }
-        let token = peer.token.clone();
         for effect in peer
             .driven
             .heard
@@ -446,11 +471,21 @@ impl World {
             .map_or_else(Vec::new, std::mem::take)
         {
             match effect {
-                CoreEffect::Auth { op, .. } => inputs.push(CoreInput::Token {
+                CoreEffect::Auth {
                     op,
-                    token: Some(token.clone()),
-                    failure: None,
-                }),
+                    force_refresh_token,
+                    ..
+                } => {
+                    // A forced fetch renews a token past its lifetime, as a provider's refresh does.
+                    if force_refresh_token {
+                        peer.token.clone_from(&renewed);
+                    }
+                    inputs.push(CoreInput::Token {
+                        op,
+                        token: Some(peer.token.clone()),
+                        failure: None,
+                    });
+                }
                 CoreEffect::Close { socket } => {
                     if peer.socket == Some(socket) {
                         peer.socket = None;
