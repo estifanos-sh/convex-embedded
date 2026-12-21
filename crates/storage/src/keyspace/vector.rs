@@ -380,13 +380,12 @@ fn wide(query: &[i8], code: &[u8]) -> i32 {
 }
 
 /// docs/spec/search/vector.yaml, Bound
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn detected() -> bool {
     #[cfg(target_arch = "aarch64")]
     return std::arch::is_aarch64_feature_detected!("dotprod");
     #[cfg(target_arch = "x86_64")]
     return std::arch::is_x86_feature_detected!("avx2");
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-    false
 }
 
 /// docs/spec/search/vector.yaml, Bound

@@ -295,9 +295,12 @@ impl lsm::Journal for Journal {
     }
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a driver holds one Open, Begun for the length of every transaction"
+#[cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::large_enum_variant,
+        reason = "a driver holds one Open, Begun for the length of every transaction"
+    )
 )]
 pub enum Open {
     Idle {
