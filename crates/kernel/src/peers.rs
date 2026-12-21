@@ -9,7 +9,7 @@ use binding::{CoreEffect, CoreInput, HostFailure, PeersMember, PeersReport};
 use remote::Card;
 use remote::link::room::Moved;
 use storage::{EmbeddedStore, Owed, StorageError};
-use value::{Backoff, Time};
+use value::{Backoff, Mono, Time};
 
 use crate::client::Client;
 use crate::outbox::Outbox;
@@ -39,7 +39,7 @@ enum Endpoint {
     /// docs/spec/runtime/kernel.yaml, Listened
     Failed {
         home: Option<String>,
-        at: f64,
+        at: Mono,
     },
 }
 
@@ -138,7 +138,7 @@ impl Peers {
                 clippy::cast_precision_loss,
                 reason = "a wait of at most Clocks::LONGEST_MS milliseconds"
             )]
-            at: now.mono_ms() + self.listens.wait(draw).as_millis() as f64,
+            at: Mono(now.mono_ms() + self.listens.wait(draw).as_millis() as f64),
         };
         if open {
             self.rooms.reach();
@@ -191,7 +191,7 @@ impl Peers {
     }
 
     /// docs/spec/runtime/kernel.yaml, Listened
-    pub(crate) fn wake(&self) -> Option<f64> {
+    pub(crate) fn wake(&self) -> Option<Mono> {
         match self.endpoint {
             Endpoint::Failed { at, .. } => Some(at),
             _ => None,
@@ -431,7 +431,7 @@ impl Peers {
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
         let listen = slot.listed().is_some();
-        if matches!(self.endpoint, Endpoint::Failed { at, .. } if at <= now.mono_ms()) {
+        if matches!(self.endpoint, Endpoint::Failed { at, .. } if at.0 <= now.mono_ms()) {
             self.endpoint = Endpoint::Closed;
         }
         let stands = match &self.endpoint {

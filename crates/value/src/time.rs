@@ -58,3 +58,33 @@ impl Time {
         self.mono_ms as u64
     }
 }
+
+/// docs/spec/runtime/kernel.yaml, Woken
+#[derive(Clone, Copy, Debug)]
+pub struct Mono(pub f64);
+
+impl Mono {
+    /// docs/spec/runtime/kernel.yaml, Woken
+    #[must_use]
+    pub fn min(self, other: Self) -> Self {
+        if other.0 < self.0 { other } else { self }
+    }
+}
+
+/// docs/spec/runtime/kernel.yaml, Woken
+#[derive(Clone, Copy, Debug)]
+pub struct Wall(pub f64);
+
+impl Wall {
+    /// docs/spec/runtime/kernel.yaml, Woken
+    #[must_use]
+    pub fn on(self, now: Time) -> Mono {
+        Mono(now.mono_ms + (self.0 - now.wall_ms).max(0.0))
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Woken
+    #[must_use]
+    pub fn min(self, other: Self) -> Self {
+        if other.0 < self.0 { other } else { self }
+    }
+}

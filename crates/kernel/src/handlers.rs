@@ -72,7 +72,7 @@ use storage::{
     EmbeddedStore, JobCompletion, MutationStatus, RowChangeOp, RunEffects, RunFinish, RunPush,
     RunRoom, RunStart, RunWrite, ScheduledFunctionKind, StorageError,
 };
-use value::{Entropy, Hex, Limits, Object, Time, Value};
+use value::{Entropy, Hex, Limits, Object, Time, Value, Wall};
 
 use crate::files::Urls;
 
@@ -861,8 +861,8 @@ impl Handlers {
     }
 
     /// docs/spec/runtime/kernel.yaml, Woken
-    pub(crate) fn wake(&self) -> Option<f64> {
-        self.sleeping.wake()
+    pub(crate) fn wake(&self) -> Option<Wall> {
+        self.sleeping.wake().map(Wall)
     }
 
     /// docs/spec/runtime/kernel.yaml, Trimmed

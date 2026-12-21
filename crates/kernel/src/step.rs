@@ -762,7 +762,7 @@ impl Core {
                         .handlers
                         .as_ref()
                         .and_then(Handlers::wake)
-                        .map(|at| scheduled(now, at)),
+                        .map(|at| scheduled(at.on(now))),
                 }
             }
             Decided::Landed(step) => step,

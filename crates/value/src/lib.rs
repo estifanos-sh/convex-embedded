@@ -54,7 +54,7 @@ pub use shape::{Fields, Shape};
 pub use shared::Shared;
 pub use sip::Sip;
 pub use tag::Tag;
-pub use time::Time;
+pub use time::{Mono, Time, Wall};
 pub use validate::Validator;
 pub use value::{Names, Value};
 pub use writer::Writer;

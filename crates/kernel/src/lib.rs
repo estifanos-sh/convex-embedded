@@ -41,7 +41,7 @@ use binding::{CoreAnswer, CoreInput, Failure};
 use remote::{Cause, Operations, Wake};
 use std::collections::BTreeMap;
 use storage::{EmbeddedStore, StorageError};
-use value::Entropy;
+use value::{Entropy, Mono};
 
 pub use value::Time;
 
@@ -621,9 +621,9 @@ impl Core {
 }
 
 /// docs/spec/runtime/kernel.yaml, Woken
-fn scheduled(now: Time, at: f64) -> Wake {
+fn scheduled(at: Mono) -> Wake {
     Wake {
-        at: now.mono_ms() + (at - now.wall_ms()).max(0.0),
+        at: at.0,
         cause: Cause::Scheduled,
     }
 }

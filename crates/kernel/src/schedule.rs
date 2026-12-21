@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use binding::{CoreInput, Stand};
 use storage::{EmbeddedStore, Owed, ScheduledJob, StorageError};
-use value::Time;
+use value::{Time, Wall};
 
 use crate::broken::{Broken, Took};
 use crate::calls::Calls;
@@ -292,7 +292,7 @@ impl Schedule {
         now: Time,
         store: &EmbeddedStore,
         broken: &mut Broken,
-    ) -> Option<f64> {
+    ) -> Option<Wall> {
         let due = match (self.local, &self.leased) {
             (Some(local), Lease::Free(_)) => self.due(store, local, broken).at(),
             _ => None,
@@ -354,8 +354,8 @@ impl Next {
     clippy::cast_precision_loss,
     reason = "a due time is milliseconds since the epoch, far below 2^53"
 )]
-const fn precise(due: i64) -> f64 {
-    due as f64
+const fn precise(due: i64) -> Wall {
+    Wall(due as f64)
 }
 
 fn settle(

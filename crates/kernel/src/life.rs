@@ -3,7 +3,7 @@
 use crate::handlers::Handlers;
 use remote::{Cause, Wake};
 use storage::StorageError;
-use value::Time;
+use value::{Mono, Time, Wall};
 
 use super::{ClientState, Core, Phase, scheduled};
 
@@ -122,12 +122,15 @@ impl Core {
         let scheduled = [
             self.schedule.wake(now, &self.store, &mut self.broken),
             self.handlers.as_ref().and_then(Handlers::wake),
-            self.peers.wake(),
         ]
         .into_iter()
         .flatten()
-        .min_by(f64::total_cmp)
-        .map(|at| scheduled(now, at));
+        .reduce(Wall::min)
+        .map(|at| at.on(now))
+        .into_iter()
+        .chain(self.peers.wake())
+        .reduce(Mono::min)
+        .map(scheduled);
         let replication = match &self.client {
             ClientState::Active(client) => client.wake(),
             ClientState::Idle(_) => self.resumes().map(|at| Wake {
