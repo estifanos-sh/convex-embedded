@@ -3806,6 +3806,89 @@ fn watched(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
+/// The keyring subscriptions sent, the restarts kept and the reads answered again when a session
+/// holding `n` keyring reads authenticates in place and keeps the store's partition, and whether
+/// the restart came before every answer (docs/spec/sync/remote.yaml, Keyrings).
+fn rekeyed(dir: &Path, n: usize) -> Result<(usize, usize, usize, bool), String> {
+    let keyed = |frames: &[String]| {
+        frames
+            .iter()
+            .filter_map(|frame| serde_json::from_str::<serde_json::Value>(frame).ok())
+            .filter(|frame| frame["type"] == "ModifyQuerySet")
+            .flat_map(|frame| {
+                frame["modifications"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .filter(|add| add["type"] == "Add" && add["udfPath"] == "_embedded/keyrings:find")
+            .count()
+    };
+    let mut deployment = watching(dir, &format!("rekeyed-{n}"), 1, Some("unauthenticated"))?;
+    let reads = (0..n)
+        .map(|at| {
+            let mut args = Object::with_capacity(1);
+            args.insert("row", value::Value::String(at.to_string()));
+            let read = remote::KeyringRead {
+                path: "_embedded/keyrings:find".to_owned(),
+                args,
+            };
+            (format!("find:t:{at}"), read)
+        })
+        .collect();
+    deployment
+        .driver
+        .keyrings(value::Time::ZERO, reads, Vec::new(), false);
+    deployment.drain()?;
+    let taken = deployment
+        .driver
+        .keyring_answers()
+        .iter()
+        .filter(|answer| matches!(answer, remote::KeyringAnswer::Read { .. }))
+        .count();
+    if taken != n {
+        return Err(format!(
+            "{taken} of {n} keyring reads answered before the authentication"
+        ));
+    }
+    deployment.input(Input::Call {
+        call: 3,
+        command: Command::Authenticate { provider: None },
+    });
+    let mut subscribed = 0;
+    loop {
+        let frames = deployment.sent();
+        if frames.is_empty() {
+            break;
+        }
+        subscribed += keyed(&frames);
+        deployment.reply(&frames)?;
+    }
+    let identity = deployment
+        .identity
+        .ok_or("the session read no identity as it authenticated")?;
+    deployment.transition(deployment.version.0, &[(identity, signed_out())]);
+    loop {
+        let frames = deployment.sent();
+        if frames.is_empty() {
+            break;
+        }
+        subscribed += keyed(&frames);
+        deployment.reply(&frames)?;
+    }
+    let answers = deployment.driver.keyring_answers();
+    let restarts = answers
+        .iter()
+        .filter(|answer| matches!(answer, remote::KeyringAnswer::Restarted))
+        .count();
+    let read = answers
+        .iter()
+        .filter(|answer| matches!(answer, remote::KeyringAnswer::Read { .. }))
+        .count();
+    let first = matches!(answers.first(), Some(remote::KeyringAnswer::Restarted));
+    Ok((subscribed, restarts, read, first))
+}
+
 /// The gates of an in-place authentication: no held page taken up before the identity read
 /// answers, and every one once it keeps the store's partition.
 fn authenticated(dir: &Path, n: usize) -> Result<bool, String> {
@@ -3849,6 +3932,23 @@ fn authenticated(dir: &Path, n: usize) -> Result<bool, String> {
         as_i64(connects_m),
         "one each, the session kept",
         connects == 1 && connects_m == 1,
+    );
+    let (keyed, restarts, read, first) = rekeyed(dir, n)?;
+    let (keyed_m, restarts_m, read_m, first_m) = rekeyed(dir, 10 * n)?;
+    held &= report(
+        "authenticate: keyring reads subscribed again",
+        "subscriptions",
+        n,
+        as_i64(keyed),
+        as_i64(keyed_m),
+        "each held read once, answered again after one restart",
+        keyed == n
+            && keyed_m == 10 * n
+            && read == n
+            && read_m == 10 * n
+            && restarts + restarts_m == 2
+            && first
+            && first_m,
     );
     let (early, after) = ordered(dir)?;
     held &= report(

@@ -208,12 +208,13 @@ impl Keyrings {
         if self.socket.is_some() && self.socket != socket {
             self.restarted();
         }
-        self.socket = socket;
     }
 
     /// docs/spec/sync/remote.yaml, Keyrings; docs/spec/sync/sealer.yaml, Needed
     pub(crate) fn restarted(&mut self) {
-        self.socket = None;
+        if self.socket.take().is_none() {
+            return;
+        }
         for held in self.reads.values_mut() {
             self.gone.extend(held.id.take());
             held.taken = None;
@@ -243,6 +244,7 @@ impl Keyrings {
                 continue;
             }
             held.taken = stamp;
+            self.socket = session.socket();
             if let Some(answered) = session.base.latest_results().get(id) {
                 self.answers.push(KeyringAnswer::Read {
                     key: key.clone(),
