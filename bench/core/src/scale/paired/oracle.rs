@@ -559,6 +559,8 @@ enum Then {
 /// A page the history made, the id its call returned, and each device's view of it.
 struct Page {
     id: Value,
+    /// docs/spec/mutations/revisions.yaml, Archive
+    by: usize,
     /// The space it is in, and the device whose it is alone (a sample page, Alice's): the room's
     /// are both members'.
     space: Value,
@@ -749,6 +751,7 @@ impl Rooms {
         let first = super::spaced::within(&mut world.socket, "pages", "space", &space)?;
         let pages = vec![Page {
             id: first,
+            by: 0,
             space: space.clone(),
             alone: None,
             views: Default::default(),
@@ -1142,6 +1145,7 @@ impl Rooms {
                 }
                 self.pages.push(Page {
                     id: value,
+                    by: at,
                     space,
                     alone,
                     views: Default::default(),
@@ -3257,26 +3261,62 @@ impl Rooms {
         }
         // A device answers its own local ids, which the deployment's rows do not carry: the room's
         // untrashed pages are counted.
+        // docs/spec/mutations/revisions.yaml, Archive; docs/spec/mutations/online.yaml, Offline
         let room = super::spaced::json(&self.space);
-        let held = self
-            .world
-            .socket
-            .rows("pages")?
+        let rows = self.world.socket.rows("pages")?;
+        let rows: Vec<&serde_json::Value> = rows
             .iter()
             .filter(|row| {
                 Some(row["space"].clone()) == room
                     && row.get("trashedAt").is_none_or(serde_json::Value::is_null)
             })
-            .count();
+            .collect();
+        let held = rows.len();
+        let unheld: Vec<(usize, Value)> = self
+            .pages
+            .iter()
+            .filter(|made| made.alone.is_none() && made.bin == Bin::Out)
+            .filter(|made| {
+                let id = made.id.as_str();
+                !rows.iter().any(|row| {
+                    id.is_some()
+                        && (row["_id"].as_str() == id || row["embedded"]["lineage"].as_str() == id)
+                })
+            })
+            .map(|made| (made.by, made.id.clone()))
+            .collect();
+        let mut kept = 0;
+        for (by, id) in unheld {
+            let newest = self
+                .world
+                .call(by, CallKind::Query, "rev:newest", &object(&[("id", id)]));
+            if newest
+                .ok()
+                .as_ref()
+                .and_then(rejected)
+                .is_some_and(|code| code.starts_with("EMBEDDED_"))
+            {
+                kept += 1;
+            }
+        }
         let made = self
             .pages
             .iter()
             .filter(|made| made.alone.is_none() && made.bin == Bin::Out)
-            .count();
+            .count()
+            - kept;
         if held < made {
             self.failed.push((
                 "lost",
                 format!("the deployment holds {held} untrashed pages of the {made} made"),
+            ));
+        } else if held < made + self.orphaned {
+            self.failed.push((
+                "lost",
+                format!(
+                    "the deployment holds {held} untrashed pages of the {made} made and {} whose app went before they settled",
+                    self.orphaned
+                ),
             ));
         } else if held > made + self.orphaned {
             self.failed.push((
@@ -3878,6 +3918,7 @@ fn samples(socket: &mut Socket, space: &Value) -> Result<Vec<Sample>, String> {
         samples.push((
             Page {
                 id: Value::String(id.to_owned()),
+                by: 0,
                 space: Value::String(at.to_owned()),
                 alone: Some(0),
                 views: Default::default(),

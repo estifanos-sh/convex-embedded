@@ -1642,5 +1642,59 @@
     ],
     "owner": "waiting-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "a sealed keystroke that waits for the room's keys after a reconnect is laid in the outbox and survives the relaunch, waiting again until the keys load (docs/spec/storage/outbox.md, Parked; docs/spec/runtime/kernel.yaml, Loaded): held only in memory, the relaunch took it with no rejected revision"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+    "steps": [
+      {
+        "op": "space",
+        "at": 0
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "reconnect",
+        "at": 0
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "lost-rejected (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a page created while the room's keys load after a reconnect lands once its app relaunched (docs/spec/storage/outbox.md, Parked): a creation whose app went before it settled lands once or its device keeps it as a rejected revision with its code (Principle 5), never counted lost and excused"
+  },
+  {
+    "side": "oracle",
+    "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 0
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "lost-rejected (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a page created while an in-place sign-in waits for its provider's admission (docs/spec/runtime/kernel.yaml, Gated) is answered EMBEDDED_CLOSED at its app's relaunch and never runs: a gated mutation is laid in no outbox, for its stand names a provider the relaunch does not keep and no rule says which identity runs it after one (held for after the beta)"
   }
 ]
