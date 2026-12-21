@@ -28,13 +28,16 @@ enum Endpoint {
     Open {
         home: Option<String>,
         relay: Option<String>,
+        heard: Relay,
     },
     Fenced {
         relay: Option<String>,
+        heard: Relay,
     },
     Rehomed {
         relay: Option<String>,
         home: Option<String>,
+        heard: Relay,
     },
     /// docs/spec/runtime/kernel.yaml, Listened
     Failed {
@@ -47,10 +50,20 @@ impl Endpoint {
     /// docs/spec/runtime/kernel.yaml, Listened
     fn reach(&self) -> Reach<'_> {
         match self {
-            Self::Open { relay, .. } | Self::Fenced { relay } | Self::Rehomed { relay, .. } => {
+            Self::Open { relay, .. } | Self::Fenced { relay, .. } | Self::Rehomed { relay, .. } => {
                 Reach::Open(relay.as_deref())
             }
             Self::Closed | Self::Asked { .. } | Self::Failed { .. } => Reach::Closed,
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Listened
+    const fn heard(&self) -> Option<&Relay> {
+        match self {
+            Self::Open { heard, .. } | Self::Fenced { heard, .. } | Self::Rehomed { heard, .. } => {
+                Some(heard)
+            }
+            Self::Closed | Self::Asked { .. } | Self::Failed { .. } => None,
         }
     }
 }
@@ -75,7 +88,6 @@ pub(crate) struct Peers {
     listens: Backoff,
     /// docs/spec/runtime/kernel.yaml, Listened
     stale: bool,
-    heard: Relay,
     /// docs/spec/sync/peers.yaml, Room
     pub(crate) rooms: Rooms,
     seated: Option<([u8; 32], u64)>,
@@ -146,20 +158,31 @@ impl Peers {
             // docs/spec/sync/peers.yaml, Connection
             self.rooms.closed();
         }
-        self.heard = Relay::Unheard;
         self.endpoint = match (std::mem::take(&mut self.endpoint), open) {
             (
                 Endpoint::Asked { home }
                 | Endpoint::Open { home, .. }
                 | Endpoint::Failed { home, .. },
                 true,
-            ) => Endpoint::Open { home, relay },
+            ) => Endpoint::Open {
+                home,
+                relay,
+                heard: Relay::Unheard,
+            },
             (Endpoint::Closed, true) => Endpoint::Open {
                 home: relay.clone(),
                 relay,
+                heard: Relay::Unheard,
             },
-            (Endpoint::Fenced { .. }, true) => Endpoint::Fenced { relay },
-            (Endpoint::Rehomed { home, .. }, true) => Endpoint::Rehomed { relay, home },
+            (Endpoint::Fenced { .. }, true) => Endpoint::Fenced {
+                relay,
+                heard: Relay::Unheard,
+            },
+            (Endpoint::Rehomed { home, .. }, true) => Endpoint::Rehomed {
+                relay,
+                home,
+                heard: Relay::Unheard,
+            },
             (Endpoint::Rehomed { home, .. }, false) => Endpoint::Asked { home },
             (Endpoint::Asked { home } | Endpoint::Failed { home, .. }, false) => failed(home),
             (Endpoint::Open { home, .. }, false) if failure.is_some() => failed(home),
@@ -200,7 +223,12 @@ impl Peers {
 
     /// docs/spec/runtime/kernel.yaml, Listened
     pub(crate) fn relay(&mut self, down: Option<String>) {
-        self.heard = down.map_or(Relay::Up, Relay::Down);
+        if let Endpoint::Open { heard, .. }
+        | Endpoint::Fenced { heard, .. }
+        | Endpoint::Rehomed { heard, .. } = &mut self.endpoint
+        {
+            *heard = down.map_or(Relay::Up, Relay::Down);
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Listened
@@ -445,13 +473,13 @@ impl Peers {
             | Endpoint::Rehomed { .. } => true,
         };
         if !stands {
-            self.endpoint = if let Endpoint::Open { relay, .. } = std::mem::take(&mut self.endpoint)
-            {
-                outbox.effect(&CoreEffect::Unlisten);
-                Endpoint::Fenced { relay }
-            } else {
-                Endpoint::Closed
-            };
+            self.endpoint =
+                if let Endpoint::Open { relay, heard, .. } = std::mem::take(&mut self.endpoint) {
+                    outbox.effect(&CoreEffect::Unlisten);
+                    Endpoint::Fenced { relay, heard }
+                } else {
+                    Endpoint::Closed
+                };
         }
         if listen
             && matches!(self.endpoint, Endpoint::Closed | Endpoint::Fenced { .. })
@@ -463,11 +491,12 @@ impl Peers {
                 schema: schema.to_owned(),
                 relay: home.clone(),
             });
-            self.endpoint = if let Endpoint::Fenced { relay } = std::mem::take(&mut self.endpoint) {
-                Endpoint::Rehomed { relay, home }
-            } else {
-                Endpoint::Asked { home }
-            };
+            self.endpoint =
+                if let Endpoint::Fenced { relay, heard } = std::mem::take(&mut self.endpoint) {
+                    Endpoint::Rehomed { relay, home, heard }
+                } else {
+                    Endpoint::Asked { home }
+                };
         }
         Ok(())
     }
@@ -589,10 +618,10 @@ impl Peers {
                 Reach::Open(relay) => relay.map(str::to_owned),
                 Reach::Closed => None,
             },
-            relayed: matches!(self.heard, Relay::Up),
-            down: match &self.heard {
-                Relay::Down(down) => Some(down.clone()),
-                Relay::Unheard | Relay::Up => None,
+            relayed: matches!(self.endpoint.heard(), Some(Relay::Up)),
+            down: match self.endpoint.heard() {
+                Some(Relay::Down(down)) => Some(down.clone()),
+                Some(Relay::Unheard | Relay::Up) | None => None,
             },
             links: self.rooms.accounted(),
             refused: self.rooms.refusal.map(str::to_owned),
