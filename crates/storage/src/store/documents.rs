@@ -958,8 +958,8 @@ impl Txn<'_> {
         data_only: bool,
     ) -> Result<(), StorageError> {
         let data = &table.layout.data;
-        let doc = data.stored(&doc_write.data, doc_write.creation_time, &[])?;
         if data_only {
+            let doc = data.stored(&doc_write.data, doc_write.creation_time, &[])?;
             if !documents.update_data(&Token(()), &doc_write.id, doc)? {
                 return Err(StorageError::Invariant(format!(
                     "data-only update target was missing: {} {}",
@@ -968,7 +968,7 @@ impl Txn<'_> {
             }
             return Ok(());
         }
-        let doc = data.keyed(doc, &doc_write.data)?;
+        let doc = data.keyed(&doc_write.data, doc_write.creation_time)?;
         documents.write(&Token(()), &doc_write.id, doc, doc_write.insert)
     }
 }

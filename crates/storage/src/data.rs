@@ -271,9 +271,19 @@ impl Data {
         self.cols(&mut fields, &mut Vec::new()).map_err(unbatched)
     }
 
-    pub(crate) fn keyed(&self, mut doc: Doc, document: &[u8]) -> Result<Doc, StorageError> {
+    /// docs/spec/storage/layout.md, Documents
+    pub(crate) fn keyed(&self, document: &[u8], creation_time: f64) -> Result<Doc, StorageError> {
+        let mut keys = Vec::new();
         let mut fields = Entries::new(document).map_err(unbatched)?;
-        self.cols(&mut fields, &mut doc.bytes).map_err(unbatched)?;
+        self.cols(&mut fields, &mut keys).map_err(unbatched)?;
+        let mut doc = self.laid(document, creation_time, &[], keys.len())?;
+        let (slots, keyed) = keys.split_at(8 * self.columns.len());
+        for word in slots.as_chunks::<4>().0 {
+            let at = u32::from_le_bytes(*word)
+                .saturating_add(u32::try_from(doc.stored).unwrap_or(u32::MAX));
+            doc.bytes.extend_from_slice(&at.to_le_bytes());
+        }
+        doc.bytes.extend_from_slice(keyed);
         Ok(doc)
     }
 
@@ -283,8 +293,21 @@ impl Data {
         creation_time: f64,
         skip: &[Arc<str>],
     ) -> Result<Doc, StorageError> {
-        let width = self.shape.names().len().div_ceil(8);
-        let mut out = Writer::with_capacity(8 + width + document.len() + 17 * self.columns.len());
+        self.laid(document, creation_time, skip, 0)
+    }
+
+    fn laid(
+        &self,
+        document: &[u8],
+        creation_time: f64,
+        skip: &[Arc<str>],
+        keys: usize,
+    ) -> Result<Doc, StorageError> {
+        let mut measured = Writer::measure();
+        self.shape
+            .write_encoded(document, skip, &mut measured)
+            .map_err(unbatched)?;
+        let mut out = Writer::with_capacity(8 + measured.size() + keys);
         out.raw(&creation_time.to_bits().to_be_bytes());
         self.shape
             .write_encoded(document, skip, &mut out)

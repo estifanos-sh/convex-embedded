@@ -728,9 +728,7 @@ fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         ),
     ]);
     let document = value::Value::Object(fields).encode();
-    let doc = layout
-        .data
-        .keyed(layout.data.stored(&document, 1.5, &[])?, &document)?;
+    let doc = layout.data.keyed(&document, 1.5)?;
     super::documents::sample(keys, &layout, doc)
 }
 
