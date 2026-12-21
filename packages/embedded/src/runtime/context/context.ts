@@ -1,4 +1,4 @@
-import { ConvexError } from "convex/values";
+import { ConvexError, type Value } from "convex/values";
 import type { NativeRandom } from "../engine";
 import type { Kind, Registered, Registry } from "../registry";
 import { Database, Writer } from "./database";
@@ -12,6 +12,7 @@ import type { Random, Serial } from "../../../../../docs/spec/mutations/nested.y
 import type { Principal } from "../../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Nested, Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
 import type { Opened } from "../../../../../docs/spec/fields/sealed.yaml";
+import type { Rethrown } from "../../../../../docs/spec/errors/codes.yaml";
 
 type Visibility = "public" | "internal";
 
@@ -23,14 +24,17 @@ interface NestedOptions {
 
 type Call = (reference: unknown, args?: unknown, options?: NestedOptions) => Promise<unknown>;
 
-/** {@link Nested} */
+/** {@link Nested} {@link Rethrown} */
 async function nestedCall(port: Port, argument: unknown): Promise<unknown> {
   try {
     return await port.effect(Effect.call, argument);
   } catch (error) {
     const data = error instanceof Error && "data" in error ? decodeValue(error.data) : undefined;
-    if (data !== undefined) throw new ConvexError(data);
-    throw error;
+    if (data === undefined || !(error instanceof Error)) throw error;
+    if (error.message === "ConvexError") throw new ConvexError(data);
+    const rethrown = new ConvexError<Value>(error.message);
+    rethrown.data = data;
+    throw rethrown;
   }
 }
 
