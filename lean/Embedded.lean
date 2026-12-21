@@ -19,6 +19,7 @@ import Embedded.Depth
 import Embedded.Copied
 import Embedded.Burst
 import Embedded.Bare
+import Embedded.Rekey
 import Embedded.ResetIds
 import Embedded.Rerank
 import Embedded.Remint
