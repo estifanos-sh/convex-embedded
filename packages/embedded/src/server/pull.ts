@@ -40,6 +40,7 @@ import {
   rowsAnsweredValidator,
   rowsRequestValidator,
 } from "./page";
+import type { Queries } from "./queries";
 import { Principal } from "./principal";
 import { Relays } from "./relays";
 import type { Said } from "../../../../docs/spec/sync/contracts.yaml";
@@ -234,8 +235,11 @@ export class Pull {
 
   readonly #page: Page;
 
-  constructor(private readonly installation: Installation) {
-    this.#page = new Page(installation);
+  constructor(
+    private readonly installation: Installation,
+    queries: Queries,
+  ) {
+    this.#page = new Page(installation, queries);
     this.query = queryGeneric({
       get args() {
         return { request: pullRequestValidator() };

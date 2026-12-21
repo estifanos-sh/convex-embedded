@@ -44,10 +44,9 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
       ...options,
       schema: new Computed(options.schema),
       contexts: decodeContexts(options.manifest),
-      queries: new Queries(options),
     });
     super(installation, new Deployment());
-    this.pull = new Pull(installation).query;
+    this.pull = new Pull(installation, new Queries(options)).query;
     this.push = new Push(installation).mutation;
     this.admit = new Admit(installation).query;
     for (const endpoint of [this.pull, this.push, this.admit])

@@ -239,15 +239,11 @@ export class Page {
   static readonly #OPENED: Ask = { known: new ArrayBuffer(0), whole: true, prints: false };
   static readonly #UNASKED = new ArrayBuffer(0);
 
-  constructor(private readonly installation: Installation) {}
-
-  /** {@link Reduced} */
-  private get queries(): Queries {
-    const { queries } = this.installation;
-    if (queries === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "A page's read ran where defineEmbedded is not.");
-    return queries;
-  }
+  constructor(
+    private readonly installation: Installation,
+    /** {@link Reduced} */
+    private readonly queries: Queries,
+  ) {}
 
   /** {@link Results} */
   private static async carried(
