@@ -3742,7 +3742,7 @@ impl Rooms {
                         .iter_mut()
                         .filter(|pending| own && pending.0 == at)
                     {
-                        if matches!(excuse, Excuse::None) {
+                        if matches!(excuse, Excuse::None | Excuse::Taken) {
                             *excuse = match then {
                                 Then::Invited { .. } => {
                                     Excuse::Either(UNINVITED, "docs/spec/sync/keys.yaml, Invited")
