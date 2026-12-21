@@ -1244,7 +1244,17 @@ impl Rooms {
                 codes: &[Refused::Thrown, Refused::Code("EMBEDDED_UNHELD")],
                 rule: "docs/spec/sync/keys.yaml, Sender",
             },
-            // A device signed in as another account holds no key that account's log admits.
+            // A device signed in as another account holds no key that account's log admits; once
+            // its host stopped replication before that account was admitted, no deployment can
+            // admit it, and the call is refused as offline work.
+            Then::Space | Then::Left if !self.own(at) && self.stopping(at) => Expect::Refuses {
+                codes: STOPPED,
+                rule: "docs/spec/runtime/kernel.yaml, Admitted",
+            },
+            _ if written.is_some() && !self.own(at) && self.stopping(at) => Expect::Refuses {
+                codes: STOPPED,
+                rule: "docs/spec/runtime/kernel.yaml, Admitted",
+            },
             Then::Space | Then::Left if !self.own(at) => Expect::Refuses {
                 codes: UNHELD,
                 rule: "docs/spec/sync/keys.yaml, Added",
@@ -1270,7 +1280,7 @@ impl Rooms {
                     rule: "docs/spec/sync/keys.yaml, Invited",
                 }
             }
-            _ if self.replication.get(at) == Some(&Replication::Asked) => Expect::Either {
+            _ if self.stopping(at) => Expect::Either {
                 codes: STOPPED,
                 rule: "docs/spec/runtime/kernel.yaml, Loaded",
             },
@@ -4319,6 +4329,11 @@ impl Rooms {
     }
 
     /// Whether device `at` is signed in as its own account.
+    /// Whether device `at`'s host stopped replication and the world has not started it again.
+    fn stopping(&self, at: usize) -> bool {
+        self.replication.get(at) == Some(&Replication::Asked)
+    }
+
     fn own(&self, at: usize) -> bool {
         self.world
             .peers

@@ -410,7 +410,9 @@ Admitted:
     instance that ended, and its calls and watches run as the identity the store holds until its
     first `set` or `clear`, with no deployment a provider naming another identity refusing every call
     `EMBEDDED_OFFLINE` and every watch made as it answering that refusal, since no event can admit it
-    (a signed-in store starts no replication session, sync/replication.yaml, Identity). A set source and `clear` withdraw what the one before admitted at once: calls and uploads wait and
+    (a signed-in store starts no replication session, sync/replication.yaml, Identity); a host's
+    stop judges every provider awaiting the deployment so, its waiting calls then refused, and a
+    start judges each such provider the deployment's to accept again. A set source and `clear` withdraw what the one before admitted at once: calls and uploads wait and
     watches load until the next identity is admitted, none running as the old identity or in its
     partition, and `clear` admits signed out at once, offline. A waiting call has written nothing:
     a call is a write from its run's commit to the outbox, and until then its caller's promise is

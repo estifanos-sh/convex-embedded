@@ -3,7 +3,7 @@
 use crate::fan::{FIRST, Joined, Left};
 use binding::CoreInput;
 
-use super::{ClientState, Core, failed, operations, stage};
+use super::{ClientState, Core, failed, operations};
 
 impl Core {
     /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
@@ -189,20 +189,9 @@ impl Core {
         let Some(provider) = operations(&mut self.client).admitted(op) else {
             return self.give(CoreInput::Token { op, token, failure });
         };
-        let mut stage = stage(
-            (&self.store, &mut self.broken),
-            &mut self.client,
-            &mut self.calls,
-            &mut self.outbox,
-            &mut self.watches,
-            &self.tally,
-        );
-        self.identity.token(
-            provider,
-            op,
-            failure.map_or(Ok(token), |failure| Err(failure.message)),
-            &mut stage,
-        );
+        let deployed = self.configured();
+        let result = failure.map_or(Ok(token), |failure| Err(failure.message));
+        self.judged(|identity, stage| identity.token(provider, op, (result, deployed), stage));
     }
 
     /// docs/spec/runtime/kernel.yaml, Driven

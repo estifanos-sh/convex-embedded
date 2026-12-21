@@ -108,6 +108,14 @@ impl Core {
 
     /// docs/spec/sync/auth/switch.yaml, Refused
     pub(super) fn signed_out(&mut self, session: Option<(u32, u32)>) {
+        self.judged(|identity, stage| identity.refused(session, stage));
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Admitted
+    pub(super) fn judged(
+        &mut self,
+        judge: impl FnOnce(&mut crate::identity::Identity, &mut crate::identity::Stage<'_>),
+    ) {
         let mut stage = stage(
             (&self.store, &mut self.broken),
             &mut self.client,
@@ -116,7 +124,7 @@ impl Core {
             &mut self.watches,
             &self.tally,
         );
-        self.identity.refused(session, &mut stage);
+        judge(&mut self.identity, &mut stage);
     }
 
     /// docs/spec/runtime/kernel.yaml, Driven

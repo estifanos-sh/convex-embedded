@@ -284,6 +284,7 @@ impl Core {
                 self.replication.wire = Lane::Current;
             }
             self.replication.options = Some(options);
+            self.rejudge();
             self.restart();
         }
         self.outbox
@@ -311,6 +312,7 @@ impl Core {
     #[inline(never)]
     pub(crate) fn stop(&mut self, call: u32) {
         self.replication.options = None;
+        self.rejudge();
         self.hosted.stir();
         // docs/spec/runtime/kernel.yaml, Loaded
         self.calls.landed();
@@ -327,10 +329,17 @@ impl Core {
     pub(crate) fn idle(&mut self) {
         self.journal.stopped();
         self.replication.options = None;
+        self.rejudge();
         self.hosted.stir();
         // docs/spec/runtime/kernel.yaml, Loaded
         self.calls.landed();
         self.restart();
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Admitted, Gated
+    fn rejudge(&mut self) {
+        let deployed = self.configured();
+        self.judged(|identity, stage| identity.rejudge(deployed, stage));
     }
 
     /// docs/spec/runtime/kernel.yaml, Supervised

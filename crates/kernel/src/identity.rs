@@ -248,7 +248,7 @@ impl Identity {
         &mut self,
         provider: u32,
         op: u32,
-        result: Result<Option<String>, String>,
+        (result, deployed): (Result<Option<String>, String>, bool),
         stage: &mut Stage<'_>,
     ) {
         let Some(entry) = self.providers.get_mut(&provider) else {
@@ -276,17 +276,17 @@ impl Identity {
             }
             Ok(Some(token)) => {
                 entry.source.subject = Subject::of(&token);
-                self.judge(provider, stage);
+                self.judge(provider, deployed, stage);
             }
             Err(_) => {
                 entry.source.subject = None;
-                self.judge(provider, stage);
+                self.judge(provider, deployed, stage);
             }
         }
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/sync/replication.yaml, Unaccepted
-    fn judge(&mut self, provider: u32, stage: &mut Stage<'_>) {
+    fn judge(&mut self, provider: u32, deployed: bool, stage: &mut Stage<'_>) {
         let Some(entry) = self.providers.get_mut(&provider) else {
             return;
         };
@@ -304,11 +304,29 @@ impl Identity {
             });
         if named {
             self.admit(provider, true, true, stage);
-        } else if entry.hosted {
+        } else if entry.hosted && deployed {
             entry.state = State::Awaited;
         } else {
             entry.state = State::Offline;
             gate(&mut self.claims, provider, Gate::Offline, stage);
+            let rereads = stage.watches.reread(Some(provider), stage.outbox);
+            stage.tally.reread(rereads);
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Admitted, Gated
+    pub(crate) fn rejudge(&mut self, deployed: bool, stage: &mut Stage<'_>) {
+        let (from, to, judged) = if deployed {
+            (State::Offline, State::Awaited, Gate::Awaited)
+        } else {
+            (State::Awaited, State::Offline, Gate::Offline)
+        };
+        for (&provider, entry) in &mut self.providers {
+            if !entry.hosted || entry.state != from {
+                continue;
+            }
+            entry.state = to;
+            gate(&mut self.claims, provider, judged, stage);
             let rereads = stage.watches.reread(Some(provider), stage.outbox);
             stage.tally.reread(rereads);
         }
