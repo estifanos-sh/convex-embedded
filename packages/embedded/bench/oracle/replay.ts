@@ -910,6 +910,51 @@ export class Replay {
     });
   }
 
+  /** docs/spec/queries/watches.yaml, Arguments; docs/spec/queries/pagination.yaml, Asked: a nested
+   * query whose arguments are omitted or name the transport's own field, and a read handed
+   * `paginationOpts` a query never pages by, or ones naming a `null` `endCursor`, each answer as
+   * plain Convex's controls of the same name do, and a page of no item is refused with the
+   * backend's own text, which this deployment's controls do not raise. */
+  async argued(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          const cases: [string, Record<string, unknown>, string?][] = [
+            ["omitted", {}],
+            ["carried", {}],
+            ["echoed", { paginationOpts: { numItems: 0, cursor: null } }],
+            ["echoed", { paginationOpts: { numItems: 2, cursor: null, endCursor: null } }],
+            ["paged", { paginationOpts: { numItems: 2, cursor: null, endCursor: null } }],
+            [
+              "paged",
+              { paginationOpts: { numItems: 0, cursor: null } },
+              "Must request at least 1 document while paginating",
+            ],
+          ];
+          for (const [name, args, refused] of cases) {
+            const plain = refused ?? (await this.#answer(`${App.PLAIN}:${name}`, args));
+            const read = await this.#answer(`${Transport.READS}/notes:${name}`, {
+              ...args,
+              [Transport.READ]: { kind: "open" },
+            });
+            if (!read.includes(plain.slice(0, 200)))
+              this.#fail(
+                "refused",
+                `notes:${name} ${JSON.stringify(args)} read ${read.slice(0, 300)}, plain Convex's ${plain.slice(0, 300)}`,
+              );
+          }
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
   /** What `name` answers `args`, or the text of its refusal. */
   async #answer(
     name: string,

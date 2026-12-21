@@ -222,6 +222,9 @@ const NAMES = [
   "skimmed",
   "count",
   "echoed",
+  "omitted",
+  "carried",
+  "paged",
   "echo",
   "insert",
   "born",
@@ -267,7 +270,21 @@ const NAMES = [
   "restore",
   "keep",
 ] as const;
-const QUERIES: ReadonlySet<string> = new Set(["listed", "count", "echoed", "skimmed"]);
+const QUERIES: ReadonlySet<string> = new Set([
+  "listed",
+  "count",
+  "echoed",
+  "omitted",
+  "carried",
+  "paged",
+  "skimmed",
+]);
+const echoedRef = makeFunctionReference<"query", Record<string, unknown>, unknown>("notes:echoed");
+const echoedBare = makeFunctionReference<"query", Record<string, never>, unknown>("notes:echoed");
+const plainBare = makeFunctionReference<"query", Record<string, never>, unknown>("plain:echoed");
+const plainEchoed = makeFunctionReference<"query", Record<string, unknown>, unknown>(
+  "plain:echoed",
+);
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
 const write = makeFunctionReference<"mutation", { key: string; field: string; value: Value }, null>(
@@ -362,10 +379,25 @@ export const column = (field: string): Column => {
 };
 
 /** Plain Convex's `echoed` and `echo`, declaring no arguments as `notes:echoed` and `notes:echo`
- * do. */
+ * do, and its `omitted`, `carried` and `paged` as the `notes` ones of those names. */
 const plain = {
   echoed: queryGeneric({
     handler: async (_ctx, args: Record<string, unknown>) => await Promise.resolve(args),
+  }),
+  omitted: queryGeneric({
+    args: {},
+    handler: async (ctx) => await ctx.runQuery(plainBare),
+  }),
+  carried: queryGeneric({
+    args: {},
+    handler: async (ctx) => await ctx.runQuery(plainEchoed, { embeddedTransport: 1 }),
+  }),
+  paged: queryGeneric({
+    args: { paginationOpts: paginationOptsValidator },
+    handler: async (ctx, { paginationOpts }) => ({
+      paginationOpts,
+      page: (await ctx.db.query("notes").paginate(paginationOpts)).page.length,
+    }),
   }),
   echo: mutationGeneric({
     handler: async (_ctx, args: Record<string, unknown>) => await Promise.resolve(args),
@@ -407,6 +439,24 @@ const notes = {
   }),
   echoed: replicated.query({
     handler: async (_ctx, args: Record<string, unknown>) => await Promise.resolve(args),
+  }),
+  /** A nested query whose arguments are omitted, which Convex answers as `{}`. */
+  omitted: replicated.query({
+    args: {},
+    handler: async (ctx) => await ctx.runQuery(echoedBare),
+  }),
+  /** A nested query handed an argument named as the transport's own field. */
+  carried: replicated.query({
+    args: {},
+    handler: async (ctx) => await ctx.runQuery(echoedRef, { embeddedTransport: 1 }),
+  }),
+  /** A paginated query that answers the `paginationOpts` its handler saw beside its page. */
+  paged: replicated.query({
+    args: { paginationOpts: paginationOptsValidator },
+    handler: async (ctx, { paginationOpts }) => ({
+      paginationOpts,
+      page: (await ctx.db.query("notes").paginate(paginationOpts)).page.length,
+    }),
   }),
   echo: replicated.mutation({
     handler: async (_ctx, args: Record<string, unknown>) => await Promise.resolve(args),

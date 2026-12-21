@@ -753,6 +753,21 @@ export class Growth {
     return { pairs: 0, failed: 1 };
   }
 
+  /** docs/spec/queries/watches.yaml, Arguments; docs/spec/queries/pagination.yaml, Asked: nested
+   * queries and reads handed arguments plain Convex takes answer as its controls do. */
+  static async argued(
+    this: void,
+    _found: (red: Red) => void,
+    print: (line: string) => void,
+  ): Promise<{ pairs: number; failed: number }> {
+    const failure = await new Replay(SEED).argued();
+    if (failure === undefined) return { pairs: 0, failed: 0 };
+    print(
+      `growth: RED deployment argued: ${failure.check}: ${failure.message}; replay: sweep argued`,
+    );
+    return { pairs: 0, failed: 1 };
+  }
+
   /** docs/spec/queries/pagination.yaml, Asked: an open whose `endCursor` ends past its
    * `numItems` answered every row to that cursor, as Convex answers it; and
    * docs/spec/runtime/limits/transactions.yaml, Query: a page read after its handler's own index
@@ -917,6 +932,8 @@ export class Growth {
       reds += ended.failed;
       const echoed = await Growth.echoed(report, print);
       reds += echoed.failed;
+      const argued = await Growth.argued(report, print);
+      reds += argued.failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const units = await Growth.units(report);
