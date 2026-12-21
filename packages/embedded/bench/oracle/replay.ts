@@ -1398,9 +1398,8 @@ export class Replay {
   }
 
   /** docs/spec/queries/pagination.yaml, Asked; docs/spec/sync/pages.yaml, Watch: a held page of
-   * `listed` whose last row is deleted `moves` times, each span read after each delete as a
-   * device reads it, one answering `split` run again and replaced by the spans its rerun answers.
-   * The reads the moves took. */
+   * `listed` whose last row is deleted `moves` times, its open rerun after each delete with the
+   * end its journal pins, each rerun ending at that pin. The reads the moves took. */
   async spanned(moves: number): Promise<Failure | number> {
     return await this.#quiet(async () => {
       try {
@@ -1411,42 +1410,38 @@ export class Replay {
           await this.#registry.mutation(App.PUSH, {
             request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
           });
-          const read = async (span: Value, request: Record<string, Value>): Promise<Value> => {
-            const { query, args, dirty: _dirty, ...bounds } = valueObject(span) ?? {};
+          const open = async (paginationOpts: Record<string, Value>): Promise<Value> => {
+            reads += 1;
             const answer = Registry.value(
-              await this.#registry.query(`${Transport.READS}/${valueText(query ?? null)}`, {
-                [Transport.READ]: { ...bounds, ...request },
-                [Transport.ARGS]: args ?? {},
+              await this.#registry.query(`${Transport.READS}/notes:listed`, {
+                [Transport.READ]: { kind: "open" },
+                [Transport.ARGS]: { paginationOpts, fail: false },
               }),
             );
             if (valueField(answer, "refused") !== undefined)
-              this.#fail("refused", `a span of the held page answered ${valueText(answer)}`);
+              this.#fail("refused", `the held page answered ${valueText(answer)}`);
             return answer;
           };
-          const opened = Registry.value(
-            await this.#registry.query(`${Transport.READS}/notes:listed`, {
-              [Transport.READ]: { kind: "open" },
-              [Transport.ARGS]: {
-                paginationOpts: { numItems: keys.length, cursor: null },
-                fail: false,
-              },
-            }),
-          );
-          let spans = valueItems(valueField(opened, "spans"));
+          // docs/spec/sync/pages.yaml, Stand: the device sends back the deployment cursor it names.
+          const ended = (answer: Value): string => {
+            const handed = valueText(
+              valueField(valueField(answer, "result") ?? null, "continueCursor"),
+            );
+            const sealed: unknown = record(JSON.parse(handed || "null"))?.e;
+            return typeof sealed === "string" ? sealed : "";
+          };
+          const pinned = ended(await open({ numItems: keys.length - 1, cursor: null }));
+          if (pinned === "") this.#fail("refused", "the held page ended at no cursor");
           for (const key of keys.slice(1).reverse()) {
             await this.#registry.mutation("notes:remove", { key });
-            const next: Value[] = [];
-            for (const span of spans) {
-              reads += 1;
-              if (valueField(await read(span, { kind: "rows" }), "split") !== true) {
-                next.push(span);
-                continue;
-              }
-              reads += 1;
-              const rerun = await read(span, { kind: "rerun", known: new ArrayBuffer(0) });
-              next.push(...valueItems(valueField(rerun, "spans")));
-            }
-            spans = next;
+            const again = ended(
+              await open({ numItems: keys.length - 1, cursor: null, endCursor: pinned }),
+            );
+            if (again !== pinned)
+              this.#fail(
+                "refused",
+                `the held page rerun after a delete ended at ${again}, not its pin`,
+              );
           }
         });
         return reads;

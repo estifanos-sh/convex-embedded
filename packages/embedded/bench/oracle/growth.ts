@@ -886,7 +886,7 @@ export class Growth {
   }
 
   /** docs/spec/queries/pagination.yaml, Asked: a held page keeps its end while rows past it are
-   * deleted, so the reads its spans take a deleted row stay within {@link SLACK} of themselves
+   * deleted, so the reads its reruns take a deleted row stay within {@link SLACK} of themselves
    * from 10 to 100 deletes. */
   static async spanned(
     this: void,
@@ -907,7 +907,7 @@ export class Growth {
     const [few = 0, many = 0] = each;
     if (many <= SLACK * few) return { pairs: 1, failed: 0 };
     print(
-      `growth: RED deployment spanned: a held page's spans took ${few} reads a deleted row at 10 deletes and ${many} at 100; replay: sweep spanned`,
+      `growth: RED deployment spanned: a held page's reruns took ${few} reads a deleted row at 10 deletes and ${many} at 100; replay: sweep spanned`,
     );
     return { pairs: 1, failed: 1 };
   }

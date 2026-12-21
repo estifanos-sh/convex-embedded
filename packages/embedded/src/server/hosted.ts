@@ -143,7 +143,7 @@ export class ProjectedQuery implements HostedQuery {
     );
     const fields = this.capture.reads?.fields(this.table, index, range);
     /** {@link Stand} */
-    if (fields !== undefined && !page.isDone)
+    if (fields !== undefined && (!page.isDone || (options.endCursor ?? null) !== null))
       this.capture.minted.push({
         cursor: page.continueCursor,
         table: this.table,
