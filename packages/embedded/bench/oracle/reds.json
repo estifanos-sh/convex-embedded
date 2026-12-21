@@ -1035,62 +1035,6 @@
     "cause": "f910ace8 and de5e8d5f, which paired's restored, returns and unframed guarded: the marker counts every send the store fenced, a slot found behind its marker is emptied, and an empty slot takes the store a fresh writer (docs/spec/storage/durability.md, Marker; docs/spec/sync/reclaim.yaml, Fresh, Copies). Undone, Bob's page made after his restore mints at a counter his earlier copy spent and is lost"
   },
   {
-    "side": "oracle",
-    "class": "written | device # pages:editTitle: EMBEDDED_UNHELD this device holds no account key of this device of audience spaces.#",
-    "steps": [
-      {
-        "op": "sample",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "backup",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "title",
-        "at": 0,
-        "page": 1
-      },
-      {
-        "op": "rewind",
-        "at": 0,
-        "late": true
-      },
-      {
-        "op": "serve",
-        "at": 0
-      },
-      {
-        "op": "moved",
-        "at": 0
-      },
-      {
-        "op": "serve",
-        "at": 0
-      },
-      {
-        "op": "moved",
-        "at": 0
-      },
-      {
-        "op": "title",
-        "at": 0,
-        "page": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
-    "cause": "a device locked by its restore edits a page's title in a shared space, a keyless audience whose fields a device writes plain (docs/spec/fields/sealed.yaml, Audience), and is refused for want of its account key. Once it writes, this tape is the World's first to make a mutation before the device slot answers (runtime/kernel.yaml, Loaded)"
-  },
-  {
     "side": "planted",
     "class": "lost | the deployment counts # reactions to a comment of the # made",
     "steps": [

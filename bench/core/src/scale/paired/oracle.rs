@@ -630,8 +630,48 @@ enum Lock {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Replication {
     Started,
+    /// A stop asked and settling, where every call parked on the deployment is judged
+    /// (docs/spec/runtime/kernel.yaml, Loaded).
+    Asked,
     Stopped,
 }
+
+/// What the rules make of a settling call, each case naming the rule that decides it.
+#[derive(Clone, Copy)]
+enum Expect {
+    /// It returns: any refusal is red.
+    Returns,
+    /// It refuses with one of `codes`: a return is red, as is any other refusal.
+    Refuses {
+        codes: &'static [Refused],
+        rule: &'static str,
+    },
+    /// It returns or refuses with one of `codes`, as facts this world does not order decide.
+    Either {
+        codes: &'static [Refused],
+        rule: &'static str,
+    },
+}
+
+/// A refusal a rule admits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    /// A typed code: a device's refusal carries it in the core's record, the deployment's in its
+    /// thrown error's data (docs/spec/errors/codes.yaml, Bridged, Typed).
+    Code(&'static str),
+    /// The handler's own error, as the application's code throws it: no code of the core's, its
+    /// data the application's.
+    Thrown,
+}
+
+const UNHELD: &[Refused] = &[Refused::Code("EMBEDDED_UNHELD")];
+const THROWN: &[Refused] = &[Refused::Thrown];
+/// A stop judges a waiting mutation again: unheld, or a call only the deployment, no longer
+/// configured, answers.
+const STOPPED: &[Refused] = &[
+    Refused::Code("EMBEDDED_UNHELD"),
+    Refused::Code("EMBEDDED_OFFLINE"),
+];
 
 /// Where a page stands in the trash, as the calls that returned left it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -906,10 +946,13 @@ impl Rooms {
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         peer.driven.replicate(false)?;
         if let Some(replication) = self.replication.get_mut(at) {
-            *replication = Replication::Stopped;
+            *replication = Replication::Asked;
         }
         self.world.settle()?;
         self.collect()?;
+        if let Some(replication) = self.replication.get_mut(at) {
+            *replication = Replication::Stopped;
+        }
         for (_, _, name, ..) in self.pending.iter().filter(|pending| pending.0 == at) {
             self.failed.push((
                 "stopped",
@@ -1088,20 +1131,15 @@ impl Rooms {
             request: asked,
         }])?;
         if let Some(answer) = peer.driven.settled(call) {
-            if self.offline(at, &then, &answer) {
-                return Ok(None);
-            }
-            let returned = self.returned(at, name, answer, excused);
-            if let Some(value) = &returned {
-                self.made(at, then, value.clone())?;
-            }
-            return Ok(returned);
+            return self.answered(at, name, answer, excused, then);
         }
         self.pending
             .push((at, call, name.to_owned(), excused, then));
         Ok(None)
     }
 
+    /// A settled call held to what the rules make of it ([`Self::expect`]), made in the world
+    /// where it returned: what it returned.
     fn answered(
         &mut self,
         at: usize,
@@ -1109,16 +1147,55 @@ impl Rooms {
         answer: CoreAnswer,
         excused: bool,
         then: Then,
-    ) -> Result<(), String> {
-        if self.offline(at, &then, &answer) {
-            return Ok(());
+    ) -> Result<Option<Value>, String> {
+        let expect = self.expect(at, &then, excused || self.taken(&then));
+        let failure = match answer {
+            CoreAnswer::Returned { value } => {
+                if let Expect::Refuses { rule, .. } = expect {
+                    self.failed.push((
+                        "refused",
+                        format!("device {at} {name} returned where {rule} refuses it"),
+                    ));
+                    return Ok(None);
+                }
+                let Ok(value) = Value::decode(&value) else {
+                    return Ok(None);
+                };
+                self.made(at, then, value.clone())?;
+                return Ok(Some(value));
+            }
+            CoreAnswer::Threw { failure } => (failure, true),
+            CoreAnswer::Failed { failure } => (failure, false),
+            _ => return Ok(None),
+        };
+        let (failure, threw) = failure;
+        let thrown = match &failure.data {
+            Some(Value::Object(data)) => match data.get("code") {
+                Some(Value::String(code)) => Some(code.as_str()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let code = failure.code.as_deref().or(thrown);
+        let (codes, rule) = match expect {
+            Expect::Returns => (&[][..], None),
+            Expect::Refuses { codes, rule } | Expect::Either { codes, rule } => (codes, Some(rule)),
+        };
+        if !codes.iter().any(|admitted| match *admitted {
+            Refused::Code(admitted) => code == Some(admitted),
+            Refused::Thrown => threw && failure.code.is_none(),
+        }) {
+            let admits = rule.map_or_default(|rule| format!("\nnot what {rule} admits"));
+            self.failed.push((
+                "written",
+                format!(
+                    "device {at} {name}: {} {}{admits}",
+                    failure.code.unwrap_or_default(),
+                    failure.message
+                ),
+            ));
         }
-        let excused = excused || self.taken(&then);
-        let returned = self.returned(at, name, answer, excused);
-        if let Some(value) = returned {
-            self.made(at, then, value)?;
-        }
-        Ok(())
+        Ok(None)
     }
 
     /// Whether the world took a settling call's target away after the call was made: a call that
@@ -1138,46 +1215,57 @@ impl Rooms {
         }
     }
 
-    /// Whether `answer` is an invite's, a link's or an approval's opening refused for the deployment
-    /// being out of device `at`'s reach, as the spec has them refused `EMBEDDED_UNHELD` offline, which the demo
-    /// shows on its sheet (docs/spec/sync/keys.yaml, Texts, Invited), or a [`Then::Foreign`] call's
-    /// refusal, `EMBEDDED_UNHELD` in reach or out (docs/spec/fields/sealed.yaml, Looked), or a
-    /// write from a device a reauth has signed in as another account, whose keys of that account
-    /// stand locked: a space it creates, whose keys can not come, a leave, which holds no row of
-    /// its own membership there and so forwards its delete (docs/spec/sync/keys.yaml, Added), and a
-    /// page or block write in a keyless space, since that account's log admits no key of this
-    /// device (docs/spec/sync/keys.yaml, Unlocked; docs/spec/fields/sealed.yaml, Unkeyed). The
-    /// device's own refusal carries its code in the core's record, a forwarded leave's refusal in
-    /// the deployment's thrown error's data (docs/spec/errors/codes.yaml, Bridged, Typed).
-    fn offline(&self, at: usize, then: &Then, answer: &CoreAnswer) -> bool {
-        let (CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) = answer else {
-            return false;
-        };
-        // A removed member's write: the deployment's thrown error, or a typed refusal.
-        if matches!(then, Then::Intruded) {
-            return matches!(answer, CoreAnswer::Threw { .. }) || failure.code.is_some();
-        }
-        let thrown = match &failure.data {
-            Some(Value::Object(data)) => match data.get("code") {
-                Some(Value::String(code)) => Some(code.as_str()),
-                _ => None,
+    /// What the rules make of device `at`'s call settling now, its target taken away since it was
+    /// made when `taken`.
+    fn expect(&self, at: usize, then: &Then, taken: bool) -> Expect {
+        let written = self.written(then);
+        match *then {
+            Then::Foreign => Expect::Refuses {
+                codes: UNHELD,
+                rule: "docs/spec/fields/sealed.yaml, Looked",
             },
-            _ => None,
-        };
-        if !self.own(at)
-            && failure.code.as_deref().or(thrown) == Some("EMBEDDED_UNHELD")
-            && (matches!(then, Then::Space | Then::Left)
-                || self.written(then).is_some_and(|space| self.keyless(&space)))
-        {
-            return true;
+            // The deployment's authorization refuses a removed member's write; a device that has
+            // not heard of its removal runs it first, and keeps the refusal as its revision.
+            Then::Intruded => Expect::Either {
+                codes: &[Refused::Thrown, Refused::Code("EMBEDDED_UNHELD")],
+                rule: "docs/spec/sync/keys.yaml, Sender",
+            },
+            // A device signed in as another account holds no key that account's log admits.
+            Then::Space | Then::Left if !self.own(at) => Expect::Refuses {
+                codes: UNHELD,
+                rule: "docs/spec/sync/keys.yaml, Added",
+            },
+            _ if written.is_some() && !self.own(at) => Expect::Refuses {
+                codes: UNHELD,
+                rule: "docs/spec/sync/keys.yaml, Unlocked",
+            },
+            // A locked device trusts no account until its own secret's proof arrives, so it
+            // writes into no audience, a keyless one included, whose root it cannot tell from
+            // one the deployment forged (docs/spec/fields/sealed.yaml, Rooted).
+            _ if self.locks[at] != Lock::Open && written.is_some() => Expect::Refuses {
+                codes: UNHELD,
+                rule: if written.is_some_and(|space| self.keyless(&space)) {
+                    "docs/spec/sync/keys.yaml, Trusted"
+                } else {
+                    "docs/spec/fields/sealed.yaml, Unkeyed"
+                },
+            },
+            Then::Invited { .. } | Then::Unlocked | Then::Approved { .. } if !self.reached(at) => {
+                Expect::Refuses {
+                    codes: UNHELD,
+                    rule: "docs/spec/sync/keys.yaml, Invited",
+                }
+            }
+            _ if self.replication.get(at) == Some(&Replication::Asked) => Expect::Either {
+                codes: STOPPED,
+                rule: "docs/spec/runtime/kernel.yaml, Loaded",
+            },
+            _ if taken => Expect::Either {
+                codes: THROWN,
+                rule: "Principle 1",
+            },
+            _ => Expect::Returns,
         }
-        failure.code.as_deref() == Some("EMBEDDED_UNHELD")
-            && (matches!(then, Then::Foreign)
-                || self.replication.get(at) == Some(&Replication::Stopped)
-                || matches!(
-                    then,
-                    Then::Invited { .. } | Then::Unlocked | Then::Approved { .. }
-                ) && !self.reached(at))
     }
 
     /// `act`, offered, not taken, as its arm found nothing to run on (**taken**): the world offered
@@ -1214,33 +1302,6 @@ impl Rooms {
                 .any(|(shared, sealed)| shared == space && !sealed)
     }
 
-    /// What a call returned, or `None` where it was refused or failed, which a failed check
-    /// records unless `excused`.
-    fn returned(
-        &mut self,
-        at: usize,
-        name: &str,
-        answer: CoreAnswer,
-        excused: bool,
-    ) -> Option<Value> {
-        match answer {
-            CoreAnswer::Returned { value } => Value::decode(&value).ok(),
-            CoreAnswer::Threw { failure } if excused && failure.code.is_none() => None,
-            CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => {
-                self.failed.push((
-                    "written",
-                    format!(
-                        "device {at} {name}: {} {}",
-                        failure.code.unwrap_or_default(),
-                        failure.message
-                    ),
-                ));
-                None
-            }
-            _ => None,
-        }
-    }
-
     /// The calls that settled since the last step.
     fn collect(&mut self) -> Result<(), String> {
         for page in 0..self.pages.len() {
@@ -1262,7 +1323,9 @@ impl Rooms {
                 .get_mut(at)
                 .and_then(|peer| peer.driven.settled(call));
             match settled {
-                Some(answer) => self.answered(at, &name, answer, excused, then)?,
+                Some(answer) => {
+                    self.answered(at, &name, answer, excused, then)?;
+                }
                 None => self.pending.push((at, call, name, excused, then)),
             }
         }
@@ -2680,9 +2743,6 @@ impl Rooms {
                 self.world.socket.stalled.insert(peer.session);
             }
             Act::Reauth { at, other } => {
-                // Another account's sign-in stands in its own partition, whose local rows and
-                // revisions are its own.
-                self.forget(at);
                 let user = self
                     .world
                     .peers
@@ -2690,6 +2750,7 @@ impl Rooms {
                     .ok_or("no such device")?
                     .user;
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                let moved = peer.token != super::token(user);
                 peer.token = super::token(user);
                 let call = peer.driven.next_call();
                 let provider = peer.provider;
@@ -2699,6 +2760,11 @@ impl Rooms {
                     source: true,
                     fresh: true,
                 }])?;
+                // A sign-in to another account stands in that account's partition, whose local
+                // rows and revisions are its own; one to the account already signed in moves none.
+                if moved {
+                    self.forget(at);
+                }
             }
             Act::Serve { at } => self.serve(at)?,
             Act::Withhold { at, push } => {
@@ -3420,8 +3486,8 @@ impl Rooms {
 
     /// Whether device `at`'s screens open page `page`: every page of a space it is a member of,
     /// and once it is locked only the pages of the shared spaces, the room and Alice's samples,
-    /// keyless audiences whose fields a device writes plain (docs/spec/fields/sealed.yaml,
-    /// Audience).
+    /// keyless audiences it reads plain (docs/spec/fields/sealed.yaml, Audience) and writes into
+    /// only once approved (docs/spec/sync/keys.yaml, Trusted).
     fn opens(&self, at: usize, page: usize) -> bool {
         self.member(at, page)
             && (self.locks[at] == Lock::Open
@@ -3526,7 +3592,7 @@ impl Rooms {
             choices.push((Act::Crash { at }, 1));
             choices.push(match self.replication[at] {
                 Replication::Started => (Act::Stop { at }, 1),
-                Replication::Stopped => (Act::Start { at }, 1),
+                Replication::Asked | Replication::Stopped => (Act::Start { at }, 1),
             });
             choices.push((Act::Empty { at }, 1));
             if !self.pages.is_empty() {
@@ -4272,11 +4338,15 @@ impl Rooms {
         self.blocks.iter().filter(|made| !made.pasted).count()
     }
 
-    /// Whether block `block`, or one it was split from, was removed.
+    /// Whether block `block`, or one it was split from, was removed, or a removal of it is
+    /// waiting: a call made after it runs over it, on the device or at the deployment.
     fn gone(&self, block: usize) -> bool {
         let mut at = Some(block);
         while let Some(made) = at.and_then(|block| self.blocks.get(block)) {
-            if made.removed.is_some() {
+            let waiting = self.pending.iter().any(
+                |(.., then)| matches!(*then, Then::Remove { block: removed } if Some(removed) == at),
+            );
+            if made.removed.is_some() || waiting {
                 return true;
             }
             at = made.from;
