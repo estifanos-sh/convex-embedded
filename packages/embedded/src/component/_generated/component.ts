@@ -700,6 +700,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             row: string;
             table: string;
           }>;
+          dropped?: ArrayBuffer;
           handles?: { remint: string; run: string };
           held: Array<{
             entry?: { counter: number; nonce: string };

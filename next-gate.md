@@ -2,3 +2,6 @@
 - 22:19Z queued: fail 7acb712c (oracle Fail/Mend). held: sessions-hosts 686cb7ad on sessions. E1 v1 queued-written-2 FIX -> sealing (queued-written-3)
 - 22:28Z b451 queue += run-queries b60cc2ed, upload-replay ce20afc3; held with sessions: sessions-worker f1ad9a2b; keyring-batch FIX -> homes
 - 22:29Z b451 queue += keys-kept-fix-3 1cb68868 (stale: keys-kept-fix-2)
+- 22:37Z b452 queue: torn-answer-3 210103d5, rot-sealed eca03726 (STORE_ENDED accepted), outbox-bench 33f6bbc9
+- 22:38Z torn-answer-3 OUT of b452 (E2 FIX -> disclosure torn-answer-4; scan gap also on main flush path)
+- 22:39Z rot-sealed OUT of b452 (E2 FIX: format rotation into 19 on account-binding-3; gap via rotate-kept-2). b452 = outbox-bench 33f6bbc9
