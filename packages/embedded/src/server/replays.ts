@@ -4,13 +4,13 @@ import { ConvexError, type Infer, type Value, type ValidatorJSON } from "convex/
 import { internalMutationGeneric } from "convex/server";
 import type { GenericDataModel, GenericMutationCtx, RegisteredMutation } from "convex/server";
 
-import { Keyrings } from "../component/keyring";
+import type { Append } from "../component/keyring";
+import type { Stood } from "../component/carrier";
 import { Meter, type Opened } from "../component/meter";
 import { Hex } from "../lib/digest";
 import { Value as Check } from "../client/value";
 import { record } from "../lib/record";
 import { Reader } from "../lib/reader";
-import { readEntry } from "../lib/sealed";
 import type { Beyond } from "../component/pushed";
 import { claimedRows, keptRows } from "../component/sequenced/claim";
 import { type Cut } from "../component/sequenced/cut";
@@ -215,31 +215,22 @@ export class Replays {
     ctx: Ctx,
     capture: Capture,
     roots: NonNullable<Pushed["roots"]>,
-    admits: readonly { table: string; row: string }[],
-  ): Promise<Array<{ principal: string } & (typeof roots)[number]>> {
+    taken: readonly { table: string; id: string }[],
+  ): Promise<{ roots: Append[]; stood: Stood[] }> {
     const principal = await Principal.open(ctx);
     if (principal === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a keyring is read and written signed in");
-    for (const { entries } of roots) {
-      const [first] = entries;
-      const op =
-        first === undefined
-          ? undefined
-          : Keyrings.decoded(first, readEntry, "a carried root").body.op;
-      if (op?.op !== "root" || op.name.kind !== "row" || op.name.keyed) continue;
-      const { table, row } = op.name;
-      const id = capture.normalizeId(table, capture.lineages.spelled(row) ?? row);
-      if (
-        id === null ||
-        !(await capture.stated(table, id)) ||
-        !admits.some((admit) => admit.table === table && admit.row === row)
-      )
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          `a keyless root of ${table} row ${row}, which this record neither leaves stating keyless nor names its caller a member of`,
-        );
-    }
-    return await new Roots(ctx.db).carried(principal.name, roots);
+    const { installation } = this.mutation;
+    const stood = await new Roots(ctx.db).stood(
+      installation,
+      {
+        id: (table, row) => capture.normalizeId(table, capture.lineages.spelled(row) ?? row),
+        get: async (table, id) => await capture.known(table, id),
+      },
+      principal.name,
+      { calls: roots, inserted: taken },
+    );
+    return { roots: roots.map((call) => ({ principal: principal.name, ...call })), stood };
   }
 
   /** {@link ForwardLaw} {@link Added}; docs/spec/storage/outbox.md, Twice */
@@ -552,7 +543,7 @@ export class Replays {
       ...(admits.length === 0 ? {} : { admits }),
       ...(pushed.roots === undefined
         ? {}
-        : { roots: await this.#roots(ctx, capture, pushed.roots, admits) }),
+        : await this.#roots(ctx, capture, pushed.roots, inserts.taken)),
       ...Replays.#room(this.installation, capture, pushed, verdicts, {
         plain:
           inserts.taken.length === 0 &&

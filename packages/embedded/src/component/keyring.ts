@@ -5,6 +5,7 @@ import { Domain } from "../lib/domain";
 import { EmbeddedError, hostedError, removedRefused, unsuited } from "../lib/error";
 import { Reader } from "../lib/reader";
 import { Suite, SUITES } from "../lib/suite";
+import type { Decision } from "./carrier";
 import { Joined } from "./joined";
 import { Named, type Seat } from "./named";
 import { Reaper } from "./reaper";
@@ -112,8 +113,6 @@ export const appendValidator = () =>
     principal: v.string(),
     /** docs/spec/sync/keys.yaml, Borne */
     unlineaged: v.optional(v.literal(true)),
-    /** docs/spec/sync/keys.yaml, Borne */
-    joins: v.optional(v.array(v.string())),
     ...appendedValidator().fields,
   });
 export const headValidator = () =>
@@ -180,7 +179,7 @@ export const keyringAnswerValidator = () =>
     }),
   );
 
-type Append = Infer<ReturnType<typeof appendValidator>>;
+export type Append = Infer<ReturnType<typeof appendValidator>>;
 type Head = Doc<"keyrings">;
 /** {@link Paged} */
 type Known = {
@@ -196,7 +195,7 @@ const HANDLE_DIGITS = 16;
 const SENDER_DIGITS = 32;
 const SENDER_ID = /^[0-9a-f]{32}$/;
 /** docs/spec/sync/keys.yaml, Borne */
-const DENIED = "a keyring call its caller may not make";
+export const DENIED = "a keyring call its caller may not make";
 /** {@link Strict} */
 export const SIGNED_ENTRY = new TextEncoder().encode("convex-embedded/seal/signed-entry\0");
 /** {@link Invited} */
@@ -229,7 +228,7 @@ export class Keyrings {
     const roots = calls.map((call) => {
       const [first] = call.entries;
       if (first === undefined) return call.root;
-      const { entry, digest } = Keyrings.#entry(first);
+      const { entry, digest } = Keyrings.entry(first);
       return entry.body.op.op === "root" ? digest : call.root;
     });
     const filed = new Set<string>();
@@ -245,11 +244,12 @@ export class Keyrings {
   async append(
     ctx: MutationCtx,
     call: Append,
-    borne = false,
+    decided?: Decision,
   ): Promise<Infer<ReturnType<typeof headValidator>>> {
+    const borne = decided?.kind === "rooted" && decided.calls.includes(call);
     if (call.stage !== undefined && call.stage.entries.length > 0 && call.entries.length > 0)
       throw refused("a staged run beside entries its call appends");
-    const entries = call.entries.map((bytes) => Keyrings.#entry(bytes));
+    const entries = call.entries.map((bytes) => Keyrings.entry(bytes));
     for (const { bytes, entry } of entries)
       if (!(await Keyrings.#verifies(new Uint8Array(bytes), entry.body.signer)))
         throw refused("an entry whose signature does not verify");
@@ -700,7 +700,7 @@ export class Keyrings {
     const old = head.succeeds === undefined ? null : await this.#head(head.succeeds);
     if (old === null) throw refused(`a re-appended entry in ${head.root}, which succeeds no log`);
     const stated = await this.#logged(head, 1);
-    const succeeds = stated === undefined ? undefined : Keyrings.#entry(stated.bytes).entry.body.op;
+    const succeeds = stated === undefined ? undefined : Keyrings.entry(stated.bytes).entry.body.op;
     if (succeeds?.op !== "succeeds" || from.length <= succeeds.length || from.length <= reappended)
       throw refused(`a re-append of entry ${from.length} of ${old.root} out of place`);
     const cursor = Math.max(succeeds.length, reappended);
@@ -723,7 +723,7 @@ export class Keyrings {
           `a re-append of entry ${from.length} of ${old.root} past its \`Remove\` of ${row.member} at ${row.at + 1}, which ${head.root} names`,
         );
     const held = await this.#logged(old, from.length - 1);
-    const original = held === undefined ? undefined : Keyrings.#entry(held.bytes);
+    const original = held === undefined ? undefined : Keyrings.entry(held.bytes);
     if (original === undefined || original.digest !== Hex.encode(from.tip))
       throw refused(`a re-append naming no entry ${from.length} of ${old.root}`);
     const was = original.entry.body.op;
@@ -863,7 +863,7 @@ export class Keyrings {
       throw refused(`a staging of keyring ${head.root} by no device the caller signs as`);
     const removes: Signed[] = [];
     for (const bytes of stage.entries) {
-      const signed = Keyrings.#entry(bytes);
+      const signed = Keyrings.entry(bytes);
       const { anchor, signer } = signed.entry.body;
       if (
         Hex.encode(signer) !== stage.device ||
@@ -1131,7 +1131,7 @@ export class Keyrings {
       const newest = await this.#newest(name.table, name.row);
       if (newest !== null) {
         const second = call.entries[1];
-        const op = second === undefined ? undefined : Keyrings.#entry(second).entry.body.op;
+        const op = second === undefined ? undefined : Keyrings.entry(second).entry.body.op;
         if (op?.op !== "succeeds" || !(await this.#joined(call.principal, newest)))
           throw refused(DENIED);
         const named = Hex.encode(op.root);
@@ -1143,7 +1143,7 @@ export class Keyrings {
         await this.#succeeds(newest, op);
         succeeds = newest.root;
       } else if (call.entries[1] !== undefined) {
-        const op = Keyrings.#entry(call.entries[1]).entry.body.op;
+        const op = Keyrings.entry(call.entries[1]).entry.body.op;
         if (op.op === "succeeds") throw refused(DENIED);
       }
     }
@@ -1174,14 +1174,14 @@ export class Keyrings {
   /** {@link Succeeded} */
   async #succeeds(head: Head, op: Extract<Op, { op: "succeeds" }>): Promise<void> {
     const before = head.succeeds === undefined ? undefined : await this.#logged(head, 1);
-    const stated = before === undefined ? undefined : Keyrings.#entry(before.bytes).entry.body.op;
+    const stated = before === undefined ? undefined : Keyrings.entry(before.bytes).entry.body.op;
     const { successions, generations } =
       stated?.op === "succeeds" ? stated : { successions: 0, generations: 0 };
     const at =
       op.length >= 1 && op.length <= head.length
         ? await this.#logged(head, op.length - 1)
         : undefined;
-    const tip = at === undefined ? undefined : Keyrings.#entry(at.bytes).digest;
+    const tip = at === undefined ? undefined : Keyrings.entry(at.bytes).digest;
     const root = Hex.encode(op.root);
     if (op.successions !== successions + 1)
       throw refused(
@@ -1199,7 +1199,7 @@ export class Keyrings {
   async #prefix(head: Head): Promise<{ old: Head; length: number }> {
     const old = head.succeeds === undefined ? null : await this.#head(head.succeeds);
     const stated = await this.#logged(head, 1);
-    const op = stated === undefined ? undefined : Keyrings.#entry(stated.bytes).entry.body.op;
+    const op = stated === undefined ? undefined : Keyrings.entry(stated.bytes).entry.body.op;
     if (old === null || op?.op !== "succeeds")
       throw refused(`keyring ${head.root} states no log it succeeds`);
     return { old, length: op.length };
@@ -1222,7 +1222,7 @@ export class Keyrings {
   async #derived(head: Head, named: Named, members: number): Promise<void> {
     const { old, length } = await this.#prefix(head);
     const rooted = await this.#logged(head, 0);
-    const root = rooted === undefined ? undefined : Keyrings.#entry(rooted.bytes).entry.body.op;
+    const root = rooted === undefined ? undefined : Keyrings.entry(rooted.bytes).entry.body.op;
     if (root?.op !== "root" || !(await this.#named(old, Hex.encode(root.member.key), length)))
       throw refused(`a successor of ${old.root} rooted by an account it did not name at ${length}`);
     const logged = new Named(this.ctx, old._id, false);
@@ -1232,7 +1232,7 @@ export class Keyrings {
       .query("entries")
       .withIndex("by_keyring_and_at", (q) => q.eq("keyring", old._id).gte("at", length)))
       if (await logged.logged(row)) {
-        const { op, signer } = Keyrings.#entry(row.bytes).entry.body;
+        const { op, signer } = Keyrings.entry(row.bytes).entry.body;
         signers.add(Hex.encode(signer));
         const sealer = row.sealer === true || (op.op === "remove" && op.member.kind === "sealer");
         if (row.member !== undefined && !sealer) touched.add(row.member);
@@ -1477,7 +1477,7 @@ export class Keyrings {
       .withIndex("by_keyring_and_at", (q) => q.eq("keyring", head._id).eq("at", 0))
       .unique();
     if (row === null) throw refused(`keyring ${head.root} holds no root`);
-    return Keyrings.#entry(row.bytes).entry;
+    return Keyrings.entry(row.bytes).entry;
   }
 
   /** {@link Generation} */
@@ -1712,7 +1712,7 @@ export class Keyrings {
   }
 
   /** {@link Suited} */
-  static #entry(
+  static entry(
     this: void,
     buffer: ArrayBuffer,
   ): { entry: Entry; bytes: ArrayBuffer; digest: string } {

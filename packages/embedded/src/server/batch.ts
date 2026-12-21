@@ -24,6 +24,7 @@ import { checkpointValidator, frameValidator } from "../component/viewed";
 import { pushedValidator as loggingValidator, tailsValidator } from "../component/pushed";
 import { carriedValidator } from "../component/carried";
 import { appendValidator, appendedValidator } from "../component/keyring";
+import { stoodValidator } from "../component/carrier";
 import { droppedValidator } from "../component/sequenced/collect";
 import { roomClaimValidator, roomFrameValidator } from "../component/room";
 import { pairValidator, versionValidator } from "../component/chunked/version";
@@ -736,6 +737,8 @@ export const crossingValidator = () =>
         pushed: pushedValidator(),
         /** {@link Borne} */
         resent: v.optional(v.array(appendValidator())),
+        /** {@link Borne} */
+        stood: v.optional(v.array(stoodValidator())),
         /** {@link Stub} */
         unrun: v.optional(
           v.object({

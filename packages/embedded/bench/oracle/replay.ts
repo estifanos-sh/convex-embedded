@@ -819,7 +819,7 @@ export class Replay {
               i?: string;
               replayed?: true;
             },
-            roots?: readonly Op[],
+            roots?: readonly (Op | { root: string })[],
           ): Promise<string> =>
             await this.#registry
               .mutation(App.PUSH, {
@@ -844,11 +844,11 @@ export class Replay {
                       ? {}
                       : {
                           g: await Promise.all(
-                            roots.map(async (op) => ({
-                              entries: [await sign(op, anchor)],
-                              wraps: [],
-                              senders: [],
-                            })),
+                            roots.map(async (op) =>
+                              "op" in op
+                                ? { entries: [await sign(op, anchor)], wraps: [], senders: [] }
+                                : { root: op.root, entries: [], wraps: [], senders: [] },
+                            ),
                           ),
                         }),
                   },
@@ -883,21 +883,39 @@ export class Replay {
             if (keyrooted(App.PARENTS, other))
               return this.#fail("refused", `${what} receipt rooted ${other}: ${answered}`);
           }
+          // A call beside no root it carries names its keyring to no effect, filed or not.
+          const [filedCall, unfiledCall] = [
+            await send(resent, [{ root: account.root }]),
+            await send(resent, [{ root: "c".repeat(64) }]),
+          ];
+          if (filedCall !== unfiledCall)
+            this.#fail(
+              "refused",
+              `a resend's call naming filed keyring ${account.root} answered ${filedCall}, one naming none ${unfiledCall}`,
+            );
           const taken = await send(resent, [row(plain)]);
           if (!keyrooted(App.PARENTS, plain))
             this.#fail(
               "refused",
               `a resend's root naming self-named row ${plain} was not taken: ${taken}`,
             );
-          const joined = Minted.text(
-            App.SEATS,
-            Uint8Array.of(0xe2, 0xe2, 0xe2, 0xe2, ...new Array(11).fill(0), 3),
-          );
+          const minted = new Uint8Array(16);
+          minted.fill(0xe2, 0, 4);
+          minted[15] = 3;
+          const joined = Minted.text(App.SEATS, minted);
           const room = await this.#store.write(
             async (ctx) => await ctx.app.insert(App.ROOMS, { kind: "shared" }),
           );
           const seat = { c: 2, n: "seat", a: { room, user: principal }, i: joined };
           await send(seat);
+          const changed = await send({ ...seat, a: { room, user: "oracle|eve" }, replayed: true }, [
+            keyless(room, App.ROOMS),
+          ]);
+          if (keyrooted(App.ROOMS, room))
+            return this.#fail(
+              "refused",
+              `a replayed resend of the seating record with other arguments rooted ${room}: ${changed}`,
+            );
           const forged = await send({ ...resent, i: joined, replayed: true }, [
             keyless(room, App.ROOMS),
           ]);

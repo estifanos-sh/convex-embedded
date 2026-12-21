@@ -149,8 +149,7 @@ export class Call {
         error = await Runs.refusal(ctx, thrown, undefined);
       }
     if (error === undefined) {
-      const resent = await this.#borne(pushed);
-      return { pushed: await this.#named(pushed), ...(resent === undefined ? {} : { resent }) };
+      return { pushed: await this.#named(pushed), ...(await this.#borne(pushed)) };
     }
     const gone = await this.#gone(
       (pushed.failed?.gone ?? []).filter(({ table }) => installation.kinds.has(table)),
@@ -159,70 +158,40 @@ export class Call {
   }
 
   /** {@link Borne} */
-  async #borne(pushed: Pushed): Promise<NonNullable<Crossed["resent"]> | undefined> {
+  async #borne(pushed: Pushed): Promise<Pick<Crossed, "resent" | "stood">> {
     const { ctx, installation, request } = this;
-    if (pushed.roots === undefined || request.partition !== undefined) return undefined;
+    if (pushed.roots === undefined || request.partition !== undefined) return {};
     const principal = await Principal.open(ctx);
-    if (principal === undefined) return undefined;
-    const resent = await new Roots(ctx.db).carried(principal.name, pushed.roots);
-    if (resent.some((root) => "unlineaged" in root)) return undefined;
+    if (principal === undefined) return {};
     const lineages = this.#lineages;
     const minted = Inserts.decode(pushed.inserts);
-    const roots = pushed.roots.map(({ entries }) => {
-      const [first] = entries;
-      return first === undefined ? undefined : readEntry(new Reader(new Uint8Array(first))).body.op;
-    });
     await lineages.find(
       [
         ...minted.map(({ localId }) => localId),
-        ...roots.flatMap((op) =>
-          op?.op === "root" && op.name.kind === "row" ? [op.name.row] : [],
-        ),
+        ...pushed.roots.flatMap(({ entries: [first] }) => {
+          const op =
+            first === undefined ? undefined : readEntry(new Reader(new Uint8Array(first))).body.op;
+          return op?.op === "root" && op.name.kind === "row" ? [op.name.row] : [];
+        }),
       ],
       "",
     );
-    const joins = new Map<string, string[]>();
-    for (const { table, localId } of minted) {
-      const readers = installation.memberships.get(table);
-      const id = ctx.db.normalizeId(table, lineages.spelled(localId) ?? localId);
-      if (readers === undefined || id === null) continue;
-      const row = await ctx.db.get(id);
-      const audience = row?.[readers.audience];
-      if (row?.[readers.field] !== principal.name || typeof audience !== "string") continue;
-      const key = `${readers.table}\u0000${audience}`;
-      joins.set(key, [...(joins.get(key) ?? []), id]);
-    }
-    const carried: NonNullable<Crossed["resent"]> = [];
-    for (const [at, op] of roots.entries()) {
-      const call = resent[at];
-      if (call === undefined) return undefined;
-      if (op?.op !== "root") {
-        carried.push(call);
-        continue;
-      }
-      if (op.name.kind !== "row") return undefined;
-      const { table, row, keyed } = op.name;
-      const id = ctx.db.normalizeId(table, lineages.spelled(row) ?? row);
-      const stands = id === null ? null : await ctx.db.get(id);
-      if (id === null || stands === null) return undefined;
-      const rooted = await ctx.runQuery(installation.component.keyrings.rooted, { table, row });
-      if (rooted !== "unrooted") return undefined;
-      if (keyed) {
-        carried.push(call);
-        continue;
-      }
-      const placed = installation.placements.keyed[table];
-      const joined = joins.get(`${table}\u0000${id}`);
-      if (
-        placed === undefined ||
-        stands[placed.field] === undefined ||
-        stands[placed.field] === placed.keyed ||
-        joined === undefined
-      )
-        return undefined;
-      carried.push({ ...call, joins: joined });
-    }
-    return carried;
+    const stood = await new Roots(ctx.db).stood(
+      installation,
+      {
+        id: (table, row) => ctx.db.normalizeId(table, lineages.spelled(row) ?? row),
+        get: async (_table, id) => await ctx.db.get(id),
+      },
+      principal.name,
+      {
+        calls: pushed.roots,
+        inserted: minted.map(({ table, localId }) => ({
+          table,
+          id: lineages.spelled(localId) ?? localId,
+        })),
+      },
+    );
+    return { resent: pushed.roots.map((call) => ({ principal: principal.name, ...call })), stood };
   }
 
   /** {@link FieldRef}, {@link Shared} */

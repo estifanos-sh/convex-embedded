@@ -1,12 +1,27 @@
-import type { GenericDataModel, GenericDatabaseReader } from "convex/server";
+import type { GenericDataModel, GenericDatabaseReader, GenericDocument } from "convex/server";
+import type { GenericId } from "convex/values";
 
+import type { Stood } from "../component/carrier";
 import { Keyrings } from "../component/keyring";
 import { Minted } from "../lib/minted";
 import { readEntry } from "../lib/sealed";
 import { Embedded } from "../schema/embedded";
+import type { Installation } from "./installation";
 import type { Borne, Hosted } from "../../../../docs/spec/sync/keys.yaml";
 import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Looked } from "../../../../docs/spec/fields/sealed.yaml";
+
+/** {@link Borne} */
+export interface Rows {
+  id(table: string, row: string): GenericId<string> | null;
+  get(table: string, id: GenericId<string>): Promise<GenericDocument | null>;
+}
+
+/** {@link Borne} */
+interface Inserted {
+  readonly table: string;
+  readonly id: string;
+}
 
 /** {@link Hosted}, {@link Borne} */
 export class Roots {
@@ -20,11 +35,53 @@ export class Roots {
   }
 
   /** {@link Borne} */
-  async carried<Root extends { entries: readonly ArrayBuffer[] }>(
+  async stood(
+    installation: Installation,
+    reader: Rows,
     principal: string,
-    roots: readonly Root[],
-  ): Promise<Array<{ principal: string } & Root>> {
-    return await Promise.all(roots.map(async (root) => await this.marked({ principal, ...root })));
+    {
+      calls,
+      inserted,
+    }: { calls: readonly { entries: readonly ArrayBuffer[] }[]; inserted: readonly Inserted[] },
+  ): Promise<Stood[]> {
+    const seats = new Map<string, string[]>();
+    for (const { table, id } of inserted) {
+      const readers = installation.memberships.get(table);
+      const normalized = readers === undefined ? null : reader.id(table, id);
+      if (readers === undefined || normalized === null) continue;
+      const seat = await reader.get(table, normalized);
+      const audience = seat?.[readers.audience];
+      if (seat?.[readers.field] !== principal || typeof audience !== "string") continue;
+      const key = `${readers.table}\u0000${audience}`;
+      const held = seats.get(key);
+      if (held === undefined) seats.set(key, [id]);
+      else held.push(id);
+    }
+    const stood = new Map<string, Stood>();
+    for (const { entries } of calls) {
+      const [first] = entries;
+      if (first === undefined) continue;
+      const { op } = Keyrings.decoded(first, readEntry, "a root").body;
+      if (op.op !== "root" || op.name.kind !== "row") continue;
+      const { table, row } = op.name;
+      const key = `${table}\u0000${row}`;
+      if (stood.has(key)) continue;
+      const id = reader.id(table, row);
+      const found = id === null ? null : await reader.get(table, id);
+      const placed = installation.placements.keyed[table];
+      const stated = found?.[placed?.field ?? ""];
+      stood.set(key, {
+        table,
+        row,
+        lineaged:
+          Minted.owner(row) === table ||
+          (found !== null && id !== null && (Embedded.decode(found).lineage ?? id) === row),
+        stands: found !== null,
+        keyless: placed !== undefined && stated !== undefined && stated !== placed.keyed,
+        seats: id === null ? [] : (seats.get(`${table}\u0000${id}`) ?? []),
+      });
+    }
+    return [...stood.values()];
   }
 
   /** {@link Borne}, {@link Looked} */

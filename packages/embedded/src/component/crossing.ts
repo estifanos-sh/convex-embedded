@@ -13,9 +13,9 @@ import type { Kind } from "../sequence/schema";
 import { equalValues } from "../sequence/values";
 import { Embedded } from "../schema/embedded";
 import { type Id, type MutationCtx, type QueryCtx } from "./server";
-import { Keyrings } from "./keyring";
+import { DENIED, Keyrings } from "./keyring";
 import { Secret } from "./sequenced/secret";
-import { Taken } from "./sequenced/taken";
+import { Carrier, type Decision } from "./carrier";
 import { Pass } from "./pass";
 import { Heads } from "./chunked/heads";
 import type { Prepared } from "./chunked/push";
@@ -579,7 +579,7 @@ export class Cross {
   }
 
   /** {@link RunsLaw} */
-  async #record({ pushed, unrun, resent }: Entry): Promise<Unflushed | undefined> {
+  async #record({ pushed, unrun, resent, stood }: Entry): Promise<Unflushed | undefined> {
     if (this.#reclaimed !== undefined) {
       this.#answer({
         outcome: Outcome.told({ kind: "after" }),
@@ -589,7 +589,7 @@ export class Cross {
       return undefined;
     }
     if (this.#through !== undefined && pushed.counter <= this.#through) {
-      await this.#resent(pushed, resent ?? []);
+      await this.#resent(pushed, resent ?? [], stood ?? []);
       return undefined;
     }
     if (unrun !== undefined) {
@@ -794,7 +794,14 @@ export class Cross {
       );
       await roomed(this.#room, record, framed);
       // docs/spec/sync/keys.yaml, Borne
-      for (const root of record.roots ?? []) await new Keyrings(ctx).append(ctx, root, true);
+      if (record.roots !== undefined) {
+        const decided = await new Carrier(record.roots, record.stood ?? []).decide(
+          new Keyrings(ctx),
+          record.effects?.inserts ?? "",
+        );
+        if (decided.kind === "denied") throw hostedError("EMBEDDED_INVALID_ARGUMENT", DENIED);
+        await Cross.#root(ctx, decided);
+      }
       for (const { principal, table, row } of record.admits ?? [])
         await new Keyrings(ctx).admit(ctx, principal, table, row);
     }
@@ -919,20 +926,34 @@ export class Cross {
   }
 
   /** {@link Resend}, {@link Born} */
-  async #resent(pushed: Sent, roots: NonNullable<Entry["resent"]>): Promise<void> {
+  async #resent(
+    pushed: Sent,
+    roots: NonNullable<Entry["resent"]>,
+    stood: NonNullable<Entry["stood"]>,
+  ): Promise<void> {
     const replicas = await this.#admissions.next(await this.#claimed(pushed));
     const told = replicas.answer();
     if (told === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "a resent record its admission row admits to run");
     this.#answer({ ...told, rows: [] });
-    // docs/spec/sync/keys.yaml, Borne
-    const receipt = replicas.receipted;
-    if (receipt === undefined || receipt.error !== undefined) return;
-    const inserted = new Set(Taken.decode(receipt.effects?.inserts ?? ""));
-    if (roots.some(({ joins }) => joins !== undefined && !joins.some((id) => inserted.has(id))))
-      return;
-    const keyrings = new Keyrings(this.ctx);
-    for (const root of await keyrings.unfiled(roots)) await keyrings.append(this.ctx, root, true);
+    const receipt = replicas.exact;
+    await Cross.#root(
+      this.ctx,
+      await new Carrier(roots, stood).decide(
+        new Keyrings(this.ctx),
+        receipt === undefined || receipt.error !== undefined
+          ? undefined
+          : (receipt.effects?.inserts ?? ""),
+      ),
+    );
+  }
+
+  /** docs/spec/sync/keys.yaml, Borne */
+  static async #root(this: void, ctx: MutationCtx, decided: Decision): Promise<void> {
+    if (decided.kind === "denied") return;
+    const keyrings = new Keyrings(ctx);
+    for (const call of await keyrings.unfiled(decided.calls))
+      await keyrings.append(ctx, call, decided);
   }
 
   /** {@link Admitted}, {@link Collected} */

@@ -1189,8 +1189,10 @@ Borne:
     peer's carried copy of a record holds no root, so a peer roots no row; when the record's own
     author pushes it afterwards and a receipt of that copy answers it, the component appends the
     roots that push carries, checked as its replay checks them, while no root names their rows, and
-    only where the receipt answering it is that record's own, committed, and holds among its inserts
-    the membership each keyless root it carries names. A
+    only where the receipt answering it is of exactly that record's claim, a replayed resend's seed
+    alone rooting nothing, committed, and holds among its inserts the membership each keyless root
+    it carries names. Every call a record carries beside a root's is a sender call of a root it
+    carries before it, or none of its calls is appended. A
     record its own push committed, whose answer a closed socket lost, goes again with its roots
     (sync/push.yaml, Lost) and is answered from its receipt: the component appends none of the
     roots it already holds, which that commit appended, so the resend never fails on them.

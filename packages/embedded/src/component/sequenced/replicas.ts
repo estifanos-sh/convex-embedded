@@ -381,25 +381,12 @@ export class Replicas {
   /** {@link Resend} {@link Counter} {@link Clock} */
   answer(): Answered | undefined {
     if (this.unbound) return Replicas.unbound();
-    return Replicas.#answered(
-      Outcome.admit({ kind: "pushed" }, this.#admitted),
-      this.row?.readyThrough ?? -1,
-      this.row?.clock ?? 0,
-      this.claimed.keyed,
-    );
-  }
-
-  /** {@link Resend} */
-  get receipted(): Receipt | undefined {
-    const admit = this.unbound ? undefined : this.#admitted;
-    return admit?.kind === "receipted" ? admit.receipt : undefined;
-  }
-
-  get #admitted(): Admit<Receipt> {
+    const readyThrough = this.row?.readyThrough ?? -1;
     const { envelope, clock, rows, replayed } = this.claimed;
-    return Replicas.#admit(
+    const held = this.row?.clock ?? 0;
+    const admit = Replicas.#admit(
       envelope.mutationId,
-      this.row?.readyThrough ?? -1,
+      readyThrough,
       this.receipt,
       (receipt) =>
         Hex.encode(new Uint8Array(receipt.seed)) !== Hex.encode(new Uint8Array(envelope.randomSeed))
@@ -408,10 +395,30 @@ export class Replicas {
             ? "receipted"
             : "other",
       {
-        behind: clock < (this.row?.clock ?? 0),
+        behind: clock < held,
         sealed: this.row?.sealed === true,
       },
     );
+    return Replicas.#answered(
+      Outcome.admit({ kind: "pushed" }, admit),
+      readyThrough,
+      held,
+      this.claimed.keyed,
+    );
+  }
+
+  /** docs/spec/sync/keys.yaml, Borne */
+  get exact(): Receipt | undefined {
+    const { receipt, unbound } = this;
+    const { envelope, rows } = this.claimed;
+    return unbound ||
+      receipt === null ||
+      receipt === undefined ||
+      Hex.encode(new Uint8Array(receipt.seed)) !==
+        Hex.encode(new Uint8Array(envelope.randomSeed)) ||
+      receipt.claim !== claimDigest(envelope, rows)
+      ? undefined
+      : receipt;
   }
 
   /** {@link Lost} */
