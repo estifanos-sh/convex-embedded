@@ -417,10 +417,9 @@ export class Room {
   ): Unit {
     const last = records.at(-1) ?? {};
     const marks =
-      held === null ? new Marks() : Marks.decode(new Reader(new Uint8Array(held.marks)));
-    for (const { frame } of records)
-      if (frame !== undefined)
-        marks.take(frame.scope, frame.reference.author, frame.reference.turn);
+      held !== null && records.every(({ frame }) => frame === undefined)
+        ? held.marks
+        : Room.#marked(held, records);
     const sources = held === null ? [] : Room.#sources(held.sources);
     const named = new Map((held?.cells ?? []).map(({ cell, source }) => [cell, sources[source]]));
     const source =
@@ -429,24 +428,22 @@ export class Room {
     const bytes = Writer.encode((out) => source.encode(out), REFERENCE);
     for (const cell of cells) named.set(cell, bytes);
     const kept: Uint8Array[] = [];
-    const spelled = new Map<string, number>();
     const indexed = new Map<Uint8Array, number>();
-    const cellsOut = [...named]
-      .flatMap(([cell, source]) => {
-        if (source === undefined) return [];
-        let index = indexed.get(source);
-        if (index === undefined) {
-          const key = Hex.encode(source);
-          index = spelled.get(key) ?? kept.length;
-          if (index === kept.length) {
-            spelled.set(key, index);
-            kept.push(source);
-          }
-          indexed.set(source, index);
-        }
-        return [{ cell, source: index }];
-      })
-      .sort((a, b) => compare(a.cell, b.cell));
+    const cellsOut: { cell: string; source: number }[] = [];
+    for (const [cell, source] of named) {
+      if (source === undefined) continue;
+      let index = indexed.get(source);
+      if (index === undefined) {
+        index = kept.findIndex(
+          (other) =>
+            other.length === source.length && other.every((byte, at) => byte === source[at]),
+        );
+        if (index < 0) index = kept.push(source) - 1;
+        indexed.set(source, index);
+      }
+      cellsOut.push({ cell, source: index });
+    }
+    cellsOut.sort((a, b) => compare(a.cell, b.cell));
     const moved = unit === "" && room !== undefined && held?.room !== room;
     const arrival = last.frame?.arrives === true ? last.frame.reference : undefined;
     const epoch = moved
@@ -459,13 +456,23 @@ export class Room {
       unit,
       ...(placed === undefined ? {} : { room: placed }),
       ...(epoch === undefined ? {} : { epoch }),
-      marks: Writer.encode((out) => marks.encode(out)).slice().buffer,
+      marks,
       sources: Writer.encode((out) => {
         out.count(kept.length);
         for (const source of kept) out.raw(source);
       }).slice().buffer,
       cells: cellsOut,
     };
+  }
+
+  /** {@link Ranked} */
+  static #marked(this: void, held: Unit | null, records: readonly Rendered[]): ArrayBuffer {
+    const marks =
+      held === null ? new Marks() : Marks.decode(new Reader(new Uint8Array(held.marks)));
+    for (const { frame } of records)
+      if (frame !== undefined)
+        marks.take(frame.scope, frame.reference.author, frame.reference.turn);
+    return Writer.encode((out) => marks.encode(out)).slice().buffer;
   }
 
   /** {@link Ranked} */
@@ -540,7 +547,7 @@ export class Room {
 
   static #sources(this: void, bytes: ArrayBuffer): Uint8Array[] {
     const input = new Reader(new Uint8Array(bytes));
-    return Array.from({ length: input.count() }, () => input.take(REFERENCE).slice());
+    return Array.from({ length: input.count() }, () => input.take(REFERENCE));
   }
 
   async #verify({ room, header, signature }: RoomFrame): Promise<Verified | undefined> {
