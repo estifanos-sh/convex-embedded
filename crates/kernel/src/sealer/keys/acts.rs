@@ -833,31 +833,31 @@ impl Keys {
             Some(oldest) => self.generations(&own, log, oldest),
             None => Vec::new(),
         };
-        if keys.is_empty() && !fresh.is_empty() {
-            return false;
-        }
         let Some(joins) = self.joins.as_mut() else {
             return false;
         };
         let before = joins.pins.len();
         let mut rooms = BTreeSet::new();
-        for joined in fresh {
+        joins.opened = log.joined().len();
+        for (at, joined) in fresh.iter().enumerate() {
             #[cfg(feature = "counters")]
             self.scanned.set(self.scanned.get() + 1);
-            let pin = keys
+            let Some((_, key)) = keys
                 .first()
                 .and_then(|(newest, _)| newest.checked_sub(joined.generation))
                 .and_then(|back| keys.get(usize::try_from(back).ok()?))
-                .filter(|(at, _)| *at == joined.generation)
-                .and_then(|(_, key)| {
-                    seal::unjoined(&own, key, &joined.signer, (&joined.nonce, &joined.sealed)).ok()
-                });
-            if let Some(pin) = pin {
+                .filter(|(generation, _)| *generation == joined.generation)
+            else {
+                joins.opened = opened + at;
+                break;
+            };
+            if let Ok(pin) =
+                seal::unjoined(&own, key, &joined.signer, (&joined.nonce, &joined.sealed))
+            {
                 rooms.insert(pin.room);
                 joins.pins.insert((pin.room, pin.invite), pin.inviter);
             }
         }
-        joins.opened = log.joined().len();
         let opened = joins.pins.len() != before;
         // docs/spec/sync/sealer.yaml, Needed
         let joined: Vec<(String, String)> = self
