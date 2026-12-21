@@ -131,15 +131,29 @@ impl Real {
         let (Some(rows), Some(dimensions)) = (sizes.next(), sizes.next()) else {
             return Err(fail("not two dimensions"));
         };
+        let offset = (start + length) as u64;
+        let size = file
+            .metadata()
+            .map_err(|error| fail(&error.to_string()))?
+            .len();
+        let declared = (rows as u64)
+            .checked_mul(dimensions as u64)
+            .and_then(|count| count.checked_mul(4))
+            .and_then(|payload| payload.checked_add(offset));
+        if declared != Some(size) {
+            return Err(fail(&format!(
+                "declares {rows} rows of {dimensions} float32s after {offset} header bytes, but holds {size} bytes"
+            )));
+        }
         Ok(Self {
             file,
-            offset: (start + length) as u64,
+            offset,
             rows,
             dimensions,
         })
     }
 
-    fn row(&self, at: usize) -> Vec<f64> {
+    fn row(&self, at: usize) -> Result<Vec<f64>, StorageError> {
         let at = if at > usize::MAX / 4 {
             self.rows - 1 - (usize::MAX / 3 - at)
         } else {
@@ -151,22 +165,22 @@ impl Real {
             &mut bytes,
             self.offset + (at * 4 * self.dimensions) as u64,
         )
-        .ok();
-        bytes
+        .map_err(|error| StorageError::Invariant(format!("embeddings row {at}: {error}")))?;
+        Ok(bytes
             .as_chunks::<4>()
             .0
             .iter()
             .map(|b| f64::from(f32::from_le_bytes(*b)))
-            .collect()
+            .collect())
     }
 }
 
-fn embedding(at: usize, dimensions: usize) -> Vec<f64> {
+fn embedding(at: usize, dimensions: usize) -> Result<Vec<f64>, StorageError> {
     if let Some(real) = REAL.get() {
         return real.row(at);
     }
     let mut state = (at as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-    (0..dimensions)
+    Ok((0..dimensions)
         .map(|_| {
             state ^= state << 13;
             state ^= state >> 7;
@@ -175,22 +189,22 @@ fn embedding(at: usize, dimensions: usize) -> Vec<f64> {
             let unit = (state % 65_536) as f64 / 32_768.0 - 1.0;
             unit
         })
-        .collect()
+        .collect())
 }
 
-fn row(at: usize, dimensions: usize, space: &str) -> Vec<u8> {
+fn row(at: usize, dimensions: usize, space: &str) -> Result<Vec<u8>, StorageError> {
     let mut row = Object::new();
     row.insert(
         "embedding",
         Value::Array(
-            embedding(at, dimensions)
+            embedding(at, dimensions)?
                 .into_iter()
                 .map(Value::Float64)
                 .collect(),
         ),
     );
     row.insert("space", Value::String(space.to_owned()));
-    Value::Object(row).encode()
+    Ok(Value::Object(row).encode())
 }
 
 fn fill(
@@ -216,7 +230,7 @@ fn fill(
             };
             store
                 .run()
-                .write(&write, ROOM, &row(at, dimensions, space(at)))?;
+                .write(&write, ROOM, &row(at, dimensions, space(at))?)?;
         }
         store.run().finish(RunFinish::Returned {
             result: None,
@@ -255,7 +269,7 @@ fn rewrite(store: &EmbeddedStore, at: usize, dimensions: usize) -> Result<u64, S
     };
     store
         .run()
-        .write(&write, ROOM, &row(at + 1, dimensions, "a"))?;
+        .write(&write, ROOM, &row(at + 1, dimensions, "a")?)?;
     store.run().finish(RunFinish::Returned {
         result: None,
         commit_ts: false,
@@ -273,12 +287,12 @@ fn search(
     queried(store, usize::MAX / 3, dimensions, space)
 }
 
-fn narrowed(at: usize, dimensions: usize) -> Vec<f32> {
+fn narrowed(at: usize, dimensions: usize) -> Result<Vec<f32>, StorageError> {
     #[expect(clippy::cast_possible_truncation, reason = "Convex narrows to f32")]
-    embedding(at, dimensions)
+    Ok(embedding(at, dimensions)?
         .into_iter()
         .map(|element| element as f32)
-        .collect()
+        .collect())
 }
 
 fn queried(
@@ -287,7 +301,7 @@ fn queried(
     dimensions: usize,
     space: Option<&str>,
 ) -> Result<Vec<storage::VectorHit>, StorageError> {
-    let vector = narrowed(query, dimensions);
+    let vector = narrowed(query, dimensions)?;
     store.doc().vector().search(&VectorSpec {
         table: ROWS.to_owned(),
         index: INDEX.to_owned(),
@@ -415,7 +429,7 @@ pub fn run(dir: &Path) -> Result<(), StorageError> {
             "vector staged: a commit inserting 256 rows of {dimensions} dimensions under one \
              filter value stages {} B a row; a row's value is {} B and its codes {} B in 2 groups",
             staged(dir, dimensions)?,
-            row(0, dimensions, "a").len(),
+            row(0, dimensions, "a")?.len(),
             2 * (dimensions + 28),
         );
     }
@@ -545,12 +559,12 @@ fn recall(
     };
     let probes: Vec<(usize, Vec<f32>)> = (0..queries)
         .map(|query| usize::MAX / 3 - query)
-        .map(|at| (at, narrowed(at, dimensions)))
-        .collect();
+        .map(|at| Ok((at, narrowed(at, dimensions)?)))
+        .collect::<Result<_, StorageError>>()?;
     let lengths: Vec<f64> = probes.iter().map(|(_, probe)| norm(probe)).collect();
     let mut best: Vec<Vec<(f64, usize)>> = vec![Vec::with_capacity(11); queries];
     for row in 0..rows {
-        let vector = narrowed(row, dimensions);
+        let vector = narrowed(row, dimensions)?;
         let length = norm(&vector);
         for (((_, probe), probe_length), best) in probes.iter().zip(&lengths).zip(&mut best) {
             let dot: f64 = vector
@@ -643,7 +657,7 @@ pub fn measure(
          {alone:.1} s, so the index builds in {:.1} s",
         disk / rows.max(1) as u64,
         alone_disk / rows.max(1) as u64,
-        row(0, dimensions, "a").len(),
+        row(0, dimensions, "a")?.len(),
         4 * dimensions,
         filled - alone,
     );
@@ -668,6 +682,8 @@ pub fn measure(
     let began = Instant::now();
     search(&store, dimensions, Some("a"))?;
     let streamed = began.elapsed().as_secs_f64() * 1e3;
+    let recalled = recall(&store, rows, dimensions, 10)?;
+    println!("vector recall: {recalled:.4} of the true top 10 over 10 queries");
     let mut writes = Vec::new();
     let mut work_done = 0;
     for at in 0..32 {
@@ -675,8 +691,6 @@ pub fn measure(
         work_done += rewrite(&store, at * (rows / 32), dimensions)?;
         writes.push(began.elapsed().as_secs_f64() * 1e3);
     }
-    let recalled = recall(&store, rows, dimensions, 10)?;
-    println!("vector recall: {recalled:.4} of the true top 10 over 10 queries");
     let first = times.first().copied().unwrap_or_default();
     let warm = times.get_mut(1..).unwrap_or_default();
     let (p50, p99) = (percentile(warm, 0.5), percentile(warm, 0.99));
