@@ -27,15 +27,21 @@ pub(crate) enum On {
 /// docs/spec/storage/durability.md, Marker
 struct Mark {
     op: u32,
-    name: Option<String>,
+    reply: Reply,
     count: u32,
     fence: u64,
-    answered: bool,
+}
+
+/// docs/spec/storage/durability.md, Marker
+enum Reply {
+    Unneeded,
+    Owed(String),
+    Answered(String),
 }
 
 impl Mark {
     fn ask(&self, out: &mut Writer<'static>) {
-        if let Some(name) = &self.name {
+        if let Reply::Owed(name) | Reply::Answered(name) = &self.reply {
             sized(
                 &CoreEffect::Mark {
                     op: self.op,
@@ -48,7 +54,7 @@ impl Mark {
     }
 
     const fn ready(&self, fences: u64) -> bool {
-        self.answered && self.fence <= fences
+        !matches!(self.reply, Reply::Owed(_)) && self.fence <= fences
     }
 }
 
@@ -509,10 +515,9 @@ impl Outbox {
         self.marks = self.marks.wrapping_add(1);
         let mark = Mark {
             op: self.marks,
-            name: self.marker.clone(),
+            reply: self.marker.clone().map_or(Reply::Unneeded, Reply::Owed),
             count: sends,
             fence,
-            answered: self.marker.is_none(),
         };
         self.hold = match std::mem::take(&mut self.hold) {
             Hold::Free(held) | Hold::Failed { held, .. } => {
@@ -652,7 +657,10 @@ impl Outbox {
             return;
         }
         if let Hold::Asked { asked, .. } | Hold::Behind { asked, .. } = &mut self.hold {
-            asked.answered = true;
+            asked.reply = match std::mem::replace(&mut asked.reply, Reply::Unneeded) {
+                Reply::Owed(name) | Reply::Answered(name) => Reply::Answered(name),
+                Reply::Unneeded => Reply::Unneeded,
+            };
         }
         self.advance();
     }
