@@ -181,6 +181,9 @@ struct Peer {
     /// source is signed out answers none.
     token: String,
     lapse: Lapse,
+    /// A second tab's token provider and the token its own source answers, while the tab is
+    /// open: a tab signs in as the account it chose (docs/spec/runtime/kernel.yaml, Gated).
+    tab: Option<(u32, String)>,
     /// The routes the device's rooms report: none once no room seats it.
     rooms: usize,
     /// The slot reads the host holds unanswered, each `(op, name, count)`, while it holds any: a
@@ -224,6 +227,7 @@ impl Peer {
             key: None,
             shares: Vec::new(),
             state: String::new(),
+            tab: None,
             rings: Vec::new(),
             reach: String::new(),
             traces: Vec::new(),
@@ -473,6 +477,20 @@ impl World {
             .map_or_else(|| held.to_owned(), token)
     }
 
+    /// Whether device `at`'s `provider`, its own where `None`, has a token read its host has not
+    /// answered: the calls its core lays meanwhile name no account (docs/spec/storage/outbox.md,
+    /// Parked).
+    pub(super) fn unread(&self, at: usize, provider: Option<u32>) -> bool {
+        self.peers.get(at).is_some_and(|peer| {
+            let asked = provider.unwrap_or(peer.provider);
+            peer.driven.heard.as_ref().is_some_and(|heard| {
+                heard.iter().any(|effect| {
+                    matches!(effect, CoreEffect::Auth { provider, .. } if *provider == asked)
+                })
+            })
+        })
+    }
+
     /// Each device's clock moved to the wake it asked for and run (docs/spec/runtime/kernel.yaml,
     /// Woken; Principle 3), except where the deployment settles the wait itself: its heartbeat
     /// keeps a socket it holds from falling silent, so a wake a minute or more past the frame the
@@ -624,16 +642,23 @@ impl World {
             match effect {
                 CoreEffect::Auth {
                     op,
+                    provider,
                     force_refresh_token,
-                    ..
                 } => {
-                    // A forced fetch renews a token past its lifetime, as a provider's refresh does.
-                    if force_refresh_token {
-                        peer.token.clone_from(&renewed);
-                    }
+                    let token = match &peer.tab {
+                        Some((tab, token)) if *tab == provider => token.clone(),
+                        _ => {
+                            // A forced fetch renews a token past its lifetime, as a provider's
+                            // refresh does.
+                            if force_refresh_token {
+                                peer.token.clone_from(&renewed);
+                            }
+                            peer.token.clone()
+                        }
+                    };
                     inputs.push(CoreInput::Token {
                         op,
-                        token: (!peer.token.is_empty()).then(|| peer.token.clone()),
+                        token: (!token.is_empty()).then_some(token),
                         failure: None,
                     });
                 }

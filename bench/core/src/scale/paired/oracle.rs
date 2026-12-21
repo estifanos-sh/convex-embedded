@@ -512,17 +512,20 @@ pub(super) enum Act {
         at: usize,
     },
     /// A second tab of device `at`'s app opens on its core: its own token provider arrives and
-    /// signs in, and the tab inserts a block in `page`, or when `visit` visits it, as that provider
-    /// before its admission (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md,
-    /// Parked).
+    /// signs in, as the device's account or, `other`, as its co-user's, and the tab inserts a
+    /// block in `page`, or when `visit` visits it, as that provider before its admission
+    /// (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked).
     Tab {
         at: usize,
         page: usize,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         visit: bool,
+        #[serde(default)]
+        other: bool,
     },
     /// Device `at`'s second tab closes: its host retires its provider, whose laid calls the core
-    /// keeps and runs as the next live provider's (docs/spec/runtime/kernel.yaml, Gated).
+    /// keeps for a provider naming the account they were made as (docs/spec/runtime/kernel.yaml,
+    /// Gated).
     Retire {
         at: usize,
     },
@@ -937,6 +940,15 @@ enum Excuse {
     None,
     /// Made while its device's provider awaited a sign-in, as that provider's next admission.
     Unadmitted,
+    /// Made in a tab signed in to another account than its device's: it runs as that account,
+    /// unkeyed where the device holds none of that account's keys (docs/spec/fields/sealed.yaml,
+    /// Unkeyed), waits for a provider naming it, or is refused `EMBEDDED_REJECTED` once that
+    /// account signs out (docs/spec/runtime/kernel.yaml, Gated).
+    Account,
+    /// [`Self::Account`] once its tab closed, or a call made awaiting its device's sign-in to an
+    /// account the device then left: it runs only once its device signs in to that account again
+    /// (docs/spec/runtime/kernel.yaml, Gated).
+    Closed(&'static str),
     /// The world took its target away as it was made: its handler's error is Convex's answer.
     Taken,
     /// Answered with one of any allowance's codes, or its handler's error for
@@ -956,6 +968,13 @@ impl Excuse {
             // Its taken target's handler error stays Convex's answer (Principle 1).
             Self::Taken => *self = Self::Either(vec![(THROWN, "Principle 1"), (codes, rule)]),
             Self::None | Self::Unadmitted => *self = Self::Either(vec![(codes, rule)]),
+            // Its account's verdict stays its answer (docs/spec/runtime/kernel.yaml, Gated).
+            Self::Account | Self::Closed(_) => {
+                *self = Self::Either(vec![
+                    (ACCOUNT, "docs/spec/runtime/kernel.yaml, Gated"),
+                    (codes, rule),
+                ]);
+            }
         }
     }
 }
@@ -964,10 +983,26 @@ impl Excuse {
 /// (docs/spec/runtime/kernel.yaml, Admitted).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Admission {
-    Admitted,
+    Admitted(Stands),
     /// Since a sign-in moved it to another account, or its store was emptied, corrupted or signed
     /// out, until a settle runs with the deployment in reach.
-    Unadmitted,
+    Unadmitted(Stands),
+}
+
+impl Admission {
+    const fn stands(self) -> Stands {
+        match self {
+            Self::Admitted(stands) | Self::Unadmitted(stands) => stands,
+        }
+    }
+}
+
+/// The partition a device's store stands in: an account's, or the signed-out one a settle
+/// admitted with no token or an emptying opened (docs/spec/runtime/kernel.yaml, Gated).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stands {
+    Account,
+    SignedOut,
 }
 
 /// Whether a device's session last heard the deployment answer, or an attempt failed since
@@ -1077,6 +1112,21 @@ enum Refused {
     Thrown,
 }
 
+/// Whether a call revision of a path refused a code that no forward names is a call an open
+/// ended `signedOut`, each of `unnamed` once (docs/spec/runtime/kernel.yaml, Gated).
+fn ended(unnamed: &mut Vec<String>, (path, code): &(Option<String>, Option<String>)) -> bool {
+    match unnamed
+        .iter()
+        .position(|unnamed| Some(unnamed) == path.as_ref())
+    {
+        Some(index) if code.as_deref() == Some("EMBEDDED_REJECTED") => {
+            unnamed.swap_remove(index);
+            true
+        }
+        _ => false,
+    }
+}
+
 const UNHELD: &[Refused] = &[Refused::Code("EMBEDDED_UNHELD")];
 const THROWN: &[Refused] = &[Refused::Thrown];
 /// The mutation [`Act::Fail`] fails.
@@ -1087,6 +1137,11 @@ const ENDED: &[Refused] = &[
     Refused::Code("EMBEDDED_STORE_ENDED"),
 ];
 const SIGNED_OUT: &[Refused] = &[Refused::Thrown, Refused::Code("EMBEDDED_UNHELD")];
+/// A laid call whose account signed out before it ran (docs/spec/runtime/kernel.yaml, Gated;
+/// docs/spec/errors/codes.yaml, Rejected).
+const ACCOUNT_ENDED: &[Refused] = &[Refused::Code("EMBEDDED_REJECTED")];
+/// A call made in another account's tab, which runs as that account or ends with it.
+const ACCOUNT: &[Refused] = &[Refused::Thrown, Refused::Code("EMBEDDED_REJECTED")];
 const UNSLOTTED: &[Refused] = &[
     Refused::Code("EMBEDDED_UNHELD"),
     Refused::Code("EMBEDDED_STORAGE"),
@@ -1249,8 +1304,9 @@ pub(super) struct Rooms {
     /// Each device's admissions counted as its Signout or Reauth act signed it in again, while
     /// that sign-in is not admitted.
     signing: [Option<u32>; DEVICES],
-    /// Each device's second tab while it is open: its provider and the block insert it made.
-    tabs: [Option<(u32, u32)>; DEVICES],
+    /// Each device's second tab while it is open: its provider, the block insert it made, and
+    /// whether it signed in to another account than its device's.
+    tabs: [Option<(u32, u32, bool)>; DEVICES],
     /// Every check that failed, its name and what it found.
     failed: Vec<(&'static str, String)>,
     watches: u32,
@@ -1368,6 +1424,13 @@ pub(super) struct Rooms {
     /// Each call revision a device dismissed, by its device and the forward's mutation id
     /// (**called**).
     dismissed: BTreeSet<(usize, String)>,
+    /// The calls each device made while its provider's token was unread, by device and call:
+    /// laid naming no account (docs/spec/storage/outbox.md, Parked).
+    unread: BTreeSet<(usize, u32)>,
+    /// The paths of the calls an open ended `signedOut`, by device: laid naming no account in the
+    /// signed-out partition, they run as no account and keep a `rejected` revision
+    /// (docs/spec/runtime/kernel.yaml, Gated; **called**).
+    unnamed: [Vec<String>; DEVICES],
     searches: Searches,
     /// The files the devices attached (**filed**).
     attached: Vec<Attached>,
@@ -1452,7 +1515,7 @@ impl Rooms {
             locks,
             unsynced: std::collections::BTreeSet::new(),
             replication: [Replication::Started; DEVICES],
-            admissions: [Admission::Admitted; DEVICES],
+            admissions: [Admission::Admitted(Stands::Account); DEVICES],
             attempts: [Attempt::Answered; DEVICES],
             reacted: std::collections::BTreeMap::new(),
             visited: std::collections::BTreeMap::new(),
@@ -1489,6 +1552,8 @@ impl Rooms {
             trashes: Default::default(),
             formatted: BTreeMap::new(),
             dismissed: BTreeSet::new(),
+            unread: BTreeSet::new(),
+            unnamed: Default::default(),
             searches: Searches::default(),
             attached: Vec::new(),
             removed: Default::default(),
@@ -1572,7 +1637,16 @@ impl Rooms {
         self.world.settle()?;
         for at in 0..DEVICES {
             if self.reached(at) {
-                self.admissions[at] = Admission::Admitted;
+                let signed_out = self
+                    .world
+                    .peers
+                    .get(at)
+                    .is_some_and(|peer| peer.token.is_empty());
+                self.admissions[at] = Admission::Admitted(if signed_out {
+                    Stands::SignedOut
+                } else {
+                    Stands::Account
+                });
                 self.unordered.retain(|(device, _)| *device != at);
             }
         }
@@ -1731,6 +1805,10 @@ impl Rooms {
         self.world.foreground(at)?;
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         let call = peer.driven.next_call();
+        if self.world.unread(at, None) {
+            self.unread.insert((at, call));
+        }
+        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         let mut asked = request(CallKind::Mutation, name, args);
         asked.landed = landed;
         // docs/spec/runtime/kernel.yaml, Gated
@@ -1757,6 +1835,34 @@ impl Rooms {
         Ok(None)
     }
 
+    /// What a call made with `excuse` must answer ([`Self::expect`]).
+    fn excused(&self, at: usize, excuse: Excuse, then: &Then) -> Expect {
+        match excuse {
+            Excuse::Either(allowed) => Expect::Either(allowed),
+            Excuse::Taken => self.expect(at, then, true),
+            Excuse::Account => Expect::Either(vec![
+                (ACCOUNT, "docs/spec/runtime/kernel.yaml, Gated"),
+                (UNHELD, "docs/spec/fields/sealed.yaml, Unkeyed"),
+            ]),
+            Excuse::Closed(co) => {
+                let signed = self
+                    .world
+                    .peers
+                    .get(at)
+                    .is_some_and(|peer| self.world.renewed(&peer.token) == super::token(co));
+                if signed {
+                    Expect::Either(vec![(ACCOUNT, "docs/spec/runtime/kernel.yaml, Gated")])
+                } else {
+                    Expect::Refuses {
+                        codes: ACCOUNT_ENDED,
+                        rule: "docs/spec/runtime/kernel.yaml, Gated",
+                    }
+                }
+            }
+            Excuse::None | Excuse::Unadmitted => self.expect(at, then, self.taken(then)),
+        }
+    }
+
     /// A settled call held to what the rules make of it ([`Self::expect`]), made in the world
     /// where it returned: what it returned.
     fn answered(
@@ -1773,11 +1879,7 @@ impl Rooms {
         let expect = if self.unsynced.remove(&(at, call)) {
             Expect::Either(vec![(ENDED, "docs/spec/storage/end.md, Sync")])
         } else {
-            match excuse {
-                Excuse::Either(allowed) => Expect::Either(allowed),
-                Excuse::Taken => self.expect(at, &then, true),
-                Excuse::None | Excuse::Unadmitted => self.expect(at, &then, self.taken(&then)),
-            }
+            self.excused(at, excuse, &then)
         };
         let failure = match answer {
             CoreAnswer::Returned { value } => {
@@ -1906,7 +2008,7 @@ impl Rooms {
             )]),
             // A store whose host stopped replication before it accepted its provider's identity
             // has no deployment to accept it, and refuses every call as offline work.
-            _ if self.admissions[at] == Admission::Unadmitted
+            _ if matches!(self.admissions[at], Admission::Unadmitted(_))
                 && self.replication[at] != Replication::Started =>
             {
                 Expect::Refuses {
@@ -3875,11 +3977,23 @@ impl Rooms {
                     },
                 )?;
             }
-            Act::Tab { at, page, visit } => {
+            Act::Tab {
+                at,
+                page,
+                visit,
+                other,
+            } => {
                 let Some(id) = self.named(at, page) else {
                     self.untaken(act, "its device names no such page");
                     return Ok(());
                 };
+                let co = self
+                    .world
+                    .peers
+                    .get(self.co(at))
+                    .ok_or("no such device")?
+                    .user;
+                let token = other.then(|| super::token(co));
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                 let arrive = peer.driven.next_call();
                 peer.driven.drive(vec![CoreInput::Arrive {
@@ -3896,6 +4010,9 @@ impl Rooms {
                     source: true,
                     fresh: true,
                 }])?;
+                if let Some(token) = token {
+                    peer.tab = Some((provider, token));
+                }
                 let first = std::mem::replace(&mut peer.provider, provider);
                 let before = self.pending.len();
                 let key = self.key();
@@ -3931,24 +4048,50 @@ impl Rooms {
                     .ok_or("no such device")?
                     .provider = first;
                 made?;
-                let inserted = self.pending.get(before).map_or(0, |pending| pending.1);
-                self.tabs[at] = Some((provider, inserted));
+                let inserted = self.pending.get_mut(before).map_or(0, |pending| {
+                    if other {
+                        pending.3 = Excuse::Account;
+                    }
+                    pending.1
+                });
+                self.tabs[at] = Some((provider, inserted, other));
             }
             Act::Retire { at } => {
-                let Some((provider, inserted)) = self.tabs[at].take() else {
+                let Some((provider, inserted, other)) = self.tabs[at].take() else {
                     self.untaken(act, "its device has no second tab open");
                     return Ok(());
                 };
+                // A retire before the tab's token named anyone ends its call `signedOut`, kept as a
+                // revision with its tab gone (docs/spec/runtime/kernel.yaml, Gated).
+                if self.world.unread(at, Some(provider)) && self.unread.contains(&(at, inserted)) {
+                    let ended = self
+                        .pending
+                        .iter()
+                        .filter(|pending| pending.0 == at && pending.1 == inserted)
+                        .map(|pending| pending.2.clone());
+                    self.unnamed[at].extend(ended);
+                }
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                peer.tab = None;
                 peer.driven.drive(vec![CoreInput::Retire { provider }])?;
                 // docs/spec/runtime/kernel.yaml, Gated
-                if let Some(index) = self
+                let excuse = if other {
+                    Excuse::Closed(
+                        self.world
+                            .peers
+                            .get(self.co(at))
+                            .ok_or("no such device")?
+                            .user,
+                    )
+                } else {
+                    Excuse::Either(vec![(ACCOUNT, "docs/spec/runtime/kernel.yaml, Gated")])
+                };
+                for pending in self
                     .pending
-                    .iter()
-                    .position(|(device, call, ..)| *device == at && *call == inserted)
+                    .iter_mut()
+                    .filter(|pending| pending.0 == at && pending.1 == inserted)
                 {
-                    let (_, _, _, _, then) = self.pending.remove(index);
-                    self.made(at, then, Value::Null)?;
+                    pending.3 = excuse.clone();
                 }
             }
             Act::Paste { at, page } => {
@@ -4173,6 +4316,20 @@ impl Rooms {
                 let held = &self.world.peers.get(at).ok_or("no such device")?.token;
                 let moved = self.world.renewed(held) != super::token(user);
                 let own = self.own(at);
+                // A call made awaiting the sign-in to the account the device leaves is bound to
+                // it, and waits for it (docs/spec/runtime/kernel.yaml, Gated).
+                if let (true, Some(left)) = (moved, self.account(at)) {
+                    for pending in &mut self.pending {
+                        if pending.0 == at && matches!(pending.3, Excuse::Unadmitted) {
+                            pending.3 = Excuse::Closed(left);
+                            if let Then::Reacted { comment: id } | Then::Visited { page: id } =
+                                &pending.4
+                            {
+                                *self.unrun.entry(id.clone()).or_default() += 1;
+                            }
+                        }
+                    }
+                }
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                 peer.token = super::token(user);
                 let call = peer.driven.next_call();
@@ -4193,7 +4350,7 @@ impl Rooms {
                     // A role it asked and has not pushed stays queued in the partition it left
                     // (docs/spec/sync/auth/partitions.yaml, Unpushed).
                     self.asked[at] = None;
-                    self.admissions[at] = Admission::Unadmitted;
+                    self.admissions[at] = Admission::Unadmitted(self.admissions[at].stands());
                     // A call made as the account the store left settles as the one it stands in,
                     // which holds none of the first's keys, or offline once a stop precedes that
                     // account's admission.
@@ -4232,7 +4389,7 @@ impl Rooms {
                 }])?;
             }
             Act::Signout { at } => {
-                self.admissions[at] = Admission::Unadmitted;
+                self.admissions[at] = Admission::Unadmitted(self.admissions[at].stands());
                 // docs/spec/runtime/kernel.yaml, Gated
                 let identified = self
                     .world
@@ -4242,19 +4399,16 @@ impl Rooms {
                     .driven
                     .identified;
                 let superseded = self.signing[at] == Some(identified);
-                for (_, _, _, excuse, then) in
+                let unread = self.world.unread(at, None);
+                for (_, call, _, excuse, then) in
                     self.pending.iter_mut().filter(|pending| pending.0 == at)
                 {
+                    let unnamed = unread && self.unread.contains(&(at, *call));
                     let (codes, rule) = match (&*excuse, &*then) {
-                        // The laid call runs signed out, in a partition mapping none of the
-                        // account's rows: a sealed one's lookup seats no caller, so it is refused.
-                        (Excuse::Unadmitted, then) if superseded && then.signs() => (
-                            SIGNED_OUT,
-                            "docs/spec/runtime/kernel.yaml, Gated; docs/spec/fields/sealed.yaml, Looked",
-                        ),
                         (Excuse::Unadmitted, _) if superseded => {
-                            (THROWN, "docs/spec/runtime/kernel.yaml, Gated")
+                            (ACCOUNT_ENDED, "docs/spec/runtime/kernel.yaml, Gated")
                         }
+                        _ if unnamed => (ACCOUNT_ENDED, "docs/spec/runtime/kernel.yaml, Gated"),
                         (
                             _,
                             Then::Invited { .. }
@@ -4406,7 +4560,7 @@ impl Rooms {
                     peer.driven.unsynced();
                 } else {
                     peer.driven.corrupted();
-                    self.admissions[at] = Admission::Unadmitted;
+                    self.admissions[at] = Admission::Unadmitted(Stands::SignedOut);
                 }
                 peer.driven.drive(Vec::new())?;
                 // A corrupt end keeps only what the outbox holds: a block its views listed from a
@@ -4564,11 +4718,27 @@ impl Rooms {
                 } else {
                     Keychain::Read
                 };
+                // An open ends each call laid naming no account in the signed-out partition
+                // `signedOut`: it never runs (docs/spec/runtime/kernel.yaml, Gated).
+                let unnamed: BTreeSet<u32> = if self.admissions[at].stands() == Stands::SignedOut
+                    && self.world.unread(at, None)
+                {
+                    self.pending
+                        .iter()
+                        .filter(|(device, call, ..)| {
+                            *device == at && self.unread.contains(&(at, *call))
+                        })
+                        .map(|(_, call, ..)| *call)
+                        .collect()
+                } else {
+                    BTreeSet::new()
+                };
+                self.unread.retain(|(device, _)| *device != at);
                 let online = self.online(at);
                 let crash = matches!(act, Act::Crash { .. });
                 let empty = matches!(act, Act::Empty { .. });
                 if empty {
-                    self.admissions[at] = Admission::Unadmitted;
+                    self.admissions[at] = Admission::Unadmitted(Stands::SignedOut);
                 }
                 let backed = matches!(act, Act::Backup { .. });
                 let rewound = matches!(act, Act::Rewind { .. });
@@ -4610,7 +4780,16 @@ impl Rooms {
                 // its views again as it reopens its screens.
                 // docs/spec/mutations/online.yaml, Offline
                 let own = self.own(at);
-                for (device, _, _, _, then) in &self.pending {
+                for (device, call, name, _, then) in &self.pending {
+                    if *device == at && unnamed.contains(call) {
+                        if let Then::Visited { page } = then
+                            && let Some(made) = self.visited.get_mut(page)
+                        {
+                            *made = made.saturating_sub(1);
+                        }
+                        self.unnamed[at].push(name.clone());
+                        continue;
+                    }
                     if let Then::Page { space, .. } = then
                         && *device == at
                         && *space == self.space
@@ -5124,6 +5303,7 @@ impl Rooms {
             };
             self.unsaved(at, &listed);
             let (mut kept, mut went) = (BTreeSet::<String>::new(), self.went.clone());
+            let mut unnamed = self.unnamed[at].clone();
             for revision in match listed.get("page") {
                 Some(Value::Array(revisions)) => revisions.as_slice(),
                 _ => &[],
@@ -5149,16 +5329,15 @@ impl Rooms {
                         }),
                     )
                 });
-                let own = named.is_none() && Self::went(&mut went, at, text("path"));
-                if !own && named != Some((text("path"), text("code")))
-                    || !kept.insert(mutation.clone())
-                {
+                let held = (text("path"), text("code"));
+                let excused = named.is_none()
+                    && (Self::went(&mut went, at, text("path")) || ended(&mut unnamed, &held));
+                if !excused && named.as_ref() != Some(&held) || !kept.insert(mutation.clone()) {
                     self.failed.push((
                         "called",
                         format!(
                             "device {at} keeps a revision of call {mutation} ({:?} {:?}) the deployment refused as {named:?}, or keeps it twice",
-                            text("path"),
-                            text("code")
+                            held.0, held.1
                         ),
                     ));
                 }
@@ -5611,14 +5790,17 @@ impl Rooms {
             if self.drawn() < BLOCKS {
                 offered.push((Act::Block { at, page }, 1));
                 if self.tabs[at].is_none() {
-                    offered.push((
-                        Act::Tab {
-                            at,
-                            page,
-                            visit: false,
-                        },
-                        1,
-                    ));
+                    offered.extend([false, true].map(|other| {
+                        (
+                            Act::Tab {
+                                at,
+                                page,
+                                visit: false,
+                                other,
+                            },
+                            1,
+                        )
+                    }));
                     // Offered unweighted: a draw never takes it, so a seed's history stays what it
                     // was.
                     offered.push((
@@ -5626,6 +5808,7 @@ impl Rooms {
                             at,
                             page,
                             visit: true,
+                            other: false,
                         },
                         0,
                     ));
@@ -5936,8 +6119,14 @@ impl Rooms {
                 ));
             }
         }
-        // A call that never settles is a write lost to its caller (Principle 5).
-        for (at, _, name, ..) in &self.pending {
+        // A call that never settles is a write lost to its caller (Principle 5), but one made as
+        // another account's tab may wait for a provider naming that account
+        // (docs/spec/runtime/kernel.yaml, Gated).
+        for (at, _, name, ..) in self
+            .pending
+            .iter()
+            .filter(|pending| !matches!(pending.3, Excuse::Account | Excuse::Closed(_)))
+        {
             self.failed.push((
                 "settled",
                 format!("device {at} {name} never settled once the world is quiet"),
