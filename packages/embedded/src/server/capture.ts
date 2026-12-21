@@ -617,9 +617,10 @@ export class Capture implements HostedWriter {
     current: GenericDocument,
     next: GenericDocument,
   ): Promise<{ readonly value: ConvexValue | undefined } | undefined> {
-    const embedded = Embedded.decode(current);
+    const kept = Embedded.decode(current).refs;
+    const embedded = Embedded.decode(next);
     const refs = await this.lineages.refs(table, next, (path, id) =>
-      new Pointer(path).read(current) === id ? (embedded.refs[path] ?? id) : undefined,
+      new Pointer(path).read(current) === id ? (kept[path] ?? id) : undefined,
     );
     const held = Object.keys(embedded.refs);
     if (
@@ -796,6 +797,12 @@ export class Capture implements HostedWriter {
         tops.add(root(field));
       }
       if (tops.size === 0) continue;
+      const referenced = await this.#referenced(table, current, stored);
+      if (referenced !== undefined) {
+        if (holding && !held.has(EMBEDDED)) held.set(EMBEDDED, fieldValue(current, EMBEDDED));
+        assignField(stored, EMBEDDED, referenced.value ?? DELETE_FIELD);
+        tops.add(EMBEDDED);
+      }
       bounded(stored, id.length);
       await this.#write(
         table,
