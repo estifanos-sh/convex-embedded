@@ -5067,10 +5067,21 @@ impl Rooms {
         }
         for (page, made) in self.pages.iter().enumerate() {
             for at in 0..DEVICES {
+                // A page one account alone reads is the deployment's NOT_FOUND to a device signed
+                // in as another, as Convex's (Principle 6).
+                let foreign = made
+                    .alone
+                    .and_then(|alone| self.user(alone))
+                    .is_some_and(|user| {
+                        self.world.peers.get(at).is_some_and(|peer| {
+                            self.world.renewed(&peer.token) != super::token(user)
+                        })
+                    });
                 if made.views[at].is_none()
                     || made.bin != Bin::Out
                     || parted.contains(&page)
                     || self.moved.contains(&made.space)
+                    || foreign
                 {
                     continue;
                 }
