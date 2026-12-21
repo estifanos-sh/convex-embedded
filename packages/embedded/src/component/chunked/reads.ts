@@ -108,8 +108,17 @@ export class ConvexReads implements Reads {
       .collect();
   }
 
-  kept(field: string): AsyncIterable<Doc<"chunkFolds">> {
-    return this.ctx.db.query("chunkFolds").withIndex("by_counter", (q) => q.eq("field", field));
+  kept(
+    field: string,
+    after?: Pick<Doc<"chunkFolds">, "counter" | "part">,
+  ): AsyncIterable<Doc<"chunkFolds">> {
+    return this.ctx.db
+      .query("chunkFolds")
+      .withIndex("by_counter", (q) =>
+        after === undefined
+          ? q.eq("field", field)
+          : q.eq("field", field).eq("counter", after.counter).gt("part", after.part),
+      );
   }
 
   parts(

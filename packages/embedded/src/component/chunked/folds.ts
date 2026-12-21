@@ -94,11 +94,15 @@ export class Folds {
     } while (at < encoded.length);
     let held = kept + wrote;
     if (held <= weight) return held;
-    let retiring: number | undefined;
+    let oldest: Doc<"chunkFolds"> | undefined;
     for await (const doc of this.store.kept(field)) {
-      if (doc.counter === version.counter) break;
-      if (doc.counter !== retiring && (retiring !== undefined || held <= weight)) break;
-      retiring = doc.counter;
+      oldest = doc;
+      break;
+    }
+    if (oldest === undefined || oldest.counter === version.counter) return held;
+    await this.store.delete("chunkFolds", oldest._id);
+    held -= Folds.#size(oldest);
+    for await (const doc of this.store.kept(field, oldest)) {
       await this.store.delete("chunkFolds", doc._id);
       held -= Folds.#size(doc);
     }
