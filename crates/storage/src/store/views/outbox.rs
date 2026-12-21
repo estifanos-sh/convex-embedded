@@ -1,12 +1,12 @@
 //! docs/spec/storage/outbox.md, Reconcile
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 use super::scoped;
 use crate::arena::Arenas;
 use crate::keyspace::names::Kind;
 use crate::outbox::{
-    At, Carried, Filed, Forward, Frame, Items, Keep, Latest, Outcome, Pinned, Restored, rename,
+    At, Carried, Filed, Forward, Frame, Items, Keep, Latest, Outcome, Pinned, Restored,
 };
 use crate::push::Image;
 use crate::store::id::Alias;
@@ -35,7 +35,6 @@ pub struct Requeued {
 pub struct Replayed {
     pub id: String,
     pub id_paths: Vec<String>,
-    pub inserts: Vec<String>,
     pub schema_hash: String,
     pub module_graph_hash: String,
 }
@@ -77,18 +76,6 @@ impl Batch {
         self.written
     }
 }
-
-/// docs/spec/storage/outbox.md, Reconcile
-#[cfg(feature = "counters")]
-pub struct ReplayCommit {
-    pub id: String,
-    pub renames: Vec<(String, String)>,
-    pub receipt: Option<(String, String)>,
-}
-
-/// docs/spec/storage/outbox.md, Reconcile
-#[cfg(feature = "counters")]
-pub static REPLAYED: std::sync::Mutex<Option<Vec<ReplayCommit>>> = std::sync::Mutex::new(None);
 
 impl Outbox<'_> {
     /// docs/spec/storage/outbox.md, Kept
@@ -360,80 +347,39 @@ impl Outbox<'_> {
         })
     }
 
-    /// docs/spec/storage/ids.md, Renamed; docs/spec/storage/outbox.md, Validator, Decided
-    #[expect(
-        clippy::too_many_lines,
-        reason = "docs/spec/storage/outbox.md, Reconcile"
-    )]
+    /// docs/spec/storage/outbox.md, Claim, Validator, Decided
     pub fn replay(&self, replayed: Replayed) -> Result<(), StorageError> {
         self.store.read(|txn| {
-            let recorded = txn.atomic(|| {
+            txn.atomic(|| {
                 // docs/spec/storage/outbox.md, Reconcile
                 if txn.queued_push_held(&replayed.id)?.is_some() {
-                    return Ok(None);
+                    return Ok(());
                 }
                 let Some(call) = txn
                     .driver
                     .outbox_read(&mut |outbox| outbox.read(&replayed.id))?
                 else {
-                    return Ok(None);
+                    return Ok(());
                 };
-                if call.inserts.len() != replayed.inserts.len() {
-                    return Err(StorageError::Unsatisfiable(
-                        "a replay mints one id for each row its call inserts".to_owned(),
-                    ));
-                }
                 // docs/spec/storage/outbox.md, Claim, Reconcile
                 let claim = match &call.outcome {
-                    Outcome::Run(claim) | Outcome::Answered(_, claim) => Some(*claim),
-                    Outcome::Forwarded(_) | Outcome::Parked(_) | Outcome::Gated { .. } => None,
-                };
-                let under = match claim {
-                    Some(claim) => {
-                        txn.replica_claims(&claim)?;
-                        Under::Claimed(claim)
+                    Outcome::Run(claim) | Outcome::Answered(_, claim) => *claim,
+                    Outcome::Forwarded(_) | Outcome::Parked(_) | Outcome::Gated { .. } => {
+                        return Err(StorageError::Invariant(
+                            "a replayed call carries its claim".to_owned(),
+                        ));
                     }
-                    None => Under::Current,
                 };
-                let sealed = call.sealed_images()?;
-                let (mut inserts, mut minted) = (Vec::new(), Vec::new());
-                for ((table, recorded), fresh) in call.inserts.into_iter().zip(replayed.inserts) {
-                    if txn.store().replicated_def(&table).is_err() {
-                        continue;
-                    }
-                    if matches!(under, Under::Claimed(_)) {
-                        inserts.push((table, recorded));
-                    } else {
-                        inserts.push((table, fresh.clone()));
-                        minted.push((recorded, fresh));
-                    }
-                }
-                #[cfg(feature = "counters")]
-                let recorded = ReplayCommit {
-                    id: replayed.id.clone(),
-                    renames: minted.clone(),
-                    receipt: match &call.outcome {
-                        Outcome::Answered(receipt, _) => {
-                            Some((receipt.owner.clone(), receipt.mutation.clone()))
-                        }
-                        Outcome::Run(_)
-                        | Outcome::Forwarded(_)
-                        | Outcome::Parked(_)
-                        | Outcome::Gated { .. } => None,
-                    },
-                };
-                #[cfg(not(feature = "counters"))]
-                let recorded = ();
-                txn.id_rename(&inserts, &minted)?;
-                let sealed = txn.replayed_sealed(sealed, &minted)?;
-                let after_images = txn.replayed_images(call.images, &minted)?;
-                let mutation = replayed_receipt(call.outcome, &minted);
-                if !minted.is_empty() {
-                    txn.driver.outbox_stage(Frame::Bound {
-                        identity: txn.identity_key.read().as_ref().to_owned(),
-                        pairs: minted,
-                    })?;
-                }
+                txn.replica_claims(&claim)?;
+                let under = Under::Claimed(claim);
+                let sealed = txn.replayed_sealed(call.sealed_images()?)?;
+                let inserts: Vec<(String, String)> = call
+                    .inserts
+                    .into_iter()
+                    .filter(|(table, _)| txn.store().replicated_def(table).is_ok())
+                    .collect();
+                let after_images = txn.replayed_images(call.images)?;
+                let mutation = replayed_receipt(call.outcome);
                 let now_ms = crate::clock::millis(txn.store().clock.lock().next());
                 let mut batch = replayed_batch(&inserts, now_ms);
                 let written = crate::types::Writes {
@@ -496,22 +442,8 @@ impl Outbox<'_> {
                     mutation_result_commit_ts: false,
                 };
                 let committed = txn.commit_batch(&mut batch, options)?;
-                if let Under::Claimed(claim) = under {
-                    txn.replica_replayed(&claim, committed.commit_seq)?;
-                }
-                Ok(Some(recorded))
-            })?;
-            #[cfg(feature = "counters")]
-            if let Some(recorded) = recorded
-                && let Some(commits) = &mut *REPLAYED
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-            {
-                commits.push(recorded);
-            }
-            #[cfg(not(feature = "counters"))]
-            let _ = recorded;
-            Ok(())
+                txn.replica_replayed(&claim, committed.commit_seq)
+            })
         })
     }
 }
@@ -534,11 +466,10 @@ fn replayed_batch(inserts: &[(String, String)], now_ms: i64) -> WriteBatch<'stat
 }
 
 /// docs/spec/storage/outbox.md, Reconcile
-fn replayed_receipt(outcome: Outcome, minted: &[(String, String)]) -> CommitMutation {
-    let Outcome::Answered(mut receipt, _) = outcome else {
+fn replayed_receipt(outcome: Outcome) -> CommitMutation {
+    let Outcome::Answered(receipt, _) = outcome else {
         return CommitMutation::None;
     };
-    rename(&mut receipt.result, &minted.iter().cloned().collect());
     CommitMutation::Terminal {
         owner: receipt.owner,
         mutation_id: receipt.mutation,
@@ -551,13 +482,10 @@ impl Txn<'_> {
     fn replayed_sealed(
         &self,
         mut sealed: Vec<crate::types::SealedImage>,
-        minted: &[(String, String)],
     ) -> Result<Vec<crate::types::SealedImage>, StorageError> {
         sealed.retain(|image| self.store().replicated_def(&image.table).is_ok());
         for image in &mut sealed {
-            if let Some((_, fresh)) = minted.iter().find(|(recorded, _)| *recorded == image.row) {
-                image.row.clone_from(fresh);
-            } else if let Some(local) = self.local_for(
+            if let Some(local) = self.local_for(
                 std::slice::from_ref(&image.table),
                 &image.row,
                 Alias::Derive,
@@ -568,12 +496,7 @@ impl Txn<'_> {
         Ok(sealed)
     }
 
-    fn replayed_images(
-        &self,
-        images: Vec<Image>,
-        minted: &[(String, String)],
-    ) -> Result<Vec<Image>, StorageError> {
-        let minted: FxHashMap<String, String> = minted.iter().cloned().collect();
+    fn replayed_images(&self, images: Vec<Image>) -> Result<Vec<Image>, StorageError> {
         let mut out = Vec::with_capacity(images.len());
         for mut image in images {
             let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) =
@@ -582,20 +505,17 @@ impl Txn<'_> {
                 continue;
             }
             let runtime = self.store().runtime(table)?;
-            if let Some(fresh) = minted.get(row_id.as_str()) {
-                row_id.clone_from(fresh);
-            } else if let Some(local) =
+            if let Some(local) =
                 self.local_for(std::slice::from_ref(table), row_id, Alias::Derive)?
             {
                 *row_id = local;
             }
-            if let Image::Value { value, .. } = &mut image {
-                rename(value, &minted);
-                if let Some(walk) = runtime.walk.as_ref() {
-                    walk.rewrite(value, &mut |tables, id| {
-                        self.local_for(tables, id, Alias::Derive)
-                    })?;
-                }
+            if let Image::Value { value, .. } = &mut image
+                && let Some(walk) = runtime.walk.as_ref()
+            {
+                walk.rewrite(value, &mut |tables, id| {
+                    self.local_for(tables, id, Alias::Derive)
+                })?;
             }
             out.push(image);
         }

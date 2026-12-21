@@ -402,17 +402,11 @@ pub struct Fault {
     pub twice: u64,
 }
 
-pub(super) fn carrying(store: &EmbeddedStore, held: usize) -> Result<usize, StorageError> {
-    for (at, call) in store.outbox().carry(&[])?.replays.into_iter().enumerate() {
-        let inserts = call
-            .inserts
-            .iter()
-            .map(|(table, _)| crate::fixture::minted(table, held + at))
-            .collect();
+pub(super) fn carrying(store: &EmbeddedStore) -> Result<usize, StorageError> {
+    for call in store.outbox().carry(&[])?.replays {
         store.outbox().replay(storage::Replayed {
             id: call.id,
             id_paths: Vec::new(),
-            inserts,
             schema_hash: "1".repeat(64),
             module_graph_hash: "0".repeat(64),
         })?;
@@ -566,7 +560,7 @@ pub fn carry_failing(dir: &Path, held: usize) -> Result<Fault, StorageError> {
         let store = reopen(&copy, false)?;
         store.migration().prepare(&keeping())?;
         storage::FILES.fail_after(Some(after));
-        let carried = carrying(&store, held);
+        let carried = carrying(&store);
         storage::FILES.fail_after(None);
         tally.runs += 1;
         let failed = match carried {
@@ -584,7 +578,7 @@ pub fn carry_failing(dir: &Path, held: usize) -> Result<Fault, StorageError> {
         drop(store);
         let store = reopen(&copy, false)?;
         store.migration().prepare(&keeping())?;
-        carrying(&store, held)?;
+        carrying(&store)?;
         let queued = store.remote().pending().queued()?.count as u64;
         let rows = u64::try_from(store.doc().count().read(DRAFTS)?).unwrap_or(u64::MAX);
         tally.calls +=

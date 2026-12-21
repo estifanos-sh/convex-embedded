@@ -869,17 +869,11 @@ fn kept_again(
     let store = reopen(path, true)?;
     store.migration().prepare(&keeping())?;
     let mut replayed = Vec::new();
-    for (at, call) in store.outbox().carry(&[])?.replays.into_iter().enumerate() {
-        let inserts = call
-            .inserts
-            .iter()
-            .map(|(table, _)| crate::fixture::minted(table, held + at))
-            .collect();
+    for call in store.outbox().carry(&[])?.replays {
         replayed.push(call.id.clone());
         store.outbox().replay(storage::Replayed {
             id: call.id,
             id_paths: Vec::new(),
-            inserts,
             schema_hash: "1".repeat(64),
             module_graph_hash: "0".repeat(64),
         })?;

@@ -16,15 +16,9 @@ impl Handlers {
         }
         id_paths.sort();
         id_paths.dedup();
-        let inserts = call
-            .inserts
-            .iter()
-            .map(|(table, _)| self.ids.fresh(table))
-            .collect();
         Ok(Replayed {
             id: call.id.clone(),
             id_paths,
-            inserts,
             schema_hash: self.schema_hash.clone(),
             module_graph_hash: self.module_graph_hash.clone(),
         })

@@ -276,24 +276,6 @@ impl Txn<'_> {
         minted(id) && minted(other)
     }
 
-    /// docs/spec/storage/ids.md, Renamed
-    pub(super) fn id_rename(
-        &self,
-        inserts: &[(String, String)],
-        minted: &[(String, String)],
-    ) -> Result<(), StorageError> {
-        let identity = self.identity_key.read();
-        for ((table, _), (from, to)) in inserts.iter().zip(minted) {
-            if self.id_content(table, from)?.is_some() || self.lineage_entry(table, from)?.is_some()
-            {
-                continue;
-            }
-            self.driver
-                .keys(&mut |keys| keys.lineage_rename(&identity, table, from, to))?;
-        }
-        Ok(())
-    }
-
     /// docs/spec/storage/ids.md, Reset
     pub(super) fn id_keep(&self, pairs: &[(String, String, String)]) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
