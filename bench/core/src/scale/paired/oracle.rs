@@ -204,6 +204,13 @@ pub(super) enum Act {
         at: usize,
         open: bool,
     },
+    /// Device `at` made the second half of `block`'s text bold from its view (`blocks:mark`), or
+    /// cleared bold from the whole of it where `clear`, as the demo's editor marks a selection.
+    Mark {
+        at: usize,
+        block: usize,
+        clear: bool,
+    },
     /// Device `at` dismissed the first call its Home's "Not saved" list shows (`rev:dismiss`), a
     /// revision of a call the deployment refused with no caller left to hear it
     /// (docs/spec/mutations/revisions.yaml, Called).
@@ -519,7 +526,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 72;
+    pub(super) const KINDS: usize = 73;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -596,6 +603,7 @@ impl Act {
             Self::Search { .. } => 69,
             Self::Attach { .. } => 70,
             Self::Dismiss { .. } => 71,
+            Self::Mark { .. } => 72,
         }
     }
 }
@@ -674,6 +682,12 @@ enum Then {
         block: usize,
         typed: String,
     },
+    /// A mark set or cleared over `block`'s text, `base` as its device showed it.
+    Marked {
+        block: usize,
+        base: String,
+        clear: bool,
+    },
     Remove {
         block: usize,
     },
@@ -748,6 +762,7 @@ impl Then {
                 | Self::Title { .. }
                 | Self::Block { .. }
                 | Self::Typed { .. }
+                | Self::Marked { .. }
                 | Self::Attached { .. }
         )
     }
@@ -775,6 +790,14 @@ impl Then {
                     | Self::Shared { .. }
             )
     }
+}
+
+/// The mark a block's writes made since the last quiet ([`Act::Mark`]): bold over the second half
+/// of the text `base` its device showed, cleared from the whole of it, or more than one write.
+enum Formatted {
+    Bold { base: String },
+    Cleared { base: String },
+    Contested,
 }
 
 /// A file a device attached ([`Act::Attach`]) whose call returned.
@@ -1223,6 +1246,8 @@ pub(super) struct Rooms {
     closed: Vec<(usize, usize)>,
     /// Each device's Trash screen, while it is open: its `pages:trashed` watch.
     trashes: [Option<u32>; DEVICES],
+    /// The mark each block's writes made since the last quiet (**marked**).
+    formatted: BTreeMap<usize, Formatted>,
     /// Each call revision a device dismissed, by its device and the forward's mutation id
     /// (**called**).
     dismissed: BTreeSet<(usize, String)>,
@@ -1340,6 +1365,7 @@ impl Rooms {
             typed: Vec::new(),
             closed: Vec::new(),
             trashes: Default::default(),
+            formatted: BTreeMap::new(),
             dismissed: BTreeSet::new(),
             searches: Searches::default(),
             attached: Vec::new(),
@@ -1720,6 +1746,7 @@ impl Rooms {
     fn taken(&self, then: &Then) -> bool {
         match *then {
             Then::Typed { block, .. }
+            | Then::Marked { block, .. }
             | Then::Remove { block }
             | Then::Dragged { block }
             | Then::Block {
@@ -1858,9 +1885,10 @@ impl Rooms {
             | Then::Purge { page }
             | Then::Block { page, .. }
             | Then::Attached { page, .. } => page,
-            Then::Typed { block, .. } | Then::Remove { block } | Then::Dragged { block } => {
-                self.blocks.get(block)?.page
-            }
+            Then::Typed { block, .. }
+            | Then::Marked { block, .. }
+            | Then::Remove { block }
+            | Then::Dragged { block } => self.blocks.get(block)?.page,
             _ => return None,
         };
         Some(self.place(page))
@@ -2190,7 +2218,20 @@ impl Rooms {
                     pasted,
                 });
             }
+            Then::Marked { block, base, clear } => {
+                let formatted = if self.formatted.contains_key(&block) {
+                    Formatted::Contested
+                } else if clear {
+                    Formatted::Cleared { base }
+                } else {
+                    Formatted::Bold { base }
+                };
+                self.formatted.insert(block, formatted);
+            }
             Then::Typed { block, typed } => {
+                if self.formatted.contains_key(&block) {
+                    self.formatted.insert(block, Formatted::Contested);
+                }
                 if typed.contains('z') {
                     self.typed.push((at, block));
                 }
@@ -3731,6 +3772,42 @@ impl Rooms {
                     Then::Typed { block, typed },
                 )?;
             }
+            Act::Mark { at, block, clear } => {
+                let Some((key, base)) = self.shown_text(at, block) else {
+                    self.untaken(act, "its device shows no such block");
+                    return Ok(());
+                };
+                let length = u32::try_from(base.encode_utf16().count()).unwrap_or(u32::MAX);
+                let shown = base.clone();
+                let (from, value) = if clear {
+                    (0, Value::Null)
+                } else {
+                    (length / 2, Value::Boolean(true))
+                };
+                let excused = self.away(block);
+                self.call(
+                    at,
+                    "blocks:mark",
+                    &object(&[
+                        (
+                            "space",
+                            self.place(self.blocks.get(block).map_or(0, |made| made.page)),
+                        ),
+                        ("block", Value::String(key)),
+                        ("from", Value::Float64(f64::from(from))),
+                        ("to", Value::Float64(f64::from(length))),
+                        ("key", Value::String("bold".to_owned())),
+                        ("value", value),
+                        ("base", Value::String(base)),
+                    ]),
+                    excused,
+                    Then::Marked {
+                        block,
+                        base: shown,
+                        clear,
+                    },
+                )?;
+            }
             Act::Split { at, block } | Act::Break { at, block } => {
                 let Some((key, base)) = self.typed(at, block) else {
                     self.untaken(act, "its device shows no such block");
@@ -4889,6 +4966,16 @@ impl Rooms {
         }
     }
 
+    /// Block `block`'s key and the text device `at`'s view lists for it now, whose offsets a mark
+    /// names.
+    fn shown_text(&self, at: usize, block: usize) -> Option<(String, String)> {
+        let made = self.blocks.get(block)?;
+        match self.listed(at, block)?.get("text") {
+            Some(Value::String(text)) => Some((made.key.clone(), text.clone())),
+            _ => None,
+        }
+    }
+
     /// Block `block`'s key and the text device `at`'s editor shows of it.
     fn typed(&self, at: usize, block: usize) -> Option<(String, String)> {
         let made = self.blocks.get(block)?;
@@ -5252,25 +5339,39 @@ impl Rooms {
                 choices.extend(self.locked(at));
             }
             choices.extend(self.paging(at));
-            for block in 0..self.blocks.len() {
-                if self.blocks[block].pasted
-                    || self.listed(at, block).is_none()
-                    || !self.opens(at, self.blocks[block].page)
-                {
-                    continue;
-                }
-                choices.push((Act::Type { at, block }, 2));
-                choices.push((Act::Retype { at, block }, 1));
-                choices.push((Act::Clear { at, block }, 1));
-                if self.drawn() < BLOCKS {
-                    choices.push((Act::Split { at, block }, 1));
-                    choices.push((Act::Break { at, block }, 1));
-                }
-                choices.push((Act::Drag { at, block }, 1));
-                choices.push((Act::Remove { at, block }, 1));
-            }
+            choices.extend(self.editing(at));
         }
         choices
+    }
+
+    /// The block acts device `at`'s open views offer: each block it lists typed into, marked,
+    /// split, dragged or removed.
+    fn editing(&self, at: usize) -> Vec<(Act, u32)> {
+        let mut offered = Vec::new();
+        for block in 0..self.blocks.len() {
+            if self.blocks[block].pasted
+                || self.listed(at, block).is_none()
+                || !self.opens(at, self.blocks[block].page)
+            {
+                continue;
+            }
+            offered.push((Act::Type { at, block }, 2));
+            offered.push((Act::Retype { at, block }, 1));
+            offered.push((Act::Clear { at, block }, 1));
+            if self
+                .shown_text(at, block)
+                .is_some_and(|(_, text)| !text.is_empty())
+            {
+                offered.extend([false, true].map(|clear| (Act::Mark { at, block, clear }, 1)));
+            }
+            if self.drawn() < BLOCKS {
+                offered.push((Act::Split { at, block }, 1));
+                offered.push((Act::Break { at, block }, 1));
+            }
+            offered.push((Act::Drag { at, block }, 1));
+            offered.push((Act::Remove { at, block }, 1));
+        }
+        offered
     }
 
     /// What a quiet world must show: the deployment holds every page and block made and not
@@ -5808,13 +5909,25 @@ impl Rooms {
                 if self.pages[made.page].views[at].is_none() || !self.shows(at, made.page) {
                     continue;
                 }
-                let shown = self
-                    .listed(at, block)
-                    .and_then(|listed| match listed.get("text") {
+                // A mark's value is the block's content's, rendered in its row
+                // (docs/spec/fields/log.yaml, Rendered, Valued).
+                let shown = self.listed(at, block).map(|listed| {
+                    let text = match listed.get("text") {
                         Some(Value::String(text)) => Some(text.clone()),
                         _ => None,
-                    });
-                let held = row["text"].as_str().map(str::to_owned);
+                    };
+                    let marks = match listed.get("content") {
+                        Some(Value::Object(content)) => content.get("marks").and_then(|marks| {
+                            serde_json::from_str(&storage::json::text(marks)).ok()
+                        }),
+                        _ => None,
+                    };
+                    (text, marks.unwrap_or(serde_json::Value::Null))
+                });
+                let held = Some((
+                    row["text"].as_str().map(str::to_owned),
+                    row["content"]["marks"].clone(),
+                ));
                 if shown != held {
                     self.failed.push((
                         "online",
@@ -5837,8 +5950,57 @@ impl Rooms {
                 }
             }
         }
+        self.marked(&blocks);
         self.filed()?;
         self.copied()
+    }
+
+    /// Each block one mark wrote since the last quiet, its text unchanged since its device showed
+    /// it, holds that mark as the oracle computes it (**marked**): bold over every scalar of the
+    /// second half, or no bold left anywhere once cleared (docs/spec/fields/log.yaml, Valued,
+    /// Rendered).
+    fn marked(&mut self, blocks: &[serde_json::Value]) {
+        for (block, formatted) in std::mem::take(&mut self.formatted) {
+            let (base, clear) = match formatted {
+                Formatted::Bold { base } => (base, false),
+                Formatted::Cleared { base } => (base, true),
+                Formatted::Contested => continue,
+            };
+            let Some(row) = self.blocks.get(block).and_then(|made| {
+                blocks
+                    .iter()
+                    .find(|row| row["key"].as_str() == Some(&made.key))
+            }) else {
+                continue;
+            };
+            if row["text"].as_str() != Some(base.as_str()) {
+                continue;
+            }
+            let bold: Vec<(u64, u64)> = row["content"]["marks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|mark| mark["key"] == "bold" && mark["value"] == true)
+                .filter_map(|mark| Some((mark["from"].as_u64()?, mark["to"].as_u64()?)))
+                .collect();
+            let length = u64::try_from(base.chars().count()).unwrap_or(u64::MAX);
+            let held = if clear {
+                bold.is_empty()
+            } else {
+                (length / 2..length)
+                    .all(|at| bold.iter().any(|(from, to)| (*from..*to).contains(&at)))
+            };
+            if !held {
+                self.failed.push((
+                    "marked",
+                    format!(
+                        "block {block}'s text holds other than its one mark made\n  {} over {base:?}, the deployment holds {}",
+                        if clear { "bold cleared" } else { "bold over its second half" },
+                        row["content"]["marks"]
+                    ),
+                ));
+            }
+        }
     }
 
     /// Each file a device attached to a room page that stands, the deployment holds as the device
