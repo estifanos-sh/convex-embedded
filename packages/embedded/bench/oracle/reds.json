@@ -4120,5 +4120,36 @@
     ],
     "owner": "looked-bounded (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
     "cause": "device 0 creates a page in one foreign private space under a parent page of another whose read the deployment refuses, so its one call names two hosted rows its store never held; the call's one lookup reads each row with a point read and answers each row apart, the refused row refused alone and the other answered, so no lookup run fails and the call settles, refused EMBEDDED_UNHELD (docs/spec/fields/sealed.yaml, Looked; principles.yaml, Cost)"
+  },
+  {
+    "side": "oracle",
+    "class": "local | device # does not show a block it made by blocks:split amid refused, unsynced out of the deployment's reach",
+    "steps": [
+      {
+        "op": "clear",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "title",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "unmark",
+        "at": 0
+      },
+      {
+        "op": "split",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "entropy": 280,
+    "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+    "cause": "since d0003585 the reopen a refused marker write forces shows the page from the device's own run, its rows a room's render layers over read back as local edits, while the reopened blocks list, an unpinned page with no value to hold, loads until the deployment's copy lands, so the split's block is not listed (docs/spec/runtime/dispatch.yaml, Readback; docs/spec/queries/pagination.yaml, Unpinned)"
   }
 ]
