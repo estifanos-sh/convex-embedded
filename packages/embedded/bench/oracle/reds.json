@@ -2763,5 +2763,53 @@
     ],
     "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
     "cause": "device 1, offline, makes the second half of a block bold and relaunches; its outbox replays blocks:mark at the deployment over the text it showed, so the row's content holds bold over every scalar of that half (docs/spec/fields/log.yaml, Valued, Rendered; docs/spec/storage/outbox.md, Replay); planted as the demo's marked() placing a mark one scalar late"
+  },
+  {
+    "side": "oracle",
+    "class": "settled | device # _embedded/keys:invite never settled once the world is quiet",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "empty",
+        "at": 0
+      },
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 229,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "an invite made again after its device's store was emptied never settles (b416 seed 229); it holds with rift/rooted-guard-2 and rift/rooted-plants-3, in the trust queue"
+  },
+  {
+    "side": "oracle",
+    "class": "act | the world never quieted in # rounds",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 1,
+        "sealed": true
+      },
+      {
+        "op": "unslot",
+        "at": 1
+      },
+      {
+        "op": "signout",
+        "at": 0
+      }
+    ],
+    "entropy": 19,
+    "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+    "cause": "seed 47's keyring append resend loop, reached from an invite and a co-member's sign-out (b416 seeds 19 and 82); it holds with rift/seed-47 and rift/tab-plant-2"
   }
 ]
