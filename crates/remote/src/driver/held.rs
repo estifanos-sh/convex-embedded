@@ -327,7 +327,7 @@ pub(crate) struct Watch {
     /// docs/spec/sync/remote.yaml, Transited
     pub(crate) transitions: u64,
     /// docs/spec/queries/watches.yaml, Late
-    told: BTreeMap<Row, Vec<String>>,
+    told: BTreeMap<Row, (storage::RowKey, Vec<String>)>,
     /// docs/spec/queries/watches.yaml, Late
     stirred: BTreeSet<Row>,
 }
@@ -655,23 +655,25 @@ impl Watch {
                     self.follows.get(&row).map(|followed| &followed.follow),
                     Some(Follow::Asked { .. })
                 );
-                let key = |row: &Row| storage::RowKey {
-                    table: row.0.clone(),
-                    document_id: row.1.clone(),
-                };
                 if asked && !self.told.contains_key(&row) {
+                    let mut stored = None;
                     let mut fields = Vec::new();
                     for name in self.names(&row) {
                         if let Some((place, ..)) = Self::placed(store, name)? {
+                            stored.get_or_insert_with(|| storage::RowKey {
+                                table: place.table.clone(),
+                                document_id: place.row.clone(),
+                            });
                             fields.push(place.name);
                         }
                     }
-                    tick.events
-                        .push(crate::TickEvent::Behind(key(&row), fields.clone()));
-                    self.told.insert(row, fields);
-                } else if !asked && let Some(fields) = self.told.remove(&row) {
-                    tick.events
-                        .push(crate::TickEvent::Caught(key(&row), fields));
+                    if let Some(stored) = stored {
+                        tick.events
+                            .push(crate::TickEvent::Behind(stored.clone(), fields.clone()));
+                        self.told.insert(row, (stored, fields));
+                    }
+                } else if !asked && let Some((stored, fields)) = self.told.remove(&row) {
+                    tick.events.push(crate::TickEvent::Caught(stored, fields));
                 }
                 self.stirred.pop_first();
             }
