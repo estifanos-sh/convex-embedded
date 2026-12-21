@@ -9,6 +9,7 @@ import { draft as drafted, save } from "~local/comments";
 import { Button } from "@/components/ui/button";
 
 import { PAGE, readable } from "../../lib/workspace";
+import { useLock } from "./keys";
 import { Person } from "./mark";
 import { type Failure } from "../../lib/failure";
 import { Banner, Empty, Loading, More, when } from "./ui";
@@ -35,6 +36,8 @@ export function Comments(props: {
   const react = useMutation(api.comments.react);
   const drop = useMutation(api.comments.remove);
   const kept = useQuery(drafted, { page: props.page });
+  // A locked device writes in no space (docs/spec/sync/keys.yaml, Approved, Trusted).
+  const locked = useLock().kind === "locked";
   const [failure, setFailure] = useState<Failure | null>(null);
   const report = (error: unknown): void => setFailure(failures.decode(error));
   const { onClose } = props;
@@ -82,12 +85,13 @@ export function Comments(props: {
                         className="chip"
                         type="button"
                         aria-label="React"
+                        disabled={locked}
                         onClick={() => react({ id: comment._id, delta: 1 }).catch(report)}
                       >
                         <ThumbsUp className="size-4" />
                         {comment.reactions > 0 ? comment.reactions : null}
                       </button>
-                      {comment.author === props.me ? (
+                      {comment.author === props.me && !locked ? (
                         <Button
                           variant="ghost"
                           size="sm"
@@ -105,7 +109,7 @@ export function Comments(props: {
           <More status={comments.status} onMore={() => comments.loadMore(PAGE)} />
         </div>
         {failure === null ? null : <Banner failure={failure} />}
-        {kept === undefined ? null : (
+        {kept === undefined || locked ? null : (
           <Composer
             key={props.page}
             page={props.page}

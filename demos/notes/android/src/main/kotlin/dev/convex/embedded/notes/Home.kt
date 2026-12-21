@@ -118,7 +118,7 @@ fun HomeScreen(workspace: Workspace) {
 
     val locked = keysState.valueOrNull?.locked == true
     val canCompose = remember(spacesState, locked) {
-        spacesState.items.any { it.member.role.canEdit && !(it.space.isPrivate && locked) }
+        !locked && spacesState.items.any { it.member.role.canEdit }
     }
 
     Scaffold(
@@ -547,6 +547,7 @@ fun SpaceScreen(workspace: Workspace, id: SpaceId) {
     val heldState by space.heldFlow().collectAsStateWithLifecycle()
     val top = remember(id) { space.level(null) }
     val topState by top.state.collectAsStateWithLifecycle()
+    val keysState by workspace.keys.state.collectAsStateWithLifecycle()
     val tree by space.tree.collectAsStateWithLifecycle()
     val pinned by workspace.pinned.collectAsStateWithLifecycle()
 
@@ -555,7 +556,8 @@ fun SpaceScreen(workspace: Workspace, id: SpaceId) {
     }
     val spaceTitle = entry?.name?.shown?.takeIf { it.isNotEmpty() }
         ?: if (entry?.space?.isPrivate == true) "Sealed space" else "Space"
-    val editor = entry?.member?.role?.canEdit != false
+    // A locked device writes nowhere (docs/spec/sync/keys.yaml, Approved, Trusted; docs/spec/fields/sealed.yaml, Unkeyed).
+    val editor = entry?.member?.role?.canEdit != false && keysState.valueOrNull?.locked != true
     val owner = entry?.member?.role?.isOwner == true
 
     Scaffold(
@@ -644,6 +646,7 @@ fun SpaceScreen(workspace: Workspace, id: SpaceId) {
                                 row = line.row,
                                 expanded = space.expanded(line.row.page),
                                 isPinned = line.row.page in pinned,
+                                editable = editor,
                             )
                             // The top level closes the list, so it reads on as its end composes; a
                             // level inside it ends above its next sibling, so it keeps its row to press.
@@ -671,12 +674,12 @@ private fun TreeItem(
     row: TreeRow,
     expanded: Boolean,
     isPinned: Boolean,
+    editable: Boolean,
 ) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     var menu by remember { mutableStateOf(false) }
     val turned by animateFloatAsState(if (expanded) 90f else 0f, tween(Theme.motionQuick), label = "chevron")
-    val editable = entry.member.role.canEdit
     val untitled = row.row.name.isEmpty()
 
     ListItem(

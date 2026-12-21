@@ -3,6 +3,7 @@ import type { FunctionReturnType } from "convex/server";
 
 import type { api } from "../convex/_generated/api.ts";
 import type { Id } from "../convex/_generated/dataModel.ts";
+import type { Lock } from "./devices.ts";
 import type { Props } from "./kinds.ts";
 import type { Rich } from "./rich.ts";
 
@@ -101,6 +102,16 @@ export function spaceTitle(space: Space): string {
 /** Whether a space's name is sealed under a key this device does not hold. */
 export function spaceLocked(space: Space): boolean {
   return space.name !== null && unsealed(space.name.name) === undefined;
+}
+
+/**
+ * Whether this device writes in a space: an editor's or an owner's, while its keys are not locked.
+ * A locked device takes no account as its own, so it trusts no audience and every write it makes
+ * there is refused (docs/spec/sync/keys.yaml, Approved, Trusted; docs/spec/fields/sealed.yaml,
+ * Unkeyed): it reads the space and changes nothing.
+ */
+export function spaceEditable(space: Space, lock: Lock): boolean {
+  return space.member.role !== "viewer" && lock.kind !== "locked";
 }
 
 /** A space's detail line: "Sealed · Locked · View only". */

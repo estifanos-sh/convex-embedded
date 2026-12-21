@@ -43,6 +43,8 @@ interface EditorPaneProps {
   report: (error: unknown) => void;
   /** Opens the body afresh: the parent keys the pane anew, so this pane's body closes. */
   onReopen: () => void;
+  /** Whether the body takes edits ({@link Editor.editable}). */
+  editable: boolean;
 }
 
 type Drop = { id: Id<"blocks">; side: "before" | "after" };
@@ -139,6 +141,7 @@ const EditorPane = memo(
       };
       return {
         body,
+        editable: props.editable,
         list: listRef,
         pick,
         choose: (kind: Kind) => {
@@ -146,7 +149,7 @@ const EditorPane = memo(
           pick(body.unslash()?.block.id ?? null);
         },
       };
-    }, [body]);
+    }, [body, props.editable]);
 
     useImperativeHandle(
       ref,
@@ -154,14 +157,17 @@ const EditorPane = memo(
         close: () => body.close(),
         flush: () => body.flush(),
         focus: () => {
+          if (!props.editable) return;
           const first = body.entries.get()[0];
           const block = first === undefined ? undefined : body.block(first.id);
           if (block === undefined || block.element === null) body.append();
           else body.focus(block.id, { start: 0, end: 0 });
         },
-        selectFile: () => editor.pick(body.entries.get().at(-1)?.id ?? null),
+        selectFile: () => {
+          if (props.editable) editor.pick(body.entries.get().at(-1)?.id ?? null);
+        },
       }),
-      [body, editor],
+      [body, editor, props.editable],
     );
 
     if (phase.kind !== "shown") {
@@ -187,6 +193,7 @@ const EditorPane = memo(
     const loose = uploads.filter((upload) => upload.after !== null && !shown.has(upload.after));
 
     const onDragOver = (event: DragEvent<HTMLDivElement>): void => {
+      if (!props.editable) return;
       const moving = event.dataTransfer.types.includes(dragType);
       if (!moving && !event.dataTransfer.types.includes("Files")) return;
       event.preventDefault();
@@ -265,6 +272,7 @@ const EditorPane = memo(
             listRef.current?.focus({ preventScroll: true });
           }}
           onKeyDown={(event) => {
+            if (!props.editable) return;
             if (event.target !== event.currentTarget || body.selected.get().size === 0) return;
             const mod = event.metaKey || event.ctrlKey;
             if (event.key === "ArrowUp" || event.key === "ArrowDown") {
@@ -309,6 +317,7 @@ const EditorPane = memo(
             event.clipboardData.setData(blocksType, blocks);
           }}
           onCut={(event) => {
+            if (!props.editable) return;
             if (event.target !== event.currentTarget || body.selected.get().size === 0) return;
             event.preventDefault();
             const { text, blocks } = body.copy();
@@ -317,7 +326,7 @@ const EditorPane = memo(
             body.remove();
           }}
           onPaste={(event) => {
-            if (event.target !== event.currentTarget) return;
+            if (!props.editable || event.target !== event.currentTarget) return;
             event.preventDefault();
             const files = [...event.clipboardData.files];
             const after = body.chosen.at(-1) ?? entries.at(-1)?.id ?? null;
@@ -336,7 +345,7 @@ const EditorPane = memo(
           }}
           onDrop={onDrop}
         >
-          <SelectionBar />
+          {props.editable ? <SelectionBar /> : null}
           {placed.get("")?.map((upload) => (
             <UploadView key={upload.token} upload={upload} />
           ))}
@@ -354,16 +363,22 @@ const EditorPane = memo(
           {loose.map((upload) => (
             <UploadView key={upload.token} upload={upload} />
           ))}
-          <button
-            className={styles.tail}
-            type="button"
-            aria-label="Write at the end"
-            tabIndex={-1}
-            onClick={() => body.append()}
-          />
+          {props.editable ? (
+            <button
+              className={styles.tail}
+              type="button"
+              aria-label="Write at the end"
+              tabIndex={-1}
+              onClick={() => body.append()}
+            />
+          ) : null}
         </div>
-        <SlashMenu />
-        <FormatBar />
+        {props.editable ? (
+          <>
+            <SlashMenu />
+            <FormatBar />
+          </>
+        ) : null}
       </EditorContext.Provider>
     );
   }),

@@ -77,6 +77,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import {
   place,
   PAGE,
+  spaceEditable,
   spaceTitle,
   pageTitle,
   unsealed,
@@ -457,6 +458,7 @@ function SpaceMenu(props: { space: Space; onAdd: () => void; onEnd: () => void }
   const leave = useMutation(api.members.remove);
   const { member, space } = props.space;
   const owner = member.role === "owner";
+  const editable = spaceEditable(props.space, useLock());
   const end = (): void => {
     setEnding(false);
     props.onEnd();
@@ -470,9 +472,7 @@ function SpaceMenu(props: { space: Space; onAdd: () => void; onEnd: () => void }
         </DropdownMenuTrigger>
         <DropdownMenuContent side="right" align="start" className="w-44">
           <DropdownMenuGroup>
-            {member.role === "viewer" ? null : (
-              <DropdownMenuItem onClick={props.onAdd}>New page</DropdownMenuItem>
-            )}
+            {editable ? <DropdownMenuItem onClick={props.onAdd}>New page</DropdownMenuItem> : null}
             <DropdownMenuItem onClick={() => shell.share(space._id)}>Share space</DropdownMenuItem>
           </DropdownMenuGroup>
           <DropdownMenuSeparator />

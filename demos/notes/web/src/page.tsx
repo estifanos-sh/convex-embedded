@@ -61,6 +61,7 @@ import { cn } from "@/lib/utils";
 
 import {
   spaceDetail,
+  spaceEditable,
   spaceLocked,
   PAGE,
   spaceTitle,
@@ -224,6 +225,7 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
   const answer = useQuery(api.spaces.get, { id: props.id });
   useSeat(answer);
   const pages = usePaginatedQuery(api.pages.list, { space: props.id }, { initialNumItems: PAGE });
+  const lock = useLock();
   if (answer === undefined)
     return (
       <div className={canvas}>
@@ -231,7 +233,7 @@ export function SpaceView(props: { id: Id<"spaces"> }): ReactElement {
         <Loading />
       </div>
     );
-  const editable = answer.member.role !== "viewer";
+  const editable = spaceEditable(answer, lock);
   const add = (): void => {
     write(props.id).catch(shell.report);
   };
@@ -308,6 +310,7 @@ const Opened = memo(function Opened(props: {
     return title.subscribe(show);
   }, [title]);
   const sealed = space.space.kind === "private";
+  const editable = spaceEditable(space, useLock());
   const [reopen, setReopen] = useState(0);
   const editor = useRef<EditorPaneHandle | null>(null);
   const record = useMutation(visit);
@@ -333,13 +336,7 @@ const Opened = memo(function Opened(props: {
       )}
       <div className={canvas}>
         <TopBar crumbs={crumbs}>
-          <PageActions
-            id={id}
-            meta={meta}
-            space={home}
-            sealed={sealed}
-            editable={space.member.role !== "viewer"}
-          />
+          <PageActions id={id} meta={meta} space={home} sealed={sealed} editable={editable} />
         </TopBar>
         <div className="min-h-0 flex-1 overflow-auto">
           <article className={cn(column, "group/page relative")}>
@@ -360,13 +357,8 @@ const Opened = memo(function Opened(props: {
             ) : null}
             <Refusal page={id} />
             <PageIcon id={id} icon={props.icon} />
-            <TitleField title={title} onEnter={enter} />
-            <Properties
-              id={id}
-              meta={meta}
-              sealed={sealed}
-              editable={space.member.role !== "viewer"}
-            />
+            <TitleField title={title} editable={editable} onEnter={enter} />
+            <Properties id={id} meta={meta} sealed={sealed} editable={editable} />
             <Together space={home} />
             <EditorPane
               ref={editor}
@@ -377,6 +369,7 @@ const Opened = memo(function Opened(props: {
               report={shell.report}
               onReopen={reopened}
               onRefused={onRefused}
+              editable={editable}
             />
           </article>
         </div>
@@ -666,6 +659,7 @@ function PageIcon(props: { id: Id<"pages">; icon: string | undefined }): ReactEl
 /** The title as its binding drafts it: a keystroke renders this field alone. */
 const TitleField = memo(function TitleField(props: {
   title: PageTitle;
+  editable: boolean;
   onEnter: () => void;
 }): ReactElement {
   const shell = useShell();
@@ -678,6 +672,7 @@ const TitleField = memo(function TitleField(props: {
       aria-label="Page title"
       placeholder="Untitled"
       rows={1}
+      readOnly={!props.editable}
       value={draft}
       onChange={(event) =>
         void title.type(event.currentTarget.value.replace(/\n/g, "")).catch(shell.report)

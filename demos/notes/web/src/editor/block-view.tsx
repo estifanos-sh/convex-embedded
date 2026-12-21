@@ -162,7 +162,7 @@ function TextInput(props: { block: Block; type: string; level: number }): ReactE
     <div
       ref={block.attach}
       className={className}
-      contentEditable="plaintext-only"
+      contentEditable={editor.editable ? "plaintext-only" : false}
       role="textbox"
       aria-multiline="true"
       aria-label={placeholders[props.type] ?? "Text"}
@@ -211,7 +211,7 @@ function Marker(props: {
   checked: boolean;
   collapsed: boolean;
 }): ReactElement | null {
-  const { body } = useEditor();
+  const { body, editable } = useEditor();
   switch (props.type) {
     case "bulletListItem":
       return <span className={styles.bullet} aria-hidden="true" />;
@@ -223,6 +223,7 @@ function Marker(props: {
           className={styles.check}
           type="checkbox"
           checked={props.checked}
+          disabled={!editable}
           aria-label={props.checked ? "Mark not done" : "Mark done"}
           onChange={() => body.check(props.id)}
         />
@@ -319,25 +320,27 @@ function Present(props: {
       data-drop={props.drop}
       style={{ paddingInlineStart: `${String(props.depth * 26)}px` }}
     >
-      <button
-        className={styles.handle}
-        type="button"
-        draggable
-        aria-label="Drag to move, click to select"
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={(event) => {
-          body.select(block.id, event.shiftKey);
-          leave(editor.list.current);
-        }}
-        onDragStart={(event) => {
-          event.dataTransfer.setData(dragType, block.id);
-          event.dataTransfer.effectAllowed = "move";
-          const row = event.currentTarget.parentElement;
-          if (row !== null) event.dataTransfer.setDragImage(row, 0, 12);
-        }}
-      >
-        <Icon name="drag" size={16} />
-      </button>
+      {editor.editable ? (
+        <button
+          className={styles.handle}
+          type="button"
+          draggable
+          aria-label="Drag to move, click to select"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            body.select(block.id, event.shiftKey);
+            leave(editor.list.current);
+          }}
+          onDragStart={(event) => {
+            event.dataTransfer.setData(dragType, block.id);
+            event.dataTransfer.effectAllowed = "move";
+            const row = event.currentTarget.parentElement;
+            if (row !== null) event.dataTransfer.setDragImage(row, 0, 12);
+          }}
+        >
+          <Icon name="drag" size={16} />
+        </button>
+      ) : null}
       <div className={styles.body} data-level={level}>
         {content}
       </div>

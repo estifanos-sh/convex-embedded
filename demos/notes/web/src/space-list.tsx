@@ -6,12 +6,20 @@ import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
 import { said } from "../../lib/failure";
-import { PAGE, spaceDetail, spaceTitle, pageTitle, type Page } from "../../lib/workspace";
+import {
+  PAGE,
+  spaceDetail,
+  spaceEditable,
+  spaceTitle,
+  pageTitle,
+  type Page,
+} from "../../lib/workspace";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 import { client, clock, router } from "./lib/client";
 import { useSignal } from "./lib/signal";
+import { useLock } from "./keys";
 import { Line } from "./line";
 import { useShell } from "./shell";
 import { Loading, More, Region } from "./ui";
@@ -33,6 +41,7 @@ export const SpaceList = memo(function SpaceList(props: {
     { space: props.space },
     { initialNumItems: PAGE },
   );
+  const lock = useLock();
   if (answer === undefined)
     return (
       <aside className="w-75 shrink-0 border-r max-[1099px]:hidden" aria-label="Pages">
@@ -40,7 +49,7 @@ export const SpaceList = memo(function SpaceList(props: {
       </aside>
     );
   const sealed = answer.space.kind === "private";
-  const editable = answer.member.role !== "viewer";
+  const editable = spaceEditable(answer, lock);
   const detail = spaceDetail(answer);
   const add = (): void => {
     write(props.space).catch(shell.report);

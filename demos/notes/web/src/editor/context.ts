@@ -8,6 +8,8 @@ import type { Kind } from "../../../lib/kinds";
 /** What every part of the open editor reaches: its body, and the choices that open the file picker. */
 export type Editor = {
   readonly body: Body;
+  /** Whether the body takes edits: false for a viewer and on a locked device, which reads only. */
+  readonly editable: boolean;
   /** Runs a slash menu choice; an image opens the picker. */
   readonly choose: (kind: Kind) => void;
   /** Opens the file picker, the files placed after `after` (the end of the body when null). */

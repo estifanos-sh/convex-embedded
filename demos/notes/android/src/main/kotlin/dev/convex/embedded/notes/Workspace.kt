@@ -295,7 +295,7 @@ class Workspace(
 
     fun editableSpaceForQuickNote(): SpaceId? {
         val editableIds = spaces.results
-            .filter { it.member.role.canEdit && !(it.space.isPrivate && isLocked) }
+            .filter { it.member.role.canEdit && !isLocked }
             .map { it.space.id }
         if (editableIds.isEmpty()) return null
         val editableSet = editableIds.toHashSet()

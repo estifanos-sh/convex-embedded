@@ -626,7 +626,7 @@ private struct CommentsSheet: View {
     NavigationStack {
       content
         .safeAreaInset(edge: .bottom) {
-          if case .ready(let kept)? = page.draft?.state { CommentComposer(page: page, kept: kept) }
+          if workspace.lock != .locked, case .ready(let kept)? = page.draft?.state { CommentComposer(page: page, kept: kept) }
         }
         .background(Theme.backgroundPrimary)
         .navigationTitle("Comments")
@@ -669,13 +669,14 @@ private struct CommentsSheet: View {
                   .font(.footnote).foregroundStyle(Theme.contentSecondary)
               }
               .buttonStyle(.borderless)
+              .disabled(workspace.lock == .locked)
               .padding(.top, 2)
               .sensoryFeedback(.increase, trigger: comment.reactions)
             }
           }
           .padding(.vertical, 2)
           .swipeActions {
-            if comment.name.lowercased() == workspace.name.lowercased() || page.space.role == .owner {
+            if workspace.lock != .locked, comment.name.lowercased() == workspace.name.lowercased() || page.space.role == .owner {
               Button("Delete", systemImage: Icon.trash.symbol) {
                 Task { await page.uncomment(comment.id) }
               }

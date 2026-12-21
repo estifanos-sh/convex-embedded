@@ -520,7 +520,9 @@ final class SpaceModel: Identifiable {
     let shown = entry.name?.shown ?? ""
     return shown.isEmpty ? "Untitled space" : shown
   }
-  var editable: Bool { role.rank >= Role.editor.rank }
+  /// Whether this device writes here: an editor's, while its keys are not locked (docs/spec/sync/keys.yaml,
+  /// Approved, Trusted; docs/spec/fields/sealed.yaml, Unkeyed).
+  var editable: Bool { role.rank >= Role.editor.rank && workspace?.lock != .locked }
 
   /// Why this account can't move `page` to Trash, nil when it can: a viewer changes nothing.
   func trashRefusal(_ page: PageID) -> String? {

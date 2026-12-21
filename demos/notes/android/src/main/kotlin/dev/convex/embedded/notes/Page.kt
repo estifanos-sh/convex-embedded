@@ -167,7 +167,9 @@ fun PageScreen(workspace: Workspace, page: PageModel) {
     val spaceEntry = remember(spacesState, spaceHeld, page.space) {
         spacesState.items.firstOrNull { it.space.id == page.space } ?: spaceHeld.valueOrNull
     }
-    val memberCanEdit = spaceEntry?.member?.role?.canEdit != false
+    val keysState by workspace.keys.state.collectAsStateWithLifecycle()
+    // A locked device writes nowhere (docs/spec/sync/keys.yaml, Approved, Trusted; docs/spec/fields/sealed.yaml, Unkeyed).
+    val memberCanEdit = spaceEntry?.member?.role?.canEdit != false && keysState.valueOrNull?.locked != true
     val readyPhase = phase as? PagePhase.Ready
     val editable = memberCanEdit && readyPhase?.locked != true
 
@@ -956,6 +958,8 @@ private fun nearest(x: Float, width: Float, inset: Float, count: Int): Int =
 private fun CommentsSheet(workspace: Workspace, page: PageModel, sheet: PageOverlay.Comments) {
     val scope = rememberCoroutineScope()
     val commentsState by sheet.list.state.collectAsStateWithLifecycle()
+    val keysState by workspace.keys.state.collectAsStateWithLifecycle()
+    val locked = keysState.valueOrNull?.locked == true
     ModalBottomSheet(onDismissRequest = page::closeOverlay) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.75f).imePadding()) {
             Text(
@@ -989,10 +993,10 @@ private fun CommentsSheet(workspace: Workspace, page: PageModel, sheet: PageOver
                                         Spacer(Modifier.height(4.dp))
                                         Text(comment.text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            TextButton(onClick = { scope.launch { page.react(comment.id) } }) {
+                                            TextButton(enabled = !locked, onClick = { scope.launch { page.react(comment.id) } }) {
                                                 Text("👍 ${comment.reactions.toInt().takeIf { it > 0 } ?: ""}".trim())
                                             }
-                                            if (comment.author == workspace.user) {
+                                            if (!locked && comment.author == workspace.user) {
                                                 TextButton(onClick = { scope.launch { page.removeComment(comment.id) } }) {
                                                     Text("Delete")
                                                 }
@@ -1012,7 +1016,7 @@ private fun CommentsSheet(workspace: Workspace, page: PageModel, sheet: PageOver
             }
             val kept by sheet.draft.state.collectAsStateWithLifecycle()
             when (val held = kept) {
-                is QueryState.Ready -> CommentComposer(page, held.value)
+                is QueryState.Ready -> if (locked) Unit else CommentComposer(page, held.value)
                 QueryState.Asked, is QueryState.Failed -> Unit
             }
         }
