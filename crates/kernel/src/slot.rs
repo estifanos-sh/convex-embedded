@@ -54,13 +54,18 @@ enum State {
         count: u32,
     },
     /// docs/spec/runtime/kernel.yaml, Slotted
+    Owed {
+        op: u32,
+        owner: Owner,
+        seed: Seed,
+        count: u32,
+    },
+    /// docs/spec/runtime/kernel.yaml, Slotted
     Filled {
         op: u32,
         owner: Owner,
-        name: String,
         seed: Seed,
         count: u32,
-        owed: bool,
     },
     /// docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/peers.yaml, Members
     Held {
@@ -109,12 +114,17 @@ enum Recovery {
         mint: bool,
     },
     /// docs/spec/runtime/kernel.yaml, Slotted
-    Filled {
+    Owed {
         op: u32,
         root: Digest,
         name: String,
         code: Code,
-        owed: bool,
+    },
+    /// docs/spec/runtime/kernel.yaml, Slotted
+    Filled {
+        op: u32,
+        root: Digest,
+        code: Code,
     },
     Held {
         root: Digest,
@@ -146,6 +156,7 @@ impl Recovery {
             Self::Unread | Self::Left { .. } => None,
             Self::Asked { root, .. }
             | Self::Cleared { root, .. }
+            | Self::Owed { root, .. }
             | Self::Filled { root, .. }
             | Self::Held { root, .. }
             | Self::Absent { root }
@@ -191,6 +202,7 @@ impl Slot {
             State::Unread => None,
             State::Asked { owner, .. }
             | State::Empty { owner, .. }
+            | State::Owed { owner, .. }
             | State::Filled { owner, .. }
             | State::Held { owner, .. }
             | State::Left { owner, .. }
@@ -214,7 +226,10 @@ impl Slot {
         outbox: &mut Outbox,
     ) {
         if let Some(deployment) = &self.deployment
-            && !matches!(self.state, State::Filled { .. } | State::Left { .. })
+            && !matches!(
+                self.state,
+                State::Owed { .. } | State::Filled { .. } | State::Left { .. }
+            )
             && !self.owner().is_some_and(|owner| self.stands(owner, store))
         {
             let owner = Owner {
@@ -249,13 +264,11 @@ impl Slot {
             }
             if let State::Empty { owner, count, .. } = std::mem::take(&mut self.state) {
                 self.op = self.op.wrapping_add(1);
-                self.state = State::Filled {
+                self.state = State::Owed {
                     op: self.op,
-                    name: owner.device(),
                     owner,
                     seed: Seed::fresh(sealing),
                     count,
-                    owed: true,
                 };
             }
         }
@@ -333,7 +346,7 @@ impl Slot {
 
     /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) fn filled(&mut self, op: u32, failure: Option<HostFailure>, outbox: &mut Outbox) {
-        if matches!(self.recovery, Recovery::Filled { op: asked, owed: false, .. } if asked == op) {
+        if matches!(self.recovery, Recovery::Filled { op: asked, .. } if asked == op) {
             if let Recovery::Filled { root, code, .. } = std::mem::take(&mut self.recovery) {
                 self.recovery = match failure {
                     None => Recovery::Held { root, code },
@@ -352,8 +365,6 @@ impl Slot {
                 owner,
                 seed,
                 count,
-                owed: false,
-                ..
             } if asked == op => match failure {
                 None => self.hold(owner, seed, count, outbox),
                 Some(failure) => {
@@ -368,15 +379,11 @@ impl Slot {
     /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) fn owed(&self) -> usize {
         let device = match &self.state {
-            State::Filled {
-                name, owed: true, ..
-            } => 22 + name.len() + 32,
+            State::Owed { owner, .. } => 22 + owner.device().len() + 32,
             _ => 0,
         };
         let recovery = match &self.recovery {
-            Recovery::Filled {
-                name, owed: true, ..
-            } => 18 + name.len() + 32,
+            Recovery::Owed { name, .. } => 18 + name.len() + 32,
             _ => 0,
         };
         device + recovery
@@ -535,12 +542,11 @@ impl Slot {
 
     fn mint(&mut self, root: Digest, name: String, sealing: &mut Entropy) -> Recovery {
         self.op = self.op.wrapping_add(1);
-        Recovery::Filled {
+        Recovery::Owed {
             op: self.op,
             root,
             name,
             code: Code::fresh(sealing),
-            owed: true,
         }
     }
 
@@ -618,54 +624,56 @@ impl Slot {
     /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) fn release(&mut self, out: &mut Writer<'_>) {
         self.release_recovery(out);
-        let State::Filled {
+        let state = std::mem::take(&mut self.state);
+        let State::Owed {
             op,
-            name,
+            owner,
             seed,
             count,
-            owed,
-            ..
-        } = &mut self.state
+        } = state
         else {
+            self.state = state;
             return;
         };
-        if !*owed {
-            return;
-        }
-        *owed = false;
         self.sealed = true;
         let mut fill = CoreEffect::Fill {
-            op: *op,
-            name: std::mem::take(name),
+            op,
+            name: owner.device(),
             secret: seed.bytes().to_vec(),
             synced: false,
-            count: Some(*count),
+            count: Some(count),
         };
         fill.encode(out);
         if let CoreEffect::Fill { secret, .. } = &mut fill {
             secret.zeroize();
         }
+        self.state = State::Filled {
+            op,
+            owner,
+            seed,
+            count,
+        };
     }
 
     fn release_recovery(&mut self, out: &mut Writer<'_>) {
-        let Recovery::Filled {
+        let recovery = std::mem::take(&mut self.recovery);
+        let Recovery::Owed {
             op,
             root,
             name,
             code,
-            owed: owed @ true,
-        } = &mut self.recovery
+        } = recovery
         else {
+            self.recovery = recovery;
             return;
         };
-        *owed = false;
         self.sealed = true;
         let mut secret = Vec::with_capacity(32);
         secret.extend_from_slice(code.bytes());
         secret.extend_from_slice(root.get(..32 - CODE).unwrap_or_default());
         let mut fill = CoreEffect::Fill {
-            op: *op,
-            name: std::mem::take(name),
+            op,
+            name,
             secret,
             synced: true,
             count: None,
@@ -674,6 +682,7 @@ impl Slot {
         if let CoreEffect::Fill { secret, .. } = &mut fill {
             secret.zeroize();
         }
+        self.recovery = Recovery::Filled { op, root, code };
     }
 
     /// docs/spec/runtime/kernel.yaml, Slotted
@@ -699,7 +708,7 @@ impl Slot {
         self.deployment.is_some()
             && match &self.state {
                 State::Unread | State::Asked { .. } | State::Empty { .. } => true,
-                State::Filled { .. } | State::Left { .. } => false,
+                State::Owed { .. } | State::Filled { .. } | State::Left { .. } => false,
                 State::Held { owner, .. } | State::Failed { owner } => !self.stands(owner, store),
             }
     }
