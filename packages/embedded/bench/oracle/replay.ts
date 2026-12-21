@@ -914,7 +914,9 @@ export class Replay {
    * query whose arguments are omitted or name the transport's own field, and a read handed
    * `paginationOpts` a query never pages by, or ones naming a `null` `endCursor`, each answer as
    * plain Convex's controls of the same name do, and a page of no item is refused with the
-   * backend's own text, which this deployment's controls do not raise. */
+   * backend's own text, which this deployment's controls do not raise; a read handed authored
+   * arguments named as its own and the transports' fields, apart from its request, and a mutation
+   * called and pushed with them, answer them as plain Convex's `echoed` and `echo` do. */
   async argued(): Promise<Failure | undefined> {
     return await this.#quiet(async () => {
       try {
@@ -946,6 +948,34 @@ export class Replay {
                 `notes:${name} ${JSON.stringify(args)} read ${read.slice(0, 300)}, plain Convex's ${plain.slice(0, 300)}`,
               );
           }
+          const authored = { embeddedRead: "x", embeddedTransport: 1 };
+          const plain = await this.#answer(`${App.PLAIN}:echoed`, authored);
+          const read = await this.#answer(`${Transport.READS}/notes:echoed`, {
+            [Transport.READ]: { kind: "open" },
+            [Transport.ARGS]: authored,
+          });
+          if (!read.includes(`"result":${plain},`))
+            this.#fail(
+              "refused",
+              `notes:echoed read ${read.slice(0, 300)} handed embeddedRead apart, plain Convex's ${plain}`,
+            );
+          const control = await this.#answer(`${App.PLAIN}:echo`, authored, "mutation");
+          const echo = await this.#answer("notes:echo", authored, "mutation");
+          if (echo !== control)
+            this.#fail("refused", `notes:echo answered ${echo}, plain Convex's ${control}`);
+          this.#counter += 1;
+          await this.#push([
+            this.#sent(
+              "echo",
+              authored,
+              this.#counter,
+              this.#key(),
+              false,
+              [],
+              undefined,
+              () => undefined,
+            ),
+          ]);
         });
         return undefined;
       } catch (error) {
