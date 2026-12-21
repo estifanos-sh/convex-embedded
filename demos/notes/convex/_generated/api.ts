@@ -22,6 +22,7 @@ import type * as _embedded_people from "../_embedded/people.js";
 import type * as _embedded_rev from "../_embedded/rev.js";
 import type * as _embedded_samples from "../_embedded/samples.js";
 import type * as _embedded_spaces from "../_embedded/spaces.js";
+import type * as _embedded_transport__modules from "../_embedded/transport/_modules.js";
 import type * as _embedded_transport__settle from "../_embedded/transport/_settle.js";
 import type * as _embedded_transport_blocks from "../_embedded/transport/blocks.js";
 import type * as _embedded_transport_comments from "../_embedded/transport/comments.js";
@@ -80,6 +81,7 @@ const fullApi: ApiFromModules<{
   "_embedded/rev": typeof _embedded_rev;
   "_embedded/samples": typeof _embedded_samples;
   "_embedded/spaces": typeof _embedded_spaces;
+  "_embedded/transport/_modules": typeof _embedded_transport__modules;
   "_embedded/transport/_settle": typeof _embedded_transport__settle;
   "_embedded/transport/blocks": typeof _embedded_transport_blocks;
   "_embedded/transport/comments": typeof _embedded_transport_comments;
