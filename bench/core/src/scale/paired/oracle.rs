@@ -50,7 +50,8 @@
 //! call's receipt its writer acknowledged, and no writer's receipts collected by two passes at
 //! once (docs/spec/mutations/admission.yaml, Retired); **online**, each device's open view shows
 //! its page, and its blocks as the deployment holds them, every level of its body in order; **answered**, each view of a room page
-//! shows what the deployment answers another client of its user; **kept**, no view shows a block
+//! shows what the deployment answers another client of its user; **searched**, each open search
+//! palette lists the deployment's answer to its search; **kept**, no view shows a block
 //! the deployment does not hold; **refused**, a device whose role change the deployment refused
 //! shows it on its Members sheet (`members:refused`); **archived**, a device whose purge the
 //! deployment refused shows it on its page view's `rev:newest`; **closed**, a keystroke in flight
@@ -99,10 +100,10 @@ const DEVICES: usize = 3;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 56 kinds, `reauth` as either account, `open` split or not, and `rewind`
-/// and `withhold` of either kind, but none of an account's own (`space`, `role`, `invite`, `join`,
-/// `leave`, `expel`, `intrude`) on Alice's second; Alice's `sample` and her sample comment's
-/// `react`, `quiet`, `gather`, `elapse`, `lag` and `launch`: 180 actions.
+/// One step ([`Act::KINDS`] kinds). Per device: `reauth` as either account, `open` split or not,
+/// and `rewind` and `withhold` of either kind, but none of an account's own (`space`, `role`,
+/// `invite`, `join`, `leave`, `expel`, `intrude`) on Alice's second; Alice's `sample` and her
+/// sample comment's `react`, `quiet`, `gather`, `elapse`, `lag` and `launch`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -200,6 +201,13 @@ pub(super) enum Act {
     Trashes {
         at: usize,
         open: bool,
+    },
+    /// Device `at`'s search palette asked for `page`'s title as the device knows it, in the room:
+    /// `pages:search`, held while the palette is open, as the demo's palette holds it. A later
+    /// search replaces it.
+    Search {
+        at: usize,
+        page: usize,
     },
     /// `pages:restore` of `page`, trashed, from the demo's Trash screen.
     Restore {
@@ -495,7 +503,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 69;
+    pub(super) const KINDS: usize = 70;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -569,6 +577,7 @@ impl Act {
             Self::Background { .. } => 66,
             Self::Foreground { .. } => 67,
             Self::Lag => 68,
+            Self::Search { .. } => 69,
         }
     }
 }
@@ -726,6 +735,35 @@ impl Then {
                     | Self::Shared { .. }
             )
     }
+}
+
+/// A device's open search palette: its `pages:search` watch, its query, and who ranked its answer.
+#[derive(Clone)]
+struct Palette {
+    watch: u32,
+    query: String,
+    ranked: Ranked,
+}
+
+/// The devices' search palettes, and the deployment's version at the last quiet.
+#[derive(Default)]
+struct Searches {
+    /// Each device's search palette, while it is open.
+    palettes: [Option<Palette>; DEVICES],
+    /// The deployment's version at the last quiet ([`Ranked::Own`]).
+    quieted: Option<String>,
+}
+
+/// Who ranks a search palette's answer (Principle 4).
+#[derive(Clone, PartialEq, Eq)]
+enum Ranked {
+    /// The deployment, its answer the device's copy: asked online, or offline where the device
+    /// may hold other rows than the deployment.
+    Copied,
+    /// The device, from its store: asked offline while the deployment stood at `version`, the
+    /// version of the last quiet, where every device held what the deployment did, and the device
+    /// had no call unsettled.
+    Own { version: String },
 }
 
 /// A page the history made, the id its call returned, and each device's view of it.
@@ -1116,6 +1154,7 @@ pub(super) struct Rooms {
     closed: Vec<(usize, usize)>,
     /// Each device's Trash screen, while it is open: its `pages:trashed` watch.
     trashes: [Option<u32>; DEVICES],
+    searches: Searches,
     /// The space each device was removed from, until it joins one again.
     removed: [Option<Value>; DEVICES],
     /// The private spaces an emptying or rewound store took before the deployment held them: the
@@ -1225,6 +1264,7 @@ impl Rooms {
             typed: Vec::new(),
             closed: Vec::new(),
             trashes: Default::default(),
+            searches: Searches::default(),
             removed: Default::default(),
             moved: Vec::new(),
             pack: pack.to_owned(),
@@ -2381,6 +2421,39 @@ impl Rooms {
         peer.driven.drive(inputs)
     }
 
+    /// Device `at`'s search palette asking `query` of the room's pages, its last search unwatched.
+    fn search(&mut self, at: usize, query: String, ranked: Ranked) -> Result<(), String> {
+        let watch = self.watches;
+        self.watches += 1;
+        let space = self.space.clone();
+        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+        let provider = peer.provider;
+        let shown = self.searches.palettes.get_mut(at).ok_or("no such device")?;
+        let mut inputs: Vec<CoreInput<'static>> = shown
+            .take()
+            .map(|palette| CoreInput::Unwatch {
+                watch: palette.watch,
+            })
+            .into_iter()
+            .collect();
+        inputs.push(CoreInput::Watch {
+            watch,
+            provider,
+            request: request(
+                CallKind::Query,
+                "pages:search",
+                &super::paginated(&[("space", space), ("query", Value::String(query.clone()))]),
+            ),
+            hosted: true,
+        });
+        *shown = Some(Palette {
+            watch,
+            query,
+            ranked,
+        });
+        peer.driven.drive(inputs)
+    }
+
     /// The member row device `at`'s Members sheet lists for device `of`, by the id `at` names it,
     /// and its role.
     fn listed_member(&self, at: usize, of: usize) -> Option<(Value, String)> {
@@ -3328,6 +3401,20 @@ impl Rooms {
             Act::Stop { at } => self.stop(at)?,
             Act::Start { at } => self.start(at)?,
             Act::Trashes { at, open } => self.trashes(at, open)?,
+            Act::Search { at, page } => {
+                let Some(query) = self
+                    .pages
+                    .get(page)
+                    .and_then(|made| made.title.get(at))
+                    .filter(|title| !title.is_empty())
+                    .cloned()
+                else {
+                    self.untaken(act, "its device knows no title of the page");
+                    return Ok(());
+                };
+                let ranked = self.ranker(at)?;
+                self.search(at, query, ranked)?;
+            }
             Act::Block { at, page } => {
                 let Some(id) = self.named(at, page) else {
                     self.untaken(act, "its device names no such page");
@@ -4030,8 +4117,17 @@ impl Rooms {
                     if self.trashes.get(at).is_some_and(Option::is_some) {
                         self.trashes(at, true)?;
                     }
-                } else if let Some(trash) = self.trashes.get_mut(at) {
-                    *trash = None;
+                    let palette = self.searches.palettes.get(at).cloned().flatten();
+                    if let Some(Palette { query, ranked, .. }) = palette {
+                        self.search(at, query, ranked)?;
+                    }
+                } else {
+                    if let Some(trash) = self.trashes.get_mut(at) {
+                        *trash = None;
+                    }
+                    if let Some(search) = self.searches.palettes.get_mut(at) {
+                        *search = None;
+                    }
                 }
             }
             Act::Recover { at } => {
@@ -4706,6 +4802,9 @@ impl Rooms {
                 continue;
             }
             offered.push((Act::Title { at, page }, 1));
+            if made.space == self.space && !made.title[at].is_empty() {
+                offered.push((Act::Search { at, page }, 1));
+            }
             offered.push((Act::Pin { at, page }, 1));
             offered.push((Act::Comment { at, page }, 1));
             match made.views[at]
@@ -5437,6 +5536,94 @@ impl Rooms {
                 }
             }
         }
+        for at in 0..DEVICES {
+            self.searched(at)?;
+            if let Some(Some(palette)) = self.searches.palettes.get_mut(at) {
+                palette.ranked = Ranked::Copied;
+            }
+        }
+        self.searches.quieted = self
+            .asked(0, "spaces:get", &object(&[("id", self.space.clone())]))?
+            .1;
+        Ok(())
+    }
+
+    /// Who ranks a search device `at` asks now ([`Ranked`]).
+    fn ranker(&mut self, at: usize) -> Result<Ranked, String> {
+        if self.online(at) || self.pending.iter().any(|(by, ..)| *by == at) {
+            return Ok(Ranked::Copied);
+        }
+        let now = self
+            .asked(at, "spaces:get", &object(&[("id", self.space.clone())]))?
+            .1;
+        Ok(match (now, &self.searches.quieted) {
+            (Some(version), Some(quieted)) if version == *quieted => Ranked::Own { version },
+            _ => Ranked::Copied,
+        })
+    }
+
+    /// Whether device `at`'s search palette lists what the deployment answers the same search
+    /// (**searched**, docs/spec/search/parity.yaml): at a quiet, its copy of the deployment's
+    /// answer, run again on each write to the table (search/consistency.yaml, Watch); offline,
+    /// once it answers, its own ranking ([`Ranked::Own`]) of the rows the deployment holds, in
+    /// Convex's order (search/rank.yaml) while the deployment stands at its version and the device
+    /// has made no call.
+    fn searched(&mut self, at: usize) -> Result<(), String> {
+        let Some(Palette {
+            watch,
+            query,
+            ranked,
+        }) = self.searches.palettes.get(at).cloned().flatten()
+        else {
+            return Ok(());
+        };
+        let online = self.online(at);
+        let shown = match self.answer(at, watch) {
+            Some(CoreAnswer::Returned { value }) => {
+                Value::decode(value).ok().and_then(super::page_rows)
+            }
+            _ => None,
+        };
+        if !online
+            && (shown.is_none()
+                || ranked == Ranked::Copied
+                || self.pending.iter().any(|(by, ..)| *by == at))
+        {
+            return Ok(());
+        }
+        let args = super::paginated(&[
+            ("space", self.space.clone()),
+            ("query", Value::String(query.clone())),
+        ]);
+        let (deployed, version) = self.asked(at, "pages:search", &args)?;
+        if let Ranked::Own { version: asked } = &ranked
+            && !online
+            && version.as_ref() != Some(asked)
+        {
+            return Ok(());
+        }
+        let deployed = deployed.and_then(super::page_rows);
+        let listed = |rows: &Option<Vec<Value>>| {
+            rows.as_ref()
+                .map(|rows| renamed(&Value::Array(rows.clone())))
+        };
+        if listed(&shown) != listed(&deployed) {
+            let text = |rows: &Option<Vec<Value>>| {
+                rows.as_ref().map_or_else(
+                    || "nothing".to_owned(),
+                    |rows| storage::json::text(&Value::Array(rows.clone())),
+                )
+            };
+            let state = if online { "online" } else { "offline" };
+            self.failed.push((
+                "searched",
+                format!(
+                    "device {at}'s pages:search, {state}, lists other than the deployment answers\n  for {query:?}\n  lists {}\n  the deployment answers {}",
+                    text(&shown),
+                    text(&deployed),
+                ),
+            ));
+        }
         Ok(())
     }
 
@@ -5444,6 +5631,16 @@ impl Rooms {
     /// which a reauth may have made the co-member's, asking `name` of `args`: `None` where it
     /// answers no value.
     fn deployed(&mut self, at: usize, name: &str, args: &Value) -> Result<Option<Value>, String> {
+        Ok(self.asked(at, name, args)?.0)
+    }
+
+    /// [`Self::deployed`], with the deployment's version as its transition names it.
+    fn asked(
+        &mut self,
+        at: usize,
+        name: &str,
+        args: &Value,
+    ) -> Result<(Option<Value>, Option<String>), String> {
         let token = self
             .world
             .renewed(&self.world.peers.get(at).ok_or("no such device")?.token);
@@ -5459,24 +5656,26 @@ impl Rooms {
             .world
             .socket
             .read_as(Some(&token), &frame.to_string())?;
-        let modification = frames
+        let Some((modification, version)) = frames
             .iter()
             .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
             .find_map(|transition| {
-                transition["modifications"]
+                let modification = transition["modifications"]
                     .as_array()?
                     .iter()
                     .find(|modification| modification["queryId"] == 0)
-                    .cloned()
-            });
-        match modification {
-            Some(modification) if modification["type"] == "QueryUpdated" => {
-                storage::json::value(&modification["value"].to_string())
-                    .map(Some)
-                    .map_err(|error| error.to_string())
-            }
-            _ => Ok(None),
+                    .cloned()?;
+                Some((modification, transition["endVersion"]["ts"].to_string()))
+            })
+        else {
+            return Ok((None, None));
+        };
+        if modification["type"] != "QueryUpdated" {
+            return Ok((None, Some(version)));
         }
+        storage::json::value(&modification["value"].to_string())
+            .map(|value| (Some(value), Some(version)))
+            .map_err(|error| error.to_string())
     }
 
     /// A block key no call took before.
@@ -5857,6 +6056,11 @@ impl Rooms {
     /// The step `act` taken and checked: the check that failed, if one did.
     pub(super) fn step(&mut self, act: &Act) -> Result<Option<(&'static str, String)>, String> {
         self.act(act)?;
+        for at in 0..DEVICES {
+            if !self.online(at) {
+                self.searched(at)?;
+            }
+        }
         if let Some(found) = self.landed() {
             return Ok(Some(("landed", found)));
         }

@@ -134,12 +134,28 @@ const order = (a: unknown, b: unknown): number => {
   return 0;
 };
 
+/** Two terms in the order of their UTF-8 bytes (docs/spec/search/rank.yaml, Chosen). */
+const bytewise = (a: string, b: string): number => {
+  const [x, y] = [new TextEncoder().encode(a), new TextEncoder().encode(b)];
+  for (let at = 0; at < Math.min(x.length, y.length); at++)
+    if (x[at] !== y[at]) return (x[at] ?? 0) - (y[at] ?? 0);
+  return x.length - y.length;
+};
+
+/** A `withSearchIndex` scan's search field and its query. */
+type Searched = { readonly field: string; readonly query: string };
+/** A row a search matched, with its score (docs/spec/search/rank.yaml, Bm25). */
+type Scored = { readonly doc: Doc; readonly score: number };
+
 class Scan implements AsyncIterable<Doc> {
   #index = "by_creation_time";
   readonly #bounds: Bound[] = [];
   #desc = false;
   /** The row a page resumes past (`paginate`). */
   #after: Key | undefined;
+  #search: Searched | undefined;
+  /** Each row a search ranked, by id, with its score. */
+  readonly #scores = new Map<string, number>();
 
   constructor(
     private readonly txn: Txn,
@@ -160,6 +176,107 @@ class Scan implements AsyncIterable<Doc> {
     return this;
   }
 
+  /**
+   * Convex's `withSearchIndex`, its `eq` filters held as bounds. Its read is the whole table, so
+   * every write to the table runs it again (docs/spec/search/consistency.yaml, Watch).
+   */
+  withSearchIndex(index: string, build: (q: unknown) => unknown): this {
+    this.#index = index;
+    const bounds = this.#bounds;
+    const filters = {
+      eq: (field: string, value: unknown) => (bounds.push({ field, op: "eq", value }), filters),
+    };
+    build({
+      search: (field: string, query: string) => ((this.#search = { field, query }), filters),
+    });
+    return this;
+  }
+
+  /**
+   * The rows `search` matches of `docs`, every row of the table, best first, as Convex ranks them
+   * from docs/spec/search/rank.yaml: Terms, Query, Chosen, Match, Bm25 and Order. The model's
+   * creation times are distinct, so Order's id tie-break never decides.
+   */
+  static ranked(
+    this: void,
+    docs: readonly Doc[],
+    search: Searched,
+    bounds: readonly Bound[],
+  ): Scored[] {
+    const tokens = (text: unknown): string[] =>
+      typeof text !== "string"
+        ? []
+        : text
+            .split(/[^\p{Alphabetic}\p{N}]/u)
+            .filter((token) => token !== "" && new TextEncoder().encode(token).length < 32)
+            .map((token) => Array.from(token, (char) => char.toLowerCase()).join(""));
+    const asked = tokens(search.query).slice(0, 16);
+    const last = asked.at(-1);
+    if (last === undefined) return [];
+    const held = docs.map((doc) => ({ doc, terms: tokens(Scan.field(doc, search.field)) }));
+    const all = [...new Set(held.flatMap(({ terms }) => terms))].sort(bytewise);
+    const spelled = [...new Set(asked)].filter((term) => all.includes(term)).sort(bytewise);
+    const prefixed = all.filter((term) => term.startsWith(last) && !spelled.includes(term));
+    const chosen = [
+      ...spelled.map((term) => ({ term, boost: 1 })),
+      ...prefixed.map((term) => ({ term, boost: 0.5 })),
+    ]
+      .slice(0, 64)
+      .sort((a, b) => bytewise(a.term, b.term));
+    const f = Math.fround;
+    const [k1, b] = [f(1.2), f(0.75)];
+    const rows = held.length;
+    const average = f(f(held.reduce((sum, { terms }) => sum + terms.length, 0)) / f(rows));
+    const weights = new Map(
+      chosen.map(({ term, boost }) => {
+        const df = held.filter(({ terms }) => terms.includes(term)).length;
+        const idf = f(Math.log(f(1 + f(f(rows - df + 0.5) / f(df + 0.5)))));
+        return [term, f(f(idf * f(1 + k1)) * boost)];
+      }),
+    );
+    const scored: Scored[] = [];
+    for (const { doc, terms } of held) {
+      if (!Scan.within(doc, bounds)) continue;
+      const norm = f(k1 * f(f(1 - b) + f(f(b * Scan.norm(terms.length)) / average)));
+      let score = 0;
+      for (const [term, weight] of weights) {
+        const tf = terms.filter((each) => each === term).length;
+        if (tf > 0) score = f(score + f(weight * f(tf / f(tf + norm))));
+      }
+      if (score > 0) scored.push({ doc, score });
+    }
+    return scored.sort((a, b) => b.score - a.score || b.doc._creationTime - a.doc._creationTime);
+  }
+
+  /** A token count as Tantivy's one-byte field norm rounds it down (exact to 40). */
+  static norm(this: void, length: number): number {
+    const decode = (id: number): number => {
+      if (id < 24) return id;
+      const bits = (id - 24) & 7;
+      const shift = (id - 24) >> 3;
+      return 24 + (shift === 0 ? bits : (bits | 8) << (shift - 1));
+    };
+    let id = 0;
+    while (id < 255 && decode(id + 1) <= length) id++;
+    return decode(id);
+  }
+
+  /** Where `doc` stands in the scan's order, as a page cursor names it: its index's fields, or a
+   * search's score and creation time (docs/spec/search/rank.yaml, Cursor). */
+  #key(doc: Doc): Key {
+    return this.#search === undefined
+      ? this.txn.versions.fields(this.table, this.#index).map((field) => Scan.field(doc, field))
+      : [this.#scores.get(doc._id), doc._creationTime];
+  }
+
+  /** Whether `doc` stands past `key` in the scan's order. */
+  #past(doc: Doc, key: Key): boolean {
+    if (this.#search === undefined)
+      return Scan.past(this.txn.versions.fields(this.table, this.#index), doc, key, this.#desc);
+    const [score, created] = this.#key(doc);
+    return order(key[0], score) > 0 || (order(key[0], score) === 0 && order(key[1], created) > 0);
+  }
+
   order(direction: "asc" | "desc"): this {
     this.#desc = direction === "desc";
     return this;
@@ -169,29 +286,35 @@ class Scan implements AsyncIterable<Doc> {
     this.txn.versions.counted.ranges += 1;
     this.txn.versions.meter("ranges", 1);
     this.txn.interval(
-      `${this.table}\0${this.#index}\0${JSON.stringify(this.#bounds, Scan.keyed)}\0${String(this.#desc)}\0${JSON.stringify(this.#after ?? null, Scan.keyed)}`,
+      `${this.table}\0${this.#index}\0${JSON.stringify(this.#bounds, Scan.keyed)}\0${String(this.#desc)}\0${JSON.stringify(this.#after ?? null, Scan.keyed)}\0${JSON.stringify(this.#search ?? null)}`,
     );
-    const fields = this.txn.versions.fields(this.table, this.#index);
+    const search = this.#search;
     const read: Read = {
       table: this.table,
-      index: this.#index,
-      bounds: [...this.#bounds],
+      index: search === undefined ? this.#index : "by_creation_time",
+      bounds: search === undefined ? [...this.#bounds] : [],
       desc: this.#desc,
       by: this.txn.versions.by,
       site: Versions.site(),
     };
     this.txn.reads.push(read);
     const after = this.#after;
-    const held = [...this.txn.table(this.table).values()].filter(
-      (doc) =>
-        Scan.within(doc, this.#bounds) &&
-        (after === undefined || Scan.past(fields, doc, after, this.#desc)),
-    );
-    held.sort((a, b) => Scan.compare(fields, a, b, this.#desc));
+    const docs = [...this.txn.table(this.table).values()];
+    let held: Doc[];
+    if (search === undefined) {
+      const fields = this.txn.versions.fields(this.table, this.#index);
+      held = docs.filter((doc) => Scan.within(doc, this.#bounds));
+      held.sort((a, b) => Scan.compare(fields, a, b, this.#desc));
+    } else {
+      const ranked = Scan.ranked(docs, search, this.#bounds);
+      for (const { doc, score } of ranked) this.#scores.set(doc._id, score);
+      held = ranked.map(({ doc }) => doc);
+    }
+    if (after !== undefined) held = held.filter((doc) => this.#past(doc, after));
     let done = false;
     try {
       for (const doc of held) {
-        read.until = doc;
+        if (search === undefined) read.until = doc;
         this.txn.versions.meter("read", 1);
         this.txn.versions.counted.read += 1;
         this.txn.used.documentsRead += 1;
@@ -292,13 +415,12 @@ class Scan implements AsyncIterable<Doc> {
     const ended = Scan.encode({ kind: "end" });
     if (start.kind === "end") return { page: [], isDone: true, continueCursor: ended };
     this.#after = start.kind === "after" ? start.key : undefined;
-    const fields = this.txn.versions.fields(this.table, this.#index);
     const page: Doc[] = [];
     for await (const doc of this) {
       const beyond =
         end === undefined
           ? page.length >= options.numItems
-          : end.kind === "after" && Scan.past(fields, doc, end.key, this.#desc);
+          : end.kind === "after" && this.#past(doc, end.key);
       if (beyond) {
         const last = page.at(-1);
         return {
@@ -306,11 +428,7 @@ class Scan implements AsyncIterable<Doc> {
           isDone: false,
           continueCursor:
             options.endCursor ??
-            Scan.encode(
-              last === undefined
-                ? start
-                : { kind: "after", key: fields.map((field) => Scan.field(last, field)) },
-            ),
+            Scan.encode(last === undefined ? start : { kind: "after", key: this.#key(last) }),
         };
       }
       page.push(doc);
