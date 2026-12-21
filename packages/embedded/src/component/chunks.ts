@@ -653,7 +653,14 @@ export const follow = query({
   },
   handler: async (ctx, args) => {
     const capabilities = await Capabilities.open(ctx.db);
-    const reads = new ConvexReads(ctx);
+    const reads = new ConvexReads(
+      ctx,
+      new Map(
+        args.rows.flatMap(({ owner, fields }) =>
+          fields.map(({ field }) => [field, owner.rowId] as const),
+        ),
+      ),
+    );
     const answers = new Answers(reads);
     const meter = new Meter(ctx);
     const rows = [];

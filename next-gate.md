@@ -17,3 +17,6 @@
 - 23:23Z rejected-data f1e83587 (engine; more commits coming)
 - 23:25Z queue: marker-ended c38266c7 (2 commits, oracle fix for 53ce2e62 classes)
 - 23:29Z b456 plan: account-binding-3 2dfac2cf, queued-written-5 b419c847, marker-ended c38266c7, follow-upto 02c6f29f cost cut
+- 23:33Z b457 queue: finding-4 2bb3f664 (4 commits; Astra reviewing)
+- 23:34Z finding-4 OUT (Astra FIX: stand by partition; wake matching)
+- 23:36Z protocol-a dcf4fff2 + protocol-a-driver 9950bce3 -> Astra re-check, gate after b456
