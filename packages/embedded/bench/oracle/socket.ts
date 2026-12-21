@@ -51,7 +51,9 @@
  * settle}]}`, {@link Socket.pushes}); `{"settles": true}` each scheduled job run, its calls and
  * documents (`{"frames": [], "settles": [{name, calls, components, reads, read, written,
  * tabled}]}`); `{"chains": true}` each writer a retire step ran for while another of its writer
- * waited (`{"frames": [], "chains": [writer]}`); `{"pulls": true}` each query's runs
+ * waited (`{"frames": [], "chains": [writer]}`); `{"refused": true}` each forward the deployment
+ * refused (`{"frames": [], "refused": [{seat, mutation, path, args, code}]}`, {@link
+ * Socket.refused}); `{"pulls": true}` each query's runs
  * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, most, failed, gets,
  * read, components, invalidated, diverged}}, "handed": {seat: {kind: bytes}}}`, `diverged` the runs that
  * answered it, `handed` the bytes of the values each seated session was handed);
@@ -342,6 +344,15 @@ class Socket {
   readonly #pushes: (Counted & { device: string; at: number; since: number | undefined })[] = [];
   /** Each scheduled job run, in commit order, with what it spent. */
   readonly settles: Ran[] = [];
+  /** Each forward a device core's session sent that the deployment refused, in order: the seat
+   * that sent it, its mutation id, function and arguments, and the refusal's code. */
+  readonly refused: {
+    seat: number;
+    mutation: string;
+    path: string;
+    args: JSONValue;
+    code: JSONValue;
+  }[] = [];
   /** Each pull kind's runs, the index ranges and point reads they spent and their component
    * calls, the most index ranges one run spent and the runs that failed. */
   readonly pulls = new Map<
@@ -643,6 +654,18 @@ class Socket {
       };
     } catch (error) {
       const data: unknown = Reflect.get(Object(error), "data");
+      const request: unknown = Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request");
+      if (own && name === "embedded:push" && Reflect.get(Object(request), "kind") === "forward")
+        this.refused.push({
+          seat: this.#seat,
+          mutation: String(Reflect.get(Object(request), "mutationId")),
+          path: String(Reflect.get(Object(request), "functionName")),
+          args: convexToJson(Registry.value(Reflect.get(Object(request), "args"))),
+          code:
+            data === undefined
+              ? null
+              : convexToJson(Registry.value(Reflect.get(Object(data), "code") ?? null)),
+        });
       response = {
         success: false,
         result: error instanceof Error ? error.message : String(error),
@@ -1156,6 +1179,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "chains") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], chains: socket.chains })}\n`);
+    continue;
+  }
+  if (Reflect.get(Object(asked), "refused") === true) {
+    process.stdout.write(`${JSON.stringify({ frames: [], refused: socket.refused })}\n`);
     continue;
   }
   if (Reflect.get(Object(asked), "pushes") === true) {

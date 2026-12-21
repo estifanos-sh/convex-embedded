@@ -58,7 +58,9 @@
 //! when its device's app closed is in the deployment's text, or refused on that view's
 //! `rev:newest`, unless a later rewrite of its block took it; **joined**, a link a device opened
 //! joined it and the deployment holds its membership, whatever it left before; **removed**, a
-//! device its co-member removed from a space holds no membership of it at the deployment. At `gather`, every
+//! device its co-member removed from a space holds no membership of it at the deployment;
+//! **called**, each call revision a device keeps names a forward of its own the deployment
+//! refused, by mutation id, and each refused visit no caller heard is one. At `gather`, every
 //! device's network up and the deployment refusing each, the world settled between the devices
 //! alone: **local**, each shows every block another made out of the deployment's reach, and none
 //! another removed there.
@@ -323,11 +325,12 @@ pub(super) enum Act {
         #[serde(default)]
         room: bool,
     },
-    /// Device `at`'s visit (`pages:visit`) to the first room page the deployment holds, which the
-    /// sharded counter the deployment installs counts: a call the deployment decides
-    /// (docs/spec/mutations/replay.yaml, Deployment).
+    /// Device `at`'s visit (`pages:visit`) to `page`, which the sharded counter the deployment
+    /// installs counts: a call the deployment decides (docs/spec/mutations/replay.yaml, Deployment).
     Visit {
         at: usize,
+        #[serde(default)]
+        page: usize,
     },
     /// Device `at` closed and relaunched with its store's layout unreadable, so its open empties
     /// the store, keeps its outbox and replays the outbox's calls (docs/spec/storage/outbox.md,
@@ -1104,10 +1107,14 @@ pub(super) struct Rooms {
     /// relaunch keeps a call the deployment decides (docs/spec/mutations/online.yaml, Offline) and
     /// [`Self::unrun`] counts those a restart may have ended unrun.
     reacted: std::collections::BTreeMap<String, (i64, u32)>,
-    /// Each room page [`Act::Visit`] visited, by the deployment's id: the visits called, each once
+    /// Each page [`Act::Visit`] visited, by the deployment's id: the visits called, each once
     /// as it is called, as [`Self::reacted`] counts.
     visited: std::collections::BTreeMap<String, u32>,
     scheduler: Scheduler,
+    /// Each visit's refusal a caller heard, by its device, the page's deployment id and the code:
+    /// the deployment's refusals beyond them reached no caller, so their device keeps each as a
+    /// revision of the call (docs/spec/mutations/revisions.yaml, Called).
+    heard: std::collections::BTreeMap<(usize, String, String), u32>,
     /// Each reaction and visit a restart may have ended unrun, by the id it counts: one called
     /// behind another call of its device still pending then, which waits unrun behind it, where a
     /// reaction or visit the deployment decides waits apart with nothing behind it
@@ -1241,6 +1248,7 @@ impl Rooms {
             reacted: std::collections::BTreeMap::new(),
             visited: std::collections::BTreeMap::new(),
             scheduler: Scheduler::Prompt,
+            heard: std::collections::BTreeMap::new(),
             unrun: std::collections::BTreeMap::new(),
             pending: Vec::new(),
             signing: [None; DEVICES],
@@ -1604,6 +1612,10 @@ impl Rooms {
             && let Some(made) = self.visited.get_mut(id)
         {
             *made = made.saturating_sub(1);
+            *self
+                .heard
+                .entry((at, id.clone(), code.unwrap_or_default().to_owned()))
+                .or_default() += 1;
         }
         let (codes, rule) = match expect {
             Expect::Returns => (&[][..], None),
@@ -3850,17 +3862,9 @@ impl Rooms {
                     Then::Reacted { comment: id },
                 )?;
             }
-            Act::Visit { at } => {
-                let room = self.space.clone();
-                let Some(id) = self
-                    .world
-                    .socket
-                    .rows("pages")?
-                    .iter()
-                    .find(|row| row["space"].as_str() == room.as_str())
-                    .and_then(|row| row["_id"].as_str().map(str::to_owned))
-                else {
-                    self.untaken(act, "the deployment holds no page in the room");
+            Act::Visit { at, page } => {
+                let Some(Value::String(id)) = self.named(at, page) else {
+                    self.untaken(act, "its device names no such page");
                     return Ok(());
                 };
                 *self.visited.entry(id.clone()).or_default() += 1;
@@ -4197,6 +4201,7 @@ impl Rooms {
                 self.quiet()?;
                 self.kept()?;
                 self.titles()?;
+                self.called()?;
                 self.episodes = Default::default();
                 self.asked = Default::default();
                 for made in self
@@ -4447,6 +4452,110 @@ impl Rooms {
             self.world
                 .loaded(at, CallKind::Query, "rev:newest", &object(&[("id", id)]))?;
         Ok(listed.zip(newest))
+    }
+
+    /// Each call revision a device holds names a forward of its own the deployment refused, by
+    /// mutation id, with that refusal's path and code, each once; and each visit the deployment
+    /// refused that no caller heard is one of them (**called**; docs/spec/mutations/revisions.yaml,
+    /// Called).
+    fn called(&mut self) -> Result<(), String> {
+        let refused = self.world.socket.refused()?;
+        for at in 0..DEVICES {
+            if self.lock(at) != Lock::Open {
+                continue;
+            }
+            let seat = u64::from(self.world.peers.get(at).ok_or("no such device")?.session);
+            let mut forwards: BTreeMap<String, &serde_json::Value> = BTreeMap::new();
+            for forward in refused
+                .iter()
+                .filter(|forward| forward["seat"].as_u64() == Some(seat))
+            {
+                if let Some(mutation) = forward["mutation"].as_str() {
+                    forwards.entry(mutation.to_owned()).or_insert(forward);
+                }
+            }
+            let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", Value::Null)]);
+            let Some(listed) = self.world.loaded(
+                at,
+                CallKind::Query,
+                "rev:unsaved",
+                &object(&[("paginationOpts", opts)]),
+            )?
+            else {
+                self.failed
+                    .push(("called", format!("device {at}'s call revisions load")));
+                continue;
+            };
+            let mut kept: BTreeSet<String> = BTreeSet::new();
+            for revision in match listed.get("page") {
+                Some(Value::Array(revisions)) => revisions.as_slice(),
+                _ => &[],
+            } {
+                let text = |field: &str| {
+                    revision
+                        .get(field)
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                };
+                let mutation = text("mutationId").unwrap_or_default();
+                // docs/spec/mutations/revisions.yaml, Called
+                let named = forwards.get(&mutation).map(|forward| {
+                    (
+                        forward["path"].as_str().map(str::to_owned),
+                        forward["code"].as_str().map(|code| {
+                            if code.starts_with("EMBEDDED_") {
+                                code
+                            } else {
+                                "EMBEDDED_REJECTED"
+                            }
+                            .to_owned()
+                        }),
+                    )
+                });
+                if named != Some((text("path"), text("code"))) || !kept.insert(mutation.clone()) {
+                    self.failed.push((
+                        "called",
+                        format!(
+                            "device {at} keeps a revision of call {mutation} ({:?} {:?}) the deployment refused as {named:?}, or keeps it twice",
+                            text("path"),
+                            text("code")
+                        ),
+                    ));
+                }
+            }
+            let mut unheard: BTreeMap<(String, String), Vec<&String>> = BTreeMap::new();
+            for (mutation, forward) in &forwards {
+                if forward["path"].as_str() == Some("pages:visit")
+                    && let (Some(page), Some(code)) =
+                        (forward["args"]["page"].as_str(), forward["code"].as_str())
+                {
+                    unheard
+                        .entry((page.to_owned(), code.to_owned()))
+                        .or_default()
+                        .push(mutation);
+                }
+            }
+            for ((page, code), mutations) in unheard {
+                let heard = self
+                    .heard
+                    .get(&(at, page.clone(), code.clone()))
+                    .copied()
+                    .unwrap_or_default();
+                let held = mutations
+                    .iter()
+                    .filter(|mutation| kept.contains(**mutation))
+                    .count();
+                if held + usize::try_from(heard).unwrap_or(usize::MAX) < mutations.len() {
+                    self.failed.push((
+                        "called",
+                        format!(
+                            "device {at}'s visit to page {page} the deployment refused {code} with no caller left is kept as no revision: {held} of the calls {mutations:?} kept, {heard} heard"
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Each pin device `at` made, still held, and each it deleted, still gone (**kept**;
@@ -4784,7 +4893,11 @@ impl Rooms {
             match made.bin {
                 // Whether or not its view shows the page: a call naming a row the device may not
                 // hold, which the deployment decides (docs/spec/mutations/online.yaml, Unheld).
-                Bin::Out if page > 0 && made.seen[at] => offered.push((Act::Trash { at, page }, 1)),
+                Bin::Out if page > 0 && made.seen[at] => {
+                    offered.push((Act::Trash { at, page }, 1));
+                    offered.push((Act::Visit { at, page }, 1));
+                }
+                Bin::Out => offered.push((Act::Visit { at, page }, 1)),
                 Bin::In | Bin::Either if page > 0 && self.trashes[at].is_some() => {
                     offered.push((Act::Restore { at, page }, 1));
                     offered.push((Act::Purge { at, page }, 1));
@@ -4867,9 +4980,6 @@ impl Rooms {
                 Replication::Asked | Replication::Stopped => (Act::Start { at }, 1),
             });
             choices.push((Act::Empty { at }, 1));
-            if !self.pages.is_empty() {
-                choices.push((Act::Visit { at }, 1));
-            }
             choices.push((Act::Backup { at }, 1));
             if self.backed[at] {
                 choices.extend([false, true].map(|late| (Act::Rewind { at, late }, 1)));

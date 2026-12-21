@@ -164,3 +164,13 @@ export const restore = replicated.mutation({
     return revision;
   },
 });
+
+/**
+ * The calls this device made that the deployment refused once no caller was left to hear them,
+ * newest first: the device's own revisions, so its run answers online as offline
+ * (docs/spec/mutations/revisions.yaml, Called, Own).
+ */
+export const unsaved = replicated.query({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paginationOpts }) => await revisions.calls.list(ctx, paginationOpts),
+});

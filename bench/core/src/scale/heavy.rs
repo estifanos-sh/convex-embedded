@@ -170,6 +170,13 @@ impl Socket {
         Ok(answer["chains"].as_array().cloned().unwrap_or_default())
     }
 
+    /// Each forward a device core sent that the deployment refused so far, in order: its seat,
+    /// mutation id, function, arguments and code.
+    pub(super) fn refused(&mut self) -> Result<Vec<serde_json::Value>, String> {
+        let answer = self.line(r#"{"refused":true}"#)?;
+        Ok(answer["refused"].as_array().cloned().unwrap_or_default())
+    }
+
     /// Each scheduled job the deployment ran so far, in commit order, with its calls and documents.
     pub(super) fn settles(&mut self) -> Result<Vec<serde_json::Value>, String> {
         let answer = self.line(r#"{"settles":true}"#)?;
