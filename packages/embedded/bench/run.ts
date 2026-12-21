@@ -376,7 +376,7 @@ const chunkParity = async (runner: string, prefix: string, say: string[]): Promi
   }
   // The drawn trace's first sequences are the oracle's `nested` ones: strips under a strip that
   // outranks them.
-  const oracle = new Oracle(workspace);
+  const oracle = new Oracle(workspace, "register");
   const lean = join(workspace.root, "lean");
   const drawn = at(prefix, "register-drawn-source.json");
   oracle.draw(1, 100, drawn);
@@ -418,17 +418,41 @@ const foldGate = async (prefix: string): Promise<string[]> => {
   return gate.code === 0 ? [] : [`fold-gate exited ${gate.code}`];
 };
 
-/** The fold and chunk parity between the Rust and TypeScript ports, over the engine's laws. */
+/**
+ * A record's outcome in the Lean oracle (`lean/Oracle/Outcome.lean`) against its two ports, on
+ * drawn traces of 100 and 1,000 records: the deployment's step (`bench/walker/outcome.ts`) at
+ * every event, the device's (`bench/driver/src/outcome.rs`) at every event it meets from a state
+ * it holds. Answers each line a port parts on.
+ */
+const outcomeParity = async (runner: string, prefix: string): Promise<string[]> => {
+  await workspace.cargo("-p", "bench-driver", "--profile", "trace");
+  const oracle = new Oracle(workspace, "outcome");
+  const ports: Port[] = [
+    { name: "rust", program: built("bench-driver"), args: ["outcome", oracle.binary()] },
+    { name: "typescript", program: "node", args: [runner, "outcome"] },
+  ];
+  return [100, 1000].flatMap((n) => {
+    const drawn = at(prefix, `outcome-drawn-source-${n}.json`);
+    oracle.draw(1, n, drawn);
+    return oracle
+      .compare(`drawn ${n}`, drawn, at(prefix, `outcome-drawn-${n}.json`), ports, true)
+      .flatMap((parity) => parity.red);
+  });
+};
+
+/** The fold and chunk parity between the Rust and TypeScript ports, over the engine's laws, and
+ * the outcome's ports against its Lean oracle. */
 const parityRace = async (prefix: string): Promise<string[]> => {
   await workspace.cargo("-p", "bench-merge", "--profile", "trace");
   const runner = await walkerBuild();
   const [folded, chunked] = [[] as string[], [] as string[]];
-  const [fold, chunk] = await Promise.all([
+  const [fold, chunk, outcome] = await Promise.all([
     foldParity(runner, prefix, folded),
     chunkParity(runner, prefix, chunked),
+    outcomeParity(runner, prefix),
   ]);
   for (const line of [...folded, ...chunked]) console.log(line);
-  return [...fold, ...chunk];
+  return [...fold, ...chunk, ...outcome];
 };
 
 /** One row of the gates' table: a harness, the program that runs it and its arguments. */
