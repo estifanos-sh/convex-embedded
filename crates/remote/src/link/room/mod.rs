@@ -37,7 +37,7 @@ pub use self::traffic::{Framer, Ours, Stood, frames};
 pub use self::types::{
     Claim, Deletion, Device, Member, Message, Motion, Named, Place, Principal, statement,
 };
-pub use self::wired::{KEYS, Told, Unit, body, digest, landed, units};
+pub use self::wired::{FRAME, KEYS, Told, Unit, body, digest, landed, units};
 pub use storage::room::Record;
 #[cfg(feature = "counters")]
 pub use storage::room::{JUDGED, STOOD};

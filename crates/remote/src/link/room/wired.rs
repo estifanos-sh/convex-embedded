@@ -15,7 +15,8 @@ pub type Told = (u32, Vec<Tip>, bool);
 
 pub(super) const HELLO: u64 = 0;
 pub(super) const DELETE: u64 = 1;
-pub(super) const FRAME: u64 = 2;
+/// docs/spec/sync/peers.yaml, Forked
+pub const FRAME: u64 = 2;
 pub(super) const HEADS: u64 = 3;
 pub(super) const ACKED: u64 = 4;
 pub(super) const TAKE: u64 = 5;

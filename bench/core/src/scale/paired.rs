@@ -87,7 +87,11 @@ fn page_rows(answer: Value) -> Option<Vec<Value>> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Marked {
     Written,
+    /// Refused while the core that asked it runs, whose link messages it holds.
     Refused,
+    /// Refused, and the core that asked it since relaunched: the fresh core's messages that carry
+    /// no room frame of its own go freely until its first burst that does asks a fence.
+    Relaunched,
 }
 
 /// Where a device's app stands in its lifecycle (docs/spec/storage/owner.yaml, Suspended).
@@ -120,9 +124,12 @@ struct Peer {
     markers: BTreeMap<String, u32>,
     /// The device slots the host emptied as their marker counted more room frames than the store.
     rolled: u32,
-    /// The marker writes asked and not yet performed, each `(op, name, count)`: the host performs
-    /// them a round late, as Apple's and Android's do off the core's queue.
-    marks: Vec<(u32, String, u32)>,
+    /// The marker writes asked and not yet performed, each `(op, name, count, launch)`: the host
+    /// performs them a round late, as Apple's and Android's do off the core's queue, so one a core
+    /// asked may be performed after it relaunched.
+    marks: Vec<(u32, String, u32, u32)>,
+    /// The core's launches: one more at each relaunch.
+    launch: u32,
     /// The rounds that found two writes of one slot's marker asked at once.
     overlaps: u32,
     /// The marker writes still to fail, as a device's file system refuses one.
@@ -134,6 +141,9 @@ struct Peer {
     /// The frames the core sent while its host's last marker write was refused, which no marker
     /// counts (docs/spec/storage/durability.md, Marker).
     uncounted: u32,
+    /// Each room frame, by its author and turn, the device took from another end: a frame it
+    /// sends that it never took is its own.
+    taken: BTreeSet<[u8; 12]>,
     online: bool,
     /// The deployment refuses the device's every socket while its network stays up, as a proxy
     /// that resets each connection does: no `offline` reaches the core.
@@ -182,11 +192,13 @@ impl Peer {
             markers: BTreeMap::new(),
             rolled: 0,
             marks: Vec::new(),
+            launch: 0,
             overlaps: 0,
             unmarked: 0,
             failed: Vec::new(),
             marked: Marked::Written,
             uncounted: 0,
+            taken: BTreeSet::new(),
             online: true,
             refused: false,
             socket: None,
@@ -280,6 +292,17 @@ impl Peer {
     }
 }
 
+/// The author and turn heading `bytes` when it is a room frame (docs/spec/sync/peers.yaml,
+/// Forked): the frame's signed header leads with them.
+fn framed(bytes: &[u8]) -> Option<[u8; 12]> {
+    let mut message = value::Reader::new(bytes);
+    message.count().ok()?;
+    if message.u64().ok()? != remote::link::room::FRAME {
+        return None;
+    }
+    message.slice().ok()?.first_chunk::<12>().copied()
+}
+
 /// Performs the marker writes `peer`'s core asked a round before, each answered onto `inputs`:
 /// whether there were any. Writes of one slot asked at once race as one shared temporary file
 /// makes them (docs/spec/storage/durability.md, Marker): the first asked renames its count into
@@ -287,20 +310,24 @@ impl Peer {
 fn perform(peer: &mut Peer, inputs: &mut Vec<CoreInput<'static>>) -> bool {
     let marks = std::mem::take(&mut peer.marks);
     let performed = !marks.is_empty();
-    let mut slots: BTreeMap<String, Vec<(u32, u32)>> = BTreeMap::new();
-    for (op, name, count) in marks {
-        slots.entry(name).or_default().push((op, count));
+    let mut slots: BTreeMap<String, Vec<(u32, u32, u32)>> = BTreeMap::new();
+    for (op, name, count, launch) in marks {
+        slots.entry(name).or_default().push((op, count, launch));
     }
     for (name, asked) in slots {
         if asked.len() > 1 {
             peer.overlaps += 1;
         }
-        for (at, (op, count)) in asked.into_iter().enumerate().rev() {
+        for (at, (op, count, launch)) in asked.into_iter().enumerate().rev() {
             let failure = if at > 0 {
                 Some("No such file or directory")
             } else if peer.unmarked > 0 {
                 peer.unmarked -= 1;
-                peer.marked = Marked::Refused;
+                peer.marked = if launch == peer.launch {
+                    Marked::Refused
+                } else {
+                    Marked::Relaunched
+                };
                 Some("Input/output error")
             } else {
                 peer.markers.insert(name.clone(), count);
@@ -656,7 +683,9 @@ impl World {
                     peer.markers.remove(&name);
                     inputs.push(CoreInput::Emptied { op, failure: None });
                 }
-                CoreEffect::Mark { op, name, count } => peer.marks.push((op, name, count)),
+                CoreEffect::Mark { op, name, count } => {
+                    peer.marks.push((op, name, count, peer.launch));
+                }
                 _ => {}
             }
         }
@@ -776,7 +805,10 @@ impl World {
                     channel,
                     bytes,
                 } => {
-                    if peer.marked == Marked::Refused {
+                    let framed = framed(&bytes);
+                    let own = framed.is_some_and(|key| !peer.taken.contains(&key));
+                    if peer.marked == Marked::Refused || (peer.marked == Marked::Relaunched && own)
+                    {
                         peer.uncounted += 1;
                     }
                     self.transmitted += bytes.len() as u64;
@@ -843,6 +875,11 @@ impl World {
         }
         for (other, input) in far {
             if let Some(peer) = self.peers.get_mut(other) {
+                if let CoreInput::Received { bytes, .. } = &input
+                    && let Some(key) = framed(bytes)
+                {
+                    peer.taken.insert(key);
+                }
                 peer.inbox.push(input);
             }
         }
@@ -954,6 +991,10 @@ impl World {
             return Err("no such device".to_owned());
         }
         let mut peer = self.peers.remove(at);
+        if peer.marked == Marked::Refused {
+            peer.marked = Marked::Relaunched;
+        }
+        peer.launch += 1;
         peer.driven = relaunch(peer.driven)?;
         peer.app = App::Foreground;
         peer.online = online;
