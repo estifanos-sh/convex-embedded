@@ -896,6 +896,14 @@ impl Keys {
                 paid.push((name.clone(), *invite));
                 continue;
             }
+            // docs/spec/sync/keys.yaml, Trusted
+            if self
+                .entering
+                .get(&link.token)
+                .is_some_and(|join| !join.filed())
+            {
+                continue;
+            }
             link.owe = match link.owe {
                 Owe::Asked(at) | Owe::Refused(at) if at != tip => Owe::Owed,
                 Owe::Asked(at) => Owe::Refused(at),

@@ -83,7 +83,7 @@ impl Join {
         }
     }
 
-    const fn filed(&self) -> bool {
+    pub(super) const fn filed(&self) -> bool {
         matches!(self.stage, Stage::Filed { .. })
     }
 
@@ -1007,6 +1007,17 @@ impl Keys {
             match self.completion(entropy, &own, &token) {
                 Ok(Some(true)) => moved = true,
                 Ok(Some(false)) => {
+                    // docs/spec/sync/keys.yaml, Trusted, Unlock
+                    if let Some((name, invite)) = self
+                        .entering
+                        .get(&token)
+                        .and_then(Join::named)
+                        .map(|(name, invite)| (name.clone(), invite))
+                        && self.admitted(&name)
+                        && self.links.contains_key(&(name, invite))
+                    {
+                        continue;
+                    }
                     if let Some(entering) = self.entering.get(&token)
                         && entering.over
                         && let Some(((_, row), _)) = entering.named()
