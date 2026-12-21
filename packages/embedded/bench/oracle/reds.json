@@ -925,6 +925,77 @@
     "cause": "a refused socket ends the session's keyring reads, so a seal to the room the device rooted asks a fresh answer (docs/spec/sync/sealer.yaml, Needed); the sealer counts the host network as online while the call is out of reach (docs/spec/sync/driver.yaml, Reach), so the call is refused EMBEDDED_UNHELD instead of sealing against the kept log; rift/seal-reach makes the sealer's online the kernel's reach and flips this row to planted"
   },
   {
+    "side": "oracle",
+    "class": "written | device # pages:create: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
+    "steps": [
+      {
+        "op": "refuse",
+        "at": 1,
+        "refused": true
+      },
+      {
+        "op": "page",
+        "at": 1
+      }
+    ],
+    "entropy": 64,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d; tape from the integrator T-01a29671-ec3c-74aa-bc40-3cddb997aecc)",
+    "cause": "a refused socket ends Bob's session's keyring reads, so the write's seal to the room asks a fresh answer of its root (docs/spec/sync/sealer.yaml, Needed); the sealer counts the host network as online while the call is out of reach (docs/spec/sync/driver.yaml, Reach), so the call is refused EMBEDDED_UNHELD instead of sealing against the kept log; rift/own-root and rift/seal-reach fix it and flip this row to planted"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # pages:create: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
+    "steps": [
+      {
+        "op": "gather"
+      },
+      {
+        "op": "page",
+        "at": 1
+      }
+    ],
+    "entropy": 119,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d; tape from the integrator T-01a29671-ec3c-74aa-bc40-3cddb997aecc)",
+    "cause": "the deployment out of both devices' reach ends Bob's session's keyring reads, so the write's seal to the room asks a fresh answer of its root (docs/spec/sync/sealer.yaml, Needed); the sealer counts the host network as online while the call is out of reach (docs/spec/sync/driver.yaml, Reach), so the call is refused EMBEDDED_UNHELD instead of sealing against the kept log; rift/own-root and rift/seal-reach fix it and flip this row to planted"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # pages:create: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
+    "steps": [
+      {
+        "op": "refuse",
+        "at": 0,
+        "refused": true
+      },
+      {
+        "op": "page",
+        "at": 0
+      }
+    ],
+    "entropy": 147,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d; tape from the integrator T-01a29671-ec3c-74aa-bc40-3cddb997aecc)",
+    "cause": "a refused socket ends Alice's session's keyring reads, so the write's seal to the room asks a fresh answer of its root (docs/spec/sync/sealer.yaml, Needed); the sealer counts the host network as online while the call is out of reach (docs/spec/sync/driver.yaml, Reach), so the call is refused EMBEDDED_UNHELD instead of sealing against the kept log; rift/own-root and rift/seal-reach fix it and flip this row to planted"
+  },
+  {
+    "side": "oracle",
+    "class": "written | device # comments:create: EMBEDDED_UNHELD this device holds no answer of audience spaces.#",
+    "steps": [
+      {
+        "op": "refuse",
+        "at": 1,
+        "refused": true
+      },
+      {
+        "op": "comment",
+        "at": 1,
+        "page": 0
+      }
+    ],
+    "entropy": 221,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d; tape from the integrator T-01a29671-ec3c-74aa-bc40-3cddb997aecc)",
+    "cause": "a refused socket ends Bob's session's keyring reads, so the write's seal to the room asks a fresh answer of its root (docs/spec/sync/sealer.yaml, Needed); the sealer counts the host network as online while the call is out of reach (docs/spec/sync/driver.yaml, Reach), so the call is refused EMBEDDED_UNHELD instead of sealing against the kept log; rift/own-root and rift/seal-reach fix it and flip this row to planted"
+  },
+  {
     "side": "planted",
     "class": "written | device # spaces:create:  {\"code\":\"UNAUTHENTICATED\"}",
     "steps": [
