@@ -9,7 +9,6 @@ import { Installation } from "./installation";
 import { Admit } from "./admit";
 import { Pull } from "./pull";
 import { Push } from "./push";
-import { Queries } from "./queries";
 import type { FunctionManifest } from "./query";
 import { Surface } from "./surface";
 import type { Drift } from "../../../../docs/engineering/size.yaml";
@@ -21,8 +20,6 @@ export type DefineEmbeddedOptions<Schema extends EmbeddedSchema> = {
   component: EmbeddedComponent;
   manifest?: FunctionManifest;
   schema: Schema;
-  /** docs/spec/sync/pages.yaml, Reduced */
-  modules: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
 };
 
 export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Surface<Schema> {
@@ -46,7 +43,7 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
       contexts: decodeContexts(options.manifest),
     });
     super(installation, new Deployment());
-    this.pull = new Pull(installation, new Queries(options)).query;
+    this.pull = new Pull(installation).query;
     this.push = new Push(installation).mutation;
     this.admit = new Admit(installation).query;
     for (const endpoint of [this.pull, this.push, this.admit])

@@ -52,7 +52,7 @@ import { REPLICA_TABLE } from "../component/revision";
 import type { Internal } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Reduced, Stand, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
-import type { Arguments, Unplaced, RefusalCodes } from "../../../../docs/spec/queries/watches.yaml";
+import type { Unplaced, RefusalCodes } from "../../../../docs/spec/queries/watches.yaml";
 import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/reset.md";
 import type { Replicas, Bound } from "../../../../docs/spec/mutations/revisions.yaml";
@@ -190,9 +190,9 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   if (args.kind !== "object") {
     throw new EmbeddedDefinitionError("Embedded query arguments must be an object validator.");
   }
-  if (Object.hasOwn(args.fields, Transport.FIELD)) {
-    throw new EmbeddedDefinitionError(`Embedded query argument ${Transport.FIELD} is reserved.`);
-  }
+  for (const reserved of [Transport.FIELD, Transport.READ])
+    if (Object.hasOwn(args.fields, reserved))
+      throw new EmbeddedDefinitionError(`Embedded query argument ${reserved} is reserved.`);
   const run = new QueryRun(installation, definition.handler as QueryHandler, args);
   const registered = base({
     args,
@@ -407,22 +407,9 @@ export async function invokeQueryCapture(
   if (inline === undefined)
     throw hostedError(
       "EMBEDDED_INVARIANT",
-      `${functionName} is placed but defineEmbedded's modules hold no such query.`,
+      `${functionName} is placed but its read's module holds no such query.`,
     );
-  let result: QueryTransportResult;
-  try {
-    /** {@link Reduced} */
-    await runQuery(
-      ctx,
-      new Transport(functionName).reference<"query">(),
-      withTransport(args, { ...transport, validate: true }),
-    );
-    result = await inline.inline(ctx, transport, record(args) ?? {});
-  } catch (thrown) {
-    const refused = argumentRefused(thrown);
-    if (refused === undefined) throw thrown;
-    return { continueCursor: null, isDone: true, reads: [], refused };
-  }
+  const result = await inline.inline(ctx, transport, record(args) ?? {});
   if (result.embeddedResult === "ineligible") {
     throw ineligibleQuery(`${result.reason}.`);
   }
@@ -447,13 +434,6 @@ export interface Refused {
   code?: string;
   refusal?: string;
   data?: string;
-}
-
-/** {@link Arguments} */
-function argumentRefused(thrown: unknown): Refused | undefined {
-  if (thrown instanceof ConvexError || !(thrown instanceof Error)) return undefined;
-  if (!thrown.message.includes("ArgumentValidationError")) return undefined;
-  return { message: thrown.message, code: "EMBEDDED_INVALID_ARGUMENT" };
 }
 
 function decodeRefused(message: string, data: string | undefined, embedded: boolean): Refused {

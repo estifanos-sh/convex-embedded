@@ -38,8 +38,6 @@ const transportValidator = () =>
     keys: v.optional(keysValidator()),
     /** docs/spec/sync/pages.yaml, Reduced */
     ask: v.optional(askValidator()),
-    /** docs/spec/sync/pages.yaml, Reduced */
-    validate: v.optional(v.literal(true)),
   });
 
 /** {@link TransportLaw} */
@@ -79,12 +77,7 @@ export class Queried {
           ...authored
         }: Record<string, unknown> & { [Transport.FIELD]: QueryTransport },
       ): Promise<unknown> =>
-        transport.validate === true
-          ? null
-          : Crossed.encode(
-              transportResultValidator(),
-              await this.#handle(called, transport, authored),
-            ),
+        Crossed.encode(transportResultValidator(), await this.#handle(called, transport, authored)),
     });
   }
 

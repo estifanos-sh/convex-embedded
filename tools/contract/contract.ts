@@ -215,6 +215,8 @@ const render = (
     `pub const WIRE_REASON_CHARS: usize = ${grouped(requests.reasonChars)};\n` +
     `pub const WIRE_ENDPOINT_PULL: &str = ${JSON.stringify(endpoints.pull)};\n` +
     `pub const WIRE_ENDPOINT_PUSH: &str = ${JSON.stringify(endpoints.push)};\n` +
+    `pub const WIRE_READ_MODULE: &str = ${JSON.stringify(surface.read.module)};\n` +
+    `pub const WIRE_READ_ARGUMENT: &str = ${JSON.stringify(surface.read.argument)};\n` +
     `pub const WIRE_RECORD_TAG: &str = ${JSON.stringify(surface.recordTag)};\n`;
   Object.assign(outputs, limits(root, data.limits, data.clocks));
   Object.assign(outputs, files(root, data.files));

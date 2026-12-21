@@ -74,6 +74,8 @@ export class Project {
   /** {@link Written} */
   readonly transportDir: string;
   /** {@link Written} */
+  readonly readDir: string;
+  /** {@link Written} */
   readonly buildersDir: string;
   readonly localDirs: readonly string[];
 
@@ -84,6 +86,7 @@ export class Project {
     this.schemaPath = under(this.convexDir, input.schemaPath ?? "schema.ts");
     this.embeddedPath = under(this.convexDir, "embedded.ts");
     this.transportDir = under(this.convexDir, Transport.MODULE);
+    this.readDir = under(this.convexDir, Transport.READS);
     this.buildersDir = under(this.convexDir, BUILDERS);
     this.generatedPath = path.join(this.buildersDir, `${CONTRACT}.ts`);
     this.localPath = path.join(this.buildersDir, `${LOCAL}.ts`);
@@ -159,7 +162,8 @@ export class Project {
     if (!specifier.startsWith(".") && !path.isAbsolute(specifier)) return undefined;
     const base = path.resolve(path.dirname(importer), specifier).replace(/\.[cm]?[jt]sx?$/, "");
     if (!inside(base, this.buildersDir) || base === this.buildersDir) return undefined;
-    if (inside(base, this.transportDir) || this.generated(importer, specifier)) return undefined;
+    if (inside(base, this.transportDir) || inside(base, this.readDir)) return undefined;
+    if (this.generated(importer, specifier)) return undefined;
     return posix(path.relative(this.buildersDir, base));
   }
 

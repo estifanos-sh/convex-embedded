@@ -1,4 +1,6 @@
-use crate::{ConvexArgs, sync::Value};
+use storage::{WIRE_READ_ARGUMENT, WIRE_READ_MODULE};
+
+use crate::{ConvexArgs, RemoteError, RemoteResult, config::RemoteFunction, sync::Value};
 
 /// docs/spec/sync/link.yaml, Decoded
 pub(crate) struct Number;
@@ -68,5 +70,21 @@ impl Object {
     #[must_use]
     pub(crate) fn request(self) -> ConvexArgs {
         ::value::Object::from([("request".to_owned(), self.finish())])
+    }
+
+    /// docs/spec/sync/pages.yaml, Transport
+    pub(crate) fn read(mut self, query: &str) -> RemoteResult<(RemoteFunction, ConvexArgs)> {
+        let (Some(Value::String(name)), Some(Value::Object(mut args))) =
+            (self.0.remove(query), self.0.remove("args"))
+        else {
+            return Err(RemoteError::protocol(
+                "a page's read names no query and arguments",
+            ));
+        };
+        args.insert(WIRE_READ_ARGUMENT.to_owned(), self.finish());
+        Ok((
+            RemoteFunction::parse(&format!("{WIRE_READ_MODULE}/{name}"))?,
+            args,
+        ))
     }
 }

@@ -41,6 +41,7 @@ import {
 import { Push } from "../../src/component/chunked/push";
 import { Packed } from "../../src/server/packed";
 import { Paged } from "../../src/server/paged";
+import { Transport } from "../../src/server/transport";
 import { Nested } from "../walker/nested";
 import {
   App,
@@ -718,12 +719,10 @@ export class Replay {
           });
           const open = async (paginationOpts: Record<string, Value>) =>
             Registry.value(
-              await this.#registry.query("embedded:pull", {
-                request: {
-                  kind: "open",
-                  functionName: "notes:listed",
-                  args: { paginationOpts, fail: false },
-                },
+              await this.#registry.query(`${Transport.READS}/notes:listed`, {
+                paginationOpts,
+                fail: false,
+                [Transport.READ]: { kind: "open" },
               }),
             );
           const rows = (answer: Value): number => {
@@ -790,12 +789,10 @@ export class Replay {
             request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
           });
           const answer = Registry.value(
-            await this.#registry.query("embedded:pull", {
-              request: {
-                kind: "open",
-                functionName: "notes:listed",
-                args: { paginationOpts: { numItems: 1, cursor: null }, fail: true },
-              },
+            await this.#registry.query(`${Transport.READS}/notes:listed`, {
+              paginationOpts: { numItems: 1, cursor: null },
+              fail: true,
+              [Transport.READ]: { kind: "open" },
             }),
           );
           const [page] = valueItems(valueField(answer, "pages"));

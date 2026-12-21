@@ -234,7 +234,7 @@ writeFileSync(
   JSON.stringify({ private: true, dependencies: { convex: "*" } }),
 );
 // The demo's functions with one bench module beside them: `ranges:spent`, which runs a query with
-// `args` through `embedded:pull`, or its handler as plain Convex does, and answers the index ranges
+// `args` through its page read (docs/spec/sync/pages.yaml, Transport), or its handler as plain Convex does, and answers the index ranges
 // Convex counted (`ctx.meta.getTransactionMetrics`); and `ranges:rooted`, how the component roots
 // an audience row, named by the lineage every member and the deployment name its room by
 // (docs/spec/sync/peers.yaml, Room): keyed, keyless or unrooted (docs/spec/fields/sealed.yaml, Rooted). The copy sits under `target/` so the
@@ -273,8 +273,8 @@ export const spent = query({
     if (via === "handler") await ctx.runQuery(makeFunctionReference<"query">(name), args);
     else {
       const pulled: { pages?: { code?: string }[] } = await ctx.runQuery(
-        makeFunctionReference<"query">("embedded:pull"),
-        { request: { kind: "open", functionName: name, args } },
+        makeFunctionReference<"query">(\`_embedded/read/\${name}\`),
+        { ...args, embeddedRead: { kind: "open" } },
       );
       code = pulled.pages?.[0]?.code ?? null;
     }
@@ -1058,8 +1058,12 @@ const split = (event: Record<string, unknown>): Record<string, number> => {
  * While a web space grows (its bulk fill and its seed, plain Convex's list held beside the demo's):
  * each side's runs, the documents they read and the most one run read, and the runs that failed.
  * The held page splits as plain Convex's hook does (queries/pagination.yaml, Halves), so red where
- * one `embedded:pull` run reads more than twice what plain's most expensive run does, or any fails.
+ * one pull run reads more than twice what plain's most expensive run does, or any fails.
  */
+/** A device's pull: `embedded:pull`, or a page's read (docs/spec/sync/pages.yaml, Transport). */
+const pulled = (name: string | undefined): boolean =>
+  name === "embedded:pull" || name?.startsWith("_embedded/read/") === true;
+
 const grownRows = (events: readonly Record<string, unknown>[]): void => {
   const sizes = new Map<string, Window[]>();
   for (const window of windows) {
@@ -1067,10 +1071,10 @@ const grownRows = (events: readonly Record<string, unknown>[]): void => {
     if (size !== undefined) sizes.set(size, [...(sizes.get(size) ?? []), window]);
   }
   for (const [size, grown] of sizes) {
-    const side = (name: string) => {
+    const side = (named: (name: string | undefined) => boolean) => {
       const runs = events.filter(
         (event) =>
-          text(event.identifier) === name &&
+          named(text(event.identifier)) &&
           typeof event.timestamp === "number" &&
           grown.some(
             (window) =>
@@ -1092,8 +1096,8 @@ const grownRows = (events: readonly Record<string, unknown>[]): void => {
         failed: runs.filter((event) => event.error !== undefined && event.error !== null).length,
       };
     };
-    const held = side("embedded:pull");
-    const plain = side("plain:list");
+    const held = side(pulled);
+    const plain = side((name) => name === "plain:list");
     const over = plain.runs > 0 && held.most > 2 * plain.most;
     report({
       axis: "web",
@@ -2761,7 +2765,7 @@ try {
     let readBytes = 0;
     let pulls = 0;
     for (const [name, stats] of functions.functions(found)) {
-      if (name === "embedded:pull") pulls += stats.count;
+      if (pulled(name)) pulls += stats.count;
       runs += stats.count;
       read += stats.databaseReadDocuments * stats.count;
       written += stats.databaseWriteDocuments * stats.count;

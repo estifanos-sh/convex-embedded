@@ -1,17 +1,20 @@
 import {
   internalMutationGeneric,
+  queryGeneric,
   type GenericDataModel,
   type GenericMutationCtx,
   type RegisteredMutation,
   type RegisteredQuery,
 } from "convex/server";
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
 
 import { EmbeddedDefinitionError } from "../lib/error";
 import { steppedValidator, stepValidator } from "./batch";
 import { Crossed } from "./crossed";
 import { Mutation } from "./mutation";
+import { Page, readAnsweredValidator, readRequestValidator } from "./page";
 import { Queried } from "./queried";
+import { Queries } from "./queries";
 import { QueryRun } from "./query";
 import { Replays } from "./replays";
 import { Runs } from "./runs";
@@ -49,14 +52,68 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
         return transport === undefined ? [] : [[name, transport]];
       }),
     );
-    const stale = [...new Set([...carried.keys(), ...names])].filter(
-      (name) => carried.has(name) !== generated.has(name),
+    this.#current(Transport.MODULE, carried, generated);
+    return Object.fromEntries(carried);
+  }
+
+  /** {@link TransportLaw} */
+  reads<const Names extends readonly (keyof App & string)[]>(
+    names: Names,
+  ): {
+    readonly [Name in Names[number]]: RegisteredQuery<"public", Record<string, unknown>, unknown>;
+  };
+  reads(names: readonly string[]): Readonly<Record<string, unknown>> {
+    const generated = new Set(names);
+    const queries = new Queries({ modules: { [this.module]: this.app } });
+    const read = new Map(
+      Object.entries(this.app).flatMap(([name, value]) => {
+        if (typeof value !== "function" && (typeof value !== "object" || value === null)) return [];
+        const held = Transport.KEY in value ? value[Transport.KEY] : undefined;
+        if (!(held instanceof QueryRun) || Transport.visibility(value) !== "public") return [];
+        const page = new Page(held.installation, queries);
+        const spelled = name === "default" ? this.module : `${this.module}:${name}`;
+        return [[name, Transports.#read(held, page, spelled)] as const];
+      }),
+    );
+    this.#current(Transport.READS, read, generated);
+    return Object.fromEntries(read);
+  }
+
+  /** {@link Stale} */
+  #current(dir: string, held: ReadonlyMap<string, unknown>, generated: ReadonlySet<string>): void {
+    const stale = [...new Set([...held.keys(), ...generated])].filter(
+      (name) => held.has(name) !== generated.has(name),
     );
     if (stale.length > 0)
       throw new EmbeddedDefinitionError(
-        `${Transport.MODULE}/${this.module} was generated for another version of ${this.module} (${stale.map((name) => `${this.module}:${name}`).join(", ")}): run the Convex Embedded bundler (\`vite build\`, or the Metro or unplugin build) before deploying.`,
+        `${dir}/${this.module} was generated for another version of ${this.module} (${stale.map((name) => `${this.module}:${name}`).join(", ")}): run the Convex Embedded bundler (\`vite build\`, or the Metro or unplugin build) before deploying.`,
       );
-    return Object.fromEntries(carried);
+  }
+
+  /** {@link TransportLaw} */
+  static #read(
+    this: void,
+    run: QueryRun,
+    page: Page,
+    name: string,
+  ): RegisteredQuery<"public", Record<string, unknown>, unknown> {
+    return queryGeneric({
+      get args() {
+        return run.args.extend({ [Transport.READ]: readRequestValidator() });
+      },
+      get returns() {
+        return readAnsweredValidator();
+      },
+      handler: async (
+        ctx,
+        {
+          [Transport.READ]: request,
+          ...authored
+        }: Record<string, unknown> & {
+          [Transport.READ]: Infer<ReturnType<typeof readRequestValidator>>;
+        },
+      ) => await page.serve(ctx, name, authored, request),
+    });
   }
 
   /** {@link ReplayTransport} */

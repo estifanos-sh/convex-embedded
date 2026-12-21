@@ -1,5 +1,6 @@
 // Prints the argument and return validators each hosted endpoint exports, as Convex serializes
-// them, by `<endpoint>Args` and `<endpoint>Returns`. The endpoints are defined from the package's
+// them, by `<endpoint>Args` and `<endpoint>Returns`, and the request and answer every query's read
+// adds to its own, by `readArgs` and `readReturns`. The endpoints are defined from the package's
 // source, so the validators are what the next build serves, never a stale `dist`.
 import { resolve } from "node:path";
 
@@ -17,6 +18,11 @@ interface Schema {
   defineEmbeddedSchema: (tables: object) => unknown;
 }
 
+interface Read {
+  readRequestValidator: () => { json: unknown };
+  readAnsweredValidator: () => { json: unknown };
+}
+
 const load = async <T>(path: string): Promise<T> =>
   (
     await runnerImport<T>(resolve(packageRoot, path), {
@@ -28,6 +34,7 @@ const load = async <T>(path: string): Promise<T> =>
 
 const { defineEmbedded } = await load<Server>("src/server.ts");
 const { defineEmbeddedSchema } = await load<Schema>("src/schema.ts");
+const { readRequestValidator, readAnsweredValidator } = await load<Read>("src/server/page.ts");
 
 // The endpoints' validators do not depend on the component or the application's tables.
 const embedded = defineEmbedded({ component: {}, modules: {}, schema: defineEmbeddedSchema({}) });
@@ -47,4 +54,8 @@ for (const endpoint of endpoints) {
   validators[`${endpoint}Args`] = exported(endpoint, "exportArgs");
   validators[`${endpoint}Returns`] = exported(endpoint, "exportReturns");
 }
+// docs/spec/sync/pages.yaml, Transport: every query's read takes and answers these beside its own
+// arguments, so the wire digests them as an endpoint's.
+validators.readArgs = JSON.stringify(readRequestValidator().json);
+validators.readReturns = JSON.stringify(readAnsweredValidator().json);
 process.stdout.write(JSON.stringify(validators));

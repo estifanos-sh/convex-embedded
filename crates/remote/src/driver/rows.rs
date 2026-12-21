@@ -13,14 +13,15 @@ use super::{
     ops::Waiter,
     pages::{self, Effect, Event, Kept, Names, Seen},
     scope::{Key, ResultKey, Scope},
-    session::{Session, contract_failure, failure_parts},
+    session::{Session, read_failure},
     subscription::{PendingRemoteWrite, PullLane, RemoteWrite, Settle, WriteQueue},
 };
 
 use crate::{
     QueryRefusal, RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
+    config::RemoteFunction,
     page::{Open, PageAnswer, PageRead, PageRequest, Span, Spanned},
-    protocol, pull,
+    pull,
     sync::{FunctionResult, QueryId, SubscriberId, SyncClient, Timestamp, Value},
 };
 
@@ -58,7 +59,7 @@ impl Refused {
         at: Option<Timestamp>,
     ) -> Self {
         if code.is_none() && data.is_none() {
-            let endpoint = storage::WIRE_ENDPOINT_PULL;
+            let endpoint = storage::WIRE_READ_MODULE;
             let cause: Self = RemoteError::Protocol(format!("{endpoint} refused: {refused}"))
                 .cause()
                 .into();
@@ -2744,10 +2745,10 @@ impl RowsLane {
         then: Then,
         front: Option<u64>,
     ) -> RemoteResult<()> {
-        let args = request.args();
+        let (path, args) = request.read()?;
         let waiter = Self::waiter(front);
         session.said()?;
-        let path = protocol::pull_function()?.into_udf_path();
+        let path = path.into_udf_path();
         let args = SyncClient::serialize(args);
         let subscriber = if let Then::Open { open, .. } = &then {
             let subscriber = session.read_args(waiter, path, args)?;
@@ -2918,11 +2919,8 @@ impl RowsLane {
         then: Then,
         standing: Option<(SubscriberId, u64)>,
     ) -> RemoteResult<RemoteTick> {
-        if let Some(error) = contract_failure(storage::WIRE_ENDPOINT_PULL, result) {
-            return Err(error);
-        }
+        let (refused, code, refusal, data) = read_failure(result)?;
         let tick = RemoteTick::default();
-        let (refused, code, refusal, data) = failure_parts(result);
         match then {
             Then::Rerun { page_id } => {
                 self.unstand(session, standing);
@@ -3021,11 +3019,8 @@ impl RowsLane {
                     self.stand(session, subscriber)?;
                 }
                 Some(result) => {
-                    if let Some(error) = contract_failure(storage::WIRE_ENDPOINT_PULL, result) {
-                        return Err(error);
-                    }
+                    let (refused, code, refusal, data) = read_failure(result)?;
                     failing.stamp = stamp;
-                    let (refused, code, refusal, data) = failure_parts(result);
                     let why =
                         Refused::answered(&refused, (code, refusal, data), session.results_ts);
                     self.report_refused(scope, why);
@@ -3720,7 +3715,7 @@ impl RowsLane {
         &mut self,
         session: &Session,
         page_id: &Arc<str>,
-    ) -> RemoteResult<Option<crate::ConvexArgs>> {
+    ) -> RemoteResult<Option<(RemoteFunction, crate::ConvexArgs)>> {
         let Some(page) = self.pages.get(page_id) else {
             return Ok(None);
         };
@@ -3734,23 +3729,23 @@ impl RowsLane {
             (page.owed, page.again.as_ref().map(|again| again.since)),
             &follows,
             &scoped,
-        )))
+        )?))
     }
 
     fn install_watch(
         &mut self,
         session: &mut Session,
         page_id: Arc<str>,
-        args: Option<crate::ConvexArgs>,
+        read: Option<(RemoteFunction, crate::ConvexArgs)>,
         replaced: bool,
         printed: Option<Box<[String]>>,
     ) -> RemoteResult<()> {
-        let (Some(page), Some(args)) = (self.pages.get_mut(&page_id), args) else {
+        let (Some(page), Some((path, args))) = (self.pages.get_mut(&page_id), read) else {
             return Ok(());
         };
         page.followed = true;
         let watch = Box::new(PageWatch {
-            subscriber_id: session.pull(args)?,
+            subscriber_id: session.page_read(path, args)?,
             open: false,
             span: PageWatch::span(page, page.again.as_ref().map(|again| again.since)),
             taken: None,
@@ -4136,10 +4131,7 @@ impl RowsLane {
         match session.base.latest_results().get(&subscriber_id) {
             Some(FunctionResult::Value(_)) => {}
             Some(result) => {
-                if let Some(error) = contract_failure(storage::WIRE_ENDPOINT_PULL, result) {
-                    return Err(error);
-                }
-                let (refused, code, refusal, data) = failure_parts(result);
+                let (refused, code, refusal, data) = read_failure(result)?;
                 return Ok(Some(Ok(Spanned::Refused(Box::new(PageAnswer::Refused {
                     page_id: page_id.to_owned(),
                     refused,

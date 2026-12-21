@@ -84,7 +84,10 @@ Written:
     leaves the directory holding the pack and exactly the files the bundle names, each replaced
     atomically, rendered in the shape the formatter leaves it so `vp check --fix` keeps it, and
     every module exports `experimental_reuseContext`. The contract names no module a deployment
-    would follow and runs nothing there. A search index naming a collaborative text when
+    would follow and runs nothing there. A replicated query whose arguments name `embeddedTransport`
+    or `embeddedRead`, the arguments its transport and read reserve, and a replicated module under
+    `transport/` or `read/`, where every module's transports and reads are written, are refused
+    `EMBEDDED_DEFINITION`. A search index naming a collaborative text when
     `convex/embedded.ts` exports none of the functions keeping its versions is refused
     `EMBEDDED_DEFINITION`.
   from: [Spelled, Mounted, sync/pages.Transport, principles.Convex]

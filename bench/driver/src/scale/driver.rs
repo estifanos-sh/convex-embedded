@@ -564,6 +564,32 @@ pub fn resident() -> ExitCode {
 /// nothing.
 pub const TRACE: &str = r#""trace":{"segments":[],"read":0,"written":0,"contexts":0}"#;
 
+/// The request a query set's `add` carries: an `embedded:pull`'s, or a page read's with its query
+/// and arguments beside it as the pull carried them (docs/spec/sync/pages.yaml, Transport).
+#[must_use]
+pub fn request(add: &serde_json::Value) -> serde_json::Value {
+    let args = &add["args"][0];
+    let Some(query) = add["udfPath"]
+        .as_str()
+        .and_then(|path| path.strip_prefix("_embedded/read/"))
+    else {
+        return args["request"].clone();
+    };
+    let mut request = args["embeddedRead"].clone();
+    let mut authored = args.clone();
+    if let Some(authored) = authored.as_object_mut() {
+        authored.remove("embeddedRead");
+    }
+    let named = if request["kind"] == "open" {
+        "functionName"
+    } else {
+        "query"
+    };
+    request[named] = query.into();
+    request["args"] = authored;
+    request
+}
+
 pub fn timestamp(ts: u64) -> String {
     base64(&ts.to_le_bytes())
 }
@@ -1470,10 +1496,7 @@ impl Deployment {
                 .flatten()
                 .filter(|add| {
                     add["type"] == "Add"
-                        && !matches!(
-                            add["args"][0]["request"]["kind"].as_str(),
-                            Some("identity" | "contract")
-                        )
+                        && !matches!(request(add)["kind"].as_str(), Some("identity" | "contract"))
                 })
                 .count();
             self.removed += frame["modifications"]
@@ -1662,7 +1685,7 @@ impl Deployment {
                     if add["type"] != "Add" {
                         continue;
                     }
-                    let request = &add["args"][0]["request"];
+                    let request = &request(add);
                     match request["kind"].as_str() {
                         Some("open") => {
                             let answer = self.opened(request, "h");

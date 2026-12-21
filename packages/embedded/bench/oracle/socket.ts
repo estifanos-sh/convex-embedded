@@ -127,6 +127,21 @@ import * as settledTransport from "../linear/convex/_embedded/transport/settled"
 import * as parented from "../linear/convex/settled";
 import * as settledJobs from "../linear/convex/settledJobs";
 import * as settled from "../linear/convex/_embedded/transport/_settle";
+import * as bornsRead from "../linear/convex/_embedded/read/borns";
+import * as ceilingsRead from "../linear/convex/_embedded/read/ceilings";
+import * as historyRead from "../linear/convex/_embedded/read/history";
+import * as joinedRead from "../linear/convex/_embedded/read/joined";
+import * as kindsRead from "../linear/convex/_embedded/read/kinds";
+import * as nestsRead from "../linear/convex/_embedded/read/nests";
+import * as notesRead from "../linear/convex/_embedded/read/notes";
+import * as papersRead from "../linear/convex/_embedded/read/papers";
+import * as partsRead from "../linear/convex/_embedded/read/parts";
+import * as readsRead from "../linear/convex/_embedded/read/reads";
+import * as settledRead from "../linear/convex/_embedded/read/settled";
+import * as spreadsRead from "../linear/convex/_embedded/read/spreads";
+import * as structuredRead from "../linear/convex/_embedded/read/structured";
+import * as titlesRead from "../linear/convex/_embedded/read/titles";
+import * as watchRead from "../linear/convex/_embedded/read/watch";
 import { embeddedManifest } from "../linear/convex/_embedded/contract";
 import { components } from "../linear/convex/mount";
 import schema from "../linear/convex/schema";
@@ -151,6 +166,15 @@ import * as notesRevTransport from "../../../../demos/notes/convex/_embedded/tra
 import * as notesSamplesTransport from "../../../../demos/notes/convex/_embedded/transport/samples";
 import * as notesSpacesTransport from "../../../../demos/notes/convex/_embedded/transport/spaces";
 import * as notesSettled from "../../../../demos/notes/convex/_embedded/transport/_settle";
+import * as notesBlocksRead from "../../../../demos/notes/convex/_embedded/read/blocks";
+import * as notesCommentsRead from "../../../../demos/notes/convex/_embedded/read/comments";
+import * as notesInvitesRead from "../../../../demos/notes/convex/_embedded/read/invites";
+import * as notesMembersRead from "../../../../demos/notes/convex/_embedded/read/members";
+import * as notesPagesRead from "../../../../demos/notes/convex/_embedded/read/pages";
+import * as notesPeopleRead from "../../../../demos/notes/convex/_embedded/read/people";
+import * as notesRevRead from "../../../../demos/notes/convex/_embedded/read/rev";
+import * as notesSpacesRead from "../../../../demos/notes/convex/_embedded/read/spaces";
+import * as notesFilesRead from "../../../../demos/notes/convex/_embedded/read/files";
 import * as notesKeyrings from "../../../../demos/notes/convex/_embedded/keyrings";
 import { embeddedManifest as notesManifest } from "../../../../demos/notes/convex/_embedded/contract";
 import notesSchema from "../../../../demos/notes/convex/schema";
@@ -183,7 +207,7 @@ interface Subscribed {
   readonly udfPath: string;
   readonly args: Value;
   value?: string;
-  /** Its request's kind (an `embedded:pull`'s) or its function's path, as its last run named it. */
+  /** Its request's kind (an `embedded:pull`'s or a page read's) or its function's path, as its last run named it. */
   kind?: string;
   /** What its last run read, and the version it read at. */
   read?: { readonly reads: readonly Read[]; readonly at: number };
@@ -241,6 +265,21 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
       ["raw", raw],
       ["settledJobs", settledJobs],
       ["_embedded/keyrings", keyrings],
+      ["_embedded/read/borns", bornsRead],
+      ["_embedded/read/ceilings", ceilingsRead],
+      ["_embedded/read/history", historyRead],
+      ["_embedded/read/joined", joinedRead],
+      ["_embedded/read/kinds", kindsRead],
+      ["_embedded/read/nests", nestsRead],
+      ["_embedded/read/notes", notesRead],
+      ["_embedded/read/papers", papersRead],
+      ["_embedded/read/parts", partsRead],
+      ["_embedded/read/reads", readsRead],
+      ["_embedded/read/settled", settledRead],
+      ["_embedded/read/spreads", spreadsRead],
+      ["_embedded/read/structured", structuredRead],
+      ["_embedded/read/titles", titlesRead],
+      ["_embedded/read/watch", watchRead],
     ],
   },
   // The notes demo's own functions (`demos/notes/convex`): its spaces, their members, invites,
@@ -269,6 +308,15 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
       // The application's `rev` module shares its name with the component's, which one registry
       // names alike: only its transports, which a device's hosted reads and pushes call.
       ["_embedded/transport/rev", notesRevTransport],
+      ["_embedded/read/blocks", notesBlocksRead],
+      ["_embedded/read/comments", notesCommentsRead],
+      ["_embedded/read/invites", notesInvitesRead],
+      ["_embedded/read/members", notesMembersRead],
+      ["_embedded/read/pages", notesPagesRead],
+      ["_embedded/read/people", notesPeopleRead],
+      ["_embedded/read/rev", notesRevRead],
+      ["_embedded/read/spaces", notesSpacesRead],
+      ["_embedded/read/files", notesFilesRead],
     ],
   },
 };
@@ -473,7 +521,8 @@ class Socket {
   }
 
   async #run(query: Subscribed): Promise<Record<string, JSONValue>> {
-    const request: unknown = Reflect.get(Object(query.args), "request");
+    const request: unknown =
+      Reflect.get(Object(query.args), "request") ?? Reflect.get(Object(query.args), "embeddedRead");
     const kind = String(Reflect.get(Object(request), "kind") ?? query.udfPath);
     const before = { ...this.#store.counted };
     const called = new Map(this.#registry.called);

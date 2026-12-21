@@ -7,6 +7,8 @@ export const WIRE_DECLARATION = {
       push: "embedded:push",
     },
     transport: "_embedded/transport",
+    /** docs/spec/sync/pages.yaml, Transport */
+    read: { module: "_embedded/read", argument: "embeddedRead" },
     recordTag: "embedded-record:",
     pull: {
       identity: {
@@ -73,7 +75,8 @@ export const WIRE_DECLARATION = {
     },
     errors: ["EMBEDDED_PROTOCOL_MISMATCH"],
     discriminators: {
-      pull: ["identity", "feed", "snapshot", "rows", "open", "rerun", "placed"],
+      pull: ["identity", "feed", "snapshot", "placed"],
+      read: ["open", "rerun", "rows"],
       push: ["push", "upload", "uploaded", "open", "close"],
     },
   },

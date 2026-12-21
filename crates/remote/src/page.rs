@@ -3,6 +3,7 @@
 use crate::{
     ConvexArgs, RemoteError, RemoteResult,
     codec::Object,
+    config::RemoteFunction,
     fields::{Items, Spans},
     pull::{Listed, PullMember, PullPage, PullPart, PullTail},
     sync::{Timestamp, Value},
@@ -58,11 +59,10 @@ pub enum PageRequest {
 }
 
 impl PageRequest {
-    /// docs/spec/sync/pages.yaml, Stateless, Watch
-    #[must_use]
-    pub fn args(&self) -> ConvexArgs {
-        let (request, kind) = match self {
-            Self::Open { open } => (Object::of(open.clone()), "open"),
+    /// docs/spec/sync/pages.yaml, Stateless, Watch, Transport
+    pub(crate) fn read(&self) -> RemoteResult<(RemoteFunction, ConvexArgs)> {
+        let (request, kind, query) = match self {
+            Self::Open { open } => (Object::of(open.clone()), "open", "functionName"),
             Self::Rerun {
                 span,
                 known,
@@ -73,9 +73,10 @@ impl PageRequest {
                     scoped,
                 ),
                 "rerun",
+                "query",
             ),
         };
-        request.text("kind", kind).request()
+        request.text("kind", kind).read(query)
     }
 }
 
@@ -199,14 +200,13 @@ pub enum Spanned {
 }
 
 impl Span {
-    /// docs/spec/sync/pages.yaml, Watch
-    #[must_use]
-    pub fn rows(
+    /// docs/spec/sync/pages.yaml, Watch, Transport
+    pub(crate) fn rows(
         seam: &::value::Object,
         (owed, since): (bool, Option<i64>),
         follows: &[Follows],
         scoped: &[storage::RemotePrint],
-    ) -> ConvexArgs {
+    ) -> RemoteResult<(RemoteFunction, ConvexArgs)> {
         let mut rows = Self::scoped(Object::of(seam.clone()).text("kind", "rows"), scoped);
         if owed {
             rows = rows.value("owed", Value::Boolean(true));
@@ -218,7 +218,7 @@ impl Span {
             let follows = follows.iter().map(Follows::value).collect();
             rows = rows.value("follows", Value::Array(follows));
         }
-        rows.request()
+        rows.read("query")
     }
 
     /// docs/spec/sync/pages.yaml, Stateless, Watch

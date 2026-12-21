@@ -18,6 +18,10 @@ export class Transport {
   static readonly MODULE = WIRE_SURFACE.transport;
   static readonly KEY = "__embeddedTransport";
   static readonly FIELD = "embeddedTransport";
+  /** {@link TransportLaw} */
+  static readonly READS = WIRE_SURFACE.read.module;
+  /** {@link TransportLaw} */
+  static readonly READ = WIRE_SURFACE.read.argument;
   /** {@link Runs} */
   static readonly RUN = "embeddedRun";
   /** {@link Rekeyed} */

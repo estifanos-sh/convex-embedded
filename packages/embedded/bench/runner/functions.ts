@@ -210,7 +210,8 @@ export class Functions {
     };
   }
 
-  /** The `embedded:pull` runs in `window` that ran after a settle's commit, the last before them. */
+  /** The pulls in `window`, `embedded:pull`'s and page reads' (docs/spec/sync/pages.yaml, Transport),
+   * that ran after a settle's commit, the last before them. */
   settled(window: Window): number {
     const events = this.within(window);
     const commits = events
@@ -229,7 +230,10 @@ export class Functions {
       .sort((a, b) => a.at - b.at);
     let settled = 0;
     for (const event of events) {
-      if (event.identifier !== "embedded:pull" || event.cachedResult === true) continue;
+      const pulled =
+        event.identifier === "embedded:pull" ||
+        text(event.identifier).startsWith("_embedded/read/");
+      if (!pulled || event.cachedResult === true) continue;
       const at = Number(event.executionTimestamp);
       let low = 0;
       let high = commits.length;

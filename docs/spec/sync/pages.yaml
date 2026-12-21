@@ -4,9 +4,12 @@ Transport:
   rule: >-
     A page's read is a call of its query's generated public read, `_embedded/read/<module>:<name>`
     for the query `<module>:<name>`, whose arguments are the query's own beside the reserved
-    `embeddedRead`, the page's request, which the read decodes itself: Convex checks the query's
-    arguments against its own validator as it checks a call of the query, the call loads the query's
-    module alone, and the read runs the handler itself in its own transaction (Reduced). Any other
+    `embeddedRead`, the page's request: Convex checks the query's arguments against its own
+    validator as it checks a call of the query and the request against the wire's, the call loads
+    the query's module alone, and the read runs the handler itself in its own transaction, handing
+    it the arguments as the device passed them, `embeddedRead` taken out (Reduced). A device of
+    another wire never reads a read's refusal as its query's, for the contract's answer holds it
+    first (sync/contracts.yaml, Said). Any other
     run of a replicated query goes through its generated internal transport
     (`_embedded/transport/<module>`), the same handler under the reserved `embeddedTransport`
     argument. Either way the handler cannot tell its run from a call: `ctx.meta.getFunctionMetadata()`
@@ -14,7 +17,7 @@ Transport:
     or its refusal, each list of that answer in pages of at most Convex's 8,192 items an array
     (sync/push.yaml, Sent), so no count of rows a run reads fails its call untyped where plain
     Convex answers the query.
-  from: [principles.Convex]
+  from: [sync/contracts.Said, principles.Convex]
 
 Nested:
   rule: >-

@@ -519,7 +519,7 @@ impl Socket {
                     .into_iter()
                     .flatten()
                     .map(|add| {
-                        add["args"][0]["request"]["kind"]
+                        super::driver::request(add)["kind"]
                             .as_str()
                             .map_or_else(|| kind.clone(), |asked| format!("pull {asked}"))
                     })

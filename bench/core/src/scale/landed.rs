@@ -99,7 +99,7 @@ impl Deployment {
                         continue;
                     }
                     let query = add["queryId"].as_u64().unwrap_or(0);
-                    let request = &add["args"][0]["request"];
+                    let request = &super::driver::request(add);
                     let value = match request["kind"].as_str() {
                         Some("open") if request["functionName"] == "watch:window" => {
                             self.windows.push((query, request.clone()));

@@ -29,8 +29,6 @@ import type { Appended, Unlocked } from "../../../../docs/spec/sync/keys.yaml";
 
 const SOURCE_EXTENSION = /\.([mc]?)(?:tsx?|jsx?)$/;
 const SETTLE = "_settle";
-/** docs/spec/sync/pages.yaml, Reduced */
-const MODULES = "_modules";
 /** {@link Written} {@link Analysis} */
 const ANALYSIS = "schema";
 /** {@link Appended} */
@@ -68,6 +66,7 @@ export class Generated {
       | "localPath"
       | "schemaPath"
       | "transportDir"
+      | "readDir"
     >,
     private readonly graph: GeneratedGraph,
     private readonly node: ReadonlySet<string> = new Set(),
@@ -183,7 +182,7 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal<
       const exported = [
         REUSE,
         `${call}${literal(names, 0, call.length + 1)});`,
-        ...(named.length === 0 ? [] : [exports(named)]),
+        ...(named.length === 0 ? [] : [exports(named, "$transports")]),
         ...(named.length === names.length ? [] : ["export default $transports.default;"]),
         ...(names.some((name) => this.graph.manifest[moduleId]?.[name]?.kind === "mutation")
           ? [
@@ -201,20 +200,36 @@ import * as $app from "${Generated.#specifier(at, file)}";
 ${exported.join("\n\n")}
 `,
       );
+      const reads = names.filter((name) => {
+        const entry = this.graph.manifest[moduleId]?.[name];
+        return entry?.kind === "query" && entry.visibility === "public";
+      });
+      if (reads.length > 0) sources.set(...this.#reads(moduleId, file, reads));
     }
-    const at = path.join(this.project.transportDir, `${MODULES}.ts`);
-    const imported = this.#replicated().flatMap((moduleId, index) => {
-      const file = this.graph.modules[moduleId];
-      return file === undefined ? [] : [{ moduleId, name: `$m${index}`, file }];
-    });
-    sources.set(
+    return sources;
+  }
+
+  /** {@link Written} docs/spec/sync/pages.yaml, Transport */
+  #reads(moduleId: string, file: string, names: readonly string[]): [string, string] {
+    const at = path.join(this.project.readDir, `${moduleId}.ts`);
+    const named = names.filter((name) => name !== "default");
+    const call = `const $reads = new Transports($app, ${JSON.stringify(moduleId)}).reads(`;
+    const exported = [
+      REUSE,
+      `${call}${literal(names, 0, call.length + 1)});`,
+      ...(named.length === 0 ? [] : [exports(named, "$reads")]),
+      ...(named.length === names.length ? [] : ["export default $reads.default;"]),
+    ];
+    return [
       at,
       `${HEADER}
-${imported.map(({ name, file }) => `import * as ${name} from "${Generated.#specifier(at, file)}";\n`).join("")}
-export const modules = {${imported.map(({ moduleId, name }) => `\n  ${key(moduleId)}: ${name},`).join("")}${imported.length === 0 ? "" : "\n"}};
+import { Transports } from "@estifanos-sh/convex-embedded/internal/transport";
+
+import * as $app from "${Generated.#specifier(at, file)}";
+
+${exported.join("\n\n")}
 `,
-    );
-    return sources;
+    ];
   }
 
   /** {@link Spelled} {@link Mounted} {@link Analysis} */
@@ -378,11 +393,15 @@ ${CONTEXTS}${literal(contexts, 0, CONTEXTS.length)};
         ? [moduleId]
         : [],
     );
-    const taken = modules.find((moduleId) => moduleId.startsWith("transport/"));
-    if (taken !== undefined) {
-      throw new EmbeddedDefinitionError(
-        `the replicated module ${taken} would generate its builders where the transports of every module live (${Transport.MODULE}): rename the folder transport`,
-      );
+    for (const [folder, dir] of [
+      ["transport", Transport.MODULE],
+      ["read", Transport.READS],
+    ]) {
+      const taken = modules.find((moduleId) => moduleId.startsWith(`${folder}/`));
+      if (taken !== undefined)
+        throw new EmbeddedDefinitionError(
+          `the replicated module ${taken} would generate its builders where the ${folder}s of every module live (${dir}): rename the folder ${folder}`,
+        );
     }
     if (modules.includes(ANALYSIS))
       throw new EmbeddedDefinitionError(
@@ -393,11 +412,10 @@ ${CONTEXTS}${literal(contexts, 0, CONTEXTS.length)};
         throw new EmbeddedDefinitionError(
           `the replicated module ${reserved} would generate its builders where the generated ${reserved} lives: rename it`,
         );
-    for (const reserved of [SETTLE, MODULES])
-      if (modules.includes(reserved))
-        throw new EmbeddedDefinitionError(
-          `the replicated module ${reserved} would generate its transport where the generated ${reserved} lives (${Transport.MODULE}): rename it`,
-        );
+    if (modules.includes(SETTLE))
+      throw new EmbeddedDefinitionError(
+        `the replicated module ${SETTLE} would generate its transport where the generated ${SETTLE} lives (${Transport.MODULE}): rename it`,
+      );
     return modules;
   }
 
@@ -521,11 +539,11 @@ function replicated({ kind, placement }: EmbeddedFunctionManifestEntry): boolean
 }
 
 /** {@link Written} */
-function exports(names: readonly string[]): string {
+function exports(names: readonly string[], from: string): string {
   const pattern = `export const { ${names.join(", ")} } =`;
-  if (pattern.length + " $transports;".length <= PRINT_WIDTH) return `${pattern} $transports;`;
-  if (pattern.length <= PRINT_WIDTH) return `${pattern}\n  $transports;`;
-  return `export const {\n${names.map((name) => `  ${name},`).join("\n")}\n} = $transports;`;
+  if (pattern.length + ` ${from};`.length <= PRINT_WIDTH) return `${pattern} ${from};`;
+  if (pattern.length <= PRINT_WIDTH) return `${pattern}\n  ${from};`;
+  return `export const {\n${names.map((name) => `  ${name},`).join("\n")}\n} = ${from};`;
 }
 
 /** {@link Written} */

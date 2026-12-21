@@ -285,10 +285,6 @@ const embedded = defineEmbedded({
   component,
   manifest: { notes: manifest.notes },
   schema,
-  // docs/spec/sync/pages.yaml, Reduced
-  get modules(): Readonly<Record<string, Readonly<Record<string, unknown>>>> {
-    return { [MODULE]: notes };
-  },
 });
 const { replicated, revisions } = embedded;
 const history = revisions("notes");
@@ -979,6 +975,11 @@ export class App {
     for (const [name, registration] of Object.entries(transports))
       registry.add(`${Transport.MODULE}/${MODULE}:${name}`, registration);
     registry.add(App.RUN, moduleTransports.runs());
+    const reads = moduleTransports.reads(
+      NAMES.filter((name) => manifest.notes[name].kind === "query"),
+    );
+    for (const [name, registration] of Object.entries(reads))
+      registry.add(`${Transport.READS}/${MODULE}:${name}`, registration);
     const settle = this.#settle;
     const settled: Record<string, unknown> = {
       run: settle.run,

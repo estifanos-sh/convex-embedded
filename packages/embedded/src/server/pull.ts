@@ -32,15 +32,6 @@ import {
 import { entryOf, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import type { Installation } from "./installation";
-import {
-  Page,
-  openValidator,
-  readValidator,
-  rerunValidator,
-  rowsAnsweredValidator,
-  rowsRequestValidator,
-} from "./page";
-import type { Queries } from "./queries";
 import { Principal } from "./principal";
 import { Relays } from "./relays";
 import type { Said } from "../../../../docs/spec/sync/contracts.yaml";
@@ -102,9 +93,6 @@ const pullRequestValidator = () =>
       kind: v.literal("unlogged"),
       rows: v.array(v.object({ field: v.string(), writer: v.string(), counter: v.number() })),
     }),
-    rowsRequestValidator(),
-    openValidator(),
-    rerunValidator(),
     /** {@link Follow} */
     v.object({
       kind: v.literal("follow"),
@@ -193,8 +181,6 @@ const pullReturnsValidator = () =>
       row: v.optional(v.union(v.literal("through"), v.literal("gone"), v.literal("wedged"))),
     }),
     v.object({ unlogged: v.array(v.number()) }),
-    rowsAnsweredValidator(),
-    readValidator(),
     v.object({
       cost: costValidator(),
       follow: v.array(
@@ -233,13 +219,7 @@ export class Pull {
     Infer<ReturnType<typeof pullReturnsValidator>>
   >;
 
-  readonly #page: Page;
-
-  constructor(
-    private readonly installation: Installation,
-    queries: Queries,
-  ) {
-    this.#page = new Page(installation, queries);
+  constructor(private readonly installation: Installation) {
     this.query = queryGeneric({
       get args() {
         return { request: pullRequestValidator() };
@@ -359,8 +339,6 @@ export class Pull {
         contracts: { wire: CURRENT_WIRE_CONTRACT_ID, link: CURRENT_LINK_CONTRACT_ID },
         release: RELEASE,
       };
-    if (args.kind === "rows") return await this.#page.rows(ctx, args);
-    if (args.kind === "open" || args.kind === "rerun") return await this.#page.read(ctx, args);
     if (args.kind === "owed") {
       const owed = await this.owed(ctx, args.rows);
       const row = args.row === undefined ? null : await this.#passed(ctx, args.row);

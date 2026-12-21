@@ -38,6 +38,7 @@ import type {
   Owed,
   Reduced,
   Stateless,
+  Transport as TransportLaw,
   Watch,
   Withheld,
 } from "../../../../docs/spec/sync/pages.yaml";
@@ -174,6 +175,17 @@ export const readValidator = () =>
     }),
   );
 
+/** {@link TransportLaw} */
+export const readRequestValidator = () =>
+  v.union(
+    openValidator().omit("functionName", "args"),
+    rerunValidator().omit("query", "args"),
+    rowsRequestValidator().omit("query", "args"),
+  );
+
+/** {@link TransportLaw} */
+export const readAnsweredValidator = () => v.union(readValidator(), rowsAnsweredValidator());
+
 type Snapshot = Infer<ReturnType<typeof readValidator>>;
 type Reader = GenericQueryCtx<GenericDataModel>;
 type SpanCovered = Pick<
@@ -244,6 +256,25 @@ export class Page {
     /** {@link Reduced} */
     private readonly queries: Queries,
   ) {}
+
+  /** {@link TransportLaw} */
+  async serve(
+    ctx: Reader,
+    name: string,
+    args: Record<string, unknown>,
+    request: Infer<ReturnType<typeof readRequestValidator>>,
+  ): Promise<Infer<ReturnType<typeof readAnsweredValidator>>> {
+    switch (request.kind) {
+      case "open":
+        return await this.read(ctx, { ...request, functionName: name, args });
+      case "rerun":
+        return await this.read(ctx, { ...request, query: name, args });
+      case "rows":
+        return await this.rows(ctx, { ...request, query: name, args });
+      default:
+        return request satisfies never;
+    }
+  }
 
   /** {@link Results} */
   private static async carried(
