@@ -508,8 +508,6 @@ pub struct RemoteDriver {
     scopes: VecDeque<Scoped>,
     /// docs/spec/sync/remote.yaml, Turn
     pulled: Vec<u64>,
-    /// docs/spec/sync/remote.yaml, Turn
-    credit: Option<OpId>,
     /// docs/spec/sync/remote.yaml, Retried
     attach: Retry,
     /// docs/spec/sync/remote.yaml, Turn
@@ -551,7 +549,6 @@ impl RemoteDriver {
             carries: carried::Carries::default(),
             scopes: VecDeque::new(),
             pulled: Vec::new(),
-            credit: None,
             attach: Retry::Clear,
             last_observed_pending: None,
             replay: Replay::Unchecked,
@@ -846,7 +843,7 @@ impl RemoteDriver {
     /// docs/spec/sync/remote.yaml, Turn; docs/spec/sync/frames.yaml, Credit
     #[must_use]
     pub fn credit(&self, socket: u32) -> bool {
-        self.credit == Some(socket)
+        self.session.granted(socket)
     }
 
     /// docs/spec/sync/remote.yaml, Tabled
@@ -974,7 +971,7 @@ impl RemoteDriver {
             at,
             cause: Cause::Reconnect,
         });
-        let silence = self.session.silence.at().map(|at| Wake {
+        let silence = self.session.silence_at().map(|at| Wake {
             at,
             cause: Cause::Silence,
         });
@@ -990,7 +987,7 @@ impl RemoteDriver {
         if !self.live() {
             return;
         }
-        if self.session.silence.due(now).is_some() {
+        if self.session.silent_due(now) {
             self.event(now, Event::Due(Cause::Silence));
         }
         if self.live() && self.session.ops.reconnect.due(now) {
@@ -1008,7 +1005,7 @@ impl RemoteDriver {
 
     /// docs/spec/sync/remote.yaml, Clocked
     pub fn queued(&mut self, now: value::Time, waiting: bool) {
-        self.session.silence.queued(waiting, now);
+        self.session.queued(waiting, now);
     }
 
     /// docs/spec/sync/remote.yaml, Turn, Ended
@@ -1285,9 +1282,7 @@ impl RemoteDriver {
                 if !self.session.ops.socket(socket)? {
                     return Ok(());
                 }
-                if self.credit == Some(socket) {
-                    self.credit = None;
-                }
+                self.session.taken(socket);
                 let received = self.session.frame(socket, text, tick);
                 self.session.refetch()?;
                 *next = Next::Frame(received, self.heard());
@@ -1374,7 +1369,10 @@ impl RemoteDriver {
     fn unreachable(&mut self) {
         if !matches!(
             self.session.link,
-            session::Link::Down(session::Down::Failed(_) | session::Down::Unreachable)
+            session::Link::Down {
+                why: session::Down::Failed(_) | session::Down::Unreachable,
+                ..
+            }
         ) {
             return;
         }
@@ -2508,10 +2506,7 @@ impl RemoteDriver {
         if self.should_observe(&tick) {
             self.session.effects.push(Effect::Tick(tick));
         }
-        if let session::Link::Open { socket, .. } = self.session.link
-            && self.credit != Some(socket)
-        {
-            self.credit = Some(socket);
+        if let Some(socket) = self.session.grant() {
             self.session.effects.push(Effect::Receive { socket });
         }
     }

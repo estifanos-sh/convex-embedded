@@ -139,8 +139,11 @@ Link:
     The session's link is down, holding why (nothing asked for it yet, a failure the reconnect clock
     or the network coming up ends, or the network down), until a need dials; it asks its provider
     for a token, holding the operation the answer names, then a socket, holding the socket a connect
-    or close names, and is open on that socket, holding the failed attempts in a row before the
-    deployment first answered on it; the token and the socket hold why it dials (Dial). A failure
+    or close names, and is open on that socket, holding whether the deployment answered on it and
+    whether the host may hand it the next frame (sync/frames.yaml, Credit); the token and the socket
+    hold why it dials (Dial), the socket dialed and open the silence the inactivity close counts
+    (sync/remote.yaml, Clocked), and every state the failed attempts in a row, which an answer on
+    an open socket ends (mutations/online.yaml, Offline). A failure
     or a lost socket takes it down, and a token the deployment refuses on it dials again at once
     (sync/auth/switch.yaml, Refreshed), as the foreground edge does to an open or dialed link, whose
     socket the suspension may have taken without its close arriving (storage/owner.yaml,
@@ -148,11 +151,15 @@ Link:
   from: [Ends, Operations, principles.Explicit]
   machine:
     states:
-      Down: { holds: { why: Down } }
-      Token: { holds: { op: id, dial: Dial }, ends: [Token] }
-      Dialed: { holds: { socket: id, dial: Dial }, ends: [Connected, Closed] }
-      Open: { holds: { socket: id, answered: u32? } }
-      Ended: {}
+      Down: { holds: { why: Down, drops: u32 } }
+      Token: { holds: { op: id, dial: Dial, drops: u32 }, ends: [Token] }
+      Dialed:
+        {
+          holds: { socket: id, dial: Dial, drops: u32, silence: opaque },
+          ends: [Connected, Closed],
+        }
+      Open: { holds: { socket: id, drops: u32, answered: bool, silence: opaque, granted: bool } }
+      Ended: { holds: { drops: u32 } }
     inputs:
       Need: {}
       Retry: {}

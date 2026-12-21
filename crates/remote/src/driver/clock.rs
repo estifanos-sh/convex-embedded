@@ -222,39 +222,27 @@ fn unit(entropy: &mut Entropy) -> f64 {
 }
 
 /// docs/spec/sync/remote.yaml, Clocked
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Silence {
-    #[default]
-    Off,
-    Live {
-        socket: u32,
-        since: f64,
-    },
-    Held {
-        socket: u32,
-    },
+    Live { since: f64 },
+    Held,
 }
 
 impl Silence {
     /// docs/spec/sync/remote.yaml, Clocked
-    pub(crate) const fn heard(&mut self, socket: u32, now: Time) {
-        *self = Self::Live {
-            socket,
+    pub(crate) const fn heard(now: Time) -> Self {
+        Self::Live {
             since: now.mono_ms(),
-        };
+        }
     }
 
     /// docs/spec/sync/remote.yaml, Clocked
     pub(crate) const fn queued(&mut self, waiting: bool, now: Time) {
         match *self {
-            Self::Live { socket, .. } if waiting => *self = Self::Held { socket },
-            Self::Held { socket } if !waiting => self.heard(socket, now),
-            Self::Off | Self::Live { .. } | Self::Held { .. } => {}
+            Self::Live { .. } if waiting => *self = Self::Held,
+            Self::Held if !waiting => *self = Self::heard(now),
+            Self::Live { .. } | Self::Held => {}
         }
-    }
-
-    pub(crate) const fn off(&mut self) {
-        *self = Self::Off;
     }
 
     /// docs/spec/sync/remote.yaml, Clocked
@@ -264,18 +252,13 @@ impl Silence {
     )]
     pub(crate) const fn at(&self) -> Option<f64> {
         match *self {
-            Self::Live { since, .. } => Some(since + Clocks::SILENCE_MS as f64),
-            Self::Off | Self::Held { .. } => None,
+            Self::Live { since } => Some(since + Clocks::SILENCE_MS as f64),
+            Self::Held => None,
         }
     }
 
     /// docs/spec/sync/remote.yaml, Clocked
-    pub(crate) fn due(&self, now: Time) -> Option<u32> {
-        match *self {
-            Self::Live { socket, .. } if self.at().is_some_and(|at| at <= now.mono_ms()) => {
-                Some(socket)
-            }
-            Self::Off | Self::Live { .. } | Self::Held { .. } => None,
-        }
+    pub(crate) fn due(&self, now: Time) -> bool {
+        self.at().is_some_and(|at| at <= now.mono_ms())
     }
 }

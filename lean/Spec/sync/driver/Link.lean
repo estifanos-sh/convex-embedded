@@ -5,11 +5,11 @@ import Spec.sync.driver.Down
 namespace Spec.sync.driver.Link
 
 inductive State where
-  | Down (why : Spec.sync.driver.Down.State)
-  | Token (op : Nat) (dial : Spec.sync.driver.Dial.State)
-  | Dialed (socket : Nat) (dial : Spec.sync.driver.Dial.State)
-  | Open (socket : Nat) (answered : (Option Nat))
-  | Ended
+  | Down (why : Spec.sync.driver.Down.State) (drops : Nat)
+  | Token (op : Nat) (dial : Spec.sync.driver.Dial.State) (drops : Nat)
+  | Dialed (socket : Nat) (dial : Spec.sync.driver.Dial.State) (drops : Nat)
+  | Open (socket : Nat) (drops : Nat) (answered : Bool) (granted : Bool)
+  | Ended (drops : Nat)
   deriving DecidableEq, Repr
 
 inductive Input where
@@ -25,69 +25,69 @@ inductive Input where
   deriving DecidableEq, Repr
 
 inductive Step : State → Input → State → Prop where
-  | Down_Need_Token {s_why : Spec.sync.driver.Down.State} {t_op : Nat} {t_dial : Spec.sync.driver.Dial.State} :
-      Step (.Down s_why) .Need (.Token t_op t_dial)
-  | Down_Need_Dialed {s_why : Spec.sync.driver.Down.State} {t_socket : Nat} {t_dial : Spec.sync.driver.Dial.State} :
-      Step (.Down s_why) .Need (.Dialed t_socket t_dial)
-  | Down_Retry_Token {s_why : Spec.sync.driver.Down.State} {t_op : Nat} {t_dial : Spec.sync.driver.Dial.State} :
-      Step (.Down s_why) .Retry (.Token t_op t_dial)
-  | Down_Retry_Dialed {s_why : Spec.sync.driver.Down.State} {t_socket : Nat} {t_dial : Spec.sync.driver.Dial.State} :
-      Step (.Down s_why) .Retry (.Dialed t_socket t_dial)
-  | Down_Network_Down {s_why : Spec.sync.driver.Down.State} {t_why : Spec.sync.driver.Down.State} :
-      Step (.Down s_why) .Network (.Down t_why)
-  | Down_Network_Token {s_why : Spec.sync.driver.Down.State} {t_op : Nat} {t_dial : Spec.sync.driver.Dial.State} :
-      Step (.Down s_why) .Network (.Token t_op t_dial)
-  | Down_Network_Dialed {s_why : Spec.sync.driver.Down.State} {t_socket : Nat} {t_dial : Spec.sync.driver.Dial.State} :
-      Step (.Down s_why) .Network (.Dialed t_socket t_dial)
-  | Down_Close_Ended {s_why : Spec.sync.driver.Down.State} :
-      Step (.Down s_why) .Close .Ended
-  | Token_Token_Dialed {s_op : Nat} {s_dial : Spec.sync.driver.Dial.State} {i_op : Nat} {t_socket : Nat} {t_dial : Spec.sync.driver.Dial.State} (h : s_op = i_op) :
-      Step (.Token s_op s_dial) (.Token i_op) (.Dialed t_socket t_dial)
-  | Token_Token_Down {s_op : Nat} {s_dial : Spec.sync.driver.Dial.State} {i_op : Nat} {t_why : Spec.sync.driver.Down.State} (h : s_op = i_op) :
-      Step (.Token s_op s_dial) (.Token i_op) (.Down t_why)
-  | Token_Network_Down {s_op : Nat} {s_dial : Spec.sync.driver.Dial.State} {t_why : Spec.sync.driver.Down.State} :
-      Step (.Token s_op s_dial) .Network (.Down t_why)
-  | Token_Close_Ended {s_op : Nat} {s_dial : Spec.sync.driver.Dial.State} :
-      Step (.Token s_op s_dial) .Close .Ended
-  | Dialed_Connected_Open {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {i_socket : Nat} {t_socket : Nat} {t_answered : (Option Nat)} (h : s_socket = i_socket) :
-      Step (.Dialed s_socket s_dial) (.Connected i_socket) (.Open t_socket t_answered)
-  | Dialed_Closed_Down {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {i_socket : Nat} {t_why : Spec.sync.driver.Down.State} (h : s_socket = i_socket) :
-      Step (.Dialed s_socket s_dial) (.Closed i_socket) (.Down t_why)
-  | Dialed_Network_Down {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {t_why : Spec.sync.driver.Down.State} :
-      Step (.Dialed s_socket s_dial) .Network (.Down t_why)
-  | Dialed_Resumed_Token {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {t_op : Nat} {t_dial : Spec.sync.driver.Dial.State} :
-      Step (.Dialed s_socket s_dial) .Resumed (.Token t_op t_dial)
-  | Dialed_Resumed_Dialed {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {t_socket : Nat} {t_dial : Spec.sync.driver.Dial.State} :
-      Step (.Dialed s_socket s_dial) .Resumed (.Dialed t_socket t_dial)
-  | Dialed_Resumed_Down {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {t_why : Spec.sync.driver.Down.State} :
-      Step (.Dialed s_socket s_dial) .Resumed (.Down t_why)
-  | Dialed_Close_Ended {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} :
-      Step (.Dialed s_socket s_dial) .Close .Ended
-  | Open_Closed_Down {s_socket : Nat} {s_answered : (Option Nat)} {i_socket : Nat} {t_why : Spec.sync.driver.Down.State} :
-      Step (.Open s_socket s_answered) (.Closed i_socket) (.Down t_why)
-  | Open_Refused_Token {s_socket : Nat} {s_answered : (Option Nat)} {t_op : Nat} {t_dial : Spec.sync.driver.Dial.State} :
-      Step (.Open s_socket s_answered) .Refused (.Token t_op t_dial)
-  | Open_Refused_Dialed {s_socket : Nat} {s_answered : (Option Nat)} {t_socket : Nat} {t_dial : Spec.sync.driver.Dial.State} :
-      Step (.Open s_socket s_answered) .Refused (.Dialed t_socket t_dial)
-  | Open_Refused_Down {s_socket : Nat} {s_answered : (Option Nat)} {t_why : Spec.sync.driver.Down.State} :
-      Step (.Open s_socket s_answered) .Refused (.Down t_why)
-  | Open_Resumed_Token {s_socket : Nat} {s_answered : (Option Nat)} {t_op : Nat} {t_dial : Spec.sync.driver.Dial.State} :
-      Step (.Open s_socket s_answered) .Resumed (.Token t_op t_dial)
-  | Open_Resumed_Dialed {s_socket : Nat} {s_answered : (Option Nat)} {t_socket : Nat} {t_dial : Spec.sync.driver.Dial.State} :
-      Step (.Open s_socket s_answered) .Resumed (.Dialed t_socket t_dial)
-  | Open_Resumed_Down {s_socket : Nat} {s_answered : (Option Nat)} {t_why : Spec.sync.driver.Down.State} :
-      Step (.Open s_socket s_answered) .Resumed (.Down t_why)
-  | Open_Network_Down {s_socket : Nat} {s_answered : (Option Nat)} {t_why : Spec.sync.driver.Down.State} :
-      Step (.Open s_socket s_answered) .Network (.Down t_why)
-  | Open_Close_Ended {s_socket : Nat} {s_answered : (Option Nat)} :
-      Step (.Open s_socket s_answered) .Close .Ended
-  | Ended_Close_Ended :
-      Step .Ended .Close .Ended
-  | Token_Token_stale {s_op : Nat} {s_dial : Spec.sync.driver.Dial.State} {i_op : Nat} (h : s_op ≠ i_op) :
-      Step (.Token s_op s_dial) (.Token i_op) (.Token s_op s_dial)
-  | Dialed_Connected_stale {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {i_socket : Nat} (h : s_socket ≠ i_socket) :
-      Step (.Dialed s_socket s_dial) (.Connected i_socket) (.Dialed s_socket s_dial)
-  | Dialed_Closed_stale {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {i_socket : Nat} (h : s_socket ≠ i_socket) :
-      Step (.Dialed s_socket s_dial) (.Closed i_socket) (.Dialed s_socket s_dial)
+  | Down_Need_Token {s_why : Spec.sync.driver.Down.State} {s_drops : Nat} {t_op : Nat} {t_dial : Spec.sync.driver.Dial.State} {t_drops : Nat} :
+      Step (.Down s_why s_drops) .Need (.Token t_op t_dial t_drops)
+  | Down_Need_Dialed {s_why : Spec.sync.driver.Down.State} {s_drops : Nat} {t_socket : Nat} {t_dial : Spec.sync.driver.Dial.State} {t_drops : Nat} :
+      Step (.Down s_why s_drops) .Need (.Dialed t_socket t_dial t_drops)
+  | Down_Retry_Token {s_why : Spec.sync.driver.Down.State} {s_drops : Nat} {t_op : Nat} {t_dial : Spec.sync.driver.Dial.State} {t_drops : Nat} :
+      Step (.Down s_why s_drops) .Retry (.Token t_op t_dial t_drops)
+  | Down_Retry_Dialed {s_why : Spec.sync.driver.Down.State} {s_drops : Nat} {t_socket : Nat} {t_dial : Spec.sync.driver.Dial.State} {t_drops : Nat} :
+      Step (.Down s_why s_drops) .Retry (.Dialed t_socket t_dial t_drops)
+  | Down_Network_Down {s_why : Spec.sync.driver.Down.State} {s_drops : Nat} {t_why : Spec.sync.driver.Down.State} {t_drops : Nat} :
+      Step (.Down s_why s_drops) .Network (.Down t_why t_drops)
+  | Down_Network_Token {s_why : Spec.sync.driver.Down.State} {s_drops : Nat} {t_op : Nat} {t_dial : Spec.sync.driver.Dial.State} {t_drops : Nat} :
+      Step (.Down s_why s_drops) .Network (.Token t_op t_dial t_drops)
+  | Down_Network_Dialed {s_why : Spec.sync.driver.Down.State} {s_drops : Nat} {t_socket : Nat} {t_dial : Spec.sync.driver.Dial.State} {t_drops : Nat} :
+      Step (.Down s_why s_drops) .Network (.Dialed t_socket t_dial t_drops)
+  | Down_Close_Ended {s_why : Spec.sync.driver.Down.State} {s_drops : Nat} {t_drops : Nat} :
+      Step (.Down s_why s_drops) .Close (.Ended t_drops)
+  | Token_Token_Dialed {s_op : Nat} {s_dial : Spec.sync.driver.Dial.State} {s_drops : Nat} {i_op : Nat} {t_socket : Nat} {t_dial : Spec.sync.driver.Dial.State} {t_drops : Nat} (h : s_op = i_op) :
+      Step (.Token s_op s_dial s_drops) (.Token i_op) (.Dialed t_socket t_dial t_drops)
+  | Token_Token_Down {s_op : Nat} {s_dial : Spec.sync.driver.Dial.State} {s_drops : Nat} {i_op : Nat} {t_why : Spec.sync.driver.Down.State} {t_drops : Nat} (h : s_op = i_op) :
+      Step (.Token s_op s_dial s_drops) (.Token i_op) (.Down t_why t_drops)
+  | Token_Network_Down {s_op : Nat} {s_dial : Spec.sync.driver.Dial.State} {s_drops : Nat} {t_why : Spec.sync.driver.Down.State} {t_drops : Nat} :
+      Step (.Token s_op s_dial s_drops) .Network (.Down t_why t_drops)
+  | Token_Close_Ended {s_op : Nat} {s_dial : Spec.sync.driver.Dial.State} {s_drops : Nat} {t_drops : Nat} :
+      Step (.Token s_op s_dial s_drops) .Close (.Ended t_drops)
+  | Dialed_Connected_Open {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {s_drops : Nat} {i_socket : Nat} {t_socket : Nat} {t_drops : Nat} {t_answered : Bool} {t_granted : Bool} (h : s_socket = i_socket) :
+      Step (.Dialed s_socket s_dial s_drops) (.Connected i_socket) (.Open t_socket t_drops t_answered t_granted)
+  | Dialed_Closed_Down {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {s_drops : Nat} {i_socket : Nat} {t_why : Spec.sync.driver.Down.State} {t_drops : Nat} (h : s_socket = i_socket) :
+      Step (.Dialed s_socket s_dial s_drops) (.Closed i_socket) (.Down t_why t_drops)
+  | Dialed_Network_Down {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {s_drops : Nat} {t_why : Spec.sync.driver.Down.State} {t_drops : Nat} :
+      Step (.Dialed s_socket s_dial s_drops) .Network (.Down t_why t_drops)
+  | Dialed_Resumed_Token {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {s_drops : Nat} {t_op : Nat} {t_dial : Spec.sync.driver.Dial.State} {t_drops : Nat} :
+      Step (.Dialed s_socket s_dial s_drops) .Resumed (.Token t_op t_dial t_drops)
+  | Dialed_Resumed_Dialed {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {s_drops : Nat} {t_socket : Nat} {t_dial : Spec.sync.driver.Dial.State} {t_drops : Nat} :
+      Step (.Dialed s_socket s_dial s_drops) .Resumed (.Dialed t_socket t_dial t_drops)
+  | Dialed_Resumed_Down {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {s_drops : Nat} {t_why : Spec.sync.driver.Down.State} {t_drops : Nat} :
+      Step (.Dialed s_socket s_dial s_drops) .Resumed (.Down t_why t_drops)
+  | Dialed_Close_Ended {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {s_drops : Nat} {t_drops : Nat} :
+      Step (.Dialed s_socket s_dial s_drops) .Close (.Ended t_drops)
+  | Open_Closed_Down {s_socket : Nat} {s_drops : Nat} {s_answered : Bool} {s_granted : Bool} {i_socket : Nat} {t_why : Spec.sync.driver.Down.State} {t_drops : Nat} :
+      Step (.Open s_socket s_drops s_answered s_granted) (.Closed i_socket) (.Down t_why t_drops)
+  | Open_Refused_Token {s_socket : Nat} {s_drops : Nat} {s_answered : Bool} {s_granted : Bool} {t_op : Nat} {t_dial : Spec.sync.driver.Dial.State} {t_drops : Nat} :
+      Step (.Open s_socket s_drops s_answered s_granted) .Refused (.Token t_op t_dial t_drops)
+  | Open_Refused_Dialed {s_socket : Nat} {s_drops : Nat} {s_answered : Bool} {s_granted : Bool} {t_socket : Nat} {t_dial : Spec.sync.driver.Dial.State} {t_drops : Nat} :
+      Step (.Open s_socket s_drops s_answered s_granted) .Refused (.Dialed t_socket t_dial t_drops)
+  | Open_Refused_Down {s_socket : Nat} {s_drops : Nat} {s_answered : Bool} {s_granted : Bool} {t_why : Spec.sync.driver.Down.State} {t_drops : Nat} :
+      Step (.Open s_socket s_drops s_answered s_granted) .Refused (.Down t_why t_drops)
+  | Open_Resumed_Token {s_socket : Nat} {s_drops : Nat} {s_answered : Bool} {s_granted : Bool} {t_op : Nat} {t_dial : Spec.sync.driver.Dial.State} {t_drops : Nat} :
+      Step (.Open s_socket s_drops s_answered s_granted) .Resumed (.Token t_op t_dial t_drops)
+  | Open_Resumed_Dialed {s_socket : Nat} {s_drops : Nat} {s_answered : Bool} {s_granted : Bool} {t_socket : Nat} {t_dial : Spec.sync.driver.Dial.State} {t_drops : Nat} :
+      Step (.Open s_socket s_drops s_answered s_granted) .Resumed (.Dialed t_socket t_dial t_drops)
+  | Open_Resumed_Down {s_socket : Nat} {s_drops : Nat} {s_answered : Bool} {s_granted : Bool} {t_why : Spec.sync.driver.Down.State} {t_drops : Nat} :
+      Step (.Open s_socket s_drops s_answered s_granted) .Resumed (.Down t_why t_drops)
+  | Open_Network_Down {s_socket : Nat} {s_drops : Nat} {s_answered : Bool} {s_granted : Bool} {t_why : Spec.sync.driver.Down.State} {t_drops : Nat} :
+      Step (.Open s_socket s_drops s_answered s_granted) .Network (.Down t_why t_drops)
+  | Open_Close_Ended {s_socket : Nat} {s_drops : Nat} {s_answered : Bool} {s_granted : Bool} {t_drops : Nat} :
+      Step (.Open s_socket s_drops s_answered s_granted) .Close (.Ended t_drops)
+  | Ended_Close_Ended {s_drops : Nat} {t_drops : Nat} :
+      Step (.Ended s_drops) .Close (.Ended t_drops)
+  | Token_Token_stale {s_op : Nat} {s_dial : Spec.sync.driver.Dial.State} {s_drops : Nat} {i_op : Nat} (h : s_op ≠ i_op) :
+      Step (.Token s_op s_dial s_drops) (.Token i_op) (.Token s_op s_dial s_drops)
+  | Dialed_Connected_stale {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {s_drops : Nat} {i_socket : Nat} (h : s_socket ≠ i_socket) :
+      Step (.Dialed s_socket s_dial s_drops) (.Connected i_socket) (.Dialed s_socket s_dial s_drops)
+  | Dialed_Closed_stale {s_socket : Nat} {s_dial : Spec.sync.driver.Dial.State} {s_drops : Nat} {i_socket : Nat} (h : s_socket ≠ i_socket) :
+      Step (.Dialed s_socket s_dial s_drops) (.Closed i_socket) (.Dialed s_socket s_dial s_drops)
 
 end Spec.sync.driver.Link

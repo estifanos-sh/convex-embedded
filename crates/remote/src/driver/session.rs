@@ -181,26 +181,63 @@ impl End {
 }
 
 /// docs/spec/sync/driver.yaml, Link
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Link {
-    Down(Down),
+    Down {
+        why: Down,
+        drops: u32,
+    },
     /// docs/spec/sync/remote.yaml, Tokens
     Token {
         op: OpId,
         dial: Dial,
+        drops: u32,
     },
-    /// docs/spec/sync/remote.yaml, Linked
+    /// docs/spec/sync/remote.yaml, Linked, Clocked
     Dialed {
         socket: OpId,
         dial: Dial,
+        drops: u32,
+        silence: Silence,
     },
-    /// docs/spec/sync/remote.yaml, Linked
+    /// docs/spec/sync/remote.yaml, Linked, Clocked; docs/spec/sync/frames.yaml, Credit
     Open {
         socket: OpId,
-        answered: Option<u32>,
+        drops: u32,
+        answered: bool,
+        silence: Silence,
+        granted: bool,
     },
     /// docs/spec/sync/remote.yaml, Linked
-    Ended,
+    Ended {
+        drops: u32,
+    },
+}
+
+impl Link {
+    /// docs/spec/mutations/online.yaml, Offline
+    const fn drops(&self) -> u32 {
+        match *self {
+            Self::Down { drops, .. }
+            | Self::Token { drops, .. }
+            | Self::Dialed { drops, .. }
+            | Self::Ended { drops }
+            | Self::Open {
+                drops,
+                answered: false,
+                ..
+            } => drops,
+            Self::Open { answered: true, .. } => 0,
+        }
+    }
+
+    /// docs/spec/sync/remote.yaml, Clocked
+    const fn silence(&mut self) -> Option<&mut Silence> {
+        match self {
+            Self::Dialed { silence, .. } | Self::Open { silence, .. } => Some(silence),
+            Self::Down { .. } | Self::Token { .. } | Self::Ended { .. } => None,
+        }
+    }
 }
 
 /// docs/spec/sync/driver.yaml, Dial
@@ -354,14 +391,11 @@ pub(crate) struct Session {
     numbered: SessionRequestSeqNumber,
     /// docs/spec/sync/remote.yaml, Numbered
     pub(crate) untaken: BTreeMap<SessionRequestSeqNumber, (String, String)>,
-    pub silence: Silence,
     pub last_close_reason: String,
     /// docs/spec/sync/push.yaml, Lost
     pub(crate) lost: Option<(String, SessionRequestSeqNumber)>,
     /// docs/spec/sync/keys.yaml, Borne
     pub(crate) borne: super::keyrings::Borne,
-    /// docs/spec/mutations/online.yaml, Offline
-    drops: u32,
     following: Trail,
     /// docs/spec/sync/remote.yaml, Staged
     pub results_ts: Option<Timestamp>,
@@ -391,7 +425,10 @@ impl Session {
             clock: now,
             entropy,
             config,
-            link: Link::Down(Down::Idle),
+            link: Link::Down {
+                why: Down::Idle,
+                drops: 0,
+            },
             ops,
             effects: Vec::new(),
             decoder: TransitionChunkDecoder::new(),
@@ -400,11 +437,9 @@ impl Session {
             id: SessionId::new(Uuid::from_bytes(id)),
             numbered,
             untaken: BTreeMap::new(),
-            silence: Silence::Off,
             last_close_reason: "InitialConnect".to_owned(),
             lost: None,
             borne: super::keyrings::Borne::default(),
-            drops: 0,
             following: Trail::default(),
             results_ts: None,
             epoch,
@@ -440,7 +475,7 @@ impl Session {
     pub(crate) const fn socket(&self) -> Option<OpId> {
         match self.link {
             Link::Open { socket, .. } | Link::Dialed { socket, .. } => Some(socket),
-            Link::Token { .. } | Link::Down(_) | Link::Ended => None,
+            Link::Token { .. } | Link::Down { .. } | Link::Ended { .. } => None,
         }
     }
 
@@ -465,24 +500,95 @@ impl Session {
 
     /// docs/spec/fields/feeds.yaml, Reasked
     pub(crate) const fn offline(&self) -> bool {
-        matches!(self.link, Link::Down(Down::Unreachable) | Link::Ended)
+        matches!(
+            self.link,
+            Link::Down {
+                why: Down::Unreachable,
+                ..
+            } | Link::Ended { .. }
+        )
     }
 
     pub(crate) const fn drops(&self) -> u32 {
-        self.drops
+        self.link.drops()
+    }
+
+    /// docs/spec/sync/remote.yaml, Clocked
+    pub(crate) const fn silence_at(&self) -> Option<f64> {
+        match &self.link {
+            Link::Dialed { silence, .. } | Link::Open { silence, .. } => silence.at(),
+            Link::Down { .. } | Link::Token { .. } | Link::Ended { .. } => None,
+        }
+    }
+
+    /// docs/spec/sync/remote.yaml, Clocked
+    pub(crate) fn silent_due(&self, now: value::Time) -> bool {
+        match &self.link {
+            Link::Dialed { silence, .. } | Link::Open { silence, .. } => silence.due(now),
+            Link::Down { .. } | Link::Token { .. } | Link::Ended { .. } => false,
+        }
+    }
+
+    /// docs/spec/sync/remote.yaml, Clocked
+    pub(crate) const fn queued(&mut self, waiting: bool, now: value::Time) {
+        if let Some(silence) = self.link.silence() {
+            silence.queued(waiting, now);
+        }
+    }
+
+    /// docs/spec/sync/frames.yaml, Credit
+    pub(crate) const fn granted(&self, socket: OpId) -> bool {
+        matches!(self.link, Link::Open { socket: held, granted: true, .. } if held == socket)
+    }
+
+    /// docs/spec/sync/frames.yaml, Credit
+    pub(crate) const fn taken(&mut self, socket: OpId) {
+        if let Link::Open {
+            socket: held,
+            granted,
+            ..
+        } = &mut self.link
+            && *held == socket
+        {
+            *granted = false;
+        }
+    }
+
+    /// docs/spec/sync/frames.yaml, Credit
+    pub(crate) const fn grant(&mut self) -> Option<OpId> {
+        match &mut self.link {
+            Link::Open {
+                socket,
+                granted: granted @ false,
+                ..
+            } => {
+                *granted = true;
+                Some(*socket)
+            }
+            _ => None,
+        }
     }
 
     /// docs/spec/sync/remote.yaml, Retried
     pub(crate) const fn retrying(&self) -> Option<Close> {
         match self.link {
-            Link::Down(Down::Failed(close)) => Some(close),
+            Link::Down {
+                why: Down::Failed(close),
+                ..
+            } => Some(close),
             _ => None,
         }
     }
 
     /// docs/spec/sync/remote.yaml, Linked
     pub(crate) fn need(&mut self) -> RemoteResult<()> {
-        if self.link == Link::Down(Down::Idle) {
+        if matches!(
+            self.link,
+            Link::Down {
+                why: Down::Idle,
+                ..
+            }
+        ) {
             self.begin(Dial::Fresh)?;
         }
         Ok(())
@@ -490,7 +596,13 @@ impl Session {
 
     /// docs/spec/sync/remote.yaml, Tokens; docs/spec/sync/driver.yaml, Dial
     pub(crate) fn reopen(&mut self) -> RemoteResult<()> {
-        if matches!(self.link, Link::Down(Down::Failed(_))) {
+        if matches!(
+            self.link,
+            Link::Down {
+                why: Down::Failed(_),
+                ..
+            }
+        ) {
             self.begin(Dial::Renewal)?;
         }
         Ok(())
@@ -538,7 +650,11 @@ impl Session {
                     provider,
                     force_refresh,
                 });
-                self.link = Link::Token { op, dial };
+                self.link = Link::Token {
+                    op,
+                    dial,
+                    drops: self.link.drops(),
+                };
             }
             None => self.connect(dial)?,
         }
@@ -553,8 +669,12 @@ impl Session {
             url: self.config.deployment_url.sync_url(),
             header: self.config.convex_client_header.as_ref().to_owned(),
         });
-        self.link = Link::Dialed { socket, dial };
-        self.silence.heard(socket, self.clock);
+        self.link = Link::Dialed {
+            socket,
+            dial,
+            drops: self.link.drops(),
+            silence: Silence::heard(self.clock),
+        };
         Ok(())
     }
 
@@ -565,7 +685,7 @@ impl Session {
         token: Result<Option<String>, String>,
     ) -> RemoteResult<()> {
         let dial = match self.link {
-            Link::Token { op: held, dial } if held == op => dial,
+            Link::Token { op: held, dial, .. } if held == op => dial,
             _ => {
                 self.ops.stale = self.ops.stale.saturating_add(1);
                 return Ok(());
@@ -610,7 +730,16 @@ impl Session {
 
     /// docs/spec/sync/remote.yaml, Linked; docs/spec/sync/driver.yaml, Lost
     pub(crate) fn connected(&mut self, socket: OpId, result: Result<(), String>) -> Option<bool> {
-        if !matches!(self.link, Link::Dialed { socket: held, .. } if held == socket) {
+        let Link::Dialed {
+            socket: held,
+            drops,
+            ..
+        } = self.link
+        else {
+            self.ops.stale = self.ops.stale.saturating_add(1);
+            return None;
+        };
+        if held != socket {
             self.ops.stale = self.ops.stale.saturating_add(1);
             return None;
         }
@@ -621,9 +750,11 @@ impl Session {
         }
         self.link = Link::Open {
             socket,
-            answered: None,
+            drops,
+            answered: false,
+            silence: Silence::heard(self.clock),
+            granted: false,
         };
-        self.silence.heard(socket, self.clock);
         self.ops.reconnect.network(true);
         let connect = ClientMessage::Connect {
             session_id: self.id,
@@ -688,35 +819,40 @@ impl Session {
 
     /// docs/spec/sync/remote.yaml, Linked
     fn down(&mut self, reason: String, close: Close, end: End) {
-        let answered = match self.link {
-            Link::Open { socket, answered } => {
+        let (answered, held) = match self.link {
+            Link::Open {
+                socket,
+                drops,
+                answered,
+                ..
+            } => {
                 self.ops.abandon(socket);
-                answered
+                (answered, drops)
             }
-            Link::Dialed { socket, .. } => {
+            Link::Dialed { socket, drops, .. } => {
                 self.ops.abandon(socket);
-                None
+                (false, drops)
             }
-            Link::Token { op, .. } => {
+            Link::Token { op, drops, .. } => {
                 self.ops.abandon(op);
-                None
+                (false, drops)
             }
-            Link::Down(_) | Link::Ended => None,
+            Link::Down { drops, .. } | Link::Ended { drops } => (false, drops),
         };
         self.last_close_reason = reason;
-        self.drops = match answered {
-            _ if matches!(end, End::Offline | End::Refused) => self.drops,
-            Some(_) if end == End::Closed => self.drops,
-            Some(before) => before.saturating_add(1),
-            None => self.drops.saturating_add(1),
-        };
-        self.silence.off();
+        let drops =
+            if matches!(end, End::Offline | End::Refused) || (answered && end == End::Closed) {
+                self.link.drops()
+            } else {
+                held.saturating_add(1)
+            };
         self.decoder.reset();
-        self.link = Link::Down(if self.ops.reconnect.online() {
+        let why = if self.ops.reconnect.online() {
             Down::Failed(close)
         } else {
             Down::Unreachable
-        });
+        };
+        self.link = Link::Down { why, drops };
     }
 
     /// docs/spec/sync/remote.yaml, Linked
@@ -732,7 +868,13 @@ impl Session {
         self.base.leave();
         if matches!(self.link, Link::Open { .. } | Link::Dialed { .. }) {
             self.restart("Resent".to_owned(), Close::Client, End::Closed);
-            if matches!(self.link, Link::Down(Down::Failed(_))) {
+            if matches!(
+                self.link,
+                Link::Down {
+                    why: Down::Failed(_),
+                    ..
+                }
+            ) {
                 self.begin(Dial::Fresh)?;
             }
         }
@@ -748,7 +890,13 @@ impl Session {
 
     /// docs/spec/sync/remote.yaml, Retried
     pub(crate) fn retry(&mut self) -> RemoteResult<()> {
-        if matches!(self.link, Link::Down(Down::Failed(_))) {
+        if matches!(
+            self.link,
+            Link::Down {
+                why: Down::Failed(_),
+                ..
+            }
+        ) {
             self.begin(Dial::Fresh)?;
         }
         Ok(())
@@ -758,7 +906,13 @@ impl Session {
     pub(crate) fn resumed(&mut self) -> RemoteResult<()> {
         if matches!(self.link, Link::Open { .. } | Link::Dialed { .. }) {
             self.restart("suspended".to_owned(), Close::Client, End::Offline);
-            if matches!(self.link, Link::Down(Down::Failed(_))) {
+            if matches!(
+                self.link,
+                Link::Down {
+                    why: Down::Failed(_),
+                    ..
+                }
+            ) {
                 self.begin(Dial::Renewal)?;
             }
         }
@@ -769,8 +923,25 @@ impl Session {
     pub(crate) fn network(&mut self, up: bool) -> RemoteResult<()> {
         self.ops.reconnect.network(up);
         match (up, self.link) {
-            (true, Link::Down(Down::Failed(_) | Down::Unreachable)) => self.begin(Dial::Fresh)?,
-            (false, Link::Down(Down::Failed(_))) => self.link = Link::Down(Down::Unreachable),
+            (
+                true,
+                Link::Down {
+                    why: Down::Failed(_) | Down::Unreachable,
+                    ..
+                },
+            ) => self.begin(Dial::Fresh)?,
+            (
+                false,
+                Link::Down {
+                    why: Down::Failed(_),
+                    ..
+                },
+            ) => {
+                self.link = Link::Down {
+                    why: Down::Unreachable,
+                    drops: self.link.drops(),
+                };
+            }
             (false, Link::Open { .. } | Link::Dialed { .. } | Link::Token { .. }) => {
                 self.restart("offline".to_owned(), Close::Unknown, End::Offline);
             }
@@ -787,10 +958,11 @@ impl Session {
                 self.effects.push(Effect::Close { socket });
             }
             Link::Token { op, .. } => self.ops.abandon(op),
-            Link::Down(_) | Link::Ended => {}
+            Link::Down { .. } | Link::Ended { .. } => {}
         }
-        self.silence.off();
-        self.link = Link::Ended;
+        self.link = Link::Ended {
+            drops: self.link.drops(),
+        };
     }
 
     /// docs/spec/sync/remote.yaml, Numbered
@@ -837,6 +1009,7 @@ impl Session {
         let Link::Open {
             socket: held,
             answered,
+            ..
         } = self.link
         else {
             self.ops.stale = self.ops.stale.saturating_add(1);
@@ -846,7 +1019,9 @@ impl Session {
             self.ops.stale = self.ops.stale.saturating_add(1);
             return Received::Nothing;
         }
-        self.silence.heard(socket, self.clock);
+        if let Some(silence) = self.link.silence() {
+            *silence = Silence::heard(self.clock);
+        }
         let message = match self.decoder.accept(text) {
             Ok(Some(message)) => message,
             Ok(None) => return Received::Nothing,
@@ -869,13 +1044,9 @@ impl Session {
                 end_version,
                 ..
             } => {
-                if answered.is_none() {
-                    self.link = Link::Open {
-                        socket,
-                        answered: Some(self.drops),
-                    };
+                if !answered && let Link::Open { answered, .. } = &mut self.link {
+                    *answered = true;
                 }
-                self.drops = 0;
                 if end_version.identity > start_version.identity {
                     let now = self.clock.mono_ms();
                     let leeway = self.config.auth_refresh_token_leeway;
@@ -1075,10 +1246,9 @@ impl Session {
             Link::Dialed { socket, .. } => {
                 self.ops.abandon(socket);
                 self.effects.push(Effect::Close { socket });
-                self.silence.off();
                 self.begin(Dial::Fresh)?;
             }
-            Link::Down(_) | Link::Open { .. } | Link::Ended => {}
+            Link::Down { .. } | Link::Open { .. } | Link::Ended { .. } => {}
         }
         // docs/spec/sync/auth/claims.yaml, None
         if provider.is_none() {
