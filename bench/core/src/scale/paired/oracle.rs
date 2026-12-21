@@ -1107,11 +1107,11 @@ pub(super) struct Rooms {
     /// relaunch keeps a call the deployment decides (docs/spec/mutations/online.yaml, Offline) and
     /// [`Self::unrun`] counts those a restart may have ended unrun.
     reacted: std::collections::BTreeMap<String, (i64, u32)>,
-    /// Each page [`Act::Visit`] visited, by the deployment's id: the visits called, each once
-    /// as it is called, as [`Self::reacted`] counts.
+    /// Each page [`Act::Visit`] visited, by its [`Page::id`] whatever id its device named it by:
+    /// the visits called, each once as it is called, as [`Self::reacted`] counts.
     visited: std::collections::BTreeMap<String, u32>,
     scheduler: Scheduler,
-    /// Each visit's refusal a caller heard, by its device, the page's deployment id and the code:
+    /// Each visit's refusal a caller heard, by its device, the page's [`Page::id`] and the code:
     /// the deployment's refusals beyond them reached no caller, so their device keeps each as a
     /// revision of the call (docs/spec/mutations/revisions.yaml, Called).
     heard: std::collections::BTreeMap<(usize, String, String), u32>,
@@ -3877,7 +3877,10 @@ impl Rooms {
                 )?;
             }
             Act::Visit { at, page } => {
-                let Some(Value::String(id)) = self.named(at, page) else {
+                let (Some(named @ Value::String(_)), Some(Value::String(id))) = (
+                    self.named(at, page),
+                    self.pages.get(page).map(|made| made.id.clone()),
+                ) else {
                     self.untaken(act, "its device names no such page");
                     return Ok(());
                 };
@@ -3886,7 +3889,7 @@ impl Rooms {
                 self.call(
                     at,
                     "pages:visit",
-                    &object(&[("page", Value::String(id.clone()))]),
+                    &object(&[("page", named)]),
                     true,
                     Then::Visited { page: id },
                 )?;
@@ -4512,12 +4515,26 @@ impl Rooms {
         }
     }
 
+    /// The refusals `code` of a visit to the page the deployment names `page` that device `at`'s
+    /// callers heard.
+    fn heard(&self, at: usize, (page, code): (&str, &str), pages: &[serde_json::Value]) -> u32 {
+        self.heard
+            .iter()
+            .filter(|((device, id, heard), _)| {
+                (*device, heard.as_str()) == (at, code)
+                    && (id == page || self.hosted(id, pages).as_deref() == Some(page))
+            })
+            .map(|(_, heard)| *heard)
+            .sum()
+    }
+
     /// Each call revision a device holds names a forward of its own the deployment refused, by
     /// mutation id, with that refusal's path and code, each once; and each visit the deployment
     /// refused that no caller heard is one of them (**called**; docs/spec/mutations/revisions.yaml,
     /// Called).
     fn called(&mut self) -> Result<(), String> {
         let refused = self.world.socket.refused()?;
+        let pages = self.world.socket.rows("pages")?;
         for at in 0..DEVICES {
             if self.lock(at) != Lock::Open {
                 continue;
@@ -4595,11 +4612,7 @@ impl Rooms {
                 }
             }
             for ((page, code), mutations) in unheard {
-                let heard = self
-                    .heard
-                    .get(&(at, page.clone(), code.clone()))
-                    .copied()
-                    .unwrap_or_default();
+                let heard = self.heard(at, (&page, &code), &pages);
                 let held = mutations
                     .iter()
                     .filter(|mutation| kept.contains(**mutation))
@@ -5456,15 +5469,12 @@ impl Rooms {
         let pages = self.world.socket.rows("pages")?;
         let counters = self.world.socket.rows("shardedCounter/counters")?;
         for (id, &made) in &self.visited {
-            if !pages
-                .iter()
-                .any(|row| row["_id"].as_str() == Some(id.as_str()))
-            {
+            let Some(hosted) = self.hosted(id, &pages) else {
                 continue;
-            }
+            };
             let held: f64 = counters
                 .iter()
-                .filter(|row| row["name"].as_str() == Some(id.as_str()))
+                .filter(|row| row["name"].as_str() == Some(hosted.as_str()))
                 .filter_map(|row| row["value"].as_f64())
                 .fold(0.0, |sum, value| sum + value);
             let unrun = self.unrun.get(id).copied().unwrap_or_default();
@@ -5879,6 +5889,20 @@ impl Rooms {
             return Some(id.clone());
         }
         self.pages.get(page).map(|made| made.id.clone())
+    }
+
+    /// The deployment's id of the page whose [`Page::id`] is `id`: the first of its names, its
+    /// own and each device's, that a row of `pages` holds.
+    fn hosted(&self, id: &str, pages: &[serde_json::Value]) -> Option<String> {
+        let page = self
+            .pages
+            .iter()
+            .position(|made| made.id.as_str() == Some(id));
+        std::iter::once(Some(Value::String(id.to_owned())))
+            .chain((0..DEVICES).map(|at| page.and_then(|page| self.named(at, page))))
+            .flatten()
+            .filter_map(|name| name.as_str().map(str::to_owned))
+            .find(|name| pages.iter().any(|row| row["_id"].as_str() == Some(name)))
     }
 
     /// The space page `page` is in.

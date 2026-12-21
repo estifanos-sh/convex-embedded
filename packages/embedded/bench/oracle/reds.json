@@ -2524,5 +2524,33 @@
     "entropy": 275,
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "b408 seed 275: a device-only query's EMBEDDED_UNHELD was shown as loading while online, waiting for a deployment copy that a run of the device alone never has (docs/spec/runtime/dispatch.yaml, Served), so the rewound, unslotted device's keys:state never settled where docs/spec/sync/keys.yaml, Unlocked refuses it"
+  },
+  {
+    "side": "planted",
+    "class": "twice | the deployment counts # visits to a page of the # made",
+    "steps": [
+      {
+        "op": "backup",
+        "at": 0
+      },
+      {
+        "op": "visit",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "visit",
+        "at": 2,
+        "page": 0
+      },
+      {
+        "op": "rewind",
+        "at": 0,
+        "late": true
+      }
+    ],
+    "entropy": 166,
+    "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
+    "cause": "a page's visits are counted by the page, whatever id each device names it by: the device that made the page names it by the id it minted, which its push renames to the deployment's, so keying the count by the device's name splits one page's visits and reads a correct count as a twice (docs/spec/storage/outbox.md, Twice)"
   }
 ]
