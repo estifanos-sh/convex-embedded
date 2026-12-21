@@ -81,12 +81,6 @@ impl Setup {
     }
 
     /// docs/spec/storage/migration.md, Install
-    #[must_use]
-    pub const fn answered(&self) -> bool {
-        matches!(self.stage, Stage::Delete)
-    }
-
-    /// docs/spec/storage/migration.md, Install
     pub(crate) fn delete(&mut self) -> Checked {
         self.stage = Stage::Delete;
         std::mem::replace(

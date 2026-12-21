@@ -339,7 +339,7 @@ impl Core {
                 op,
                 status,
                 failure,
-            } if self.served.as_ref().and_then(served::Served::op) == Some(op) => {
+            } if self.install.served().and_then(served::Served::op) == Some(op) => {
                 self.pack_fetched(now, op, status, failure.as_ref());
             }
             input @ CoreInput::Jobs { .. } => {

@@ -229,10 +229,7 @@ pub struct Core {
     /// docs/spec/runtime/kernel.yaml, Supervised
     authoring: BTreeMap<calls::CallId, (String, u32)>,
     /// docs/spec/runtime/kernel.yaml, Installed
-    setup: Option<Setup>,
-    /// docs/spec/runtime/kernel.yaml, Installed
-    #[cfg(unix)]
-    served: Option<served::Served>,
+    install: install::Install,
     replication: Replication,
     acks: acks::Acks,
     /// docs/spec/runtime/kernel.yaml, Awaited
@@ -508,9 +505,7 @@ impl Core {
             #[cfg(feature = "counters")]
             panics: false,
             pages: pages::Pages::default(),
-            setup: None,
-            #[cfg(unix)]
-            served: None,
+            install: install::Install::default(),
             awaiting: BTreeMap::new(),
             next_wait: 0,
             next_first: 0,

@@ -59,22 +59,22 @@ impl Core {
             .filter(|file| !install.holds(&file.file))
             .partition(|file| file.file == manifest);
         files.extend(sections);
-        self.served = Some(Served {
+        self.install.place(Box::new(Served {
             call,
             root,
             install,
             files,
             manifest: None,
             current: None,
-        });
+        }));
         self.pack_next(now);
     }
 
     /// docs/spec/runtime/kernel.yaml, Installed
     pub(crate) fn pack_piece(&mut self, op: u32, piece: &[u8]) -> bool {
         let Some(current) = self
-            .served
-            .as_mut()
+            .install
+            .served_mut()
             .and_then(|served| served.current.as_mut())
             .filter(|current| current.op == op)
         else {
@@ -99,7 +99,7 @@ impl Core {
         failure: Option<&binding::HostFailure>,
     ) {
         operations(&mut self.client).release(op);
-        let Some(served) = self.served.as_mut() else {
+        let Some(served) = self.install.served_mut() else {
             return;
         };
         let Some(current) = served.current.take() else {
@@ -122,7 +122,7 @@ impl Core {
     }
 
     fn pack_next(&mut self, now: Time) {
-        let Some(served) = self.served.as_mut() else {
+        let Some(served) = self.install.served_mut() else {
             return;
         };
         let Some(file) = served.files.pop_front() else {
@@ -206,7 +206,7 @@ impl Core {
     }
 
     fn pack_end(&mut self, placed: Result<(), Failure>, now: Time) {
-        let Some(served) = self.served.take() else {
+        let Some(served) = self.install.unplace() else {
             return;
         };
         match placed {
@@ -217,7 +217,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Installed
     pub(crate) fn pack_close(&mut self) {
-        if let Some(served) = self.served.take() {
+        if let Some(served) = self.install.unplace() {
             if let Some(op) = served.op() {
                 operations(&mut self.client).release(op);
             }

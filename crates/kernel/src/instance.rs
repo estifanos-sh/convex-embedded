@@ -14,12 +14,13 @@ use crate::journal::{Asker, Replayed};
 impl Core {
     /// docs/spec/runtime/kernel.yaml, Installed
     pub(super) fn setup_close(&mut self) {
-        let Some(mut setup) = self.setup.take() else {
-            return;
-        };
-        if setup.answered() {
+        if !self.install.installing() {
+            drop(self.install.take_setup());
             return;
         }
+        let Some(mut setup) = self.install.take_setup() else {
+            return;
+        };
         let took = crate::broken::Broken::held(self.own(
             crate::broken::Asked::Somebody,
             |budgets| &mut budgets.install,
@@ -174,7 +175,7 @@ impl Core {
         fresh.hosted.carry(&mut self.hosted);
         let owed = self.owed_install();
         #[cfg(unix)]
-        if let Some(op) = self.served.take().and_then(|served| served.op()) {
+        if let Some(op) = self.install.unplace().and_then(|served| served.op()) {
             operations(&mut fresh.client).release(op);
         }
         let carried = std::mem::take(&mut self.carried);

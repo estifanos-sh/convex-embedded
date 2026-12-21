@@ -156,12 +156,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Dispatched
     pub(super) fn routing(&self) -> bool {
-        let placing = cfg_select! {
-            unix => self.served.is_some(),
-            _ => false,
-        };
-        let installing = self.setup.as_ref().is_some_and(|setup| !setup.answered());
-        self.handlers.is_none() && (placing || installing)
+        self.handlers.is_none() && (self.install.placing() || self.install.installing())
     }
 
     /// docs/spec/runtime/kernel.yaml, Dispatched

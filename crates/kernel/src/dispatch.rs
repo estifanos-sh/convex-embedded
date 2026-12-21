@@ -331,7 +331,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Dispatched
     fn installing(&self) -> bool {
-        self.setup.as_ref().is_some_and(|setup| !setup.answered())
+        self.install.installing()
     }
 
     /// docs/spec/runtime/kernel.yaml, Found; docs/spec/queries/watches.yaml, Call
