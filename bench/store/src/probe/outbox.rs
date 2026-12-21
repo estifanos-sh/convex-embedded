@@ -148,12 +148,12 @@ pub fn handed(n: usize, fenced: bool) -> Result<bool, StorageError> {
     for at in 0..n {
         starts.push(lay(&mut outbox, at)?);
     }
-    let (file, epoch) = outbox.log();
+    let (file, epoch, end) = outbox.log();
     for at in n..2 * n {
         starts.push(lay(&mut outbox, at)?);
     }
     file.sync().map_err(io)?;
-    outbox.fence_kept(epoch);
+    outbox.fence_kept(epoch, end);
     outbox.fail(storage::outbox::Fault::Fails);
     if outbox.sync().is_ok() {
         return Err(unreadable("the probe's failing sync answered done"));
@@ -319,6 +319,7 @@ pub fn emptied(n: usize) -> Result<(u64, u64), StorageError> {
     outbox.fencing = Handoff::Handed {
         number: 1,
         epoch: outbox.epoch,
+        end: outbox.end,
         done: Arc::clone(&done),
         again: false,
     };

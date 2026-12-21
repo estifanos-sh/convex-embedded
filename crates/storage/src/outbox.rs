@@ -3265,6 +3265,8 @@ pub enum Handoff {
     Handed {
         number: u64,
         epoch: u64,
+        /// docs/spec/storage/end.md, Sync
+        end: u64,
         done: Arc<std::sync::OnceLock<Result<(), lsm::Error>>>,
         again: bool,
     },
@@ -5674,13 +5676,16 @@ impl Outbox {
     }
 
     /// docs/spec/storage/durability.md, Asked
-    pub fn log(&self) -> (Arc<dyn lsm::File>, u64) {
-        (Arc::clone(&self.files[self.current]), self.epoch)
+    pub fn log(&self) -> (Arc<dyn lsm::File>, u64, u64) {
+        (Arc::clone(&self.files[self.current]), self.epoch, self.end)
     }
 
     /// docs/spec/storage/durability.md, Asked; docs/spec/storage/outbox.md, Synced
-    pub fn fence_kept(&mut self, epoch: u64) {
+    pub fn fence_kept(&mut self, epoch: u64, end: u64) {
         self.durability = self.durability.fenced(epoch);
+        if epoch == self.epoch {
+            self.synced = self.synced.max(end);
+        }
     }
 
     /// docs/spec/storage/maintenance.md, Fenced

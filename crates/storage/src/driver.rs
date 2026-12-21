@@ -775,7 +775,7 @@ impl Driver {
         if !matches!(outbox.fencing, Handoff::Asked) {
             return None;
         }
-        let (file, epoch) = outbox.log();
+        let (file, epoch, end) = outbox.log();
         let fence = Fence {
             file,
             done: Arc::new(OnceLock::new()),
@@ -783,6 +783,7 @@ impl Driver {
         outbox.fencing = Handoff::Handed {
             number: self.begun.fetch_add(1, Ordering::AcqRel) + 1,
             epoch,
+            end,
             done: Arc::clone(&fence.done),
             again: false,
         };
@@ -800,6 +801,7 @@ impl Driver {
         let Handoff::Handed {
             number,
             epoch,
+            end,
             done,
             again,
         } = &outbox.fencing
@@ -809,11 +811,11 @@ impl Driver {
         let Some(synced) = done.get() else {
             return Ok(());
         };
-        let (number, epoch, synced, again) = (*number, *epoch, synced.clone(), *again);
+        let (number, epoch, end, synced, again) = (*number, *epoch, *end, synced.clone(), *again);
         outbox.fencing = if again { Handoff::Asked } else { Handoff::Idle };
         drop(outbox);
         synced.map_err(|error| self.failed(error))?;
-        self.outbox.lock().fence_kept(epoch);
+        self.outbox.lock().fence_kept(epoch, end);
         self.fences.fetch_max(number, Ordering::AcqRel);
         Ok(())
     }

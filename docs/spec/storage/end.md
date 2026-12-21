@@ -8,7 +8,8 @@ A failed durable sync, or a marker write its host refuses (storage/durability.md
 instance, and later calls answer `EMBEDDED_STORE_ENDED`. A flush whose sync failed, and a commit
 whose cut failed (storage/outbox.md, Withdrawn), wait for the reopened store's scan of the outbox
 (Reopen), as Convex's client waits for its server to settle a mutation. The failed sync or cut
-names the frames it left unsure, those laid since the last sync or the cut's own: where the scan
+names the frames it left unsure, those laid past what the last sync or fence made durable
+(storage/durability.md, Asked), as far as it was handed, or the cut's own: where the scan
 reads all of them whole, passing no rot among them (storage/outbox.md, Rot), the flush answers done
 and the commit its run's own value, and where the disk lost or rotted any, `EMBEDDED_STORAGE`, what
 it lost not applied (errors/codes.yaml, Storage). A commit whose write failed before any cut was
