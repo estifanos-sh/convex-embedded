@@ -90,10 +90,10 @@ const DEVICES: usize = 3;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 54 kinds, `reauth` as either account and `rewind` and `withhold` of
+/// One step. Per device: 56 kinds, `reauth` as either account and `rewind` and `withhold` of
 /// either kind, but none of an account's own (`space`, `role`, `invite`, `join`, `leave`, `expel`,
 /// `intrude`) on Alice's second; Alice's `sample` and her sample comment's `react`, `quiet`,
-/// `gather`, `elapse` and `launch`: 170 actions.
+/// `gather`, `elapse` and `launch`: 176 actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub(super) enum Act {
@@ -228,6 +228,13 @@ pub(super) enum Act {
         at: usize,
         block: usize,
     },
+    /// `block` dragged to the top of its page, or, already first, after the last block its view
+    /// lists (`blocks:move`), as the demo's editor drags one: across a page seam where the page
+    /// lists more blocks than one page of its list.
+    Drag {
+        at: usize,
+        block: usize,
+    },
     /// `blocks:remove` of `block`.
     Remove {
         at: usize,
@@ -271,6 +278,13 @@ pub(super) enum Act {
         at: usize,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         push: bool,
+    },
+    /// [`Self::Serve`], the deployment's answer to device `at`'s next query set change held back
+    /// with every frame after it, as Convex's sync worker hands a commit's transition before it
+    /// takes up a query set change sent after that commit: a page lands while a sibling still owes
+    /// its follow-up read. Its next turn takes them; its next close loses them.
+    Late {
+        at: usize,
     },
     /// A reaction (`comments:react`) to the room's first comment where `room`, which both members
     /// reach, else to the first comment of Alice's sample pages, as its count beside the comment
@@ -429,7 +443,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 60;
+    pub(super) const KINDS: usize = 64;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -494,6 +508,8 @@ impl Act {
             Self::Expire { .. } => 57,
             Self::Signout { .. } => 58,
             Self::Unslot { .. } => 59,
+            Self::Drag { .. } => 62,
+            Self::Late { .. } => 63,
         }
     }
 }
@@ -563,6 +579,9 @@ enum Then {
         typed: String,
     },
     Remove {
+        block: usize,
+    },
+    Dragged {
         block: usize,
     },
     /// The device seated in the space its view opened (`spaces:seat`).
@@ -1252,6 +1271,7 @@ impl Rooms {
         match *then {
             Then::Typed { block, .. }
             | Then::Remove { block }
+            | Then::Dragged { block }
             | Then::Block {
                 from: Some((block, _)),
                 ..
@@ -1360,7 +1380,9 @@ impl Rooms {
             | Then::Restore { page }
             | Then::Purge { page }
             | Then::Block { page, .. } => page,
-            Then::Typed { block, .. } | Then::Remove { block } => self.blocks.get(block)?.page,
+            Then::Typed { block, .. } | Then::Remove { block } | Then::Dragged { block } => {
+                self.blocks.get(block)?.page
+            }
             _ => return None,
         };
         Some(self.place(page))
@@ -1738,6 +1760,7 @@ impl Rooms {
                 }
             }
             Then::Intruded
+            | Then::Dragged { .. }
             | Then::Seated
             | Then::Commented
             | Then::Reacted { .. }
@@ -2354,7 +2377,7 @@ impl Rooms {
             Act::Rewind { at, .. } => Some((at, "rewound")),
             Act::Crash { at } => Some((at, "crash")),
             Act::Refuse { at, refused: true } => Some((at, "refused")),
-            Act::Withhold { at, .. } => Some((at, "withheld")),
+            Act::Withhold { at, .. } | Act::Late { at } => Some((at, "withheld")),
             Act::Stop { at } => Some((at, "stopped")),
             _ => None,
         };
@@ -2790,6 +2813,51 @@ impl Rooms {
                     },
                 )?;
             }
+            Act::Drag { at, block } => {
+                let Some((key, page)) = self
+                    .blocks
+                    .get(block)
+                    .map(|made| (made.key.clone(), made.page))
+                else {
+                    return Ok(());
+                };
+                let listed: Vec<String> = self
+                    .paged(at, page, usize::MAX)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|row| Some(row.get("key")?.as_str()?.to_owned()))
+                    .collect();
+                let after = match listed.split_first() {
+                    Some((first, rest)) if *first == key => rest
+                        .last()
+                        .map_or(Value::Null, |last| Value::String(last.clone())),
+                    _ => Value::Null,
+                };
+                let removing = |gone: Option<usize>| {
+                    gone.is_some_and(|gone| {
+                        self.away(gone)
+                            || self.pending.iter().any(|(_, _, _, _, then)| {
+                                matches!(then, Then::Remove { block } if *block == gone)
+                            })
+                    })
+                };
+                let anchor = match &after {
+                    Value::String(after) => self.blocks.iter().position(|made| made.key == *after),
+                    _ => None,
+                };
+                let excused = removing(Some(block)) || removing(anchor);
+                self.call(
+                    at,
+                    "blocks:move",
+                    &object(&[
+                        ("block", Value::String(key)),
+                        ("parent", Value::Null),
+                        ("after", after),
+                    ]),
+                    excused,
+                    Then::Dragged { block },
+                )?;
+            }
             Act::Remove { at, block } => {
                 let Some(key) = self.blocks.get(block).map(|made| made.key.clone()) else {
                     self.untaken(act, "no such block");
@@ -2887,8 +2955,13 @@ impl Rooms {
                 }
             }
             Act::Serve { at } => self.serve(at)?,
-            Act::Withhold { at, push } => {
-                self.world.late = Some((at, if push { "batch" } else { "forward" }, Vec::new()));
+            Act::Withhold { at, .. } | Act::Late { at } => {
+                let kind = match *act {
+                    Act::Withhold { push: true, .. } => "batch",
+                    Act::Withhold { .. } => "forward",
+                    _ => "query",
+                };
+                self.world.late = Some((at, kind, Vec::new()));
                 let served = self.serve(at);
                 if let Some((_, _, kept)) = self.world.late.take()
                     && let Some(withheld) = self.withheld.get_mut(at)
@@ -3000,6 +3073,7 @@ impl Rooms {
                 self.local();
             }
             Act::Moved { at } => {
+                self.late(at)?;
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                 if peer.online && peer.socket.is_some() {
                     self.world.socket.seat(peer.session);
@@ -3754,6 +3828,7 @@ impl Rooms {
                 choices.push((Act::Serve { at }, 4));
                 if online {
                     choices.extend([false, true].map(|push| (Act::Withhold { at, push }, 1)));
+                    choices.push((Act::Late { at }, 1));
                 }
             }
             if let Some(peer) = self.world.peers.get(at) {
@@ -3794,6 +3869,7 @@ impl Rooms {
                     choices.push((Act::Split { at, block }, 1));
                     choices.push((Act::Break { at, block }, 1));
                 }
+                choices.push((Act::Drag { at, block }, 1));
                 choices.push((Act::Remove { at, block }, 1));
             }
         }

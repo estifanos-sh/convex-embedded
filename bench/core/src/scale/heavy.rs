@@ -392,6 +392,8 @@ impl Socket {
     /// request's kind `late` names, its transitions handed: Convex sends a failed mutation's answer
     /// apart from the transitions (`crates/sync/src/worker.rs`, its `select_biased!`), so one that
     /// ran before a commit may arrive after that commit's transition. The responses kept, in order.
+    /// Where `late` names `query`, it keeps back the answer to the first query set change and
+    /// every frame after it, in order, as a socket that has not carried them yet.
     pub(super) fn answering_late(
         &mut self,
         driven: &mut Driven,
@@ -492,6 +494,9 @@ impl Socket {
                         u64::from(frame["args"][0]["request"].get("record").is_some());
                 }
                 let keeps = pushed && late.as_ref().is_some_and(|(late, _)| late(asked));
+                let holds = late.as_ref().is_some_and(|(late, kept)| {
+                    late("query") && (kind == "ModifyQuerySet" || !kept.is_empty())
+                });
                 *self.sent.entry(kind).or_default() += 1;
                 let line = serde_json::json!({ "frame": message }).to_string();
                 let hears = self.hearing.is_none_or(|session| session == self.session);
@@ -533,7 +538,7 @@ impl Socket {
                         text: text.into(),
                     };
                     match late.as_mut() {
-                        Some((_, kept)) if response => kept.push(input),
+                        Some((_, kept)) if response || holds => kept.push(input),
                         _ => replies.push(input),
                     }
                 }

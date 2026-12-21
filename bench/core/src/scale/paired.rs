@@ -318,7 +318,8 @@ struct World {
     /// The bytes each device's streams carried to each other device.
     sent: BTreeMap<(usize, usize), u64>,
     /// The device whose pushes of a kind (`batch`, `forward`) the deployment runs but answers
-    /// late, with the answers it kept, as a slow deployment's arrive.
+    /// late, or whose next query set change (`query`) it answers late with every frame after it,
+    /// with the answers it kept, as a slow deployment's arrive.
     late: Option<(usize, &'static str, Vec<CoreInput<'static>>)>,
     /// docs/spec/sync/peers.yaml, Room, Keyrings: the key records messages room streams carried,
     /// and their bytes.
