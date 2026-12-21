@@ -9,8 +9,9 @@ why where one code has several causes. On the device it is an `EmbeddedError`, a
 whose `data` is `{ code, refusal }` (and, for `EMBEDDED_REJECTED`, the thrown error's data as
 `data.data`). Branch on `data.code`, never on the message. An application's own error is rethrown
 as its handler threw it, and a `ConvexError` its handler threw keeps its `data`, as Convex keeps
-it; only Embedded sets an `EMBEDDED_*` code, so a handler's `ConvexError` whose data names one
-fails as a plain error of its message. On iOS a coded failure of a call, `flush()`, `close()` or a
+it. Only Embedded sets an `EMBEDDED_*` code on the device, so there a handler's `ConvexError`
+whose data names one fails as a plain error of its message; on the deployment it is forwarded as
+Convex forwards it. On iOS a coded failure of a call, `flush()`, `close()` or a
 subscription is `ClientError.ConvexError(data:)`, and on Android a `ConvexError`, its data the
 JSON of `code`, `refusal` and `message`. On both, `EmbeddedErrorCode(data:)`
 (`EmbeddedErrorCode.decode(data)` in Kotlin) reads the generated code (`.unheld`, `.storeEnded`;

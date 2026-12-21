@@ -10,24 +10,27 @@ Typed:
     write, the thrown error's data as `data.data`; a deployment's is the `ConvexError` Embedded
     threw there (errors/names.yaml, Hosted), which Convex forwards where it redacts others. No
     error carries a `code` or `refusal` of its own beside its data, and a client lifts nothing out
-    of a deployment's data: every `EMBEDDED_*` code in an error's data is Embedded's (Forged). A
+    of a deployment's data into a device's code: a device's `EMBEDDED_*` code is Embedded's
+    (Forged). A
     native host's `ConvexError` carries the same data as JSON text (runtime/swift.yaml, Thrown;
     runtime/kotlin.yaml, Thrown).
   from: [principles.Typed, principles.Convex, principles.OnePath]
 
 Forged:
   rule: >-
-    Only Embedded sets an `EMBEDDED_*` code in an error's data. A device run's failure carries one
-    only where the value it threw is the error the engine built for a port's refusal in that run,
-    or that refusal's rethrow (Rethrown), with the code and refusal the engine recorded as it built
-    it (runtime/engine.yaml, Returned), the shim's refusal of a part of Convex the device lacks among
-    them (errors/unsupported.yaml); a deployment's run through the replicated builders carries one
-    only where the error it threw is one Embedded built. An application's `ConvexError` whose data
-    carries an `EMBEDDED_*` code otherwise fails, on either side, as a plain `Error` of its
-    message, its name and data dropped, which the deployment redacts as any other
-    (errors/redaction.yaml, Redacted); an application's error of any other data fails as Convex
-    answers it. So no application steers the host's recovery (a reopen on
-    `EMBEDDED_COMMIT_INDETERMINATE`) or another reader's branch with a code.
+    Only Embedded sets an `EMBEDDED_*` code on a device. A device run's failure carries one only
+    where the value it threw is the error the engine built for a port's refusal in that run, or
+    that refusal's rethrow (Rethrown), with the code and refusal the engine recorded as it built it
+    (runtime/engine.yaml, Returned), the shim's refusal of a part of Convex the device lacks among
+    them (errors/unsupported.yaml); an application's `ConvexError` whose data carries an
+    `EMBEDDED_*` code otherwise fails there as a plain `Error` of its message, its name and data
+    dropped. The deployment runs plain Convex: an application's error, whatever its data, fails as
+    Convex answers it, its `ConvexError` forwarded with its data whole, a pushed record's refusal
+    carrying it as `data.data` (Rejected). Embedded reads a code there only from an error Embedded
+    built in that run or a nested run of its own answered: a page's withheld answer (sync/pages.yaml,
+    Withheld) and a record's limit refusal (mutations/replay.yaml, Runs) take none from an
+    application's data. So no application steers the host's recovery (a reopen on
+    `EMBEDDED_COMMIT_INDETERMINATE`), which reads only a device's codes, with a code.
   from: [Typed, principles.Convex]
 
 Rethrown:

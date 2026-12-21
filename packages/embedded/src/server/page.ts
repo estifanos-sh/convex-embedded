@@ -1,5 +1,5 @@
-import { ConvexError, v, type Infer } from "convex/values";
-import { EMBEDDED_ERROR_CODES, hostedError } from "../lib/error";
+import { v, type Infer } from "convex/values";
+import { EMBEDDED_ERROR_CODES, builtData, hostedError } from "../lib/error";
 import { type GenericQueryCtx, type GenericDataModel } from "convex/server";
 
 import { Meter } from "../component/meter";
@@ -380,7 +380,7 @@ export class Page {
   private static failed(
     error: unknown,
   ): { withheld: string; code: string; refusal?: string } | undefined {
-    const data = error instanceof ConvexError ? record(error.data) : undefined;
+    const data = record(builtData(error));
     const code = data?.code;
     if (
       typeof code !== "string" ||

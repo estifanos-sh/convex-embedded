@@ -1,10 +1,9 @@
-import { ConvexError } from "convex/values";
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
 
 import { Meter, type Opened } from "../component/meter";
 import type { Refused } from "../component/sequenced/answers";
 import { WIRE_REASON_CHARS } from "../contract/generated";
-import { hostedError, redacted } from "../lib/error";
+import { builtData, hostedError, redacted } from "../lib/error";
 import { record as recordOf } from "../lib/record";
 import type { Step, Stepped } from "./batch";
 import { Replays } from "./replays";
@@ -44,7 +43,7 @@ export class Runs {
   static async limit(this: void, meter: Meter, error: unknown): Promise<string | undefined> {
     const crossed = (await meter.refuse(error))?.data.message;
     if (crossed !== undefined) return crossed;
-    const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
+    const data = recordOf(builtData(error));
     return data?.code === "EMBEDDED_INADMISSIBLE" && data.refusal === "limitExceeded"
       ? typeof data.message === "string"
         ? data.message

@@ -47,8 +47,8 @@
  * row with a held field (the `whole` shape), and `label`: a row's plain `label` patched by its id
  * unread, a write of no collaborative field (the `labeled` shape), and `relabel`: the same write
  * made by a nested call of `label` (the `relabeled` shape), and `forge`: a `ConvexError` whose data
- * names an Embedded code, which only Embedded sets (docs/spec/errors/codes.yaml, Forged; the
- * `forged` shape), and `save` and `restore`: a savepoint
+ * names Embedded's limit refusal, {@link FORGED}, which the deployment keeps as the application's
+ * (docs/spec/errors/codes.yaml, Forged; the `forged` shape), and `save` and `restore`: a savepoint
  * of a row, and a restore of one (the `restore` shape), and `keep`: a row's rich text and
  * {@link REFS} read and cut to their last characters and first items (the `rewrite` shape). Each
  * is registered in a {@link Registry} as Convex registers the application's
@@ -72,6 +72,9 @@ import { EmbeddedInvariantError } from "../../src/lib/error";
 import { LIMITS } from "../../src/lib/limits";
 import type { Kind } from "../../src/sequence/schema";
 import type { Registry } from "./registry";
+
+/** What `forge` throws: Embedded's limit refusal, named by the application. */
+export const FORGED = { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded" };
 
 /** The held fields, by the kind the generator draws their values as. */
 export const HELD = {
@@ -560,7 +563,7 @@ const notes = {
   forge: replicated.mutation({
     args: {},
     handler: async () => {
-      throw new ConvexError({ code: "EMBEDDED_UNHELD" });
+      throw new ConvexError(FORGED);
     },
   }),
   span: replicated.mutation({

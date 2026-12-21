@@ -4,7 +4,6 @@ import {
   type EmbeddedErrorCode,
   hostedError,
   RedactedError,
-  unforged,
   vouched,
 } from "../lib/error";
 import { record } from "../lib/record";
@@ -318,7 +317,7 @@ export class QueryRun {
       return { kind: "returned", value, capture };
     } catch (thrown) {
       /** {@link RefusalCodes} */
-      return { kind: "thrown", error: (await meter.refuse(thrown)) ?? unforged(thrown), capture };
+      return { kind: "thrown", error: (await meter.refuse(thrown)) ?? thrown, capture };
     } finally {
       syscalls.close();
       clones.close();

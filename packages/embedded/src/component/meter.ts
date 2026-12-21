@@ -14,7 +14,7 @@ import type {
   TransactionMetrics,
 } from "convex/server";
 
-import { EmbeddedError } from "../lib/error";
+import { EmbeddedError, inadmissible } from "../lib/error";
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import type { Loads } from "./loads";
@@ -572,9 +572,7 @@ export class Meter {
           ? `The transaction would exceed a Convex limit: https://docs.convex.dev/production/state/limits`
           : Limit.text(named);
     }
-    return message === undefined
-      ? undefined
-      : new ConvexError({ code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", message });
+    return message === undefined ? undefined : inadmissible("limitExceeded", message);
   }
 
   /** {@link Settled}, {@link System} */

@@ -670,7 +670,8 @@ export class Growth {
   }
 
   /** docs/spec/errors/codes.yaml, Forged: one `forge` record, whose handler throws a
-   * `ConvexError` naming an Embedded code, which reaches its device with no code of its data. */
+   * `ConvexError` naming Embedded's limit refusal, answered `EMBEDDED_REJECTED` with that data
+   * whole. */
   static async forged(
     this: void,
     _found: (red: Red) => void,

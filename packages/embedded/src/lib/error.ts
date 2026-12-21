@@ -148,13 +148,8 @@ export function vouched<E>(error: E): E {
 }
 
 /** {@link Forged} */
-export function unforged(error: unknown): unknown {
-  if (!(error instanceof ConvexError) || Reflect.has(error, BUILT)) return error;
-  const data: unknown = error.data;
-  const code: unknown =
-    typeof data === "object" && data !== null ? Reflect.get(data, "code") : undefined;
-  if (typeof code !== "string" || !code.startsWith("EMBEDDED_")) return error;
-  return new ApplicationError(error.message);
+export function builtData(error: unknown): unknown {
+  return error instanceof ConvexError && Reflect.has(error, BUILT) ? error.data : undefined;
 }
 
 /** {@link Recorded} {@link Convex} */

@@ -8,7 +8,7 @@ import type {
 import type { GenericId } from "convex/values";
 
 import { EntropyStream, withEntropy } from "../lib/entropy";
-import { hostedError, inadmissible, unforged, vouched } from "../lib/error";
+import { hostedError, inadmissible, vouched } from "../lib/error";
 import { Clones } from "./clones";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
@@ -207,8 +207,6 @@ export class Run {
     try {
       if (this.#time === undefined || this.#stream === undefined) return await run();
       return await withEntropy(this.#time, this.#stream, run);
-    } catch (error) {
-      throw unforged(error);
     } finally {
       clones.close();
     }

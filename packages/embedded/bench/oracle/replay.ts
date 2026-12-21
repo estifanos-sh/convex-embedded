@@ -44,6 +44,7 @@ import { Nested } from "../walker/nested";
 import {
   App,
   EMPTY,
+  FORGED,
   HELD,
   HELDS,
   type Viewable,
@@ -290,6 +291,8 @@ export class Replay {
   readonly #origins = new Map<number, string>();
   /** Each answered record's held verdicts, by counter: none where every one applied. */
   readonly #verdicts = new Map<number, string[]>();
+  /** The `forge` record's answered error. */
+  #forge: Value | undefined;
   /** Each answered record's outcome, code and refusal, by counter. */
   readonly #answers = new Map<number, string>();
   /** The last counter the device spent: a replica's first record is its push 0. */
@@ -589,7 +592,8 @@ export class Replay {
   }
 
   /** docs/spec/errors/codes.yaml, Forged: a `forge` record, whose handler throws a `ConvexError`
-   * naming an Embedded code, answered `rejected` with no code of the application's. */
+   * whose data names Embedded's limit refusal, answered `rejected` `EMBEDDED_REJECTED` with that
+   * data whole, as Convex keeps an application's error's data. */
   async forged(): Promise<Failure | undefined> {
     return await this.#quiet(async () => {
       try {
@@ -599,6 +603,14 @@ export class Replay {
           await this.#push([
             this.#sent("forge", {}, this.#counter, key, true, [], undefined, () => undefined),
           ]);
+          const code = valueText(valueField(this.#forge ?? null, "code"));
+          const refusal = valueText(valueField(this.#forge ?? null, "refusal"));
+          const data = valueField(this.#forge ?? null, "data");
+          if (code !== "EMBEDDED_REJECTED" || refusal !== "" || !equalValues(data, FORGED))
+            this.#fail(
+              "refused",
+              `forge answered ${code} ${refusal} carrying ${JSON.stringify(data ?? null)}, the application's ${JSON.stringify(FORGED)} rejected`,
+            );
         });
         return undefined;
       } catch (error) {
@@ -1039,15 +1051,7 @@ export class Replay {
     );
     if (code.includes("INVARIANT"))
       this.#fail("invariant", `record #${record.counter} answered ${code}`);
-    // docs/spec/errors/codes.yaml, Forged
-    const forged = valueText(
-      valueField(valueField(valueField(answer, "error") ?? null, "data") ?? null, "code"),
-    );
-    if (forged.startsWith("EMBEDDED_"))
-      this.#fail(
-        "refused",
-        `record #${record.counter} (${record.name}) answered ${code} carrying the application's ${forged}`,
-      );
+    if (record.name === "forge") this.#forge = valueField(answer, "error");
     if (record.asked === true) return;
     this.#verdicts.set(
       record.counter,
