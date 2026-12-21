@@ -98,6 +98,12 @@ impl Default for Gate {
     }
 }
 
+/// docs/spec/storage/end.md, Watches
+enum Push {
+    Held,
+    Lost { call: CallId, answer: CoreAnswer },
+}
+
 /// docs/spec/storage/durability.md, Marker
 enum Hold {
     Free(Queued),
@@ -144,9 +150,8 @@ pub struct Outbox {
     owing: BTreeMap<Client, BTreeMap<u64, usize>>,
     /// docs/spec/runtime/kernel.yaml, Released
     held: BTreeMap<Option<Client>, VecDeque<Held>>,
-    pushed: BTreeMap<String, bool>,
     /// docs/spec/storage/end.md, Watches
-    replays: BTreeMap<String, (CallId, CoreAnswer)>,
+    pushes: BTreeMap<String, Push>,
     /// docs/spec/runtime/kernel.yaml, Found
     firsts: BTreeMap<u32, CallId>,
     /// docs/spec/runtime/kernel.yaml, Found
@@ -524,7 +529,7 @@ impl Outbox {
             self.settle((store, &mut *broken), call, answer);
         } else {
             if let On::Device(Some(mutation)) = &on {
-                self.pushed.insert(mutation.clone(), false);
+                self.pushes.entry(mutation.clone()).or_insert(Push::Held);
             }
             self.held
                 .entry(client)
@@ -738,7 +743,7 @@ impl Outbox {
         self.owing.remove(&client);
         for (_, call, answer, on) in self.held.remove(&Some(client)).into_iter().flatten() {
             if let On::Device(Some(mutation)) = on {
-                self.pushed.remove(&mutation);
+                self.unpush(&mutation);
             }
             self.settle((store, &mut *broken), call, answer);
         }
@@ -1004,7 +1009,7 @@ impl Outbox {
             }
             for (_, call, answer, on) in leaving {
                 if let On::Device(Some(mutation)) = on {
-                    self.pushed.remove(&mutation);
+                    self.unpush(&mutation);
                 }
                 self.settle((store, &mut *broken), call, answer);
             }
@@ -1022,7 +1027,7 @@ impl Outbox {
         self.owed.clear();
         self.oldest.clear();
         self.owing.clear();
-        self.pushed.clear();
+        self.pushes.clear();
         for (_, call, answer, on) in std::mem::take(&mut self.held).into_values().flatten() {
             let answer = match on {
                 On::Device(None) => ended.clone(),
@@ -1042,7 +1047,8 @@ impl Outbox {
         self.owed.clear();
         self.oldest.clear();
         self.owing.clear();
-        self.pushed.clear();
+        self.pushes
+            .retain(|_, push| matches!(push, Push::Lost { .. }));
         for (_, call, answer, _) in std::mem::take(&mut self.held).into_values().flatten() {
             self.settle((store, &mut *broken), call, answer);
         }
@@ -1054,10 +1060,10 @@ impl Outbox {
         for held in kept.values_mut() {
             for (at, call, answer, on) in std::mem::take(held) {
                 if let On::Device(Some(mutation)) = &on
-                    && self.pushed.get(mutation) == Some(&false)
+                    && matches!(self.pushes.get(mutation), Some(Push::Held))
                 {
-                    self.pushed.remove(mutation);
-                    self.replays.insert(mutation.clone(), (call, answer));
+                    self.pushes
+                        .insert(mutation.clone(), Push::Lost { call, answer });
                     continue;
                 }
                 held.push_back((at, call, answer, on));
@@ -1075,10 +1081,7 @@ impl Outbox {
         refusal: Option<CoreAnswer>,
         at: u64,
     ) {
-        if let Some(settled) = self.pushed.get_mut(mutation) {
-            *settled = true;
-        }
-        if let Some((call, answer)) = self.replays.remove(mutation) {
+        if let Some(Push::Lost { call, answer }) = self.pushes.remove(mutation) {
             self.settle_at(
                 (store, &mut *broken),
                 call,
@@ -1094,8 +1097,23 @@ impl Outbox {
         (store, broken): (&EmbeddedStore, &mut Broken),
         ended: &CoreAnswer,
     ) {
-        for (call, _) in std::mem::take(&mut self.replays).into_values() {
-            self.settle((store, &mut *broken), call, ended.clone());
+        let lost: Vec<String> = self
+            .pushes
+            .iter()
+            .filter(|(_, push)| matches!(push, Push::Lost { .. }))
+            .map(|(mutation, _)| mutation.clone())
+            .collect();
+        for mutation in lost {
+            if let Some(Push::Lost { call, .. }) = self.pushes.remove(&mutation) {
+                self.settle((store, &mut *broken), call, ended.clone());
+            }
+        }
+    }
+
+    /// docs/spec/storage/end.md, Watches
+    fn unpush(&mut self, mutation: &str) {
+        if matches!(self.pushes.get(mutation), Some(Push::Held)) {
+            self.pushes.remove(mutation);
         }
     }
 
