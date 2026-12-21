@@ -2,7 +2,7 @@
 
 use super::{
     BTreeMap, BTreeSet, CoreEffect, Delta, Dial, Moved, Outbox, Principal, Reach, Rooms, Scope,
-    StorageError, Stream, Value, Writer, filed, frames, units,
+    Seat, StorageError, Stream, Value, Writer, filed, frames, units,
 };
 
 impl Rooms {
@@ -32,7 +32,7 @@ impl Rooms {
         removed: bool,
     ) -> Result<(Moved, Delta), StorageError> {
         self.reported = None;
-        let Some(seed) = &self.seed else {
+        let Some(Seat { seed, .. }) = &self.seat else {
             return Ok((Moved::default(), Delta::default()));
         };
         let mut pushed = Vec::new();

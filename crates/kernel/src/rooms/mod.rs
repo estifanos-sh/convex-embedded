@@ -194,6 +194,20 @@ fn unasked(wanted: &mut BTreeMap<[u8; 32], Dial>, asks: &dyn Fn(&[u8; 32]) -> bo
     });
 }
 
+/// docs/spec/sync/peers.yaml, Room
+struct Seat {
+    me: [u8; 32],
+    seed: seal::Seed,
+}
+
+impl Seat {
+    fn decode((key, secret): (&[u8; 32], &[u8; 32])) -> Option<Self> {
+        seal::Seed::take(secret.to_vec())
+            .filter(|seed| seed.key() == *key)
+            .map(|seed| Self { me: *key, seed })
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Rooms {
     held: BTreeMap<Scope, Room>,
@@ -204,7 +218,7 @@ pub(crate) struct Rooms {
     effects: Vec<CoreEffect>,
     /// docs/spec/storage/durability.md, Marker
     fenced: Option<(u32, u64)>,
-    seed: Option<seal::Seed>,
+    seat: Option<Seat>,
     /// docs/spec/sync/peers.yaml, Dialed
     pub(crate) unsent: u64,
     /// docs/spec/sync/peers.yaml, Homes
@@ -221,8 +235,6 @@ pub(crate) struct Rooms {
     reported: Option<report::Reported>,
     /// docs/spec/sync/peers.yaml, Room, Keyrings
     told: Option<u64>,
-    /// docs/spec/sync/peers.yaml, Room
-    me: [u8; 32],
     /// docs/spec/sync/peers.yaml, Observed
     pub(crate) refusal: Option<&'static str>,
     /// docs/spec/sync/peers.yaml, Homes
@@ -265,9 +277,13 @@ impl Rooms {
             .iter()
             .map(|(scope, room)| (scope.clone(), room.stream.reading()))
             .collect();
-        let result = store
-            .rooms()
-            .event(|event| work(event, &mut streams, self.seed.as_ref()))?;
+        let result = store.rooms().event(|event| {
+            work(
+                event,
+                &mut streams,
+                self.seat.as_ref().map(|seat| &seat.seed),
+            )
+        })?;
         let landing = Delta(
             streams
                 .into_iter()
@@ -306,7 +322,7 @@ impl Rooms {
 
     /// docs/spec/sync/peers.yaml, Projected
     pub(crate) fn framing(&self) -> bool {
-        self.seed.is_some() && !self.held.is_empty()
+        self.seat.is_some() && !self.held.is_empty()
     }
 
     /// docs/spec/sync/peers.yaml, Room
@@ -314,22 +330,24 @@ impl Rooms {
         &mut self,
         (store, step): (&Arc<EmbeddedStore>, &storage::Step<'_>),
         seated: Vec<Seated>,
-        key: &[u8; 32],
-        secret: &[u8; 32],
+        stood: Option<(&[u8; 32], &[u8; 32])>,
         online: bool,
     ) -> Result<Moved, StorageError> {
         self.reported = None;
-        self.seed = seal::Seed::take(secret.to_vec()).filter(|seed| seed.key() == *key);
+        self.seat = stood.and_then(Seat::decode);
         self.restand();
         let mut kept = BTreeSet::new();
         let mut opened = false;
         for mut seat in seated {
+            let Some(stood) = stood else {
+                continue;
+            };
             if self
                 .held
                 .get(&seat.scope)
                 .is_none_or(|room| room.root != seat.root)
             {
-                let (stream, shown) = self.opened(store, &mut seat, (key, secret))?;
+                let (stream, shown) = self.opened(store, &mut seat, stood)?;
                 self.unshown.join(shown);
                 if let Some(old) = self.held.get_mut(&seat.scope) {
                     Self::release(
@@ -373,7 +391,7 @@ impl Rooms {
             }
             room.users = seat.users;
             self.unshown.join(Self::follow(
-                self.seed.as_ref(),
+                self.seat.as_ref().map(|seat| &seat.seed),
                 room,
                 &seat.log,
                 &seat.removed,
@@ -395,7 +413,7 @@ impl Rooms {
             self.unshown.join(moved);
             self.held.remove(&scope);
         }
-        self.ask(key);
+        self.ask();
         self.moved = true;
         self.rehome(step)?;
         let gone: Vec<u32> = self
@@ -460,7 +478,7 @@ impl Rooms {
             (&mut self.effects, &mut self.fenced),
             &mut self.unsent,
         )?;
-        if self.seed.is_none() {
+        if self.seat.is_none() {
             return Ok(Moved::default());
         }
         self.event(store, |event, streams, _| {
@@ -560,7 +578,8 @@ impl Rooms {
     }
 
     /// docs/spec/sync/peers.yaml, Homes
-    fn ask(&mut self, key: &[u8; 32]) {
+    fn ask(&mut self) {
+        let me = self.seat.as_ref().map(|seat| seat.me);
         self.asks = self
             .held
             .iter()
@@ -570,7 +589,7 @@ impl Rooms {
                     .members
                     .iter()
                     .flat_map(|member| member.devices.iter().map(|device| device.key))
-                    .filter(|device| device != key)
+                    .filter(|device| Some(*device) != me)
                     .collect();
                 keys.sort_unstable();
                 keys.dedup();
@@ -580,7 +599,6 @@ impl Rooms {
                 })
             })
             .collect();
-        self.me = *key;
         let held = &self.held;
         unasked(&mut self.wanted, &|key| {
             held.values().any(|room| room.seats(key))
@@ -713,7 +731,7 @@ impl Rooms {
             .values()
             .flat_map(|room| room.members.iter())
             .flat_map(|member| member.devices.iter().map(|device| device.key))
-            .filter(|device| *device != self.me)
+            .filter(|device| self.seat.as_ref().is_none_or(|seat| seat.me != *device))
             .collect();
         keys.into_iter()
     }
@@ -736,7 +754,7 @@ impl Rooms {
             .filter(|(scope, _)| matches!(scope, Scope::Account { .. }))
             .flat_map(|(_, room)| room.members.iter())
             .flat_map(|member| member.devices.iter().map(|device| device.key))
-            .filter(|device| *device != self.me)
+            .filter(|device| self.seat.as_ref().is_none_or(|seat| seat.me != *device))
             .map(|device| {
                 let link = self
                     .links

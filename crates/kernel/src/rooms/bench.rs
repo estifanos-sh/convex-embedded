@@ -74,7 +74,7 @@ impl Bench {
             rule,
         };
         let moved = crate::broken::stepped(store, |step| {
-            rooms.stand((store, step), vec![seated], key, secret, false)
+            rooms.stand((store, step), vec![seated], Some((key, secret)), false)
         })?;
         Ok(Self {
             rooms,
@@ -157,8 +157,12 @@ impl Bench {
             rule,
         };
         let moved = crate::broken::stepped(store, |step| {
-            self.rooms
-                .stand((store, step), vec![seated], key, secret, self.connected)
+            self.rooms.stand(
+                (store, step),
+                vec![seated],
+                Some((key, secret)),
+                self.connected,
+            )
         })?;
         self.moved.join(moved);
         Ok(())
@@ -205,18 +209,18 @@ impl Bench {
         match approval {
             Approval::Approved(seated) => {
                 let moved = crate::broken::stepped(store, |step| {
-                    self.rooms
-                        .stand((store, step), vec![*seated], key, secret, self.connected)
+                    self.rooms.stand(
+                        (store, step),
+                        vec![*seated],
+                        Some((key, secret)),
+                        self.connected,
+                    )
                 })?;
                 self.moved.join(moved);
                 Ok(None)
             }
             Approval::Awaited { length, .. } => {
-                let moved = crate::broken::stepped(store, |step| {
-                    self.rooms
-                        .stand((store, step), Vec::new(), key, secret, self.connected)
-                })?;
-                self.moved.join(moved);
+                self.seatless(store, (key, secret))?;
                 Ok(Some(length))
             }
         }
@@ -228,12 +232,25 @@ impl Bench {
         store: &Arc<EmbeddedStore>,
         (key, secret): (&[u8; 32], &[u8; 32]),
     ) -> Result<Vec<(String, String)>, StorageError> {
+        self.seatless(store, (key, secret))?;
+        Ok(std::mem::take(&mut self.moved.rows))
+    }
+
+    fn seatless(
+        &mut self,
+        store: &Arc<EmbeddedStore>,
+        (key, secret): (&[u8; 32], &[u8; 32]),
+    ) -> Result<(), StorageError> {
         let moved = crate::broken::stepped(store, |step| {
-            self.rooms
-                .stand((store, step), Vec::new(), key, secret, self.connected)
+            self.rooms.stand(
+                (store, step),
+                Vec::new(),
+                Some((key, secret)),
+                self.connected,
+            )
         })?;
         self.moved.join(moved);
-        Ok(std::mem::take(&mut self.moved.rows))
+        Ok(())
     }
 
     /// docs/spec/sync/auth/partitions.yaml, Clear

@@ -1001,9 +1001,28 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                           ordinal: number;
                           revision: {
                             code?:
+                              | "EMBEDDED_CLOSED"
+                              | "EMBEDDED_OFFLINE"
+                              | "EMBEDDED_DEPENDENCY_FAILED"
+                              | "EMBEDDED_PROTOCOL_MISMATCH"
+                              | "EMBEDDED_STORAGE"
+                              | "EMBEDDED_COMMIT_INDETERMINATE"
+                              | "EMBEDDED_STORE_ENDED"
+                              | "EMBEDDED_STORE_INCOMPATIBLE"
+                              | "EMBEDDED_RUNTIME"
+                              | "EMBEDDED_REPLICATION"
+                              | "EMBEDDED_DESYNC"
+                              | "EMBEDDED_UNSUPPORTED"
+                              | "EMBEDDED_UNHELD"
+                              | "EMBEDDED_INVALID_ARGUMENT"
+                              | "EMBEDDED_INVARIANT"
+                              | "EMBEDDED_DEFINITION"
                               | "EMBEDDED_REJECTED"
                               | "EMBEDDED_INADMISSIBLE"
-                              | "EMBEDDED_REPLAY_RECLAIMED";
+                              | "EMBEDDED_REPLAY_RECLAIMED"
+                              | "EMBEDDED_PEER_REFUSED"
+                              | "EMBEDDED_SEALED"
+                              | "EMBEDDED_HOSTED_INDETERMINATE";
                             createdAt: number;
                             data?: any;
                             deleted: boolean;
@@ -1014,6 +1033,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                             revId: string;
                             rowId: string;
                             status: "active" | "retained";
+                            subject: "row";
                             table: string;
                             value?: any;
                           };
@@ -2122,6 +2142,61 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     rev: {
+      calls: FunctionReference<
+        "query",
+        "internal",
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<{
+            code?:
+              | "EMBEDDED_CLOSED"
+              | "EMBEDDED_OFFLINE"
+              | "EMBEDDED_DEPENDENCY_FAILED"
+              | "EMBEDDED_PROTOCOL_MISMATCH"
+              | "EMBEDDED_STORAGE"
+              | "EMBEDDED_COMMIT_INDETERMINATE"
+              | "EMBEDDED_STORE_ENDED"
+              | "EMBEDDED_STORE_INCOMPATIBLE"
+              | "EMBEDDED_RUNTIME"
+              | "EMBEDDED_REPLICATION"
+              | "EMBEDDED_DESYNC"
+              | "EMBEDDED_UNSUPPORTED"
+              | "EMBEDDED_UNHELD"
+              | "EMBEDDED_INVALID_ARGUMENT"
+              | "EMBEDDED_INVARIANT"
+              | "EMBEDDED_DEFINITION"
+              | "EMBEDDED_REJECTED"
+              | "EMBEDDED_INADMISSIBLE"
+              | "EMBEDDED_REPLAY_RECLAIMED"
+              | "EMBEDDED_PEER_REFUSED"
+              | "EMBEDDED_SEALED"
+              | "EMBEDDED_HOSTED_INDETERMINATE";
+            createdAt: number;
+            data?: any;
+            mutationId: string;
+            origin: "savepoint" | "rejected" | "displaced" | "delete";
+            parentRevId?: string;
+            path: string;
+            revId: string;
+            status: "active" | "retained";
+            subject: "call";
+          }>;
+          pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+          splitCursor?: string | null;
+        },
+        Name
+      >;
       create: FunctionReference<
         "mutation",
         "internal",
@@ -2136,9 +2211,28 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         {
           code?:
+            | "EMBEDDED_CLOSED"
+            | "EMBEDDED_OFFLINE"
+            | "EMBEDDED_DEPENDENCY_FAILED"
+            | "EMBEDDED_PROTOCOL_MISMATCH"
+            | "EMBEDDED_STORAGE"
+            | "EMBEDDED_COMMIT_INDETERMINATE"
+            | "EMBEDDED_STORE_ENDED"
+            | "EMBEDDED_STORE_INCOMPATIBLE"
+            | "EMBEDDED_RUNTIME"
+            | "EMBEDDED_REPLICATION"
+            | "EMBEDDED_DESYNC"
+            | "EMBEDDED_UNSUPPORTED"
+            | "EMBEDDED_UNHELD"
+            | "EMBEDDED_INVALID_ARGUMENT"
+            | "EMBEDDED_INVARIANT"
+            | "EMBEDDED_DEFINITION"
             | "EMBEDDED_REJECTED"
             | "EMBEDDED_INADMISSIBLE"
-            | "EMBEDDED_REPLAY_RECLAIMED";
+            | "EMBEDDED_REPLAY_RECLAIMED"
+            | "EMBEDDED_PEER_REFUSED"
+            | "EMBEDDED_SEALED"
+            | "EMBEDDED_HOSTED_INDETERMINATE";
           createdAt: number;
           data?: any;
           deleted: boolean;
@@ -2148,6 +2242,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           revId: string;
           rowId: string;
           status: "active" | "retained";
+          subject: "row";
           table: string;
           value?: any;
         },
@@ -2159,9 +2254,28 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { disclose?: boolean; revId: string; rowId: string; table: string },
         {
           code?:
+            | "EMBEDDED_CLOSED"
+            | "EMBEDDED_OFFLINE"
+            | "EMBEDDED_DEPENDENCY_FAILED"
+            | "EMBEDDED_PROTOCOL_MISMATCH"
+            | "EMBEDDED_STORAGE"
+            | "EMBEDDED_COMMIT_INDETERMINATE"
+            | "EMBEDDED_STORE_ENDED"
+            | "EMBEDDED_STORE_INCOMPATIBLE"
+            | "EMBEDDED_RUNTIME"
+            | "EMBEDDED_REPLICATION"
+            | "EMBEDDED_DESYNC"
+            | "EMBEDDED_UNSUPPORTED"
+            | "EMBEDDED_UNHELD"
+            | "EMBEDDED_INVALID_ARGUMENT"
+            | "EMBEDDED_INVARIANT"
+            | "EMBEDDED_DEFINITION"
             | "EMBEDDED_REJECTED"
             | "EMBEDDED_INADMISSIBLE"
-            | "EMBEDDED_REPLAY_RECLAIMED";
+            | "EMBEDDED_REPLAY_RECLAIMED"
+            | "EMBEDDED_PEER_REFUSED"
+            | "EMBEDDED_SEALED"
+            | "EMBEDDED_HOSTED_INDETERMINATE";
           createdAt: number;
           data?: any;
           deleted: boolean;
@@ -2172,6 +2286,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           row?: { fields: any; id: string };
           rowId: string;
           status: "active" | "retained";
+          subject: "row";
           table: string;
           value?: any;
         } | null,
@@ -2197,9 +2312,28 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           isDone: boolean;
           page: Array<{
             code?:
+              | "EMBEDDED_CLOSED"
+              | "EMBEDDED_OFFLINE"
+              | "EMBEDDED_DEPENDENCY_FAILED"
+              | "EMBEDDED_PROTOCOL_MISMATCH"
+              | "EMBEDDED_STORAGE"
+              | "EMBEDDED_COMMIT_INDETERMINATE"
+              | "EMBEDDED_STORE_ENDED"
+              | "EMBEDDED_STORE_INCOMPATIBLE"
+              | "EMBEDDED_RUNTIME"
+              | "EMBEDDED_REPLICATION"
+              | "EMBEDDED_DESYNC"
+              | "EMBEDDED_UNSUPPORTED"
+              | "EMBEDDED_UNHELD"
+              | "EMBEDDED_INVALID_ARGUMENT"
+              | "EMBEDDED_INVARIANT"
+              | "EMBEDDED_DEFINITION"
               | "EMBEDDED_REJECTED"
               | "EMBEDDED_INADMISSIBLE"
-              | "EMBEDDED_REPLAY_RECLAIMED";
+              | "EMBEDDED_REPLAY_RECLAIMED"
+              | "EMBEDDED_PEER_REFUSED"
+              | "EMBEDDED_SEALED"
+              | "EMBEDDED_HOSTED_INDETERMINATE";
             createdAt: number;
             data?: any;
             deleted: boolean;
@@ -2210,6 +2344,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             row?: { fields: any; id: string };
             rowId: string;
             status: "active" | "retained";
+            subject: "row";
             table: string;
             value?: any;
           }>;
@@ -2224,9 +2359,28 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { disclose?: boolean; rowIds: Array<string>; table: string },
         Array<{
           code?:
+            | "EMBEDDED_CLOSED"
+            | "EMBEDDED_OFFLINE"
+            | "EMBEDDED_DEPENDENCY_FAILED"
+            | "EMBEDDED_PROTOCOL_MISMATCH"
+            | "EMBEDDED_STORAGE"
+            | "EMBEDDED_COMMIT_INDETERMINATE"
+            | "EMBEDDED_STORE_ENDED"
+            | "EMBEDDED_STORE_INCOMPATIBLE"
+            | "EMBEDDED_RUNTIME"
+            | "EMBEDDED_REPLICATION"
+            | "EMBEDDED_DESYNC"
+            | "EMBEDDED_UNSUPPORTED"
+            | "EMBEDDED_UNHELD"
+            | "EMBEDDED_INVALID_ARGUMENT"
+            | "EMBEDDED_INVARIANT"
+            | "EMBEDDED_DEFINITION"
             | "EMBEDDED_REJECTED"
             | "EMBEDDED_INADMISSIBLE"
-            | "EMBEDDED_REPLAY_RECLAIMED";
+            | "EMBEDDED_REPLAY_RECLAIMED"
+            | "EMBEDDED_PEER_REFUSED"
+            | "EMBEDDED_SEALED"
+            | "EMBEDDED_HOSTED_INDETERMINATE";
           createdAt: number;
           data?: any;
           deleted: boolean;
@@ -2237,6 +2391,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           row?: { fields: any; id: string };
           rowId: string;
           status: "active" | "retained";
+          subject: "row";
           table: string;
           value?: any;
         } | null>,
@@ -2245,7 +2400,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       remove: FunctionReference<
         "mutation",
         "internal",
-        { revId: string; rowId: string; table: string },
+        {
+          of:
+            | { rowId: string; subject: "row"; table: string }
+            | { subject: "call" };
+          revId: string;
+        },
         null,
         Name
       >;
@@ -2255,9 +2415,28 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { revId: string; rowId: string; table: string },
         {
           code?:
+            | "EMBEDDED_CLOSED"
+            | "EMBEDDED_OFFLINE"
+            | "EMBEDDED_DEPENDENCY_FAILED"
+            | "EMBEDDED_PROTOCOL_MISMATCH"
+            | "EMBEDDED_STORAGE"
+            | "EMBEDDED_COMMIT_INDETERMINATE"
+            | "EMBEDDED_STORE_ENDED"
+            | "EMBEDDED_STORE_INCOMPATIBLE"
+            | "EMBEDDED_RUNTIME"
+            | "EMBEDDED_REPLICATION"
+            | "EMBEDDED_DESYNC"
+            | "EMBEDDED_UNSUPPORTED"
+            | "EMBEDDED_UNHELD"
+            | "EMBEDDED_INVALID_ARGUMENT"
+            | "EMBEDDED_INVARIANT"
+            | "EMBEDDED_DEFINITION"
             | "EMBEDDED_REJECTED"
             | "EMBEDDED_INADMISSIBLE"
-            | "EMBEDDED_REPLAY_RECLAIMED";
+            | "EMBEDDED_REPLAY_RECLAIMED"
+            | "EMBEDDED_PEER_REFUSED"
+            | "EMBEDDED_SEALED"
+            | "EMBEDDED_HOSTED_INDETERMINATE";
           createdAt: number;
           data?: any;
           deleted: boolean;
@@ -2267,6 +2446,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           revId: string;
           rowId: string;
           status: "active" | "retained";
+          subject: "row";
           table: string;
           value?: any;
         },
@@ -2287,9 +2467,28 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         {
           code?:
+            | "EMBEDDED_CLOSED"
+            | "EMBEDDED_OFFLINE"
+            | "EMBEDDED_DEPENDENCY_FAILED"
+            | "EMBEDDED_PROTOCOL_MISMATCH"
+            | "EMBEDDED_STORAGE"
+            | "EMBEDDED_COMMIT_INDETERMINATE"
+            | "EMBEDDED_STORE_ENDED"
+            | "EMBEDDED_STORE_INCOMPATIBLE"
+            | "EMBEDDED_RUNTIME"
+            | "EMBEDDED_REPLICATION"
+            | "EMBEDDED_DESYNC"
+            | "EMBEDDED_UNSUPPORTED"
+            | "EMBEDDED_UNHELD"
+            | "EMBEDDED_INVALID_ARGUMENT"
+            | "EMBEDDED_INVARIANT"
+            | "EMBEDDED_DEFINITION"
             | "EMBEDDED_REJECTED"
             | "EMBEDDED_INADMISSIBLE"
-            | "EMBEDDED_REPLAY_RECLAIMED";
+            | "EMBEDDED_REPLAY_RECLAIMED"
+            | "EMBEDDED_PEER_REFUSED"
+            | "EMBEDDED_SEALED"
+            | "EMBEDDED_HOSTED_INDETERMINATE";
           createdAt: number;
           data?: any;
           deleted: boolean;
@@ -2299,6 +2498,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           revId: string;
           rowId: string;
           status: "active" | "retained";
+          subject: "row";
           table: string;
           value?: any;
         },
@@ -2310,9 +2510,28 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { disclose?: boolean; scope: string; table: string },
         {
           code?:
+            | "EMBEDDED_CLOSED"
+            | "EMBEDDED_OFFLINE"
+            | "EMBEDDED_DEPENDENCY_FAILED"
+            | "EMBEDDED_PROTOCOL_MISMATCH"
+            | "EMBEDDED_STORAGE"
+            | "EMBEDDED_COMMIT_INDETERMINATE"
+            | "EMBEDDED_STORE_ENDED"
+            | "EMBEDDED_STORE_INCOMPATIBLE"
+            | "EMBEDDED_RUNTIME"
+            | "EMBEDDED_REPLICATION"
+            | "EMBEDDED_DESYNC"
+            | "EMBEDDED_UNSUPPORTED"
+            | "EMBEDDED_UNHELD"
+            | "EMBEDDED_INVALID_ARGUMENT"
+            | "EMBEDDED_INVARIANT"
+            | "EMBEDDED_DEFINITION"
             | "EMBEDDED_REJECTED"
             | "EMBEDDED_INADMISSIBLE"
-            | "EMBEDDED_REPLAY_RECLAIMED";
+            | "EMBEDDED_REPLAY_RECLAIMED"
+            | "EMBEDDED_PEER_REFUSED"
+            | "EMBEDDED_SEALED"
+            | "EMBEDDED_HOSTED_INDETERMINATE";
           createdAt: number;
           data?: any;
           deleted: boolean;
@@ -2323,6 +2542,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           row?: { fields: any; id: string };
           rowId: string;
           status: "active" | "retained";
+          subject: "row";
           table: string;
           value?: any;
         } | null,

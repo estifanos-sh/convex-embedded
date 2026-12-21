@@ -536,9 +536,7 @@ impl Peers {
         }
         // docs/spec/sync/peers.yaml, Room
         let Some((key, secret)) = held else {
-            let moved = self
-                .rooms
-                .stand((store, step), Vec::new(), &[0; 32], &[0; 32], online)?;
+            let moved = self.rooms.stand((store, step), Vec::new(), None, online)?;
             self.seated = at;
             return Ok(moved);
         };
@@ -548,7 +546,7 @@ impl Peers {
         }
         let moved = self
             .rooms
-            .stand((store, step), seated, &key, &secret, online)?;
+            .stand((store, step), seated, Some((&key, &secret)), online)?;
         self.seated = at;
         Ok(moved)
     }
