@@ -21,12 +21,16 @@ enum Numbered {
 }
 
 /// docs/spec/runtime/kernel.yaml, Mapped
+enum Args {
+    Given(Value),
+    Mapped(Value),
+}
+
+/// docs/spec/runtime/kernel.yaml, Mapped
 pub(crate) struct Asked {
     call: CallId,
     path: String,
-    args: Value,
-    /// docs/spec/runtime/kernel.yaml, Mapped
-    mapped: bool,
+    args: Args,
     /// docs/spec/runtime/kernel.yaml, Sessioned; docs/spec/storage/end.md, Corrupt
     request: Option<Numbered>,
     receipt: Option<(String, String)>,
@@ -47,9 +51,8 @@ impl Asked {
         Self {
             call,
             path,
-            args,
+            args: Args::Given(args),
             provider,
-            mapped: false,
             request: None,
             receipt: None,
             forward: None,
@@ -110,7 +113,9 @@ impl Asked {
     }
 
     pub(crate) const fn args(&self) -> &Value {
-        &self.args
+        match &self.args {
+            Args::Given(args) | Args::Mapped(args) => args,
+        }
     }
 
     pub(crate) fn request(&self) -> Option<u32> {
@@ -138,8 +143,7 @@ impl Asked {
     /// docs/spec/runtime/kernel.yaml, Mapped
     fn with(self, args: Value) -> Self {
         Self {
-            args,
-            mapped: true,
+            args: Args::Mapped(args),
             ..self
         }
     }
@@ -757,7 +761,7 @@ impl Core {
             let Some(asked) = self.map_args(asked, Parked::Action) else {
                 continue;
             };
-            let args = asked.args;
+            let (Args::Given(args) | Args::Mapped(args)) = asked.args;
             match (&mut self.client, deployed) {
                 (_, Deployed::None) => {
                     self.outbox
@@ -767,9 +771,13 @@ impl Core {
                     client.action(asked.call, asked.path, args, asked.provider);
                 }
                 (_, Deployed::Reachable) => {
-                    self.hosted
-                        .sessions
-                        .insert(asked.call, Asked { args, ..asked });
+                    self.hosted.sessions.insert(
+                        asked.call,
+                        Asked {
+                            args: Args::Mapped(args),
+                            ..asked
+                        },
+                    );
                 }
                 (_, Deployed::Unreachable) => {
                     self.outbox
@@ -1029,7 +1037,7 @@ impl Core {
                 self.hosted.mutations.push(asked);
                 continue;
             }
-            let asked = if asked.mapped {
+            let asked = if matches!(asked.args, Args::Mapped(_)) {
                 asked
             } else {
                 let Some(asked) = self.map_args(asked, Parked::Mutation) else {
@@ -1049,7 +1057,7 @@ impl Core {
             &mut self.broken,
             &mut self.budgets.hosted,
             &self.store,
-            &asked.args,
+            asked.args(),
         ) {
             Ok(Mapped::Ready(args)) => Some(asked.with(args)),
             Ok(Mapped::Queued(row)) => {
