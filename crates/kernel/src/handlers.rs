@@ -985,6 +985,7 @@ impl Handlers {
             .into());
         }
         ids::filed(store, &mut args).map_err(authored)?;
+        let mut forwarded = None;
         if let Some(walk) = &declared.walk {
             let query = call.kind == Kind::Query;
             let mut unmapped = None;
@@ -1009,9 +1010,6 @@ impl Handlers {
             };
             walk.rewrite(&mut args, &mut bind).map_err(authored)?;
             if let Some(tables) = unmapped {
-                let shown = format!(
-                    "mutation argument references a hosted {tables} id that is not disclosed locally"
-                );
                 // docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/mutations/online.yaml, Unheld
                 let sealed = declared
                     .sealed
@@ -1021,13 +1019,18 @@ impl Handlers {
                         .sealer
                         .keyless_arguments(store, &declared.sealed, &args)
                         .map_err(Refused::from)?;
-                return Err(Refused {
-                    fault: authored(StorageError::Unheld(shown)),
-                    unready: Some(if sealed {
-                        Unready::Unmapped(rows)
-                    } else {
-                        Unready::Unheld
-                    }),
+                let fault = authored(StorageError::Unheld(format!(
+                    "mutation argument references a hosted {tables} id that is not disclosed locally"
+                )));
+                if sealed {
+                    return Err(Refused {
+                        fault,
+                        unready: Some(Unready::Unmapped(rows)),
+                    });
+                }
+                forwarded = Some(Refused {
+                    fault,
+                    unready: Some(Unready::Unheld),
                 });
             }
         }
@@ -1063,6 +1066,8 @@ impl Handlers {
             .attach_all(store, cx.sealing, &attaching)
             .map_err(Refused::from)?;
         crate::sealer::Sealer::name_all(store, &naming).map_err(refused)?;
+        // docs/spec/mutations/online.yaml, Unheld; docs/spec/fields/sealed.yaml, Attached
+        forwarded.map_or(Ok(()), Err)?;
         let bytes = args.encode();
         Ok((args, bytes, marked))
     }
