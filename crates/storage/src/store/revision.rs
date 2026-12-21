@@ -117,15 +117,33 @@ impl<'a> Refused<'a> {
             "code".to_owned(),
             value::Value::String(self.rejection.code().to_owned()),
         );
-        let data = match self.rejection {
-            crate::types::Rejection::Inadmissible(refusal) => Some(value::Value::Object(
-                value::Object::from([("refusal", value::Value::String(refusal.code().to_owned()))]),
+    }
+
+    fn data(self) -> Option<std::borrow::Cow<'a, value::Value>> {
+        match self.rejection {
+            crate::types::Rejection::Inadmissible(refusal) => Some(std::borrow::Cow::Owned(
+                value::Value::Object(value::Object::from([(
+                    "refusal",
+                    value::Value::String(refusal.code().to_owned()),
+                )])),
             )),
-            _ => self.data.cloned(),
-        };
-        if let Some(data) = data {
-            row.insert("data".to_owned(), data);
+            _ => self.data.map(std::borrow::Cow::Borrowed),
         }
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Kept
+    fn listed(row: &Fields, data: Option<&value::Value>) -> Vec<u8> {
+        let fields = || {
+            let below = row.iter().take_while(|(name, _)| *name < "data");
+            let above = row.iter().skip_while(|(name, _)| *name < "data");
+            below.chain(data.map(|data| ("data", data))).chain(above)
+        };
+        let count = row.len() + usize::from(data.is_some());
+        let mut measured = value::Writer::measure();
+        value::Value::object(&mut measured, count, fields());
+        let mut out = value::Writer::with_capacity(measured.size());
+        value::Value::object(&mut out, count, fields());
+        out.finish()
     }
 }
 
@@ -172,6 +190,7 @@ impl Txn<'_> {
     ) -> Result<Option<CommitResult>, StorageError> {
         let def = self.store().def(REVISIONS)?;
         let mut doc_writes = Vec::with_capacity(retained.len());
+        let data = archive.refused.and_then(Refused::data);
         for revision in retained {
             let rev_id = revision.archived_rev_id.as_str();
             let row = self.rev_listing(archive, images, revision, rev_id, "rejected")?;
@@ -179,7 +198,7 @@ impl Txn<'_> {
             doc_writes.push(DocWrite::encoded(
                 &def,
                 &id,
-                std::borrow::Cow::Owned(value::Value::Object(row).encode()),
+                std::borrow::Cow::Owned(Refused::listed(&row, data.as_deref())),
                 now_ms,
             )?);
         }
