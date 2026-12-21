@@ -78,7 +78,9 @@ Inline:
     A replicated row carries, in its embedded field, its lineage and the lineage of each row each
     of its plain `v.id` fields names, written in the transaction that writes the row, so no row is
     read without them and a page sends them as the row's own fields, reading nothing more
-    (sync/pages.yaml, Stateless). A device's write fills them from the lineages it holds, reading
+    (sync/pages.yaml, Stateless); a device names each reference of a row the deployment sends it,
+    a page's or a push's answer sending it whole (sync/push.yaml, Answered), by the lineage the row
+    carries for it, so a row its own insert settles reads as the device wrote it. A device's write fills them from the lineages it holds, reading
     nothing; a replay and a hosted write resolve each distinct reference the write sets with one
     read of the row it names, in the writing transaction, and a write that changes a reference
     rewrites its lineage. A reference naming no row carries its id as written. A row no replicated

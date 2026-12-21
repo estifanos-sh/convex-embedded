@@ -121,7 +121,7 @@ impl PullChange {
 }
 
 /// docs/spec/fields/lineage.yaml, Inline
-fn referenced(row: &Shared, refs: value::Object) -> Option<Shared> {
+pub(crate) fn referenced(row: &Shared, refs: value::Object) -> Option<Shared> {
     let mut value = Value::decode(row.bytes()).ok()?;
     for (path, lineage) in refs {
         let Value::String(lineage) = lineage else {
