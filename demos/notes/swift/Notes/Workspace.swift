@@ -51,6 +51,8 @@ final class Workspace {
   let spaces: Pages<SpaceEntry>
   let pins: Pages<PageRow>
   let recent: Pages<Visit>
+  /// The calls the deployment refused once no caller was left to hear them (`rev:unsaved`).
+  let unsaved: Pages<UnsavedCall>
   let keys: Live<KeysState>
   let devices: Live<[DeviceRow]>
   /// The page, trash or settings the wide layout's detail shows.
@@ -94,6 +96,7 @@ final class Workspace {
     spaces = Pages(client, "spaces:list", numItems: Lists.page)
     pins = Pages(client, "local/pins:pinned", numItems: Lists.page)
     recent = Pages(client, "local/recent:list", numItems: 8)
+    unsaved = Pages(client, "rev:unsaved", numItems: Lists.page)
     keys = Live(client, "_embedded/keys:state")
     devices = Live(client, "_embedded/keys:devices")
     let pins = self.pins
@@ -217,6 +220,11 @@ final class Workspace {
     }
   }
 
+  /// Removes a call `unsaved` lists, once its person has read it (`rev:dismiss`).
+  func dismiss(_ call: UnsavedCall) async {
+    await run("rev:dismiss", ["revId": call.revId])
+  }
+
   func trash(_ page: PageID) async {
     path.removeAll { if case .page(page, _) = $0 { true } else { false } }
     await run("pages:trash", ["id": page])
@@ -320,6 +328,7 @@ final class Workspace {
     spaces.reopen()
     pins.reopen()
     recent.reopen()
+    unsaved.reopen()
     keys.reopen()
     devices.reopen()
     for read in named.values { read.reopen() }
@@ -336,6 +345,7 @@ final class Workspace {
     named = [:]
     pins.close()
     recent.close()
+    unsaved.close()
     for read in newest.values { read.close() }
     newest = [:]
     keys.close()

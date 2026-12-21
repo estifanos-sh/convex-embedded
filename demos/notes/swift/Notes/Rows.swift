@@ -225,6 +225,39 @@ struct Revision: Decodable, Equatable, Identifiable, Hashable {
   func hash(into hasher: inout Hasher) { hasher.combine(revId) }
 }
 
+/// A call this device made that the deployment refused once no caller was left to hear it, as
+/// `rev:unsaved` pages it (docs/spec/mutations/revisions.yaml, Called).
+struct UnsavedCall: Decodable, Equatable, Identifiable {
+  let revId: String
+  let path: String
+  @ConvexFloat var createdAt: Double
+  let code: String?
+  let data: JSON?
+
+  var id: String { revId }
+
+  /// The handler's own code its error carried, else the refusal's (demos/notes/lib/refused.ts, called).
+  private var named: String? { data?["failure"]?["data"]?["code"]?.shown ?? code }
+
+  /// Why the deployment refused the call, in one plain sentence.
+  var why: String { Revision.explain(named) }
+
+  /// The code the call shows under Details, where `Sentences.refused` has no sentence for it.
+  var unexplained: String? {
+    named.flatMap { Sentences.refused[$0] } == nil ? (named ?? "No code") : nil
+  }
+
+  /// The call's line, named from its own arguments (demos/notes/lib/refused.ts, unsavedTitle).
+  var title: String {
+    let module = path.split(separator: ":").first.map(String.init) ?? ""
+    let what = Sentences.called[path] ?? Sentences.called[module] ?? Sentences.calledOther
+    if case .string(let title)? = data?["args"]?["title"], !title.isEmpty {
+      return "Your \(what) “\(title)” wasn’t saved"
+    }
+    return "Your \(what) wasn’t saved"
+  }
+}
+
 /// This device's keys as `_embedded/keys:state` answers them. It holds the codes: never log it.
 struct KeysState: Decodable, Equatable {
   enum Kind: String, Decodable { case locked, unlocked }

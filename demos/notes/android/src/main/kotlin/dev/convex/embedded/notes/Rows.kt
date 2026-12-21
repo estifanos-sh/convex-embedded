@@ -326,6 +326,36 @@ data class Revision(
     }
 }
 
+/**
+ * A call this device made that the deployment refused once no caller was left to hear it, as
+ * `rev:unsaved` pages it (docs/spec/mutations/revisions.yaml, Called).
+ */
+@Serializable
+data class UnsavedCall(
+    val revId: RevisionId,
+    val path: String,
+    val createdAt: Float64,
+    val code: String? = null,
+    val data: JsonElement? = null,
+) {
+    /** The handler's own code its error carried, else the refusal's (demos/notes/lib/refused.ts, called). */
+    private val named: String?
+        get() = ((data as? JsonObject)?.get("failure") as? JsonObject)?.get("data").stringField("code") ?: code
+
+    /** Why the deployment refused the call, in one plain sentence. */
+    fun reason(): String = named?.let(Sentences.refused::get) ?: Sentences.REFUSED_OTHER
+
+    /** The code the call shows under Details, where `Sentences.refused` has no sentence for it. */
+    fun unexplained(): String? = if (named?.let(Sentences.refused::get) == null) named ?: "No code" else null
+
+    /** The call's line, named from its own arguments (demos/notes/lib/refused.ts, unsavedTitle). */
+    fun title(): String {
+        val what = Sentences.called[path] ?: Sentences.called[path.substringBefore(":")] ?: Sentences.CALLED_OTHER
+        val title = (data as? JsonObject)?.get("args").stringField("title")
+        return if (title.isNullOrEmpty()) "Your $what wasn’t saved" else "Your $what “$title” wasn’t saved"
+    }
+}
+
 @Serializable
 data class SavedBlock(
     val block: BlockId,

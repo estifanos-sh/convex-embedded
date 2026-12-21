@@ -1,7 +1,14 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { FAILED, REFUSED, REFUSED_OTHER, UNSAID } from "../demos/notes/lib/sentences.ts";
+import {
+  CALLED,
+  CALLED_OTHER,
+  FAILED,
+  REFUSED,
+  REFUSED_OTHER,
+  UNSAID,
+} from "../demos/notes/lib/sentences.ts";
 import { PAGE } from "../demos/notes/lib/workspace.ts";
 import { HEADER } from "./contract/contract.ts";
 
@@ -46,6 +53,10 @@ ${swiftLines(FAILED)}
   static let refused: [String: String] = [
 ${swiftLines(REFUSED)}
   ]
+  static let calledOther = ${quoted(CALLED_OTHER)}
+  static let called: [String: String] = [
+${swiftLines(CALLED)}
+  ]
 }
 `;
     const kotlin = `${HEADER}
@@ -60,6 +71,10 @@ ${kotlinLines(FAILED)}
     const val REFUSED_OTHER = ${quoted(REFUSED_OTHER)}
     val refused: Map<String, String> = mapOf(
 ${kotlinLines(REFUSED)}
+    )
+    const val CALLED_OTHER = ${quoted(CALLED_OTHER)}
+    val called: Map<String, String> = mapOf(
+${kotlinLines(CALLED)}
     )
 }
 `;

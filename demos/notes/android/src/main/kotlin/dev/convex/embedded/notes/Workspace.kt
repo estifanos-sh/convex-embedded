@@ -107,6 +107,8 @@ class Workspace(
     val spaces = client.pages<SpaceEntry>(scope, "spaces:list", numItems = Lists.PAGE) { it.space.id.raw }
     val pins = client.pages<PageRow>(scope, "local/pins:pinned", numItems = Lists.PAGE) { it.id.raw }
     val recent = client.pages<Visit>(scope, "local/recent:list", numItems = 8.0) { it.page.id.raw }
+    /** The calls the deployment refused once no caller was left to hear them (`rev:unsaved`). */
+    val unsaved = client.pages<UnsavedCall>(scope, "rev:unsaved", numItems = Lists.PAGE) { it.revId.raw }
     val keys = client.live<KeysState>(scope, "_embedded/keys:state")
     val devices = client.live<List<DeviceRow>>(scope, "_embedded/keys:devices")
 
@@ -373,6 +375,9 @@ class Workspace(
 
     suspend fun restore(page: PageId) = run("pages:restore", mapOf("id" to page.raw))
 
+    /** Removes a call [unsaved] lists, once its person has read it (`rev:dismiss`). */
+    suspend fun dismiss(call: UnsavedCall) = run("rev:dismiss", mapOf("revId" to call.revId.raw))
+
     suspend fun purge(page: PageId) = run("pages:purge", mapOf("id" to page.raw))
 
     suspend fun move(row: TreeRow, step: TreeRow.Step) {
@@ -410,6 +415,7 @@ class Workspace(
         spaces.close()
         pins.close()
         recent.close()
+        unsaved.close()
         keys.close()
         devices.close()
         models.values.forEach { it.close() }

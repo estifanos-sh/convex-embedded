@@ -174,3 +174,10 @@ export const unsaved = replicated.query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, { paginationOpts }) => await revisions.calls.list(ctx, paginationOpts),
 });
+
+/** Removes one of {@link unsaved}'s calls, once its person has read it. */
+export const dismiss = replicated.mutation({
+  args: { revId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { revId }) => await revisions.calls.remove(ctx, revId),
+});

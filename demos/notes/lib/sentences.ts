@@ -34,6 +34,25 @@ export const FAILED: Readonly<Record<string, string>> = {
     "This app and its server are on different versions. Update the app to keep saving.",
 };
 
+/**
+ * What a call the deployment refused was, by its path or else its module, as "Your <it> wasn’t
+ * saved" names it; `CALLED_OTHER` where neither has an entry.
+ */
+export const CALLED: Readonly<Record<string, string>> = {
+  "pages:create": "new page",
+  pages: "page change",
+  blocks: "edit",
+  comments: "comment",
+  files: "file",
+  invites: "invite",
+  members: "change to who’s in a space",
+  spaces: "change to a space",
+  rev: "change to a page’s history",
+};
+
+/** What a refused call was where `CALLED` names neither its path nor its module. */
+export const CALLED_OTHER = "change";
+
 /** Why the deployment refused a write whose code no entry of `REFUSED` names. */
 export const REFUSED_OTHER = "The server didn’t accept it.";
 

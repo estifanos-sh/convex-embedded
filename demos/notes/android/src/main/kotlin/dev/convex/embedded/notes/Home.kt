@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -114,6 +115,7 @@ fun HomeScreen(workspace: Workspace) {
     val spacesState by workspace.spaces.state.collectAsStateWithLifecycle()
     val pinsState by workspace.pins.state.collectAsStateWithLifecycle()
     val recentState by workspace.recent.state.collectAsStateWithLifecycle()
+    val unsavedState by workspace.unsaved.state.collectAsStateWithLifecycle()
     val refusal by workspace.refusal.collectAsStateWithLifecycle()
 
     val locked = keysState.valueOrNull?.locked == true
@@ -286,6 +288,21 @@ fun HomeScreen(workspace: Workspace) {
                         action = "Review" to { workspace.page(current.page, current.space)?.review(current.revision) },
                     )
                 }
+            }
+            // The calls the deployment refused once no caller was left to hear them, each until
+            // Dismiss removes it; nothing shows until the list's first page lands.
+            val unsaved = unsavedState.items
+            if (unsaved.isNotEmpty()) {
+                item(key = "unsaved-header") { SectionLabel("Not saved") }
+                items(unsaved, key = { "unsaved-${it.revId.raw}" }) { call ->
+                    NoticeCard(
+                        title = call.title(),
+                        line = call.reason(),
+                        code = call.unexplained(),
+                        action = "Dismiss" to { scope.launch { workspace.dismiss(call) } },
+                    )
+                }
+                item(key = "unsaved-more") { MoreRow("More", workspace.unsaved, cardItemColors()) }
             }
             homeSpacesSection(workspace, spacesState, card is SyncCard.Outdated, locked)
             val pins = pinsState.items.filter { it.trashedAt == null }

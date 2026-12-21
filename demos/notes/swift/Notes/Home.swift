@@ -65,6 +65,7 @@ struct HomeScreen: View {
   private var list: some View {
     List {
       notices
+      unsaved
       Section { spaces }
       Favorites(workspace: workspace)
       Recent(workspace: workspace)
@@ -90,6 +91,24 @@ struct HomeScreen: View {
         if let failure {
           FailureRow(failure: failure) { workspace.failure = nil }
         }
+      }
+    }
+  }
+
+  /// The calls the deployment refused once no caller was left to hear them, each until Dismiss
+  /// removes it; nothing shows until the list's first page lands, and it grows a page at a time.
+  @ViewBuilder private var unsaved: some View {
+    if !workspace.unsaved.results.isEmpty {
+      Section("Not saved") {
+        ForEach(workspace.unsaved.results) { call in
+          HStack(alignment: .top, spacing: Theme.spaceSm) {
+            Notice(title: call.title, detail: call.why, unread: true, code: call.unexplained)
+            Button("Dismiss") { Task { await workspace.dismiss(call) } }
+              .buttonStyle(Quiet())
+              .fixedSize()
+          }
+        }
+        Further(workspace.unsaved)
       }
     }
   }

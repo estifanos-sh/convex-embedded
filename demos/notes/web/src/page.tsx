@@ -79,7 +79,16 @@ import { Comments } from "./comments";
 // parent in the same flush as its own update drops that update.
 import EditorPane, { type EditorPaneHandle } from "./editor-pane";
 import { History as HistoryPanel } from "./history";
-import { RECENT, refusal, refusedLine, refusedTitle, unexplained } from "../../lib/refused";
+import {
+  RECENT,
+  called,
+  refusal,
+  refusedLine,
+  refusedTitle,
+  unexplained,
+  unsavedTitle,
+  why,
+} from "../../lib/refused";
 import { AddNotice, AddSheet, useLock } from "./keys";
 import { client, clock, router } from "./lib/client";
 import { useSignal } from "./lib/signal";
@@ -875,6 +884,9 @@ function Start(): ReactElement {
     return <FirstSpace onMore={shell.newSpace} />;
   return (
     <>
+      <Region>
+        <NotSaved />
+      </Region>
       <div className="flex flex-col empty:hidden">
         {recent.results.map(({ page }) => (
           <Region key={page._id}>
@@ -931,6 +943,55 @@ function Start(): ReactElement {
         <More status={listed.status} onMore={() => listed.loadMore(PAGE)} />
       </Section>
     </>
+  );
+}
+
+/**
+ * The calls the deployment refused once no caller was left to hear them (`rev:unsaved`): first on
+ * Home, each saying what it was and why, until Dismiss removes it. Nothing shows until the list's
+ * first page lands, and it grows a page at a time.
+ */
+function NotSaved(): ReactElement | null {
+  const shell = useShell();
+  const dismiss = useMutation(api.rev.dismiss);
+  const unsaved = usePaginatedQuery(api.rev.unsaved, {}, { initialNumItems: PAGE });
+  const now = useSignal(clock.now);
+  if (unsaved.results.length === 0) return null;
+  return (
+    <Section label="Not saved">
+      {unsaved.results.map((call) => {
+        const refused = called(call);
+        const code = unexplained(refused);
+        return (
+          <div key={call.revId}>
+            <div className="flex items-center gap-1">
+              <div className="min-w-0 flex-1">
+                <Line
+                  glyph={TriangleAlert}
+                  tone="refused"
+                  title={unsavedTitle(call)}
+                  sub={why(refused)}
+                  at={{ at: call.createdAt, now }}
+                />
+              </div>
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => dismiss({ revId: call.revId }).catch(shell.report)}
+              >
+                Dismiss
+              </Button>
+            </div>
+            {code === undefined ? null : (
+              <div className="px-8 pb-1">
+                <Details code={code} />
+              </div>
+            )}
+          </div>
+        );
+      })}
+      <More status={unsaved.status} onMore={() => unsaved.loadMore(PAGE)} />
+    </Section>
   );
 }
 
