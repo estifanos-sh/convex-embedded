@@ -355,7 +355,7 @@ impl Next {
     reason = "a due time is milliseconds since the epoch, far below 2^53"
 )]
 const fn precise(due: i64) -> Wall {
-    Wall(due as f64)
+    Wall::new(due as f64)
 }
 
 fn settle(

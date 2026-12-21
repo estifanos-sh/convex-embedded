@@ -623,7 +623,7 @@ impl Core {
 /// docs/spec/runtime/kernel.yaml, Woken
 fn scheduled(at: Mono) -> Wake {
     Wake {
-        at: at.0,
+        at: at.ms(),
         cause: Cause::Scheduled,
     }
 }

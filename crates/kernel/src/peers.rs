@@ -138,7 +138,7 @@ impl Peers {
                 clippy::cast_precision_loss,
                 reason = "a wait of at most Clocks::LONGEST_MS milliseconds"
             )]
-            at: Mono(now.mono_ms() + self.listens.wait(draw).as_millis() as f64),
+            at: Mono::new(now.mono_ms() + self.listens.wait(draw).as_millis() as f64),
         };
         if open {
             self.rooms.reach();
@@ -431,7 +431,7 @@ impl Peers {
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
         let listen = slot.listed().is_some();
-        if matches!(self.endpoint, Endpoint::Failed { at, .. } if at.0 <= now.mono_ms()) {
+        if matches!(self.endpoint, Endpoint::Failed { at, .. } if at.ms() <= now.mono_ms()) {
             self.endpoint = Endpoint::Closed;
         }
         let stands = match &self.endpoint {

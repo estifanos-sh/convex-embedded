@@ -862,7 +862,7 @@ impl Handlers {
 
     /// docs/spec/runtime/kernel.yaml, Woken
     pub(crate) fn wake(&self) -> Option<Wall> {
-        self.sleeping.wake().map(Wall)
+        self.sleeping.wake().map(Wall::new)
     }
 
     /// docs/spec/runtime/kernel.yaml, Trimmed

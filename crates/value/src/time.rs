@@ -61,9 +61,21 @@ impl Time {
 
 /// docs/spec/runtime/kernel.yaml, Woken
 #[derive(Clone, Copy, Debug)]
-pub struct Mono(pub f64);
+pub struct Mono(f64);
 
 impl Mono {
+    /// docs/spec/runtime/kernel.yaml, Woken
+    #[must_use]
+    pub const fn new(ms: f64) -> Self {
+        Self(ms)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Woken
+    #[must_use]
+    pub const fn ms(self) -> f64 {
+        self.0
+    }
+
     /// docs/spec/runtime/kernel.yaml, Woken
     #[must_use]
     pub fn min(self, other: Self) -> Self {
@@ -73,9 +85,15 @@ impl Mono {
 
 /// docs/spec/runtime/kernel.yaml, Woken
 #[derive(Clone, Copy, Debug)]
-pub struct Wall(pub f64);
+pub struct Wall(f64);
 
 impl Wall {
+    /// docs/spec/runtime/kernel.yaml, Woken
+    #[must_use]
+    pub const fn new(ms: f64) -> Self {
+        Self(ms)
+    }
+
     /// docs/spec/runtime/kernel.yaml, Woken
     #[must_use]
     pub fn on(self, now: Time) -> Mono {
