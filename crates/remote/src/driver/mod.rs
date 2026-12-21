@@ -1371,7 +1371,7 @@ impl RemoteDriver {
     fn unreachable(&mut self) {
         if !matches!(
             self.session.link,
-            session::Link::Down(session::Down::Failed | session::Down::Unreachable)
+            session::Link::Down(session::Down::Failed(_) | session::Down::Unreachable)
         ) {
             return;
         }
@@ -2516,16 +2516,12 @@ impl RemoteDriver {
     /// docs/spec/sync/remote.yaml, Retried
     fn waits(&mut self) {
         let session = self.session.retrying();
-        let retrying = session
+        let retrying = session.is_some()
             || self.attach.waiting()
             || self.uploads.retrying()
             || self.downloads.retrying();
         if retrying {
-            let close = if session {
-                self.session.close
-            } else {
-                Close::Unknown
-            };
+            let close = session.unwrap_or(Close::Unknown);
             let session = &mut self.session;
             session
                 .ops

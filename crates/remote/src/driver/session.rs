@@ -132,8 +132,8 @@ fn parse_deployment(answer: &Value) -> RemoteResult<Value> {
 pub(crate) enum Down {
     /// docs/spec/sync/remote.yaml, Linked
     Idle,
-    /// docs/spec/sync/remote.yaml, Linked
-    Failed,
+    /// docs/spec/sync/remote.yaml, Linked, Clocked
+    Failed(Close),
     /// docs/spec/sync/remote.yaml, Linked
     Unreachable,
 }
@@ -354,8 +354,6 @@ pub(crate) struct Session {
     numbered: SessionRequestSeqNumber,
     /// docs/spec/sync/remote.yaml, Numbered
     pub(crate) untaken: BTreeMap<SessionRequestSeqNumber, (String, String)>,
-    /// docs/spec/sync/remote.yaml, Clocked
-    pub close: Close,
     pub silence: Silence,
     pub last_close_reason: String,
     /// docs/spec/sync/push.yaml, Lost
@@ -402,7 +400,6 @@ impl Session {
             id: SessionId::new(Uuid::from_bytes(id)),
             numbered,
             untaken: BTreeMap::new(),
-            close: Close::Unknown,
             silence: Silence::Off,
             last_close_reason: "InitialConnect".to_owned(),
             lost: None,
@@ -476,8 +473,11 @@ impl Session {
     }
 
     /// docs/spec/sync/remote.yaml, Retried
-    pub(crate) const fn retrying(&self) -> bool {
-        matches!(self.link, Link::Down(Down::Failed))
+    pub(crate) const fn retrying(&self) -> Option<Close> {
+        match self.link {
+            Link::Down(Down::Failed(close)) => Some(close),
+            _ => None,
+        }
     }
 
     /// docs/spec/sync/remote.yaml, Linked
@@ -490,7 +490,7 @@ impl Session {
 
     /// docs/spec/sync/remote.yaml, Tokens; docs/spec/sync/driver.yaml, Dial
     pub(crate) fn reopen(&mut self) -> RemoteResult<()> {
-        if self.link == Link::Down(Down::Failed) {
+        if matches!(self.link, Link::Down(Down::Failed(_))) {
             self.begin(Dial::Renewal)?;
         }
         Ok(())
@@ -710,11 +710,10 @@ impl Session {
             Some(before) => before.saturating_add(1),
             None => self.drops.saturating_add(1),
         };
-        self.close = close;
         self.silence.off();
         self.decoder.reset();
         self.link = Link::Down(if self.ops.reconnect.online() {
-            Down::Failed
+            Down::Failed(close)
         } else {
             Down::Unreachable
         });
@@ -733,7 +732,7 @@ impl Session {
         self.base.leave();
         if matches!(self.link, Link::Open { .. } | Link::Dialed { .. }) {
             self.restart("Resent".to_owned(), Close::Client, End::Closed);
-            if self.link == Link::Down(Down::Failed) {
+            if matches!(self.link, Link::Down(Down::Failed(_))) {
                 self.begin(Dial::Fresh)?;
             }
         }
@@ -749,7 +748,7 @@ impl Session {
 
     /// docs/spec/sync/remote.yaml, Retried
     pub(crate) fn retry(&mut self) -> RemoteResult<()> {
-        if self.link == Link::Down(Down::Failed) {
+        if matches!(self.link, Link::Down(Down::Failed(_))) {
             self.begin(Dial::Fresh)?;
         }
         Ok(())
@@ -759,8 +758,8 @@ impl Session {
     pub(crate) fn network(&mut self, up: bool) -> RemoteResult<()> {
         self.ops.reconnect.network(up);
         match (up, self.link) {
-            (true, Link::Down(Down::Failed | Down::Unreachable)) => self.begin(Dial::Fresh)?,
-            (false, Link::Down(Down::Failed)) => self.link = Link::Down(Down::Unreachable),
+            (true, Link::Down(Down::Failed(_) | Down::Unreachable)) => self.begin(Dial::Fresh)?,
+            (false, Link::Down(Down::Failed(_))) => self.link = Link::Down(Down::Unreachable),
             (false, Link::Open { .. } | Link::Dialed { .. } | Link::Token { .. }) => {
                 self.restart("offline".to_owned(), Close::Unknown, End::Offline);
             }
