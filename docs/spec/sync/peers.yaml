@@ -1369,9 +1369,11 @@ Homes:
   rule: >-
     A member reaches a room's co-members of other principals by their home relays, which only the
     directory names: while its endpoint is open, a device asks the deployment, through
-    `embedded:pull` kind `homes`, for each room it holds, naming the audience's keyring root and the
-    keys of the member devices the room's verified logs name less its own, and the subscription's
-    every answer rewrites that room's entries in the book whole. The component answers a caller the
+    `embedded:pull` kind `homes`, for each room it holds with another account in it, naming the
+    audience's keyring root and the keys of the devices the room's verified logs name of its other
+    accounts, and the subscription's every answer rewrites that room's entries in the book whole. Its
+    own account's devices are its own principal's rows (Members), so its account gaining a device
+    asks no room again, and a room of its account alone asks nothing. The component answers a caller the
     audience's log names a member (refusing any other as it refuses a log read), and of the keys
     named, only those whose directory row lists them and whose joined seat is in an account log the
     audience names a member: each key's home relay, or none where its row names none. A key costs

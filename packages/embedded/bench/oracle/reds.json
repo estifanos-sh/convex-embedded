@@ -3096,5 +3096,47 @@
     ],
     "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
     "cause": "an approved second device that loaded no row of the room makes a page in it offline: pages:create's title is sealed to a space whose hosted id its store maps to no row, which waits on a lookup only a session asks, so the call refuses EMBEDDED_UNHELD at once, committing nothing (docs/spec/fields/sealed.yaml, Looked, Unkeyed); the oracle admitted that refusal on a stopped host alone, not on a device out of reach"
+  },
+  {
+    "side": "scale",
+    "harness": "enterprise scale",
+    "gate": "spaces cold: spaces:list first answer runsPerOp",
+    "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "the first answer opens its page's sealed names, and each space on the page costs its keyring's find, wrap, entries, senders and recipients reads, about 6 runs and 37 documents a space; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so the page costs 71 runs and 407 documents at 10 and 400 and 2,339 at 1,000, flat a space and no larger past 64 spaces (the homes subscriptions an account gaining a device re-asked for every room, 607 pulls at 1,000, are gone: docs/spec/sync/peers.yaml, Homes)"
+  },
+  {
+    "side": "scale",
+    "harness": "enterprise scale",
+    "gate": "spaces cold: spaces:list first answer docsReadPerOp",
+    "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "the first answer opens its page's sealed names, and each space on the page costs its keyring's find, wrap, entries, senders and recipients reads, about 6 runs and 37 documents a space; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so the page costs 71 runs and 407 documents at 10 and 400 and 2,339 at 1,000, flat a space and no larger past 64 spaces (the homes subscriptions an account gaining a device re-asked for every room, 607 pulls at 1,000, are gone: docs/spec/sync/peers.yaml, Homes)"
+  },
+  {
+    "side": "scale",
+    "harness": "enterprise scale",
+    "gate": "spaces cold: spaces:list first answer docsWrittenPerOp",
+    "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "the first answer opens its page's sealed names, and each space on the page costs its keyring's find, wrap, entries, senders and recipients reads, about 6 runs and 37 documents a space; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so the page costs 71 runs and 407 documents at 10 and 400 and 2,339 at 1,000, flat a space and no larger past 64 spaces (the homes subscriptions an account gaining a device re-asked for every room, 607 pulls at 1,000, are gone: docs/spec/sync/peers.yaml, Homes)"
+  },
+  {
+    "side": "scale",
+    "harness": "enterprise scale",
+    "gate": "spaces cold: spaces:list first answer bytesReadPerOp",
+    "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "the first answer opens its page's sealed names, and each space on the page costs its keyring's find, wrap, entries, senders and recipients reads, about 6 runs and 37 documents a space; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so the page costs 71 runs and 407 documents at 10 and 400 and 2,339 at 1,000, flat a space and no larger past 64 spaces (the homes subscriptions an account gaining a device re-asked for every room, 607 pulls at 1,000, are gone: docs/spec/sync/peers.yaml, Homes)"
+  },
+  {
+    "side": "scale",
+    "harness": "enterprise scale",
+    "gate": "spaces warm reopen: spaces:list first answer docsReadPerOp",
+    "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "the reopened first answer reads its page again, 10 spaces at N=10 and 64 (PAGE) at 1,000 (spaces:list's handler reads 57 and 165 ranges), so its documents (75 and 261) and bytes (25.8k and 114k) grow with the page's rows, not past a full page"
+  },
+  {
+    "side": "scale",
+    "harness": "enterprise scale",
+    "gate": "spaces warm reopen: spaces:list first answer bytesReadPerOp",
+    "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "the reopened first answer reads its page again, 10 spaces at N=10 and 64 (PAGE) at 1,000 (spaces:list's handler reads 57 and 165 ranges), so its documents (75 and 261) and bytes (25.8k and 114k) grow with the page's rows, not past a full page"
   }
 ]

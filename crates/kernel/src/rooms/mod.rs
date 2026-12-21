@@ -585,11 +585,12 @@ impl Rooms {
             .iter()
             .filter(|(scope, _)| matches!(scope, Scope::Audience { .. }))
             .filter_map(|(_, room)| {
+                let own = me.and_then(|me| room.holder(&me)).map(|member| member.root);
                 let mut keys: Vec<[u8; 32]> = room
                     .members
                     .iter()
+                    .filter(|member| Some(member.root) != own)
                     .flat_map(|member| member.devices.iter().map(|device| device.key))
-                    .filter(|device| Some(*device) != me)
                     .collect();
                 keys.sort_unstable();
                 keys.dedup();
