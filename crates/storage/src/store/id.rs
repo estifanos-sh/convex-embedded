@@ -328,6 +328,27 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// docs/spec/storage/ids.md, First, Reached, Bound
+    pub(super) fn id_wired<'r>(
+        &self,
+        table: &str,
+        row: &'r str,
+    ) -> Result<std::borrow::Cow<'r, str>, StorageError> {
+        let Some(id @ value::RowId::Minted { .. }) = value::RowId::decode(row) else {
+            return Ok(std::borrow::Cow::Borrowed(row));
+        };
+        Ok(match self.id_resolve(table, id)? {
+            Locus::Hosted(hosted)
+            | Locus::Minted {
+                hosted: Some(hosted),
+                ..
+            } => std::borrow::Cow::Owned(hosted),
+            Locus::Minted { hosted: None, .. } | Locus::Unbound(_) => {
+                std::borrow::Cow::Borrowed(row)
+            }
+        })
+    }
+
     /// docs/spec/storage/ids.md, Absent
     pub(super) fn id_resolve<'a>(
         &self,

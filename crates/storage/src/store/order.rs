@@ -235,21 +235,8 @@ impl Facts<'_, '_> {
     /// docs/spec/storage/ids.md, First, Settled
     #[must_use]
     pub fn wired<'r>(&self, table: &str, row: &'r str) -> Cow<'r, str> {
-        let Some(id @ value::RowId::Minted { .. }) = value::RowId::decode(row) else {
-            return Cow::Borrowed(row);
-        };
-        match self.held(self.txn.id_resolve(table, id)) {
-            Some(
-                crate::Locus::Hosted(hosted)
-                | crate::Locus::Minted {
-                    hosted: Some(hosted),
-                    ..
-                },
-            ) => Cow::Owned(hosted),
-            Some(crate::Locus::Minted { hosted: None, .. } | crate::Locus::Unbound(_)) | None => {
-                Cow::Borrowed(row)
-            }
-        }
+        self.held(self.txn.id_wired(table, row))
+            .unwrap_or(Cow::Borrowed(row))
     }
 
     #[must_use]
@@ -421,20 +408,7 @@ impl Stood {
         let Some(image) = txn.doc_image(table, id)? else {
             return Ok(());
         };
-        // docs/spec/storage/ids.md, First
-        let wired = match value::RowId::decode(id) {
-            Some(minted @ value::RowId::Minted { .. }) => match txn.id_resolve(table, minted)? {
-                crate::Locus::Hosted(hosted)
-                | crate::Locus::Minted {
-                    hosted: Some(hosted),
-                    ..
-                } => hosted,
-                crate::Locus::Minted { hosted: None, .. } | crate::Locus::Unbound(_) => {
-                    id.to_owned()
-                }
-            },
-            _ => id.to_owned(),
-        };
+        let wired = txn.id_wired(table, id)?.into_owned();
         let rows = if deleted {
             &mut self.deleted
         } else {
@@ -603,18 +577,9 @@ impl<'e, 't> Event<'e, 't> {
         let Some(mut push) = self.txn.queued_push(mutation_id)? else {
             return Ok(None);
         };
-        // docs/spec/storage/ids.md, First
         let hosted = |table: &str, id: &mut String| -> Result<(), StorageError> {
-            if value::Minted::decode(id).is_none() {
-                return Ok(());
-            }
-            if let Some(hosted) = self
-                .txn
-                .id_read(table, id)?
-                .and_then(|mapping| mapping.convex_id().map(str::to_owned))
-            {
-                *id = hosted;
-            }
+            let wired = self.txn.id_wired(table, id)?.into_owned();
+            *id = wired;
             Ok(())
         };
         for image in push
