@@ -142,6 +142,30 @@ class Device {
   }
 
   /**
+   * Answers once the page held under `tag` lists `rows`, each `key@order`, in a run: the device
+   * holds what the deployment committed, which its next answer brings, never a clock.
+   */
+  agrees(tag: string, rows: readonly string[]): Promise<{ ms: number; answers: number }> {
+    const began = now();
+    const entry = this.held.get(tag);
+    if (entry === undefined) throw new Error(`nothing held as ${tag}`);
+    const from = entry.answers;
+    const wanted = JSON.stringify(rows).slice(1, -1);
+    return new Promise((resolve) => {
+      const check = (): void => {
+        const page = record(entry.last)?.page;
+        const listed = (Array.isArray(page) ? page : []).map(
+          (row) => `${text(record(row)?.key)}@${text(record(row)?.order)}`,
+        );
+        if (JSON.stringify(listed).includes(wanted))
+          resolve({ ms: now() - began, answers: entry.answers - from });
+        else this.waiting.set(tag, check);
+      };
+      check();
+    });
+  }
+
+  /**
    * The account's link code this device shows (docs/spec/sync/keys.yaml, Linked), once it shows
    * one other than `after`: each device it adds spends a code and the next takes its place.
    */
@@ -334,6 +358,11 @@ const handle = async (request: Record<string, unknown>): Promise<unknown> => {
       return device.hold(String(request.tag), String(request.name), args);
     case "until":
       return device.until(String(request.tag), String(request.needle));
+    case "agrees":
+      return device.agrees(
+        String(request.tag),
+        Array.isArray(request.rows) ? request.rows.map(String) : [],
+      );
     case "drop":
       return device.drop(String(request.tag));
     case "code":

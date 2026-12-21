@@ -1613,22 +1613,6 @@ const concurrentInserts = async (
     );
   };
   const deployed = listed(await hosted.query("pages:blocks", args));
-  const read: string[][] = [];
-  for (const [at, each] of devices.entries()) {
-    await each.hold("settled", "pages:blocks", args).catch((error: unknown) => {
-      console.log(
-        `concurrent inserts ${size} device ${at} refused: ${String(error).slice(0, 200)}`,
-      );
-      throw error;
-    });
-    for (const key of made) await each.until("settled", key);
-    read.push(listed(await each.ask<unknown>("read", { tag: "settled" })));
-  }
-  const keyed = deployed.map((each) => each.split("@")[0] ?? "");
-  const keys = deployed.map((each) => each.split("@")[1] ?? "");
-  const inside = keyed.slice(keyed.indexOf(low) + 1, keyed.indexOf(high));
-  const distinct = new Set(keys).size === keys.length;
-  const placed = inside.length === made.length && made.every((key) => inside.includes(key));
   // A device's page keeps the end its first answer fixed, so it holds the two new rows beyond the
   // first eight a fresh read answers: the order is compared from `low` through `high`.
   const between = (rows: string[]): string =>
@@ -1638,6 +1622,28 @@ const concurrentInserts = async (
         rows.findIndex((row) => row.startsWith(`${high}@`)) + 1,
       ),
     );
+  const read: string[][] = [];
+  for (const [at, each] of devices.entries()) {
+    await each.hold("settled", "pages:blocks", args).catch((error: unknown) => {
+      console.log(
+        `concurrent inserts ${size} device ${at} refused: ${String(error).slice(0, 200)}`,
+      );
+      throw error;
+    });
+    // A device holds what the deployment committed once its answer brings it, the retried run's
+    // key included, so it is read at that answer, never at its own run's before the answer lands.
+    await each.ask("agrees", {
+      tag: "settled",
+      rows: JSON.parse(between(deployed)),
+      parallel: true,
+    });
+    read.push(listed(await each.ask<unknown>("read", { tag: "settled" })));
+  }
+  const keyed = deployed.map((each) => each.split("@")[0] ?? "");
+  const keys = deployed.map((each) => each.split("@")[1] ?? "");
+  const inside = keyed.slice(keyed.indexOf(low) + 1, keyed.indexOf(high));
+  const distinct = new Set(keys).size === keys.length;
+  const placed = inside.length === made.length && made.every((key) => inside.includes(key));
   const alike = read.every((each) => between(each) === between(deployed));
   console.log(`concurrent inserts ${size}: ${JSON.stringify(deployed.slice(0, 4))}`);
   report({
