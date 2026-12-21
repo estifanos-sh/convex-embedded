@@ -45,12 +45,18 @@ pub(crate) struct Directory {
     /// docs/spec/sync/remote.yaml, Listed
     asked: Vec<Home>,
     homes: BTreeMap<String, Housed>,
-    /// docs/spec/sync/remote.yaml, Listed
-    writing: Option<Card>,
-    /// docs/spec/sync/remote.yaml, Listed
-    refused: bool,
+    publish: Publish,
     /// docs/spec/sync/remote.yaml, Listed
     moved: bool,
+}
+
+/// docs/spec/sync/remote.yaml, Listed
+#[derive(Default)]
+enum Publish {
+    #[default]
+    Idle,
+    Sent(Card),
+    Refused,
 }
 
 struct Watch {
@@ -66,7 +72,9 @@ impl Directory {
             return false;
         }
         self.listing = listing.cloned();
-        self.refused = false;
+        if matches!(self.publish, Publish::Refused) {
+            self.publish = Publish::Idle;
+        }
         if let Some(watch) = &mut self.watch {
             watch.taken = None;
         }
@@ -122,7 +130,7 @@ impl Directory {
         let listed = members
             .iter()
             .any(|(key, member)| *key == listing.key && member.relay == listing.relay);
-        if listed || self.writing.is_some() || self.refused || principal != listing.principal {
+        if listed || !matches!(self.publish, Publish::Idle) || principal != listing.principal {
             return Ok(());
         }
         let mut row = Object::default()
@@ -136,7 +144,7 @@ impl Directory {
             row = row.text("relay", relay);
         }
         session.mutation(Waiter::Directory, protocol::push_function()?, row.request())?;
-        self.writing = Some(listing.clone());
+        self.publish = Publish::Sent(listing.clone());
         Ok(())
     }
 
@@ -252,13 +260,16 @@ impl Directory {
 
     /// docs/spec/sync/remote.yaml, Listed
     pub(crate) fn answered(&mut self, result: &FunctionResult, tick: &mut RemoteTick) {
-        let sent = self.writing.take();
+        let sent = match std::mem::take(&mut self.publish) {
+            Publish::Sent(card) => Some(card),
+            Publish::Idle | Publish::Refused => None,
+        };
         if matches!(result, FunctionResult::Value(_)) {
             return;
         }
         tick.notice(function_result_error(WIRE_ENDPOINT_PUSH, result).cause());
         if sent == self.listing {
-            self.refused = true;
+            self.publish = Publish::Refused;
         } else if let Some(watch) = &mut self.watch {
             watch.taken = None;
         }
