@@ -16,7 +16,7 @@
 //   --blocks 400,4000       blocks on one page: opened, scrolled 64 a page, edited remotely, typed,
 //                           inserted at its end, pasted into; two devices inserting between the
 //                           same two blocks at once
-//   --history 1000,10000    edits of one block, and a body of 64 KiB beside it
+//   --history 1000,10000    edits of one block, its text held at one line, and a body of 64 KiB beside it
 //   --spaces 10,100,1000    private spaces of one user, --fill pages each; at each size the deployment's
 //                           page of spaces:list is red when refused, its ranges a space reported
 //   --fill 10               pages in each space of the spaces axis, at least one, sealed on the
@@ -1866,6 +1866,9 @@ const concurrentInserts = async (
   for (const each of devices) await each.end();
 };
 
+/** The edited block's most characters on the history axis, the same at every size. */
+const LINE = 80;
+
 /** One block edited `size` times beside a 64 KiB body: opening its page, and typing on. */
 const historyAxis = async (size: number): Promise<void> => {
   const owner = await writing();
@@ -1906,8 +1909,12 @@ const historyAxis = async (size: number): Promise<void> => {
   let typed = "";
   await timed(`history ${size} seed`, async () => {
     for (let at = 0; at < size; at++) {
-      // A typist's run: append, and every eighth keystroke delete back one.
-      typed = at % 8 === 7 ? typed.slice(0, -1) : typed + "etaoin shrdlu"[at % 13];
+      // A typist's run on one line: append, and every eighth keystroke or at a full line delete
+      // back one, so the text stays one size and only its history grows with the axis.
+      typed =
+        at % 8 === 7 || typed.length >= LINE
+          ? typed.slice(0, -1)
+          : typed + "etaoin shrdlu"[at % 13];
       const began = performance.now();
       await hosted.mutation("blocks:type", { space: id, block: key, text: typed });
       ms.push(performance.now() - began);

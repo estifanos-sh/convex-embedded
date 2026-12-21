@@ -45,15 +45,15 @@ export class Host {
         hosted.value,
       );
     await field.adopted(hosted.value);
-    if (opened !== undefined) {
-      await field.lay();
-      await field.all();
-    }
+    if (opened !== undefined) await field.lay();
     const hoster = new Authors(hosted.field).hosted;
     const writer = hoster.hex;
     const own = (await this.store.name(hosted.field, writer))?.index ?? PENDING;
     const next = { next: counter?.counter ?? 0 };
-    const ops = Field.spell(field.diff(hosted.written, Author.device(own), hoster.tie, next), own);
+    const ops = Field.spell(
+      await field.correction(hosted.value, hosted.written, Author.device(own), hoster.tie, next),
+      own,
+    );
     if (ops.length === 0) return "unchanged";
     const at = counter?.counter ?? 0;
     const moved = Math.max(next.next, at + 1);

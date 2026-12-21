@@ -820,7 +820,9 @@ Hosted:
     A run no device made has no device to keep a refusal, so it settles each row it wrote inline as
     a mixed record's push does (Hold): to each collaborative field it wrote it folds, after the
     row's unfolded rows, a row under the deployment's writer at head compiled from what its handler
-    read of the field (Reads, its writer the deployment's) to the whole value it wrote, and renders
+    read of the field (Reads, its writer the deployment's) to the whole value it wrote, as a
+    record's correction is, reading only the chunks the change between the two covers (Intervals),
+    so its cost is what it touches and never the field's history, and renders
     the row, a write that does not fit the row throwing in the run as plain Convex's write of the
     row throws; it conflicts with a settle of the row as two plain writes of the row do. So the row
     already holds every hosted write committed before the run, as Convex's next mutation reads the
