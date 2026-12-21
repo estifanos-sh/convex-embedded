@@ -584,11 +584,17 @@ pub(super) enum Act {
     Fail,
     /// The deployment's `blocks:type` runs again, as a release mending its handler does.
     Mend,
+    /// A cell of table block `block` set to new text (`blocks:cell`), as its table editor writes
+    /// one: the row and the column the block's edits so far pick in turn.
+    Cell {
+        at: usize,
+        block: usize,
+    },
 }
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 81;
+    pub(super) const KINDS: usize = 82;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -674,6 +680,7 @@ impl Act {
             Self::Unflush { .. } => 78,
             Self::Fail => 79,
             Self::Mend => 80,
+            Self::Cell { .. } => 81,
         }
     }
 }
@@ -777,6 +784,13 @@ enum Then {
     Typed {
         block: usize,
         typed: String,
+    },
+    /// The cell at `column` of `block`'s table row `row` (its `_id`) set to `text`.
+    Celled {
+        block: usize,
+        row: String,
+        column: usize,
+        text: String,
     },
     /// `paint` over `block`'s text, `base` as its device showed it.
     Marked {
@@ -1446,6 +1460,10 @@ pub(super) struct Rooms {
     /// (docs/spec/runtime/kernel.yaml, Gated).
     typed: Vec<(usize, usize)>,
     closed: Vec<(usize, usize, Option<&'static str>)>,
+    /// The cell edits each table block took, which pick its next edit's cell, and those that
+    /// returned since the last quiet, each `(block, row, column, text)` (**tabled**).
+    edits: BTreeMap<usize, usize>,
+    celled: Vec<(usize, String, usize, String)>,
     /// A split whose call went with its app's close, by the block it splits and the key of the
     /// block it makes: the outbox lands it, carrying what its app typed past the cut (**closed**).
     unanswered_splits: Vec<(usize, String)>,
@@ -1590,6 +1608,8 @@ impl Rooms {
             reverts: Vec::new(),
             typed: Vec::new(),
             closed: Vec::new(),
+            edits: BTreeMap::new(),
+            celled: Vec::new(),
             unanswered_splits: Vec::new(),
             trashes: Default::default(),
             formatted: BTreeMap::new(),
@@ -2593,6 +2613,12 @@ impl Rooms {
                 };
                 self.formatted.insert(block, formatted);
             }
+            Then::Celled {
+                block,
+                row,
+                column,
+                text,
+            } => self.celled.push((block, row, column, text)),
             Then::Typed { block, typed } => {
                 if self.formatted.contains_key(&block) {
                     self.formatted.insert(block, Formatted::Contested);
@@ -4252,6 +4278,46 @@ impl Rooms {
                     Then::Typed { block, typed },
                 )?;
             }
+            Act::Cell { at, block } => {
+                let Some((key, rows)) = self.table(at, block) else {
+                    self.untaken(act, "its device shows no table in that block");
+                    return Ok(());
+                };
+                let edit = *self.edits.entry(block).or_default();
+                let Some((row, cells)) = rows.get(edit % rows.len().max(1)) else {
+                    self.untaken(act, "its table holds no row");
+                    return Ok(());
+                };
+                let column = edit % cells.len().max(1);
+                let text = format!("{at}.{edit}");
+                *self.edits.entry(block).or_default() += 1;
+                let excused = self.away(block);
+                self.call(
+                    at,
+                    "blocks:cell",
+                    &object(&[
+                        (
+                            "space",
+                            self.place(self.blocks.get(block).map_or(0, |made| made.page)),
+                        ),
+                        ("block", Value::String(key)),
+                        ("row", Value::String(row.clone())),
+                        #[expect(
+                            clippy::cast_precision_loss,
+                            reason = "a column is a small index"
+                        )]
+                        ("column", Value::Float64(column as f64)),
+                        ("text", Value::String(text.clone())),
+                    ]),
+                    excused,
+                    Then::Celled {
+                        block,
+                        row: row.clone(),
+                        column,
+                        text,
+                    },
+                )?;
+            }
             Act::Mark { at, block, paint } => {
                 let Some((key, base)) = self.shown_text(at, block) else {
                     self.untaken(act, "its device shows no such block");
@@ -5687,6 +5753,103 @@ impl Rooms {
         }
     }
 
+    /// Whether each table a device's view lists holds the deployment's cells, and each cell edit
+    /// that returned since the last quiet, no other edit of that cell beside it, holds its text
+    /// (**tabled**; docs/spec/fields/kinds.yaml, Composed; Principle 5).
+    fn tabled(&mut self) -> Result<(), String> {
+        let held = self.world.socket.rows("blocks")?;
+        let cells = |table: &serde_json::Value| -> TableRows {
+            table
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|row| {
+                    (
+                        row["_id"].as_str().unwrap_or_default().to_owned(),
+                        row["cells"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|cell| cell.as_str().unwrap_or_default().to_owned())
+                            .collect(),
+                    )
+                })
+                .collect()
+        };
+        let celled = std::mem::take(&mut self.celled);
+        for block in 0..self.blocks.len() {
+            let Some(made) = self.blocks.get(block) else {
+                continue;
+            };
+            let Some(table) = held
+                .iter()
+                .find(|row| row["key"].as_str() == Some(&made.key))
+                .map(|row| cells(&row["table"]))
+                .filter(|table| !table.is_empty())
+            else {
+                continue;
+            };
+            if self.away(block) {
+                continue;
+            }
+            let key = made.key.clone();
+            let shown: Vec<Vec<&String>> = table
+                .iter()
+                .map(|(_, cells)| cells.iter().collect())
+                .collect();
+            for at in 0..DEVICES {
+                let Some((_, listed)) = self.table(at, block) else {
+                    continue;
+                };
+                let listed: Vec<Vec<&String>> = listed
+                    .iter()
+                    .map(|(_, cells)| cells.iter().collect())
+                    .collect();
+                if listed != shown {
+                    self.failed.push((
+                        "tabled",
+                        format!(
+                            "device {at}'s view lists block {key}'s table as {listed:?} where the deployment holds {shown:?}"
+                        ),
+                    ));
+                }
+            }
+            for (edited, row, column, text) in &celled {
+                let alone = celled
+                    .iter()
+                    .filter(|(other, at, of, _)| other == edited && at == row && of == column)
+                    .count()
+                    == 1;
+                if *edited != block || !alone {
+                    continue;
+                }
+                let cell = table
+                    .iter()
+                    .find(|(id, _)| id == row)
+                    .and_then(|(_, cells)| cells.get(*column));
+                if cell != Some(text) {
+                    self.failed.push((
+                        "tabled",
+                        format!(
+                            "block {key}'s cell {column} of row {row} holds {cell:?}, not the {text:?} its edit returned"
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Block `block`'s key and the table device `at`'s view lists of it, each row its `_id` and
+    /// its cells' texts: none where it lists no table.
+    fn table(&self, at: usize, block: usize) -> Option<(String, TableRows)> {
+        let made = self.blocks.get(block)?;
+        Some((
+            made.key.clone(),
+            rows(self.listed(at, block)?.get("table")?),
+        ))
+    }
+
     /// Block `block`'s key and the text device `at`'s editor shows of it.
     fn typed(&self, at: usize, block: usize) -> Option<(String, String)> {
         let made = self.blocks.get(block)?;
@@ -6121,6 +6284,12 @@ impl Rooms {
                 continue;
             }
             offered.push((Act::Type { at, block }, 2));
+            if self
+                .table(at, block)
+                .is_some_and(|(_, rows)| !rows.is_empty())
+            {
+                offered.push((Act::Cell { at, block }, 2));
+            }
             offered.push((Act::Retype { at, block }, 1));
             offered.push((Act::Clear { at, block }, 1));
             if self
@@ -6235,6 +6404,7 @@ impl Rooms {
                 ));
             }
         }
+        self.tabled()?;
         // docs/spec/storage/outbox.md, Recovery; Principle 5
         self.typed.clear();
         let rows = self.world.socket.rows("blocks")?;
@@ -7651,18 +7821,54 @@ fn blocked(
 /// A sample page and its blocks' keys and texts.
 type Sample = (Page, Vec<(String, String)>);
 
+/// A table's rows, each its `_id` and its cells' texts (`blocks.table`).
+type TableRows = Vec<(String, Vec<String>)>;
+
 /// Alice's sample pages, the deployment's plain writes no device recorded: the first few,
 /// each with its blocks, as her editor finds them.
+/// `table`'s rows, as a view lists them.
+fn rows(table: &Value) -> TableRows {
+    let Value::Array(rows) = table else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(|row| {
+            let Some(Value::String(id)) = row.get("_id") else {
+                return None;
+            };
+            let Some(Value::Array(cells)) = row.get("cells") else {
+                return None;
+            };
+            Some((
+                id.clone(),
+                cells
+                    .iter()
+                    .map(|cell| cell.as_str().unwrap_or_default().to_owned())
+                    .collect(),
+            ))
+        })
+        .collect()
+}
+
+/// Alice's sample pages the world opens, in the order it opens them: the first [`SAMPLES`], then
+/// the first holding a table where neither of those does, so [`Act::Cell`] has a table to edit.
 fn samples(socket: &mut Socket, space: &Value) -> Result<Vec<Sample>, String> {
     let rows = socket.rows("blocks")?;
     let mut samples = Vec::new();
+    let mut tabled = false;
     for row in socket.rows("pages")? {
-        if samples.len() == SAMPLES
-            || super::spaced::json(space) == Some(row["space"].clone())
+        if super::spaced::json(space) == Some(row["space"].clone())
             || row.get("trashedAt").is_some_and(|at| !at.is_null())
         {
             continue;
         }
+        let table = rows.iter().any(|block| {
+            block["page"] == row["_id"] && block["table"].as_array().is_some_and(|t| !t.is_empty())
+        });
+        if samples.len() >= SAMPLES && (tabled || !table) {
+            continue;
+        }
+        tabled |= table;
         let (Some(id), Some(at), Some(title)) = (
             row["_id"].as_str(),
             row["space"].as_str(),

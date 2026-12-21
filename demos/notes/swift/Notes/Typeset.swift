@@ -140,25 +140,16 @@ enum Typeset {
     return Rich(text: String(text[index...]), marks: marks)
   }
 
-  /// The text a table's cells hold, a row of cells per row, as BlockNote writes a table's content.
+  /// The text a table's cells hold, a row of cells per row (`blocks.table`).
   static func cells(_ table: JSON?) -> [[String]] {
-    guard case .array(let rows)? = table?["rows"] else { return [] }
+    guard case .array(let rows)? = table else { return [] }
     return rows.map { row in
       guard case .array(let cells)? = row["cells"] else { return [] }
       return cells.map { cell in
-        if case .array(let inline) = cell { return plain(inline) }
-        if case .array(let inline)? = cell["content"] { return plain(inline) }
+        if case .string(let text) = cell { return text }
         return ""
       }
     }
-  }
-
-  private static func plain(_ inline: [JSON]) -> String {
-    inline.map { item in
-      if case .string(let text)? = item["text"] { return text }
-      if case .array(let runs)? = item["content"] { return plain(runs) }
-      return ""
-    }.joined()
   }
 }
 

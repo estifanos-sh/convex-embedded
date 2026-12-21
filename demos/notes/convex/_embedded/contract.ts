@@ -33,6 +33,7 @@ const entries = {
     startSignInWithUsernamePasskey: { kind: "mutation", placement: "remote", visibility: "public" },
   },
   blocks: {
+    cell: { kind: "mutation", placement: "replicated", visibility: "public" },
     convert: {
       kind: "mutation",
       placement: "replicated",
@@ -202,9 +203,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "34e6048a594a220681a9a31233303e680f7e88952b3c6b83c774784d64c9a06c";
+export const moduleGraphHash = "0bc2b13aebb78eb492046e455ac48084b9eceffca9eb3f946ce8a21ce7a5682a";
 
-export const schemaHash = "e4139747c4c169270efa8c7d035ad566a1f3e7620a67a7358eec0be8124bacb4";
+export const schemaHash = "77f59398c89c47b9a46d35d22363561f1dbf36b54ab16399f84865177048cf2f";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

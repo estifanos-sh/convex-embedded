@@ -79,7 +79,6 @@ const PILL = 36;
 
 import { matching, solid } from "../../lib/kinds";
 import { utf16, type Rich } from "../../lib/rich";
-import { decodeTable } from "../../lib/table";
 import { decodeColor } from "../../lib/theme";
 import { useSignal } from "./signal";
 
@@ -548,14 +547,13 @@ function FileCard({ row }: { row: Row }) {
   );
 }
 
-function Table({ table }: { table: unknown }) {
+function Table({ table }: { table: Row["table"] }) {
   const styles = sheets[useScheme()];
-  const rows = decodeTable(table);
   return (
     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.table}>
       <View>
-        {rows.map((cells, at) => (
-          <View key={at} style={styles.tableRow}>
+        {(table ?? []).map(({ _id, cells }, at) => (
+          <View key={_id ?? at} style={styles.tableRow}>
             {cells.map((text, column) => (
               <Text key={column} style={[styles.cell, at === 0 && styles.headCell]}>
                 {text}

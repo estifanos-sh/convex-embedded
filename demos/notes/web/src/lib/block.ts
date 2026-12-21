@@ -13,7 +13,7 @@ import { caretOf, lay, place, textOf, type Caret } from "../editor/text";
 export type Look = {
   readonly type: string;
   readonly props: Props;
-  readonly table: unknown;
+  readonly table: Row["table"];
 };
 
 function looks(left: Look, right: Row): boolean {

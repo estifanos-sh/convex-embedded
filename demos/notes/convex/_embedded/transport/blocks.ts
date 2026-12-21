@@ -8,6 +8,7 @@ import * as $app from "../../blocks.js";
 export const experimental_reuseContext = true;
 
 const $transports = new Transports($app, "blocks").register([
+  "cell",
   "convert",
   "edit",
   "get",
@@ -26,6 +27,7 @@ const $transports = new Transports($app, "blocks").register([
 ]);
 
 export const {
+  cell,
   convert,
   edit,
   get,

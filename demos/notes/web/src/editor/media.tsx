@@ -12,7 +12,7 @@ import type { Upload } from "../lib/upload";
 import { useEditor } from "./context";
 import styles from "./editor.module.css";
 import type { Props } from "../../../lib/kinds";
-import { decodeTable } from "../../../lib/table";
+import type { Row } from "../../../lib/opener";
 
 /**
  * Where `url` is read: what `files:resolve` answers (the device's own copy while the bytes are only
@@ -146,13 +146,13 @@ export function FileView(props: { props: Props }): ReactElement {
 }
 
 /** A table, read only: each cell's text in a grid that scrolls sideways. */
-export function TableView(props: { table: unknown }): ReactElement {
+export function TableView(props: { table: Row["table"] }): ReactElement {
   return (
     <div className={styles.tableScroll} contentEditable={false}>
       <table className={styles.table}>
         <tbody>
-          {decodeTable(props.table).map((cells, at) => (
-            <tr key={at}>
+          {(props.table ?? []).map(({ _id, cells }, at) => (
+            <tr key={_id ?? at}>
               {cells.map((text, column) => (
                 <td key={column}>{text}</td>
               ))}

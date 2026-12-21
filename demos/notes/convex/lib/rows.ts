@@ -8,6 +8,7 @@ import {
   sealedProps,
   sealedRich,
   sealedTitle,
+  tableRows,
 } from "../schema";
 
 // Each table's document as a query answers it, collaborative fields as their plain values, sealed
@@ -96,7 +97,7 @@ export const blockRow = v.object({
   text: v.string(),
   seen: v.object({ stamp: v.optional(v.number()) }),
   stamp: v.optional(v.number()),
-  table: v.optional(v.any()),
+  table: v.optional(tableRows),
   editedAt: v.optional(v.number()),
   editedBy: v.optional(v.string()),
 });

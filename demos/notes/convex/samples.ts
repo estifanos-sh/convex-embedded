@@ -47,7 +47,7 @@ type Draft = {
   text?: string;
   props?: Record<string, string | number | boolean>;
   marks?: Mark[];
-  table?: { rows: { cells: string[] }[] };
+  table?: { cells: string[] }[];
   image?: true;
   children?: Draft[];
 };
@@ -102,14 +102,12 @@ const SHOWCASE: Draft[] = [
   { type: "divider" },
   {
     type: "table",
-    table: {
-      rows: [
-        { cells: ["Milestone", "Owner", "Date"] },
-        { cells: ["Feature freeze", "Ada", "Feb 24"] },
-        { cells: ["Private beta", "Robel", "Mar 3"] },
-        { cells: ["Public launch", "Grace", "Apr 14"] },
-      ],
-    },
+    table: [
+      { cells: ["Milestone", "Owner", "Date"] },
+      { cells: ["Feature freeze", "Ada", "Feb 24"] },
+      { cells: ["Private beta", "Robel", "Mar 3"] },
+      { cells: ["Public launch", "Grace", "Apr 14"] },
+    ],
   },
   { type: "image", image: true },
   paragraph("Questions go in the comments on this page.", [

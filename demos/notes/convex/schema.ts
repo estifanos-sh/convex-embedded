@@ -40,6 +40,10 @@ export const sealedValue = e.sealed(
 export const sealedFile = e.sealed(v.id("_storage"), "space");
 export const savedRich = e.sealed(e.rich(), "space");
 export const savedProps = e.sealed(v.record(v.string(), v.any()), "space");
+// A table block's rows as a query answers them and a savepoint keeps them: `blocks.table`'s plain value.
+export const tableRows = v.array(
+  v.object({ _id: v.optional(v.string()), cells: v.array(v.string()) }),
+);
 // Comments, a package built for Embedded (`../comments`), its tables named here and its functions
 // mounted in `comments.ts` and `../local/comments.ts`.
 export const comments = new Comments({ comments: "comments", drafts: "commentDrafts" });
@@ -157,7 +161,9 @@ const schema = defineEmbeddedSchema({
     // the deployment holds it and `seen.stamp` as the device read it; where they part, another
     // writer changed the text the device did not see.
     stamp: v.optional(v.number()),
-    table: v.optional(v.any()),
+    // A table block's rows, each a list of its cells' texts, which `blocks.ts` `cell` edits one
+    // cell at a time.
+    table: v.optional(e.list(v.object({ cells: e.list(v.string()) }))),
     // When and by whom the block's text or kind was last written, stamped by the write
     // itself (`lib/access.ts`, `edited`) so a page's last edit costs no write of the page's row.
     editedAt: v.optional(v.number()),
@@ -190,7 +196,7 @@ const schema = defineEmbeddedSchema({
     text: v.string(),
     seen: v.object({ stamp: v.optional(v.number()) }),
     stamp: v.optional(v.number()),
-    table: v.optional(v.any()),
+    table: v.optional(tableRows),
   }).index("by_page_and_revId", ["page", "revId"]),
   // This device's favorites and the pages it opened last: never replicated.
   pins: localTable({ page: v.id("pages") }).index("by_page", ["page"]),

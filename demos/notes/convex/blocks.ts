@@ -339,6 +339,30 @@ export const type = replicated.mutation({
   },
 });
 
+/** The cell at `column` of the table row `row` (its `_id`) set to `text`. */
+export const cell = replicated.mutation({
+  args: {
+    space: v.id("spaces"),
+    block: v.string(),
+    row: v.string(),
+    column: v.number(),
+    text: v.string(),
+  },
+  returns: v.null(),
+  handler: async (ctx, { space, block: named, row, column, text }) => {
+    const { block, edited } = await editable(ctx, named, space);
+    const rows = block.table ?? [];
+    if (!rows.some((held) => held._id === row)) throw missing(row);
+    const table = rows.map((held) =>
+      held._id === row
+        ? { ...held, cells: held.cells.map((cell, at) => (at === column ? text : cell)) }
+        : held,
+    );
+    await ctx.db.patch(block._id, { table, ...edited });
+    return null;
+  },
+});
+
 /**
  * `key` set to `value` over the UTF-16 offsets `from` to `to` of `base`, the text the editor
  * showed, or cleared there on `null`: the offsets follow any change made since.

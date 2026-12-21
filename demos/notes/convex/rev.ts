@@ -6,7 +6,7 @@ import { internal } from "./_generated/api";
 import { replicated, revisions, type QueryCtx } from "./_embedded/rev";
 import { member } from "./lib/access";
 import { discard, restore as restored, save } from "./lib/saved";
-import { savedProps, savedRich } from "./schema";
+import { savedProps, savedRich, tableRows } from "./schema";
 
 const history = revisions("pages");
 const blocked = revisions("blocks");
@@ -66,7 +66,7 @@ const savedBlock = v.object({
   type: v.string(),
   content: savedRich,
   props: savedProps,
-  table: v.optional(v.any()),
+  table: v.optional(tableRows),
 });
 type Saved = Infer<typeof savedBlock>;
 

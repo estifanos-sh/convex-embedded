@@ -684,8 +684,7 @@ fun slashKinds(query: String): List<Kind> {
 @Composable
 private fun Table(table: JsonElement, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
-    val tableObj = table as? JsonObject
-    val rows = (tableObj?.get("rows") as? JsonArray).orEmpty()
+    val rows = (table as? JsonArray).orEmpty()
     Column(
         modifier
             .horizontalScroll(rememberScrollState())
@@ -701,7 +700,7 @@ private fun Table(table: JsonElement, modifier: Modifier) {
             ) {
                 for (cell in cells) {
                     Text(
-                        cellText(cell),
+                        (cell as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty(),
                         style = if (index == 0) {
                             MaterialTheme.typography.labelLarge
                         } else {
@@ -785,17 +784,6 @@ fun KeptItem(saved: SavedBlock, number: Int) {
             Text(words, style = prose, modifier = Modifier.weight(1f).padding(top = top, bottom = 4.dp))
         }
     }
-}
-
-private fun cellText(cell: JsonElement): String {
-    val content = (cell as? JsonObject)?.get("content") ?: cell
-    fun extract(item: JsonElement): String =
-        when (item) {
-            is JsonArray -> item.joinToString("") { extract(it) }
-            is JsonObject -> item.stringField("text") ?: item["content"]?.let(::extract).orEmpty()
-            is JsonPrimitive -> if (item.isString) item.content else ""
-        }
-    return extract(content)
 }
 
 @Composable
