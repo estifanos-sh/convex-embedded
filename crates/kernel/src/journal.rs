@@ -28,6 +28,17 @@ pub(crate) enum Replayed {
     Install(Install),
     Jobs(bool),
     Start(RemoteOptions),
+    /// docs/spec/mutations/online.yaml, Offline
+    Stop,
+}
+
+/// docs/spec/runtime/kernel.yaml, Journaled; docs/spec/mutations/online.yaml, Offline
+#[derive(Default)]
+enum Started {
+    #[default]
+    Unset,
+    Set(RemoteOptions),
+    Stopped,
 }
 
 /// docs/spec/runtime/kernel.yaml, Journaled
@@ -70,7 +81,7 @@ pub(crate) struct Journal {
     /// docs/spec/runtime/kernel.yaml, Journaled
     hidden: BTreeMap<u32, u64>,
     order: u64,
-    start: Option<RemoteOptions>,
+    start: Started,
 }
 
 /// docs/spec/runtime/kernel.yaml, Journaled
@@ -88,14 +99,14 @@ impl Journal {
         match input {
             CoreInput::Jobs { local } => self.jobs = Some(*local),
             CoreInput::Start { options, .. } => self.started(options),
-            CoreInput::Stop { .. } => self.start = None,
+            CoreInput::Stop { .. } => self.stopped(),
             _ => {}
         }
     }
 
     /// docs/spec/runtime/kernel.yaml, Journaled
     pub(crate) fn started(&mut self, options: &RemoteOptions) {
-        self.start = Some(options.clone());
+        self.start = Started::Set(options.clone());
     }
 
     /// docs/spec/runtime/kernel.yaml, Journaled
@@ -206,7 +217,9 @@ impl Journal {
 
     /// docs/spec/runtime/kernel.yaml, Journaled
     pub(crate) fn stopped(&mut self) {
-        self.start = None;
+        if matches!(self.start, Started::Set(_)) {
+            self.start = Started::Stopped;
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Journaled; docs/spec/storage/end.md, Reopen
@@ -248,8 +261,13 @@ impl Journal {
         if let Some(local) = jobs {
             inputs.push(Replayed::Jobs(local));
         }
-        if let Some(options) = start {
-            inputs.push(Replayed::Start(options));
+        match start {
+            Started::Unset => {}
+            Started::Set(options) => inputs.push(Replayed::Start(options)),
+            Started::Stopped => {
+                self.start = Started::Stopped;
+                inputs.push(Replayed::Stop);
+            }
         }
         let mut stamped = hidden
             .iter()

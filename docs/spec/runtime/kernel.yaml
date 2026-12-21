@@ -548,12 +548,14 @@ Journaled:
     the providers of the clients that arrived in order with whether each replicates, the source last
     set on each in the order they were set (a carried source keeping the place and rank of the set
     before it), the hidden pages with where the hide was stamped, as `remote::Claims` stamps it, and
-    the replication started. A reopened instance is asked again, in that order, the providers, the
+    the replication started, or stopped since it started, which the reopened instance keeps stopped,
+    its deployment paused and still deciding the calls the stop left it (mutations/online.yaml,
+    Offline). A reopened instance is asked again, in that order, the providers, the
     pages hidden before any claim, the sources, the pages hidden since, then the pack, its jobs and
     replication, then the shared watches (storage/end.md, Reopen): an install the host still waits
     on under the host's call, else the pack that serves under the core's own while the store stands
     on its generation, never one the host heard refused.
-  from: [storage/end.Reopen, sync/auth/claims.Shown, Subscribed]
+  from: [storage/end.Reopen, sync/auth/claims.Shown, Subscribed, mutations/online.Offline]
 
 Reopened:
   rule: >-

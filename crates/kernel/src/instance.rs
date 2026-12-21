@@ -236,6 +236,7 @@ impl Core {
                     self.journal.started(&options);
                     self.start(Asker::Replayed, options);
                 }
+                Replayed::Stop => self.stopped(),
             }
         }
     }

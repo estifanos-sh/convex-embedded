@@ -375,6 +375,11 @@ impl Core {
         }
     }
 
+    /// docs/spec/runtime/kernel.yaml, Journaled; docs/spec/mutations/online.yaml, Offline
+    pub(crate) fn stopped(&mut self) {
+        self.replication.config = Config::Stopped { terminal: None };
+    }
+
     /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) fn idle(&mut self) {
         self.journal.stopped();
