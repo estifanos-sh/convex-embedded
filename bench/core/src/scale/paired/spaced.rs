@@ -65,8 +65,9 @@ const HELD: u64 = 3;
 /// each row its records name once before any record runs, its `S`: the one block row here, `r` = 1
 /// (fields/log.yaml, Hold; mutations/nested.yaml, Snapshot). Each held field's fold keeps its
 /// records in one fold and deletes its oldest kept one, reading it and the next it stops at
-/// (fields/merge.yaml, Floor).
-const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 16] = [
+/// (fields/merge.yaml, Floor), and notes on its writer's name row how far it folded that writer
+/// (sync/peers.yaml, Placed).
+const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 17] = [
     (
         "blocks",
         [2, 0, 1],
@@ -92,6 +93,12 @@ const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 16] = [
         [0, 1, 0],
         [0, 1, 0],
         "fields/log.yaml, Hold, Control",
+    ),
+    (
+        "chunkNames",
+        [0, 1, 0],
+        [0, 1, 0],
+        "sync/peers.yaml, Placed",
     ),
     (
         "chunkBodies",
