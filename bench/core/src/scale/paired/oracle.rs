@@ -1505,10 +1505,6 @@ pub(super) struct Rooms {
     attached: Vec<Attached>,
     /// The space each device was removed from, until it joins one again.
     removed: [Option<Value>; DEVICES],
-    /// The private spaces an emptying or rewound store took before the deployment held them: the
-    /// replay renames their keyed audience, so it refuses them and what was made in them
-    /// `EMBEDDED_REJECTED` `moved` (docs/spec/storage/outbox.md, Replay; fields/sealed.yaml, Call).
-    moved: Vec<Value>,
     /// The demo's pack and the directory of the devices' stores, where a launched device opens.
     pack: String,
     dir: PathBuf,
@@ -1634,7 +1630,6 @@ impl Rooms {
             searches: Searches::default(),
             attached: Vec::new(),
             removed: Default::default(),
-            moved: Vec::new(),
             pack: pack.to_owned(),
             dir: dir.to_path_buf(),
         };
@@ -3220,29 +3215,6 @@ impl Rooms {
             .into_iter()
             .find(|row| Some(&row["space"]) == space.as_ref() && row["user"].as_str() == Some(user))
             .and_then(|row| row["_id"].as_str().map(|id| Value::String(id.to_owned()))))
-    }
-
-    /// Device `at`'s store emptied or rewound: each private space it made that the deployment does
-    /// not hold is moved.
-    fn unheld(&mut self, at: usize) -> Result<(), String> {
-        let spaces = self.world.socket.rows("spaces")?;
-        for made in &self.pages {
-            let space = &made.space;
-            let held = spaces.iter().any(|row| {
-                space.as_str().is_some_and(|id| {
-                    row["_id"].as_str() == Some(id)
-                        || row["embedded"]["lineage"].as_str() == Some(id)
-                })
-            });
-            if made.alone == Some(at)
-                && !held
-                && !self.keyless(space)
-                && !self.moved.contains(space)
-            {
-                self.moved.push(space.clone());
-            }
-        }
-        Ok(())
     }
 
     /// A private space the deployment holds that device `at`'s user is no member of, by its
@@ -5022,9 +4994,6 @@ impl Rooms {
                 }
                 let backed = matches!(act, Act::Backup { .. });
                 let rewound = matches!(act, Act::Rewind { .. });
-                if empty || rewound {
-                    self.unheld(at)?;
-                }
                 // The fresh core starts replicating as a host's open starts it, whatever the
                 // network; the network reaches it as its own input.
                 self.world.relaunched(at, online, &mut |mut driven| {
@@ -6874,14 +6843,7 @@ impl Rooms {
                 .any(|row| row["key"].as_str() == Some(&made.key));
             // docs/spec/sync/auth/partitions.yaml, Unpushed
             let parted = made.made.as_ref().is_some_and(|by| !self.own(by.by));
-            let moved = self.moved.contains(&self.pages[made.page].space);
-            if !held
-                && !parted
-                && !moved
-                && !self.gone(block)
-                && !self.trashed(made.page)
-                && !unsaved(made)
-            {
+            if !held && !parted && !self.gone(block) && !self.trashed(made.page) && !unsaved(made) {
                 self.failed.push((
                     "lost",
                     // The class is the first line; what follows is detail.
@@ -6909,22 +6871,6 @@ impl Rooms {
                 ));
             }
         }
-        // docs/spec/storage/outbox.md, Replay: a moved space's page is refused and shown nowhere.
-        // Its rejected revision stays in the outbox, which no query reads (mutations/revisions.yaml,
-        // Kept), as a refused insert writes no row.
-        for (page, made) in self.pages.iter().enumerate() {
-            if made.bin != Bin::Out || !self.moved.contains(&made.space) {
-                continue;
-            }
-            for (at, view) in made.views.iter().enumerate() {
-                if view.is_some() && self.shows(at, page) {
-                    self.failed.push((
-                        "kept",
-                        format!("device {at} shows page {page} its maker's replay moved"),
-                    ));
-                }
-            }
-        }
         for (page, made) in self.pages.iter().enumerate() {
             for at in 0..DEVICES {
                 // A page one account alone reads is the deployment's NOT_FOUND to a device signed
@@ -6940,7 +6886,6 @@ impl Rooms {
                 if made.views[at].is_none()
                     || made.bin != Bin::Out
                     || parted.contains(&page)
-                    || self.moved.contains(&made.space)
                     || foreign
                     || self.removed[at].as_ref() == Some(&made.space)
                 {
