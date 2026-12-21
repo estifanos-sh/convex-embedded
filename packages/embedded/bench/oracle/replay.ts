@@ -624,6 +624,44 @@ export class Replay {
     });
   }
 
+  /** docs/spec/errors/codes.yaml, Forged: a page of `listed`, whose handler throws a `ConvexError`
+   * naming `EMBEDDED_COMMIT_INDETERMINATE`, answered the application's error, no code of it. */
+  async listed(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          const answer = Registry.value(
+            await this.#registry.query("embedded:pull", {
+              request: {
+                kind: "open",
+                functionName: "notes:listed",
+                args: { paginationOpts: { numItems: 1, cursor: null }, fail: true },
+              },
+            }),
+          );
+          const [page] = valueItems(valueField(answer, "pages"));
+          const code = valueField(page ?? null, "code");
+          const data = valueText(valueField(page ?? null, "data"));
+          if (
+            code !== undefined ||
+            data !== JSON.stringify({ code: "EMBEDDED_COMMIT_INDETERMINATE" })
+          )
+            this.#fail(
+              "refused",
+              `listed answered ${JSON.stringify(page ?? null, int64s).slice(0, 300)}, the application's error refused`,
+            );
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
   /** The deployment's `notes` row of `key`. */
   #row(key: string): Doc {
     const doc = this.#store.docs(this.#store.scoped(App.TABLE)).find((each) => each.key === key);

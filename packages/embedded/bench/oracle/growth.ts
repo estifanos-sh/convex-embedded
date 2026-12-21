@@ -671,13 +671,14 @@ export class Growth {
 
   /** docs/spec/errors/codes.yaml, Forged: one `forge` record, whose handler throws a
    * `ConvexError` naming Embedded's limit refusal, answered `EMBEDDED_REJECTED` with that data
-   * whole. */
+   * whole, directly and from a nested call, and a page of `listed` answered the application's
+   * error naming `EMBEDDED_COMMIT_INDETERMINATE`, no code of it. */
   static async forged(
     this: void,
     _found: (red: Red) => void,
     print: (line: string) => void,
   ): Promise<{ pairs: number; failed: number }> {
-    const failure = await new Replay(SEED).forged();
+    const failure = (await new Replay(SEED).forged()) ?? (await new Replay(SEED).listed());
     if (failure === undefined) return { pairs: 0, failed: 0 };
     print(
       `growth: RED deployment forged: ${failure.check}: ${failure.message}; replay: sweep forged`,

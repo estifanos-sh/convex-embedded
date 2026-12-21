@@ -48,15 +48,16 @@
  * unread, a write of no collaborative field (the `labeled` shape), and `relabel`: the same write
  * made by a nested call of `label` (the `relabeled` shape), and `forge`: a `ConvexError` whose data
  * names Embedded's limit refusal, {@link FORGED}, which the deployment keeps as the application's,
- * and `forgeNested`: the same thrown by a nested call of `forge` (docs/spec/errors/codes.yaml,
- * Forged; the `forged` shape), and `save` and `restore`: a savepoint
+ * and `forgeNested`: the same thrown by a nested call of `forge`, and `listed`: a page of
+ * `notes` whose handler throws a `ConvexError` naming `EMBEDDED_COMMIT_INDETERMINATE` when asked
+ * (docs/spec/errors/codes.yaml, Forged; the `forged` shape), and `save` and `restore`: a savepoint
  * of a row, and a restore of one (the `restore` shape), and `keep`: a row's rich text and
  * {@link REFS} read and cut to their last characters and first items (the `rewrite` shape). Each
  * is registered in a {@link Registry} as Convex registers the application's
  * modules: its functions, their transports, the module's run, the settle module and the push
  * endpoint.
  */
-import { componentsGeneric, makeFunctionReference } from "convex/server";
+import { componentsGeneric, makeFunctionReference, paginationOptsValidator } from "convex/server";
 import { ConvexError, type Value, v } from "convex/values";
 
 import { encodeAnalysis } from "../../src/schema/analysis";
@@ -206,6 +207,7 @@ const schema = defineEmbeddedSchema({
 
 const MODULE = "notes";
 const NAMES = [
+  "listed",
   "count",
   "insert",
   "born",
@@ -266,7 +268,7 @@ const manifest = {
     NAMES.map((name) => [
       name,
       {
-        kind: name === "count" ? ("query" as const) : ("mutation" as const),
+        kind: name === "count" || name === "listed" ? ("query" as const) : ("mutation" as const),
         placement: "replicated" as const,
         visibility: "public" as const,
       },
@@ -341,6 +343,13 @@ export const column = (field: string): Column => {
 
 /** The application's module of replicated functions. */
 const notes = {
+  listed: replicated.query({
+    args: { paginationOpts: paginationOptsValidator, fail: v.boolean() },
+    handler: async (ctx, { paginationOpts, fail }) => {
+      if (fail) throw new ConvexError({ code: "EMBEDDED_COMMIT_INDETERMINATE" });
+      return await ctx.db.query("notes").paginate(paginationOpts);
+    },
+  }),
   count: replicated.query({
     args: {},
     handler: async (ctx) => (await ctx.db.query("notes").take(100)).length,
