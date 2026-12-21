@@ -342,7 +342,9 @@ Reach:
     as the replication supervisor derives it: reachable from a client's start, since no event has
     yet said otherwise, and while its link renews (sync/driver.yaml, Dial); lost while the session's socket is otherwise lost and the network up,
     where watches read the store; offline; or failed by a pull diagnostic, a second failed attempt
-    in a row or a replication ended or stopped, whose failure every watch reading the copy answers.
+    in a row or a replication ended or stopped, whose failure every watch reading the copy answers,
+    a stop keeping the terminal failure that ended replication before it (sync/replication.yaml,
+    Terminal).
     Writes count the deployment in reach while it is reachable or lost and no attempt has failed
     since the socket last held (mutations/online.yaml, Offline). One ladder decides the status and
     this reach, held as one value with whether the store replicates and the ended failure, so a
@@ -350,7 +352,13 @@ Reach:
     queries/watches.yaml, Connected). Every watch answers again when its reachability or that
     failure moves.
   from:
-    [queries/watches.Online, queries/watches.Connected, mutations/online.Offline, principles.Events]
+    [
+      queries/watches.Online,
+      queries/watches.Connected,
+      mutations/online.Offline,
+      sync/replication.Terminal,
+      principles.Events,
+    ]
 
 Scoped:
   rule: >-

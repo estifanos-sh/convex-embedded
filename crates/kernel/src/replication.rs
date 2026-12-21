@@ -32,22 +32,44 @@ enum Lane {
 enum Config {
     #[default]
     Unset,
-    Set(RemoteOptions),
-    Stopped,
+    Set {
+        options: RemoteOptions,
+        /// docs/spec/sync/replication.yaml, Terminal
+        terminal: Option<Failure>,
+    },
+    /// docs/spec/runtime/dispatch.yaml, Reach
+    Stopped { terminal: Option<Failure> },
 }
 
 impl Config {
     const fn options(&self) -> Option<&RemoteOptions> {
         match self {
-            Self::Set(options) => Some(options),
-            Self::Unset | Self::Stopped => None,
+            Self::Set { options, .. } => Some(options),
+            Self::Unset | Self::Stopped { .. } => None,
         }
     }
 
-    /// docs/spec/sync/status.yaml, States
+    /// docs/spec/sync/replication.yaml, Terminal
+    const fn terminal(&self) -> Option<&Failure> {
+        match self {
+            Self::Set { terminal, .. } | Self::Stopped { terminal } => terminal.as_ref(),
+            Self::Unset => None,
+        }
+    }
+
+    /// docs/spec/sync/replication.yaml, Terminal
+    fn end(&mut self, failure: Option<Failure>) {
+        if let Self::Set { terminal, .. } | Self::Stopped { terminal } = self {
+            *terminal = failure;
+        }
+    }
+
+    /// docs/spec/sync/status.yaml, States; docs/spec/runtime/dispatch.yaml, Reach
     fn stop(&mut self) {
-        if let Self::Set(_) = self {
-            *self = Self::Stopped;
+        if let Self::Set { terminal, .. } = self {
+            *self = Self::Stopped {
+                terminal: terminal.take(),
+            };
         }
     }
 }
@@ -63,7 +85,6 @@ pub(crate) struct Replication {
     progress: bool,
     pending: Option<RemoteWork>,
     fault: Option<Fault>,
-    terminal: Option<Failure>,
     wire: Lane,
     connections: u32,
     status: Option<Status>,
@@ -200,13 +221,13 @@ impl Replication {
 
     /// docs/spec/runtime/kernel.yaml, Counted; docs/spec/sync/status.yaml, Failed
     fn failed(&self, closed: bool) -> Option<Failure> {
-        self.terminal.as_ref().filter(|_| !closed).map(connection)
+        self.config.terminal().filter(|_| !closed).map(connection)
     }
 
     /// docs/spec/runtime/kernel.yaml, Counted; docs/spec/sync/replication.yaml, Terminal
     fn refused(&self) -> Option<&Failure> {
-        self.terminal
-            .as_ref()
+        self.config
+            .terminal()
             .filter(|failure| failure.code.as_deref() != Some("EMBEDDED_INVARIANT"))
     }
 
@@ -292,14 +313,17 @@ impl Core {
             return self.answer(call, failed(&failure));
         }
         self.slot.deploy(config.deployment_url.origin().to_owned());
-        self.replication.terminal = None;
+        self.replication.config.end(None);
         self.hosted.stir();
         if self.replication.config.options() != Some(&options) {
             // docs/spec/sync/upgrade.yaml, Held
             if (self.replication.config.options()).is_none_or(|before| before.url != options.url) {
                 self.replication.wire = Lane::Current;
             }
-            self.replication.config = Config::Set(options);
+            self.replication.config = Config::Set {
+                options,
+                terminal: None,
+            };
             self.rejudge();
             self.restart();
         }
@@ -308,8 +332,8 @@ impl Core {
 
     /// docs/spec/sync/replication.yaml, Terminal
     pub(crate) fn network(&mut self, online: bool) {
-        if online && !self.operations().online() && self.replication.terminal.is_some() {
-            self.replication.terminal = None;
+        if online && !self.operations().online() && self.replication.config.terminal().is_some() {
+            self.replication.config.end(None);
             self.hosted.stir();
         }
     }
@@ -320,7 +344,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) const fn terminal(&self) -> Option<&Failure> {
-        self.replication.terminal.as_ref()
+        self.replication.config.terminal()
     }
 
     /// docs/spec/runtime/kernel.yaml, Supervised
@@ -398,7 +422,7 @@ impl Core {
         self.replication.config.options().is_some()
             && self.is_open()
             && self.handlers.is_some()
-            && self.replication.terminal.is_none()
+            && self.replication.config.terminal().is_none()
             && (self.replication.holder.is_some() || self.calls.standing().identity.is_none())
     }
 
@@ -697,7 +721,7 @@ impl Core {
                 }
                 Halt::Transient => self.replication.fail(failure),
                 Halt::Mismatch(said) => self.mismatch(failure, said),
-                Halt::Terminal if self.replication.terminal.is_none() => self.end(failure),
+                Halt::Terminal if self.replication.config.terminal().is_none() => self.end(failure),
                 Halt::Terminal => {}
             }
         }
@@ -752,7 +776,7 @@ impl Core {
         if let Halt::Mismatch(said) = ending {
             self.mismatch(failure, said);
         } else if ending == Halt::Terminal {
-            if self.replication.terminal.is_none() {
+            if self.replication.config.terminal().is_none() {
                 self.end(failure);
             }
         } else {
@@ -768,7 +792,7 @@ impl Core {
         self.outbox.effect(&CoreEffect::Terminal {
             failure: failure.clone(),
         });
-        self.replication.terminal = Some(failure);
+        self.replication.config.end(Some(failure));
         self.hosted.refused();
         // docs/spec/runtime/kernel.yaml, Loaded
         self.calls.landed();
@@ -883,7 +907,7 @@ impl Core {
             (ReplicationPhase::Offline, None, Reach::Offline)
         } else if closed {
             (ReplicationPhase::Closed, None, Reach::Failed)
-        } else if let Some(ended) = &replication.terminal {
+        } else if let Some(ended) = replication.config.terminal() {
             (ReplicationPhase::Error, Some(ended.clone()), Reach::Failed)
         } else if replication.mismatched() {
             // docs/spec/sync/upgrade.yaml, Shown
