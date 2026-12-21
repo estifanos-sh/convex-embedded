@@ -80,7 +80,11 @@ export class Bounds {
     ): Promise<FunctionReturnType<Query>> => {
       const answer = ctx.runQuery(query, ...args);
       const session: unknown = Reflect.get(Object(args[0]), "sessionId");
-      if (args[1] === undefined && typeof session === "string" && referencePath(query) === named)
+      if (
+        Reflect.get(Object(args[1]), "useStaleSnapshot") !== true &&
+        typeof session === "string" &&
+        referencePath(query) === named
+      )
         sessions.set(session, answer);
       return answer;
     };
