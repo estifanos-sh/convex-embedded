@@ -165,6 +165,14 @@ export const { draft, save } = comments.mountLocal(local);
 | Deployment-only state                  | A plain Convex component the package ships       | Its calls wait, as any component call does  |
 | Hosted functions                       | The installer's plain `mutation` and `query`     | As any hosted function                      |
 
+A replicated mutation that calls the package's component is the deployment's to decide: it waits
+offline and commits nothing on the device until the deployment runs it. To keep such a write
+optimistic, as an aggregate or a counter usually wants, the mutation schedules a hosted
+`internalMutation` that calls the component instead (`ctx.scheduler.runAfter(0, ...)`). The device
+commits the write at once, the deployment schedules the job once, and only the deployment runs the
+component. The cost is atomicity: the write and the component's update land in separate
+transactions, so the job can fail after the write has landed.
+
 The installer names every table, so two packages never collide. A component the application
 installs keeps only the deployment's tables: the build refuses `EMBEDDED_DEFINITION` one whose
 schema declares a `replicatedTable` or a `localTable`, since a row a device holds lives in the

@@ -96,7 +96,7 @@
     "packages/embedded/src/sequence/chunk/ids.ts:50-63|packages/embedded/src/sequence/chunk/ids.ts:79-92",
     "packages/embedded/src/component/sequenced/collect.ts:321-334|packages/embedded/src/component/sequenced/collect.ts:335-348",
     "demos/notes/native/src/body.ts:49-58|demos/notes/native/src/lead.ts:29-38",
-    "packages/embedded/src/component/chunks.ts:442-446|packages/embedded/src/component/crossing.ts:1164-1168",
+    "packages/embedded/src/component/chunks.ts:442-446|packages/embedded/src/component/crossing.ts:1174-1178",
     "packages/embedded/src/native/blobs.ts:29-38|packages/embedded/src/storage/blobs.ts:30-39",
     "demos/notes/tui/src/note.tsx:148-152|demos/notes/tui/src/note.tsx:83-87",
     "tools/build.ts:1450-1455|tools/build.ts:2831-2836",
