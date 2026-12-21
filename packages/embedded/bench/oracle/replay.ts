@@ -64,6 +64,8 @@ import type { Failure } from "./system";
 
 const EPOCH = 1_700_000_000_000;
 const REPLICA = "d1".repeat(16);
+/** Arguments a query declaring none never named. */
+const ECHOED = { extra: "x", n: 1 };
 /** The writer the replica's held rows go under. */
 const WRITER = Hex.encode(Writer.replica(REPLICA).bytes);
 /** The `pair` shape's text once a hosted write grew it, and what the other device's record adds
@@ -131,6 +133,7 @@ interface Sent {
     | "relabel"
     | "forge"
     | "forgeNested"
+    | "echo"
     | "restore"
     | "keep";
   readonly args: Record<string, Value>;
@@ -813,6 +816,70 @@ export class Replay {
         throw error;
       }
     });
+  }
+
+  /** docs/spec/queries/watches.yaml, Arguments: `notes:echoed`, which declares no arguments, and
+   * its read take arguments it never named and hand them to its handler, as plain Convex's
+   * `echoed` does, and so does `notes:echo`, called and pushed, as plain Convex's `echo`. */
+  async echoed(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          const plain = await this.#answer(`${App.PLAIN}:echoed`, ECHOED);
+          const echoed = await this.#answer("notes:echoed", ECHOED);
+          const read = await this.#answer(`${Transport.READS}/notes:echoed`, {
+            ...ECHOED,
+            [Transport.READ]: { kind: "open" },
+          });
+          if (echoed !== plain || !read.includes(plain))
+            this.#fail(
+              "refused",
+              `notes:echoed answered ${echoed} and its read ${read.slice(0, 300)}, plain Convex's ${plain}`,
+            );
+          const control = await this.#answer(`${App.PLAIN}:echo`, ECHOED, "mutation");
+          const echo = await this.#answer("notes:echo", ECHOED, "mutation");
+          if (echo !== control)
+            this.#fail("refused", `notes:echo answered ${echo}, plain Convex's ${control}`);
+          this.#counter += 1;
+          await this.#push([
+            this.#sent(
+              "echo",
+              ECHOED,
+              this.#counter,
+              this.#key(),
+              false,
+              [],
+              undefined,
+              () => undefined,
+            ),
+          ]);
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
+  /** What `name` answers `args`, or the text of its refusal. */
+  async #answer(
+    name: string,
+    args: Record<string, unknown>,
+    kind: "query" | "mutation" = "query",
+  ): Promise<string> {
+    try {
+      const answered =
+        kind === "query"
+          ? await this.#registry.query(name, args)
+          : await this.#registry.mutation(name, args);
+      return JSON.stringify(Registry.value(answered), int64s);
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
   }
 
   /** The deployment's `notes` row of `key`. */

@@ -304,7 +304,8 @@ Validated:
     A call of a function of the wrong kind, of an internal one from outside the runtime, or naming
     none is refused as Convex refuses it (`missing_or_internal_error`). A handler receives its
     arguments as a Convex object whose hosted ids of rows this device inserted are swapped for the
-    ids it minted, held to the declared validator; what it returns is held to its validator and,
+    ids it minted, held to the declared validator, any where the function declares none, as
+    Convex's builders take it, so its handler gets exactly what the caller passed; what it returns is held to its validator and,
     where limited, Convex's size bound, a size spelled as `humansize`'s `BINARY` writes it. A call
     carries a sealed argument unless an optional one is left out, and arguments that decode as no
     object are taken as carrying one; a scheduled job and the runtime's own call carry the envelopes

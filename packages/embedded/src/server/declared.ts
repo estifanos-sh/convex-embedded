@@ -5,13 +5,12 @@ import { declaredKinds, encodeValidator, redactedFields } from "../schema/meta";
 import { SealedArgs } from "./sealed";
 import { Transport } from "./transport";
 import type { Analysis } from "../../../../docs/engineering/size.yaml";
-
-type Redacted = ReturnType<typeof v.object<PropertyValidators>>;
+import type { Arguments } from "../../../../docs/spec/queries/watches.yaml";
 
 // docs/engineering/size.yaml, Analysis
 /** {@link Analysis} */
 export class Declared {
-  #redacted: Redacted | undefined;
+  #redacted: GenericValidator | undefined;
   #transport: GenericValidator | undefined;
   #sealed: SealedArgs | undefined;
   #kinds: Readonly<Record<string, string>> | undefined;
@@ -20,27 +19,33 @@ export class Declared {
   #returns: ValidatorJSON | undefined;
 
   constructor(
-    private readonly fields: PropertyValidators,
+    /** {@link Arguments} */
+    private readonly fields: PropertyValidators | undefined,
     private readonly declaredReturns: PropertyValidators | GenericValidator | undefined,
   ) {}
 
-  get redacted(): Redacted {
-    this.#redacted ??= v.object(redactedFields(this.fields));
+  /** {@link Arguments} */
+  get redacted(): GenericValidator {
+    this.#redacted ??= this.fields === undefined ? v.any() : v.object(redactedFields(this.fields));
     return this.#redacted;
   }
 
+  /** {@link Arguments} */
   get transport(): GenericValidator {
-    this.#transport ??= this.redacted.extend({ [Transport.FIELD]: v.any() });
+    this.#transport ??=
+      this.fields === undefined
+        ? v.any()
+        : v.object({ ...redactedFields(this.fields), [Transport.FIELD]: v.any() });
     return this.#transport;
   }
 
   get sealed(): SealedArgs {
-    this.#sealed ??= new SealedArgs(this.fields);
+    this.#sealed ??= new SealedArgs(this.fields ?? {});
     return this.#sealed;
   }
 
   get kinds(): Readonly<Record<string, string>> {
-    this.#kinds ??= declaredKinds(this.fields);
+    this.#kinds ??= declaredKinds(this.fields ?? {});
     return this.#kinds;
   }
 

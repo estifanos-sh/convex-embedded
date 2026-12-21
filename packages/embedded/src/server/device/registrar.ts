@@ -33,7 +33,7 @@ export class Device implements Registrar {
   ): RegisteredQuery<Visibility, never, unknown> {
     const handler = definition.handler as QueryHandler;
     const registered = base({
-      args: definition.args ?? {},
+      ...(definition.args ? { args: definition.args } : {}),
       ...(definition.returns === undefined ? {} : { returns: definition.returns }),
       handler,
     });
@@ -49,10 +49,10 @@ export class Device implements Registrar {
     definition: MutationDefinition<Ctx>,
   ): RegisteredMutation<Visibility, never, unknown> {
     const handler = definition.handler as MutationHandler;
-    const args = asObjectValidator(definition.args ?? {});
+    const args = definition.args ? asObjectValidator(definition.args) : undefined;
     const registered = base({
       get args() {
-        if (args.kind !== "object") return definition.args ?? {};
+        if (args?.kind !== "object") return definition.args || undefined;
         sealedAudiences(args.fields, installation.audienced);
         return redactedFields(args.fields);
       },
@@ -65,10 +65,10 @@ export class Device implements Registrar {
     });
     return Object.defineProperties(described, {
       __embeddedDeclared: {
-        get: () => (args.kind === "object" ? declaredKinds(args.fields) : {}),
+        get: () => (args?.kind === "object" ? declaredKinds(args.fields) : {}),
       },
       __embeddedSealed: {
-        get: () => describedSealed(args.kind === "object" ? args.fields : {}),
+        get: () => describedSealed(args?.kind === "object" ? args.fields : {}),
       },
     });
   }

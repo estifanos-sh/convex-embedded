@@ -8,6 +8,8 @@ import {
 } from "convex/server";
 import { v, type Infer } from "convex/values";
 
+import { type HostedIds, validateJson } from "../client/validate";
+import { encodeValidator } from "../schema/meta";
 import { EmbeddedDefinitionError } from "../lib/error";
 import { steppedValidator, stepValidator } from "./batch";
 import { Crossed } from "./crossed";
@@ -20,12 +22,15 @@ import { Replays } from "./replays";
 import { Runs } from "./runs";
 import { Transport } from "./transport";
 import type { Transport as TransportLaw } from "../../../../docs/spec/sync/pages.yaml";
+import type { Arguments } from "../../../../docs/spec/queries/watches.yaml";
 import type {
   Transport as ReplayTransport,
   Stale,
 } from "../../../../docs/spec/mutations/replay.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
+
+const UNIDENTIFIED: HostedIds = { holds: () => false };
 
 type Carried<Function> = Function extends { isQuery: true }
   ? RegisteredQuery<"internal", Record<string, unknown>, unknown>
@@ -90,7 +95,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
       );
   }
 
-  /** {@link TransportLaw} */
+  /** {@link TransportLaw} {@link Arguments} */
   static #read(
     this: void,
     run: QueryRun,
@@ -99,7 +104,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
   ): RegisteredQuery<"public", Record<string, unknown>, unknown> {
     return queryGeneric({
       get args() {
-        return run.args.extend({ [Transport.READ]: readRequestValidator() });
+        return run.beside(Transport.READ, readRequestValidator());
       },
       get returns() {
         return readAnsweredValidator();
@@ -112,7 +117,16 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
         }: Record<string, unknown> & {
           [Transport.READ]: Infer<ReturnType<typeof readRequestValidator>>;
         },
-      ) => await page.serve(ctx, name, authored, request),
+      ) => {
+        if (run.args === undefined)
+          validateJson(
+            request,
+            encodeValidator(readRequestValidator()),
+            Transport.READ,
+            UNIDENTIFIED,
+          );
+        return await page.serve(ctx, name, authored, request);
+      },
     });
   }
 

@@ -55,18 +55,18 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
   definition: MutationDefinition<Definition>,
 ): RegisteredMutation<Visibility, never, unknown> {
   const handler = definition.handler as MutationHandler;
-  const args = asObjectValidator(definition.args ?? {});
-  if (args.kind !== "object") {
+  const args = definition.args ? asObjectValidator(definition.args) : undefined;
+  if (args !== undefined && args.kind !== "object") {
     throw new EmbeddedDefinitionError("Embedded mutation arguments must be an object validator.");
   }
-  if (Object.hasOwn(args.fields, Transport.FIELD)) {
+  if (args !== undefined && Object.hasOwn(args.fields, Transport.FIELD)) {
     throw new EmbeddedDefinitionError(`Embedded mutation argument ${Transport.FIELD} is reserved.`);
   }
-  const declared = new Declared(args.fields, definition.returns ?? undefined);
+  const declared = new Declared(args?.fields, definition.returns ?? undefined);
   const run = new Mutation(installation, handler, declared);
   const registered = base({
     get args() {
-      sealedAudiences(args.fields, installation.audienced);
+      if (args !== undefined) sealedAudiences(args.fields, installation.audienced);
       return declared.redacted;
     },
     get returns() {

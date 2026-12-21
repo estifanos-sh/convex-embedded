@@ -59,7 +59,13 @@
  * modules: its functions, their transports, the module's run, the settle module and the push
  * endpoint.
  */
-import { componentsGeneric, makeFunctionReference, paginationOptsValidator } from "convex/server";
+import {
+  componentsGeneric,
+  makeFunctionReference,
+  mutationGeneric,
+  paginationOptsValidator,
+  queryGeneric,
+} from "convex/server";
 import { ConvexError, type Value, v } from "convex/values";
 
 import { encodeAnalysis } from "../../src/schema/analysis";
@@ -214,6 +220,8 @@ const MODULE = "notes";
 const NAMES = [
   "listed",
   "count",
+  "echoed",
+  "echo",
   "insert",
   "born",
   "edit",
@@ -258,6 +266,7 @@ const NAMES = [
   "restore",
   "keep",
 ] as const;
+const QUERIES: ReadonlySet<string> = new Set(["listed", "count", "echoed"]);
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
 const write = makeFunctionReference<"mutation", { key: string; field: string; value: Value }, null>(
@@ -274,7 +283,7 @@ const manifest = {
     NAMES.map((name) => [
       name,
       {
-        kind: name === "count" || name === "listed" ? ("query" as const) : ("mutation" as const),
+        kind: QUERIES.has(name) ? ("query" as const) : ("mutation" as const),
         placement: "replicated" as const,
         visibility: "public" as const,
       },
@@ -351,6 +360,17 @@ export const column = (field: string): Column => {
   return found;
 };
 
+/** Plain Convex's `echoed` and `echo`, declaring no arguments as `notes:echoed` and `notes:echo`
+ * do. */
+const plain = {
+  echoed: queryGeneric({
+    handler: async (_ctx, args: Record<string, unknown>) => await Promise.resolve(args),
+  }),
+  echo: mutationGeneric({
+    handler: async (_ctx, args: Record<string, unknown>) => await Promise.resolve(args),
+  }),
+};
+
 /** The application's module of replicated functions. */
 const notes = {
   listed: replicated.query({
@@ -363,6 +383,12 @@ const notes = {
   count: replicated.query({
     args: {},
     handler: async (ctx) => (await ctx.db.query("notes").take(100)).length,
+  }),
+  echoed: replicated.query({
+    handler: async (_ctx, args: Record<string, unknown>) => await Promise.resolve(args),
+  }),
+  echo: replicated.mutation({
+    handler: async (_ctx, args: Record<string, unknown>) => await Promise.resolve(args),
   }),
   insert: replicated.mutation({
     args: { key: v.string(), fail: v.optional(v.boolean()) },
@@ -914,6 +940,8 @@ export class App {
   static readonly PARENTS = "parents";
   static readonly PARENTS_NUMBER = 10_103;
   static readonly PUSH = "embedded:push";
+  /** The module of plain Convex's controls of `notes:echoed` and `notes:echo`. */
+  static readonly PLAIN = "plain";
   /** The module's run, which a push hands its records ({@link Runs}). */
   static readonly RUN = `${Transport.MODULE}/${MODULE}:${Transport.RUN}`;
 
@@ -970,6 +998,8 @@ export class App {
     registry.add("embedded:pull", embedded.pull);
     for (const [name, registration] of Object.entries(notes))
       registry.add(`${MODULE}:${name}`, registration);
+    for (const [name, registration] of Object.entries(plain))
+      registry.add(`${App.PLAIN}:${name}`, registration);
     const moduleTransports = new Transports(notes, MODULE);
     const transports = moduleTransports.register(NAMES);
     for (const [name, registration] of Object.entries(transports))

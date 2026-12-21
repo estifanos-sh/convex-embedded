@@ -52,7 +52,7 @@ import { REPLICA_TABLE } from "../component/revision";
 import type { Internal } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Reduced, Stand, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
-import type { Unplaced, RefusalCodes } from "../../../../docs/spec/queries/watches.yaml";
+import type { Arguments, Unplaced, RefusalCodes } from "../../../../docs/spec/queries/watches.yaml";
 import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/reset.md";
 import type { Replicas, Bound } from "../../../../docs/spec/mutations/revisions.yaml";
@@ -186,16 +186,16 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   installation: Installation,
   definition: QueryDefinition<Ctx>,
 ): RegisteredQuery<Visibility, never, unknown> {
-  const args = asObjectValidator(definition.args ?? {});
-  if (args.kind !== "object") {
+  const args = definition.args ? asObjectValidator(definition.args) : undefined;
+  if (args !== undefined && args.kind !== "object") {
     throw new EmbeddedDefinitionError("Embedded query arguments must be an object validator.");
   }
   for (const reserved of [Transport.FIELD, Transport.READ])
-    if (Object.hasOwn(args.fields, reserved))
+    if (args !== undefined && Object.hasOwn(args.fields, reserved))
       throw new EmbeddedDefinitionError(`Embedded query argument ${reserved} is reserved.`);
   const run = new QueryRun(installation, definition.handler as QueryHandler, args);
   const registered = base({
-    args,
+    ...(args === undefined ? {} : { args }),
     ...(definition.returns === undefined ? {} : { returns: definition.returns }),
     handler: async (ctx: GenericQueryCtx<GenericDataModel>, authored: Record<string, unknown>) => {
       const ran = await run.hosted(Meter.guard(ctx, installation.loads), authored);
@@ -218,8 +218,14 @@ export class QueryRun {
   constructor(
     readonly installation: Installation,
     private readonly handler: QueryHandler,
-    readonly args: QueryArgs,
+    /** {@link Arguments} */
+    readonly args: QueryArgs | undefined,
   ) {}
+
+  /** {@link Arguments} */
+  beside(field: string, validator: GenericValidator): GenericValidator {
+    return this.args === undefined ? v.any() : this.args.extend({ [field]: validator });
+  }
 
   /** {@link Hosted} */
   hosted(ctx: GenericQueryCtx<GenericDataModel>, authored: Record<string, unknown>): Promise<Ran> {

@@ -737,6 +737,22 @@ export class Growth {
     return { pairs: 0, failed: 1 };
   }
 
+  /** docs/spec/queries/watches.yaml, Arguments: a query declaring no arguments, called and read
+   * with ones it never named, and a mutation, called and pushed with them, answer them as plain
+   * Convex's do. */
+  static async echoed(
+    this: void,
+    _found: (red: Red) => void,
+    print: (line: string) => void,
+  ): Promise<{ pairs: number; failed: number }> {
+    const failure = await new Replay(SEED).echoed();
+    if (failure === undefined) return { pairs: 0, failed: 0 };
+    print(
+      `growth: RED deployment echoed: ${failure.check}: ${failure.message}; replay: sweep echoed`,
+    );
+    return { pairs: 0, failed: 1 };
+  }
+
   /** docs/spec/queries/pagination.yaml, Asked: an open whose `endCursor` ends past its
    * `numItems` answered every row to that cursor, as Convex answers it. */
   static async ended(
@@ -897,6 +913,8 @@ export class Growth {
       reds += kept.failed;
       const ended = await Growth.ended(report, print);
       reds += ended.failed;
+      const echoed = await Growth.echoed(report, print);
+      reds += echoed.failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const units = await Growth.units(report);

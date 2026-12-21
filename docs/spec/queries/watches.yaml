@@ -375,8 +375,10 @@ Arguments:
     extra field) reports `EMBEDDED_INVALID_ARGUMENT` with Convex's `ArgumentValidationError` text,
     that query's failure alone as Convex's client fails it: Convex refuses the page's own read
     (sync/pages.yaml, Transport), which carries no other, and the device reads it as the page's
-    refusal, never as the endpoint refusing its own arguments (sync/replication.yaml, Answers).
-  from: [Unplaced, sync/pages.Transport, principles.Convex, principles.Typed]
+    refusal, never as the endpoint refusing its own arguments (sync/replication.yaml, Answers). A
+    query that declares no arguments takes any in its read too (runtime/kernel.yaml, Validated).
+  from:
+    [Unplaced, sync/pages.Transport, runtime/kernel.Validated, principles.Convex, principles.Typed]
 
 StoreRefused:
   rule: >-

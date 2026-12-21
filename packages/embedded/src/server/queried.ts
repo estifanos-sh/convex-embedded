@@ -65,10 +65,10 @@ export class Queried {
   }
 
   registered(): RegisteredQuery<"internal", Record<string, unknown>, unknown> {
-    const { args } = this.run;
+    const { run } = this;
     return internalQueryGeneric({
       get args() {
-        return args.extend({ [Transport.FIELD]: transportValidator() });
+        return run.beside(Transport.FIELD, transportValidator());
       },
       handler: async (
         called: GenericQueryCtx<GenericDataModel>,
