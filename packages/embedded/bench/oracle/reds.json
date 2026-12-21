@@ -2835,7 +2835,7 @@
     "cause": "a forwarded call whose tab closed before the deployment refused it has no caller left, under a core that never relaunched, so its device keeps a rejected revision of the call (docs/spec/mutations/revisions.yaml, Called); without it the refusal reaches no one and the write is lost"
   },
   {
-    "side": "planted",
+    "side": "oracle",
     "class": "written | device # pages:create: EMBEDDED_UNHELD mutation argument references a hosted spaces id that is not disclosed locally is not held on this device; its state has not been loaded",
     "steps": [
       {
