@@ -54,12 +54,13 @@ Offline:
     the deployment's, a refusal included; it counts in flight meanwhile, and the mutations called
     after it run and resolve on the device as ever. A run that returns is the device's answer at
     its commit, online or offline, and is decided by its replay. The device's own run answers a
-    throwing call only where no deployment can: none is configured when it is made, or replication
-    has ended (sync/replication.yaml, Terminal). A call still at its barrier when replication
+    throwing call only where no deployment can: none was ever configured when it is made, or
+    replication has ended (sync/replication.yaml, Terminal). A call still at its barrier when replication
     ends runs on the device again and its outcome is the answer; one past its barrier
     answers as a mutation the deployment alone runs does (runtime/kernel.yaml, Sessioned). A host's
-    stop, which leaves no deployment configured until it starts again, answers no laid call: each
-    waits on unanswered, at its barrier or sent, as Convex's client keeps a mutation pending while
+    stop pauses the deployment it configured until it starts again: it answers no laid call, and
+    the calls made meanwhile are the deployment's as offline ones are; each waits on unanswered, at
+    its barrier or sent, as Convex's client keeps a mutation pending while
     offline, for the deployment may already hold one it sent (runtime/kernel.yaml, Admitted). A waiting call is durable, for
     the whole point of the store is that writes are, and so is a call that waits to run on its
     device (runtime/kernel.yaml, Loaded; storage/outbox.md, Parked): the turn that defers it lays it in the outbox,

@@ -1151,11 +1151,6 @@ impl Core {
         self.terminal().map_or_else(unreachable, crate::failed)
     }
 
-    /// docs/spec/mutations/online.yaml, Offline
-    pub(crate) const fn answerable(&self) -> bool {
-        self.configured() && self.terminal().is_none()
-    }
-
     /// docs/spec/runtime/kernel.yaml, Sessioned
     fn deployed(&mut self, now: Time) -> Deployed {
         if !self.configured() {

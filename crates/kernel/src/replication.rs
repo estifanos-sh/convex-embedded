@@ -57,6 +57,14 @@ impl Config {
         }
     }
 
+    /// docs/spec/mutations/online.yaml, Offline
+    const fn answerable(&self) -> bool {
+        matches!(
+            self,
+            Self::Set { terminal: None, .. } | Self::Stopped { terminal: None }
+        )
+    }
+
     /// docs/spec/sync/replication.yaml, Terminal
     fn end(&mut self, failure: Option<Failure>) {
         if let Self::Set { terminal, .. } | Self::Stopped { terminal } = self {
@@ -431,6 +439,11 @@ impl Core {
         self.replication.owed
             && !matches!(self.replication.attach, Attach::Detached)
             && matches!(&self.client, ClientState::Active(client) if client.running())
+    }
+
+    /// docs/spec/mutations/online.yaml, Offline
+    pub(crate) const fn answerable(&self) -> bool {
+        self.replication.config.answerable()
     }
 
     /// docs/spec/runtime/kernel.yaml, Supervised

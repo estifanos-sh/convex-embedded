@@ -428,7 +428,8 @@ Admitted:
     (a signed-in store starts no replication session, sync/replication.yaml, Identity); a host's
     stop judges every provider awaiting the deployment so, its waiting calls then answered
     `EMBEDDED_OFFLINE` but the laid ones, which wait on unanswered for that provider's next
-    admission (Gated), as Convex's client keeps a mutation pending while offline, and a start
+    admission (Gated), as Convex's client keeps a mutation pending while offline, a call made
+    while it is stopped is laid as one made offline is (mutations/online.yaml, Offline), and a start
     judges each such provider the deployment's to accept again. A set source and `clear` withdraw what the one before admitted at once: calls and uploads wait and
     watches load until the next identity is admitted, none running as the old identity or in its
     partition, and `clear` admits signed out at once, offline. A waiting replicated
