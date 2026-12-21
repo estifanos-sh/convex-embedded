@@ -1049,6 +1049,11 @@ impl World {
             peer.marked = Marked::Relaunched;
         }
         peer.launch += 1;
+        // The uploads the old core asked died with its process; the slow link still holds the new
+        // core's.
+        if let Some(held) = &mut peer.posting {
+            held.clear();
+        }
         peer.driven = relaunch(peer.driven)?;
         peer.app = App::Foreground;
         peer.online = online;

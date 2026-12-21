@@ -211,6 +211,13 @@ pub(super) enum Act {
         block: usize,
         clear: bool,
     },
+    /// Device `at`'s network slowed so its host holds each upload its core asks in flight, or,
+    /// `held` false, let them land, as a phone's POSTs wait on a slow link
+    /// (docs/spec/files/upload.yaml, Order).
+    Hold {
+        at: usize,
+        held: bool,
+    },
     /// Device `at` dismissed the first call its Home's "Not saved" list shows (`rev:dismiss`), a
     /// revision of a call the deployment refused with no caller left to hear it
     /// (docs/spec/mutations/revisions.yaml, Called).
@@ -529,7 +536,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 73;
+    pub(super) const KINDS: usize = 74;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -607,6 +614,7 @@ impl Act {
             Self::Attach { .. } => 70,
             Self::Dismiss { .. } => 71,
             Self::Mark { .. } => 72,
+            Self::Hold { .. } => 73,
         }
     }
 }
@@ -3583,6 +3591,7 @@ impl Rooms {
             Act::Stop { at } => self.stop(at)?,
             Act::Start { at } => self.start(at)?,
             Act::Trashes { at, open } => self.trashes(at, open)?,
+            Act::Hold { at, held } => self.world.hold_uploads(at, held)?,
             Act::Dismiss { at } => {
                 let Some((rev, mutation)) = self
                     .unsaved_shown(at)
@@ -4427,6 +4436,7 @@ impl Rooms {
                             .drive(vec![CoreInput::Network { online: true }])?;
                     }
                     self.refuse(at, false)?;
+                    self.world.hold_uploads(at, false)?;
                     self.sent(at);
                     // A stalled socket's inactivity close is a failed attempt, so a keys act
                     // waiting on the deployment is refused offline before the redial answers
@@ -5187,6 +5197,13 @@ impl Rooms {
             choices.push((Act::Idle { at }, 1));
         }
         choices.push((Act::Corrupt { at }, 1));
+        choices.push((
+            Act::Hold {
+                at,
+                held: peer.posting.is_none(),
+            },
+            1,
+        ));
         choices.push((Act::Unsync { at }, 1));
         choices.push((Act::Expire { at }, 1));
         choices.push((Act::Signout { at }, 1));
