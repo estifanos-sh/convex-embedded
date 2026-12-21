@@ -724,6 +724,53 @@ fn room(store: &Arc<EmbeddedStore>) -> remote::link::room::Stream {
     )
 }
 
+/// The refusal a member's link answers when its far end sends a frame no room message decodes
+/// (docs/spec/sync/peers.yaml, Bounded; docs/spec/errors/codes.yaml, `PeerRefused`).
+pub fn undecodable(dir: &Path) -> Result<Option<&'static str>, StorageError> {
+    let written = fresh(dir, "scale-corrupt-undecodable");
+    let inputs = crate::fixture::inputs::Inputs::open(&written)?;
+    let mut entropy = value::Entropy::new(inputs.entropy);
+    let store = Arc::new(keyed(&written, &mut entropy, inputs.now)?);
+    store.migration().prepare(&notes())?;
+    let key = [2; 32];
+    let rule: remote::link::room::Rule = std::rc::Rc::new(
+        |_: &remote::link::room::Resolve<'_>, _: &str, _: &str, _: Option<&value::Value>| Ok(false),
+    );
+    let mut stream = remote::link::room::Stream::new(
+        (
+            Arc::clone(&store),
+            remote::link::room::Scope::Audience {
+                audience: AUDIENCE.to_owned(),
+            },
+        ),
+        [0; 32],
+        [0; 32],
+        sequence::room::Author {
+            account: 1,
+            device: 1,
+        },
+        &[0; 32],
+        &[remote::link::room::Member {
+            root: [3; 32],
+            admitted: [3; 32],
+            devices: vec![remote::link::room::Device {
+                key,
+                author: sequence::room::Author {
+                    account: 2,
+                    device: 1,
+                },
+            }],
+        }],
+        (BTreeMap::new(), rule),
+    );
+    drop(stream.linked(1, &key)?);
+    let mut frame = value::Writer::new();
+    frame.u64(1);
+    frame.raw(&[0xff]);
+    drop(stream.bytes(1, &frame.finish())?);
+    Ok(stream.effects().find_map(|out| out.refusal()))
+}
+
 /// The core's close and reopen of an ended instance, played with the instance still held.
 pub fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, StorageError> {
     let label = flaw.label();

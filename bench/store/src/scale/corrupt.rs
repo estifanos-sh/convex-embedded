@@ -23,7 +23,7 @@ use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Seg, Span, Text};
 use storage::held::Chars;
 
-use super::store::{Flaw, Recovery, corrupt as probe};
+use super::store::{Flaw, Recovery, corrupt as probe, undecodable};
 
 fn equal(
     item: &str,
@@ -479,6 +479,12 @@ pub fn run(dir: &Path) -> Result<bool, String> {
     pass &= door()?;
     pass &= started()?;
     pass &= peered();
+    pass &= answered(
+        "D5",
+        "door contract: a member's frame no room message decodes refused its link",
+        undecodable(dir).map_err(|error| error.to_string())?,
+        "contract",
+    );
     for (n, flaw, name, answered, opens, replayed, refused) in CASES {
         let run = |n: usize| -> Result<Recovery, String> {
             probe(dir, n, flaw).map_err(|error| format!("corrupt {name}: {error}"))

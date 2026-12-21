@@ -102,14 +102,16 @@ impl Stream {
         };
         let mut messages = Vec::new();
         let mut fault = false;
+        let mut undecoded = false;
         let mut at = input.buffer.position();
         loop {
             let (next, end) = input.buffer.peek(at, BOUND);
             at = end;
             match next {
                 Next::Whole(body) => {
+                    // docs/spec/sync/peers.yaml, Bounded; docs/spec/errors/codes.yaml, PeerRefused
                     let Ok(wired) = Wired::decode(body, &self.name) else {
-                        fault = true;
+                        undecoded = true;
                         break;
                     };
                     messages.push(wired);
@@ -131,6 +133,8 @@ impl Stream {
                     }
                     if stream.wired(order, link, messages, fault) {
                         stream.part(link);
+                    } else if undecoded {
+                        stream.undecoded(link);
                     }
                     stream.out.edit(Effect::Consumed(link, at));
                 })?

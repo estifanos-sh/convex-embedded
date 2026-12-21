@@ -14,7 +14,7 @@ mod kept;
 pub(crate) mod notes;
 #[cfg(feature = "device")]
 pub use bench_trace::fixture::numbered_id;
-pub use corrupt::{Flaw, Recovery, corrupt};
+pub use corrupt::{Flaw, Recovery, corrupt, undecodable};
 pub use cut::{cut_held, cut_sent, foreign, resumed};
 pub use damage::{
     Unpaid, carry_failing, cleared, cut, image, put, stranded, uncarried, unheaded, unpaid, wiped,
