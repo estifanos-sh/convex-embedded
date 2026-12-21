@@ -101,11 +101,14 @@ impl Tails {
         page_id: &Arc<str>,
         members: &[storage::RemotePrint],
     ) -> RemoteResult<()> {
-        let asked = self
+        let ordered = self
             .follows(session, page_id, members)?
             .into_iter()
             .filter(Follows::asks)
-            .map(|follows| (follows.field.clone(), follows))
+            .collect::<Vec<_>>();
+        let asked = ordered
+            .iter()
+            .map(|follows| (follows.field.clone(), follows.clone()))
             .collect::<BTreeMap<_, _>>();
         if self
             .reads
@@ -118,7 +121,8 @@ impl Tails {
         if asked.is_empty() {
             return Ok(());
         }
-        let follows = Value::Array(asked.values().map(Follows::value).collect());
+        // docs/spec/fields/feeds.yaml, Tail
+        let follows = Value::Array(ordered.iter().map(Follows::value).collect());
         let subscriber_id = session.pull(
             Object::default()
                 .text("kind", "tail")
