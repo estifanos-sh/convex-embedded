@@ -2741,6 +2741,17 @@ struct Scanned {
     known: FxHashSet<String>,
 }
 
+impl Scanned {
+    /// docs/spec/storage/end.md, Sync
+    fn reach(&self, epoch: u64) -> Reach {
+        Reach {
+            epoch,
+            end: self.end,
+            rots: self.index.passed.clone(),
+        }
+    }
+}
+
 enum Scan {
     Holds(Box<Scanned>),
     /// docs/spec/storage/outbox.md, Current
@@ -2966,10 +2977,28 @@ pub struct Outbox {
     pieces: Vec<(usize, Piece<'static>)>,
     records: Vec<(usize, usize, Taken<'static>)>,
     /// docs/spec/storage/end.md, Sync
-    scanned: (u64, u64),
+    scanned: Reach,
+    /// docs/spec/storage/end.md, Sync
+    unsure: Option<Unsure>,
     /// docs/spec/storage/end.md, Sync
     #[cfg(feature = "counters")]
     fault: Fault,
+}
+
+/// docs/spec/storage/end.md, Sync
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Unsure {
+    epoch: u64,
+    from: u64,
+    to: u64,
+}
+
+/// docs/spec/storage/end.md, Sync
+#[derive(Default)]
+struct Reach {
+    epoch: u64,
+    end: u64,
+    rots: Vec<u64>,
 }
 
 /// docs/spec/storage/end.md, Sync
@@ -3384,13 +3413,31 @@ impl Outbox {
     }
 
     /// docs/spec/storage/end.md, Sync
-    pub const fn reaches(&self, laid: (u64, u64)) -> bool {
-        self.scanned.0 == laid.0 && self.scanned.1 >= laid.1
+    pub fn reaches(&self, unsure: Unsure) -> bool {
+        let Reach { epoch, end, rots } = &self.scanned;
+        *epoch == unsure.epoch
+            && *end >= unsure.to
+            && !rots
+                .iter()
+                .any(|rot| (unsure.from..unsure.to).contains(rot))
     }
 
     /// docs/spec/storage/end.md, Sync
-    pub const fn laid(&self) -> (u64, u64) {
-        (self.epoch, self.end)
+    pub const fn unsure(&self) -> Option<Unsure> {
+        self.unsure
+    }
+
+    /// docs/spec/storage/end.md, Sync
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn unsured(&mut self, from: u64, to: u64) -> StorageError {
+        self.unsure = Some(Unsure {
+            epoch: self.epoch,
+            from,
+            to,
+        });
+        indeterminate()
     }
 
     /// docs/spec/storage/outbox.md, Key
@@ -3444,7 +3491,7 @@ impl Outbox {
             outbox.epoch = header.epoch;
             outbox.region = (header.region, header.sum);
             (outbox.end, outbox.started) = (scanned.end, scanned.end);
-            outbox.scanned = (header.epoch, scanned.end);
+            outbox.scanned = scanned.reach(header.epoch);
             outbox.held = size;
             outbox.index = scanned.index;
             outbox.index.rows.hold();
@@ -3576,7 +3623,8 @@ impl Outbox {
             piece: Vec::new(),
             pieces: Vec::new(),
             records: Vec::new(),
-            scanned: (0, 0),
+            scanned: Reach::default(),
+            unsure: None,
             #[cfg(feature = "counters")]
             fault: Fault::Sound,
         }
@@ -4392,8 +4440,7 @@ impl Outbox {
                     }
                 }
             }
-            self.end = to;
-            return indeterminate();
+            return self.unsured(self.end, to);
         }
         let cut = file
             .truncate(self.held)
@@ -4401,8 +4448,7 @@ impl Outbox {
             .and_then(|()| file.sync());
         // docs/spec/storage/end.md, Sync
         if cut.is_err() {
-            self.end = to;
-            return indeterminate();
+            return self.unsured(self.end, to);
         }
         self.durability = Durability::Synced;
         self.started = self.end;
@@ -5551,11 +5597,13 @@ impl Outbox {
     /// docs/spec/storage/outbox.md, Order, Compact
     pub fn sync(&mut self) -> Result<(), StorageError> {
         if self.durability.owes() {
-            #[cfg(feature = "counters")]
-            self.faulted()?;
-            self.files[self.current]
-                .sync()
-                .map_err(|_| indeterminate())?;
+            let faulted = cfg_select! {
+                feature = "counters" => self.faulted().is_err(),
+                _ => false,
+            };
+            if faulted || self.files[self.current].sync().is_err() {
+                return Err(self.unsured(self.started, self.end));
+            }
             self.started = self.end;
         }
         self.fenced();

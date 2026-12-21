@@ -236,44 +236,51 @@ impl Core {
 
     /// docs/spec/storage/end.md, Sync
     pub(crate) fn unsettle(&mut self, held: crate::Unsettled) {
-        let laid = self.store.laid();
-        self.unread
-            .get_or_insert_with(|| crate::Unread {
-                held: Vec::new(),
-                laid,
-            })
-            .held
-            .push(held);
+        if let Some(unread) = self.unread.as_mut() {
+            return unread.held.push(held);
+        }
+        let Some(unsure) = self.store.unsure() else {
+            return self.settle_held(held, &Err(indeterminate()));
+        };
+        self.unread = Some(crate::Unread {
+            held: vec![held],
+            unsure,
+        });
     }
 
     /// docs/spec/storage/end.md, Sync
     pub(super) fn settle_unread(&mut self) {
-        let Some(crate::Unread { held, laid }) = self.unread.take() else {
+        let Some(crate::Unread { held, unsure }) = self.unread.take() else {
             return;
         };
         let read = if self.store.ended() {
             Err(indeterminate())
-        } else if self.store.reaches(laid) {
+        } else if self.store.reaches(unsure) {
             Ok(())
         } else {
             Err(StorageError::unlaid())
         };
         for held in held {
-            match (held, &read) {
-                (crate::Unsettled::Flush(call), read) => {
-                    let answer = read.clone().map_err(Failure::from);
-                    self.outbox.stored(call, crate::done(answer));
-                }
-                (crate::Unsettled::Run(call, value), Ok(())) => {
-                    let answer = binding::CoreAnswer::Returned { value };
-                    self.outbox
-                        .settle((&self.store, &mut self.broken), call, answer);
-                }
-                (crate::Unsettled::Run(call, _), Err(error)) => {
-                    let answer = failed(&error.clone().into());
-                    self.outbox
-                        .settle((&self.store, &mut self.broken), call, answer);
-                }
+            self.settle_held(held, &read);
+        }
+    }
+
+    /// docs/spec/storage/end.md, Sync
+    fn settle_held(&mut self, held: crate::Unsettled, read: &Result<(), StorageError>) {
+        match (held, read) {
+            (crate::Unsettled::Flush(call), read) => {
+                let answer = read.clone().map_err(Failure::from);
+                self.outbox.stored(call, crate::done(answer));
+            }
+            (crate::Unsettled::Run(call, value), Ok(())) => {
+                let answer = binding::CoreAnswer::Returned { value };
+                self.outbox
+                    .settle((&self.store, &mut self.broken), call, answer);
+            }
+            (crate::Unsettled::Run(call, _), Err(error)) => {
+                let answer = failed(&error.clone().into());
+                self.outbox
+                    .settle((&self.store, &mut self.broken), call, answer);
             }
         }
     }

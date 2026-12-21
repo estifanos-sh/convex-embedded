@@ -103,11 +103,13 @@ pub fn gapped(n: usize) -> Result<bool, StorageError> {
             crate::probe::CLAIM,
         )])?;
     }
-    let laid = outbox.laid();
     outbox.fail(storage::outbox::Fault::Fails);
     if outbox.sync().is_ok() {
         return Err(unreadable("the probe's failing sync answered done"));
     }
+    let unsure = outbox
+        .unsure()
+        .ok_or_else(|| unreadable("the probe's failed sync left nothing unsure"))?;
     let file = Arc::clone(&outbox.files[outbox.current]);
     drop(outbox);
     let at = starts[n / 2] + HEAD as u64;
@@ -115,7 +117,7 @@ pub fn gapped(n: usize) -> Result<bool, StorageError> {
     file.read(at, &mut byte).map_err(io)?;
     file.write(at, &[!byte[0]]).map_err(io)?;
     let outbox = Outbox::open(files()?, keyed())?;
-    Ok(outbox.reaches(laid))
+    Ok(outbox.reaches(unsure))
 }
 
 struct Full {

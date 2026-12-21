@@ -7,12 +7,14 @@ How a store instance ends under the core, and what follows.
 A failed durable sync, or a marker write its host refuses (storage/durability.md, Marker), ends the
 instance, and later calls answer `EMBEDDED_STORE_ENDED`. A flush whose sync failed, and a commit
 whose cut failed (storage/outbox.md, Withdrawn), wait for the reopened store's scan of the outbox
-(Reopen), as Convex's client waits for its server to settle a mutation: where the scan reads every
-frame the ended instance laid the flush answers done and the commit its run's own value, and where
-the disk lost any, `EMBEDDED_STORAGE`, none of them applied (errors/codes.yaml, Storage). A reopen
-that fails, a close that comes first, or a commit whose value carries its commit timestamp, which
-only its landing names, answers `EMBEDDED_COMMIT_INDETERMINATE`, for no store then reads those
-frames (Watches).
+(Reopen), as Convex's client waits for its server to settle a mutation. The failed sync or cut
+names the frames it left unsure, those laid since the last sync or the cut's own: where the scan
+reads all of them whole, passing no rot among them (storage/outbox.md, Rot), the flush answers done
+and the commit its run's own value, and where the disk lost or rotted any, `EMBEDDED_STORAGE`, what
+it lost not applied (errors/codes.yaml, Storage). A commit whose write failed before any cut was
+tried, a reopen that fails, a close that comes first, and a commit whose value carries its commit
+timestamp, which only its landing names, answer `EMBEDDED_COMMIT_INDETERMINATE`: no failed cut
+names frames of the first, and no store reads the others' (Watches).
 
 ## Reopen
 

@@ -55,7 +55,7 @@ pub use keyspace::schedules::SCHEDULED_FUNCTIONS;
 pub use keyspace::vector::dotted;
 pub use lsm::STEP;
 pub use objects::{Document, Objects};
-pub use outbox::{Carried, Claim, Forward, Outcome, Restored};
+pub use outbox::{Carried, Claim, Forward, Outcome, Restored, Unsure};
 pub use owed::Owed;
 /// docs/spec/storage/outbox.md, Restored
 #[cfg(feature = "counters")]

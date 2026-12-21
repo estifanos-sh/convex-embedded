@@ -305,7 +305,7 @@ impl Drop for Opened {
 /// docs/spec/storage/end.md, Sync
 struct Unread {
     held: Vec<Unsettled>,
-    laid: (u64, u64),
+    unsure: storage::Unsure,
 }
 
 /// docs/spec/storage/end.md, Sync

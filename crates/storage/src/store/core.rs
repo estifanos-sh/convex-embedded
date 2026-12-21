@@ -591,13 +591,13 @@ impl EmbeddedStore {
     }
 
     /// docs/spec/storage/end.md, Sync
-    pub fn laid(&self) -> (u64, u64) {
-        self.driver.outbox.lock().laid()
+    pub fn unsure(&self) -> Option<crate::Unsure> {
+        self.driver.outbox.lock().unsure()
     }
 
     /// docs/spec/storage/end.md, Sync
-    pub fn reaches(&self, laid: (u64, u64)) -> bool {
-        self.driver.outbox.lock().reaches(laid)
+    pub fn reaches(&self, unsure: crate::Unsure) -> bool {
+        self.driver.outbox.lock().reaches(unsure)
     }
 
     /// docs/spec/storage/lifecycle.yaml, Stepped; docs/spec/storage/end.md, Panic, Corrupt
