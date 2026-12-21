@@ -654,11 +654,21 @@ impl Bench {
         Self::ended(self.keys.leave(&mut self.entropy, device, true))
     }
 
+    fn halted(failure: &Failure) -> String {
+        format!(
+            "{} {}: {}",
+            failure.code.as_deref().unwrap_or_default(),
+            failure.refusal.as_deref().unwrap_or_default(),
+            failure.message
+        )
+    }
+
     fn ended(moved: Moved) -> Result<bool, String> {
         match moved {
             Moved::Done | Moved::Linked(_) | Moved::Entered(_) => Ok(true),
             Moved::Waits => Ok(false),
             Moved::Refused(code, message) => Err(format!("{code}: {message}")),
+            Moved::Halted(failure) => Err(Self::halted(&failure)),
         }
     }
 
@@ -669,6 +679,7 @@ impl Bench {
             Moved::Linked(linked) => Ok(Some(linked.token)),
             Moved::Done | Moved::Entered(_) | Moved::Waits => Ok(None),
             Moved::Refused(code, message) => Err(format!("{code}: {message}")),
+            Moved::Halted(failure) => Err(Self::halted(&failure)),
         }
     }
 

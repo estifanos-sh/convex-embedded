@@ -88,6 +88,7 @@ impl Session<'_, '_> {
                 )))
             }
             Moved::Refused(code, message) => Err(fault(code, &message)),
+            Moved::Halted(failure) => Err(failure),
         }
     }
 }

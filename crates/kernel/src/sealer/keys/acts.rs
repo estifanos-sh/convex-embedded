@@ -133,6 +133,8 @@ pub(crate) enum Moved {
     /// docs/spec/sync/sealer.yaml, Restated
     Waits,
     Refused(&'static str, String),
+    /// docs/spec/sync/keys.yaml, Unlocked
+    Halted(Box<Failure>),
 }
 
 /// docs/spec/sync/keys.yaml, Recovery
@@ -368,7 +370,7 @@ impl Keys {
 
     fn unlocking(&mut self, entropy: &mut Entropy, text: &str, online: bool) -> Moved {
         if self.act.is_none() {
-            match self.start(text) {
+            match self.start(text, online) {
                 Ok(act) => *self.act = Some(act),
                 Err(Moved::Waits) if !online => return offline(),
                 Err(moved) => return moved,
@@ -424,7 +426,7 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Unlock, Texts
-    fn start(&self, text: &str) -> Result<Act, Moved> {
+    fn start(&self, text: &str, online: bool) -> Result<Act, Moved> {
         if let Some(fingerprint) = Fingerprint::decode(text) {
             let own = self.own_root();
             let named = self
@@ -442,7 +444,7 @@ impl Keys {
             };
         }
         if let Some(request) = Request::decode(text) {
-            return self.approving(request);
+            return self.approving(request, online);
         }
         if let Some((inviter, invitation)) = Invitation::decode(text) {
             return self.entering(text, inviter, invitation);
@@ -509,7 +511,7 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Approved
-    fn approving(&self, request: Request) -> Result<Act, Moved> {
+    fn approving(&self, request: Request, online: bool) -> Result<Act, Moved> {
         let Some(own) = self
             .account
             .as_ref()
@@ -517,9 +519,11 @@ impl Keys {
             .filter(|_| self.unlocked())
         else {
             // docs/spec/sync/keys.yaml, Unlocked
-            return Err(match self.stated() {
-                None => Moved::Waits,
-                Some(_) => unknown(),
+            return Err(match self.status(online) {
+                Read::Held(_) => unknown(),
+                Read::Unloaded => Moved::Waits,
+                Read::Unheld => offline(),
+                Read::Refused(failure) => Moved::Halted(Box::new(failure)),
             });
         };
         if !request.names(&own) {
