@@ -487,6 +487,13 @@ struct Kept {
     block: Option<(String, f64)>,
 }
 
+impl Kept {
+    /// Whether the device's store alone held any.
+    fn holds(&self) -> bool {
+        !self.rows.is_empty() || self.block.is_some()
+    }
+}
+
 /// What a call's success makes of the world, applied once it settles returned: a call refused or
 /// failed changes nothing.
 enum Then {
@@ -2872,7 +2879,7 @@ impl Rooms {
                     }
                 }
                 self.quiet()?;
-                self.kept();
+                self.kept()?;
                 self.episodes = Default::default();
                 self.asked = Default::default();
                 for made in self
@@ -2934,8 +2941,10 @@ impl Rooms {
     /// Each device, quiet, still holds what only its store held at the last quiet: every
     /// `rejected` revision of a page it reaches and every pin it made, whatever emptied its store
     /// between (**kept**, docs/spec/storage/outbox.md, Kept; Principle 5); then what it holds now
-    /// is read for the next.
-    fn kept(&mut self) {
+    /// is read for the next. A page it held such a revision of is viewed until the device holds
+    /// it again, since an unheld page answers with the deployment's copy (Principle 4).
+    fn kept(&mut self) -> Result<(), String> {
+        let opened = self.revisit()?;
         for at in 0..DEVICES {
             if self.stalled(at) || self.locks[at] != Lock::Open {
                 continue;
@@ -2949,14 +2958,24 @@ impl Rooms {
                 else {
                     continue;
                 };
-                let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", Value::Null)]);
-                let Ok(Some(listed)) = self.world.loaded(
-                    at,
-                    CallKind::Query,
-                    "rev:list",
-                    &object(&[("id", id), ("paginationOpts", opts)]),
-                ) else {
-                    continue;
+                let held = self.kept[at].get(&page).is_some_and(Kept::holds);
+                let read = match self.shown(at, page) {
+                    None if held => Ok(None),
+                    _ => self.revisions(at, id),
+                };
+                let (listed, newest) = match read {
+                    Ok(Some(both)) => both,
+                    unread => {
+                        if held {
+                            self.failed.push((
+                                "kept",
+                                format!(
+                                    "device {at} held a rejected revision of page {page} its store alone held, and viewed it reads {unread:?}"
+                                ),
+                            ));
+                        }
+                        continue;
+                    }
                 };
                 let rows: BTreeSet<String> = match listed.get("page") {
                     Some(Value::Array(revisions)) => revisions
@@ -2966,14 +2985,6 @@ impl Rooms {
                         .map(str::to_owned)
                         .collect(),
                     _ => continue,
-                };
-                let Ok(Some(newest)) = self.world.loaded(
-                    at,
-                    CallKind::Query,
-                    "rev:newest",
-                    &object(&[("id", self.pages[page].id.clone())]),
-                ) else {
-                    continue;
                 };
                 let shown = newest
                     .get("revId")
@@ -3021,6 +3032,62 @@ impl Rooms {
             }
             self.pinned(at);
         }
+        for (at, page) in opened {
+            self.unview(at, page)?;
+        }
+        Ok(())
+    }
+
+    /// Each page a device held a `rejected` revision of at the last quiet and views no more,
+    /// viewed until the world settles: the views opened.
+    fn revisit(&mut self) -> Result<Vec<(usize, usize)>, String> {
+        let mut opened = Vec::new();
+        for at in 0..DEVICES {
+            if self.stalled(at) || self.locks[at] != Lock::Open {
+                continue;
+            }
+            for (page, before) in &self.kept[at] {
+                if before.holds()
+                    && self
+                        .pages
+                        .get(*page)
+                        .is_some_and(|made| made.bin != Bin::Gone && made.views[at].is_none())
+                {
+                    opened.push((at, *page));
+                }
+            }
+        }
+        if opened.is_empty() {
+            return Ok(opened);
+        }
+        for &(at, page) in &opened {
+            self.view(at, page)?;
+        }
+        loop {
+            self.world.settle()?;
+            let issued = (self.watches, self.calls, self.seated.len());
+            self.collect()?;
+            if (self.watches, self.calls, self.seated.len()) == issued {
+                break;
+            }
+        }
+        Ok(opened)
+    }
+
+    /// Page `id`'s revisions on device `at`: its `rev:list` and its `rev:newest`, none while
+    /// either loads.
+    fn revisions(&mut self, at: usize, id: Value) -> Result<Option<(Value, Value)>, String> {
+        let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", Value::Null)]);
+        let listed = self.world.loaded(
+            at,
+            CallKind::Query,
+            "rev:list",
+            &object(&[("id", id.clone()), ("paginationOpts", opts)]),
+        )?;
+        let newest =
+            self.world
+                .loaded(at, CallKind::Query, "rev:newest", &object(&[("id", id)]))?;
+        Ok(listed.zip(newest))
     }
 
     /// Each pin device `at` made, still held (**kept**).

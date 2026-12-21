@@ -1657,7 +1657,7 @@
     "cause": "a page created while an in-place sign-in waits for its provider's admission (docs/spec/runtime/kernel.yaml, Gated) is answered EMBEDDED_CLOSED at its app's relaunch and never runs: a gated mutation is laid in no outbox, for its stand names a provider the relaunch does not keep and no rule says which identity runs it after one (held for after the beta)"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "kept | device # no longer holds a rejected revision of a block of page # its store alone held",
     "steps": [
       {
@@ -1711,7 +1711,7 @@
       }
     ],
     "owner": "durable (A5 slice 1, T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "Alice's second device's offline keystroke into a block her first removed settles as a rejected revision of the block, its page's newest (rev:newest), which only the device's store holds; the engine read as corrupt empties the store with no keep and no commit carried it, so the reopened store holds none (docs/spec/storage/outbox.md, Kept; Sol's A5). The empty act loses it alike. The views close before the removal lands, so the listed landed tear does not end the history first"
+    "cause": "Alice's second device's offline keystroke into a block her first removed settles as a rejected revision of the block, its page's newest (rev:newest), which only the device's store holds; the commit that wrote it carries it, so the store the corrupt engine empties restores it (docs/spec/storage/outbox.md, Kept). The kept check views the page until the device holds it again, since an unheld page answers with the deployment's copy (Principle 4); a restore that drops the revision fails it"
   },
   {
     "side": "planted",
