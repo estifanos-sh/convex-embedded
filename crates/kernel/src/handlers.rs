@@ -1760,6 +1760,8 @@ impl Handlers {
             projected = Some(rooms.committed(event, (mutation, written), removed)?);
             Ok(())
         };
+        let declared = &*cx.sealer;
+        let audience = |table: &str, field: &str| declared.audienced(table) == Some(field);
         let finished = store.run().projected(
             RunFinish::Returned {
                 result: recorded.then(|| value.clone()),
@@ -1767,7 +1769,7 @@ impl Handlers {
                 effects,
                 changes: true,
             },
-            framing.then_some(project),
+            framing.then_some((project, &audience)),
         );
         let finished = match finished {
             Ok(finished) => finished,

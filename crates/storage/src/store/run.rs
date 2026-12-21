@@ -174,6 +174,7 @@ struct Built {
     written: Option<crate::types::Writes>,
     pending: bool,
     images_pending: bool,
+    stood: super::order::Stood,
 }
 
 enum Column {
@@ -1229,7 +1230,7 @@ impl Txn<'_> {
     pub(super) fn run_finish(
         &self,
         finish: RunFinish,
-        project: Option<&mut crate::room::Projector<'_>>,
+        project: Option<(&mut crate::room::Projector<'_>, &crate::room::Audience<'_>)>,
     ) -> Result<RunFinished, StorageError> {
         let mut run = self.store().run_take()?;
         let finished = match finish {
@@ -1291,7 +1292,10 @@ impl Txn<'_> {
         run: &mut Run,
         (result, result_commit_ts): (Option<Value>, bool),
         mut effects: RunEffects,
-        (changes, project): (bool, Option<&mut crate::room::Projector<'_>>),
+        (changes, project): (
+            bool,
+            Option<(&mut crate::room::Projector<'_>, &crate::room::Audience<'_>)>,
+        ),
         stages: &[u64],
     ) -> Result<RunFinished, StorageError> {
         let rowed = run.push.is_some() && self.rooms_rowed()?;
@@ -1303,7 +1307,12 @@ impl Txn<'_> {
             written,
             pending,
             images_pending,
-        } = self.run_batch(run, changes, rowed || project.is_some())?;
+            stood,
+        } = self.run_batch(
+            run,
+            changes,
+            (rowed, project.as_ref().map(|(_, audience)| *audience)),
+        )?;
         batch.id_mappings = std::mem::take(&mut run.mappings);
         run.spent();
         let mut push = run.envelope(&mut effects, inserts, images, images_pending);
@@ -1357,8 +1366,8 @@ impl Txn<'_> {
                 }
             }
         }
-        if let (Some((mutation, written)), Some(project)) = (queued, project) {
-            project(&crate::room::Event::new(self), &mutation, written)?;
+        if let (Some((mutation, written)), Some((project, _))) = (queued, project) {
+            project(&crate::room::Event::stood(self, &stood), &mutation, written)?;
         }
         Ok(RunFinished {
             #[cfg(feature = "counters")]
@@ -1375,11 +1384,11 @@ impl Txn<'_> {
         &self,
         run: &mut Run,
         changes: bool,
-        written: bool,
+        (rowed, audience): (bool, Option<&crate::room::Audience<'_>>),
     ) -> Result<Built, StorageError> {
         let pushed = run.push.is_some();
         let mut built = Built {
-            written: (pushed && written).then(crate::types::Writes::default),
+            written: (pushed && (rowed || audience.is_some())).then(crate::types::Writes::default),
             ..Built::default()
         };
         built.batch.doc_writes = std::mem::take(&mut run.doc_writes);
@@ -1417,6 +1426,9 @@ impl Txn<'_> {
                         });
                     }
                     if row.root && pushed {
+                        if audience.is_some() {
+                            built.stood.keep(self, true, (&row.table, &row.id))?;
+                        }
                         deleted.push(crate::push::Image::Deleted {
                             table: row.table,
                             row_id: row.id,
@@ -1433,6 +1445,18 @@ impl Txn<'_> {
                         .chain(&write.cleared)
                         .map(std::string::ToString::to_string),
                 );
+            }
+            if row.root
+                && pushed
+                && !row.fresh
+                && let Some(audience) = audience
+                && write
+                    .written
+                    .iter()
+                    .chain(&write.cleared)
+                    .any(|field| audience(&row.table, field))
+            {
+                built.stood.keep(self, false, (&row.table, &row.id))?;
             }
             let edited = changes.then_some(&mut edited);
             let set = masks.get(index);

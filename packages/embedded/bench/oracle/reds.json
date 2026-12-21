@@ -1932,5 +1932,31 @@
     "entropy": 11,
     "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
     "cause": "a record's delete frames in the room of the row as it stood, its kept accepted row judged by the room's rule (docs/spec/sync/peers.yaml, Projected): a delete carries no image, so the rule alone never claimed it, and the remove's frame carried the outline's write without the block's delete (crates/storage/src/store/order.rs, deleted)"
+  },
+  {
+    "side": "planted",
+    "class": "landed | device # out of the deployment's reach shows an outline of page # listing other blocks than its blocks page",
+    "steps": [
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "remove",
+        "at": 0,
+        "block": 2
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a delete frames in the room of the row as its author's own write set it, the row the commit read before it deleted (docs/spec/sync/peers.yaml, Projected): a block inserted offline has no answered row, so before this its offline remove framed nowhere and the room kept the block (crates/storage/src/store/order.rs, Stood)"
   }
 ]

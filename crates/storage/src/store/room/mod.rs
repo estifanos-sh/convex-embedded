@@ -20,8 +20,8 @@ pub use self::named::{Keyed, Named};
 #[cfg(feature = "counters")]
 pub use self::order::WORK;
 pub use self::order::{
-    CellKey, Composed, Effect, Epoch, Frame, Hold, Projector, Pruned, ROW, Room, RowKey, Sign,
-    Signed, Snapshots, UnitKey, Write,
+    Audience, CellKey, Composed, Effect, Epoch, Frame, Hold, Projector, Pruned, ROW, Room, RowKey,
+    Sign, Signed, Snapshots, UnitKey, Write,
 };
 pub use self::own::{Claimed, Pushed};
 pub use self::own::{Ours, Record};

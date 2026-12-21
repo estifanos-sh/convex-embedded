@@ -34,7 +34,7 @@ mod wired;
 pub use self::bytes::Packet;
 pub use self::messages::carried;
 pub use self::reading::{Delta, Draft};
-pub use self::traffic::{Framer, Ours, frames};
+pub use self::traffic::{Framer, Ours, Stood, frames};
 pub use self::types::{
     Claim, Deletion, Device, Member, Message, Motion, Named, Place, Principal, paired_statement,
     statement,

@@ -12,6 +12,9 @@ use crate::store::order::Event;
 use crate::store::room::claims::Claims;
 use crate::store::room::moves::Motion;
 
+/// docs/spec/sync/peers.yaml, Projected, Departed
+pub type Audience<'a> = dyn Fn(&str, &str) -> bool + 'a;
+
 /// docs/spec/sync/peers.yaml, Effects, Ranked
 pub type Projector<'a> = dyn FnMut(&Event<'_, '_>, &str, crate::types::Writes) -> Result<(), crate::error::StorageError>
     + 'a;

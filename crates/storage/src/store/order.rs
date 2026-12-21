@@ -408,11 +408,62 @@ impl Facts<'_, '_> {
 /// docs/spec/storage/durability.md, Savepoint
 pub struct Event<'e, 't> {
     txn: &'e Txn<'t>,
+    stood: Option<&'e Stood>,
+}
+
+/// docs/spec/sync/peers.yaml, Projected, Departed
+#[derive(Default)]
+pub(super) struct Stood {
+    deleted: BTreeMap<String, BTreeMap<String, value::Value>>,
+    moved: BTreeMap<String, BTreeMap<String, value::Value>>,
+}
+
+impl Stood {
+    pub(super) fn keep(
+        &mut self,
+        txn: &Txn<'_>,
+        deleted: bool,
+        (table, id): (&str, &str),
+    ) -> Result<(), StorageError> {
+        let Some(image) = txn.doc_image(table, id)? else {
+            return Ok(());
+        };
+        // docs/spec/storage/ids.md, First
+        let wired = match value::RowId::decode(id) {
+            Some(minted @ value::RowId::Minted { .. }) => match txn.id_resolve(table, minted)? {
+                crate::Locus::Hosted(hosted)
+                | crate::Locus::Minted {
+                    hosted: Some(hosted),
+                    ..
+                } => hosted,
+                crate::Locus::Minted { hosted: None, .. } | crate::Locus::Unbound(_) => {
+                    id.to_owned()
+                }
+            },
+            _ => id.to_owned(),
+        };
+        let rows = if deleted {
+            &mut self.deleted
+        } else {
+            &mut self.moved
+        };
+        rows.entry(table.to_owned())
+            .or_default()
+            .insert(wired, image);
+        Ok(())
+    }
 }
 
 impl<'e, 't> Event<'e, 't> {
     pub(super) const fn new(txn: &'e Txn<'t>) -> Self {
-        Self { txn }
+        Self { txn, stood: None }
+    }
+
+    pub(super) const fn stood(txn: &'e Txn<'t>, stood: &'e Stood) -> Self {
+        Self {
+            txn,
+            stood: Some(stood),
+        }
     }
 
     /// docs/spec/storage/ids.md, Decoded
@@ -425,22 +476,15 @@ impl<'e, 't> Event<'e, 't> {
     }
 
     /// docs/spec/sync/peers.yaml, Projected
-    pub fn deleted<'w>(
-        &self,
-        written: &'w crate::types::Writes,
-    ) -> Result<Vec<(&'w str, &'w str, value::Value)>, StorageError> {
-        let mut deleted = Vec::new();
-        for image in &written.images {
-            if let crate::push::Image::Deleted { table, row_id } = image
-                && let Some(id) = value::RowId::decode(row_id)
-                && let Some(row) = self
-                    .txn
-                    .origin_accepted_row(table, self.txn.id_resolve(table, id)?.id())?
-            {
-                deleted.push((table.as_str(), row_id.as_str(), row));
-            }
-        }
-        Ok(deleted)
+    #[must_use]
+    pub fn deleted(&self, table: &str, row: &str) -> Option<&'e value::Value> {
+        self.stood?.deleted.get(table)?.get(row)
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed
+    #[must_use]
+    pub fn moved(&self, table: &str, row: &str) -> Option<&'e value::Value> {
+        self.stood?.moved.get(table)?.get(row)
     }
 
     #[must_use]

@@ -63,7 +63,7 @@ impl Run<'_> {
     pub fn projected(
         &self,
         finish: RunFinish,
-        project: Option<&mut crate::room::Projector<'_>>,
+        project: Option<(&mut crate::room::Projector<'_>, &crate::room::Audience<'_>)>,
     ) -> Result<RunFinished, StorageError> {
         self.store.read(|txn| txn.run_finish(finish, project))
     }

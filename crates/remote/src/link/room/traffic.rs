@@ -14,6 +14,9 @@ use super::{
 pub type Ours<'a> =
     dyn Fn(usize, &str, &str, Option<&Value>) -> Result<bool, storage::StorageError> + 'a;
 
+/// docs/spec/sync/peers.yaml, Projected, Departed
+pub type Stood<'a> = dyn Fn(&str, &str) -> Option<&'a Value> + 'a;
+
 /// docs/spec/sync/peers.yaml, Forked
 pub type Framer<'a> =
     dyn FnMut(usize, &mut Draft<'_>, &mut Order<'_, '_>, &[Named]) -> Option<[u8; 32]> + 'a;
@@ -23,17 +26,17 @@ pub fn frames(
     event: &Event<'_, '_>,
     streams: &[&Stream],
     (push, written, held): Record<'_>,
-    ours: &Ours<'_>,
+    (ours, stood): (&Ours<'_>, &Stood<'_>),
     frame: &mut Framer<'_>,
 ) -> Result<(Moved, Vec<Delta>), storage::StorageError> {
     let mut shown = Moved::default();
-    let concerned = concerned(streams, (push, written), ours)?;
+    let concerned = concerned(streams, (push, written), (ours, stood))?;
     let mut streams: Vec<_> = streams.iter().map(|stream| stream.reading()).collect();
     let mut departed: BTreeMap<(String, String), [u8; 32]> = BTreeMap::new();
     let mut framed: BTreeSet<usize> = BTreeSet::new();
     for leaving in [true, false] {
         for (at, stream) in streams.iter_mut().enumerate() {
-            if framed.contains(&at) || !concerned.has(at) {
+            if framed.contains(&at) || !concerned.contains(&at) {
                 continue;
             }
             let ours = |table: &str, row: &str, value: Option<&Value>| ours(at, table, row, value);
@@ -81,26 +84,12 @@ pub fn frames(
 }
 
 /// docs/spec/sync/peers.yaml, Projected, Departed
-enum Concerned {
-    Every,
-    Rooms(BTreeSet<usize>),
-}
-
-impl Concerned {
-    fn has(&self, at: usize) -> bool {
-        match self {
-            Self::Every => true,
-            Self::Rooms(rooms) => rooms.contains(&at),
-        }
-    }
-}
-
 /// docs/spec/sync/peers.yaml, Projected, Departed
 fn concerned(
     streams: &[&Stream],
     (push, written): (&Push, &storage::Writes),
-    ours: &Ours<'_>,
-) -> Result<Concerned, storage::StorageError> {
+    (ours, stood): (&Ours<'_>, &Stood<'_>),
+) -> Result<BTreeSet<usize>, storage::StorageError> {
     let claiming = |table: &str, row: &str, value: Option<&Value>| {
         let mut rooms = BTreeSet::new();
         for at in 0..streams.len() {
@@ -137,24 +126,26 @@ fn concerned(
         });
         let homes = claiming(table, row, whole)?;
         if !inserted.contains(&(table, row)) {
-            let Some(Value::Object(whole)) = whole else {
-                return Ok(Concerned::Every);
-            };
-            let mut kept = whole.clone();
-            for (field, _) in set.iter() {
-                kept.remove(field);
-            }
-            let kept = Value::Object(kept);
-            let held = streams
-                .iter()
-                .any(|stream| stream.tables.contains_key(table));
-            if homes.is_empty() && held {
-                return Ok(Concerned::Every);
-            }
-            for at in &homes {
-                if !ours(*at, table, row, Some(&kept))? {
-                    return Ok(Concerned::Every);
+            let moved = match whole {
+                Some(Value::Object(whole)) => {
+                    let mut kept = whole.clone();
+                    for (field, _) in set.iter() {
+                        kept.remove(field);
+                    }
+                    let kept = Value::Object(kept);
+                    let held = streams
+                        .iter()
+                        .any(|stream| stream.tables.contains_key(table));
+                    let mut left = homes.is_empty() && held;
+                    for at in &homes {
+                        left |= !ours(*at, table, row, Some(&kept))?;
+                    }
+                    left
                 }
+                _ => true,
+            };
+            if moved {
+                rooms.extend(claiming(table, row, stood(table, row))?);
             }
         }
         rooms.extend(homes);
@@ -167,7 +158,7 @@ fn concerned(
     {
         rooms.extend(claiming(table, row, None)?);
     }
-    Ok(Concerned::Rooms(rooms))
+    Ok(rooms)
 }
 
 impl Stream {
