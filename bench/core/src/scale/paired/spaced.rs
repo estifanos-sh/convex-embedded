@@ -67,7 +67,7 @@ const HELD: u64 = 3;
 /// records in one fold and deletes its oldest kept one, reading it and the next it stops at
 /// (fields/merge.yaml, Floor), and notes on its writer's name row how far it folded that writer
 /// (sync/peers.yaml, Placed).
-const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 16] = [
+const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 15] = [
     (
         "blocks",
         [2, 0, 1],
@@ -138,7 +138,6 @@ const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 16] = [
         [0, 0, 0],
         "sync/peers.yaml, Room; sync/keys.yaml, Held",
     ),
-    ("mints", [0, 0, 1], [0, 0, 0], "sync/keys.yaml, Hosted"),
 ];
 
 /// The most splits each member makes offline after a depth's keystrokes: a line split patches its

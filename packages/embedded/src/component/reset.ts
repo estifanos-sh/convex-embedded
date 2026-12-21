@@ -1,5 +1,6 @@
 import type { EmbeddedErrorCode } from "../lib/error";
 import { Records } from "./chunked/records";
+import { Keyrings } from "./keyring";
 import { Meter } from "./meter";
 import { Controls } from "./sequenced/controls";
 import { ORIGIN, type Past, logPast } from "./sequenced/log";
@@ -14,6 +15,7 @@ import type {
   Denied,
   Folded,
   Ids,
+  Kept,
   Slices,
 } from "../../../../docs/spec/sync/reset.md";
 import type { Flipped } from "../../../../docs/spec/fields/log.yaml";
@@ -53,7 +55,7 @@ type Cursor = Past & { readonly table: string; readonly rowId: string; readonly 
 export class Reset {
   constructor(private readonly ctx: MutationCtx) {}
 
-  /** {@link Cost}, {@link Folded}, {@link Ids}, {@link Cleared} */
+  /** {@link Cost}, {@link Folded}, {@link Kept}, {@link Ids}, {@link Cleared} */
   async step(stamp: Id<"contracts">, slice: number): Promise<void> {
     const { ctx } = this;
     const row = await ctx.db.query("contracts").first();
@@ -66,10 +68,13 @@ export class Reset {
     const kept = (): { index?: number } => (index === 0 ? {} : { index });
     const line = Meter.plus(Meter.STEP, Meter.LINE);
     if (resume === undefined || resume.kind === "read") {
-      const from = Math.max(
-        0,
-        LOGS.findIndex((log) => log === resume?.table),
-      );
+      const from =
+        resume?.table === "keyrings"
+          ? LOGS.length
+          : Math.max(
+              0,
+              LOGS.findIndex((log) => log === resume?.table),
+            );
       for (const log of LOGS.slice(from)) {
         const after = log === resume?.table ? resume.after : 0;
         const rows =
@@ -89,6 +94,22 @@ export class Reset {
             await Stamp.start(ctx, at);
             return;
           }
+        }
+      }
+      const keyrings = new Keyrings(ctx);
+      const after = resume?.table === "keyrings" ? resume.after : 0;
+      for await (const head of ctx.db
+        .query("keyrings")
+        .withIndex("by_creation_time", (q) => q.gte("_creationTime", after))) {
+        await keyrings.refile(ctx, head);
+        if ((await meter.shortfall(line)) !== undefined) {
+          await Stamp.start(ctx, {
+            kind: "read",
+            table: "keyrings",
+            after: head._creationTime,
+            ...kept(),
+          });
+          return;
         }
       }
     }

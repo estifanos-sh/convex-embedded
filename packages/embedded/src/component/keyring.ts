@@ -517,7 +517,7 @@ export class Keyrings {
                   : { kind: "keyed" as const, key },
             }),
         ...(audience ? { members } : {}),
-        ...(hosted === undefined ? {} : { row: hosted }),
+        ...(hosted === undefined ? {} : { hosted }),
         ...(reappended > (head.reappended ?? 0) ? { reappended } : {}),
       });
     const reaper = new Reaper(ctx);
@@ -556,7 +556,7 @@ export class Keyrings {
 
   /** {@link Invited} */
   async admit(ctx: MutationCtx, principal: string, table: string, row: string): Promise<boolean> {
-    const head = await this.#newest(ctx, table, row);
+    const head = await this.#newest(table, row);
     if (head === null) return false;
     let admitted = false;
     for await (const invite of ctx.db
@@ -872,7 +872,7 @@ export class Keyrings {
     const { table, row } = head;
     if (table === undefined || row === undefined) return [];
     if (head.succeeds === undefined) {
-      if ((await this.#newest(ctx, table, row)) !== null)
+      if ((await this.#newest(table, row)) !== null)
         throw refused(`row ${row} of ${table} has a keyring`);
     } else {
       const succeeded = await this.#head(head.succeeds);
@@ -1056,57 +1056,43 @@ export class Keyrings {
       for await (const account of this.#accounts(user ?? principal)) roots.push(account.root);
       return roots;
     }
-    const head = await this.#newest(this.ctx, name.table, name.row);
+    const head = await this.#newest(name.table, name.row);
     return head !== null && (await this.#seat(principal, head)) !== undefined ? [head.root] : [];
   }
 
   /** {@link Rooted} */
   async rooted(table: string, row: string): Promise<"keyed" | "keyless" | "unrooted"> {
-    const lineages = new Lineage(this.ctx.db);
-    const [lineage = row] = await lineages.of([{ table, id: row }]);
-    const [hosted] = await lineages.hosted([{ table, lineage: row }]);
     let rooted: "keyless" | "unrooted" = "unrooted";
-    for (const named of new Set([row, lineage, hosted ?? row]))
-      for (const [low, high] of [
-        ["keyed", "keyless"],
-        ["staged", "succeeded"],
-      ] as const) {
-        const head = await this.ctx.db
-          .query("keyrings")
-          .withIndex("by_table_and_row_and_status", (q) =>
-            q.eq("table", table).eq("row", named).gte("status.kind", low).lte("status.kind", high),
-          )
-          .first();
-        if (head === null) continue;
-        if (head.status.kind !== "keyless") return "keyed";
-        rooted = "keyless";
-      }
+    for (const [low, high] of [
+      ["keyed", "keyless"],
+      ["staged", "succeeded"],
+    ] as const) {
+      const head = await this.#status(table, row, low, high);
+      if (head === null) continue;
+      if (head.status.kind !== "keyless") return "keyed";
+      rooted = "keyless";
+    }
     return rooted;
   }
 
   /** {@link Succeeded}, {@link Hosted} */
-  async #newest(ctx: QueryCtx, table: string, row: string): Promise<Head | null> {
-    const status = async (named: string, kind: "keyed" | "keyless") =>
-      await ctx.db
-        .query("keyrings")
-        .withIndex("by_table_and_row_and_status", (q) =>
-          q.eq("table", table).eq("row", named).eq("status.kind", kind),
-        )
-        .first();
+  async #newest(table: string, row: string): Promise<Head | null> {
     // docs/spec/fields/sealed.yaml, Audience
-    const keyed = async (named: string) =>
-      (await status(named, "keyed")) ?? (await status(named, "keyless"));
-    const held = await keyed(row);
-    if (held !== null) return held;
-    const lineages = new Lineage(ctx.db);
-    const [hosted] = await lineages.hosted([{ table, lineage: row }]);
-    const [lineage = row] = await lineages.of([{ table, id: row }]);
-    for (const named of new Set([hosted ?? row, lineage]))
-      if (named !== row) {
-        const found = await keyed(named);
-        if (found !== null) return found;
-      }
-    return null;
+    return (await this.#status(table, row, "keyed")) ?? (await this.#status(table, row, "keyless"));
+  }
+
+  async #status(
+    table: string,
+    row: string,
+    low: Head["status"]["kind"],
+    high = low,
+  ): Promise<Head | null> {
+    return await this.ctx.db
+      .query("keyrings")
+      .withIndex("by_table_and_row_and_status", (q) =>
+        q.eq("table", table).eq("row", row).gte("status.kind", low).lte("status.kind", high),
+      )
+      .first();
   }
 
   /** {@link Succeeded} */
@@ -1131,12 +1117,17 @@ export class Keyrings {
       if (member.kind !== "account" || !(await this.#owns(call.principal, Hex.encode(member.key))))
         throw refused("an audience root naming no account of the caller");
       // docs/spec/sync/keys.yaml, Borne
+      if (name.kind === "row") {
+        const [lineage] = await new Lineage(ctx.db).of([{ table: name.table, id: name.row }]);
+        if (lineage !== name.row)
+          throw refused(`a root naming row ${lineage} of ${name.table} by its hosted id`);
+      }
       if (name.kind === "row" && !name.keyed) {
         if (!borne) throw refused("a keyless root no push carries");
         if ((await this.rooted(name.table, name.row)) !== "unrooted")
           throw refused(`row ${name.row} of ${name.table} has a keyring`);
       }
-      const newest = await this.#newest(ctx, name.table, name.row);
+      const newest = await this.#newest(name.table, name.row);
       if (newest !== null) {
         const second = call.entries[1];
         const op = second === undefined ? undefined : Keyrings.#entry(second).entry.body.op;
@@ -1487,13 +1478,21 @@ export class Keyrings {
     return op.op === "root" && op.name.kind === "row" && !op.name.keyed;
   }
 
+  /** {@link Hosted}; docs/spec/sync/reset.md, Kept */
+  async refile(ctx: MutationCtx, head: Head): Promise<void> {
+    if (head.table === undefined || head.hosted !== undefined) return;
+    const root = (await this.#opened(head)).body.op;
+    if (root.op !== "root" || root.name.kind !== "row" || root.name.row === head.row) return;
+    await ctx.db.patch("keyrings", head._id, { row: root.name.row, hosted: head.row });
+  }
+
   /** {@link Hosted} */
   async #hosted(head: Head, root: Entry, entry: Entry, held: string | undefined): Promise<string> {
     const { op } = entry.body;
     const rooted = root.body.op;
     if (op.op !== "named" || rooted.op !== "root" || rooted.name.kind !== "row")
       throw refused(`a \`Named\` of keyring ${head.root}, whose root names no minted row`);
-    if (held !== undefined || head.row !== rooted.name.row)
+    if (held !== undefined || head.hosted !== undefined)
       throw refused(`a second \`Named\` of keyring ${head.root}`);
     if (Hex.encode(entry.body.signer) !== Hex.encode(root.body.signer))
       throw refused(`a \`Named\` of keyring ${head.root} not signed by its root's signer`);

@@ -64,11 +64,13 @@ Hosted:
     A `row` root names its row by the id its creating device minted (storage/ids.md, Minted), the
     row's lineage, which every member files the row under (storage/ids.md, First), so the device
     seals to a row it inserted offline before its insert settles and every member finds the
-    keyring by the id it reads. The component files the keyring under that lineage and under the
-    hosted id its `mints` page names once the insert lands (fields/lineage.yaml, Filed). No device
-    appends `Named{row}`; the logs are frozen (fields/sealed.yaml, Frozen), so a verifier still
-    admits one `Named` in a log written before, only of a `row` root and only signed by the device
-    that signed the root, and reads the log as naming its row by either id from then on (Rooted).
+    keyring by the id it reads. The component files the keyring under that lineage alone, and every
+    reader asks it by the lineage (fields/lineage.yaml, Inline). No device appends `Named{row}`; the
+    logs are frozen (fields/sealed.yaml, Frozen), so a verifier still admits one `Named` in a log
+    written before, only of a `row` root, only signed by the device that signed the root and, at
+    the component, only naming the hosted id its `mints` page names (fields/lineage.yaml, Filed);
+    a device reads the hosted id it names as the row's lineage (Rooted), and the component files
+    nothing under it, noting it on the keyring's head alone, so a second `Named` is refused.
     An envelope binds its root's digest and no row id (fields/sealed.yaml, Bound), so a value
     sealed before a `Named` opens after it. An audience a device holds by a minted id it has not
     rooted ends once `find` answers it no keyring and that id names no row its store holds, or a
@@ -1177,9 +1179,9 @@ Borne:
     principal in the transaction that replays the insert, so no transaction ever sees a device's
     row without its root (fields/sealed.yaml, Rooted). The replay refuses the record unless each
     keyless root it carries names a row that stands with its `e.keyed` field stating keyless and
-    whose membership of the caller the record inserted, and the component refuses a keyless root
-    no push carries and any root while another, staged, keyed, succeeded or keyless, names the row
-    under its hosted id or its lineage. Signing in, which any user can, roots nothing keyless. A
+    whose membership of the caller the record inserted, and the component refuses a root naming
+    its row by any id but the row's lineage (Hosted), a keyless root no push carries, and any root
+    while another, staged, keyed, succeeded or keyless, names the row. Signing in, which any user can, roots nothing keyless. A
     peer's carried copy of a record holds no root, so a peer roots no row; when the record's own
     author pushes it afterwards and a receipt of that copy answers it, the component appends the
     roots that push carries, checked as its replay checks them, while no root names their rows. A

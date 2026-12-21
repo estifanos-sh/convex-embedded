@@ -157,7 +157,9 @@ rendered in them (fields/log.yaml, Rendered).
 
 ## Kept
 
-It keeps each row's lineage, the revisions, the deployment's secret, the `contracts` row, whose epoch
+It keeps each row's lineage, every keyring's log, which it files again (a row's keyring under its
+root's lineage and its one `Named` marked, sync/keys.yaml, Hosted) before the next contract reads
+it, the revisions, the deployment's secret, the `contracts` row, whose epoch
 its end moves (Epoch) and which keeps the application's step (Minted), the index the latest reset
 minted under (Ids), each field's kept clock (Ids), the writes it denied (Denied) and the driver's row. A field holds nothing after the reset: the row's rendered value is what
 it reads, and the field's next read at a push or a settle compiles a row from the empty value to it
