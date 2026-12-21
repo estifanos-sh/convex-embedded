@@ -48,7 +48,7 @@ import { type Expected, Matched } from "./matched";
 import { Lineage } from "../component/sequenced/lineage";
 import { Missed } from "./missed";
 import { Bases } from "./bases";
-import { type Capture, memberKey, type Render } from "./capture";
+import { type Capture, memberKey, memberOf, type Render } from "./capture";
 import type { Installation } from "./installation";
 import { Principal } from "./principal";
 import { Digests } from "./digests";
@@ -794,7 +794,7 @@ export class Replays {
     const units = [];
     const sealed = [];
     for (const [key, cells] of written) {
-      const [table = "", rowId = ""] = key.split("\u0000");
+      const { table, rowId } = memberOf(key);
       if (!installation.roomed(table) && !accounted) continue;
       const left = capture.left(table, rowId);
       const room = installation.room(table, rowId, left);

@@ -128,7 +128,6 @@ export class Receipts {
     );
   }
 
-  /** {@link Twice} */
   /** {@link Resend} */
   async #page(doc: Batched): Promise<Batched[]> {
     if ((doc.parts ?? 1) === 1) return [doc];
@@ -141,6 +140,7 @@ export class Receipts {
     return docs.map((part) => Receipts.#batched(part));
   }
 
+  /** {@link Twice} */
   static #batched(this: void, doc: Doc<"receipts">): Batched;
   static #batched(this: void, doc: Doc<"receipts"> | null): Batched | null;
   static #batched(this: void, doc: Doc<"receipts"> | null): Batched | null {

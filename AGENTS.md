@@ -109,7 +109,9 @@ service or credential, or shared infrastructure goes to the owner.
 3. **Events, never elapsed time.** An outcome is decided by causal facts, counts or explicit
    state, and every wait ends when its event arrives: a reply, a socket's close or error, an
    `online`, `offline` or visibility change, a lock grant or release, a worker or port message, a
-   store completion. No timeouts, polls, probes, grace periods or zero-delay yields; Convex's own
+   store completion. A wait names the events that end it. A wait for the absence of activity (no
+   pending writes, an empty queue) is a wait on time and is a bug: wait for the writes before it,
+   by id. No timeouts, polls, probes, grace periods or zero-delay yields; Convex's own
    client (`BaseConvexClient`, `WebSocketManager`) is the reference for what a wait ends on. Reach
    is one state: the core's link to the deployment as its socket's last event left it. The host's
    network report is an event into it, and nothing reads the network beside it. Wait
@@ -129,7 +131,8 @@ service or credential, or shared infrastructure goes to the owner.
    the handler's own run over that version and the device's pending writes: the device runs a query
    exactly when it holds every row the run reads (an automatic optimistic update), and
    otherwise the query keeps the deployment's last answer until its next one lands, online or
-   offline (`docs/spec/queries/watches.yaml`, Holds, Unreturned). A device-authored or peer-placed
+   offline (`docs/spec/queries/watches.yaml`, Holds, Unreturned). A run is covered by the rows it
+   reads, returned or not; a row read and not returned is never held. A device-authored or peer-placed
    image never satisfies a deployment settlement, release or authoritative-read barrier.
 5. **No write is lost.** A mutation the device accepted, laid in the outbox
    (`docs/spec/storage/outbox.md`, Parked) or committed durably
@@ -196,7 +199,7 @@ service or credential, or shared infrastructure goes to the owner.
     valid only after another is a state or a typestate; a consumer requiring a prerequisite
     receives it from the state that holds it, never by reading an unset slot; a derived value is
     derived, never stored beside its source. Every hold, cache or wait belongs to the state variant
-    whose exit drops it; no transition leaves a hold of an ended phase alive. A count may saturate; an identity is never reused. Protocol state whose invariant spans a push, a
+    whose exit drops it; no transition leaves a hold of an ended phase alive. A count may saturate; an identity is minted once: what replays a call replays its ids, record and seed. Protocol state whose invariant spans a push, a
     reconnect or a restart is persisted in the store or re-derived from it on open, never held only
     in memory. A state changes only on its owner's thread, queue or actor. An invalid combination
     that can be written down is a bug whether or not any path reaches it.

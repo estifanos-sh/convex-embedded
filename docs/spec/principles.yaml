@@ -33,7 +33,9 @@ OnePath:
 Events:
   rule: >-
     An outcome is decided by causal facts, counts or explicit state, and every wait ends when its
-    event arrives. Reach is one state: the core's link to the deployment as its socket's last
+    event arrives. A wait names the events that end it. A wait for the absence of activity (no
+    pending writes, an empty queue) is a wait on time and is a bug: wait for the writes before it,
+    by id. Reach is one state: the core's link to the deployment as its socket's last
     event left it; the host's network report is an event into it, and nothing reads the network
     beside it. A clock exists only where Convex's client or a protocol the spec names runs one,
     on its constants, and the only ones are Convex's four: the reconnect backoff, a wake at the store's
@@ -62,7 +64,8 @@ Deterministic:
     run over that version and the device's pending writes: the device runs a query exactly when it
     holds every row the run reads (an automatic optimistic update), and otherwise the query
     keeps the deployment's last answer until its next one lands, online or offline
-    (queries/watches.yaml, Holds, Unreturned). A device-authored or peer-placed image never
+    (queries/watches.yaml, Holds, Unreturned). A run is covered by the rows it reads, returned or
+    not; a row read and not returned is never held. A device-authored or peer-placed image never
     satisfies a deployment settlement, release or authoritative-read barrier.
   from: []
 
@@ -139,7 +142,7 @@ Explicit:
     by reading an unset slot, and a derived value is derived, never stored beside its source.
     Every hold, cache, wait or freshness verdict (such as an audience read whole) belongs to the
     phase or session that produced it and ends when that phase or session ends; no transition
-    leaves a hold of an ended phase alive. A count may saturate; an identity is never reused.
+    leaves a hold of an ended phase alive. A count may saturate; an identity is minted once: what replays a call replays its ids, record and seed.
     Protocol state whose invariant spans a push, a reconnect or a restart is never held only in
     memory: state the deployment can rebuild lives in the store; state no deployment answer rebuilds
     and an emptying must survive (unsent writes, local rows, `rejected` revisions, trust pins,

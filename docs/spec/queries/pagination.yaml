@@ -274,10 +274,7 @@ Grown:
 
 Asked:
   rule: >-
-    No run of a page's query asks for more rows than the device asked for, and every run of a
-    pinned page asks for that many: a page that grew past its first run reaches its pin in runs of
-    the asked count, never of what that count has left, which falls to one row a run and leaves
-    the page pending past every call's limits.
+    Every run of a page's query asks for the device's count, pinned or not.
   from: [principles.Convex]
 
 Answered:

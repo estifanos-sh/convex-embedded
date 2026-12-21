@@ -90,6 +90,11 @@ export function memberKey(table: string, rowId: string): string {
   return `${table}\u0000${rowId}`;
 }
 
+export function memberOf(key: string): { table: string; rowId: string } {
+  const [table = "", rowId = ""] = key.split("\u0000");
+  return { table, rowId };
+}
+
 /** {@link Rendered} */
 /** {@link Rooted} */
 interface Deferred {
@@ -880,7 +885,7 @@ export class Capture implements HostedWriter {
   async #lift(): Promise<number> {
     const rows: Rows = new Map();
     for (const [key, fields] of this.#heads) {
-      const [table = "", rowId = ""] = key.split("\u0000");
+      const { table, rowId } = memberOf(key);
       for (const [field, read] of fields) {
         if (this.ledger.has(table, rowId, field)) continue;
         fieldsOf(rows, table, rowId).set(field, read);
@@ -896,7 +901,7 @@ export class Capture implements HostedWriter {
   /** {@link Seated} */
   get held(): Array<{ table: string; rowId: string; field: string; value?: ConvexValue }> {
     return [...this.#before].flatMap(([key, fields]) => {
-      const [table = "", rowId = ""] = key.split("\u0000");
+      const { table, rowId } = memberOf(key);
       return [...fields].map(([field, value]) =>
         value === undefined ? { table, rowId, field } : { table, rowId, field, value },
       );
@@ -939,7 +944,7 @@ export class Capture implements HostedWriter {
     const rows: Rows = new Map();
     for (const [key, fields] of this.#before) {
       if (inserted.has(key)) continue;
-      const [table = "", rowId = ""] = key.split("\u0000");
+      const { table, rowId } = memberOf(key);
       for (const [field, value] of fields) {
         const at = `${key}\u0000${field}`;
         if (!this.#stored.has(at) && !this.#born.has(at) && !this.#left.has(at))
@@ -1481,7 +1486,7 @@ export class Capture implements HostedWriter {
   get placed(): Placed[] {
     if (!this.#placing) return [];
     return [...this.#cells.keys()].flatMap((key) => {
-      const [table = "", rowId = ""] = key.split("\u0000");
+      const { table, rowId } = memberOf(key);
       if (!this.ledger.inserted(rowId)) return [];
       const unit = this.#unit(table, rowId, this.left(table, rowId));
       return unit === undefined ? [] : [{ table, rowId, unit }];
