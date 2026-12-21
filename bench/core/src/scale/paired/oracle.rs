@@ -57,7 +57,7 @@
 //! deployment refused shows it on its page view's `rev:newest`; **closed**, a keystroke in flight
 //! when its device's app closed, or typed while the deployment failed `blocks:type`, is in the
 //! deployment's text, or refused on that view's `rev:newest`, unless a later rewrite of its block
-//! took it; **joined**, a link a device opened
+//! took it or a later savepoint of its page stands over its refusal; **joined**, a link a device opened
 //! joined it and the deployment holds its membership, whatever it left before; **removed**, a
 //! device its co-member removed from a space holds no membership of it at the deployment;
 //! **called**, each call revision a device keeps names a forward of its own the deployment
@@ -1460,6 +1460,10 @@ pub(super) struct Rooms {
     /// (docs/spec/runtime/kernel.yaml, Gated).
     typed: Vec<(usize, usize)>,
     closed: Vec<(usize, usize, Option<&'static str>)>,
+    /// The blocks of `closed` whose page a savepoint took after their keystroke: `pages:newest`
+    /// answers the page's newest revision across its row and its blocks, so the savepoint stands
+    /// over the keystroke's refusal on the page view (docs/spec/mutations/revisions.yaml, Scope).
+    shadowed: BTreeSet<usize>,
     /// The cell edits each table block took, which pick its next edit's cell, and those that
     /// returned since the last quiet, each `(block, row, column, text)` (**tabled**).
     edits: BTreeMap<usize, usize>,
@@ -1608,6 +1612,7 @@ impl Rooms {
             reverts: Vec::new(),
             typed: Vec::new(),
             closed: Vec::new(),
+            shadowed: BTreeSet::new(),
             edits: BTreeMap::new(),
             celled: Vec::new(),
             unanswered_splits: Vec::new(),
@@ -4826,6 +4831,16 @@ impl Rooms {
                     self.untaken(act, "its device names no such page");
                     return Ok(());
                 };
+                let typed = self.pending.iter().filter_map(|(.., then)| match then {
+                    Then::Typed { block, typed } if typed.contains('z') => Some(*block),
+                    _ => None,
+                });
+                let typed: Vec<usize> = typed
+                    .chain(self.typed.iter().map(|&(_, block)| block))
+                    .chain(self.closed.iter().map(|&(_, block, _)| block))
+                    .filter(|&block| self.blocks.get(block).is_some_and(|made| made.page == page))
+                    .collect();
+                self.shadowed.extend(typed);
                 self.call(
                     at,
                     "rev:create",
@@ -6408,9 +6423,13 @@ impl Rooms {
         // docs/spec/storage/outbox.md, Recovery; Principle 5
         self.typed.clear();
         let rows = self.world.socket.rows("blocks")?;
+        let mut shadowed = std::mem::take(&mut self.shadowed);
         for (at, block, waits) in std::mem::take(&mut self.closed) {
             if waits.is_some() && waits != self.account(at) {
                 self.closed.push((at, block, waits));
+                if shadowed.remove(&block) {
+                    self.shadowed.insert(block);
+                }
                 continue;
             }
             let Some(made) = self.blocks.get(block) else {
@@ -6474,7 +6493,11 @@ impl Rooms {
                 }),
                 _ => false,
             });
-            if !called && shown.as_ref().and_then(rejected).is_none() {
+            let saved = shadowed.contains(&block)
+                && shown.as_ref().is_some_and(|shown| {
+                    shown.get("origin") == Some(&Value::String("savepoint".to_owned()))
+                });
+            if !called && !saved && shown.as_ref().and_then(rejected).is_none() {
                 self.failed.push((
                     "closed",
                     format!(
