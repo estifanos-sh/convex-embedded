@@ -2025,5 +2025,45 @@
     "entropy": 3,
     "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
     "cause": "a device whose keychain refused it since its last launch holds no device key, so it approves no device until it opens again (docs/spec/sync/keys.yaml, Unlocked; docs/spec/runtime/kernel.yaml, Slotted)"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment holds # untrashed pages of the # made",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "join",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "page",
+        "at": 1,
+        "into": "joined"
+      },
+      {
+        "op": "expel",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+    "cause": "a page device 1 made offline in the space it joined, pushed after its co-member expelled it, is refused by the app's own pages:create (ConvexError NOT_FOUND, Principle 6) and kept as a rejected revision (Principle 5); lost counted a kept refusal only when its code began EMBEDDED_, and read it back through the app's rev:newest, which the same access check now refuses, so it counted the page lost. A kept refusal now counts whatever its code, and a page in a space its device was expelled from counts as kept, its view excused from online"
   }
 ]

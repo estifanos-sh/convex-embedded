@@ -5008,7 +5008,7 @@ impl Rooms {
             })
             .collect();
         let held = rows.len();
-        let unheld: Vec<(usize, usize, Value)> = self
+        let unheld: Vec<(usize, usize, Value, Value)> = self
             .pages
             .iter()
             .enumerate()
@@ -5020,13 +5020,13 @@ impl Rooms {
                         && (row["_id"].as_str() == id || row["embedded"]["lineage"].as_str() == id)
                 })
             })
-            .map(|(page, made)| (page, made.by, made.id.clone()))
+            .map(|(page, made)| (page, made.by, made.id.clone(), made.space.clone()))
             .collect();
         let mut kept = 0;
         // A page made in a partition its device has left waits for that partition's next session
         // (docs/spec/sync/auth/partitions.yaml, Unpushed).
         let mut parted = BTreeSet::new();
-        for (page, by, id) in unheld {
+        for (page, by, id, space) in unheld {
             if !self.own(by) {
                 parted.insert(page);
                 continue;
@@ -5034,12 +5034,11 @@ impl Rooms {
             let newest = self
                 .world
                 .call(by, CallKind::Query, "rev:newest", &object(&[("id", id)]));
-            if newest
-                .ok()
-                .as_ref()
-                .and_then(rejected)
-                .is_some_and(|code| code.starts_with("EMBEDDED_"))
-            {
+            // A refusal is kept as a `rejected` revision whatever its code, the app's own
+            // `ConvexError` as Embedded's (Principle 5); once its device is expelled from the
+            // page's space, the app's own access check refuses to read it back (Principle 6).
+            let expelled = self.removed.get(by).cloned().flatten() == Some(space);
+            if newest.map_or(expelled, |newest| rejected(&newest).is_some()) {
                 kept += 1;
             }
         }
@@ -5239,6 +5238,7 @@ impl Rooms {
                     || parted.contains(&page)
                     || self.moved.contains(&made.space)
                     || foreign
+                    || self.removed[at].as_ref() == Some(&made.space)
                 {
                     continue;
                 }
