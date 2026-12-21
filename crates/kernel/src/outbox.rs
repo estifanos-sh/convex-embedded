@@ -56,6 +56,17 @@ impl Mark {
 type Queued = Box<Writer<'static>>;
 
 /// docs/spec/mutations/online.yaml, Offline
+/// docs/spec/mutations/online.yaml, Offline
+pub(crate) enum Ended {
+    Called(u32),
+    Forwarded {
+        call: u32,
+        durable: String,
+        answer: CoreAnswer,
+        reopened: bool,
+    },
+}
+
 enum Tracked {
     Called,
     /// docs/spec/storage/outbox.md, Forwarded
@@ -126,7 +137,7 @@ pub struct Outbox {
     pub(crate) fan: Fan,
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/mutations/online.yaml, Offline
     tracked: BTreeMap<u32, Tracked>,
-    ended: Vec<(u32, Option<String>)>,
+    ended: Vec<Ended>,
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
     settled: Vec<u32>,
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/kernel.yaml, Released
@@ -325,8 +336,22 @@ impl Outbox {
                         .then_some(durable)
                 }
             };
-            self.ended.push((call, durable));
+            // docs/spec/mutations/online.yaml, Offline
+            if let Some(durable) = durable {
+                return self.ended.push(Ended::Forwarded {
+                    call,
+                    durable,
+                    answer,
+                    reopened,
+                });
+            }
+            self.ended.push(Ended::Called(call));
         }
+        self.forwarded(call, answer, reopened);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Released; docs/spec/mutations/online.yaml, Offline
+    pub(crate) fn forwarded(&mut self, call: u32, answer: CoreAnswer, reopened: bool) {
         if let Some(joined) = self.joined.remove(&call) {
             if matches!(answer, CoreAnswer::Left) {
                 self.unjoined.extend(joined);
@@ -413,6 +438,10 @@ impl Outbox {
                 | Tracked::Parked(durable)
                 | Tracked::Reparked(durable) => Some(durable.as_str()),
             })
+            .chain(self.ended.iter().filter_map(|ended| match ended {
+                Ended::Called(_) => None,
+                Ended::Forwarded { durable, .. } => Some(durable.as_str()),
+            }))
             .collect()
     }
 
@@ -445,8 +474,13 @@ impl Outbox {
     }
 
     /// docs/spec/runtime/kernel.yaml, Released
-    pub(crate) fn ended(&mut self) -> Vec<(u32, Option<String>)> {
+    pub(crate) fn ended(&mut self) -> Vec<Ended> {
         std::mem::take(&mut self.ended)
+    }
+
+    /// docs/spec/mutations/online.yaml, Offline
+    pub(crate) fn unsettled(&mut self, ended: Ended) {
+        self.ended.push(ended);
     }
 
     /// docs/spec/runtime/kernel.yaml, Released

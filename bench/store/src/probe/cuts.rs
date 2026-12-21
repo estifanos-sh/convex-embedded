@@ -778,7 +778,7 @@ fn verify(
         while let Some(keep) = items.next()? {
             match keep {
                 Keep::Row { id, mut value, .. } => {
-                    outbox.rename(&mut value);
+                    outbox.rename(identity, &mut value);
                     if let Value::Object(fields) = &value
                         && let Some(Value::String(named)) = fields.get("ref")
                     {

@@ -2035,7 +2035,8 @@ struct Batch {
 #[derive(Default)]
 pub struct Index {
     rows: Looked,
-    bound: FxHashMap<String, String>,
+    /// docs/spec/storage/outbox.md, Renames
+    bound: FxHashMap<String, FxHashMap<String, String>>,
     /// docs/spec/storage/outbox.md, Renames
     renamed: FxHashMap<String, Vec<String>>,
     rewrites: u64,
@@ -2335,7 +2336,15 @@ impl Index {
         if fresh {
             self.rewrites = self.rewriting(&self.kept);
         }
-        self.bound.extend(pairs.iter().cloned());
+        self.bound
+            .entry(identity.to_owned())
+            .or_default()
+            .extend(pairs.iter().cloned());
+    }
+
+    /// docs/spec/storage/outbox.md, Renames
+    fn bound(&self, identity: &str) -> &FxHashMap<String, String> {
+        self.bound.get(identity).unwrap_or(&UNBOUND)
     }
 
     /// docs/spec/storage/outbox.md, Shelved
@@ -3375,11 +3384,11 @@ impl Outbox {
         for (identity, renamed) in &rejoin.index.renamed {
             let pairs: Vec<(String, String)> = renamed
                 .iter()
-                .filter(|from| !index.bound.contains_key(*from))
+                .filter(|from| !index.bound(identity).contains_key(*from))
                 .filter_map(|from| {
                     rejoin
                         .index
-                        .bound
+                        .bound(identity)
                         .get(from)
                         .map(|to| (from.clone(), to.clone()))
                 })
@@ -3418,7 +3427,7 @@ impl Outbox {
             let body = if call.stands.iter().flatten().any(held) {
                 let mut called = Self::called(source, call)?;
                 called.whole(&mut |nth| Self::stood_whole(source, left, call, nth))?;
-                called.rename(&index.bound);
+                called.rename(index.bound(&call.identity));
                 called.body()
             } else {
                 for base in call.stands.iter().flatten() {
@@ -3429,7 +3438,7 @@ impl Outbox {
                     let spot = writer.record(BASED, &body)?;
                     index.take_based(row, spot);
                 }
-                Self::call_body(source, &index.bound, call)?
+                Self::call_body(source, index.bound(&call.identity), call)?
             };
             let spot = writer.record(CODED, &body)?;
             index.take_coded(&call.id, &call.identity, &body, spot)?;
@@ -3442,11 +3451,11 @@ impl Outbox {
         source: &(Arc<dyn lsm::File>, Seal),
         rows: &Rows,
         base: usize,
-        bound: &FxHashMap<String, String>,
+        bound: &FxHashMap<String, FxHashMap<String, String>>,
     ) -> Result<(Row, Vec<u8>), StorageError> {
         let stood = rows.stood.get(base).ok_or_else(unbased)?;
         let mut body = Self::read_at(source, stood.spot)?;
-        if !bound.is_empty() {
+        if let Some(bound) = bound.get(&stood.row.0) {
             let mut based = Based::decode(&body)?;
             if renamed(&mut based.value, bound) {
                 body = based.body();
@@ -4356,7 +4365,7 @@ impl Outbox {
                 spent += self.region_base(region, writer, held, here, base)?;
             }
         }
-        let body = Self::call_body(here, &self.index.bound, call)?;
+        let body = Self::call_body(here, self.index.bound(&call.identity), call)?;
         let spot = writer.record(CODED, &body)?;
         region
             .index
@@ -4388,7 +4397,7 @@ impl Outbox {
         at: usize,
     ) -> Result<u64, StorageError> {
         let identity = &region.unbound[at];
-        let bound = &self.index.bound;
+        let bound = self.index.bound(identity);
         let pairs: Vec<(String, String)> = self
             .index
             .renamed
@@ -4596,7 +4605,7 @@ impl Outbox {
                     own().map(|run| (run.at, run.length)).collect(),
                     identity,
                 ),
-                bound,
+                self.index.bound(identity),
                 &mut writer,
                 &mut runs,
             )?;
@@ -4727,10 +4736,9 @@ impl Outbox {
         Ok(latest)
     }
 
-    pub fn rename(&self, value: &mut Value) {
-        if !self.index.bound.is_empty() {
-            rename(value, &self.index.bound);
-        }
+    /// docs/spec/storage/outbox.md, Renames
+    pub fn rename(&self, identity: &str, value: &mut Value) {
+        rename(value, self.index.bound(identity));
     }
 
     /// docs/spec/storage/outbox.md, Kept
@@ -5154,7 +5162,7 @@ impl Outbox {
         let here = self.here();
         let mut called = Self::called(&here, call)?;
         called.whole(&mut |nth| Self::stood_whole(&here, rows, call, nth))?;
-        called.rename(&self.index.bound);
+        called.rename(self.index.bound(&call.identity));
         Ok(Some(Carried {
             id: called.id,
             path: called.path,
@@ -5479,6 +5487,9 @@ pub(crate) fn resolve<'a>(names: &'a FxHashMap<String, String>, id: &'a str) -> 
 }
 
 /// docs/spec/storage/outbox.md, Chained
+/// docs/spec/storage/outbox.md, Renames
+static UNBOUND: FxHashMap<String, String> = FxHashMap::with_hasher(rustc_hash::FxBuildHasher);
+
 pub(crate) fn rename(value: &mut Value, names: &FxHashMap<String, String>) {
     renamed(value, names);
 }

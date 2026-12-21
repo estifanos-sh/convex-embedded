@@ -622,7 +622,7 @@ impl Txn<'_> {
                     let key = (table, id);
                     let restored = if latest.get(&key) == Some(&extent.0) {
                         self.driver
-                            .outbox_read(&mut |outbox| outbox.rename(&mut value));
+                            .outbox_read(&mut |outbox| outbox.rename(items.identity(), &mut value));
                         self.restore_row(&mut rows, &key.0, &key.1, value)?
                     } else {
                         Some(0)

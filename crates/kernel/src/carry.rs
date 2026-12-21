@@ -515,6 +515,8 @@ impl Core {
                     );
                 }
                 self.outbox.end((&self.store, &mut self.broken));
+                // docs/spec/storage/close.md, Drained
+                self.coordinate();
                 let answer = closed.map(|_| ()).map_err(Failure::from);
                 for call in std::mem::take(&mut self.asked.closes) {
                     self.outbox

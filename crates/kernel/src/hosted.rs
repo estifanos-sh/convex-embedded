@@ -349,17 +349,28 @@ impl Hosted {
                 forwarded.barrier,
             ));
         }
-        placed.sort_by_key(|(_, barrier)| *barrier);
-        let calls: Vec<u32> = placed.iter().map(|(asked, _)| asked.call).collect();
-        let mut barriers: VecDeque<(u32, i64)> = placed
+        // docs/spec/mutations/online.yaml, Offline; docs/spec/storage/outbox.md, Reconcile
+        let ahead = self
+            .barriers
             .iter()
-            .map(|(asked, barrier)| (asked.call, *barrier))
-            .collect();
-        barriers.append(&mut self.barriers);
-        self.barriers = barriers;
-        self.barred.extend(calls);
-        placed.append(&mut self.deferred);
-        self.deferred = placed;
+            .take_while(|(call, _)| *call >= RELAUNCHED)
+            .count();
+        let since = self.barriers.split_off(ahead);
+        let mut barriers: Vec<(u32, i64)> = self.barriers.drain(..).collect();
+        barriers.extend(placed.iter().map(|(asked, barrier)| (asked.call, *barrier)));
+        barriers.sort_by_key(|(_, barrier)| *barrier);
+        self.barred
+            .extend(placed.iter().map(|(asked, _)| asked.call));
+        self.barriers = barriers.into_iter().chain(since).collect();
+        let ahead = self
+            .deferred
+            .iter()
+            .take_while(|(asked, _)| asked.call >= RELAUNCHED)
+            .count();
+        let since = self.deferred.split_off(ahead);
+        self.deferred.append(&mut placed);
+        self.deferred.sort_by_key(|(_, barrier)| *barrier);
+        self.deferred.extend(since);
         self.stirred = true;
         requests
     }

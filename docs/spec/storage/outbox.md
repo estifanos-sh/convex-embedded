@@ -798,7 +798,10 @@ a replay by mutation id. A call waiting at its barrier runs once (Forwarded): it
 mutation id it waits under and the replica its frame names, never the store's current one, which a
 store emptied or redrawn meanwhile replaced (sync/reclaim.yaml, Fresh); its run's one component
 call, the push's `fields.push`, keeps the value it answered as a receipt of that replica's writer
-under that id and the writer's `readyThrough`, which no push moves while the call is unanswered. A resend after a close took the answer finds that receipt in
+under that id, found by the writer and the id alone, and records the writer's `readyThrough` beside
+it for its retirement: a copy restored after the writer's pushes moved past the call resends it under
+the same writer and id (sync/reclaim.yaml, Copies), so a resend's identity never depends on a value
+a later push moves. A resend after a close took the answer finds that receipt in
 the same call, which unwinds the run's writes and answers the receipt's value. A refusal commits
 nothing and files no receipt, so its resend runs again. The receipt retires once the writer's
 acknowledgement reaches that `readyThrough`, or the writer is sealed (mutations/admission.yaml,

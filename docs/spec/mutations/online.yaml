@@ -68,7 +68,9 @@ Offline:
     live call, at the barrier of every push queued before it, its barrier record written again, so it
     goes as a forward and never as a push of no device run (runtime/kernel.yaml, Barred). Every
     answer but the close's and the leaving's settles the call and that record in one transaction,
-    so an answered call never goes again; with no caller left, its answer reaches its client's receipt where it
+    so an answered call never goes again, and its caller and every replay joined to it hear the
+    answer only once that transaction commits: one that fails holds the answer and settles again
+    at the next turn, so a replay never joins a call whose answer already left; with no caller left, its answer reaches its client's receipt where it
     kept one (runtime/tabs.yaml, Receipt) and a refusal the core's trace with its typed code. One
     sent before a close that took its answer runs once: the deployment answers its resend from its
     receipt (storage/outbox.md, Twice). Reach decides one thing only, when a

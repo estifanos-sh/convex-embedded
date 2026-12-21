@@ -144,6 +144,8 @@ impl Core {
                     &failed(&indeterminate().into()),
                 );
                 self.outbox.end((&self.store, &mut self.broken));
+                // docs/spec/storage/close.md, Drained
+                self.coordinate();
                 self.hosted.stir();
                 self.outbox.effect(&binding::CoreEffect::Ended {
                     failure: error.into(),

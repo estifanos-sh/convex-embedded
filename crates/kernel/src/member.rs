@@ -1,6 +1,6 @@
 //! docs/spec/runtime/kernel.yaml, Fenced
 
-use crate::outbox::On;
+use crate::outbox::{Ended, On};
 use crate::receipts::Receipt;
 use crate::scope::{Attachment, Claim};
 use binding::{CoreAnswer, CoreInput, Failure};
@@ -141,18 +141,37 @@ impl Core {
     }
 
     pub(super) fn coordinate(&mut self) {
-        for (call, durable) in self.outbox.ended() {
+        for ended in self.outbox.ended() {
+            let call = match ended {
+                Ended::Called(call) => call,
+                // docs/spec/mutations/online.yaml, Offline
+                Ended::Forwarded {
+                    call,
+                    durable,
+                    answer,
+                    reopened,
+                } => {
+                    if self.phase == Phase::Open
+                        && let Err(error) =
+                            self.stored(&mut |step| step.outbox().forwarded(&durable))
+                    {
+                        self.outbox.effect(&binding::CoreEffect::Trace {
+                            span: "store.forwarded".to_owned(),
+                            failure: Failure::from(error),
+                        });
+                        self.outbox.unsettled(Ended::Forwarded {
+                            call,
+                            durable,
+                            answer,
+                            reopened,
+                        });
+                        continue;
+                    }
+                    self.outbox.forwarded(call, answer, reopened);
+                    call
+                }
+            };
             self.unbar(&[call]);
-            // docs/spec/mutations/online.yaml, Offline
-            if let Some(durable) = durable
-                && self.phase == Phase::Open
-                && let Err(error) = self.stored(&mut |step| step.outbox().forwarded(&durable))
-            {
-                self.outbox.effect(&binding::CoreEffect::Trace {
-                    span: "store.forwarded".to_owned(),
-                    failure: Failure::from(error),
-                });
-            }
             if let Some(client) = self.scope.settled(call) {
                 self.receipts(Receipt::Clear { client });
             }

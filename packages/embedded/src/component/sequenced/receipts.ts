@@ -22,6 +22,8 @@ const KEYED_BYTES = "keyed".length + 1 + 2 + 2;
 const INDEX = "by_writer_and_through_and_from";
 /** {@link Twice} */
 const FORWARDS = "by_writer_and_ready_and_forwarded_and_part";
+/** {@link Twice} */
+const FORWARDED = "by_writer_and_forwarded_and_part";
 const encoder = new TextEncoder();
 
 /** {@link Twice} */
@@ -155,9 +157,7 @@ export class Receipts {
   ): Promise<{ value: Value } | null> {
     const parts = await db
       .query("receipts")
-      .withIndex(FORWARDS, (q) =>
-        q.eq("writer", key.writer).eq("ready", key.ready).eq("forwarded", key.forwarded),
-      )
+      .withIndex(FORWARDED, (q) => q.eq("writer", key.writer).eq("forwarded", key.forwarded))
       .collect();
     if (parts.length > 0)
       return {

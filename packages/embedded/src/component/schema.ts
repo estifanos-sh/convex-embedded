@@ -264,7 +264,8 @@ export default defineSchema({
     ),
   )
     .index("by_writer_and_through_and_from", ["writer", "through", "from"])
-    .index("by_writer_and_ready_and_forwarded_and_part", ["writer", "ready", "forwarded", "part"]),
+    .index("by_writer_and_ready_and_forwarded_and_part", ["writer", "ready", "forwarded", "part"])
+    .index("by_writer_and_forwarded_and_part", ["writer", "forwarded", "part"]),
   /** docs/spec/sync/pages.yaml, Sealed */
   keys: defineTable({ secret: v.bytes() }),
 

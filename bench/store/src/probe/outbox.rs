@@ -475,7 +475,7 @@ fn readable(outbox: &Outbox) -> (u64, u64, u64) {
     while let Ok(Some(keep)) = items.next() {
         read += 1;
         if let Keep::Row { mut value, .. } = keep {
-            outbox.rename(&mut value);
+            outbox.rename("probe", &mut value);
             if let Value::Object(fields) = &value {
                 named += u64::from(fields.get("ref") == Some(&Value::String("hosted".to_owned())));
             }
