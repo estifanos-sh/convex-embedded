@@ -2,11 +2,12 @@
 
 Transport:
   rule: >-
-    The deployment runs a page through the query's generated internal transport
+    A page's read runs its query's handler itself, in the read's own transaction (Reduced); any
+    other run of a replicated query goes through the query's generated internal transport
     (`_embedded/transport/<module>`), the same handler under the reserved `embeddedTransport`
-    argument, and the handler cannot tell it from a call: `ctx.meta.getFunctionMetadata()` answers the
-    query's own name and visibility, and it answers the rows and reads the run captured, or its
-    refusal, each list of that answer in pages of at most Convex's 8,192 items an array
+    argument. Either way the handler cannot tell its run from a call: `ctx.meta.getFunctionMetadata()`
+    answers the query's own name and visibility, and the run answers the rows and reads it captured,
+    or its refusal, each list of that answer in pages of at most Convex's 8,192 items an array
     (sync/push.yaml, Sent), so no count of rows a run reads fails its call untyped where plain
     Convex answers the query.
   from: [principles.Convex]
@@ -21,7 +22,8 @@ Watch:
   rule: >-
     One change costs the deployment at most plain Convex's rerun of each query it touches, once for
     every device holding the same read, and never grows with what a device holds that the change did
-    not touch. So a page is one standing read of its span (`embedded:pull` `rows`) whose arguments
+    not touch, beside the one crossing a read makes (Reduced): a page's rerun is its query's own run
+    in the read's transaction. So a page is one standing read of its span (`embedded:pull` `rows`) whose arguments
     name the query, its arguments, the cursor, pinned end, bounds and owed count, and nothing of
     what the device holds of its rows, its feeds following on their own (fields/log.yaml, Feed):
     no answer changes them, so a device subscribes a page once and Convex runs it again only when a
@@ -153,8 +155,9 @@ Forged:
 Fingerprint:
   rule: >-
     A row's fingerprint is the first 8 bytes of the `member` digest of its table, id, body's plain
-    hash, its fields' manifests without their capability and its files' digests (`null` for one the
-    deployment holds no longer); an answer carries manifests and files exactly with their row, each
+    hash, its fields' manifests without their capability, its room units and its files' digests
+    (`null` for one the deployment holds no longer), so a unit that changes changes its row; an
+    answer carries manifests, units and files exactly with their row, each
     file once, whole, or `null` once the deployment holds none. A withheld row's fingerprint is the
     two 32-bit lanes of cyrb53 over its `table|id` text's UTF-16 units, the second lane first, so
     it tells nothing of its body (Unreturned) and costs no digest. It needs no cryptographic hash:
@@ -174,8 +177,10 @@ Fingerprint:
 Lean:
   rule: >-
     A page's answer carries only what the device reads and cannot name itself: a change is a row's
-    table, id, body without `_id` (which its id names), files and its fields' manifests, each
-    naming its `fieldRef` only where the row's table, id and field do not, or a withheld
+    table, id, body without `_id` (which its id names), files, its fields' manifests, each
+    naming its `fieldRef` only where the row's table, id and field do not, and its room units
+    where its table names a room or the read's scope names the row (sync/peers.yaml, Ranked),
+    so a page holds no second structure a row; or a withheld
     row's table and id as one text, `table|id`, its first `|` ending the table, whose name, a Convex
     identifier, holds none (Unreturned); the device names
     each change's plain hash (its body but `_creationTime`, under the `plain` domain) and
@@ -189,7 +194,7 @@ Lean:
     at most Convex's 8,192 items an array (sync/push.yaml, Sent), so a page whose run reads more
     rows than one array holds answers as plain Convex answers its query. So each fact goes down
     once, and an open's answer costs its rows' bodies.
-  from: [Fingerprint, principles.Cost]
+  from: [Fingerprint, sync/peers.Ranked, principles.Cost]
 
 Projected:
   rule: >-
@@ -588,39 +593,43 @@ Cost:
     and 8 bytes a row of fingerprint; a result object holding a row with keys beyond the row's
     leaves only those keys in the part, so a join costs its result once. A run counts its answer's
     bytes as it builds it (fingerprints and part, each row after its files' documents, the members,
-    the withheld sum, the followed fields, each file entry and the room units, sync/peers.yaml,
-    Ranked), and the first part that would carry it past Convex's `functionResultBytes` (16 MiB) is
+    the withheld sum, the followed fields and each file entry), and the first part that would carry it past Convex's `functionResultBytes` (16 MiB) is
     refused `EMBEDDED_INADMISSIBLE` `limitExceeded` in Convex's words, so no oversized answer leaves
     it. An open writes nothing on the deployment, so a page that never changes costs only its read.
   from: [Stateless, Watch, principles.Cost, principles.Events, Applied, errors/codes.Inadmissible]
 
 Reduced:
   rule: >-
-    A page's read is one query making one call into the component, the read of its keys and stamp
-    (Sealed), and one call a run of its query's transport (Transport), which runs the application's
-    handler where its tables are and is the only call Convex bounds by the read's residual budget
-    (`transactionLimits`), so a run past it is refused alone while the read answers (Line); every
-    other call is one the handler makes. The transport reduces its run where it ran to what the
-    read's answer is built from: every row's fingerprint in page order, every row it returns, each
-    with the fields the read seals a capability for, and the part, an open's or re-run's every withheld row, as one text of its
-    table and id, and its members too. An open names no fingerprint and answers none, so its
-    runs hash no row. So no row crosses the call whole but those the answer
-    carries, and each row is hashed at most once and tested for
-    disclosure once, where it was read. A value the run returns that is no Convex value
-    is refused as Convex's own crossing refuses it, and the reads of the files the rows name
-    (`_storage`) draw on the same residual budget as the handler's, so a run they carry past it is
-    refused alone, `limitExceeded`. A run the tiling drops (it read none of its
-    pin's rows, or fewer than its page) answers its cursor and reads alone. A read making a
-    further call into the component for what one call returns, or a transport answering rows the
+    A page's read is one query making one crossing, its call into the component that reads its
+    keys and stamp (Sealed); every other call is one the application's handler makes. It runs each
+    of its queries' handlers itself, in its own transaction (Transport), so a run's rows, reads and
+    answer cross no call and are serialized once, in the read's return. A run reduces where it ran
+    to what the read's answer is built from: every row's fingerprint in page order, every row it
+    returns, each with its room units and the fields the read seals a capability for, and the part,
+    an open's or re-run's every withheld row, as one text of its table and id, and its members too.
+    An open names no fingerprint and answers none, so its runs hash no row. So each row is hashed
+    at most once and tested for disclosure once, where it was read, and the read seals each
+    capability as it builds the answer, one keyed seal a field under the key its crossing read
+    (fields/disclosure.yaml, Capability), for the identity of the run (Caller): the session the
+    handler's own `getSession` answered in the same transaction, read by the read itself only where
+    the handler read none. A value the run returns that is no Convex value is refused as Convex's
+    own crossing refuses it, and the reads of the files the rows name (`_storage`) draw on the
+    read's transaction as the handler's reads do (runtime/limits/transactions.yaml, Line). A run
+    the tiling drops (it read none of its pin's rows, or fewer than its page) answers its cursor
+    and reads alone. A read making a second call into the component, or a run answering rows the
     answer drops, is a bug.
   from:
-    [Transport, Sealed, Cost, Lean, Unreturned, runtime/limits/transactions.Line, principles.Cost]
+    [
+      Transport,
+      Sealed,
+      Caller,
+      Cost,
+      Lean,
+      Unreturned,
+      runtime/limits/transactions.Line,
+      principles.Cost,
+    ]
   source:
-    - name: Convex nested calls
-      what: >-
-        a nested `runQuery` takes `transactionLimits`, which bound only that call and leave its
-        caller the rest
-      url: https://docs.convex.dev/database/writing-data
     - name: Convex components
       what: a component's tables are isolated, read only through its own functions
       url: https://docs.convex.dev/components

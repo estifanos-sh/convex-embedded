@@ -1579,7 +1579,8 @@ Ranked:
     difference; one it refused leaves at that landing, as a refused write's rows go back to the
     deployment's answer and Convex's own client rolls an optimistic write back when its mutation
     fails (principles.Convex, principles.NoLoss; sync/pages.yaml, Rejected). A
-    device lands an answer's units by the row's name in each room its store's image of the row
+    device lands the units an answer's change carries with its row (sync/pages.yaml, Lean) by the
+    row's name in each room its store's image of the row
     names; units for a row its store holds no image of yet, or no room it holds names, are kept by
     the row's name, the latest answer's of each unit, and land in the turn the row lands or a room
     is seated: a wait on that event, never a drop, so a frame the marks decide never stays
