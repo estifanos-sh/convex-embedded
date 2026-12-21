@@ -27,6 +27,7 @@ import { type Envelope, claimDigest } from "./claim";
 import { Receipts } from "./receipts";
 import { Secret } from "./secret";
 import type { Admissions, Settled as SettledRow, Viewed } from "./admissions";
+import type { Named } from "../../../../../docs/spec/storage/outbox.md";
 import { type Admit, type Admitted as Decided, Outcome } from "../outcome";
 import { hostedError } from "../../lib/error";
 import type { internal } from "../_generated/api";
@@ -241,6 +242,7 @@ export class Replicas {
           writer,
           ...(identity === undefined ? {} : { identity }),
           root,
+          ...Replicas.admittedUnder(replicaId),
           readyThrough: -1,
           clock: 0,
           sealed: true,
@@ -528,12 +530,14 @@ export class Replicas {
       ...(retires ? { acked } : {}),
       ...(through > retired ? { retiredThrough: through } : {}),
     };
+    const named = Replicas.admittedUnder(envelope.replicaId);
     if (this.row === null) {
       const inserted = {
         writer: hex,
         ...(identity === undefined ? {} : { identity }),
         root,
         prefix: this.writer.prefix,
+        ...named,
         readyThrough: held.readyThrough,
         clock: held.clock,
         collection: "idle" as const,
@@ -543,11 +547,36 @@ export class Replicas {
       this.#settled = inserted;
       await new Ancestry(this.db).file(root, this.writer, identity, this.claimed);
     } else {
-      this.owner.settle(held);
-      this.#settled = { ...this.row, ...held };
+      const settled = { ...held, ...named };
+      this.owner.settle(settled);
+      this.#settled = { ...this.row, ...settled };
     }
     await this.owner.receipts(hex).file(kept);
     return Replicas.#receipted(kept, counter);
+  }
+
+  /** {@link Named} */
+  static admittedUnder(this: void, replicaId: string): { replica: string; key?: string } {
+    const { id, key } = ReplicaName.held(replicaId);
+    return { replica: id, ...(key === undefined ? {} : { key: Hex.encode(key) }) };
+  }
+
+  /** {@link Named} */
+  static async admitted(
+    this: void,
+    db: QueryCtx["db"],
+    identity: string | undefined,
+    replicas: readonly string[],
+  ): Promise<Array<{ key: string | null } | null>> {
+    const out: Array<{ key: string | null } | null> = [];
+    for (const replica of replicas) {
+      const row = await db
+        .query("admissions")
+        .withIndex("by_replica", (q) => q.eq("replica", replica))
+        .first();
+      out.push(row === null || row.identity !== identity ? null : { key: row.key ?? null });
+    }
+    return out;
   }
 
   /** {@link Oversized} */

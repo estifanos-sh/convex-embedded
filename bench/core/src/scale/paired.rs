@@ -27,6 +27,7 @@ pub(super) mod followed;
 pub(super) mod laid;
 pub(super) mod left;
 pub(super) mod looked;
+pub(super) mod lost;
 pub(super) mod oracle;
 pub(super) mod parked;
 pub(super) mod recovered;

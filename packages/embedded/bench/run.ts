@@ -543,6 +543,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["core withheld rows", core, ["scale", "withheld", pack, socket, dir("withheld")], "crypto"],
     ["core partition left", core, ["scale", "left", pack, socket, dir("left")], "costs"],
     ["core stored file", core, ["scale", "stored", pack, socket, dir("stored")], "costs"],
+    ["core lost answer", core, ["scale", "lost", pack, socket, dir("lost")], "costs"],
     ["core close forwarded", core, ["scale", "closed", pack, socket, dir("closed")], "costs"],
     ["core reopen forwarded", core, ["scale", "reopened", pack, socket, dir("reopened")], "costs"],
     ["core audience rows", core, ["scale", "audiences", pack, socket, dir("audiences")], "costs"],

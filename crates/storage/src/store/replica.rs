@@ -2,10 +2,10 @@ use std::collections::BTreeSet;
 
 use sequence::Writer;
 
-use super::views::replica::Replica;
+use super::views::replica::{Admitted, Replica};
 use crate::keyspace::counts::Count;
 use crate::keyspace::fields::Place;
-use crate::keyspace::replicas::{ReplicaRecord, Retired};
+use crate::keyspace::replicas::{Named, ReplicaRecord, Retired};
 use crate::keyspace::table::{Entries, Table};
 use crate::types::{IdMap, IdMappingContent, OriginKind};
 
@@ -328,13 +328,20 @@ impl Txn<'_> {
             Some(last) if last.id == claim.writer => last.through = commit_seq,
             _ => {
                 let fields = self.fields_replica()?;
+                let key = Self::replica_held(&replica, claim.writer).map_or_else(
+                    || match Self::replica_admission(&replica, claim.writer) {
+                        Some(Admitted::Under(key)) => key,
+                        Some(Admitted::Never) | None => None,
+                    },
+                    |held| held.key,
+                );
                 replica.retired.push(Retired {
                     id: claim.writer,
                     through: commit_seq,
                     sealed: false,
                     draw: fields.draw,
                     from: fields.base - fields.drawn,
-                    key: None,
+                    key,
                 });
             }
         }
@@ -461,17 +468,67 @@ impl Txn<'_> {
         self.fields_reclaimed(through)
     }
 
-    /// docs/spec/fields/ids.yaml, Owner
+    /// docs/spec/fields/ids.yaml, Owner; docs/spec/storage/outbox.md, Named
     pub(super) fn replica_keyed(&self, id: [u8; 16]) -> Result<Replica, StorageError> {
-        let key = self
-            .read_replica_for_identity(&self.identity_key.read())?
-            .and_then(|record| {
-                std::iter::once(record.replica())
-                    .chain(record.retired.iter().map(Retired::replica))
-                    .find(|each| each.id == id)
-            })
-            .and_then(|each| each.key);
-        Ok(Replica { id, key })
+        let Some(record) = self.read_replica_for_identity(&self.identity_key.read())? else {
+            return Ok(Replica { id, key: None });
+        };
+        if let Some(held) = Self::replica_held(&record, id) {
+            return Ok(held);
+        }
+        Ok(match Self::replica_admission(&record, id) {
+            Some(Admitted::Never) => record.replica(),
+            Some(Admitted::Under(key)) => Replica { id, key },
+            None => Replica { id, key: None },
+        })
+    }
+
+    fn replica_held(record: &ReplicaRecord, id: [u8; 16]) -> Option<Replica> {
+        std::iter::once(record.replica())
+            .chain(record.retired.iter().map(Retired::replica))
+            .find(|each| each.id == id)
+    }
+
+    /// docs/spec/storage/outbox.md, Named
+    fn replica_admission(record: &ReplicaRecord, id: [u8; 16]) -> Option<Admitted> {
+        record
+            .named
+            .iter()
+            .find(|named| named.id == id)
+            .map(|named| named.admitted)
+    }
+
+    /// docs/spec/storage/outbox.md, Named
+    pub(super) fn replica_unnamed(&self, ids: &[[u8; 16]]) -> Result<Vec<[u8; 16]>, StorageError> {
+        let record = self.ensure_replica_for_identity(&self.identity_key.read(), false)?;
+        let mut unnamed: Vec<[u8; 16]> = Vec::new();
+        for &id in ids {
+            if Self::replica_held(&record, id).is_none()
+                && Self::replica_admission(&record, id).is_none()
+                && !unnamed.contains(&id)
+            {
+                unnamed.push(id);
+            }
+        }
+        Ok(unnamed)
+    }
+
+    /// docs/spec/storage/outbox.md, Named
+    pub(super) fn replica_admitted(
+        &self,
+        admitted: &[([u8; 16], Admitted)],
+    ) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        let mut record = self.ensure_replica_for_identity(&identity, false)?;
+        for &(id, admitted) in admitted {
+            if Self::replica_held(&record, id).is_some()
+                || Self::replica_admission(&record, id).is_some()
+            {
+                continue;
+            }
+            record.named.push(Named { id, admitted });
+        }
+        self.write_replica_for_identity(&identity, &record)
     }
 
     pub(super) fn replica_id(&self) -> Result<[u8; 16], StorageError> {

@@ -984,6 +984,10 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     from: 0,
                     key: None,
                 }],
+                named: vec![crate::keyspace::replicas::Named {
+                    id: [7; 16],
+                    admitted: crate::store::views::replica::Admitted::Under(Some([5; 32])),
+                }],
             },
         )?,
         Table::Files => {

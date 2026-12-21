@@ -274,6 +274,11 @@ impl Client {
         self.driver.key(now, key);
     }
 
+    /// docs/spec/storage/outbox.md, Named
+    pub(crate) fn named(&mut self, now: Time, replicas: Vec<[u8; 16]>) {
+        self.driver.name(now, replicas);
+    }
+
     /// docs/spec/sync/peers.yaml, Return; docs/spec/sync/keys.yaml, Ordered
     pub(crate) fn share(
         &mut self,

@@ -123,6 +123,23 @@ pub(crate) fn unlogged_args(rows: &[storage::Asked]) -> RemoteResult<ConvexArgs>
     Ok(::value::Object::from([("request".to_owned(), request)]))
 }
 
+/// docs/spec/storage/outbox.md, Named
+pub(crate) fn admitted_args(replicas: &[[u8; 16]]) -> ::value::Object {
+    let request = crate::codec::Object::default()
+        .text("kind", "admitted")
+        .value(
+            "replicas",
+            Value::Array(
+                replicas
+                    .iter()
+                    .map(|id| Value::String(::value::Hex::encode(id)))
+                    .collect(),
+            ),
+        )
+        .finish();
+    ::value::Object::from([("request".to_owned(), request)])
+}
+
 /// docs/spec/sync/reset.md, Refused
 pub(crate) fn reset_refusal(error: &ConvexError) -> bool {
     let Value::Object(data) = &error.data else {

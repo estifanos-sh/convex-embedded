@@ -229,6 +229,10 @@ export default defineSchema({
     root: v.optional(v.string()),
     /** docs/spec/fields/ids.yaml, Prefix */
     prefix: v.optional(v.string()),
+    /** docs/spec/storage/outbox.md, Named */
+    replica: v.optional(v.string()),
+    /** docs/spec/storage/outbox.md, Named */
+    key: v.optional(v.string()),
     readyThrough: v.number(),
     /** docs/spec/fields/ids.yaml, Counter */
     clock: v.number(),
@@ -259,7 +263,9 @@ export default defineSchema({
   })
     .index("by_writer", ["writer", "readyThrough"])
     /** docs/spec/fields/ids.yaml, Prefix */
-    .index("by_root_and_prefix", ["root", "prefix"]),
+    .index("by_root_and_prefix", ["root", "prefix"])
+    /** docs/spec/storage/outbox.md, Named */
+    .index("by_replica", ["replica"]),
   /** {@link Resend}, docs/spec/mutations/admission.yaml, Retired */
   receipts: defineTable(
     v.union(

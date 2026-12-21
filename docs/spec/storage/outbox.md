@@ -809,6 +809,11 @@ across the gap its writer's settled counters leave (mutations/admission.yaml, Re
 would have read the one the store lost (runtime/tabs.yaml, Suspended); a call the deployment answered
 before the store was emptied is not live, and its receipt went with the store.
 
+A carry whose calls claim or forward under a replica id the store neither writes under, retired
+nor holds the deployment's name of waits for that name before it replays any call (Named), and
+no later call or hosted send passes it: a store emptied offline runs no mutation until it first
+reaches the deployment, and that answer ends the wait.
+
 A carry interrupted between calls is run again from the partition's live calls: each call is queued
 exactly once. The test for its queued push, its new ids and renames, its receipt and its push are
 one transaction. A failed transaction leaves none of them; a committed one is skipped by every
@@ -825,6 +830,18 @@ carry the partition moved under is dropped with it. The outbox's tidy after the 
 own, run at its next append, so a failed tidy costs no landed step.
 The driver keeps its frames until then, so no prefix is sent or settled before the barriers are
 placed against the complete queue.
+
+## Named
+
+A replica's id alone does not give its writer, which derives under its device's key
+(fields/ids.yaml, Owner), and an emptied store no longer holds the key its calls ran under. So the
+deployment records on each admission the replica id and key it admitted, and a carry asks it, by
+`embedded:pull`'s `admitted`, the name each unheld id was admitted under within the caller's
+identity. The store files each answer on its replica record, durably, and every frame naming that
+id reads it there: a claim replays under exactly that name, and a forward names it, so the
+deployment answers both from the receipt it filed (Twice). An id the deployment never admitted
+had nothing land under it, so no receipt waits: its claimed call replays under the store's current
+writer and a forward under the store's own replica.
 
 ## Replay
 

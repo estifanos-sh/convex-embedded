@@ -28,6 +28,7 @@ mod front;
 mod held;
 mod hosted;
 mod keyrings;
+mod named;
 mod ops;
 pub mod outcome;
 mod owed;
@@ -50,6 +51,7 @@ use dispatch::PushLane;
 use downloads::Downloads;
 use hosted::Hosted;
 pub use keyrings::{KeyringAnswer, KeyringAppend, KeyringRead, KeyringRefusal};
+use named::Names;
 use ops::{Completion, Host, OpId, Retry, Waiter};
 pub use ops::{Lent, Operations};
 use owed::Owed;
@@ -513,6 +515,8 @@ pub struct RemoteDriver {
     hosted: Hosted,
     owed: Owed,
     unlogged: Unlogged,
+    /// docs/spec/storage/outbox.md, Named
+    named: Names,
     directory: Directory,
     keyrings: keyrings::Keyrings,
     carries: carried::Carries,
@@ -557,6 +561,7 @@ impl RemoteDriver {
             hosted: Hosted::default(),
             owed: Owed::default(),
             unlogged: Unlogged::default(),
+            named: Names::default(),
             directory: Directory::default(),
             keyrings: keyrings::Keyrings::default(),
             carries: carried::Carries::default(),
@@ -639,6 +644,13 @@ impl RemoteDriver {
             if key.is_some() {
                 self.event(now, Event::Listed);
             }
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Named
+    pub fn name(&mut self, now: value::Time, replicas: Vec<[u8; 16]>) {
+        if self.named.ask(replicas) {
+            self.event(now, Event::Listed);
         }
     }
 
@@ -2705,6 +2717,7 @@ impl RemoteDriver {
             tick.merge(self.pushes.dispatch(&mut self.session)?);
         }
         tick.merge(self.unlogged.turn(&mut self.session)?);
+        self.named.turn(&mut self.session)?;
         let reached = self.rows.reaches(&self.session);
         self.owed.turn(&mut self.session, reached)
     }

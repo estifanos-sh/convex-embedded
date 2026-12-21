@@ -1152,6 +1152,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 retired?: Array<string>;
                 rows: Array<Array<{ row: any; rowId: string; table: string }>>;
                 step?: string;
+                succeeds?: string;
                 waited?: { counter: number; rows: number };
               }
             | {
@@ -2156,6 +2157,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { storageIds: Array<string> },
         Array<string>,
+        Name
+      >;
+    };
+    replicas: {
+      admitted: FunctionReference<
+        "query",
+        "internal",
+        { identity?: string; replicas: Array<string> },
+        Array<null | { key: null | string }>,
         Name
       >;
     };

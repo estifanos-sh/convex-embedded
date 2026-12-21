@@ -273,9 +273,11 @@ fields name their ids again (docs/spec/storage/ids.md, Unnamed).
 ## Replicas
 
 Each identity's replica: `[Replicas][identity]` → its id's bytes, its root's, its marker's
-byte, then each retired writer's id, the commit sequence of its last queued record, whether
-a call naming it sealed was answered, the draw its frames went under and the frame its record
-0 took less one.
+byte, its key, the count of retired writers, then each retired writer's id, the commit sequence of
+its last queued record, whether a call naming it sealed was answered, the draw its frames went
+under, the frame its record 0 took less one and its key, then each replica id the deployment
+named (docs/spec/storage/outbox.md, Named): the id, whether it was admitted, and the key it was
+admitted under.
 
 ## Restores
 

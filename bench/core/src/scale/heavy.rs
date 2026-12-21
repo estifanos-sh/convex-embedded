@@ -436,6 +436,37 @@ impl Socket {
         self.exchange(r#"{"elapse":true}"#).map(drop)
     }
 
+    /// Answers as [`Self::answer`] does until the core sends a push carrying a record or a forward,
+    /// which the deployment runs; the core hears nothing from it on, as a socket that died once the
+    /// call it carried committed (docs/spec/storage/outbox.md, Twice). Whether such a push was sent.
+    pub(super) fn severed(&mut self, driven: &mut Driven) -> Result<bool, String> {
+        for _ in 0..ROUNDS {
+            let mut replies = Vec::new();
+            for effect in std::mem::take(&mut driven.wire) {
+                let carries = matches!(&effect, CoreEffect::Send { socket, message }
+                if *socket == self.current
+                    && serde_json::from_str::<serde_json::Value>(message).is_ok_and(|frame| {
+                        pushed_kind(&frame) == Some("forward")
+                            || (pushed_kind(&frame).is_some()
+                                && frame["args"][0]["request"].get("record").is_some())
+                    }));
+                if carries {
+                    self.reply(effect, &|_| false, None, &mut Vec::new())?;
+                    return Ok(true);
+                }
+                self.reply(effect, &|_| false, None, &mut replies)?;
+            }
+            if replies.is_empty() {
+                return Ok(false);
+            }
+            driven.drive(replies)?;
+        }
+        Err(format!(
+            "the core and the deployment never quieted in {ROUNDS} rounds ({:?})",
+            self.sent
+        ))
+    }
+
     /// Answers every socket and frame the core asks for until it asks for none; the rounds it took.
     pub(super) fn answer(&mut self, driven: &mut Driven) -> Result<usize, String> {
         self.answering(driven, &|_| false)
