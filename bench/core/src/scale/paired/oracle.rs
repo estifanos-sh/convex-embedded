@@ -26,7 +26,8 @@
 //!
 //! and at `quiet`, both devices online and the world settled: **settled**, every call a device not
 //! stalled made has settled; **lost**, the deployment holds every
-//! page and block either device made and still holds, and every reaction and visit called;
+//! page and block either device made and still holds, and every reaction and visit called but
+//! one a restart ended unrun (docs/spec/runtime/kernel.yaml, Admitted);
 //! **twice**, no reaction or visit more than was called (docs/spec/storage/outbox.md, Twice);
 //! **keyed**, the deployment holds a keyring of every private space (docs/spec/sync/keys.yaml,
 //! Borne); **retired**, no forwarded
@@ -428,6 +429,11 @@ enum Then {
     Pasted,
     /// A comment's keystroke, held by **written** alone.
     Commented,
+    /// A reaction to the comment the deployment names `comment`, held by **lost** and **twice**
+    /// alone.
+    Reacted {
+        comment: String,
+    },
     /// A visit to the room page the deployment names `page`, held by **lost** and **twice** alone.
     Visited {
         page: String,
@@ -569,11 +575,17 @@ pub(super) struct Rooms {
     locked: [bool; DEVICES],
     /// Each comment [`Act::React`] reacted to, by the deployment's id: the count the deployment
     /// held before the first, and the reactions called since, each once as it is called, since a
-    /// relaunch keeps a call that has not settled (docs/spec/mutations/online.yaml, Offline).
+    /// relaunch keeps a call the deployment decides (docs/spec/mutations/online.yaml, Offline) and
+    /// [`Self::unrun`] counts those a restart may have ended unrun.
     reacted: std::collections::BTreeMap<String, (i64, u32)>,
     /// Each room page [`Act::Visit`] visited, by the deployment's id: the visits called, each once
     /// as it is called, as [`Self::reacted`] counts.
     visited: std::collections::BTreeMap<String, u32>,
+    /// Each reaction and visit a restart may have ended unrun, by the id it counts: one called
+    /// behind another call of its device still pending then, which waits unrun behind it, where a
+    /// reaction or visit the deployment decides waits apart with nothing behind it
+    /// (docs/spec/runtime/kernel.yaml, Loaded, Admitted).
+    unrun: std::collections::BTreeMap<String, u32>,
     /// Each device's Members sheet: its `members:refused` watch, `members:list` the id after it.
     sheets: [u32; DEVICES],
     /// The role each device's newest change since the last quiet asked for its co-member, who
@@ -655,6 +667,7 @@ impl Rooms {
             locked: [false; DEVICES],
             reacted: std::collections::BTreeMap::new(),
             visited: std::collections::BTreeMap::new(),
+            unrun: std::collections::BTreeMap::new(),
             pending: Vec::new(),
             failed: Vec::new(),
             watches: WATCHES,
@@ -1156,7 +1169,11 @@ impl Rooms {
                     *inside = None;
                 }
             }
-            Then::Seated | Then::Pasted | Then::Commented | Then::Visited { .. } => {}
+            Then::Seated
+            | Then::Pasted
+            | Then::Commented
+            | Then::Reacted { .. }
+            | Then::Visited { .. } => {}
         }
         Ok(())
     }
@@ -1992,9 +2009,12 @@ impl Rooms {
                 self.call(
                     at,
                     "comments:react",
-                    &object(&[("id", Value::String(id)), ("delta", Value::Float64(1.0))]),
+                    &object(&[
+                        ("id", Value::String(id.clone())),
+                        ("delta", Value::Float64(1.0)),
+                    ]),
                     false,
-                    Then::Commented,
+                    Then::Reacted { comment: id },
                 )?;
             }
             Act::Visit { at } => {
@@ -2123,6 +2143,18 @@ impl Rooms {
                     .partition(|(device, _)| *device == at);
                 self.typed = typed;
                 self.closed.extend::<Vec<_>>(closed);
+                let mut behind = false;
+                for (device, _, _, _, then) in &self.pending {
+                    match then {
+                        _ if *device != at => {}
+                        Then::Reacted { comment: id } | Then::Visited { page: id } => {
+                            if behind {
+                                *self.unrun.entry(id.clone()).or_default() += 1;
+                            }
+                        }
+                        _ => behind = true,
+                    }
+                }
                 self.pending.retain(|(device, ..)| *device != at);
                 self.joining.retain(|(device, ..)| *device != at);
                 let open: Vec<usize> = (0..self.pages.len())
@@ -2745,7 +2777,12 @@ impl Rooms {
                 continue;
             };
             let held = row["reactions"].as_i64().unwrap_or_default() - before;
-            if held != i64::from(made) {
+            let unrun = row["_id"]
+                .as_str()
+                .and_then(|id| self.unrun.get(id))
+                .copied()
+                .unwrap_or_default();
+            if held > i64::from(made) || held < i64::from(made) - i64::from(unrun) {
                 self.failed.push((
                     if held > i64::from(made) {
                         "twice"
@@ -2782,7 +2819,10 @@ impl Rooms {
                 .filter(|row| row["name"].as_str() == Some(id.as_str()))
                 .filter_map(|row| row["value"].as_f64())
                 .fold(0.0, |sum, value| sum + value);
-            let fewest = f64::from(made) - f64::from(u32::try_from(waiting).unwrap_or(made));
+            let unrun = self.unrun.get(id).copied().unwrap_or_default();
+            let fewest = f64::from(made)
+                - f64::from(u32::try_from(waiting).unwrap_or(made))
+                - f64::from(unrun);
             if held > f64::from(made) + 0.5 || held < fewest - 0.5 {
                 self.failed.push((
                     if held > f64::from(made) {

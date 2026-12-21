@@ -1565,7 +1565,7 @@
   },
   {
     "side": "planted",
-    "class": "lost | the deployment counts # visits to a page of the # made",
+    "class": "lost | the deployment counts # reactions to a comment of the # made",
     "steps": [
       {
         "op": "invite",
@@ -1573,18 +1573,11 @@
         "sealed": false
       },
       {
-        "op": "visit",
+        "op": "react",
         "at": 0
       },
       {
-        "op": "stall",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "reconnect",
+        "op": "relaunch",
         "at": 0
       },
       {
@@ -1592,6 +1585,6 @@
       }
     ],
     "owner": "components (T-01a295ba-02a3-7355-a6d5-53f31f623dff)",
-    "cause": "a visit behind an invite's unsettled push waits on the transition a stalled socket is never sent, and lands once when it reopens (docs/spec/storage/outbox.md, Twice): lost and twice excuse a stalled device's waiting visit as settled excuses its call, never count it as lost"
+    "cause": "a reaction called behind an invite still waiting for its keys waits unrun behind it, and a restart ends an unrun call with its caller as Convex drops a mutation it never sent (docs/spec/runtime/kernel.yaml, Loaded, Admitted): the oracle counted it made at its call, so without unrun it reports the deployment lost it"
   }
 ]
