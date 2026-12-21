@@ -406,9 +406,8 @@ struct SpaceScreen: View {
     } else if top.status == .loadingFirstPage {
       ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
     } else {
-      let count = space.lay()
       PageTree(
-        workspace: workspace, space: space, laid: space.laid, expanded: space.expanded,
+        workspace: workspace, space: space, answers: space.answers, expanded: space.expanded,
         pinned: workspace.pinned, failure: workspace.failure, refused: $refused,
         footer: space.kind == .private ? "Sealed. These pages open only on members' own devices." : nil
       )
@@ -417,7 +416,7 @@ struct SpaceScreen: View {
       #endif
       .ignoresSafeArea()
       .overlay {
-        if count == 0 {
+        if top.status == .exhausted, top.results.isEmpty {
           ContentUnavailableView {
             Label("No pages yet", systemImage: Icon.page.symbol)
           } description: {
@@ -435,8 +434,8 @@ struct SpaceScreen: View {
 private struct PageTree: UIViewRepresentable {
   let workspace: Workspace
   let space: SpaceModel
-  /// Which lay of the space's lines this shows: the table reads what changed from the space.
-  let laid: Int
+  /// The answers the space's lines are laid from: a new one lays them again (`Lines.show`).
+  let answers: [Int]
   let expanded: Set<PageID>
   let pinned: Set<PageID>
   let failure: Failure?
@@ -471,9 +470,17 @@ private struct PageTree: UIViewRepresentable {
   final class Lines: NSObject, UITableViewDataSource, UITableViewDelegate, UITableViewDragDelegate, UITableViewDropDelegate {
     private var tree: PageTree?
     private weak var view: UITableView?
-    /// How many of the space's lines the table holds rows for: the count before a change it has
-    /// not applied yet. The lines themselves are the space's (`SpaceModel.lines`).
-    private var count = 0
+    /// What the table shows, set in the one main-thread step that lays the space's lines and
+    /// applies what changed, so the rows it counts are always the lines it reads: the space, its
+    /// lines' count and the footer.
+    private enum Shown {
+      case none
+      case space(SpaceID, count: Int, footer: String?)
+    }
+    private var shown = Shown.none
+    private var count: Int {
+      if case .space(_, let count, _) = shown { count } else { 0 }
+    }
     private var end: End?
     private var failure: Failure?
 
@@ -497,8 +504,8 @@ private struct PageTree: UIViewRepresentable {
         self?.measure(view)
         view.reloadData()
       }
-      count = tree.space.lines.count
-      _ = tree.space.take()
+      _ = tree.space.lay()
+      shown = .space(tree.space.id, count: tree.space.lines.count, footer: tree.footer)
       failure = tree.failure
       end = Self.end(tree)
       return view
@@ -524,31 +531,33 @@ private struct PageTree: UIViewRepresentable {
       return top.failed != nil ? .failed : top.more ? .ahead : .read
     }
 
-    /// Changes the table by what the space reports changed since it last read the lines: the
-    /// span between the lines both share at their start and end is replaced, and a staying line is
-    /// laid again only when its own line, its disclosure or the list's end changed. A landing page
-    /// appends its lines, so what it costs is its own rows.
+    /// Lays the space's lines and changes the table by what the lay changed: the span between the
+    /// lines both share at their start and end is replaced, and a staying line is laid again only
+    /// when its own line, its disclosure or the list's end changed. A landing page appends its
+    /// lines, so what it costs is its own rows. Another space, or another footer, is a reload.
     func show(_ tree: PageTree) {
       self.tree = tree
       guard let view else { return }
-      let change = tree.space.take()
+      let change = tree.space.lay()
       let lines = tree.space.lines
       let end = Self.end(tree)
       let ended = end != self.end
       let failures = (failure != nil, tree.failure != nil)
       let refail = failure != nil && tree.failure != nil && failure != tree.failure
-      count = lines.count
+      let same = if case .space(tree.space.id, _, tree.footer) = shown { true } else { false }
+      shown = .space(tree.space.id, count: lines.count, footer: tree.footer)
       failure = tree.failure
       self.end = end
+      guard same else {
+        view.reloadData()
+        return readOn(view)
+      }
       var removed: [IndexPath] = []
       var inserted: [IndexPath] = []
       var laid: [IndexPath] = []
       var fresh = 0..<0
       switch change {
       case .none: break
-      case .whole:
-        view.reloadData()
-        return readOn(view)
       case .span(let at, let gone, let added, let relaid):
         removed = (at..<(at + gone)).map { IndexPath(row: $0, section: PageTree.pages) }
         inserted = (at..<(at + added)).map { IndexPath(row: $0, section: PageTree.pages) }

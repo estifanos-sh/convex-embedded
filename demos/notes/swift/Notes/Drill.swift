@@ -773,7 +773,7 @@ extension Drill {
       defer { ticker.stop() }
       _ = await ticker.next()
       _ = await ticker.next()
-      log.notice("drill scale list \(argument, privacy: .public) answered \(answered, format: .fixed(precision: 1), privacy: .public) shown \(Self.ms(start), format: .fixed(precision: 1), privacy: .public) rows \(space.lay(), privacy: .public) failed \(top.failed.map(describe) ?? "none", privacy: .public) mem \(Self.footprint(), privacy: .public)")
+      log.notice("drill scale list \(argument, privacy: .public) answered \(answered, format: .fixed(precision: 1), privacy: .public) shown \(Self.ms(start), format: .fixed(precision: 1), privacy: .public) rows \(space.lines.count, privacy: .public) failed \(top.failed.map(describe) ?? "none", privacy: .public) mem \(Self.footprint(), privacy: .public)")
     case "scroll":
       let shown = workspace.path.last.flatMap { route -> SpaceModel? in
         guard case .space(let id) = route else { return nil }

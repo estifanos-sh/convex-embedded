@@ -398,37 +398,47 @@ final class SpaceModel: Identifiable {
   }
 
   /// The tree as the sidebar shows it: the top level, and under each expanded page its level, each
-  /// followed by the line that reads its next page while more remain. `lay()` brings it up to date;
-  /// the table reads them here, where they are kept once.
+  /// followed by the line that reads its next page while more remain. Only the table that shows
+  /// them lays them (`lay()`), in the turn it applies what changed, so the rows it counts are always
+  /// these lines; it reads them here, where they are kept once.
   @ObservationIgnored private(set) var lines: [TreeItem] = []
-  /// How many times `lay()` ran: a view holding it is laid again each time.
-  @ObservationIgnored private(set) var laid = 0
   /// The line of each top-level page, and where the top level's own lines end.
   @ObservationIgnored private var starts: [Int] = []
   @ObservationIgnored private var closed = 0
-  /// What the lines were laid from beyond the top level: the pages expanded, nil once a drop moved
-  /// a line ahead of the answer that moves its page, and each expanded level's answers.
-  @ObservationIgnored private var laidOpen: Set<PageID>? = []
+  /// What the lines beyond the top level were laid from: the pages expanded then, and whether a drop
+  /// has since moved a line ahead of the answer that moves its page, which lays them all again.
+  private enum Basis: Equatable {
+    case laid(Set<PageID>)
+    case dropped(Set<PageID>)
+  }
+  @ObservationIgnored private var basis = Basis.laid([])
+  /// Each expanded level's answers the lines were laid from.
   @ObservationIgnored private var laidLevels: [PageID: Int] = [:]
-  /// How the lines changed since the last `take()`.
-  @ObservationIgnored private var change: TreeChange = .none
+
+  /// The answers the lines are laid from, the top level's and each expanded level's, and what is
+  /// expanded: read where a view follows the tree without laying it.
+  var answers: [Int] {
+    [level(nil).answers] + expanded.map { level($0).answers }
+  }
 
   /// Lays the lines again from the first top-level page whose read moved, so a landing page costs
   /// its own rows; a change under an expanded page, to what is expanded, or a drop lays them all.
-  /// The lines laid are compared with those they replace, so the change kept is the span between
-  /// the lines both share at their start and end, and the shared lines whose own line or
+  /// The lines laid are compared with those they replace, and the change returned is the span
+  /// between the lines both share at their start and end, and the shared lines whose own line or
   /// disclosure moved.
-  @discardableResult
-  func lay() -> Int {
+  func lay() -> TreeChange {
     let top = level(nil)
     let results = top.results
     var from = min(top.take(), starts.count)
-    let was = laidOpen ?? expanded
-    var moved = laidOpen != expanded
+    let was: Set<PageID>
+    switch basis {
+    case .laid(let open), .dropped(let open): was = open
+    }
+    var moved = basis != .laid(expanded)
     for (parent, answers) in laidLevels where level(parent).answers != answers { moved = true }
     if moved {
       from = 0
-      laidOpen = expanded
+      basis = .laid(expanded)
       laidLevels = [:]
     }
     let line = from < starts.count ? starts[from] : closed
@@ -470,25 +480,17 @@ final class SpaceModel: Identifiable {
     closed = shut
     let removed = old - head - tail
     let inserted = next.count - head - tail
-    if removed > 0 || inserted > 0 || !relaid.isEmpty {
-      let span = TreeChange.span(at: line + head, removed: removed, inserted: inserted, relaid: relaid)
-      change = change == .none ? span : .whole
-    }
-    laid += 1
-    return lines.count
-  }
-
-  /// How the lines changed since the last call, then none.
-  func take() -> TreeChange {
-    defer { change = .none }
-    return change
+    guard removed > 0 || inserted > 0 || !relaid.isEmpty else { return .none }
+    return .span(at: line + head, removed: removed, inserted: inserted, relaid: relaid)
   }
 
   /// Moves a line where a drop put it, as the table already shows it; the next lay lays them all
   /// against the moved lines.
   func move(line source: Int, to destination: Int) {
     lines.insert(lines.remove(at: source), at: destination)
-    laidOpen = nil
+    switch basis {
+    case .laid(let open), .dropped(let open): basis = .dropped(open)
+    }
   }
 
   private func lay(_ parent: PageID, above: [PageID], into items: inout [TreeItem]) {
@@ -571,14 +573,12 @@ enum TreeItem: Equatable, Identifiable {
   }
 }
 
-/// How a space's lines changed since its table last read them.
+/// How one lay changed a space's lines.
 enum TreeChange: Equatable {
   case none
   /// The lines from `at` that numbered `removed` are now `inserted` lines, and the lines at
   /// `relaid`, numbered as they now stand, are the same lines laid anew.
   case span(at: Int, removed: Int, inserted: Int, relaid: [Int])
-  /// More than one lay changed them before the table read them: the table reads them whole.
-  case whole
 }
 
 /// Where a drop over a row puts the dragged page.
