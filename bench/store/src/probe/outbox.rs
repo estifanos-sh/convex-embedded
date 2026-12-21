@@ -819,6 +819,7 @@ pub fn typed(
                 unset: Vec::new(),
             })],
             &[],
+            &storage::outbox::Allocated::default(),
             &storage::Outcome::Run(crate::probe::CLAIM),
         )
     };

@@ -381,7 +381,9 @@ impl Outbox<'_> {
                 let after_images = txn.replayed_images(call.images)?;
                 let mutation = replayed_receipt(call.outcome);
                 let now_ms = crate::clock::millis(txn.store().clock.lock().next());
+                let local_schedules = call.allocated.ids();
                 let mut batch = replayed_batch(&inserts, now_ms);
+                batch.schedules = call.allocated.schedules;
                 let written = crate::types::Writes {
                     images: after_images.clone(),
                     unset: Vec::new(),
@@ -400,7 +402,7 @@ impl Outbox<'_> {
                     args: call.args,
                     id_paths: replayed.id_paths,
                     mutation_time: crate::clock::float(now_ms),
-                    local_schedules: Vec::new(),
+                    local_schedules,
                     inserts: inserts
                         .iter()
                         .map(|(table, id)| crate::push::Insert {
@@ -413,7 +415,7 @@ impl Outbox<'_> {
                     minted: 0,
                     fields: Vec::new(),
                     held: Vec::new(),
-                    uploads: 0,
+                    uploads: call.allocated.uploads,
                     files: Vec::new(),
                     after_images,
                     unset: Vec::new(),

@@ -166,6 +166,8 @@ impl Core {
         fresh.scope = std::mem::take(&mut self.scope);
         std::mem::swap(&mut fresh.receipts, &mut self.receipts);
         std::mem::swap(&mut fresh.acks, &mut self.acks);
+        // docs/spec/runtime/kernel.yaml, Lent
+        std::mem::swap(&mut fresh.urls, &mut self.urls);
         if !emptied {
             fresh.landings = std::mem::take(&mut self.landings);
         }

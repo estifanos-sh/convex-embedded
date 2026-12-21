@@ -271,6 +271,71 @@ pub enum Frame {
     Item(Vec<u8>),
 }
 
+/// docs/spec/storage/outbox.md, Coded; docs/spec/mutations/scheduler.yaml, Allocated
+#[derive(Clone, Default)]
+pub struct Allocated {
+    pub uploads: u32,
+    pub schedules: Vec<crate::types::ScheduledJob>,
+}
+
+impl Allocated {
+    /// docs/spec/mutations/scheduler.yaml, Once
+    #[must_use]
+    pub fn ids(&self) -> Vec<String> {
+        self.schedules
+            .iter()
+            .map(|job| job.job_id.clone())
+            .collect()
+    }
+
+    /// docs/spec/storage/outbox.md, Coded
+    fn write(&self, out: &mut value::Writer) {
+        out.u32(self.uploads);
+        out.count(self.schedules.len());
+        for job in &self.schedules {
+            out.str(&job.job_id);
+            out.u64(match job.kind {
+                crate::types::ScheduledFunctionKind::Mutation => 0,
+                crate::types::ScheduledFunctionKind::Action => 1,
+            });
+            out.str(&job.name);
+            job.args.write(out);
+            out.i64(job.due_time);
+            out.i64(job.created_time);
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Coded
+    fn read(input: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
+        let uploads = input.u32()?;
+        let schedules = (0..input.count()?)
+            .map(|_| {
+                let job_id = input.str()?;
+                let kind = match input.tag(2)? {
+                    0 => crate::types::ScheduledFunctionKind::Mutation,
+                    _ => crate::types::ScheduledFunctionKind::Action,
+                };
+                let name = input.str()?;
+                let args = Value::read(input)?;
+                let due_time = input.i64()?;
+                let created_time = input.i64()?;
+                Ok(crate::types::ScheduledJob {
+                    job_id,
+                    kind,
+                    name,
+                    args,
+                    due_time,
+                    state: crate::types::ScheduledState::Pending,
+                    created_time,
+                    updated_time: created_time,
+                    error: None,
+                })
+            })
+            .collect::<Result<_, value::Refusal>>()?;
+        Ok(Self { uploads, schedules })
+    }
+}
+
 /// docs/spec/storage/outbox.md, Coded
 #[derive(Clone)]
 pub struct Patch {
@@ -334,6 +399,7 @@ impl Frame {
             &images,
             &[],
             &[],
+            &Allocated::default(),
             &outcome,
         )
     }
@@ -352,6 +418,7 @@ impl Frame {
         images: &[Cow<'_, Image>],
         patches: &[Option<Patch>],
         sealed: &[Sealed],
+        allocated: &Allocated,
         outcome: &Outcome,
     ) -> Self {
         let body = coded(
@@ -361,7 +428,7 @@ impl Frame {
             args,
             inserts,
             (images, patches, sealed),
-            outcome,
+            (allocated, outcome),
         );
         Self::Call { id, identity, body }
     }
@@ -440,7 +507,7 @@ fn coded(
     args: &Value,
     inserts: &[(&str, &str)],
     (images, patches, sealed): (&[Cow<'_, Image>], &[Option<Patch>], &[Sealed]),
-    outcome: &Outcome,
+    (allocated, outcome): (&Allocated, &Outcome),
 ) -> Vec<u8> {
     let write = |out: &mut value::Writer| {
         out.str(id);
@@ -500,6 +567,7 @@ fn coded(
             }
         }
         sealed_write(out, sealed);
+        allocated.write(out);
         outcome.write(out);
     };
     let mut measured = value::Writer::measure();
@@ -665,6 +733,8 @@ struct Called {
     patches: Vec<Option<Patch>>,
     /// docs/spec/storage/outbox.md, Coded; docs/spec/fields/sealed.yaml, Image
     sealed: Vec<Sealed>,
+    /// docs/spec/storage/outbox.md, Coded; docs/spec/mutations/scheduler.yaml, Allocated
+    allocated: Allocated,
     outcome: Outcome,
 }
 
@@ -751,6 +821,7 @@ impl Called {
             }
         }
         let sealed = sealed_read(input)?;
+        let allocated = Allocated::read(input)?;
         let outcome = match input.tag(8)? {
             0 => Outcome::Run(Claim::read(input)?),
             1 => {
@@ -793,6 +864,7 @@ impl Called {
             images,
             patches,
             sealed,
+            allocated,
             outcome,
         })
     }
@@ -811,7 +883,7 @@ impl Called {
             &self.args,
             &inserts,
             (&images, &self.patches, &self.sealed),
-            &self.outcome,
+            (&self.allocated, &self.outcome),
         )
     }
 
@@ -5776,6 +5848,7 @@ impl Outbox {
             inserts: called.inserts,
             images: called.images,
             sealed: called.sealed,
+            allocated: called.allocated,
             outcome: called.outcome,
         }))
     }
@@ -5812,6 +5885,8 @@ pub struct Carried {
     pub images: Vec<Image>,
     /// docs/spec/storage/outbox.md, Coded; docs/spec/fields/sealed.yaml, Image
     pub sealed: Vec<Sealed>,
+    /// docs/spec/storage/outbox.md, Coded; docs/spec/mutations/scheduler.yaml, Allocated
+    pub allocated: Allocated,
     /// docs/spec/storage/outbox.md, Coded
     pub outcome: Outcome,
 }

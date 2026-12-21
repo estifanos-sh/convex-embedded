@@ -164,6 +164,7 @@ impl Txn<'_> {
             &images,
             &[],
             &call.sealed,
+            &call.allocated,
             &outcome,
         ))
     }
@@ -273,8 +274,21 @@ impl Txn<'_> {
             &images,
             &patches,
             &sealed,
+            &self.allocated(push)?,
             &outcome,
         ))
+    }
+
+    /// docs/spec/storage/outbox.md, Coded; docs/spec/mutations/scheduler.yaml, Allocated
+    fn allocated(&self, push: &Push) -> Result<crate::outbox::Allocated, StorageError> {
+        Ok(crate::outbox::Allocated {
+            uploads: push.uploads,
+            schedules: push
+                .local_schedules
+                .iter()
+                .map(|job| self.schedule_read(job)?.ok_or_else(unscheduled))
+                .collect::<Result<_, _>>()?,
+        })
     }
 
     /// docs/spec/storage/outbox.md, Base
@@ -329,6 +343,7 @@ impl Txn<'_> {
             &[],
             &[],
             &[],
+            &crate::outbox::Allocated::default(),
             outcome,
         ))
     }
@@ -607,4 +622,13 @@ fn laid(
             })
         })
         .collect()
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unscheduled() -> StorageError {
+    StorageError::Invariant(
+        "a queued call names a scheduled job its store does not hold".to_owned(),
+    )
 }
