@@ -59,6 +59,8 @@ enum State {
         owner: Owner,
         seed: Seed,
         count: u32,
+        /// docs/spec/sync/keys.yaml, Slot; docs/spec/storage/durability.md, Marker
+        marked: bool,
     },
     /// docs/spec/runtime/kernel.yaml, Slotted
     Filled {
@@ -66,6 +68,8 @@ enum State {
         owner: Owner,
         seed: Seed,
         count: u32,
+        /// docs/spec/sync/keys.yaml, Slot; docs/spec/storage/durability.md, Marker
+        marked: bool,
     },
     /// docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/peers.yaml, Members
     Held {
@@ -77,6 +81,8 @@ enum State {
         published: Box<[u8]>,
         /// docs/spec/storage/durability.md, Marker
         unmarked: Option<u32>,
+        /// docs/spec/sync/keys.yaml, Slot; docs/spec/storage/durability.md, Marker
+        marked: bool,
     },
     Failed {
         owner: Owner,
@@ -85,6 +91,8 @@ enum State {
     Empty {
         owner: Owner,
         count: u32,
+        /// docs/spec/sync/keys.yaml, Slot; docs/spec/storage/durability.md, Marker
+        marked: bool,
     },
     /// docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/keys.yaml, Leave
     Left {
@@ -179,8 +187,6 @@ pub(crate) struct Slot {
     pub(crate) sealed: bool,
     /// docs/spec/runtime/kernel.yaml, Slotted
     store: String,
-    /// docs/spec/sync/keys.yaml, Slot; docs/spec/storage/durability.md, Marker
-    marked: bool,
 }
 
 impl Slot {
@@ -262,13 +268,19 @@ impl Slot {
             {
                 return;
             }
-            if let State::Empty { owner, count, .. } = std::mem::take(&mut self.state) {
+            if let State::Empty {
+                owner,
+                count,
+                marked,
+            } = std::mem::take(&mut self.state)
+            {
                 self.op = self.op.wrapping_add(1);
                 self.state = State::Owed {
                     op: self.op,
                     owner,
                     seed: Seed::fresh(sealing),
                     count,
+                    marked,
                 };
             }
         }
@@ -325,14 +337,13 @@ impl Slot {
                 return;
             }
         };
-        self.marked = marker;
         match (secret, failure) {
             (secret, Some(failure)) => {
                 drop(secret.and_then(Seed::take));
                 self.fail(owner, Failure::coded(SLOT, failure.message), outbox);
             }
             (Some(secret), None) => match Seed::take(secret) {
-                Some(seed) => self.hold(owner, seed, count, outbox),
+                Some(seed) => self.hold((owner, seed, count, marker), outbox),
                 None => self.fail(
                     owner,
                     Failure::coded(SLOT, "the slot holds no 32-byte seed"),
@@ -340,7 +351,13 @@ impl Slot {
                 ),
             },
             // docs/spec/sync/reclaim.yaml, Fresh, Copies
-            (None, None) => self.state = State::Empty { owner, count },
+            (None, None) => {
+                self.state = State::Empty {
+                    owner,
+                    count,
+                    marked: marker,
+                };
+            }
         }
     }
 
@@ -365,8 +382,9 @@ impl Slot {
                 owner,
                 seed,
                 count,
+                marked,
             } if asked == op => match failure {
-                None => self.hold(owner, seed, count, outbox),
+                None => self.hold((owner, seed, count, marked), outbox),
                 Some(failure) => {
                     drop(seed);
                     self.fail(owner, Failure::coded(SLOT, failure.message), outbox);
@@ -630,6 +648,7 @@ impl Slot {
             owner,
             seed,
             count,
+            marked,
         } = state
         else {
             self.state = state;
@@ -652,6 +671,7 @@ impl Slot {
             owner,
             seed,
             count,
+            marked,
         };
     }
 
@@ -696,9 +716,11 @@ impl Slot {
     /// docs/spec/storage/durability.md, Marker; docs/spec/sync/keys.yaml, Slot
     pub(crate) fn marker(&self, store: &EmbeddedStore) -> Option<String> {
         match &self.state {
-            State::Held { owner, .. } if self.marked && self.stands(owner, store) => {
-                Some(owner.device())
-            }
+            State::Held {
+                owner,
+                marked: true,
+                ..
+            } if self.stands(owner, store) => Some(owner.device()),
             _ => None,
         }
     }
@@ -720,7 +742,11 @@ impl Slot {
             && !matches!(self.state, State::Failed { .. })
     }
 
-    fn hold(&mut self, owner: Owner, seed: Seed, count: u32, outbox: &mut Outbox) {
+    fn hold(
+        &mut self,
+        (owner, seed, count, marked): (Owner, Seed, u32, bool),
+        outbox: &mut Outbox,
+    ) {
         let published = match Device::new(seed.bytes()) {
             Ok(device) => {
                 let mut out = value::Writer::new();
@@ -744,6 +770,7 @@ impl Slot {
             proof,
             published,
             unmarked: Some(count),
+            marked,
         };
     }
 
