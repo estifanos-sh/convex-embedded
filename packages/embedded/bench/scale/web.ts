@@ -1,10 +1,12 @@
 // The notes web demo (`demos/notes/web`) as `bench/scale.ts` drives it: its production build against
-// the run's backend, served by `vp preview`, in agent-browser's Chromium, signed in by the tokens
+// the run's backend, served by Vite's preview server in this process, in agent-browser's Chromium, signed in by the tokens
 // the run's software passkey minted (Convex Auth keeps them in `localStorage`). Every measurement
 // runs inside the page, so it times what the page's main thread did. Never shipped.
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { promisify } from "node:util";
+
+import { preview, type PreviewServer } from "vite";
 
 const run = promisify(execFile);
 
@@ -12,9 +14,9 @@ const run = promisify(execFile);
 export class Web {
   readonly origin: string;
   private readonly session: string;
-  private readonly server: ChildProcess;
+  private readonly server: PreviewServer;
 
-  private constructor(origin: string, session: string, server: ChildProcess) {
+  private constructor(origin: string, session: string, server: PreviewServer) {
     this.origin = origin;
     this.session = session;
     this.server = server;
@@ -29,26 +31,24 @@ export class Web {
     web = join(root, "demos/notes/web"),
   ): Promise<Web> {
     const vp = join(root, "node_modules/.bin/vp");
-    const env = { ...process.env, VITE_CONVEX_URL: url, CONVEX_EMBEDDED_SIGNING_KEY_FILE: key };
+    const deployed = { VITE_CONVEX_URL: url, CONVEX_EMBEDDED_SIGNING_KEY_FILE: key };
+    const env = { ...process.env, ...deployed };
     // The build bakes the deployment's URL in; a build for this URL already in `dist` is kept.
     const baked = await run("grep", ["-rl", url, join(web, "dist/assets")]).then(
       () => true,
       () => false,
     );
     if (!baked) await run(vp, ["build"], { cwd: web, env, maxBuffer: 1 << 26 });
-    const server = spawn(vp, ["preview", "--port", String(port), "--strictPort"], {
-      cwd: web,
-      env,
-      stdio: ["ignore", "pipe", "inherit"],
-    });
-    await new Promise<void>((resolve, reject) => {
-      server.once("exit", (code) => reject(new Error(`vp preview exited ${String(code)}`)));
-      server.stdout?.on("data", (chunk: Buffer) => {
-        if (chunk.toString().includes(String(port))) resolve();
-      });
-    });
+    // The app's config reads the deployment and the pack's signing key from the environment.
+    Object.assign(process.env, deployed);
+    const server = await preview({ root: web, preview: { port, strictPort: true } });
     const page = new Web(`http://localhost:${port}`, `scale-${process.pid}-${port}`, server);
-    await page.cli("set", "viewport", "1280", "800");
+    try {
+      await page.cli("set", "viewport", "1280", "800");
+    } catch (error) {
+      await page.close();
+      throw error;
+    }
     return page;
   }
 
@@ -163,9 +163,10 @@ export class Web {
     })`);
   }
 
+  /** Closes the browser session, then the preview server, which frees its port once closed. */
   async close(): Promise<void> {
     await this.cli("close").catch(() => undefined);
-    this.server.kill();
+    await this.server.close();
   }
 }
 

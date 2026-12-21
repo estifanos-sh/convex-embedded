@@ -471,6 +471,11 @@ class Hosted {
     return this.socket.onUpdate(makeFunctionReference<"query">(name), args, answered);
   }
 
+  /** Closes this session's socket, if a watch opened one. */
+  async close(): Promise<void> {
+    await this.socket?.close();
+  }
+
   private signedSocket(): ConvexClient {
     const socket = new ConvexClient(backend.url, { logger: false });
     socket.setAuth(async ({ forceRefreshToken }) => {
@@ -2157,7 +2162,7 @@ const devicesAxis = async (size: number): Promise<void> => {
 };
 
 /** The browser, signed in as a user of its own whose first device it is, and that user's calls. */
-let browsing: { web: Web; hosted: Hosted; passkey: Passkey } | undefined;
+let browsing: { web: Web; hosted: Hosted; passkey: Passkey; user: string } | undefined;
 /** The plain control page (`scale/plain`), opened once the first space is measured. */
 let plainWeb: Web | undefined;
 
@@ -2222,27 +2227,56 @@ const scrolling = async (
  * landing, and New page pressed.
  */
 const webAxis = async (size: number): Promise<void> => {
+  try {
+    await webSize(size);
+  } catch (error) {
+    // A failed size closes its previews, each port freed once its server closes, so the next size
+    // opens its own on the same ports.
+    await browsing?.web.close();
+    await browsing?.hosted.close();
+    await plainWeb?.close();
+    browsing = undefined;
+    plainWeb = undefined;
+    throw error;
+  }
+};
+
+const webSize = async (size: number): Promise<void> => {
   if (browsing === undefined) {
     const web = await Web.open(ROOT, backend.url, keyFile, 5173);
-    const passkey = new Passkey(join(scratch, "web.passkey"), ORIGIN);
-    const signed = await passkey.signIn(backend.url, "web");
-    await web.signIn(backend.url, signed.access, signed.refresh);
-    await web.until(NEW_SPACE);
-    // Its own session: Convex Auth spends a refresh token once, and the page refreshes its own.
-    browsing = { web, hosted: new Hosted(await passkey.signIn(backend.url, "web")), passkey };
+    try {
+      // A browser opened after a failed size is a new device; a user of its own is not waiting to
+      // be added by the last one's device (sync/keys.yaml).
+      const user = `web-${size}`;
+      const passkey = new Passkey(join(scratch, `${user}.passkey`), ORIGIN);
+      const signed = await passkey.signIn(backend.url, user);
+      await web.signIn(backend.url, signed.access, signed.refresh);
+      await web.until(NEW_SPACE);
+      // Its own session: Convex Auth spends a refresh token once, and the page refreshes its own.
+      browsing = {
+        web,
+        hosted: new Hosted(await passkey.signIn(backend.url, user)),
+        passkey,
+        user,
+      };
+    } catch (error) {
+      await web.close();
+      throw error;
+    }
   }
   const { web, hosted: writer } = browsing;
   const name = `Web ${size}`;
   await web.cli("open", `${web.origin}/`);
   await web.until(NEW_SPACE);
   await web.cli("find", "role", "button", "click", "--name", "New space");
+  await web.until(`document.querySelector("#space-name") !== null`);
   await web.cli("fill", "#space-name", name);
   await web.cli("find", "role", "button", "click", "--name", "Create space");
   const id = await madeSpace(writer, name);
   await rooted(id, "keyless");
   const filled = values.bulk ? Math.max(0, size - SAMPLES) : 0;
   // Plain Convex holds the same list while the space grows, as the demo's tab does.
-  const plain = await plainOpen(browsing.passkey);
+  const plain = await plainOpen(browsing);
   await plain.cli(
     "open",
     `${plain.origin}/?convex=${encodeURIComponent(backend.url)}#/space/${encodeURIComponent(id)}`,
@@ -2374,7 +2408,7 @@ const webAxis = async (size: number): Promise<void> => {
  * demo's list is.
  */
 /** The plain page, signed in afresh: it holds its token and never refreshes it. */
-const plainOpen = async (passkey: Passkey): Promise<Web> => {
+const plainOpen = async ({ passkey, user }: { passkey: Passkey; user: string }): Promise<Web> => {
   plainWeb ??= await Web.open(
     ROOT,
     backend.url,
@@ -2382,14 +2416,14 @@ const plainOpen = async (passkey: Passkey): Promise<Web> => {
     5174,
     join(ROOT, "packages/embedded/bench/scale/plain"),
   );
-  const signed = await passkey.signIn(backend.url, "web");
+  const signed = await passkey.signIn(backend.url, user);
   await plainWeb.signIn(backend.url, signed.access, signed.refresh);
   return plainWeb;
 };
 
 const plainList = async (size: number, route: string, rows: number): Promise<void> => {
   if (browsing === undefined) return;
-  const plain = await plainOpen(browsing.passkey);
+  const plain = await plainOpen(browsing);
   const shown: number[] = [];
   for (let at = 0; at < 5; at++) {
     await plain.cli("open", `${plain.origin}/?convex=${encodeURIComponent(backend.url)}${route}`);
@@ -2553,6 +2587,8 @@ try {
   }
   await Promise.all(started.map((one) => one.end().catch(() => undefined)));
   await browsing?.web.close();
+  await browsing?.hosted.close();
+  await plainWeb?.close();
   await watcher.close();
   await new Promise((resolve) => setTimeout(resolve, Functions.SETTLE_MS));
   await logs.close();
