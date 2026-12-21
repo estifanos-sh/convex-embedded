@@ -193,6 +193,8 @@ const ZERO = "0".repeat(64);
 const HANDLE_DIGITS = 16;
 const SENDER_DIGITS = 32;
 const SENDER_ID = /^[0-9a-f]{32}$/;
+/** docs/spec/sync/keys.yaml, Borne */
+const UNROOTED = "a root its row does not take from this call";
 /** {@link Strict} */
 export const SIGNED_ENTRY = new TextEncoder().encode("convex-embedded/seal/signed-entry\0");
 /** {@link Invited} */
@@ -943,19 +945,10 @@ export class Keyrings {
   ): Promise<Infer<ReturnType<typeof entriesValidator>>> {
     const head = await this.#reader(principal, root, via, token, { from, count });
     const named = new Named(this.ctx, head._id, false);
-    const rows: Array<Infer<ReturnType<typeof entryValidator>>> = [];
-    for await (const row of this.ctx.db
-      .query("entries")
-      .withIndex("by_keyring_and_at", (q) =>
-        q.eq("keyring", head._id).gte("at", from).lt("at", head.length),
-      )) {
-      if (rows.length === count) break;
-      if (await named.logged(row)) rows.push({ at: row.at, bytes: row.bytes });
-    }
     return {
       length: head.length,
       ...(head.status.kind === "succeeded" ? { successor: head.status.successor } : {}),
-      entries: rows,
+      entries: await this.#page(head, named, { from, count }, head.length),
     };
   }
 
@@ -1128,18 +1121,18 @@ export class Keyrings {
     } else {
       if (member.kind !== "account" || !(await this.#owns(call.principal, Hex.encode(member.key))))
         throw refused("an audience root naming no account of the caller");
-      // docs/spec/sync/keys.yaml, Borne
-      if (call.unlineaged === true) throw refused("a root naming its row by an id not its lineage");
-      if (name.kind === "row" && !name.keyed) {
-        if (!borne) throw refused("a keyless root no push carries");
-        if ((await this.rooted(name.table, name.row)) !== "unrooted")
-          throw refused(`row ${name.row} of ${name.table} has a keyring`);
-      }
+      // docs/spec/sync/keys.yaml, Borne; docs/spec/fields/sealed.yaml, Looked
+      if (
+        (!name.keyed && !borne) ||
+        call.unlineaged === true ||
+        (!name.keyed && (await this.rooted(name.table, name.row)) !== "unrooted")
+      )
+        throw refused(UNROOTED);
       const newest = await this.#newest(name.table, name.row);
       if (newest !== null) {
         const second = call.entries[1];
         const op = second === undefined ? undefined : Keyrings.#entry(second).entry.body.op;
-        if (op?.op !== "succeeds") throw refused(`row ${name.row} of ${name.table} has a keyring`);
+        if (op?.op !== "succeeds") throw refused(UNROOTED);
         const named = Hex.encode(op.root);
         if (named !== newest.root) {
           const other = await this.#head(named);
@@ -1153,7 +1146,7 @@ export class Keyrings {
         succeeds = newest.root;
       } else if (call.entries[1] !== undefined) {
         const op = Keyrings.#entry(call.entries[1]).entry.body.op;
-        if (op.op === "succeeds") throw refused(`a successor of no keyed root of row ${name.row}`);
+        if (op.op === "succeeds") throw refused(UNROOTED);
       }
     }
     const id = await ctx.db.insert("keyrings", {
@@ -1370,16 +1363,27 @@ export class Keyrings {
     const removal = await this.#removal(principal, head, named);
     const message = `keyring ${head.root} does not name the caller a member`;
     if (removal === undefined) return refused(message);
+    const entries = await this.#page(head, named, { from, count }, removal + 1);
+    return removedRefused(message, { length: removal + 1, entries });
+  }
+
+  /** {@link Appended} */
+  async #page(
+    head: Head,
+    named: Named,
+    { from, count }: { from: number; count: number },
+    end: number,
+  ): Promise<Array<Infer<ReturnType<typeof entryValidator>>>> {
     const entries: Array<Infer<ReturnType<typeof entryValidator>>> = [];
     for await (const row of this.ctx.db
       .query("entries")
       .withIndex("by_keyring_and_at", (q) =>
-        q.eq("keyring", head._id).gte("at", from).lte("at", removal),
+        q.eq("keyring", head._id).gte("at", from).lt("at", end),
       )) {
       if (entries.length === count) break;
       if (await named.logged(row)) entries.push({ at: row.at, bytes: row.bytes });
     }
-    return removedRefused(message, { length: removal + 1, entries });
+    return entries;
   }
 
   /** {@link Invited} */

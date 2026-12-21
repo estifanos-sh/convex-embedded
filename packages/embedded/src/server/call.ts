@@ -164,6 +164,8 @@ export class Call {
     if (pushed.roots === undefined || request.partition !== undefined) return undefined;
     const principal = await Principal.open(ctx);
     if (principal === undefined) return undefined;
+    const resent = await new Roots(ctx.db).carried(principal.name, pushed.roots);
+    if (resent.some((root) => "unlineaged" in root)) return undefined;
     const lineages = this.#lineages;
     const minted = Inserts.decode(pushed.inserts);
     const roots = pushed.roots.map(({ entries }) => {
@@ -208,7 +210,7 @@ export class Call {
       )
         return undefined;
     }
-    return await new Roots(ctx.db).carried(principal.name, pushed.roots);
+    return resent;
   }
 
   /** {@link FieldRef}, {@link Shared} */

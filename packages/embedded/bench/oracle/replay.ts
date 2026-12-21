@@ -24,6 +24,7 @@ import { Hex } from "../../src/lib/digest";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Minted } from "../../src/lib/minted";
+import { Partition } from "../../src/lib/partition";
 import { record } from "../../src/lib/record";
 import { Writer } from "../../src/sequence/writer";
 import { Writer as Bytes } from "../../src/lib/writer";
@@ -757,6 +758,11 @@ export class Replay {
             await ctx.app.delete(App.PARENTS, gone);
             return gone;
           });
+          const keyless = (named: string): Op => ({
+            op: "root",
+            name: { kind: "row", table: App.PARENTS, row: named, keyed: false },
+            member,
+          });
           for (const [caller, identity] of [
             ["its owner", this.#registry.identity],
             [
@@ -775,12 +781,75 @@ export class Replay {
                 "refused",
                 `${caller}'s root naming no row answered ${absent.root ?? absent.data}, one naming a row by its hosted id ${alias.root ?? alias.data}`,
               );
+            // A keyless root no push carries tells no caller whether its name is a lineage.
+            for (const named of [missing, hosted, lineage]) {
+              const direct = await append(keyless(named), anchor);
+              if (direct.root !== undefined || direct.data !== alias.data)
+                this.#fail(
+                  "refused",
+                  `${caller}'s direct keyless root naming ${named} answered ${direct.root ?? direct.data}, a keyed alias ${alias.data}`,
+                );
+            }
           }
           this.#registry.identity = {
             tokenIdentifier: principal,
             subject: "alice",
             issuer: "oracle",
           };
+          // A record's receipt answers its resend, whose roots go only where every one names a
+          // lineage: a hosted id of no row and an alias alike, a self-named row's taken.
+          const plain = await this.#store.write(
+            async (ctx) => await ctx.app.insert(App.PARENTS, { key: "plain", n: 0 }),
+          );
+          const resend = async (roots?: readonly Op[]): Promise<string> =>
+            await this.#registry
+              .mutation(App.PUSH, {
+                request: {
+                  kind: "push",
+                  contract: CURRENT_WIRE_CONTRACT_ID,
+                  replicaId: "e2".repeat(16),
+                  ...(roots === undefined
+                    ? { partition: Partition.encode(principal) }
+                    : { acked: 0 }),
+                  record: {
+                    n: "notes:parent",
+                    a: { key: "resent" },
+                    c: 0,
+                    k: 0,
+                    s: "0".repeat(32),
+                    t: EPOCH,
+                    p: new ArrayBuffer(8),
+                    ...(roots === undefined
+                      ? {}
+                      : {
+                          g: await Promise.all(
+                            roots.map(async (op) => ({
+                              entries: [await sign(op, anchor)],
+                              wraps: [],
+                              senders: [],
+                            })),
+                          ),
+                        }),
+                  },
+                },
+              })
+              .then(
+                (answer) => JSON.stringify(valueField(Registry.value(answer), "answers"), int64s),
+                (error: unknown) => `threw ${message(error)}`,
+              );
+          const first = await resend();
+          const [gone, aliasing] = [await resend([row(missing)]), await resend([row(hosted)])];
+          if (gone !== aliasing)
+            this.#fail(
+              "refused",
+              `a resend whose root names no row answered ${gone}, one naming a row by its hosted id ${aliasing} (first ${first})`,
+            );
+          const taken = await resend([row(plain)]);
+          if (!this.#store.docs("keyrings").some((doc) => doc.row === plain))
+            this.#fail(
+              "refused",
+              `a resend's root naming self-named row ${plain} was not taken: ${taken} (keyrings ${JSON.stringify(this.#store.docs("keyrings"), int64s).slice(0, 600)})`,
+            );
           const rooted = await append(row(lineage), anchor);
           if (rooted.root === undefined)
             return this.#fail(
