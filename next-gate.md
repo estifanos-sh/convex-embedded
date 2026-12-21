@@ -26,3 +26,11 @@
 - 23:50Z b459 queue += keyring-batch-2 be321bde (3)
 - 23:52Z b459 queue += oracle-domains 1f482766 (on outcome-race)
 - 23:54Z b459 queue += table 1e1a449c (2), closed-saved 30488dc9. main red row: PartitionedLane react (durable)
+- finding-4-2 3f6e0564 (on finding-4 2bb3f664, base e94e3815; 6 commits main..tip): pushed 2026-12-21 by livelock; sent to E3 for review. Land after LAND verdict.
+- 00:20Z b459 re-gated WITHOUT keyring-batch-2 (shape: uncited prose, {@link KeyringReads} no rule) -> homes for keyring-batch-3. dupes re-baselined (shrank 6404->6197 before pull).
+- queued-written-6 84dac829: HOLD, row 91 red (sealing diagnosing). seed 94 arm fix to come as own rift.
+- keys-kept-fix-5 cfd1c869, looked-bounded-4 60dc76d4: E1 reviewing.
+- storage: ruled (b) units once at run end.
+- seed 280: ruled (a) reopen carries watch last answer -> rift/split-readback; one-name-11, own-root-6 to push now.
+- b460 queue: keys-kept-fix-5 cfd1c869 (2) E1 LAND, looked-bounded-4 60dc76d4 (3) E1 LAND. storage ruling reversed to (1): trims+projectRows.
+- keyed-writer-5 69090f30 (5): E3 reviewing

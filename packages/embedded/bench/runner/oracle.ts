@@ -39,12 +39,11 @@ interface Parity {
   readonly red: readonly string[];
 }
 
-/** What of a trace's sequences the ports cover: none holding an item name, and none with two
- * framed records of one rank writing one name. */
+/** What of a trace's sequences the ports cover: none with two framed records of one rank writing
+ * one name. */
 interface Coverage {
   readonly sequences: number;
   readonly covered: number;
-  readonly items: number;
   readonly tied: number;
   readonly orders: number;
 }
@@ -73,20 +72,15 @@ export class Oracle {
 
   /**
    * The register trace at `source` cut to the sequences the ports cover, written to `path`.
-   * Covered: no item name (`#`: a list's or tree's moves, which the chunk core ranks under one
-   * floor an item and the model under one a field), and no two framed records of one rank writing
-   * one name (the model's P2: a stamp and a chain).
+   * Covered: no two framed records of one rank writing one name (the model's P2: a stamp and a
+   * chain). No trace holds an item name (`#`: a list's or tree's moves), which the chunk core
+   * ranks under one floor an item and the model under one a field.
    */
   private cover(source: string, path: string): Coverage {
     const sequences = records(JSON.parse(readFileSync(source, "utf8")));
-    let items = 0;
     let tied = 0;
     const covered = sequences.filter((sequence) => {
       const listed = records(sequence.records);
-      if (listed.some((held) => Oracle.written(held).some(([, name]) => name.includes('"#"')))) {
-        items += 1;
-        return false;
-      }
       const ranks = new Map<string, Json[]>();
       for (const held of listed)
         if (typeof held.principal === "string") {
@@ -104,7 +98,7 @@ export class Oracle {
       (sum, sequence) => sum + (Array.isArray(sequence.orders) ? sequence.orders.length : 0),
       0,
     );
-    return { sequences: sequences.length, covered: covered.length, items, tied, orders };
+    return { sequences: sequences.length, covered: covered.length, tied, orders };
   }
 
   /** What of the trace at `source` the ports cover, written to `path`: an outcome trace whole. */
