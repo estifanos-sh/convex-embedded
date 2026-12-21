@@ -266,13 +266,16 @@ export class Call {
   #audiences(rows: readonly HandedRow[]): { table: string; row: string }[] {
     const { sealed, placements } = this.installation;
     const named = new Map<string, { table: string; row: string }>();
-    for (const { table, row } of rows)
+    for (const { table, row } of rows) {
+      const { refs } = Embedded.decode(row);
       for (const field of sealed.get(table) ?? []) {
         const audience: unknown = Reflect.get(Object(row), field.audience);
         if (typeof audience !== "string" || placements.keyed[field.table] === undefined) continue;
-        const id = this.ctx.db.normalizeId(field.table, audience);
-        if (id !== null) named.set(`${field.table}\u0000${id}`, { table: field.table, row: id });
+        if (this.ctx.db.normalizeId(field.table, audience) === null) continue;
+        const lineage = refs[`/${field.audience}`] ?? audience;
+        named.set(`${field.table}\u0000${lineage}`, { table: field.table, row: lineage });
       }
+    }
     return [...named.values()];
   }
 

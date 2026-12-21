@@ -66,7 +66,7 @@ const HELD: u64 = 3;
 /// (fields/log.yaml, Hold; mutations/nested.yaml, Snapshot). Each held field's fold keeps its
 /// records in one fold and deletes its oldest kept one, reading it and the next it stops at
 /// (fields/merge.yaml, Floor).
-const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 15] = [
+const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 16] = [
     (
         "blocks",
         [2, 0, 1],
@@ -132,6 +132,7 @@ const FLOOR: [(&str, [u64; 3], [u64; 3], &str); 15] = [
         [0, 0, 0],
         "sync/peers.yaml, Room; sync/keys.yaml, Held",
     ),
+    ("mints", [0, 0, 1], [0, 0, 0], "sync/keys.yaml, Hosted"),
 ];
 
 /// The most splits each member makes offline after a depth's keystrokes: a line split patches its
