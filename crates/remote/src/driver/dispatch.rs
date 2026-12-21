@@ -2009,38 +2009,14 @@ fn bind_ids(store: &storage::Step<'_>, value: &mut value::Value) -> RemoteResult
 
 /// docs/spec/sync/remote.yaml, Batched
 fn names_upload(store: &storage::Step<'_>, envelope: &PushEnvelope) -> RemoteResult<bool> {
-    if uploading(store, &envelope.args)? {
-        return Ok(true);
-    }
-    for file in &envelope.files {
-        if store.upload().read(&file.storage_id)?.is_some() {
-            return Ok(true);
-        }
-    }
-    for checkpoint in &envelope.revision_checkpoints {
-        if let Some(revision) = &checkpoint.revision
-            && uploading(store, revision)?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// docs/spec/sync/remote.yaml, Batched; docs/spec/files/upload.yaml, Named
-fn uploading(store: &storage::Step<'_>, value: &value::Value) -> RemoteResult<bool> {
-    let mut files = Vec::new();
-    value.held_minted(&mut |id| {
-        if id.starts_with("_storage|") {
-            files.push(id);
-        }
-    });
-    for id in files {
-        if store.upload().read(id)?.is_some() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(store.upload().waits(
+        &envelope.args,
+        &envelope.files,
+        envelope
+            .revision_checkpoints
+            .iter()
+            .filter_map(|checkpoint| checkpoint.revision.as_ref()),
+    )?)
 }
 
 /// docs/spec/sync/remote.yaml, Batched

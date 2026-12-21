@@ -108,10 +108,18 @@ impl super::Rooms {
                         .map_or(current, |(id, _)| *id),
                     root: origin,
                 };
+                // docs/spec/files/upload.yaml, Order
                 if !push.held.is_empty()
                     || !queued.sealed.is_empty()
                     || !push.files.is_empty()
                     || push.uploads > 0
+                    || store.upload().waits(
+                        &push.args,
+                        &push.files,
+                        push.revision_checkpoints
+                            .iter()
+                            .filter_map(|checkpoint| checkpoint.revision.as_ref()),
+                    )?
                     || !room.stream.hand(replica, &push)
                 {
                     break;

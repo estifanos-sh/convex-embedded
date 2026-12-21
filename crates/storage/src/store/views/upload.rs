@@ -33,6 +33,32 @@ impl Upload<'_> {
         })
     }
 
+    /// docs/spec/files/upload.yaml, Order, Named
+    pub fn waits<'v>(
+        &self,
+        args: &'v value::Value,
+        files: &[crate::push::File],
+        revisions: impl IntoIterator<Item = &'v value::Value>,
+    ) -> Result<bool, StorageError> {
+        let mut named = files
+            .iter()
+            .map(|file| file.storage_id.as_str())
+            .collect::<Vec<_>>();
+        for value in std::iter::once(args).chain(revisions) {
+            value.held_minted(&mut |id| {
+                if id.starts_with("_storage|") {
+                    named.push(id);
+                }
+            });
+        }
+        for id in named {
+            if self.read(id)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn has_pending(&self) -> Result<bool, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
