@@ -306,6 +306,10 @@ impl Watches {
             self.keep(watch, None);
         }
         self.ended(watch, &before, outbox);
+        // docs/spec/runtime/dispatch.yaml, Pinned
+        if !self.online() && reads.pages.iter().any(|read| !read.pinned) {
+            self.again(watch);
+        }
     }
 
     /// docs/spec/runtime/dispatch.yaml, Pinned

@@ -529,12 +529,13 @@ enum Then {
         page: usize,
     },
     /// A block of `page` under `key`, its text on the device that made it `text`, split from
-    /// `from`, whose shown text becomes `head`.
+    /// `from`, whose shown text becomes `head`; `pasted`, a line of a paste.
     Block {
         page: usize,
         key: String,
         text: String,
         from: Option<(usize, String)>,
+        pasted: bool,
     },
     Typed {
         block: usize,
@@ -545,8 +546,6 @@ enum Then {
     },
     /// The device seated in the space its view opened (`spaces:seat`).
     Seated,
-    /// A pasted line, held by **agreed** and **answered** alone.
-    Pasted,
     /// A comment's keystroke, held by **written** alone.
     Commented,
     /// A reaction to the comment the deployment names `comment`, held by **lost** and **twice**
@@ -682,6 +681,8 @@ struct Block {
     /// The device whose call made it in this history, that call, and what that device met from
     /// the quiet before the call to the quiet after it: what a **lost** block was lost to.
     made: Option<Made>,
+    /// A line of a paste: held by every check, picked by no act on a block.
+    pasted: bool,
 }
 
 struct Made {
@@ -827,6 +828,7 @@ impl Rooms {
                 removed: None,
                 from: None,
                 made: None,
+                pasted: false,
             });
         }
         let samples = samples(&mut world.socket, &space)?;
@@ -972,9 +974,10 @@ impl Rooms {
     }
 
     /// What the devices, quiet between themselves with the deployment out of reach, must show:
-    /// each block one made unsent and still lists, every other lists too wherever its view of the
-    /// block's page shows the page, and each one removed unsent and no longer lists, none lists
-    /// there (**local**, docs/spec/sync/peers.yaml, Room; Principle 4).
+    /// each block one made unsent, that one and every other lists wherever its view of the block's
+    /// page shows the page, and each one removed unsent, none lists there; a co-member is judged
+    /// once the maker's own view agrees (**local**, docs/spec/sync/peers.yaml, Room; Principle 4:
+    /// offline, the store is the device's whole truth).
     fn local(&mut self) {
         for (block, made) in self.blocks.iter().enumerate() {
             let (by, lists) = match (&made.made, &made.removed) {
@@ -985,11 +988,11 @@ impl Rooms {
             let page = self.pages.get(made.page);
             if by.since != Since::Unsent
                 || page.is_none_or(|page| page.bin != Bin::Out || page.alone.is_some())
-                || self.listed(by.by, block).is_some() != lists
             {
                 continue;
             }
-            for at in (0..DEVICES).filter(|at| *at != by.by) {
+            let agrees = self.listed(by.by, block).is_some() == lists;
+            for at in (0..DEVICES).filter(|at| *at == by.by || agrees) {
                 if self.shows(at, made.page) && self.listed(at, block).is_some() != lists {
                     // A device no link can reach, its host's endpoint closed, is one defect; a
                     // frame lost between two that can link is another.
@@ -1002,9 +1005,13 @@ impl Rooms {
                     self.failed.push((
                         "local",
                         format!(
-                            "device {at} {} a block device {} {} by {} amid {} out of the deployment's reach{}",
+                            "device {at} {} a block {} {} by {} amid {} out of the deployment's reach{}",
                             if lists { "does not show" } else { "shows" },
-                            by.by,
+                            if at == by.by {
+                                "it".to_owned()
+                            } else {
+                                format!("device {}", by.by)
+                            },
                             if lists { "made" } else { "removed" },
                             by.call,
                             if by.amid.is_empty() {
@@ -1317,6 +1324,7 @@ impl Rooms {
                 key,
                 text: shown,
                 from,
+                pasted,
             } => {
                 let mut text: [String; DEVICES] = Default::default();
                 if let Some(text) = text.get_mut(at) {
@@ -1349,6 +1357,7 @@ impl Rooms {
                         },
                     }),
                     from,
+                    pasted,
                 });
             }
             Then::Typed { block, typed } => {
@@ -1497,7 +1506,6 @@ impl Rooms {
             }
             Then::Intruded
             | Then::Seated
-            | Then::Pasted
             | Then::Commented
             | Then::Reacted { .. }
             | Then::Visited { .. } => {}
@@ -2222,6 +2230,7 @@ impl Rooms {
                         removed: None,
                         from: None,
                         made: None,
+                        pasted: false,
                     });
                 }
                 self.view(at, made)?;
@@ -2426,6 +2435,7 @@ impl Rooms {
                         key,
                         text: String::new(),
                         from: None,
+                        pasted: false,
                     },
                 )?;
             }
@@ -2446,13 +2456,19 @@ impl Rooms {
                             ("page", id.clone()),
                             ("parent", Value::Null),
                             ("after", Value::Null),
-                            ("key", Value::String(key)),
+                            ("key", Value::String(key.clone())),
                             ("type", Value::String("paragraph".to_owned())),
                             ("props", object(&[])),
                             ("text", Value::String(format!("line {line}"))),
                         ]),
                         self.trashed(page),
-                        Then::Pasted,
+                        Then::Block {
+                            page,
+                            key,
+                            text: format!("line {line}"),
+                            from: None,
+                            pasted: true,
+                        },
                     )?;
                 }
             }
@@ -2515,6 +2531,7 @@ impl Rooms {
                         key: split,
                         text: tail,
                         from: Some((block, head)),
+                        pasted: false,
                     },
                 )?;
             }
@@ -3379,7 +3396,7 @@ impl Rooms {
             if !made.pasted {
                 offered.push((Act::Paste { at, page }, 1));
             }
-            if self.blocks.len() < BLOCKS {
+            if self.drawn() < BLOCKS {
                 offered.push((Act::Block { at, page }, 1));
             }
         }
@@ -3458,13 +3475,16 @@ impl Rooms {
             }
             choices.extend(self.paging(at));
             for block in 0..self.blocks.len() {
-                if self.listed(at, block).is_none() || !self.opens(at, self.blocks[block].page) {
+                if self.blocks[block].pasted
+                    || self.listed(at, block).is_none()
+                    || !self.opens(at, self.blocks[block].page)
+                {
                     continue;
                 }
                 choices.push((Act::Type { at, block }, 2));
                 choices.push((Act::Retype { at, block }, 1));
                 choices.push((Act::Clear { at, block }, 1));
-                if self.blocks.len() < BLOCKS {
+                if self.drawn() < BLOCKS {
                     choices.push((Act::Split { at, block }, 1));
                     choices.push((Act::Break { at, block }, 1));
                 }
@@ -4144,6 +4164,11 @@ impl Rooms {
                 .blocks
                 .get(block)
                 .is_some_and(|made| self.trashed(made.page))
+    }
+
+    /// The blocks the world's acts drew, a paste's lines aside: what [`BLOCKS`] bounds.
+    fn drawn(&self) -> usize {
+        self.blocks.iter().filter(|made| !made.pasted).count()
     }
 
     /// Whether block `block`, or one it was split from, was removed.

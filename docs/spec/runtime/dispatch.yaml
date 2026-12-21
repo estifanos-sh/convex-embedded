@@ -411,7 +411,10 @@ Pinned:
     its cursor, a done page at its range's end once the answer is complete, and a done answer given
     before the deployment's copy reached the device pins nothing, for it says only what the device
     holds, and pinning it would pull the whole table. A moved pin forms the subscription again, so
-    the deployment's page ends where the device's does. A served page carries the device's cursor,
+    the deployment's page ends where the device's does; offline, where no subscription forms, a pin
+    a run's unpinned read moved runs the watch again over the store to that end, so a page over a
+    retained copy shows the device's pending writes up to the copy's end, never the copy alone
+    (principles.Deterministic). A served page carries the device's cursor,
     never the deployment's (queries/pagination.yaml, Unnamed): the asked `endCursor`, the provisional
     or pinned end of a done page, or the device's position where the deployment's cursor ends it,
     which holds once its rows were deleted (sync/pages.yaml, Stand; queries/pagination.yaml,
