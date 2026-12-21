@@ -1358,6 +1358,33 @@
   },
   {
     "side": "oracle",
+    "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no verified keyring of audience spaces.#",
+    "steps": [
+      {
+        "op": "sample",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 2
+      }
+    ],
+    "entropy": 23,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "Alice types offline into a block of a sample page whose space's audience her device was just served, and the keystroke is refused for want of a verified keyring (seed 23)"
+  },
+  {
+    "side": "oracle",
     "class": "settled | device # blocks:type never settled once the world is quiet",
     "steps": [
       {
