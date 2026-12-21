@@ -3,9 +3,10 @@
 
 What becomes of one device record from the moment it is sent until it is applied, refused typed
 and kept, or replayed: one state union (`State`) and one total step (`step`), the machine the
-device's port (`crates/remote/src/driver/outcome.rs`) and the deployment's
-(`packages/embedded/src/component/outcome.ts`) both are. The deployment takes the record's
-admission (`docs/spec/mutations/admission.yaml`: Bound, Counter, Clock, Resend, Asked; the
+deployment's port (`packages/embedded/src/component/outcome.ts`) is; the device's
+(`crates/remote/src/driver/outcome.rs`) is its steps from the answer on, without the admission
+and run the deployment alone takes (`docs/spec/sync/remote.yaml`, Stepped). The deployment takes
+the record's admission (`docs/spec/mutations/admission.yaml`: Bound, Counter, Clock, Resend, Asked; the
 call's cut after a reclaimed record, `docs/spec/sync/reclaim.yaml, Settled`) and its run (Verdict;
 `docs/spec/mutations/settlement.yaml`, Outcomes, Oversized); the device takes the answer
 (`docs/spec/sync/push.yaml`: Settles, Untyped, Refused, Closed, Stub; Unbound; `docs/spec/sync/reset.md`,

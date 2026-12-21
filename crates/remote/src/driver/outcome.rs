@@ -36,56 +36,6 @@ pub enum Refusal {
     LimitExceeded,
 }
 
-impl Refusal {
-    #[must_use]
-    pub const fn code(self) -> RejectionCode {
-        match self {
-            Self::Rejected => RejectionCode::Rejected,
-            Self::LimitExceeded => LIMIT,
-        }
-    }
-}
-
-/// docs/spec/sync/remote.yaml, Stepped
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Receipt {
-    Applied(Verdict),
-    Rejected,
-    LimitExceeded,
-}
-
-/// docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend; docs/spec/sync/reclaim.yaml, Settled, Taken, Sealed
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Admit {
-    /// docs/spec/sync/remote.yaml, Stepped
-    Unbound,
-    /// docs/spec/sync/remote.yaml, Stepped
-    After,
-    /// docs/spec/sync/remote.yaml, Stepped
-    Retired,
-    /// docs/spec/sync/remote.yaml, Stepped
-    Other,
-    /// docs/spec/sync/remote.yaml, Stepped
-    Taken,
-    Receipted(Receipt),
-    /// docs/spec/sync/remote.yaml, Stepped
-    Past,
-    /// docs/spec/sync/remote.yaml, Stepped
-    Behind,
-    /// docs/spec/sync/remote.yaml, Stepped
-    Sealed,
-    Next,
-}
-
-/// docs/spec/mutations/settlement.yaml, Oversized
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Ran {
-    Wrote(Verdict),
-    Threw,
-    Oversized,
-    Limit,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     /// docs/spec/sync/remote.yaml, Stepped
@@ -94,10 +44,6 @@ pub enum Event {
     Ask,
     /// docs/spec/sync/push.yaml, Refused
     Past,
-    Admit(Admit),
-    Ran(Ran),
-    /// docs/spec/fields/log.yaml, Hold
-    Hold,
     /// docs/spec/fields/log.yaml, Owed
     Pass,
     /// docs/spec/sync/remote.yaml, Stepped
@@ -126,7 +72,6 @@ pub enum Entry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wire {
     Sent,
-    Live,
     Answered(Answer),
 }
 
@@ -145,16 +90,6 @@ pub enum State {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
-    /// docs/spec/sync/remote.yaml, Stepped
-    Answer(Answer),
-    /// docs/spec/sync/push.yaml, Lost
-    Receipted,
-    /// docs/spec/sync/remote.yaml, Stepped
-    Clocked,
-    Admitted,
-    /// docs/spec/sync/remote.yaml, Stepped
-    Refuse(RejectionCode),
-    Receipt,
     Apply(Verdict),
     /// docs/spec/mutations/revisions.yaml, Archive
     Archive(RejectionCode),
@@ -199,29 +134,6 @@ impl Effects {
     }
 }
 
-impl Receipt {
-    const fn answer(self) -> Answer {
-        match self {
-            Self::Applied(verdict) => Answer::Applied(verdict),
-            Self::Rejected => Answer::Refused(RejectionCode::Rejected),
-            Self::LimitExceeded => Answer::Refused(LIMIT),
-        }
-    }
-}
-
-impl Ran {
-    /// docs/spec/mutations/admission.yaml, Verdict; docs/spec/mutations/settlement.yaml, Oversized
-    const fn answer(self) -> Answer {
-        match self {
-            Self::Wrote(verdict) => Answer::Applied(verdict),
-            Self::Threw => Answer::Refused(RejectionCode::Rejected),
-            Self::Oversized | Self::Limit => Answer::Refused(LIMIT),
-        }
-    }
-}
-
-const LIMIT: RejectionCode = RejectionCode::Inadmissible(storage::Refusal::LimitExceeded);
-
 impl State {
     /// docs/spec/sync/remote.yaml, Stepped
     #[must_use]
@@ -256,15 +168,6 @@ impl State {
             (Self::Wire(Entry::Pushed, Wire::Sent), Event::Past) => (
                 Self::Wire(Entry::Oversize, Wire::Sent),
                 Effects::one(Effect::Oversize),
-            ),
-            (Self::Wire(entry, Wire::Sent), Event::Admit(admit)) => admitted(entry, admit),
-            (Self::Wire(entry, Wire::Live), Event::Ran(ran)) => (
-                Self::Wire(entry, Wire::Answered(ran.answer())),
-                Effects::one(Effect::Receipt),
-            ),
-            (Self::Wire(entry, Wire::Live), Event::Hold) => (
-                Self::Wire(entry, Wire::Answered(Answer::Held)),
-                Effects::one(Effect::Answer(Answer::Held)),
             ),
             (Self::Wire(entry, Wire::Answered(answer)), Event::Deliver { gap }) => {
                 delivered(entry, answer, gap)
@@ -307,9 +210,6 @@ impl State {
                 Event::Send
                 | Event::Ask
                 | Event::Past
-                | Event::Admit(_)
-                | Event::Ran(_)
-                | Event::Hold
                 | Event::Pass
                 | Event::Deliver { .. }
                 | Event::Lose
@@ -319,44 +219,6 @@ impl State {
                 | Event::Rotate,
             ) => (self, Effects::default()),
         }
-    }
-}
-
-/// docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend, Asked; docs/spec/sync/reclaim.yaml, Settled, Sealed; docs/spec/sync/push.yaml, Refused, Untyped
-fn admitted(entry: Entry, admit: Admit) -> (State, Effects) {
-    let told = |answer| {
-        (
-            State::Wire(entry, Wire::Answered(answer)),
-            Effects::one(Effect::Answer(answer)),
-        )
-    };
-    let refused = |code| {
-        (
-            State::Wire(entry, Wire::Answered(Answer::Refused(code))),
-            Effects::one(Effect::Refuse(code)),
-        )
-    };
-    match (entry, admit) {
-        (_, Admit::Unbound) => told(Answer::Unbound),
-        (_, Admit::After | Admit::Past)
-        | (Entry::Asked, Admit::Behind | Admit::Sealed | Admit::Next) => told(Answer::OutOfOrder),
-        (_, Admit::Retired) => told(Answer::Acked),
-        (_, Admit::Other | Admit::Sealed) => told(Answer::Refused(RejectionCode::Reclaimed)),
-        (_, Admit::Taken) => told(Answer::Taken),
-        (_, Admit::Receipted(receipt)) => (
-            State::Wire(entry, Wire::Answered(receipt.answer())),
-            Effects::one(Effect::Receipted),
-        ),
-        (_, Admit::Behind) => (
-            State::Wire(entry, Wire::Answered(Answer::Clock)),
-            Effects::one(Effect::Clocked),
-        ),
-        (Entry::Pushed, Admit::Next) => (
-            State::Wire(entry, Wire::Live),
-            Effects::one(Effect::Admitted),
-        ),
-        (Entry::Stub(refusal), Admit::Next) => refused(refusal.code()),
-        (Entry::Oversize, Admit::Next) => refused(LIMIT),
     }
 }
 

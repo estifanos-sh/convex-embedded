@@ -327,9 +327,11 @@ Stepped:
     A record's outcome, from send to applied, refused and kept, or replayed, and a page's answer,
     from the deployment's read to taken up, held or read again, are each one state union and one
     total step, the device's ports of `lean/Embedded/Outcome.lean` and `lean/Embedded/Pages.lean`.
-    A caller performs the effects a step returns, a fixed-length array checked as it compiles so
-    none is dropped, and decides nothing the step decided; an event a state does not take changes
-    nothing.
+    A record's admission and run are the deployment's (mutations/admission.Verdict), so the
+    device's port of the outcome holds no admit, run or hold event: its record steps from the
+    answer the deployment sent, and the deployment's port alone takes those. A caller performs the
+    effects a step returns, a fixed-length array checked as it compiles so none is dropped, and
+    decides nothing the step decided; an event a state does not take changes nothing.
   from: [principles.Explicit, mutations/admission.Verdict, sync/pages.Watch]
 
 Transited:
