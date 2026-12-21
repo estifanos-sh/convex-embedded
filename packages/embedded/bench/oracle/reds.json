@@ -1693,5 +1693,51 @@
     ],
     "owner": "livelock (T-01a29249-b36a)",
     "cause": "a new account's first create, made in its sign-in turn while its keys load, reruns every round: each run mints a fresh spaces id and asks _embedded/keyrings:find for it, whose answer wakes the next run (10,000 runs, never settled); the same create after the boot turn settles returns"
+  },
+  {
+    "side": "planted",
+    "class": "marked | device #'s host found two writes of one slot's marker asked at once",
+    "steps": [
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "paired's overlapped (6dda8f51e): a mark the core asks while the last is unanswered waits behind it (crates/kernel/src/outbox.rs, Hold::Behind; docs/spec/storage/durability.md, Marker)"
+  },
+  {
+    "side": "planted",
+    "class": "marked | device # sent # frame(s) while its host's last marker write was refused",
+    "steps": [
+      {
+        "op": "unmark",
+        "at": 0
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "paired's unmarked (6dda8f51e): a refused marker write keeps the frames it held until a write of it is answered (crates/kernel/src/outbox.rs, Hold::Failed; docs/spec/storage/durability.md, Marker)"
   }
 ]

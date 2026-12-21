@@ -11,7 +11,7 @@
 //! answered, its frames sent), the frames and link events its co-member sent taken, whole or one
 //! stream's next, a link lost with what was in flight on it, the deployment's answers to the
 //! queries a commit moved, a network change, a dropped connection, the deployment refusing a
-//! device, a relaunch, a power cut and the deployment's clock reaching its next scheduled job;
+//! device, a relaunch, a power cut, a marker write the host's file system refuses and the deployment's clock reaching its next scheduled job;
 //! beside the demo's own calls. No timer stands between them (Principle 3), so these are every
 //! order the product can take.
 //!
@@ -23,6 +23,9 @@
 //!   failed (Principle 5);
 //! - **agreed**: a page view, one release of one client, lists each block once, and the same
 //!   blocks in its outline and its blocks page;
+//! - **marked**: no host finds two writes of one slot's marker asked at once, each a write the
+//!   core asked before the last was answered, and no frame leaves a device while its host's last
+//!   marker write was refused (docs/spec/storage/durability.md, Marker);
 //! - **launched**: Carol's first call, a space created in the turn her fresh device signs in while
 //!   its keys load, returns and the deployment holds her membership (docs/spec/sync/keys.yaml,
 //!   Added);
@@ -78,9 +81,9 @@ const DEVICES: usize = 3;
 /// The steps a history takes at most.
 pub(super) const STEPS: u32 = 24;
 
-/// One step. Per device: 43 kinds, `reauth` as either account and `rewind` late or not, but none
+/// One step. Per device: 44 kinds, `reauth` as either account and `rewind` late or not, but none
 /// of an account's own (`space`, `role`, `invite`, `join`, `leave`) on Alice's second; Alice's
-/// `sample` and her sample comment's `react`, `quiet`, `gather`, `elapse` and `launch`: 136
+/// `sample` and her sample comment's `react`, `quiet`, `gather`, `elapse` and `launch`: 139
 /// actions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
@@ -296,6 +299,11 @@ pub(super) enum Act {
     /// Carol, a new account, launches the demo on a fresh device and creates a space in the turn
     /// she signs in, as a sign-up that makes a note at once (docs/spec/sync/keys.yaml, Added).
     Launch,
+    /// Device `at`'s file system refuses its host's next marker write, as a full or failing disk
+    /// does (docs/spec/storage/durability.md, Marker).
+    Unmark {
+        at: usize,
+    },
     /// The frames and link events device `at`'s co-member sent it, taken.
     Take {
         at: usize,
@@ -347,7 +355,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 48;
+    pub(super) const KINDS: usize = 49;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -400,6 +408,7 @@ impl Act {
             Self::Recover { .. } => 45,
             Self::Approve { .. } => 46,
             Self::Launch => 47,
+            Self::Unmark { .. } => 48,
         }
     }
 }
@@ -1987,6 +1996,10 @@ impl Rooms {
             }
             Act::Elapse => self.world.socket.elapse()?,
             Act::Launch => self.launch()?,
+            Act::Unmark { at } => {
+                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                peer.unmarked += 1;
+            }
             Act::Trashes { at, open } => self.trashes(at, open)?,
             Act::Block { at, page } => {
                 let Some(id) = self.named(at, page) else {
@@ -2688,6 +2701,7 @@ impl Rooms {
             ));
             choices.push((Act::Relaunch { at }, 1));
             choices.push((Act::Crash { at }, 1));
+            choices.push((Act::Unmark { at }, 1));
             choices.push((Act::Empty { at }, 1));
             if !self.pages.is_empty() {
                 choices.push((Act::Visit { at }, 1));
@@ -3367,6 +3381,26 @@ impl Rooms {
     pub(super) fn check(&self) -> Option<(&'static str, String)> {
         if let Some((name, found)) = self.failed.first() {
             return Some((*name, found.clone()));
+        }
+        for (at, peer) in self.world.peers.iter().enumerate() {
+            if peer.overlaps > 0 {
+                return Some((
+                    "marked",
+                    format!(
+                        "device {at}'s host found two writes of one slot's marker asked at once\n  failed {:?}",
+                        peer.failed
+                    ),
+                ));
+            }
+            if peer.uncounted > 0 {
+                return Some((
+                    "marked",
+                    format!(
+                        "device {at} sent {} frame(s) while its host's last marker write was refused",
+                        peer.uncounted
+                    ),
+                ));
+            }
         }
         for page in 0..self.pages.len() {
             for at in 0..DEVICES {

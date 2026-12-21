@@ -70,6 +70,14 @@ fn page_rows(answer: Value) -> Option<Vec<Value>> {
     }
 }
 
+/// How the host's last marker write of a core's slot ended (docs/spec/storage/durability.md,
+/// Marker).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Marked {
+    Written,
+    Refused,
+}
+
 /// One device: its core, the host's slots and endpoint, and what the host saw.
 struct Peer {
     user: &'static str,
@@ -91,6 +99,11 @@ struct Peer {
     unmarked: u32,
     /// The marker writes that failed, each its slot's name.
     failed: Vec<String>,
+    /// The host's last marker write of the core's slot, as it performed it.
+    marked: Marked,
+    /// The frames the core sent while its host's last marker write was refused, which no marker
+    /// counts (docs/spec/storage/durability.md, Marker).
+    uncounted: u32,
     online: bool,
     /// The deployment refuses the device's every socket while its network stays up, as a proxy
     /// that resets each connection does: no `offline` reaches the core.
@@ -136,6 +149,8 @@ impl Peer {
             overlaps: 0,
             unmarked: 0,
             failed: Vec::new(),
+            marked: Marked::Written,
+            uncounted: 0,
             online: true,
             refused: false,
             socket: None,
@@ -235,9 +250,11 @@ fn perform(peer: &mut Peer, inputs: &mut Vec<CoreInput<'static>>) -> bool {
                 Some("No such file or directory")
             } else if peer.unmarked > 0 {
                 peer.unmarked -= 1;
+                peer.marked = Marked::Refused;
                 Some("Input/output error")
             } else {
                 peer.markers.insert(name.clone(), count);
+                peer.marked = Marked::Written;
                 None
             };
             if failure.is_some() {
@@ -590,6 +607,9 @@ impl World {
                     channel,
                     bytes,
                 } => {
+                    if peer.marked == Marked::Refused {
+                        peer.uncounted += 1;
+                    }
                     self.transmitted += bytes.len() as u64;
                     let mut message = value::Reader::new(&bytes);
                     if message.count().is_ok()

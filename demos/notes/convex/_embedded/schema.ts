@@ -41,7 +41,7 @@ export const analysis = {
 export const contexts: Readonly<Record<string, number>> = {
   "_embedded/transport/_settle": 16,
   "_embedded/transport/blocks": 32,
-  "_embedded/transport/comments": 29,
+  "_embedded/transport/comments": 28,
   "_embedded/transport/files": 30,
   "_embedded/transport/invites": 30,
   "_embedded/transport/members": 29,
