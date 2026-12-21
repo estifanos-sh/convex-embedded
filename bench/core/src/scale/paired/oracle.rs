@@ -979,8 +979,8 @@ pub(super) struct Rooms {
     /// Calls that have not settled, each `(device, call, what it was, its excuse, what its success
     /// makes)`.
     pending: Vec<(usize, u32, String, Excuse, Then)>,
-    /// Each device's admissions counted as its Signout act signed it in again, while that sign-in
-    /// is not admitted.
+    /// Each device's admissions counted as its Signout or Reauth act signed it in again, while
+    /// that sign-in is not admitted.
     signing: [Option<u32>; DEVICES],
     /// Each device's second tab while it is open: its provider and the block insert it made.
     tabs: [Option<(u32, u32)>; DEVICES],
@@ -3526,12 +3526,15 @@ impl Rooms {
                 peer.token = super::token(user);
                 let call = peer.driven.next_call();
                 let provider = peer.provider;
+                let before = peer.driven.identified;
                 peer.driven.drive(vec![CoreInput::Auth {
                     call,
                     provider,
                     source: true,
                     fresh: true,
                 }])?;
+                // docs/spec/runtime/kernel.yaml, Gated
+                self.signing[at] = (peer.driven.identified == before).then_some(before);
                 // A sign-in to another account stands in that account's partition, whose local
                 // rows and revisions are its own; one to the account already signed in moves none.
                 if moved {
