@@ -116,9 +116,11 @@ Renewed:
   rule: >-
     A held field's control keeps `at`, the commit at which its fold last wrote the field's entry in
     the application's row (fields/merge.yaml, Versioned), and a follow whose capability's `upTo` is
-    below it answers that field `renew`, carrying nothing of its state: the device keeps the version
+    below it, or whose capability names a digest other than the value the row stores of the field
+    now (fields/disclosure.yaml, Capability), as a write no fold made leaves it, answers that field
+    `renew`, carrying nothing of its state, unstarted or adopted: the device keeps the version
     it holds, reports nothing, and asks again under the capability the next page hands (Reasked),
-    its read standing asked meanwhile (queries/watches.yaml, Late). That fold wrote the row, so
+    its read standing asked meanwhile (queries/watches.yaml, Late). That fold or write wrote the row, so
     every held page returning it runs again past `at` and hands one; a row no page returns any
     more is no longer followed.
   from:

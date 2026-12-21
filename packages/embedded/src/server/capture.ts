@@ -40,6 +40,7 @@ import { Value } from "../client/value";
 import { type Kind, emptyValue } from "../sequence/schema";
 import { equalValues, valueObject } from "../sequence/values";
 import { HeldKind } from "./held";
+import { disclosedOf } from "./settles";
 import { Veiled } from "./veiled";
 import { Turn } from "./turn";
 import { Budget } from "./budget";
@@ -1419,14 +1420,21 @@ export class Capture implements HostedWriter {
       this.#view(row, table, value, viewing);
       const embedded = Embedded.decode(row);
       const fields = Capture.#bare(row);
+      const merged = mergeFields.filter(
+        (field) =>
+          fieldValue(fields, field) !== undefined && Veiled.decode(fields[field]) === undefined,
+      );
+      const kinds = this.installation.kinds.get(table);
       const captured: QueryRow = {
         table,
         rowId,
         fields,
-        mergeFields: mergeFields.filter(
-          (field) =>
-            fieldValue(fields, field) !== undefined && Veiled.decode(fields[field]) === undefined,
-        ),
+        mergeFields: merged,
+        /** {@link Capability} */
+        disclosed: merged.map((field) => ({
+          field,
+          digest: disclosedOf(value, field, HeldKind.decode(kinds?.get(field))),
+        })),
       };
       const versions = embedded.shown;
       if (versions !== undefined) captured.embedded = versions;

@@ -52,7 +52,7 @@ import { ensureReplicated } from "./query";
 import { Runs } from "./runs";
 import { Same } from "./same";
 import { Settle } from "./settle";
-import { entryOf, Settles, valueOf } from "./settles";
+import { disclosedOf, entryOf, Settles, valueOf } from "./settles";
 import { Transport } from "./transport";
 import type {
   Born,
@@ -462,7 +462,7 @@ export class Call {
           born.set(Call.#key({ table, rowId: id }), { table, rowId: id });
       }
     }
-    const grants = request.carried === true ? [] : this.#grants(crossed.caps, born.values());
+    const grants = request.carried === true ? [] : await this.#grants(crossed.caps, born.values());
     const metrics = await new Meter(this.ctx).metrics();
     const trace: PushAnswer["trace"] = {
       segments: crossed.segments,
@@ -496,10 +496,10 @@ export class Call {
   }
 
   /** {@link Reasked} */
-  #grants(
+  async #grants(
     caps: ArrayBuffer | undefined,
     born: Iterable<{ table: string; rowId: string }>,
-  ): Granted[] {
+  ): Promise<Granted[]> {
     if (caps === undefined) return [];
     const seal = new Seal(new Uint8Array(caps));
     const upTo = this.ctx.meta.getSnapshotTs();
@@ -508,12 +508,14 @@ export class Call {
       const fields = this.installation.kinds.get(table);
       if (fields === undefined || fields.size === 0) continue;
       const sealing = seal.row(this.#identity, { table, rowId });
+      const id = this.ctx.db.normalizeId(table, rowId);
+      const row = id === null ? null : await this.ctx.db.get(table, id);
       out.push({
         table,
         rowId,
-        caps: [...fields.keys()].map((field) => ({
+        caps: [...fields].map(([field, kind]) => ({
           field,
-          cap: sealing.field(field, upTo),
+          cap: sealing.field(field, upTo, disclosedOf(row, field, HeldKind.decode(kind))),
           upTo,
         })),
       });

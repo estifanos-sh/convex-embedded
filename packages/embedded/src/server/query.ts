@@ -132,6 +132,8 @@ export const trackedRowValidator = () =>
     rowId: v.string(),
     fields: v.any(),
     mergeFields: v.array(v.string()),
+    /** docs/spec/fields/disclosure.yaml, Capability */
+    disclosed: v.optional(v.array(v.object({ field: v.string(), digest: v.string() }))),
     lazy: v.optional(v.array(v.string())),
     /** {@link Unreturned} */
     handed: v.optional(v.any()),

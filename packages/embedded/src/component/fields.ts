@@ -923,7 +923,7 @@ export const seed = mutation({
         if (seed !== undefined)
           out.push({
             field,
-            cap: capabilities.cap(identity, owner, later),
+            cap: capabilities.cap(identity, owner, later, named),
             upTo: later,
             seeded: false,
           });
@@ -940,7 +940,12 @@ export const seed = mutation({
           snapshot,
         );
       const bound = seeded ? snapshot : later;
-      out.push({ field, cap: capabilities.cap(identity, owner, bound), upTo: bound, seeded });
+      out.push({
+        field,
+        cap: capabilities.cap(identity, owner, bound, digest),
+        upTo: bound,
+        seeded,
+      });
     }
     return out;
   },

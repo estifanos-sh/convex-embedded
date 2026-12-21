@@ -7,6 +7,7 @@ import type { QueryCtx } from "../server";
 import { Stamp } from "../stamp";
 import { Secret } from "./secret";
 import type { Reads } from "../chunked/store";
+import { digest } from "../chunked/version";
 import type { Capability, Compared } from "../../../../../docs/spec/fields/disclosure.yaml";
 import type { Renewed } from "../../../../../docs/spec/fields/feeds.yaml";
 import type { Refused } from "../../../../../docs/spec/sync/reset.md";
@@ -53,8 +54,8 @@ export class Capabilities {
     return this.secret;
   }
 
-  cap(identity: string | undefined, row: Row, upTo: bigint): string {
-    return (this.#caps ??= new Seal(this.#secret.caps)).cap(identity, row, upTo);
+  cap(identity: string | undefined, row: Row, upTo: bigint, disclosed: string): string {
+    return (this.#caps ??= new Seal(this.#secret.caps)).cap(identity, row, upTo, disclosed);
   }
 
   refusal(
@@ -65,7 +66,7 @@ export class Capabilities {
   ): CapabilityCode | undefined {
     if (cap === undefined || upTo === undefined) return "capabilityMissing";
     if (this.secret === undefined) return "capabilityForeign";
-    const expected = this.cap(identity, row, upTo);
+    const expected = this.cap(identity, row, upTo, Seal.disclosed(cap));
     /** {@link Compared} */
     let difference = expected.length ^ cap.length;
     for (let at = 0; at < expected.length; at += 1)
@@ -78,13 +79,19 @@ export class Capabilities {
     reads: Pick<Reads, "head">,
     identity: string | undefined,
     row: Row,
-    asked: { readonly field: string; readonly cap?: string; readonly upTo?: bigint },
+    asked: {
+      readonly field: string;
+      readonly cap?: string;
+      readonly upTo?: bigint;
+      readonly value: unknown;
+    },
   ): Promise<Bound> {
-    const { field, cap, upTo } = asked;
+    const { field, cap, upTo, value } = asked;
     if (cap === undefined || upTo === undefined)
       return { kind: "refused", refusal: "capabilityMissing" };
     const refusal = this.refusal(identity, row, upTo, cap);
     if (refusal !== undefined) return { kind: "refused", refusal };
+    if (Seal.disclosed(cap) !== digest(value)) return { kind: "renew" };
     const at = (await reads.head(field))?.at;
     return typeof at === "bigint" && at > upTo ? { kind: "renew" } : { kind: "read", upTo };
   }

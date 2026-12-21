@@ -26,17 +26,23 @@ export class Seal {
     );
   }
 
-  field(name: string, upTo: bigint): string {
-    return Hex.encode(
-      this.#hasher.copy().text(name).fixed(u64(upTo)).finish().subarray(0, Seal.BYTES),
-    );
+  /** {@link Capability} */
+  field(name: string, upTo: bigint, disclosed: string): string {
+    const sealed = this.#hasher.copy().text(name).fixed(u64(upTo)).text(disclosed).finish();
+    return `${Hex.encode(sealed.subarray(0, Seal.BYTES))}${disclosed}`;
+  }
+
+  /** {@link Capability} */
+  static disclosed(this: void, cap: string): string {
+    return cap.slice(2 * Seal.BYTES);
   }
 
   cap(
     identity: string | undefined,
     owner: { readonly table: string; readonly rowId: string; readonly name: string },
     upTo: bigint,
+    disclosed: string,
   ): string {
-    return this.row(identity, owner).field(owner.name, upTo);
+    return this.row(identity, owner).field(owner.name, upTo, disclosed);
   }
 }

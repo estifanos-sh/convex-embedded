@@ -865,7 +865,11 @@ export class Page {
           const sealing = seal.row(identity, row);
           return {
             ...change,
-            caps: merged.map((field) => ({ field, cap: sealing.field(field, upTo), upTo })),
+            caps: merged.map(({ field, digest }) => ({
+              field,
+              cap: sealing.field(field, upTo, digest),
+              upTo,
+            })),
           };
         }),
       ),

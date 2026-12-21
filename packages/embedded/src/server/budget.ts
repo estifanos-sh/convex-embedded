@@ -40,7 +40,7 @@ export class Budget {
     const { bytesRead, documentsRead } = await meter.residual(tails ? Budget.TAILS : {});
     let capped = DocumentSize.value(fields);
     for (const field of fields)
-      capped += DocumentSize.value({ field, cap: "0".repeat(2 * Seal.BYTES), upTo: 0n });
+      capped += DocumentSize.value({ field, cap: "0".repeat(4 * Seal.BYTES), upTo: 0n });
     const line = room ?? Number.POSITIVE_INFINITY;
     return new Budget(bytesRead, documentsRead, tails ? line - Budget.TAILED : line, capped);
   }

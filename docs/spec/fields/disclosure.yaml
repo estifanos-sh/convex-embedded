@@ -23,8 +23,9 @@ Capability:
   rule: >-
     A page discloses `{field, cap, upTo}` for each field of a row it returns (Returned;
     sync/pages.yaml, Unreturned): `cap(I, F, upTo)` is the deployment's keyed seal of identity, the
-    field (its row's table and hosted id, fields/lineage.yaml, FieldRef, and its name) and the page
-    run's snapshot, under a key derived from its secret that the page read already holds
+    field (its row's table and hosted id, fields/lineage.yaml, FieldRef, and its name), the page
+    run's snapshot and the digest of the value the row stored of the field there, followed by that
+    digest, under a key derived from its secret that the page read already holds
     (sync/pages.yaml, Sealed), never because the run read or returned the field on another row. A
     seal names the field, not its row: a field's bound moves alone (fields/log.yaml, Seeded) and an
     absent field is disclosed by no page (Absent), so a row's seal would pass a field the row

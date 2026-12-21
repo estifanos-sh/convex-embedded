@@ -135,7 +135,7 @@ export const answeredValidator = () =>
       v.union(
         v.object({
           ...changedFields(),
-          merged: v.optional(v.array(v.string())),
+          merged: v.optional(v.array(v.object({ field: v.string(), digest: v.string() }))),
         }),
         v.string(),
       ),
@@ -307,7 +307,14 @@ export class Answer {
       ...(row.embedded === undefined ? {} : { embedded: row.embedded }),
       ...Embedded.inline(row),
       ...(files.length === 0 ? {} : { files }),
-      ...(row.mergeFields.length === 0 ? {} : { merged: row.mergeFields }),
+      ...(row.mergeFields.length === 0
+        ? {}
+        : {
+            merged: row.mergeFields.map((field) => ({
+              field,
+              digest: row.disclosed?.find((each) => each.field === field)?.digest ?? "",
+            })),
+          }),
       ...(units === undefined ? {} : { units }),
     };
   }
