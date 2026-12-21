@@ -249,6 +249,7 @@ impl Watches {
         landed: bool,
     ) -> Shown {
         let online = self.online();
+        let scoped = self.hosts.scoped.contains(&watch);
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Shown::Unloaded;
         };
@@ -256,7 +257,7 @@ impl Watches {
             entry.view.cover = Cover::Covered;
         }
         entry.view.healing = untouched(reads);
-        if online && (!landed || (unheld(&answer) && !reads.opened)) {
+        if online && (!landed || (scoped && unheld(&answer) && !reads.opened)) {
             return Shown::Unloaded;
         }
         Shown::Error(answer)
