@@ -662,6 +662,20 @@ struct Page {
     pasted: bool,
 }
 
+/// What a pending call's world did to it since it was made, beside what [`Rooms::expect`] finds
+/// when it settles.
+#[derive(Clone, Copy)]
+enum Excuse {
+    None,
+    /// Made while its device's provider awaited a sign-in, as that provider's next admission.
+    Unadmitted,
+    /// The world took its target away as it was made: its handler's error is Convex's answer.
+    Taken,
+    /// Answered with one of the codes, or its handler's error for [`Refused::Thrown`], by the
+    /// rule, whatever else holds.
+    Either(&'static [Refused], &'static str),
+}
+
 /// Whether a device's keys load (docs/spec/sync/keys.yaml, Slot, Recovery, Approved).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lock {
@@ -822,9 +836,12 @@ pub(super) struct Rooms {
     space: Value,
     pages: Vec<Page>,
     blocks: Vec<Block>,
-    /// Calls that have not settled, each `(device, call, what it was, excused, what its success
+    /// Calls that have not settled, each `(device, call, what it was, its excuse, what its success
     /// makes)`.
-    pending: Vec<(usize, u32, String, bool, Then)>,
+    pending: Vec<(usize, u32, String, Excuse, Then)>,
+    /// Each device's admissions counted as its Signout act signed it in again, while that sign-in
+    /// is not admitted.
+    signing: [Option<u32>; DEVICES],
     /// Every check that failed, its name and what it found.
     failed: Vec<(&'static str, String)>,
     watches: u32,
@@ -974,6 +991,7 @@ impl Rooms {
             visited: std::collections::BTreeMap::new(),
             unrun: std::collections::BTreeMap::new(),
             pending: Vec::new(),
+            signing: [None; DEVICES],
             failed: Vec::new(),
             watches: WATCHES,
             calls: 0,
@@ -1018,6 +1036,14 @@ impl Rooms {
     /// docs/spec/runtime/kernel.yaml, Loaded).
     fn stop(&mut self, at: usize) -> Result<(), String> {
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+        // docs/spec/runtime/kernel.yaml, Admitted
+        if self.signing[at] == Some(peer.driven.identified) {
+            for (_, _, _, excuse, _) in self.pending.iter_mut().filter(|pending| pending.0 == at) {
+                if matches!(excuse, Excuse::Unadmitted) {
+                    *excuse = Excuse::Either(STOPPED, "docs/spec/runtime/kernel.yaml, Admitted");
+                }
+            }
+        }
         peer.driven.replicate(false)?;
         if let Some(replication) = self.replication.get_mut(at) {
             *replication = Replication::Asked;
@@ -1204,11 +1230,19 @@ impl Rooms {
             call,
             request: asked,
         }])?;
+        let signing = self.signing[at] == Some(peer.driven.identified);
+        let excuse = match (excused, signing) {
+            (_, true) if self.replication.get(at) != Some(&Replication::Started) => {
+                Excuse::Either(STOPPED, "docs/spec/runtime/kernel.yaml, Admitted")
+            }
+            (true, _) => Excuse::Taken,
+            (false, true) => Excuse::Unadmitted,
+            (false, false) => Excuse::None,
+        };
         if let Some(answer) = peer.driven.settled(call) {
-            return self.answered(at, name, answer, excused, then);
+            return self.answered(at, name, answer, excuse, then);
         }
-        self.pending
-            .push((at, call, name.to_owned(), excused, then));
+        self.pending.push((at, call, name.to_owned(), excuse, then));
         Ok(None)
     }
 
@@ -1219,10 +1253,14 @@ impl Rooms {
         at: usize,
         name: &str,
         answer: CoreAnswer,
-        excused: bool,
+        excuse: Excuse,
         then: Then,
     ) -> Result<Option<Value>, String> {
-        let expect = self.expect(at, &then, excused || self.taken(&then));
+        let expect = match excuse {
+            Excuse::Either(codes, rule) => Expect::Either { codes, rule },
+            Excuse::Taken => self.expect(at, &then, true),
+            Excuse::None | Excuse::Unadmitted => self.expect(at, &then, self.taken(&then)),
+        };
         let failure = match answer {
             CoreAnswer::Returned { value } => {
                 if let Expect::Refuses { rule, .. } = expect {
@@ -1432,7 +1470,7 @@ impl Rooms {
         self.load()?;
         self.argued();
         self.screens()?;
-        for (at, call, name, excused, then) in std::mem::take(&mut self.pending) {
+        for (at, call, name, excuse, then) in std::mem::take(&mut self.pending) {
             let settled = self
                 .world
                 .peers
@@ -1440,9 +1478,9 @@ impl Rooms {
                 .and_then(|peer| peer.driven.settled(call));
             match settled {
                 Some(answer) => {
-                    self.answered(at, &name, answer, excused, then)?;
+                    self.answered(at, &name, answer, excuse, then)?;
                 }
-                None => self.pending.push((at, call, name, excused, then)),
+                None => self.pending.push((at, call, name, excuse, then)),
             }
         }
         Ok(())
@@ -3049,19 +3087,48 @@ impl Rooms {
             }
             Act::Signout { at } => {
                 self.keychains[at] = Keychain::Read;
+                // docs/spec/runtime/kernel.yaml, Gated
+                let identified = self
+                    .world
+                    .peers
+                    .get(at)
+                    .ok_or("no such device")?
+                    .driven
+                    .identified;
+                let superseded = self.signing[at] == Some(identified);
+                for (_, _, _, excuse, then) in
+                    self.pending.iter_mut().filter(|pending| pending.0 == at)
+                {
+                    *excuse = match (*excuse, then) {
+                        (Excuse::Unadmitted, _) if superseded => {
+                            Excuse::Either(THROWN, "docs/spec/runtime/kernel.yaml, Gated")
+                        }
+                        (
+                            Excuse::None | Excuse::Unadmitted | Excuse::Taken,
+                            Then::Invited { .. }
+                            | Then::Unlocked
+                            | Then::Approved { .. }
+                            | Then::Recovered,
+                        ) => Excuse::Either(UNHELD, "docs/spec/sync/keys.yaml, Unlocked"),
+                        (excuse, _) => excuse,
+                    };
+                }
                 let mut held = String::new();
                 for source in [false, true] {
                     let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                     std::mem::swap(&mut peer.token, &mut held);
                     let call = peer.driven.next_call();
                     let provider = peer.provider;
+                    let before = peer.driven.identified;
                     peer.driven.drive(vec![CoreInput::Auth {
                         call,
                         provider,
                         source,
                         fresh: true,
                     }])?;
-                    if !source {
+                    if source {
+                        self.signing[at] = (peer.driven.identified == before).then_some(before);
+                    } else {
                         self.world.settle()?;
                         self.collect()?;
                     }
