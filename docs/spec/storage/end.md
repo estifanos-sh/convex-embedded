@@ -4,7 +4,8 @@ How a store instance ends under the core, and what follows.
 
 ## Sync
 
-A failed durable sync ends the instance, and later calls answer `EMBEDDED_STORE_ENDED`. A flush
+A failed durable sync, or a marker write its host refuses (storage/durability.md, Marker), ends the
+instance, and later calls answer `EMBEDDED_STORE_ENDED`. A flush
 whose sync failed waits for the reopened store's scan of the outbox (Reopen), as Convex's client
 waits for its server to settle a mutation: where the scan reads every frame the ended instance laid
 it answers done, and where the disk lost any, `EMBEDDED_STORAGE`, none of them applied
@@ -47,7 +48,7 @@ deployment, `EMBEDDED_STORE_ENDED` when it never did (storage/close.md, Settled)
 A read the platform fails (an I/O error reading a segment block or an arena record,
 a file OPFS or the file system refuses) is no damage: that call fails `EMBEDDED_STORAGE`
 (errors/codes.yaml, Storage), nothing is emptied, cut or written in its place, the instance serves
-on, and the next call that needs those bytes reads them again, as the outbox leaves a range it
+on (a refused marker write is no read and ends it as a failed sync does, Sync), and the next call that needs those bytes reads them again, as the outbox leaves a range it
 cannot read where it lies and goes on (storage/outbox.md, Damaged). Only bytes read whole that a tag,
 a structure check or a store record's codec refuses are Corrupt: every decode of bytes the store wrote
 (a document, a field's rows, a revision and its snapshot, an origin record, a kept room frame or
@@ -147,7 +148,7 @@ nothing of it committed (runtime/kernel.yaml, Broken).
 
 ## Events
 
-An instance ends only by an event (failed sync, corrupt bytes, panic or trap, a throwing turn,
+An instance ends only by an event (failed sync or refused marker write, corrupt bytes, panic or trap, a throwing turn,
 another open's or a delete's take of its lease while it was suspended
 (storage/owner.yaml, Suspended), its owner's close);
 a slow store is waited for, and one that stops with no event hangs.

@@ -1070,26 +1070,6 @@
   },
   {
     "side": "planted",
-    "class": "marked | device # sent # frame(s) while its host's last marker write was refused",
-    "steps": [
-      {
-        "op": "unmark",
-        "at": 0
-      },
-      {
-        "op": "block",
-        "at": 0,
-        "page": 0
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "owner": "oracle (T-01a29263-1ba9)",
-    "cause": "paired's unmarked (6dda8f51e): a refused marker write keeps the frames it held until a write of it is answered (crates/kernel/src/outbox.rs, Hold::Failed; docs/spec/storage/durability.md, Marker)"
-  },
-  {
-    "side": "planted",
     "class": "local | device # does not show a block device # made by blocks:insert amid offline, refused out of the deployment's reach, an endpoint closed",
     "steps": [
       {
@@ -2108,36 +2088,6 @@
     ],
     "owner": "final-ids (T-01a27736-0040-77ec-bfd2-bd8bf33ecf31)",
     "cause": "a restore read the outbox's kept runs alone, so a row deleted after one restore, its delete not yet kept, came back at the next restore (docs/spec/storage/outbox.md, Restored; lean/Embedded/Shelf.lean, skipped_gone): the partition now owes its restore until the shelving settles, and each row deleted meanwhile is skipped"
-  },
-  {
-    "side": "planted",
-    "class": "marked | device # sent # frame(s) while its host's last marker write was refused",
-    "steps": [
-      {
-        "op": "type",
-        "at": 1,
-        "block": 1
-      },
-      {
-        "op": "unmark",
-        "at": 1
-      },
-      {
-        "op": "serve",
-        "at": 1
-      },
-      {
-        "op": "relaunch",
-        "at": 1
-      },
-      {
-        "op": "stop",
-        "at": 2
-      }
-    ],
-    "entropy": 20,
-    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
-    "cause": "an open marked every own room frame it loaded as fenced, so a device relaunched after its host refused the marker write that counted its typed frame sent that frame with no fence and no marker write; an open now leaves its own frames unfenced, and the first burst carrying one asks its fence and marker write (crates/storage/src/store/room/check.rs, admit; docs/spec/storage/durability.md, Marker)"
   },
   {
     "side": "scale",
@@ -3423,5 +3373,81 @@
     "entropy": 0,
     "owner": "torn-answer (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
     "cause": "a flush whose sync failed and whose frames the disk lost answered EMBEDDED_COMMIT_INDETERMINATE; the reopened store reads them torn, so it answers EMBEDDED_STORAGE, nothing of them applied (docs/spec/storage/end.md, Sync; docs/spec/errors/codes.yaml, Storage)"
+  },
+  {
+    "side": "planted",
+    "class": "marked | device # sent # frame(s) while its host's last marker write was refused",
+    "steps": [
+      {
+        "op": "unmark",
+        "at": 0
+      },
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "paired's unmarked (6dda8f51e): a refused marker write ends the instance as a failed sync does, and the reopen carries its writes and sends their frames only behind a fresh fence and marker write (docs/spec/storage/durability.md, Marker; docs/spec/storage/end.md, Sync)"
+  },
+  {
+    "side": "planted",
+    "class": "marked | device # sent # frame(s) while its host's last marker write was refused",
+    "steps": [
+      {
+        "op": "type",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "unmark",
+        "at": 1
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "relaunch",
+        "at": 1
+      },
+      {
+        "op": "stop",
+        "at": 2
+      }
+    ],
+    "entropy": 20,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "a device whose host refused the marker write that counted its typed frame sent that frame, after a relaunch, with no fence and no marker write; a refused marker write now ends the instance as a failed sync does, and the open that follows, a reopen or a relaunch, leaves its own frames unfenced, so the first burst carrying one asks its fence and marker write (crates/storage/src/store/room/check.rs, admit; docs/spec/storage/durability.md, Marker; docs/spec/storage/end.md, Sync)"
+  },
+  {
+    "class": "local | device # does not show a block device # made by blocks:split amid offline, refused out of the deployment's reach",
+    "steps": [
+      {
+        "op": "unmark",
+        "at": 1
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "split",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "entropy": 41,
+    "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
+    "side": "planted",
+    "cause": "a refused marker write ends the instance as a failed durable sync does; the reopen carries its unsent writes under a fresh writer and its room frame reaches the co-member (docs/spec/storage/durability.md, Marker; docs/spec/storage/end.md, Sync)"
   }
 ]

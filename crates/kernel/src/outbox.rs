@@ -132,10 +132,6 @@ enum Hold {
         next: Mark,
         after: Queued,
     },
-    Failed {
-        failed: Mark,
-        held: Queued,
-    },
 }
 
 impl Default for Hold {
@@ -571,7 +567,7 @@ impl Outbox {
             fence,
         };
         self.hold = match std::mem::take(&mut self.hold) {
-            Hold::Free(held) | Hold::Failed { held, .. } => {
+            Hold::Free(held) => {
                 mark.ask(&mut self.released);
                 Hold::Asked { asked: mark, held }
             }
@@ -617,7 +613,7 @@ impl Outbox {
                         held: after,
                     }
                 }
-                hold @ (Hold::Free(_) | Hold::Failed { .. }) => hold,
+                hold @ Hold::Free(_) => hold,
             };
         }
     }
@@ -661,24 +657,16 @@ impl Outbox {
                     after,
                 }
             }
-            Hold::Failed { failed, mut held } => {
-                sized(effect, &mut held);
-                failed.ask(&mut self.released);
-                Hold::Asked {
-                    asked: failed,
-                    held,
-                }
-            }
         };
     }
 
-    /// docs/spec/storage/durability.md, Marker
-    pub(crate) fn marked(&mut self, op: u32, failure: Option<HostFailure>) {
-        let (Hold::Asked { asked, .. } | Hold::Behind { asked, .. }) = &self.hold else {
-            return;
+    /// docs/spec/storage/durability.md, Marker; docs/spec/storage/end.md, Sync
+    pub(crate) fn marked(&mut self, op: u32, failure: Option<HostFailure>) -> bool {
+        let (Hold::Asked { asked, .. } | Hold::Behind { asked, .. }) = &mut self.hold else {
+            return false;
         };
         if asked.op != op {
-            return;
+            return false;
         }
         if let Some(failure) = failure {
             sized(
@@ -688,32 +676,15 @@ impl Outbox {
                 },
                 &mut self.released,
             );
-            self.hold = match std::mem::take(&mut self.hold) {
-                Hold::Asked { asked, held } => Hold::Failed {
-                    failed: asked,
-                    held,
-                },
-                Hold::Behind {
-                    mut held,
-                    next,
-                    after,
-                    ..
-                } => {
-                    held.raw(&(*after).finish());
-                    next.ask(&mut self.released);
-                    Hold::Asked { asked: next, held }
-                }
-                hold @ (Hold::Free(_) | Hold::Failed { .. }) => hold,
-            };
-            return;
+            self.hold = Hold::default();
+            return true;
         }
-        if let Hold::Asked { asked, .. } | Hold::Behind { asked, .. } = &mut self.hold {
-            asked.reply = match std::mem::replace(&mut asked.reply, Reply::Unneeded) {
-                Reply::Owed(name) | Reply::Answered(name) => Reply::Answered(name),
-                Reply::Unneeded => Reply::Unneeded,
-            };
-        }
+        asked.reply = match std::mem::replace(&mut asked.reply, Reply::Unneeded) {
+            Reply::Owed(name) | Reply::Answered(name) => Reply::Answered(name),
+            Reply::Unneeded => Reply::Unneeded,
+        };
         self.advance();
+        false
     }
 
     /// docs/spec/runtime/kernel.yaml, Released

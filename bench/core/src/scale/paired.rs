@@ -91,10 +91,9 @@ fn page_rows(answer: Value) -> Option<Vec<Value>> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Marked {
     Written,
-    /// Refused while the core that asked it runs, whose link messages it holds.
-    Refused,
-    /// Refused, and the core that asked it since relaunched: the fresh core's messages that carry
-    /// no room frame of its own go freely until its first burst that does asks a fence.
+    /// Refused, which ends the core that asked it as a failed sync does, so the core that reopens
+    /// or relaunches after it sends messages that carry no room frame of its own freely until its
+    /// first burst that does asks a fence (docs/spec/storage/end.md, Sync).
     Relaunched,
 }
 
@@ -138,12 +137,10 @@ struct Peer {
     markers: BTreeMap<String, u32>,
     /// The device slots the host emptied as their marker counted more room frames than the store.
     rolled: u32,
-    /// The marker writes asked and not yet performed, each `(op, name, count, launch)`: the host
+    /// The marker writes asked and not yet performed, each `(op, name, count)`: the host
     /// performs them a round late, as Apple's and Android's do off the core's queue, so one a core
     /// asked may be performed after it relaunched.
-    marks: Vec<(u32, String, u32, u32)>,
-    /// The core's launches: one more at each relaunch.
-    launch: u32,
+    marks: Vec<(u32, String, u32)>,
     /// The rounds that found two writes of one slot's marker asked at once.
     overlaps: u32,
     /// The marker writes still to fail, as a device's file system refuses one.
@@ -210,7 +207,6 @@ impl Peer {
             markers: BTreeMap::new(),
             rolled: 0,
             marks: Vec::new(),
-            launch: 0,
             overlaps: 0,
             unmarked: 0,
             failed: Vec::new(),
@@ -330,24 +326,20 @@ fn framed(bytes: &[u8]) -> Option<[u8; 12]> {
 fn perform(peer: &mut Peer, inputs: &mut Vec<CoreInput<'static>>) -> bool {
     let marks = std::mem::take(&mut peer.marks);
     let performed = !marks.is_empty();
-    let mut slots: BTreeMap<String, Vec<(u32, u32, u32)>> = BTreeMap::new();
-    for (op, name, count, launch) in marks {
-        slots.entry(name).or_default().push((op, count, launch));
+    let mut slots: BTreeMap<String, Vec<(u32, u32)>> = BTreeMap::new();
+    for (op, name, count) in marks {
+        slots.entry(name).or_default().push((op, count));
     }
     for (name, asked) in slots {
         if asked.len() > 1 {
             peer.overlaps += 1;
         }
-        for (at, (op, count, launch)) in asked.into_iter().enumerate().rev() {
+        for (at, (op, count)) in asked.into_iter().enumerate().rev() {
             let failure = if at > 0 {
                 Some("No such file or directory")
             } else if peer.unmarked > 0 {
                 peer.unmarked -= 1;
-                peer.marked = if launch == peer.launch {
-                    Marked::Refused
-                } else {
-                    Marked::Relaunched
-                };
+                peer.marked = Marked::Relaunched;
                 Some("Input/output error")
             } else {
                 peer.markers.insert(name.clone(), count);
@@ -744,7 +736,7 @@ impl World {
                     inputs.push(CoreInput::Emptied { op, failure: None });
                 }
                 CoreEffect::Mark { op, name, count } => {
-                    peer.marks.push((op, name, count, peer.launch));
+                    peer.marks.push((op, name, count));
                 }
                 _ => {}
             }
@@ -867,8 +859,7 @@ impl World {
                 } => {
                     let framed = framed(&bytes);
                     let own = framed.is_some_and(|key| !peer.taken.contains(&key));
-                    if peer.marked == Marked::Refused || (peer.marked == Marked::Relaunched && own)
-                    {
+                    if peer.marked == Marked::Relaunched && own {
                         peer.uncounted += 1;
                     }
                     self.transmitted += bytes.len() as u64;
@@ -1064,10 +1055,6 @@ impl World {
             return Err("no such device".to_owned());
         }
         let mut peer = self.peers.remove(at);
-        if peer.marked == Marked::Refused {
-            peer.marked = Marked::Relaunched;
-        }
-        peer.launch += 1;
         // The uploads the old core asked died with its process; the slow link still holds the new
         // core's.
         if let Some(held) = &mut peer.posting {

@@ -91,11 +91,11 @@ marker, so it opens under a fresh writer, which never takes a counter it used, a
 cut took left the device. One write is asked at a time and a host performs one slot's writes in the order asked, so
 the count that stands is the last asked: a burst's write while an earlier one is unanswered waits
 for that answer, the latest such write standing for every one before it, and the messages after
-it wait for it in turn. A refused write is the device's own fact, not a link's: no link ends for
-it and nothing it holds is dropped, since a link ended and dialed again would send the frames past
-no fresh fence. What waited for it waits on, and the write is asked again with the next burst's
-write or the next link message, whichever comes first, so no frame leaves past a marker that does
-not count it. A host that keeps no marker says so in its answer to the slot's read
+it wait for it in turn. A refused write is a failed durable write of the device's own storage and
+ends the instance as a failed sync does (storage/end.md, Sync): what waited for it never leaves,
+the reopen carries the unsent writes and the room frames the store keeps under a fresh writer, and
+its first burst that carries one asks its fence and write again, so no frame leaves past a marker
+that does not count it. A host that keeps no marker says so in its answer to the slot's read
 (sync/keys.yaml, Slot), and the store asks it no write: its frames wait on the fence alone.
 
 ## Edges

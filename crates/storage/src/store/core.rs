@@ -573,8 +573,7 @@ impl EmbeddedStore {
             .keys(&mut |keys| keys.room_frame_write(&identity, room, &kept))
     }
 
-    /// docs/spec/storage/end.md, Sync
-    #[cfg(feature = "counters")]
+    /// docs/spec/storage/end.md, Sync; docs/spec/storage/durability.md, Marker
     pub fn unsynced(&self) {
         drop(self.driver.failed(lsm::Error::Indeterminate));
     }

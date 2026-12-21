@@ -106,7 +106,11 @@ impl Core {
                 self.outbox.spans.observe(now, spans);
             }
             CoreInput::Relay { down } => self.peers.relay(down),
-            CoreInput::Marked { op, failure } => self.outbox.marked(op, failure),
+            CoreInput::Marked { op, failure } => {
+                if self.outbox.marked(op, failure) {
+                    self.store.unsynced();
+                }
+            }
             input @ (CoreInput::Dialed { .. }
             | CoreInput::Linked { .. }
             | CoreInput::Received { .. }
