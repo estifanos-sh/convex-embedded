@@ -81,15 +81,17 @@ impl Queue {
         let mut emptied = Vec::new();
         let mut found = None;
         for (seq, rows) in &mut self.unrooted {
-            let mut unrooted = false;
-            let mut unfiled = Vec::with_capacity(rows.len());
+            let mut unrooted = Vec::with_capacity(rows.len());
             for (table, row) in rows.iter() {
-                let held = unfiled_row(store, table, row)?;
-                unrooted |= held && !prepared.contains(&(table.as_str(), row.as_str()));
-                unfiled.push(held);
+                // docs/spec/sync/keys.yaml, Borne
+                unrooted.push(
+                    !prepared.contains(&(table.as_str(), row.as_str()))
+                        && unfiled_row(store, table, row)?,
+                );
             }
-            let mut unfiled = unfiled.into_iter();
-            rows.retain(|_| unfiled.next().unwrap_or(true));
+            let mut kept = unrooted.iter();
+            rows.retain(|_| kept.next().copied().unwrap_or(true));
+            let unrooted = unrooted.contains(&true);
             if rows.is_empty() {
                 emptied.push(*seq);
             }
