@@ -55,7 +55,7 @@ refuses no open.
 
 Each entry is the plain Convex call: the mutation's id, its identity partition, the function's path,
 its arguments, the device ids of rows its run inserted, the plain values it left in
-each row it wrote, and for a call a client awaits the receipt its commit keeps (runtime/tabs.yaml,
+each row it wrote, the envelopes its commit sealed (fields/sealed.yaml, Image), and for a call a client awaits the receipt its commit keeps (runtime/tabs.yaml,
 Receipt): the client, its mutation id and the value its run returned, so a receipt
 lasts as long as the call that keeps it, whatever empties the store. A call its device ran keeps
 its claim (Claim). A call the deployment decides is one of no inserts and no images (Forwarded).
@@ -110,7 +110,7 @@ store leaves them.
 
 ## Version
 
-This version writes and reads format 17 alone (the formats of betas before it are not read: Frozen): big-endian
+This version writes and reads format 18 alone (the formats of betas before it are not read: Frozen): big-endian
 integers, checksums the low 32 bits of XXH64 seed 0. A file of calls is an 88-byte header at byte 0,
 the same header again at byte 16384, zeros between, then frames from byte 16472; a kept file is
 frames alone, read through the kept index of a file of calls (Shelved). The copy is what orders the
@@ -120,7 +120,7 @@ the flash or of a 16 KiB kernel's cache holds both.
 | Bytes | Header field                                                                                                          |
 | ----- | --------------------------------------------------------------------------------------------------------------------- |
 | 0–7   | `CEOUTBOX`                                                                                                            |
-| 8     | the format, `0x11`                                                                                                    |
+| 8     | the format, `0x12`                                                                                                    |
 | 9     | `0x01` when the other file of calls is left (Left), `0x00` otherwise                                                  |
 | 10    | `0x01` when the outbox was shut (closed with its last sync landed), `0x00` otherwise                                  |
 | 11    | zero                                                                                                                  |
@@ -135,11 +135,11 @@ the flash or of a 16 KiB kernel's cache holds both.
 
 Each payload is sealed (Frame), so no two lays of one epoch mix and the region's checksum confirms
 no guess of a payload without the key. A header copy is valid when its magic and the checksum of
-its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x11` and its tag holds. A file
-of calls is of another format when a copy of its header is valid and its byte 8 is not `0x11`,
+its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x12` and its tag holds. A file
+of calls is of another format when a copy of its header is valid and its byte 8 is not `0x12`,
 whatever the other copy holds: copies that disagree on the format are never read as the one either
 names, and this version reads none of such a file (Frozen).
-This section, Frame, Records and Items are format 17's whole layout. The kept file a header names,
+This section, Frame, Records and Items are format 18's whole layout. The kept file a header names,
 a kept index's counts of the items a copy and the moves since it laid and of the partitions cleared
 since, a `cleared` item, and a chunk sealed apart from an item (Kept, Compact) are not laid out yet:
 no version writes them, and each is laid out here, as a new format, once the code writing it lands.
@@ -196,7 +196,12 @@ table, its row, its creation time as a float and its plain fields as a value, or
 its row, its creation time, the row's key (the id the store holds the row by, as the codec's id),
 the fields its write set as a value, and the count and names of the fields its write removed: what
 its write changed against the newest base of its partition, table and key laid before it (Base);
-then its outcome, one tag: `0` for a call its device ran, or `1` for one whose receipt it keeps,
+the sealed after-images (fields/sealed.yaml, Image), a count, then each one's image as its place
+among the call's images, a count, its field, and the count of the digests it was computed from and
+each one's 32 bytes; its envelope is that image's value at the field and its row that image's, laid
+once (principles.Cost), and an image a rotted base loses (Rot) takes its sealed after-images with it,
+so a replay hands the deployment the envelopes its device sealed and never the run's own marks
+(Reconcile); then its outcome, one tag: `0` for a call its device ran, or `1` for one whose receipt it keeps,
 each followed by its claim (Claim), the root's 16 bytes, the writer's 16 bytes, the counter, and
 the clock and the minted count, each a zigzag varint, and
 `1` then by the receipt's client, its mutation id and its result as a value (Call), for a call the deployment decides `2` with the 16

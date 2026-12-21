@@ -85,7 +85,7 @@ impl Txn<'_> {
                 .outbox_read(&mut |outbox| outbox.carrying(mutation_id))
         {
             self.driver
-                .outbox_stage(self.carried(&record, mutation, true)?)?;
+                .outbox_stage(self.carried(&record, mutation, true, &sealed)?)?;
         }
         #[cfg(feature = "counters")]
         drop(images);
@@ -163,16 +163,18 @@ impl Txn<'_> {
             &inserts,
             &images,
             &[],
+            &call.sealed,
             &outcome,
         ))
     }
 
-    /// docs/spec/storage/outbox.md, Call, Coded
+    /// docs/spec/storage/outbox.md, Call, Coded; docs/spec/fields/sealed.yaml, Image
     pub(in super::super) fn carried(
         &self,
         push: &Push,
         mutation: &crate::types::CommitMutation,
         based: bool,
+        sealed: &[crate::types::SealedImage],
     ) -> Result<crate::outbox::Frame, StorageError> {
         let args = self.hosted_value(&push.args)?;
         let replica = self.replica_record()?;
@@ -205,12 +207,15 @@ impl Txn<'_> {
             .collect();
         let mut images = Vec::with_capacity(push.after_images.len());
         let mut patches = Vec::new();
+        let mut placed: super::super::FxHashMap<(&str, &str), usize> =
+            super::super::FxHashMap::default();
         for (at, image) in push.after_images.iter().enumerate() {
             let (table, row_id) = image.row();
             if table == super::super::revision::REVISIONS {
                 continue;
             }
             let inserted = minted.contains(&(table, row_id));
+            placed.insert((table, row_id), images.len());
             if based && !inserted && matches!(image, Image::Value { .. }) {
                 let unset = push
                     .unset
@@ -253,6 +258,7 @@ impl Txn<'_> {
             }
             images.push(std::borrow::Cow::Owned(image));
         }
+        let sealed = laid(sealed, &placed);
         let inserts: Vec<(&str, &str)> = push
             .inserts
             .iter()
@@ -266,6 +272,7 @@ impl Txn<'_> {
             &inserts,
             &images,
             &patches,
+            &sealed,
             &outcome,
         ))
     }
@@ -318,6 +325,7 @@ impl Txn<'_> {
             self.identity_key.read().as_ref().to_owned(),
             path,
             &args,
+            &[],
             &[],
             &[],
             &[],
@@ -582,4 +590,21 @@ impl Txn<'_> {
         })?;
         Ok(push)
     }
+}
+
+/// docs/spec/storage/outbox.md, Coded; docs/spec/fields/sealed.yaml, Image
+fn laid(
+    sealed: &[crate::types::SealedImage],
+    placed: &super::super::FxHashMap<(&str, &str), usize>,
+) -> Vec<crate::outbox::Sealed> {
+    sealed
+        .iter()
+        .filter_map(|image| {
+            Some(crate::outbox::Sealed {
+                image: *placed.get(&(image.table.as_str(), image.row.as_str()))?,
+                field: image.field.clone(),
+                reads: image.reads.clone(),
+            })
+        })
+        .collect()
 }

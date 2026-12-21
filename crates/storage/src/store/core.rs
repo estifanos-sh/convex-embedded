@@ -541,6 +541,7 @@ impl EmbeddedStore {
                 &[],
                 &[],
                 &[],
+                &[],
                 &crate::outbox::Outcome::Run(crate::outbox::Claim {
                     root: txn.replica_root()?,
                     writer: txn.replica_id()?,

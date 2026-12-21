@@ -728,6 +728,7 @@ pub fn typed(
                 key: "k0".to_owned(),
                 unset: Vec::new(),
             })],
+            &[],
             &storage::Outcome::Run(crate::probe::CLAIM),
         )
     };

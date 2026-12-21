@@ -266,6 +266,7 @@ impl Outbox<'_> {
                             &push,
                             &CommitMutation::None,
                             false,
+                            &txn.queued_sealed(id)?,
                         )?)?;
                     }
                 }
@@ -381,6 +382,7 @@ impl Outbox<'_> {
                     }
                     None => Under::Current,
                 };
+                let sealed = call.sealed_images()?;
                 let (mut inserts, mut minted) = (Vec::new(), Vec::new());
                 for ((table, recorded), fresh) in call.inserts.into_iter().zip(replayed.inserts) {
                     if txn.store().replicated_def(&table).is_err() {
@@ -410,6 +412,7 @@ impl Outbox<'_> {
                 #[cfg(not(feature = "counters"))]
                 let recorded = ();
                 txn.id_rename(&inserts, &minted)?;
+                let sealed = txn.replayed_sealed(sealed, &minted)?;
                 let after_images = txn.replayed_images(call.images, &minted)?;
                 let mutation = replayed_receipt(call.outcome, &minted);
                 if !minted.is_empty() {
@@ -470,7 +473,7 @@ impl Outbox<'_> {
                         declared: Vec::new(),
                         reads: Vec::new(),
                         written,
-                        sealed: Vec::new(),
+                        sealed,
                         parked: false,
                         under,
                     }),
@@ -531,6 +534,27 @@ fn replayed_receipt(outcome: Outcome, minted: &[(String, String)]) -> CommitMuta
 }
 
 impl Txn<'_> {
+    /// docs/spec/fields/sealed.yaml, Image; docs/spec/storage/outbox.md, Replay
+    fn replayed_sealed(
+        &self,
+        mut sealed: Vec<crate::types::SealedImage>,
+        minted: &[(String, String)],
+    ) -> Result<Vec<crate::types::SealedImage>, StorageError> {
+        sealed.retain(|image| self.store().replicated_def(&image.table).is_ok());
+        for image in &mut sealed {
+            if let Some((_, fresh)) = minted.iter().find(|(recorded, _)| *recorded == image.row) {
+                image.row.clone_from(fresh);
+            } else if let Some(local) = self.local_for(
+                std::slice::from_ref(&image.table),
+                &image.row,
+                Alias::Derive,
+            )? {
+                image.row = local;
+            }
+        }
+        Ok(sealed)
+    }
+
     fn replayed_images(
         &self,
         images: Vec<Image>,

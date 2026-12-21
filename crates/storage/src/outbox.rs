@@ -27,9 +27,10 @@ use value::{Object, Value};
 use crate::error::StorageError;
 use crate::json;
 use crate::push::Image;
+use crate::types::SealedImage;
 
 /// docs/spec/storage/outbox.md, Version
-const VERSION: u8 = 17;
+const VERSION: u8 = 18;
 /// docs/spec/storage/outbox.md, Records
 const SETTLED: u8 = 3;
 const SETTLED_TEXT: usize = "{\"settled\":[]}".len();
@@ -324,7 +325,17 @@ impl Frame {
             .iter()
             .map(|(table, row)| (table.as_str(), row.as_str()))
             .collect();
-        Self::patched(id, identity, path, args, &inserts, &images, &[], &outcome)
+        Self::patched(
+            id,
+            identity,
+            path,
+            args,
+            &inserts,
+            &images,
+            &[],
+            &[],
+            &outcome,
+        )
     }
 
     /// docs/spec/storage/outbox.md, Coded
@@ -340,10 +351,17 @@ impl Frame {
         inserts: &[(&str, &str)],
         images: &[Cow<'_, Image>],
         patches: &[Option<Patch>],
+        sealed: &[Sealed],
         outcome: &Outcome,
     ) -> Self {
         let body = coded(
-            &id, &identity, path, args, inserts, images, patches, outcome,
+            &id,
+            &identity,
+            path,
+            args,
+            inserts,
+            (images, patches, sealed),
+            outcome,
         );
         Self::Call { id, identity, body }
     }
@@ -415,18 +433,13 @@ fn unbased() -> StorageError {
 }
 
 /// docs/spec/storage/outbox.md, Coded, Args
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a call's record is its parts, laid once"
-)]
 fn coded(
     id: &str,
     identity: &str,
     path: &str,
     args: &Value,
     inserts: &[(&str, &str)],
-    images: &[Cow<'_, Image>],
-    patches: &[Option<Patch>],
+    (images, patches, sealed): (&[Cow<'_, Image>], &[Option<Patch>], &[Sealed]),
     outcome: &Outcome,
 ) -> Vec<u8> {
     let write = |out: &mut value::Writer| {
@@ -486,6 +499,7 @@ fn coded(
                 }
             }
         }
+        sealed_write(out, sealed);
         match outcome {
             Outcome::Run(claim) => {
                 out.u64(0);
@@ -682,6 +696,8 @@ struct Called {
     inserts: Vec<(String, String)>,
     images: Vec<Image>,
     patches: Vec<Option<Patch>>,
+    /// docs/spec/storage/outbox.md, Coded; docs/spec/fields/sealed.yaml, Image
+    sealed: Vec<Sealed>,
     outcome: Outcome,
 }
 
@@ -767,6 +783,7 @@ impl Called {
                 patches.push(Some(Patch { key, unset }));
             }
         }
+        let sealed = sealed_read(input)?;
         let outcome = match input.tag(8)? {
             0 => Outcome::Run(Claim::read(input)?),
             1 => {
@@ -802,6 +819,7 @@ impl Called {
             inserts,
             images,
             patches,
+            sealed,
             outcome,
         })
     }
@@ -819,8 +837,7 @@ impl Called {
             &self.path,
             &self.args,
             &inserts,
-            &images,
-            &self.patches,
+            (&images, &self.patches, &self.sealed),
             &self.outcome,
         )
     }
@@ -854,9 +871,17 @@ impl Called {
             }
             *value = Value::Object(whole);
         }
-        for at in lost.into_iter().rev() {
+        for &at in lost.iter().rev() {
             self.images.remove(at);
         }
+        // docs/spec/storage/outbox.md, Coded, Rot
+        self.sealed.retain_mut(|sealed| {
+            if lost.binary_search(&sealed.image).is_ok() {
+                return false;
+            }
+            sealed.image -= lost.partition_point(|&at| at < sealed.image);
+            true
+        });
         Ok(())
     }
 
@@ -5620,6 +5645,7 @@ impl Outbox {
             args: called.args,
             inserts: called.inserts,
             images: called.images,
+            sealed: called.sealed,
             outcome: called.outcome,
         }))
     }
@@ -5654,6 +5680,8 @@ pub struct Carried {
     pub inserts: Vec<(String, String)>,
     /// docs/spec/storage/outbox.md, Images
     pub images: Vec<Image>,
+    /// docs/spec/storage/outbox.md, Coded; docs/spec/fields/sealed.yaml, Image
+    pub sealed: Vec<Sealed>,
     /// docs/spec/storage/outbox.md, Coded
     pub outcome: Outcome,
 }
@@ -5682,6 +5710,70 @@ pub struct Claim {
     /// docs/spec/mutations/admission.yaml, Clock
     pub clock: i64,
     pub minted: i64,
+}
+
+/// docs/spec/storage/outbox.md, Coded; docs/spec/fields/sealed.yaml, Image
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sealed {
+    /// docs/spec/storage/outbox.md, Coded
+    pub image: usize,
+    pub field: String,
+    pub reads: Vec<[u8; 32]>,
+}
+
+/// docs/spec/storage/outbox.md, Coded; docs/spec/fields/sealed.yaml, Image
+fn sealed_write(out: &mut value::Writer, sealed: &[Sealed]) {
+    out.count(sealed.len());
+    for each in sealed {
+        out.count(each.image);
+        out.str(&each.field);
+        out.count(each.reads.len());
+        for read in &each.reads {
+            out.raw(read);
+        }
+    }
+}
+
+/// docs/spec/storage/outbox.md, Coded; docs/spec/fields/sealed.yaml, Image
+fn sealed_read(input: &mut value::Reader<'_>) -> Result<Vec<Sealed>, value::Refusal> {
+    (0..input.count()?)
+        .map(|_| {
+            Ok(Sealed {
+                image: input.count()?,
+                field: input.str()?,
+                reads: (0..input.count()?)
+                    .map(|_| input.array::<32>())
+                    .collect::<Result<_, value::Refusal>>()?,
+            })
+        })
+        .collect()
+}
+
+impl Carried {
+    /// docs/spec/fields/sealed.yaml, Image; docs/spec/storage/outbox.md, Replay
+    pub fn sealed_images(&self) -> Result<Vec<SealedImage>, StorageError> {
+        self.sealed
+            .iter()
+            .map(|each| match self.images.get(each.image) {
+                Some(Image::Value {
+                    table,
+                    row_id,
+                    value,
+                    ..
+                }) => match value.get(&each.field) {
+                    Some(Value::Bytes(envelope)) => Ok(SealedImage {
+                        table: table.clone(),
+                        row: row_id.clone(),
+                        field: each.field.clone(),
+                        reads: each.reads.clone(),
+                        envelope: envelope.clone(),
+                    }),
+                    _ => Err(uncoded()),
+                },
+                _ => Err(uncoded()),
+            })
+            .collect()
+    }
 }
 
 impl Claim {
