@@ -1001,8 +1001,12 @@ pub(super) struct Rooms {
     /// `spaces:join` once it shows the invite, as every app's Join button does.
     joining: Vec<(usize, u32, Value)>,
     /// The room's page creations whose app went before they settled, which this world never
-    /// learns the pages of: each lands once or is refused (docs/spec/storage/outbox.md, Twice).
-    orphaned: usize,
+    /// learns the pages of, each `(device, own)`: its device, and whether that device stood in
+    /// its own account's partition then. Each lands once or is refused
+    /// (docs/spec/storage/outbox.md, Twice), or, made in another account's partition or one its
+    /// device has left since, waits laid for that partition's keys or next session
+    /// (docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/auth/partitions.yaml, Unpushed).
+    orphaned: Vec<(usize, bool)>,
     /// The purges devices ran since the last quiet, each `(device, page)`.
     archived: Vec<(usize, usize)>,
     /// What only each device's store holds, read at the last quiet: the `rejected` revisions of
@@ -1106,7 +1110,7 @@ impl Rooms {
             links: Vec::new(),
             inside: Default::default(),
             joining: Vec::new(),
-            orphaned: 0,
+            orphaned: Vec::new(),
             archived: Vec::new(),
             kept: Default::default(),
             pins: Default::default(),
@@ -3625,12 +3629,13 @@ impl Rooms {
                 // The app's process went with its core: its calls answer no one, and it opens
                 // its views again as it reopens its screens.
                 // docs/spec/mutations/online.yaml, Offline
+                let own = self.own(at);
                 for (device, _, _, _, then) in &self.pending {
                     if let Then::Page { space, .. } = then
                         && *device == at
                         && *space == self.space
                     {
-                        self.orphaned += 1;
+                        self.orphaned.push((at, own));
                     }
                     let (Then::Trash { page } | Then::Restore { page } | Then::Purge { page }) =
                         *then
@@ -4642,25 +4647,30 @@ impl Rooms {
             .filter(|made| made.alone.is_none() && made.bin == Bin::Out)
             .count()
             - kept;
+        let landing = self
+            .orphaned
+            .iter()
+            .filter(|(at, own)| *own && self.own(*at))
+            .count();
         if held + parted.len() < made {
             self.failed.push((
                 "lost",
                 format!("the deployment holds {held} untrashed pages of the {made} made"),
             ));
-        } else if held + parted.len() < made + self.orphaned {
+        } else if held + parted.len() < made + landing {
             self.failed.push((
                 "lost",
                 format!(
                     "the deployment holds {held} untrashed pages of the {made} made and {} whose app went before they settled",
-                    self.orphaned
+                    self.orphaned.len()
                 ),
             ));
-        } else if held > made + self.orphaned {
+        } else if held > made + self.orphaned.len() {
             self.failed.push((
                 "twice",
                 format!(
                     "the deployment holds {held} untrashed pages of the {made} made and {} whose app went before they settled",
-                    self.orphaned
+                    self.orphaned.len()
                 ),
             ));
         }

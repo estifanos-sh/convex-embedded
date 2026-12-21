@@ -1115,6 +1115,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     }>;
                   };
                 };
+                replayed?: true;
                 replicaId: string;
                 replicaRoot: string;
                 retired?: Array<string>;
