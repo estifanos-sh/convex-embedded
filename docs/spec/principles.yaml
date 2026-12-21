@@ -94,7 +94,8 @@ Cost:
     Every path costs what it reads, writes or returns times a logarithmic factor; a quadratic is a
     bug, and a live value keeps one representation inside the system; a frozen persistence surface
     (NoCompat) and a derived index projection (a vector index's `int8` codes) are not second
-    representations.
+    representations. Batching independent items into one query or step is transport only: one
+    item's refusal, departure or wait never fails or stalls another item batched with it.
   from: []
 
 Typed:
