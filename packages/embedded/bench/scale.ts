@@ -2084,8 +2084,8 @@ const scrolling = async (
       frames: number[];
       long: number[];
       nodes: number;
-      heap: number;
     }>(SCROLL(scroller, 600));
+    const heap = await page.heap();
     report({
       axis: "web",
       size,
@@ -2097,7 +2097,8 @@ const scrolling = async (
         longTasks: scrolled.long.length,
         longestTask: Math.round(Math.max(0, ...scrolled.long)),
         domNodes: scrolled.nodes,
-        heapMiB: Math.round(scrolled.heap / 2 ** 20),
+        heapMiB: Math.round(heap.page / 2 ** 20),
+        workerHeapMiB: Math.round(heap.workers / 2 ** 20),
       },
     });
   }
@@ -2247,14 +2248,17 @@ const webAxis = async (size: number): Promise<void> => {
     await web.eval(`(${SCROLLER}.scrollTop = ${SCROLLER}.scrollHeight, true)`);
     await web.cli("screenshot", join(OUT, "web-space-end.png"));
   }
-  const heap = await web.eval<{ heap: number; nodes: number }>(
-    `({ heap: performance.memory ? performance.memory.usedJSHeapSize : 0, nodes: document.getElementsByTagName("*").length })`,
-  );
+  const heap = await web.heap();
+  const nodes = await web.eval<number>(`document.getElementsByTagName("*").length`);
   report({
     axis: "web",
     size,
     operation: "tab memory",
-    counted: { heapMiB: Math.round(heap.heap / 2 ** 20), domNodes: heap.nodes },
+    counted: {
+      heapMiB: Math.round(heap.page / 2 ** 20),
+      workerHeapMiB: Math.round(heap.workers / 2 ** 20),
+      domNodes: nodes,
+    },
   });
 };
 

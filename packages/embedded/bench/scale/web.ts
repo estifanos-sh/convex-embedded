@@ -82,6 +82,60 @@ export class Web {
     return JSON.parse(typeof result === "string" ? result : "null") as T;
   }
 
+  /**
+   * The page's live heap and its workers', each read after a forced collection
+   * (`HeapProfiler.collectGarbage`, then `Runtime.getHeapUsage`) over the session's CDP socket:
+   * `performance.memory` counts garbage not yet collected, and nothing of a worker's.
+   */
+  async heap(): Promise<{ page: number; workers: number }> {
+    const socket = new WebSocket((await this.cli("get", "cdp-url")).trim());
+    await new Promise((resolve) => socket.addEventListener("open", resolve, { once: true }));
+    let sent = 0;
+    const replies = new Map<number, (result: Record<string, unknown>) => void>();
+    const attached: string[] = [];
+    socket.addEventListener("message", (event: MessageEvent<string>) => {
+      const said = JSON.parse(event.data) as {
+        id?: number;
+        method?: string;
+        result?: Record<string, unknown>;
+        params?: { sessionId: string };
+      };
+      if (said.id !== undefined) replies.get(said.id)?.(said.result ?? {});
+      else if (said.method === "Target.attachedToTarget" && said.params)
+        attached.push(said.params.sessionId);
+    });
+    const send = (method: string, params: object, sessionId?: string) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        replies.set(++sent, resolve);
+        socket.send(JSON.stringify({ id: sent, method, params, sessionId }));
+      });
+    const used = async (sessionId: string) => {
+      await send("HeapProfiler.collectGarbage", {}, sessionId);
+      const usage = await send("Runtime.getHeapUsage", {}, sessionId);
+      return typeof usage.usedSize === "number" ? usage.usedSize : 0;
+    };
+    const { targetInfos } = (await send("Target.getTargets", {})) as {
+      targetInfos: { targetId: string; type: string; url: string }[];
+    };
+    const target = targetInfos.find((t) => t.type === "page" && t.url.startsWith(this.origin));
+    if (target === undefined) throw new Error(`no page at ${this.origin}`);
+    const { sessionId } = (await send("Target.attachToTarget", {
+      targetId: target.targetId,
+      flatten: true,
+    })) as { sessionId: string };
+    // Chromium sends an existing worker's attachedToTarget before setAutoAttach's reply.
+    await send(
+      "Target.setAutoAttach",
+      { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+      sessionId,
+    );
+    const page = await used(sessionId);
+    let workers = 0;
+    for (const worker of attached) workers += await used(worker);
+    socket.close();
+    return { page, workers };
+  }
+
   /** Signs the page in as Convex Auth would after a ceremony, then loads it again. */
   async signIn(url: string, access: string, refresh: string): Promise<void> {
     await this.cli("open", `${this.origin}/`);
@@ -139,7 +193,7 @@ export const SCROLL = (scroller: string, step: number): string => `new Promise((
       el.scrollTop -= ${step};
       if (el.scrollTop <= 0) {
         observer.disconnect();
-        resolve({ frames: frames.slice(1), long, height: el.scrollHeight, nodes: document.getElementsByTagName("*").length, heap: performance.memory ? performance.memory.usedJSHeapSize : 0 });
+        resolve({ frames: frames.slice(1), long, height: el.scrollHeight, nodes: document.getElementsByTagName("*").length });
         return;
       }
     }
