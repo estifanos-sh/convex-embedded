@@ -22,6 +22,7 @@ mod frozen;
 pub(super) mod layouts;
 mod needed;
 mod ops;
+mod unrootable;
 
 const TABLE: &str = "vaults";
 const FIELD: (&str, &str) = ("secrets", "salary");
@@ -934,7 +935,8 @@ fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
 pub(crate) fn run() -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     let attacked = attacks::run(&mut lines)?;
-    if needed::run(&mut lines)? && attacked {
+    let unrooted = unrootable::run(&mut lines)?;
+    if needed::run(&mut lines)? && attacked && unrooted {
         Ok(lines)
     } else {
         for line in &lines {
