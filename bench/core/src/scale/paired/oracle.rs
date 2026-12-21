@@ -204,12 +204,12 @@ pub(super) enum Act {
         at: usize,
         open: bool,
     },
-    /// Device `at` made the second half of `block`'s text bold from its view (`blocks:mark`), or
-    /// cleared bold from the whole of it where `clear`, as the demo's editor marks a selection.
+    /// Device `at` painted `block`'s text from its view (`blocks:mark`), as the demo's editor marks
+    /// a selection bold or clears it.
     Mark {
         at: usize,
         block: usize,
-        clear: bool,
+        paint: Paint,
     },
     /// Device `at`'s network slowed so its host holds each upload its core asks in flight, or,
     /// `held` false, let them land, as a phone's POSTs wait on a slow link
@@ -693,11 +693,11 @@ enum Then {
         block: usize,
         typed: String,
     },
-    /// A mark set or cleared over `block`'s text, `base` as its device showed it.
+    /// `paint` over `block`'s text, `base` as its device showed it.
     Marked {
         block: usize,
         base: String,
-        clear: bool,
+        paint: Paint,
     },
     Remove {
         block: usize,
@@ -803,11 +803,18 @@ impl Then {
     }
 }
 
-/// The mark a block's writes made since the last quiet ([`Act::Mark`]): bold over the second half
-/// of the text `base` its device showed, cleared from the whole of it, or more than one write.
+/// The marks a block's writes made since the last quiet ([`Act::Mark`]).
 enum Formatted {
-    Bold { base: String },
-    Cleared { base: String },
+    /// One mark, device `by`'s `paint` over the text `base` it showed.
+    Painted {
+        by: usize,
+        base: String,
+        paint: Paint,
+    },
+    /// Two devices' bold over the same text `base`: whichever is canonically latest, every scalar
+    /// either paints renders bold (docs/spec/fields/conflicts.yaml, Marks).
+    Merged { base: String, paints: [Paint; 2] },
+    /// More, a clear beside another mark, or a keystroke since: their order is the log's.
     Contested,
 }
 
@@ -916,6 +923,29 @@ enum Attempt {
     Answered,
     /// Its socket reset ([`Act::Refuse`]): out of reach until a socket opens again.
     Missed,
+}
+
+/// What an [`Act::Mark`] paints over its block's text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Paint {
+    /// Bold over its first half.
+    Head,
+    /// Bold over its second half.
+    Tail,
+    /// Bold cleared from the whole of it.
+    Cleared,
+}
+
+impl Paint {
+    /// The scalars of a text `length` long it paints, and whether it sets bold there.
+    fn range(self, length: u32) -> (std::ops::Range<u32>, bool) {
+        match self {
+            Self::Head => (0..length / 2, true),
+            Self::Tail => (length / 2..length, true),
+            Self::Cleared => (0..length, false),
+        }
+    }
 }
 
 /// The space an [`Act::Page`] is made in.
@@ -2243,13 +2273,28 @@ impl Rooms {
                     pasted,
                 });
             }
-            Then::Marked { block, base, clear } => {
-                let formatted = if self.formatted.contains_key(&block) {
-                    Formatted::Contested
-                } else if clear {
-                    Formatted::Cleared { base }
-                } else {
-                    Formatted::Bold { base }
+            Then::Marked { block, base, paint } => {
+                let formatted = match self.formatted.remove(&block) {
+                    None => Formatted::Painted {
+                        by: at,
+                        base,
+                        paint,
+                    },
+                    Some(Formatted::Painted {
+                        by,
+                        base: before,
+                        paint: first,
+                    }) if by != at
+                        && before == base
+                        && first != Paint::Cleared
+                        && paint != Paint::Cleared =>
+                    {
+                        Formatted::Merged {
+                            base,
+                            paints: [first, paint],
+                        }
+                    }
+                    Some(_) => Formatted::Contested,
                 };
                 self.formatted.insert(block, formatted);
             }
@@ -3802,17 +3847,18 @@ impl Rooms {
                     Then::Typed { block, typed },
                 )?;
             }
-            Act::Mark { at, block, clear } => {
+            Act::Mark { at, block, paint } => {
                 let Some((key, base)) = self.shown_text(at, block) else {
                     self.untaken(act, "its device shows no such block");
                     return Ok(());
                 };
                 let length = u32::try_from(base.encode_utf16().count()).unwrap_or(u32::MAX);
                 let shown = base.clone();
-                let (from, value) = if clear {
-                    (0, Value::Null)
+                let (range, bold) = paint.range(length);
+                let value = if bold {
+                    Value::Boolean(true)
                 } else {
-                    (length / 2, Value::Boolean(true))
+                    Value::Null
                 };
                 let excused = self.away(block);
                 self.call(
@@ -3824,8 +3870,8 @@ impl Rooms {
                             self.place(self.blocks.get(block).map_or(0, |made| made.page)),
                         ),
                         ("block", Value::String(key)),
-                        ("from", Value::Float64(f64::from(from))),
-                        ("to", Value::Float64(f64::from(length))),
+                        ("from", Value::Float64(f64::from(range.start))),
+                        ("to", Value::Float64(f64::from(range.end))),
                         ("key", Value::String("bold".to_owned())),
                         ("value", value),
                         ("base", Value::String(base)),
@@ -3834,7 +3880,7 @@ impl Rooms {
                     Then::Marked {
                         block,
                         base: shown,
-                        clear,
+                        paint,
                     },
                 )?;
             }
@@ -5400,7 +5446,10 @@ impl Rooms {
                 .shown_text(at, block)
                 .is_some_and(|(_, text)| !text.is_empty())
             {
-                offered.extend([false, true].map(|clear| (Act::Mark { at, block, clear }, 1)));
+                offered.extend(
+                    [Paint::Head, Paint::Tail, Paint::Cleared]
+                        .map(|paint| (Act::Mark { at, block, paint }, 1)),
+                );
             }
             if self.drawn() < BLOCKS {
                 offered.push((Act::Split { at, block }, 1));
@@ -5919,6 +5968,7 @@ impl Rooms {
                 }
             }
         }
+        self.marked(&blocks);
         for (block, made) in self.blocks.iter().enumerate() {
             let Some(row) = blocks
                 .iter()
@@ -5989,20 +6039,19 @@ impl Rooms {
                 }
             }
         }
-        self.marked(&blocks);
         self.filed()?;
         self.copied()
     }
 
-    /// Each block one mark wrote since the last quiet, its text unchanged since its device showed
-    /// it, holds that mark as the oracle computes it (**marked**): bold over every scalar of the
-    /// second half, or no bold left anywhere once cleared (docs/spec/fields/log.yaml, Valued,
-    /// Rendered).
+    /// Each block one mark, or two devices' bold, wrote since the last quiet, its text still the
+    /// text they painted, holds what the oracle computes from the acts alone (**marked**): bold
+    /// over every scalar a set mark painted, or none left once cleared (docs/spec/fields/log.yaml,
+    /// Valued, Rendered; docs/spec/fields/conflicts.yaml, Marks).
     fn marked(&mut self, blocks: &[serde_json::Value]) {
         for (block, formatted) in std::mem::take(&mut self.formatted) {
-            let (base, clear) = match formatted {
-                Formatted::Bold { base } => (base, false),
-                Formatted::Cleared { base } => (base, true),
+            let (base, paints) = match formatted {
+                Formatted::Painted { base, paint, .. } => (base, vec![paint]),
+                Formatted::Merged { base, paints } => (base, paints.to_vec()),
                 Formatted::Contested => continue,
             };
             let Some(row) = self.blocks.get(block).and_then(|made| {
@@ -6022,19 +6071,20 @@ impl Rooms {
                 .filter(|mark| mark["key"] == "bold" && mark["value"] == true)
                 .filter_map(|mark| Some((mark["from"].as_u64()?, mark["to"].as_u64()?)))
                 .collect();
-            let length = u64::try_from(base.chars().count()).unwrap_or(u64::MAX);
-            let held = if clear {
-                bold.is_empty()
-            } else {
-                (length / 2..length)
-                    .all(|at| bold.iter().any(|(from, to)| (*from..*to).contains(&at)))
+            let shown = |at: u32| {
+                bold.iter()
+                    .any(|(from, to)| (*from..*to).contains(&u64::from(at)))
             };
+            let length = u32::try_from(base.chars().count()).unwrap_or(u32::MAX);
+            let held = paints.iter().all(|paint| match paint.range(length) {
+                (range, true) => range.into_iter().all(&shown),
+                (_, false) => bold.is_empty(),
+            });
             if !held {
                 self.failed.push((
                     "marked",
                     format!(
-                        "block {block}'s text holds other than its one mark made\n  {} over {base:?}, the deployment holds {}",
-                        if clear { "bold cleared" } else { "bold over its second half" },
+                        "block {block}'s text holds other than the marks made over it\n  {paints:?} over {base:?}, the deployment holds {}",
                         row["content"]["marks"]
                     ),
                 ));

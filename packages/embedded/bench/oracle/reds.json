@@ -2712,60 +2712,6 @@
   },
   {
     "side": "planted",
-    "class": "marked | block #'s text holds other than its one mark made",
-    "steps": [
-      {
-        "op": "block",
-        "at": 0,
-        "page": 0
-      },
-      {
-        "op": "type",
-        "at": 0,
-        "block": 0
-      },
-      {
-        "op": "type",
-        "at": 0,
-        "block": 0
-      },
-      {
-        "op": "type",
-        "at": 0,
-        "block": 0
-      },
-      {
-        "op": "type",
-        "at": 0,
-        "block": 0
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "network",
-        "at": 1,
-        "online": false
-      },
-      {
-        "op": "mark",
-        "at": 1,
-        "block": 0,
-        "clear": false
-      },
-      {
-        "op": "relaunch",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
-    "cause": "device 1, offline, makes the second half of a block bold and relaunches; its outbox replays blocks:mark at the deployment over the text it showed, so the row's content holds bold over every scalar of that half (docs/spec/fields/log.yaml, Valued, Rendered; docs/spec/storage/outbox.md, Replay); planted as the demo's marked() placing a mark one scalar late"
-  },
-  {
-    "side": "planted",
     "class": "written | device # pages:create: EMBEDDED_UNHELD mutation argument references a hosted spaces id that is not disclosed locally is not held on this device; its state has not been loaded",
     "steps": [
       {
@@ -2959,5 +2905,115 @@
     ],
     "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
     "cause": "device 0's slow link holds its attachment's POST in flight when its app relaunches; the POST died with the old core, whose lease names an owner no longer open, so the relaunched store claims the upload again and posts it once the link lets it, and the image block's push parked on it lands (docs/spec/sync/remote.yaml, Uploaded; docs/spec/files/upload.yaml, Order); planted as a claim that honours any held lease, whatever its owner"
+  },
+  {
+    "side": "planted",
+    "class": "marked | block #'s text holds other than the marks made over it",
+    "steps": [
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "mark",
+        "at": 1,
+        "block": 0,
+        "paint": "tail"
+      },
+      {
+        "op": "relaunch",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+    "cause": "device 1, offline, makes the second half of a block bold and relaunches; its outbox replays blocks:mark at the deployment over the text it showed, so the row's content holds bold over every scalar of that half (docs/spec/fields/log.yaml, Valued, Rendered; docs/spec/storage/outbox.md, Replay); planted as the demo's marked() placing a mark one scalar late"
+  },
+  {
+    "side": "planted",
+    "class": "marked | block #'s text holds other than the marks made over it",
+    "steps": [
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "mark",
+        "at": 1,
+        "block": 0,
+        "paint": "tail"
+      },
+      {
+        "op": "mark",
+        "at": 0,
+        "block": 0,
+        "paint": "head"
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+    "cause": "device 1, offline, makes the second half of a block bold while device 0 makes its first half bold; whichever the log orders last, each scalar either painted renders bold, so the row's content holds bold over the whole text (docs/spec/fields/conflicts.yaml, Marks; docs/spec/fields/log.yaml, Rendered); planted as the component's render of a chunked rich field placing each mark one scalar late (component/chunked/part.ts)"
   }
 ]
