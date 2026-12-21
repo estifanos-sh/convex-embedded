@@ -1061,7 +1061,8 @@ const split = (event: Record<string, unknown>): Record<string, number> => {
  * While a web space grows (its bulk fill and its seed, plain Convex's list held beside the demo's):
  * each side's runs, the documents they read and the most one run read, and the runs that failed.
  * The held page splits as plain Convex's hook does (queries/pagination.yaml, Halves), so red where
- * one pull run reads more than twice what plain's most expensive run does, or any fails.
+ * one pull run reads more than twice what plain's most expensive run does, or any fails; and red
+ * where any pull redacted an error, which reaches the app as an untyped `Server Error`.
  */
 /** A device's pull: `embedded:pull`, or a page's read (docs/spec/sync/pages.yaml, Transport). */
 const pulled = (name: string | undefined): boolean =>
@@ -1097,6 +1098,12 @@ const grownRows = (events: readonly Record<string, unknown>[]): void => {
         docs: docs.reduce((a, b) => a + b, 0),
         most: Math.max(0, ...docs),
         failed: runs.filter((event) => event.error !== undefined && event.error !== null).length,
+        // docs/spec/errors/redaction.yaml, Always
+        redacted: runs.filter(
+          (event) =>
+            Array.isArray(event.logLines) &&
+            event.logLines.some((line) => record(line)?.level === "ERROR"),
+        ).length,
       };
     };
     const held = side(pulled);
@@ -1120,6 +1127,13 @@ const grownRows = (events: readonly Record<string, unknown>[]): void => {
             red: `${held.failed} pulls failed, the most one read ${held.most} where plain's read ${plain.most}`,
           }
         : {}),
+    });
+    report({
+      axis: "web",
+      size: Number(size),
+      operation: "grow: the held list's split halves answer, no pull redacting an error",
+      counted: { pulls: held.runs, pullsRedacted: held.redacted },
+      ...(held.redacted > 0 ? { red: `${held.redacted} pulls redacted an error` } : {}),
     });
   }
 };

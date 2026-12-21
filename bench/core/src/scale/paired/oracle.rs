@@ -1851,7 +1851,10 @@ impl Rooms {
                     .as_ref()
                     .is_some_and(|space| !self.seated.contains(&(at, space.clone()))) =>
             {
-                Expect::Either(vec![(UNHELD, "docs/spec/fields/sealed.yaml, Looked, Unkeyed")])
+                Expect::Either(vec![(
+                    UNHELD,
+                    "docs/spec/fields/sealed.yaml, Looked, Unkeyed",
+                )])
             }
             Then::Space | Then::Left if !self.own(at) => Expect::Refuses {
                 codes: UNHELD,

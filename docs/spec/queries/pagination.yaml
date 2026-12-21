@@ -123,7 +123,10 @@ Halves:
   rule: >-
     A page the hook splits is two watches, each the query at `{ numItems, cursor, endCursor }`, and a
     half's hosted subscription carries its `endCursor` as the pinned end, so the deployment's copy
-    runs to it as the device's run does, never only its first `numItems` rows. Online, until its
+    runs to it as the device's run does, never only its first `numItems` rows: the subscription's
+    `endCursor` is that pin sealed, or none beside a pin naming a row, never the device's own
+    cursor, which no deployment sealed (sync/pages.yaml, Forged), and a half whose end names a row
+    the deployment does not hold yet waits for it (storage/ids.md, Behind). Online, until its
     own copy lands, a half answers by its run of the store while a page of its query it lies
     within answers the session's latest transition: one starting at or before its start whose end
     lies at or past its end, in the read's order. That page's copy landed whole, so the store holds

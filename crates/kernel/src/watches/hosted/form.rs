@@ -82,12 +82,23 @@ impl Watches {
                 .and_then(|start| Cursor::decode(start))
                 .unwrap_or_else(|| end.clone())
         });
-        let end = match Self::boundary(
+        let ended = Self::boundary(
             step,
             asked.or_else(|| pinned.and_then(Cursor::decode)).as_ref(),
             touched,
-        )? {
-            Boundary::None | Boundary::Unmapped => None,
+        )?;
+        // docs/spec/queries/pagination.yaml, Halves
+        if let Some(slot) = view
+            .end
+            .as_ref()
+            .and_then(|end| args.pointer_mut(&format!("{}/endCursor", end.0)))
+        {
+            *slot = Self::end_cursor(&ended);
+        }
+        let end = match ended {
+            // docs/spec/storage/ids.md, Behind
+            Boundary::Unmapped => return Ok(None),
+            Boundary::None => None,
             Boundary::End => Some(boundary(Value::Null)),
             Boundary::Row(row) => Some(boundary(row)),
             Boundary::Sealed(sealed) => Some(boundary(sealed_boundary(sealed))),
@@ -134,6 +145,14 @@ impl Watches {
             }),
             end,
         }))
+    }
+
+    /// docs/spec/queries/pagination.yaml, Halves; docs/spec/sync/pages.yaml, Forged
+    fn end_cursor(ended: &Boundary) -> Value {
+        match ended {
+            Boundary::Sealed(sealed) => Value::String(sealed.clone()),
+            Boundary::None | Boundary::Unmapped | Boundary::End | Boundary::Row(_) => Value::Null,
+        }
     }
 
     /// docs/spec/runtime/dispatch.yaml, Formed
