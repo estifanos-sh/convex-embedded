@@ -10,6 +10,7 @@ import { Named, type Seat } from "./named";
 import { Reaper } from "./reaper";
 import { Lineage } from "./sequenced/lineage";
 import { type Signed, Staged } from "./staged";
+import { Stamp } from "./stamp";
 import {
   type Anchor,
   type Entry,
@@ -188,7 +189,7 @@ const HANDLE_DIGITS = 16;
 const SENDER_DIGITS = 32;
 const SENDER_ID = /^[0-9a-f]{32}$/;
 /** {@link Strict} */
-const SIGNED_ENTRY = new TextEncoder().encode("convex-embedded/seal/signed-entry\0");
+export const SIGNED_ENTRY = new TextEncoder().encode("convex-embedded/seal/signed-entry\0");
 /** {@link Invited} */
 const INVITED = new TextEncoder().encode("convex-embedded/seal/invited\0");
 const TOKEN = /^[0-9a-f]{32}$/;
@@ -207,6 +208,12 @@ const SMALL = [
 /** {@link Log}, {@link Strict}, {@link Attributed}, {@link Appended}, {@link Retained}, {@link Approved} */
 export class Keyrings {
   constructor(private readonly ctx: QueryCtx) {}
+
+  /** docs/spec/sync/reset.md, Kept */
+  static async open(this: void, ctx: QueryCtx): Promise<Keyrings> {
+    await new Stamp(ctx.db).ensure();
+    return new Keyrings(ctx);
+  }
 
   /** {@link Borne} */
   async unfiled(calls: readonly Append[]): Promise<Append[]> {
@@ -1117,11 +1124,6 @@ export class Keyrings {
       if (member.kind !== "account" || !(await this.#owns(call.principal, Hex.encode(member.key))))
         throw refused("an audience root naming no account of the caller");
       // docs/spec/sync/keys.yaml, Borne
-      if (name.kind === "row") {
-        const [lineage] = await new Lineage(ctx.db).of([{ table: name.table, id: name.row }]);
-        if (lineage !== name.row)
-          throw refused(`a root naming row ${lineage} of ${name.table} by its hosted id`);
-      }
       if (name.kind === "row" && !name.keyed) {
         if (!borne) throw refused("a keyless root no push carries");
         if ((await this.rooted(name.table, name.row)) !== "unrooted")
@@ -1480,7 +1482,8 @@ export class Keyrings {
 
   /** {@link Hosted}; docs/spec/sync/reset.md, Kept */
   async refile(ctx: MutationCtx, head: Head): Promise<void> {
-    if (head.table === undefined || head.hosted !== undefined) return;
+    if (head.table === undefined || head.hosted !== undefined || head.status.kind === "reaped")
+      return;
     const root = (await this.#opened(head)).body.op;
     if (root.op !== "root" || root.name.kind !== "row" || root.name.row === head.row) return;
     await ctx.db.patch("keyrings", head._id, { row: root.name.row, hosted: head.row });

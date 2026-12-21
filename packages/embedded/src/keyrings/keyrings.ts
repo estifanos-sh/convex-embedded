@@ -17,6 +17,7 @@ import {
 } from "../component/keyring";
 import { hostedError } from "../lib/error";
 import { Principal } from "../server/principal";
+import { Roots } from "../server/roots";
 import type { Appended, Invited, Module } from "../../../../docs/spec/sync/keys.yaml";
 
 type Signer = Pick<GenericQueryCtx<GenericDataModel>, "auth" | "runQuery">;
@@ -33,8 +34,10 @@ export class Keyrings {
     get returns() {
       return headValidator();
     },
-    handler: async (ctx, call) =>
-      ctx.runMutation(this.component.keyrings.append, await Keyrings.#signed(ctx, call)),
+    handler: async (ctx, call) => {
+      await new Roots(ctx.db).ensure(call.entries);
+      return ctx.runMutation(this.component.keyrings.append, await Keyrings.#signed(ctx, call));
+    },
   });
 
   /** docs/spec/sync/remote.yaml, Keyrings */

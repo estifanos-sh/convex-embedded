@@ -24,6 +24,7 @@ import { DocumentSize } from "../lib/size";
 import { hashValue } from "../lib/hash";
 import { validateJson } from "../client/validate";
 import { Embedded } from "../schema/embedded";
+import { Roots } from "./roots";
 import { fieldValue } from "../schema/field";
 import { Writer } from "../sequence/writer";
 import { decodeNamed } from "../sequence/room/scope";
@@ -219,7 +220,9 @@ export class Replays {
     const principal = await Principal.open(ctx);
     if (principal === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a keyring is read and written signed in");
+    const named = new Roots(ctx.db);
     for (const { entries } of roots) {
+      await named.ensure(entries);
       const [first] = entries;
       const op =
         first === undefined

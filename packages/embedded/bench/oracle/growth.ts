@@ -723,6 +723,20 @@ export class Growth {
     return { pairs: 0, failed: 1 };
   }
 
+  /** docs/spec/sync/keys.yaml, Borne, Hosted; docs/spec/sync/reset.md, Kept ({@link Replay.rooted}). */
+  static async rooted(
+    this: void,
+    _found: (red: Red) => void,
+    print: (line: string) => void,
+  ): Promise<{ pairs: number; failed: number }> {
+    const failure = await new Replay(SEED).rooted();
+    if (failure === undefined) return { pairs: 0, failed: 0 };
+    print(
+      `growth: RED deployment rooted: ${failure.check}: ${failure.message}; replay: sweep rooted`,
+    );
+    return { pairs: 0, failed: 1 };
+  }
+
   /** docs/spec/fields/log.yaml, Hosted: a hosted run's view of a list not started whose item holds
    * a rich text with no marks renders it as the row holds it. */
   static viewed(
@@ -1000,6 +1014,8 @@ export class Growth {
       reds += viewed.failed;
       const kept = await Growth.kept(report, print);
       reds += kept.failed;
+      const rooted = await Growth.rooted(report, print);
+      reds += rooted.failed;
       const ended = await Growth.ended(report, print);
       reds += ended.failed;
       const echoed = await Growth.echoed(report, print);

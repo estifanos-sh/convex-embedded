@@ -131,7 +131,8 @@ export const homes = query({
   get returns() {
     return v.array(homeValidator());
   },
-  handler: async (ctx, { principal, root, keys }) => new Keyrings(ctx).homes(principal, root, keys),
+  handler: async (ctx, { principal, root, keys }) =>
+    (await Keyrings.open(ctx)).homes(principal, root, keys),
 });
 
 /** {@link Admitted} */

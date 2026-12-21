@@ -26,6 +26,9 @@ import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Minted } from "../../src/lib/minted";
 import { record } from "../../src/lib/record";
 import { Writer } from "../../src/sequence/writer";
+import { Writer as Bytes } from "../../src/lib/writer";
+import { type Anchor, type Op, writeBody } from "../../src/lib/sealed";
+import { SIGNED_ENTRY } from "../../src/component/keyring";
 import { Author } from "../../src/sequence/chunk/author";
 import type { Edited } from "../../src/sequence/chunk/fold";
 import { Row as Chunk } from "../../src/sequence/chunk/op";
@@ -656,6 +659,172 @@ export class Replay {
                 `opened${nested ? " nested" : ""} answered ${opened} carrying ${cause}, not the EMBEDDED_UNHELD of a ctx.open result no device sealed`,
               );
           }
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/sync/keys.yaml, Borne, Hosted; docs/spec/sync/reset.md, Kept: a member's root
+   * naming a plain row by its hosted id is refused, the same root by the row's lineage admitted,
+   * and a lookup of the hosted id answers the lineage its keyring seats the member under; a head
+   * another contract left under its `Named`'s hosted id is served only once a reset filed it again
+   * under its root's lineage, past a reaped head whose log the reaper already took. */
+  async rooted(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          const principal = "oracle|alice";
+          this.#registry.identity = {
+            tokenIdentifier: principal,
+            subject: "alice",
+            issuer: "oracle",
+          };
+          const reset = { request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID } };
+          await this.#registry.mutation(App.PUSH, reset);
+          await this.#registry.drain(JOBS);
+          const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
+          if (!("privateKey" in pair)) return this.#fail("threw", "no Ed25519 key pair");
+          const signer = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
+          const sign = async (op: Op, anchor?: Anchor): Promise<ArrayBuffer> => {
+            const out = new Bytes();
+            writeBody(out, { suite: 2, prev: new Uint8Array(32), signer, op, anchor });
+            const body = out.finish();
+            const message = new Uint8Array(SIGNED_ENTRY.length + body.length);
+            message.set(SIGNED_ENTRY);
+            message.set(body, SIGNED_ENTRY.length);
+            const signature = await crypto.subtle.sign("Ed25519", pair.privateKey, message);
+            const entry = new Uint8Array(body.length + signature.byteLength);
+            entry.set(body);
+            entry.set(new Uint8Array(signature), body.length);
+            return entry.buffer;
+          };
+          const append = async (
+            op: Op,
+            anchor?: Anchor,
+          ): Promise<{ root?: string; code?: unknown; message?: unknown }> =>
+            await this.#registry
+              .mutation(App.APPEND, { entries: [await sign(op, anchor)], wraps: [], senders: [] })
+              .then(
+                (head) => ({ root: valueText(valueField(Registry.value(head), "root")) }),
+                (error: unknown) => {
+                  const data = record(error instanceof ConvexError ? error.data : undefined);
+                  return { code: data?.code, message: data?.message };
+                },
+              );
+          const account = await append({
+            op: "root",
+            name: { kind: "account", user: principal },
+            member: { kind: "device", key: signer },
+          });
+          if (account.root === undefined)
+            return this.#fail("refused", `the account root was refused ${String(account.code)}`);
+          const key = Hex.decode(account.root);
+          if (key === undefined) return this.#fail("threw", `account root ${account.root}`);
+          const member = { kind: "account" as const, key };
+          const anchor = { length: 1, tip: key };
+          const lineage = `${App.PARENTS}|${"7".repeat(16)}${"0".repeat(15)}1`;
+          const hosted = await this.#store.write(
+            async (ctx) =>
+              await ctx.app.insert(this.#store.scoped(App.PARENTS), {
+                key: "rooted",
+                n: 0,
+                embedded: { lineage },
+              }),
+          );
+          const row = (named: string): Op => ({
+            op: "root",
+            name: { kind: "row", table: App.PARENTS, row: named, keyed: true },
+            member,
+          });
+          const aliased = await append(row(hosted), anchor);
+          if (aliased.code !== "EMBEDDED_INVALID_ARGUMENT")
+            this.#fail(
+              "refused",
+              `a root naming plain row ${lineage} by its hosted id ${hosted} answered ${aliased.root ?? `${String(aliased.code)}: ${String(aliased.message)}`}`,
+            );
+          const rooted = await append(row(lineage), anchor);
+          if (rooted.root === undefined)
+            return this.#fail(
+              "refused",
+              `the root naming ${lineage} was refused ${String(rooted.code)}: ${String(rooted.message)}`,
+            );
+          const staged = this.#store.docs("keyrings").find((doc) => doc.root === rooted.root);
+          if (staged === undefined) return this.#fail("threw", `no head of ${rooted.root}`);
+          await this.#store.write(
+            async (ctx) =>
+              await ctx.db.patch("keyrings", staged._id, { status: { kind: "keyless" } }),
+          );
+          const looked = Registry.value(
+            await this.#registry.query("embedded:pull", {
+              request: { kind: "lookup", rows: [{ table: App.PARENTS, rowId: hosted }] },
+            }),
+          );
+          const [seated] = valueItems(valueField(looked, "looked"));
+          if (seated !== lineage)
+            this.#fail(
+              "refused",
+              `a lookup of plain row ${hosted}, whose keyring seats its caller under ${lineage}, answered ${JSON.stringify(seated ?? null)}`,
+            );
+          const moved = `${App.PARENTS}|${"8".repeat(16)}${"0".repeat(15)}1`;
+          const named = "k57moved0000000000000000000000000";
+          const entry = await sign(
+            {
+              op: "root",
+              name: { kind: "row", table: App.PARENTS, row: moved, keyed: false },
+              member,
+            },
+            anchor,
+          );
+          await this.#store.write(async (ctx) => {
+            const keyring = await ctx.db.insert("keyrings", {
+              root: "9".repeat(64),
+              table: App.PARENTS,
+              row: named,
+              members: 1,
+              head: "9".repeat(64),
+              length: 1,
+              generations: 0,
+              status: { kind: "keyless" },
+            });
+            await ctx.db.insert("entries", { keyring, at: 0, bytes: entry, generations: 0 });
+            await ctx.db.insert("keyrings", {
+              root: "a".repeat(64),
+              table: App.PARENTS,
+              row: named,
+              members: 0,
+              head: "a".repeat(64),
+              length: 1,
+              generations: 0,
+              status: { kind: "reaped" },
+            });
+            const stamp = await ctx.db.query("contracts").first();
+            if (stamp !== null) await ctx.db.patch(stamp._id, { wire: "another contract" });
+          });
+          const served = await this.#registry
+            .query("keyrings:find", { principal, name: { table: App.PARENTS, row: moved } })
+            .then(
+              (found) => JSON.stringify(found),
+              () => undefined,
+            );
+          if (served !== undefined)
+            this.#fail(
+              "refused",
+              `a keyring another contract filed was served ${served} before a reset filed it again`,
+            );
+          await this.#registry.mutation(App.PUSH, reset);
+          const { failed } = await this.#registry.drain(JOBS);
+          if (failed.length > 0)
+            this.#fail("threw", `the reset's slices failed: ${failed.join("; ")}`);
+          const filed = this.#store.docs("keyrings").find((doc) => doc.root === "9".repeat(64));
+          if (filed?.row !== moved || filed.hosted !== named)
+            this.#fail(
+              "refused",
+              `the reset left the moved head under ${String(filed?.row)}, hosted ${String(filed?.hosted)}`,
+            );
         });
         return undefined;
       } catch (error) {

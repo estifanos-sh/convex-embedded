@@ -76,6 +76,7 @@ import { e } from "../../src/values";
 import { type EmbeddedComponent, defineEmbedded } from "../../src/server/define";
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
+import { Keyrings } from "../../src/keyrings/keyrings";
 import type { Runs } from "../../src/server/runs";
 import { Settle } from "../../src/server/settle";
 import { Transport } from "../../src/server/transport";
@@ -1025,6 +1026,8 @@ export class App {
   static readonly PUSH = "embedded:push";
   /** The module of plain Convex's controls of `notes:echoed` and `notes:echo`. */
   static readonly PLAIN = "plain";
+  /** The keyrings module's append, which a device's direct appends call. */
+  static readonly APPEND = "_embedded/keyrings:append";
   /** The module's run, which a push hands its records ({@link Runs}). */
   static readonly RUN = `${Transport.MODULE}/${MODULE}:${Transport.RUN}`;
 
@@ -1079,6 +1082,7 @@ export class App {
   register(registry: Registry): void {
     registry.add(App.PUSH, embedded.push);
     registry.add("embedded:pull", embedded.pull);
+    registry.add(App.APPEND, new Keyrings(component).append);
     for (const [name, registration] of Object.entries(notes))
       registry.add(`${MODULE}:${name}`, registration);
     for (const [name, registration] of Object.entries(plain))

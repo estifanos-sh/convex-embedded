@@ -21,6 +21,7 @@ import type {
   Hosted,
   Ids,
   Job,
+  Kept,
   Minted,
   Namespaced,
   Pushed,
@@ -87,7 +88,7 @@ export class Stamp {
     const row = await Stamp.row(this.db);
     if (row?.status.kind === "reset") return "reset";
     if (Stamp.#current(row)) return "current";
-    return (await Stamp.empty(this.db)) ? "current" : "stale";
+    return (await Stamp.empty(this.db, row)) ? "current" : "stale";
   }
 
   /** {@link Detected}, {@link Epoch} */
@@ -134,7 +135,7 @@ export class Stamp {
   static async admit(this: void, ctx: MutationCtx, read?: Doc<"contracts"> | null): Promise<void> {
     const row = read === undefined ? await Stamp.row(ctx.db) : read;
     if (Stamp.#current(row)) return;
-    if (row?.status.kind === "reset" || !(await Stamp.empty(ctx.db))) throw stateRefused();
+    if (row?.status.kind === "reset" || !(await Stamp.empty(ctx.db, row))) throw stateRefused();
     await Stamp.#stamp(ctx, false);
   }
 
@@ -196,9 +197,14 @@ export class Stamp {
     await ctx.db.patch("contracts", stamp, { status: Stamp.#begun(false) });
   }
 
-  static async empty(this: void, db: QueryCtx["db"]): Promise<boolean> {
+  /** {@link Kept} */
+  static async empty(
+    this: void,
+    db: QueryCtx["db"],
+    row: Doc<"contracts"> | null,
+  ): Promise<boolean> {
     for (const table of CLEARED) if ((await db.query(table).first()) !== null) return false;
-    return true;
+    return row === null || (await db.query("keyrings").first()) === null;
   }
 
   /** {@link Job}, {@link Minted} */

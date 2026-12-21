@@ -32,9 +32,9 @@ import {
 } from "./batch";
 import { entryOf, valueOf } from "./settles";
 import { HeldKind } from "./held";
+import { Roots } from "./roots";
 import type { Installation } from "./installation";
 import { Principal } from "./principal";
-import { Embedded } from "../schema/embedded";
 import { Relays } from "./relays";
 import type { Said } from "../../../../docs/spec/sync/contracts.yaml";
 import type { Envelope, Serves } from "../../../../docs/spec/sync/upgrade.yaml";
@@ -244,12 +244,10 @@ export class Pull {
     const principal = await Principal.open(ctx);
     if (principal === undefined) return { looked: rows.map(() => null) };
     const { component } = this.installation;
+    const roots = new Roots(ctx.db);
     const looked = async (table: string, rowId: string): Promise<string | null> => {
-      const id = ctx.db.normalizeId(table, rowId);
-      const row = id === null ? null : await ctx.db.get(id);
-      if (row === null) return null;
-      // docs/spec/fields/lineage.yaml, Inline
-      const lineage = Embedded.decode(row).lineage ?? rowId;
+      const lineage = await roots.lineage(table, rowId);
+      if (lineage === undefined) return null;
       try {
         const seated = await ctx.runQuery(component.keyrings.find, {
           principal: principal.name,

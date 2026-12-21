@@ -26,7 +26,7 @@ export const append = mutation({
   get returns() {
     return headValidator();
   },
-  handler: async (ctx, call) => new Keyrings(ctx).append(ctx, call),
+  handler: async (ctx, call) => (await Keyrings.open(ctx)).append(ctx, call),
 });
 
 /** {@link Retained} */
@@ -55,7 +55,8 @@ export const find = query({
   get returns() {
     return v.array(v.string());
   },
-  handler: async (ctx, { principal, name, user }) => new Keyrings(ctx).find(principal, name, user),
+  handler: async (ctx, { principal, name, user }) =>
+    (await Keyrings.open(ctx)).find(principal, name, user),
 });
 
 /** {@link Rooted} */
@@ -66,7 +67,7 @@ export const rooted = query({
   get returns() {
     return v.union(v.literal("keyed"), v.literal("keyless"), v.literal("unrooted"));
   },
-  handler: async (ctx, { table, row }) => await new Keyrings(ctx).rooted(table, row),
+  handler: async (ctx, { table, row }) => await (await Keyrings.open(ctx)).rooted(table, row),
 });
 
 /** {@link Invited} */
@@ -77,7 +78,8 @@ export const join = mutation({
   get returns() {
     return joinedValidator();
   },
-  handler: async (ctx, { principal, ...join }) => new Keyrings(ctx).join(ctx, principal, join),
+  handler: async (ctx, { principal, ...join }) =>
+    (await Keyrings.open(ctx)).join(ctx, principal, join),
 });
 
 /** docs/spec/sync/remote.yaml, Keyrings */
@@ -93,7 +95,7 @@ export const reads = query({
     return v.array(keyringAnswerValidator());
   },
   handler: async (ctx, { principal, key, reads }) => {
-    const keyrings = new Keyrings(ctx);
+    const keyrings = await Keyrings.open(ctx);
     const meter = new Meter(ctx);
     const answers: Infer<ReturnType<typeof keyringAnswerValidator>>[] = [];
     let most: Partial<Usage> = {};
