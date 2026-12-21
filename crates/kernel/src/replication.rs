@@ -27,10 +27,34 @@ enum Lane {
     Held { failure: Failure, behind: Behind },
 }
 
+/// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/status.yaml, States
+#[derive(Default)]
+enum Config {
+    #[default]
+    Unset,
+    Set(RemoteOptions),
+    Stopped,
+}
+
+impl Config {
+    const fn options(&self) -> Option<&RemoteOptions> {
+        match self {
+            Self::Set(options) => Some(options),
+            Self::Unset | Self::Stopped => None,
+        }
+    }
+
+    /// docs/spec/sync/status.yaml, States
+    fn stop(&mut self) {
+        if let Self::Set(_) = self {
+            *self = Self::Stopped;
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Replication {
-    /// docs/spec/runtime/kernel.yaml, Supervised
-    options: Option<RemoteOptions>,
+    config: Config,
     /// docs/spec/runtime/kernel.yaml, Supervised
     holder: Option<(u32, u32)>,
     attach: Attach,
@@ -127,7 +151,7 @@ impl Replication {
     /// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/peers.yaml, Gated
     /// docs/spec/sync/upgrade.yaml, Dependency
     pub(crate) fn runtime(&self) -> Option<(&str, &str)> {
-        self.options.as_ref().map(|options| {
+        self.config.options().map(|options| {
             (
                 storage::CURRENT_LINK_CONTRACT_ID,
                 options.schema_hash.as_str(),
@@ -272,12 +296,12 @@ impl Core {
         self.slot.deploy(config.deployment_url.origin().to_owned());
         self.replication.terminal = None;
         self.hosted.stir();
-        if self.replication.options.as_ref() != Some(&options) {
+        if self.replication.config.options() != Some(&options) {
             // docs/spec/sync/upgrade.yaml, Held
-            if (self.replication.options.as_ref()).is_none_or(|before| before.url != options.url) {
+            if (self.replication.config.options()).is_none_or(|before| before.url != options.url) {
                 self.replication.wire = Lane::Current;
             }
-            self.replication.options = Some(options);
+            self.replication.config = Config::Set(options);
             self.rejudge();
             self.restart();
         }
@@ -293,7 +317,7 @@ impl Core {
     }
 
     pub(crate) const fn options(&self) -> Option<&RemoteOptions> {
-        self.replication.options.as_ref()
+        self.replication.config.options()
     }
 
     /// docs/spec/runtime/kernel.yaml, Supervised
@@ -304,7 +328,7 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Supervised
     #[inline(never)]
     pub(crate) fn stop(&mut self, call: u32) {
-        self.replication.options = None;
+        self.replication.config.stop();
         self.rejudge();
         self.hosted.stir();
         // docs/spec/runtime/kernel.yaml, Loaded
@@ -324,7 +348,7 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) fn idle(&mut self) {
         self.journal.stopped();
-        self.replication.options = None;
+        self.replication.config.stop();
         self.rejudge();
         self.hosted.stir();
         // docs/spec/runtime/kernel.yaml, Loaded
@@ -373,7 +397,7 @@ impl Core {
     /// docs/spec/sync/driver.yaml, Installed
     /// docs/spec/sync/replication.yaml, Identity
     fn wanted(&self) -> bool {
-        self.replication.options.is_some()
+        self.replication.config.options().is_some()
             && self.is_open()
             && self.handlers.is_some()
             && self.replication.terminal.is_none()
@@ -389,7 +413,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) const fn configured(&self) -> bool {
-        self.replication.options.is_some()
+        self.replication.config.options().is_some()
     }
 
     /// docs/spec/runtime/kernel.yaml, Supervised
@@ -442,7 +466,7 @@ impl Core {
 
     /// docs/spec/mutations/settlement.yaml, Started
     fn open_client(&mut self, now: Time) {
-        let Some(options) = self.replication.options.clone() else {
+        let Some(options) = self.replication.config.options().cloned() else {
             return;
         };
         let entropy = Entropy::new(self.entropy.read());
@@ -839,7 +863,7 @@ impl Core {
 
     /// docs/spec/sync/status.yaml, States
     fn shut(&self) -> (bool, bool) {
-        let options = self.replication.options.is_some();
+        let options = self.replication.config.options().is_some();
         let reopen = options && !self.is_open() && self.reopening();
         (reopen, (!options || !self.is_open()) && !reopen)
     }
@@ -855,7 +879,7 @@ impl Core {
         };
         let (reopen, closed) = self.shut();
         let attached = replication.attached();
-        if replication.options.is_none() && replication.status.is_none() {
+        if matches!(replication.config, Config::Unset) {
             // docs/spec/runtime/dispatch.yaml, Reach
             (ReplicationPhase::Unopened, None, Reach::Reachable)
         } else if reopen {
@@ -887,7 +911,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Supervised, Counted; docs/spec/storage/end.md, Failed
     fn report(&mut self, reach: bool) {
-        if self.replication.options.is_none() && self.replication.status.is_none() {
+        if matches!(self.replication.config, Config::Unset) {
             return;
         }
         let queued = (self.broken).read(&self.store, &mut self.budgets.counted, |step| {
