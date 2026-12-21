@@ -11,6 +11,7 @@ const $transports = new Transports($app, "rev").register([
   "blocks",
   "create",
   "discarded",
+  "dismiss",
   "get",
   "list",
   "newest",
@@ -19,7 +20,7 @@ const $transports = new Transports($app, "rev").register([
   "unsaved",
 ]);
 
-export const { blocks, create, discarded, get, list, newest, remove, restore, unsaved } =
+export const { blocks, create, discarded, dismiss, get, list, newest, remove, restore, unsaved } =
   $transports;
 
 export const embeddedRun = new Transports($app, "rev").runs();

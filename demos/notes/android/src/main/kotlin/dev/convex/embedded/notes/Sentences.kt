@@ -44,4 +44,16 @@ object Sentences {
         "EMBEDDED_REPLAY_RECLAIMED" to "It waited offline longer than the server keeps its place.",
         "EMBEDDED_PROTOCOL_MISMATCH" to "This app and its server were on different versions. Update the app, then try this edit again.",
     )
+    const val CALLED_OTHER = "change"
+    val called: Map<String, String> = mapOf(
+        "pages:create" to "new page",
+        "pages" to "page change",
+        "blocks" to "edit",
+        "comments" to "comment",
+        "files" to "file",
+        "invites" to "invite",
+        "members" to "change to who’s in a space",
+        "spaces" to "change to a space",
+        "rev" to "change to a page’s history",
+    )
 }

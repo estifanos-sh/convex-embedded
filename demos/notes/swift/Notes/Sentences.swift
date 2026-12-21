@@ -42,4 +42,16 @@ enum Sentences {
     "EMBEDDED_REPLAY_RECLAIMED": "It waited offline longer than the server keeps its place.",
     "EMBEDDED_PROTOCOL_MISMATCH": "This app and its server were on different versions. Update the app, then try this edit again.",
   ]
+  static let calledOther = "change"
+  static let called: [String: String] = [
+    "pages:create": "new page",
+    "pages": "page change",
+    "blocks": "edit",
+    "comments": "comment",
+    "files": "file",
+    "invites": "invite",
+    "members": "change to who’s in a space",
+    "spaces": "change to a space",
+    "rev": "change to a page’s history",
+  ]
 }

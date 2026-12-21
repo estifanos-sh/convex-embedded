@@ -581,6 +581,7 @@ impl Client {
     }
 
     /// docs/spec/storage/owner.yaml, Suspended
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn resumed(&mut self) {
         self.wait(Input::Resumed);
     }
