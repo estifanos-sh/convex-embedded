@@ -81,7 +81,9 @@ class Body(
     private enum class Loaded { None, Prefix, Whole }
 
     private var loadedState = Loaded.None
-    private val _entries = MutableStateFlow<List<Entry>>(emptyList())
+    /** The entries as last laid, which a walk that resumes grows in place ([Prefix]). */
+    private var laid = Prefix.empty<Entry>()
+    private val _entries = MutableStateFlow<List<Entry>>(laid)
     val entries: StateFlow<List<Entry>> = _entries.asStateFlow()
 
     private val _phase = MutableStateFlow<BodyPhase>(BodyPhase.Asked)
@@ -142,8 +144,37 @@ class Body(
      */
     private class Level(val pages: Pages<BlockRow>) {
         var taken: List<BlockRow> = emptyList()
-        var ids: List<BlockId> = emptyList()
+        val ids = ArrayList<BlockId>()
         var done = false
+    }
+
+    /**
+     * What a read rewrote of one level: its rows from [start] up to the last [end] it left in place,
+     * which the level took and its pages now answer in their stead.
+     */
+    private class Span(val start: Int, val end: Int) {
+        fun upTo(count: Int): Int = count - end
+    }
+
+    /**
+     * The span of `level` that `results` rewrote: only the rows its pages rewrote since the last read
+     * are compared, by identity from each end.
+     */
+    private fun span(level: Level, results: List<BlockRow>): Span {
+        val taken = level.taken
+        var start = minOf(level.pages.take(), taken.size)
+        while (start < results.size && start < taken.size && results[start] === taken[start]) start++
+        var end = 0
+        while (end < results.size - start && end < taken.size - start && results[results.size - 1 - end] === taken[taken.size - 1 - end]) end++
+        return Span(start, end)
+    }
+
+    /** How many taken rows, across the levels, have the level beneath the block of each id read. */
+    private val wanting = HashMap<BlockId, Int>()
+
+    private fun want(id: BlockId, by: Int) {
+        val count = (wanting[id] ?: 0) + by
+        if (count == 0) wanting.remove(id) else wanting[id] = count
     }
 
     /** The levels read, by the block each is beneath, null for the top level. */
@@ -431,7 +462,7 @@ class Body(
 
     private var aim: Aim? = null
 
-    fun children(id: BlockId): List<BlockId> = levels[id]?.ids.orEmpty()
+    fun children(id: BlockId): List<BlockId> = levels[id]?.ids?.toList().orEmpty()
 
     /** A level being walked: the blocks beneath `level`, the top level's when null. */
     private class Frame(val level: BlockId?, val depth: Int) {
@@ -456,25 +487,51 @@ class Body(
     }
 
     /**
-     * Opens the level beneath each read block whose row is `nested`, and closes each level whose
-     * block no longer is: a block still under its optimistic id has no level to read yet. Returns the
-     * rows the closed levels held, which leave with them unless another level holds them.
+     * Opens the level beneath each block a read brought whose row is `nested`, and closes each level
+     * whose block no longer is, the levels beneath it with it: a block still under its optimistic id
+     * has no level to read yet. Only the spans the read rewrote are counted, so a page landing costs
+     * its own rows. Returns the rows the closed levels held, which leave with them unless another
+     * level holds them.
      */
-    private fun follow(): ArrayList<BlockRow> {
-        val wanted = HashSet<BlockId?>().apply { add(null) }
-        for (level in levels.values) {
-            for (row in level.pages.results) if (row.nested && !row.id.raw.startsWith("optimistic:")) wanted.add(row.id)
+    private fun follow(spans: Map<BlockId?, Span>, answered: Map<BlockId?, List<BlockRow>>): ArrayList<BlockRow> {
+        val touched = HashSet<BlockId>()
+        for ((parent, span) in spans) {
+            val level = levels[parent] ?: continue
+            val results = answered[parent] ?: continue
+            for (at in span.start until span.upTo(level.taken.size)) {
+                val row = level.taken[at]
+                if (nests(row)) {
+                    want(row.id, -1)
+                    touched.add(row.id)
+                }
+            }
+            for (at in span.start until span.upTo(results.size)) {
+                val row = results[at]
+                if (nests(row)) {
+                    want(row.id, 1)
+                    touched.add(row.id)
+                }
+            }
         }
         val left = ArrayList<BlockRow>()
-        val closing = levels.keys.filter { it !in wanted }
-        for (parent in closing) {
-            val level = levels.remove(parent) ?: continue
+        val closing = ArrayDeque(touched.filter { it !in wanting })
+        while (closing.isNotEmpty()) {
+            val id = closing.removeFirst()
+            val level = levels.remove(id) ?: continue
             level.pages.close()
             left.addAll(level.taken)
+            for (row in answered[id] ?: level.taken) {
+                if (!nests(row)) continue
+                want(row.id, -1)
+                if (row.id !in wanting) closing.add(row.id)
+            }
         }
-        for (parent in wanted) if (parent !in levels) levels[parent] = Level(open(parent))
+        for (id in touched) if (id in wanting && id !in levels) levels[id] = Level(open(id))
         return left
     }
+
+    /** Whether a level is read beneath `row`: a block still under its optimistic id has none yet. */
+    private fun nests(row: BlockRow): Boolean = row.nested && !row.id.raw.startsWith("optimistic:")
 
     private fun read() {
         val top = levels[null]?.pages?.current
@@ -482,7 +539,13 @@ class Body(
             syncPhase()
             return
         }
-        val departed = follow()
+        for (level in levels.values) {
+            val state = level.pages.current
+            if (state is PagesState.Loaded && state.tail == PagesState.Tail.CanLoadMore) level.pages.loadMore()
+        }
+        val answered = levels.mapValues { it.value.pages.current.items }
+        val spans = levels.mapValues { (parent, level) -> span(level, answered.getValue(parent)) }
+        val departed = follow(spans, answered)
         var reshaped = false
         var grown = false
         var resumed = false
@@ -490,14 +553,11 @@ class Body(
         val arrived = HashSet<BlockId>()
         for (parent in levels.keys.toList()) {
             val level = levels[parent] ?: continue
-            val state = level.pages.current
-            if (state is PagesState.Loaded && state.tail == PagesState.Tail.CanLoadMore) level.pages.loadMore()
-            val results = level.pages.current.items
+            val results = answered[parent] ?: level.pages.current.items
             val taken = level.taken
-            var start = 0
-            while (start < results.size && start < taken.size && results[start] === taken[start]) start++
-            var end = 0
-            while (end < results.size - start && end < taken.size - start && results[results.size - 1 - end] === taken[taken.size - 1 - end]) end++
+            val span = spans[parent] ?: span(level, results)
+            val start = span.start
+            val end = span.end
             for (at in start until results.size - end) {
                 val row = results[at]
                 arrived.add(row.id)
@@ -521,16 +581,22 @@ class Body(
             }
             for (at in start until taken.size - end) departed.add(taken[at])
             level.taken = results
-            val ids = if (start < taken.size - end || start < results.size - end) results.map { it.id } else level.ids
+            val fresh = ArrayList<BlockId>(results.size - end - start)
+            for (at in start until results.size - end) fresh.add(results[at].id)
+            val old = level.ids.subList(start, level.ids.size - end)
+            val shifted = old != fresh
             val done = level.pages.current.isExhausted
-            if (ids != level.ids || done != level.done) {
-                if (!level.done && ids.size >= level.ids.size && ids.subList(0, level.ids.size) == level.ids) {
+            if (shifted || done != level.done) {
+                // Grown only at its end: the rows after the span stay, and the span's old ids begin its new ones.
+                val grew = !shifted || (end == 0 && fresh.size >= old.size && fresh.subList(0, old.size) == old)
+                if (!level.done && grew) {
                     resumed = true
                 } else if (parent == null || parent in seen) {
                     reshaped = true
                 }
             }
-            level.ids = ids
+            old.clear()
+            level.ids.addAll(start, fresh)
             level.done = done
         }
         // A row a level left stays while another level holds it: a move lands in one level's answer
@@ -598,10 +664,14 @@ class Body(
         }
         frames = walk
         if (resumed != null) {
-            if (next.isNotEmpty()) _entries.value = _entries.value + next
+            if (next.isEmpty()) return
+            laid = laid.cut(laid.size, next)
+            _entries.value = laid
             return
         }
-        if (next != _entries.value) _entries.value = next
+        if (next == laid) return
+        laid = Prefix.of(next)
+        _entries.value = laid
     }
 
     /**
@@ -909,8 +979,8 @@ class Body(
             ?.map { it.copy(key = minted()) }
             ?: plain?.split("\n")?.map { line -> BlockRow(
                     BlockId(""),
-                    minted(),
-                    "paragraph",
+                    key = minted(),
+                    type = "paragraph",
                     sealedProps = Sealed.Open(emptyMap()),
                     sealedContent = Sealed.Open(BlockRow.Rich(line, emptyList())),
                 ) }

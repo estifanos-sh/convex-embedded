@@ -271,6 +271,41 @@ sealed interface PagesState<out Item> {
 }
 
 /**
+ * The first [size] items of [backing], which only ever grows at its end while a prefix reads it: a
+ * list that grows by a page shares the items it held, so a page landing costs its own items.
+ */
+class Prefix<Item> private constructor(private val backing: ArrayList<Item>, override val size: Int) : AbstractList<Item>() {
+    override fun get(index: Int): Item {
+        if (index !in 0 until size) throw IndexOutOfBoundsException("index $index of $size")
+        return backing[index]
+    }
+
+    /** This list's first [at] items, then [more]: in place when no other list grew [backing] past this one. */
+    fun cut(at: Int, more: List<Item>): Prefix<Item> {
+        if (at == size && backing.size == size) {
+            backing.addAll(more)
+            return Prefix(backing, backing.size)
+        }
+        val next = ArrayList<Item>(at + more.size)
+        next.addAll(subList(0, at))
+        next.addAll(more)
+        return of(next)
+    }
+
+    override fun equals(other: Any?): Boolean =
+        (other is Prefix<*> && other.backing === backing && other.size == size) || super.equals(other)
+
+    override fun hashCode(): Int = super.hashCode()
+
+    companion object {
+        /** [items] as a prefix, which owns it from here on. */
+        fun <Item> of(items: ArrayList<Item>): Prefix<Item> = Prefix(items, items.size)
+
+        fun <Item> empty(): Prefix<Item> = of(ArrayList())
+    }
+}
+
+/**
  * A paginated query read as Convex's `usePaginatedQuery` reads one: the first page from the start,
  * each later page from the cursor the one before it continued at, and the results the in-order
  * prefix of the pages that have answered (`docs/spec/principles.yaml, Deterministic`).
@@ -286,9 +321,20 @@ class Pages<Item>(
     private val taken = ArrayList<PageResult<Item>>()
     private val given = ArrayList<Int>()
     private val seen = HashSet<String>()
+    private var held = Prefix.empty<Item>()
+
+    /** The first index of [results] a read rewrote since the last [take], null while none did. */
+    private var rewrote: Int? = null
 
     init {
         add(null)
+    }
+
+    /** The first index of [results] a read rewrote since the last call, then none. */
+    fun take(): Int {
+        val at = minOf(rewrote ?: held.size, held.size)
+        rewrote = null
+        return at
     }
 
     val current: PagesState<Item>
@@ -321,7 +367,7 @@ class Pages<Item>(
     }
 
     private fun read() {
-        val previous = _state.value.items
+        val previous = held
         var first = 0
         var kept = 0
         while (first < taken.size && first < pages.size && pages[first].value === taken[first]) {
@@ -346,7 +392,9 @@ class Pages<Item>(
             taken.add(result)
             given.add(tail.size - before)
         }
-        val combined = if (tail == previous.subList(kept, previous.size)) previous else previous.subList(0, kept) + tail
+        val combined = if (tail == previous.subList(kept, previous.size)) previous else previous.cut(kept, tail)
+        if (combined !== previous) rewrote = minOf(rewrote ?: kept, kept)
+        held = combined
         val failed = if (missingAt >= 0) {
             when (val s = pages[missingAt].current) {
                 is QueryState.Failed -> s

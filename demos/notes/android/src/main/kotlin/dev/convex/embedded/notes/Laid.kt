@@ -65,7 +65,7 @@ object Laid {
             val (head, tail) = cut(content, at, base)
             val parent = source.text("parent")
             val block = made(source["space"] ?: JsonNull, page, parent, key, type, json(props), tail.text)
-            rows(this, page) { held -> held.map { if (it.text("_id") == id) written(it, head) else it } }
+            rows(this, page, setOf(id)) { held -> held.map { if (it.text("_id") == id) written(it, head) else it } }
             placed(this, page, parent, Place.After(id), listOf(block))
         }
     }
@@ -92,7 +92,7 @@ object Laid {
                 val place = if (block.text("parent") == into) Place.After(id) else Place.End
                 placed(this, page, into, place, left.map { replaced(it, "parent", JsonPrimitive(into)) })
             }
-            rows(this, page) { held ->
+            rows(this, page, gone + id + into) { held ->
                 held.filter { it.text("_id") != id && !(it.text("parent") == id && it.text("_id") in gone) }
                     .map { if (it.text("_id") == into) written(it, content) else it }
             }
@@ -107,7 +107,7 @@ object Laid {
         val id = block?.text("_id")
         if (current != null && id != null) {
             val content = stripped(current, strip) ?: current
-            rows(this, page) { held ->
+            rows(this, page, setOf(id)) { held ->
                 held.map {
                     if (it.text("_id") != id) it
                     else replaced(replaced(written(it, content), "type", JsonPrimitive(type)), "props", json(props))
@@ -134,12 +134,18 @@ object Laid {
 
     private fun JsonElement.text(field: String): String? = ((this as? JsonObject)?.get(field) as? JsonPrimitive)?.contentOrNull
 
-    /** `page`'s block rows as each held `pages:blocks` page holds them, edited by `edit` and laid again. */
-    private fun rows(store: OptimisticLocalStore, page: PageId, edit: (List<JsonElement>) -> List<JsonElement>) {
+    /**
+     * `page`'s held `pages:blocks` pages that hold a row of an id in `ids`, edited by `edit` and laid
+     * again: a page laid again is decoded again by its subscription, so a write lays only the pages
+     * it edits. The store holds each page as its tree, which reading it as [JsonElement] returns
+     * undecoded.
+     */
+    private fun rows(store: OptimisticLocalStore, page: PageId, ids: Set<String>, edit: (List<JsonElement>) -> List<JsonElement>) {
         for (query in store.getAllQueries<JsonElement>("pages:blocks")) {
             if (query.args.get<String>("id") != page.raw) continue
             val value = query.value as? JsonObject ?: continue
             val held = value["page"] as? JsonArray ?: continue
+            if (held.none { it.text("_id") in ids }) continue
             store.setQuery<JsonElement>("pages:blocks", query.args, JsonObject(value + ("page" to JsonArray(edit(held)))))
         }
     }
@@ -182,7 +188,7 @@ object Laid {
     /** The block of `id` has a block beneath it, as the write that gives it one sets. */
     private fun nest(store: OptimisticLocalStore, page: PageId, id: String?) {
         if (id == null) return
-        rows(store, page) { held ->
+        rows(store, page, setOf(id)) { held ->
             held.map {
                 if (it.text("_id") == id && (it as? JsonObject)?.get("nested") != JsonPrimitive(true)) {
                     replaced(it, "nested", JsonPrimitive(true))
