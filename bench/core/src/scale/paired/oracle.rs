@@ -204,6 +204,12 @@ pub(super) enum Act {
         at: usize,
         open: bool,
     },
+    /// Device `at` dismissed the first call its Home's "Not saved" list shows (`rev:dismiss`), a
+    /// revision of a call the deployment refused with no caller left to hear it
+    /// (docs/spec/mutations/revisions.yaml, Called).
+    Dismiss {
+        at: usize,
+    },
     /// A file attached to `page` in the room from its view (`local/attachments:image`): stored on
     /// the device, then placed as a block naming it, its upload going before the block's replay
     /// (docs/spec/files/upload.yaml, Order).
@@ -513,7 +519,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 71;
+    pub(super) const KINDS: usize = 72;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -589,6 +595,7 @@ impl Act {
             Self::Lag => 68,
             Self::Search { .. } => 69,
             Self::Attach { .. } => 70,
+            Self::Dismiss { .. } => 71,
         }
     }
 }
@@ -618,6 +625,10 @@ enum Then {
         page: usize,
         token: String,
         bytes: Vec<u8>,
+    },
+    /// The call revision of the forward `mutation` dismissed.
+    Dismissed {
+        mutation: String,
     },
     /// A pin toggled on `page`: its answer whether the page is pinned now.
     Pinned {
@@ -1212,6 +1223,9 @@ pub(super) struct Rooms {
     closed: Vec<(usize, usize)>,
     /// Each device's Trash screen, while it is open: its `pages:trashed` watch.
     trashes: [Option<u32>; DEVICES],
+    /// Each call revision a device dismissed, by its device and the forward's mutation id
+    /// (**called**).
+    dismissed: BTreeSet<(usize, String)>,
     searches: Searches,
     /// The files the devices attached (**filed**).
     attached: Vec<Attached>,
@@ -1326,6 +1340,7 @@ impl Rooms {
             typed: Vec::new(),
             closed: Vec::new(),
             trashes: Default::default(),
+            dismissed: BTreeSet::new(),
             searches: Searches::default(),
             attached: Vec::new(),
             removed: Default::default(),
@@ -2206,6 +2221,9 @@ impl Rooms {
                     bytes,
                 });
             }
+            Then::Dismissed { mutation } => {
+                self.dismissed.insert((at, mutation));
+            }
             Then::Pinned { page } => {
                 if let (Some(pins), Value::Boolean(pinned)) = (self.pins.get_mut(at), value) {
                     pins.insert(page, pinned);
@@ -2475,6 +2493,26 @@ impl Rooms {
                 hosted: true,
             },
         ])
+    }
+
+    /// The calls device `at`'s "Not saved" list shows now, each its revision's id and its
+    /// forward's mutation id: `None` while it shows no answer.
+    fn unsaved_shown(&self, at: usize) -> Option<Vec<(String, String)>> {
+        let watch = *self.unsaved.get(at)?;
+        let (rows, _) = self.answered_page(at, watch, usize::MAX)?;
+        Some(
+            rows.iter()
+                .map(|row| {
+                    let text = |field: &str| {
+                        row.get(field)
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned()
+                    };
+                    (text("revId"), text("mutationId"))
+                })
+                .collect(),
+        )
     }
 
     /// Device `at`'s Trash screen opened, or closed where `open` is false: the room's trashed
@@ -3487,6 +3525,35 @@ impl Rooms {
             Act::Stop { at } => self.stop(at)?,
             Act::Start { at } => self.start(at)?,
             Act::Trashes { at, open } => self.trashes(at, open)?,
+            Act::Dismiss { at } => {
+                let Some((rev, mutation)) = self
+                    .unsaved_shown(at)
+                    .and_then(|shown| shown.into_iter().next())
+                else {
+                    self.untaken(act, "its Not saved list shows no call");
+                    return Ok(());
+                };
+                self.call(
+                    at,
+                    "rev:dismiss",
+                    &object(&[("revId", Value::String(rev.clone()))]),
+                    false,
+                    Then::Dismissed { mutation },
+                )?;
+                // A device's own write reads back at once, online and offline
+                // (docs/spec/queries/watches.yaml, OwnWrites).
+                if self
+                    .unsaved_shown(at)
+                    .is_none_or(|shown| shown.iter().any(|(id, _)| *id == rev))
+                {
+                    self.failed.push((
+                        "called",
+                        format!(
+                            "device {at}'s Not saved list still shows the call it dismissed\n  revision {rev}"
+                        ),
+                    ));
+                }
+            }
             Act::Search { at, page } => {
                 let Some(query) = self
                     .pages
@@ -4692,7 +4759,10 @@ impl Rooms {
                 let heard = self.heard(at, (&page, &code), &pages);
                 let held = mutations
                     .iter()
-                    .filter(|mutation| kept.contains(**mutation))
+                    .filter(|mutation| {
+                        kept.contains(**mutation)
+                            || self.dismissed.contains(&(at, (**mutation).clone()))
+                    })
                     .count();
                 if held + usize::try_from(heard).unwrap_or(usize::MAX) < mutations.len() {
                     self.failed.push((
@@ -4976,6 +5046,12 @@ impl Rooms {
         }
         let open = self.trashes.get(at).is_some_and(Option::is_some);
         offered.push((Act::Trashes { at, open: !open }, 1));
+        if self
+            .unsaved_shown(at)
+            .is_some_and(|shown| !shown.is_empty())
+        {
+            offered.push((Act::Dismiss { at }, 4));
+        }
         if first {
             offered.extend(self.shares(at));
         }
