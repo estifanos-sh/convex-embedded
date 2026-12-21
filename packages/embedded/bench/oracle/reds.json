@@ -3752,5 +3752,50 @@
     "entropy": 154,
     "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "Bob's keystroke after his store emptied, its app closed and crashed, lands once the relaunched device trusts the room again by its account's sealed Joined entry (docs/spec/sync/keys.yaml, Trusted); without it the parked keystroke is refused EMBEDDED_UNHELD and nothing keeps it"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # pages:create: EMBEDDED_UNHELD this device holds no keyring a member this device trusts admitted it to of audience spaces.#",
+    "steps": [
+      {
+        "op": "empty",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "signout",
+        "at": 2
+      }
+    ],
+    "entropy": 54,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "b409 seed 54: a page made on a store emptied since it joined is refused for the trust the emptied store lost, until this change keeps it (docs/spec/sync/keys.yaml, Trusted)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no keyring a member this device trusts admitted it to of audience spaces.#",
+    "steps": [
+      {
+        "op": "empty",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "retype",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 71,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "oracle sweep seed 71, the blocks:type form of seed 54: a keystroke on a store emptied since it joined is refused for the trust the emptied store lost, until this change keeps it (docs/spec/sync/keys.yaml, Trusted)"
   }
 ]
