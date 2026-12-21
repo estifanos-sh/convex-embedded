@@ -133,7 +133,9 @@ const schema = defineEmbeddedSchema({
     // The block this one sits under, absent at the top level, and its place among its siblings
     // (`lib/order.ts`): a replay reads both as the deployment holds them, so `blocks.ts` places a
     // block between the neighbours it has now and two devices placing one between the same two get
-    // distinct keys, in the order their writes land.
+    // distinct keys, in the order their writes land. A page holds more blocks than an array of
+    // them would, and two concurrent moves of one block keep the last to land rather than merge
+    // (docs/spec/fields/kinds.yaml, Normalized).
     parent: v.optional(v.id("blocks")),
     order: v.string(),
     // Whether any block sits under this one, so a reader asks for its children only where there are

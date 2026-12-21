@@ -1,5 +1,5 @@
 import type { ConvexReactClient } from "convex/react";
-import type { FunctionReturnType, PaginationOptions } from "convex/server";
+import type { PaginationOptions } from "convex/server";
 
 import { api } from "../convex/_generated/api.ts";
 import type { Id } from "../convex/_generated/dataModel.ts";
@@ -20,15 +20,13 @@ import {
 } from "./kinds.ts";
 import { Held } from "./held.ts";
 import { Opener, type Row } from "./opener.ts";
-import { chosen, dropped, Outline } from "./outline.ts";
-import { Pages } from "./pages.ts";
+import { chosen, dropped, Levels, type Outline } from "./outline.ts";
 import { clipped, covered, scalarAt, type Mark, type MarkValue, type Rich } from "./rich.ts";
 import { Signal } from "./signal.ts";
 import type { Title } from "./title.ts";
 import { PAGE } from "./workspace.ts";
 
 export type BlockId = Id<"blocks">;
-type OrderRow = FunctionReturnType<typeof api.pages.outline>[number];
 
 /** A selection in a block's text, in UTF-16 units; a caret where `start` is `end`. */
 export type Caret = { readonly start: number; readonly end: number };
@@ -116,6 +114,8 @@ type Frame = {
   readonly parent: BlockId | null;
   readonly depth: number;
   number: number;
+  /** Every page of the level has loaded: past its last block the list goes on. */
+  readonly done: boolean;
 };
 
 type Laid = {
@@ -136,8 +136,8 @@ function standing(left: Row, right: Row): boolean {
 }
 
 /**
- * A page's body as its rows of blocks, the one model both editors share: it reads the outline and
- * the pages of blocks, keeps each block by the key it was made under, lays the list out, and
+ * A page's body as its rows of blocks, the one model both editors share: it reads the body a level
+ * at a time ({@link Levels}), keeps each block by the key it was made under, lays the list out, and
  * carries out each intent (Enter, Backspace, indenting, moving, formatting, pasting) as writes
  * through {@link Blocks}, each named by key and called at once, so the client lays its optimistic
  * rows before the next key (docs/spec/mutations/optimistic.yaml, Plain). An app supplies its blocks
@@ -166,12 +166,7 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
   readonly #intents = new Set<Promise<unknown>>();
   /** The failure shown: a block's, until that block writes again, or an intent's, until the next intent. */
   #failure: { failure: Failure; block: string | undefined } | undefined;
-  readonly #outlineWatch: {
-    onUpdate(callback: () => void): () => void;
-    localQueryResult(): readonly OrderRow[] | undefined;
-  };
-  readonly #pages: Pages<Row>;
-  readonly #stops: (() => void)[] = [];
+  readonly #levels: Levels;
 
   constructor(
     client: ConvexReactClient,
@@ -179,11 +174,11 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
     readonly page: Id<"pages">,
     private readonly failures: Failures,
   ) {
-    this.#outlineWatch = client.watchQuery(api.pages.outline, { id: page });
-    this.#pages = new Pages(
-      (paginationOpts: PaginationOptions) =>
-        new Opener(client.watchQuery(api.pages.blocks, { id: page, paginationOpts })),
+    this.#levels = new Levels(
+      (parent: BlockId | null, paginationOpts: PaginationOptions) =>
+        new Opener(client.watchQuery(api.pages.blocks, { id: page, parent, paginationOpts })),
       PAGE,
+      () => this.#sync(),
     );
   }
 
@@ -194,8 +189,7 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
   protected abstract reach(block: B, caret: Caret): boolean;
 
   open(): void {
-    const sync = (): void => this.#sync();
-    this.#stops.push(this.#outlineWatch.onUpdate(sync), this.#pages.subscribe(sync));
+    this.#levels.start();
     this.#sync();
   }
 
@@ -205,8 +199,7 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
   }
 
   close(): void {
-    for (const stop of this.#stops.splice(0)) stop();
-    this.#pages.close();
+    this.#levels.close();
   }
 
   block(id: BlockId): B | undefined {
@@ -253,24 +246,20 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
 
   /** Whether every page of the body has loaded: the list is no longer a prefix. */
   get #whole(): boolean {
-    return this.#pages.snapshot.status === "Exhausted";
+    const snapshot = this.#levels.snapshot;
+    return snapshot.kind === "read" && snapshot.whole;
   }
 
   /** Takes the outline's and the pages' latest answers: a refusal either answered instead. */
   #take(): { readonly error: unknown } | undefined {
-    while (this.#pages.snapshot.status === "CanLoadMore" && this.#pages.loadMore()) {}
-    let rows: readonly OrderRow[] | undefined;
-    try {
-      rows = this.#outlineWatch.localQueryResult();
-    } catch (error) {
-      return { error };
-    }
-    const outlineMoved = rows !== this.#outline?.rows;
-    if (outlineMoved) this.#outline = rows === undefined ? undefined : new Outline(rows);
-    const snapshot = this.#pages.snapshot;
-    if (snapshot.status === "Failed") return { error: snapshot.error };
-    const { pages, status } = snapshot;
-    if (rows === undefined || status === "LoadingFirstPage") return this.#unload();
+    this.#levels.follow();
+    this.#levels.loadMore();
+    const snapshot = this.#levels.snapshot;
+    if (snapshot.kind === "failed") return { error: snapshot.error };
+    if (snapshot.kind === "asked") return this.#unload();
+    const { pages, outline } = snapshot;
+    const outlineMoved = outline !== this.#outline;
+    this.#outline = outline;
     const before = this.#read;
     const pagesMoved =
       before === undefined ||
@@ -369,7 +358,16 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
     }
     const previous = new Map(was.map((entry) => [entry.key, entry]));
     const laid: Laid = {
-      frames: [{ ids: order, at: 0, parent: null, depth: 0, number: 0 }],
+      frames: [
+        {
+          ids: order,
+          at: 0,
+          parent: null,
+          depth: 0,
+          number: 0,
+          done: this.#outline?.level(null).done === true,
+        },
+      ],
       seen: new Set(),
       skipped: new Set(),
       walked: [],
@@ -403,7 +401,7 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
   /**
    * Walks the outline into entries, a folded toggle hiding what is under it. Until every page has
    * loaded it stops at the first block no page holds once `last` (the list's last block before) is
-   * passed, its frames left there to resume, so the list is the in-order prefix of the loaded pages
+   * passed, or at the end of a level with pages still to load, its frames left there to resume, so the list is the in-order prefix of the loaded pages
    * (`docs/spec/principles.yaml`, Deterministic): where it stopped, or nothing when it reached the end.
    */
   #lay(
@@ -419,6 +417,11 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
     for (let frame = frames.at(-1); frame !== undefined; frame = frames.at(-1)) {
       const id = frame.ids[frame.at];
       if (id === undefined) {
+        // A level with pages still to load ends the list as a block no page holds does.
+        if (!frame.done && !whole) {
+          missing ??= laid.walked.length;
+          if (passed) return undefined;
+        }
         frames.pop();
         continue;
       }
@@ -454,6 +457,10 @@ export abstract class Editor<B extends Shown> implements Holder<B> {
           parent: id,
           depth: depth + 1,
           number: 0,
+          done:
+            row.nested !== true ||
+            id.startsWith("optimistic:") ||
+            this.#outline?.level(id).done === true,
         });
     }
     return passed ? undefined : missing;

@@ -1,35 +1,156 @@
-import type { FunctionReturnType } from "convex/server";
+import type { PaginationOptions, PaginationResult } from "convex/server";
 
-import type { api } from "../convex/_generated/api.ts";
 import type { Id } from "../convex/_generated/dataModel.ts";
+import type { Row } from "./opener.ts";
+import { Pages } from "./pages.ts";
 
 type BlockId = Id<"blocks">;
-type OrderRow = FunctionReturnType<typeof api.pages.outline>[number];
 
 /** A block where the list shows it: its id and the block it sits under. */
 export type Placed = { readonly id: BlockId; readonly parent: BlockId | null };
 
-/** A page's outline as `pages:outline` answers it: the body's order and each block's children. */
-export class Outline {
-  readonly order: readonly BlockId[];
-  readonly #children = new Map<BlockId, readonly BlockId[]>();
+/** One level as loaded: its blocks in their order, and whether every page of it has loaded. */
+type Level = { readonly ids: readonly BlockId[]; readonly done: boolean };
 
-  /** @param rows The answer read, the same array while nothing in the outline moved. */
-  constructor(readonly rows: readonly OrderRow[]) {
-    let order: readonly BlockId[] = [];
-    for (const row of rows)
-      if (row.parent === undefined) order = row.blocks;
-      else this.#children.set(row.parent, row.blocks);
-    this.order = order;
+const unloaded: Level = { ids: [], done: false };
+
+/**
+ * A page's outline as its levels have loaded: the body's blocks and each block's children, each
+ * level `pages:blocks` read a page at a time in its order.
+ */
+export class Outline {
+  constructor(readonly levels: ReadonlyMap<BlockId | null, Level>) {}
+
+  get order(): readonly BlockId[] {
+    return this.level(null).ids;
+  }
+
+  /** The level under `parent`, the body's when null; one still to load holds nothing yet. */
+  level(parent: BlockId | null): Level {
+    return this.levels.get(parent) ?? unloaded;
   }
 
   children(id: BlockId): readonly BlockId[] {
-    return this.#children.get(id) ?? [];
+    return this.level(id).ids;
   }
 
   /** The order `parent` holds, the body's when null. */
   siblings(parent: BlockId | null): readonly BlockId[] {
-    return parent === null ? this.order : this.children(parent);
+    return this.level(parent).ids;
+  }
+}
+
+/** Where a page's levels stand, as `Pages` names a list's. */
+type LevelsSnapshot =
+  | {
+      readonly kind: "read";
+      readonly outline: Outline;
+      readonly pages: readonly (readonly Row[])[];
+      /** Every page of every level has loaded. */
+      readonly whole: boolean;
+    }
+  | { readonly kind: "asked" }
+  | { readonly kind: "failed"; readonly error: unknown };
+
+function sameIds(left: readonly BlockId[], right: readonly BlockId[]): boolean {
+  return left.length === right.length && left.every((id, at) => id === right[at]);
+}
+
+/**
+ * A page's body read a level at a time: the top level, and the level under each block whose
+ * `nested` is set once its row is read, each grown page by page as `usePaginatedQuery` grows one.
+ * The outline is the same object while no level's blocks moved, so a keystroke leaves it.
+ */
+export class Levels {
+  readonly #levels = new Map<BlockId | null, Pages<Row>>();
+  readonly #stops = new Map<BlockId | null, () => void>();
+  #outline: Outline | undefined;
+
+  constructor(
+    private readonly open: (
+      parent: BlockId | null,
+      paginationOpts: PaginationOptions,
+    ) => {
+      onUpdate(callback: () => void): () => void;
+      localQueryResult(): PaginationResult<Row> | undefined;
+    },
+    private readonly numItems: number,
+    private readonly changed: () => void,
+  ) {}
+
+  /** Starts reading the top level. */
+  start(): void {
+    this.#follow(null);
+  }
+
+  /** Asks for the next page of every level that can load more: whether any was asked for. */
+  loadMore(): boolean {
+    let asked = false;
+    for (const pages of this.#levels.values())
+      while (pages.snapshot.status === "CanLoadMore" && pages.loadMore()) asked = true;
+    return asked;
+  }
+
+  /**
+   * Opens the level under each read block whose `nested` is set, and closes each level whose block
+   * no longer has one: a block still under its optimistic id has no level to read yet.
+   */
+  follow(): void {
+    const wanted = new Set<BlockId | null>([null]);
+    for (const pages of this.#levels.values())
+      for (const page of pages.snapshot.pages)
+        for (const row of page)
+          if (row.nested === true && !row._id.startsWith("optimistic:")) wanted.add(row._id);
+    for (const parent of this.#levels.keys())
+      if (!wanted.has(parent)) {
+        this.#stops.get(parent)?.();
+        this.#stops.delete(parent);
+        this.#levels.get(parent)?.close();
+        this.#levels.delete(parent);
+      }
+    for (const parent of wanted) if (!this.#levels.has(parent)) this.#follow(parent);
+  }
+
+  get snapshot(): LevelsSnapshot {
+    const top = this.#levels.get(null)?.snapshot;
+    if (top === undefined || top.status === "LoadingFirstPage") return { kind: "asked" };
+    const read = new Map<BlockId | null, Level>();
+    const pages: (readonly Row[])[] = [];
+    let whole = true;
+    for (const [parent, level] of this.#levels) {
+      const snapshot = level.snapshot;
+      if (snapshot.status === "Failed") return { kind: "failed", error: snapshot.error };
+      const done = snapshot.status === "Exhausted";
+      whole &&= done;
+      pages.push(...snapshot.pages);
+      read.set(parent, { ids: snapshot.pages.flat().map((row) => row._id), done });
+    }
+    const was = this.#outline;
+    const moved =
+      was === undefined ||
+      was.levels.size !== read.size ||
+      [...read].some(([parent, level]) => {
+        const before = was.levels.get(parent);
+        return before?.done !== level.done || !sameIds(before.ids, level.ids);
+      });
+    if (moved) this.#outline = new Outline(read);
+    return { kind: "read", outline: this.#outline ?? new Outline(read), pages, whole };
+  }
+
+  close(): void {
+    for (const stop of this.#stops.values()) stop();
+    this.#stops.clear();
+    for (const pages of this.#levels.values()) pages.close();
+    this.#levels.clear();
+  }
+
+  #follow(parent: BlockId | null): void {
+    const pages = new Pages<Row>(
+      (paginationOpts) => this.open(parent, paginationOpts),
+      this.numItems,
+    );
+    this.#levels.set(parent, pages);
+    this.#stops.set(parent, pages.subscribe(this.changed));
   }
 }
 

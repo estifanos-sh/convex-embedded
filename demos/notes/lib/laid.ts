@@ -2,20 +2,21 @@ import type { OptimisticLocalStore } from "convex/browser";
 import type { FunctionReturnType } from "convex/server";
 
 import { cut, joined, stripped } from "../convex/lib/blocks.ts";
+import { between } from "../convex/lib/order.ts";
 import { api } from "../convex/_generated/api.ts";
 import type { Id, TableNames } from "../convex/_generated/dataModel.ts";
 import type { Props } from "./kinds.ts";
 import { unsealed } from "./workspace.ts";
 
 // The optimistic updates of a page's structural block writes (docs/spec/mutations/optimistic.yaml,
-// Plain): each lays its mutation's rows over `pages:outline` and `pages:blocks` as the call is made,
-// so the editor shows the block and takes the caret before the device's run answers. Every write
-// names its block by the key it was made under (`convex/schema.ts`, blocks); a new block's row
-// stands under an id this file mints from its key until the run lands the row.
+// Plain): each lays its mutation's rows over the `pages:blocks` pages of the levels it changes as
+// the call is made, so the editor shows the block and takes the caret before the device's run
+// answers. Every write names its block by the key it was made under (`convex/schema.ts`, blocks); a
+// new block's row stands under an id this file mints from its key, and an order `between` its
+// neighbours as this device holds them, until the run lands the row with the order it chose.
 
 type BlockId = Id<"blocks">;
 type BlockRow = FunctionReturnType<typeof api.pages.blocks>["page"][number];
-type OrderRow = FunctionReturnType<typeof api.pages.outline>[number];
 
 /** The id a new row's optimistic copy stands under until its run lands it: never sent anywhere. */
 function minted<Table extends TableNames>(key: string): Id<Table> | undefined {
@@ -27,21 +28,15 @@ function named<Table extends TableNames>(id: string): id is Id<Table> {
   return id.startsWith("optimistic:");
 }
 
-/** `page`'s block rows as each `pages:blocks` page holds them, edited by `edit` and laid again. */
+/** `page`'s block rows as each held `pages:blocks` page holds them, edited by `edit` and laid again. */
 function rows(
   store: OptimisticLocalStore,
   page: Id<"pages">,
-  edit: (rows: readonly BlockRow[], last: boolean) => BlockRow[],
+  edit: (rows: readonly BlockRow[]) => BlockRow[],
 ): void {
-  const pages = store
-    .getAllQueries(api.pages.blocks)
-    .filter((each) => each.args.id === page && each.value !== undefined);
-  for (const [at, { args, value }] of pages.entries())
-    if (value !== undefined)
-      store.setQuery(api.pages.blocks, args, {
-        ...value,
-        page: edit(value.page, at === pages.length - 1),
-      });
+  for (const { args, value } of store.getAllQueries(api.pages.blocks))
+    if (args.id === page && value !== undefined)
+      store.setQuery(api.pages.blocks, args, { ...value, page: edit(value.page) });
 }
 
 /** The row keyed `key` among `page`'s held block rows. */
@@ -54,47 +49,56 @@ function row(store: OptimisticLocalStore, page: Id<"pages">, key: string) {
   return undefined;
 }
 
-/** `page`'s orders, edited by `edit` and laid again, when the outline is held. */
-function orders(
+/**
+ * `made` placed in `parent`'s level of `page` (the body's when undefined) after `after`, first when
+ * null, last when `"end"`, in whichever held page of the level holds that place, each with an
+ * order between its neighbours there.
+ */
+function placed(
   store: OptimisticLocalStore,
   page: Id<"pages">,
-  edit: (orders: readonly OrderRow[]) => OrderRow[],
-): void {
-  const held = store.getQuery(api.pages.outline, { id: page });
-  if (held !== undefined) store.setQuery(api.pages.outline, { id: page }, edit(held));
-}
-
-/** `id` placed after `after` (first when null) in the order of `parent`'s children. */
-function within(
-  held: readonly OrderRow[],
-  row: { space: Id<"spaces">; page: Id<"pages"> },
   parent: BlockId | undefined,
-  id: BlockId,
-  after: BlockId | null,
-): OrderRow[] {
-  const at = held.findIndex((order) => order.parent === parent);
-  const order = held[at];
-  const fresh = minted<"orders">(id);
-  if (order === undefined)
-    return fresh === undefined
-      ? [...held]
-      : [
-          ...held,
-          {
-            _id: fresh,
-            _creationTime: 0,
-            space: row.space,
-            page: row.page,
-            ...(parent === undefined ? {} : { parent }),
-            blocks: [id],
-          },
-        ];
-  const index = after === null ? 0 : order.blocks.indexOf(after) + 1;
-  const blocks = [...order.blocks.slice(0, index), id, ...order.blocks.slice(index)];
-  return held.map((each, place) => (place === at ? { ...each, blocks } : each));
+  after: { readonly _id: BlockId } | null | "end",
+  made: readonly BlockRow[],
+): void {
+  for (const { args, value } of store.getAllQueries(api.pages.blocks)) {
+    if (args.id !== page || (args.parent ?? undefined) !== parent || value === undefined) continue;
+    const at =
+      after === "end"
+        ? value.isDone
+          ? value.page.length
+          : -1
+        : after === null
+          ? args.paginationOpts.cursor === null
+            ? 0
+            : -1
+          : value.page.findIndex((each: BlockRow) => each._id === after._id) + 1 || -1;
+    if (at < 0) continue;
+    let low = value.page[at - 1]?.order ?? null;
+    const high = value.page[at]?.order ?? null;
+    const laid = made.map((each) => {
+      low = between(low, high);
+      return { ...each, order: low };
+    });
+    store.setQuery(api.pages.blocks, args, {
+      ...value,
+      page: [...value.page.slice(0, at), ...laid, ...value.page.slice(at)],
+    });
+    return;
+  }
 }
 
-/** A new block's row, as its insert writes it. */
+/** `id` has a block under it, as the write that gives it one sets. */
+function nest(store: OptimisticLocalStore, page: Id<"pages">, id: BlockId | undefined): void {
+  if (id !== undefined)
+    rows(store, page, (held) =>
+      held.map((each) =>
+        each._id === id && each.nested !== true ? { ...each, nested: true } : each,
+      ),
+    );
+}
+
+/** A new block's row, as its insert writes it, its order laid by {@link placed}. */
 function made(
   from: { space: Id<"spaces">; page: Id<"pages">; _creationTime: number },
   parent: BlockId | undefined,
@@ -111,6 +115,7 @@ function made(
     space: from.space,
     page: from.page,
     ...(parent === undefined ? {} : { parent }),
+    order: "",
     key,
     type,
     props,
@@ -139,8 +144,8 @@ export function inserted(
     const under = above?._id;
     const block = made({ space, page, _creationTime: 0 }, under, key, type, props, text);
     if (block === undefined) return;
-    rows(store, page, (held, last) => (last ? [...held, block] : [...held]));
-    orders(store, page, (held) => within(held, block, under, block._id, before?._id ?? null));
+    placed(store, page, under, before ?? null, [block]);
+    nest(store, page, under);
   };
 }
 
@@ -164,13 +169,12 @@ export function parted(
     const { head, tail } = cut(content, at, base);
     const block = made(source, source.parent, key, type, props, tail.text);
     if (block === undefined) return;
-    rows(store, page, (held, last) => [
-      ...held.map((each) =>
+    rows(store, page, (held) =>
+      held.map((each) =>
         each._id === source._id ? { ...each, content: head, text: head.text } : each,
       ),
-      ...(last ? [block] : []),
-    ]);
-    orders(store, page, (held) => within(held, source, source.parent, block._id, source._id));
+    );
+    placed(store, page, source.parent, source, [block]);
   };
 }
 
@@ -189,46 +193,19 @@ export function merged(page: Id<"pages">, from: string, to: string) {
     const id = block._id;
     const into = target._id;
     const content = joined(kept, taken);
+    const left: BlockRow[] = [];
+    for (const { args, value } of store.getAllQueries(api.pages.blocks))
+      if (args.id === page && args.parent === id && value !== undefined) left.push(...value.page);
+    left.sort((one, other) => (one.order < other.order ? -1 : 1));
+    const moved = left.map((child) => ({ ...child, parent: into }));
+    const gone = new Set([id, ...left.map((child) => child._id)]);
+    if (moved.length > 0) placed(store, page, into, block.parent === into ? block : "end", moved);
     rows(store, page, (held) =>
       held
-        .filter((each) => each._id !== id)
+        .filter((each) => each._id !== id && !(each.parent === id && gone.has(each._id)))
         .map((each) => (each._id === into ? { ...each, content, text: content.text } : each)),
     );
-    orders(store, page, (held) => {
-      const left = held.find((order) => order.parent === id)?.blocks ?? [];
-      const rest = held.filter((order) => order.parent !== id);
-      const own = rest.find((order) => order.parent === into);
-      const fresh = minted<"orders">(into);
-      const placed =
-        own === undefined && left.length > 0 && fresh !== undefined
-          ? [
-              ...rest,
-              {
-                _id: fresh,
-                _creationTime: 0,
-                space: block.space,
-                page,
-                parent: into,
-                blocks: [],
-              },
-            ]
-          : rest;
-      return placed.map((order) => {
-        if (order.parent === into) {
-          const at = order.blocks.indexOf(id);
-          return {
-            ...order,
-            blocks:
-              at >= 0
-                ? [...order.blocks.slice(0, at), ...left, ...order.blocks.slice(at + 1)]
-                : [...order.blocks, ...left],
-          };
-        }
-        return order.parent === block.parent
-          ? { ...order, blocks: order.blocks.filter((each: BlockId) => each !== id) }
-          : order;
-      });
-    });
+    if (moved.length > 0) nest(store, page, into);
   };
 }
 

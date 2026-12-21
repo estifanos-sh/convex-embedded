@@ -259,6 +259,7 @@ export class Drill {
         for (const page of pages.page) {
           const blocks = await this.client.query(api.pages.blocks, {
             id: page._id,
+            parent: null,
             paginationOpts: all,
           });
           shown.push(`${readable(page.title)} => ${blocks.page.map(textOf).join(" / ")}`);
@@ -337,7 +338,7 @@ export class Drill {
     const [own, other] = await Promise.all([this.#titled(mine), this.#titled(theirs)]);
     const block = await this.#first(own.page);
     await this.#first(other.page);
-    const args = { id: other.page, paginationOpts: HELD };
+    const args = { id: other.page, parent: null, paginationOpts: HELD };
     const counted = (blocks: FunctionReturnType<typeof api.pages.blocks> | undefined) =>
       blocks === undefined ? "none" : String((textOf(blocks.page[0]).match(/[a-z]/g) ?? []).length);
     let watched: {
@@ -495,7 +496,7 @@ export class Drill {
 
   /**
    * Holds the reads the page's editor holds (`pages:get`, whose `meta` row a write to its blocks
-   * reads, its outline and its blocks), once each has answered, so they answer from the store once
+   * reads, and its top level of blocks), once each has answered, so they answer from the store once
    * the deployment is cut (docs/spec/principles.yaml, Deterministic: a watch still loading when it
    * is cut loads until the deployment returns).
    */
@@ -510,15 +511,11 @@ export class Drill {
         new Promise<void>((resolve) => this.#hold(api.pages.get, { id: page }, () => resolve())),
       ),
       answered(
-        "pages:outline",
-        new Promise<void>((resolve) =>
-          this.#hold(api.pages.outline, { id: page }, () => resolve()),
-        ),
-      ),
-      answered(
         "pages:blocks",
         new Promise<void>((resolve) =>
-          this.#hold(api.pages.blocks, { id: page, paginationOpts: HELD }, () => resolve()),
+          this.#hold(api.pages.blocks, { id: page, parent: null, paginationOpts: HELD }, () =>
+            resolve(),
+          ),
         ),
       ),
     ]);
@@ -527,7 +524,7 @@ export class Drill {
   /** The page's first block, once it holds one, as its held read answers it. */
   #first(page: Id<"pages">) {
     return new Promise<FunctionReturnType<typeof api.pages.blocks>["page"][number]>((resolve) =>
-      this.#hold(api.pages.blocks, { id: page, paginationOpts: HELD }, (blocks) => {
+      this.#hold(api.pages.blocks, { id: page, parent: null, paginationOpts: HELD }, (blocks) => {
         const block = blocks.page[0];
         if (block !== undefined) resolve(block);
       }),
