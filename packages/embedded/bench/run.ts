@@ -708,7 +708,8 @@ const nearbyRace = async (): Promise<string[]> => {
 /**
  * The notes demo at enterprise scale on a private local backend (bench/scale.ts): each size axis
  * at N and at 10N, each operation's counted work a unit a `gate` line that is red where it grows
- * more than twofold.
+ * more than twofold. Bulk seeded, and the web demo's space at 1,000 and 10,000 pages, so a list
+ * held while its space grows meets the rate a team's import writes at.
  */
 const enterpriseRace = (prefix: string): Ran => {
   const axes = list(values.axes);
@@ -717,6 +718,9 @@ const enterpriseRace = (prefix: string): Ran => {
     join(workspace.package, "bench/scale/hook.ts"),
     join(workspace.package, "bench/scale.ts"),
     ...(axes === undefined ? [] : ["--axes", axes.join(",")]),
+    "--bulk",
+    "--web",
+    "1000,10000",
     "--out",
     relative(workspace.root, resolve(dirname(prefix), "scale")),
   ]);
