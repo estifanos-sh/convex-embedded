@@ -4348,5 +4348,27 @@
     "entropy": 3,
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "durable's tab draw, seed 3: the same resend loop as seed 47 from a space's root: device 0, its keys unloaded once the keychain refused its slot, re-sent the sender record its append's error answered, so each refusal re-armed the next send (crates/kernel/src/sealer/unsent.rs, answered); red on main 4ef2da2b, holds with rift/seed-47"
+  },
+  {
+    "side": "planted",
+    "class": "act | the world never quieted in # rounds",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 1,
+        "sealed": true
+      },
+      {
+        "op": "unslot",
+        "at": 1
+      },
+      {
+        "op": "signout",
+        "at": 0
+      }
+    ],
+    "entropy": 19,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "b416 seeds 19 and 82: seed 47's resend loop reached from an invite's append and a co-member's sign-out (crates/kernel/src/sealer/unsent.rs, answered); red on main 4ef2da2b, holds with rift/seed-47"
   }
 ]
