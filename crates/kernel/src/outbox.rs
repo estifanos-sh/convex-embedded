@@ -85,6 +85,19 @@ enum Tracked {
     Reparked(String),
 }
 
+/// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Landed
+enum Gate {
+    Waits(BTreeMap<Option<Client>, Writer<'static>>),
+    /// docs/spec/storage/close.md, Drained
+    Drained,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self::Waits(BTreeMap::new())
+    }
+}
+
 /// docs/spec/storage/durability.md, Marker
 enum Hold {
     Free(Queued),
@@ -114,8 +127,7 @@ impl Default for Hold {
 pub struct Outbox {
     released: Writer<'static>,
     hold: Hold,
-    /// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Landed
-    waiting: BTreeMap<Option<Client>, Writer<'static>>,
+    gate: Gate,
     /// docs/spec/runtime/kernel.yaml, Found
     found: BTreeMap<u32, (CallId, CoreAnswer)>,
     /// docs/spec/runtime/kernel.yaml, Released
@@ -150,8 +162,6 @@ pub struct Outbox {
     settling: BTreeMap<Option<Client>, Vec<CallId>>,
     joined: BTreeMap<CallId, Vec<(u32, CallRequest)>>,
     unjoined: Vec<(u32, CallRequest)>,
-    /// docs/spec/runtime/kernel.yaml, Released
-    over: bool,
     /// docs/spec/fields/sealed.yaml, Delivered
     pub(crate) sealer: Sealer,
     /// docs/spec/sync/status.yaml, Observed
@@ -192,22 +202,23 @@ impl Outbox {
             CoreEffect::Settle { call, .. } => Some(CallId::Made(*call)),
             _ => None,
         };
-        if self.over {
+        if let Gate::Waits(waiting) = &mut self.gate {
+            let waits = match client {
+                Some(client) => {
+                    answers
+                        || waiting.contains_key(&Some(client))
+                        || !self.stamps.contains_key(&client)
+                }
+                None => !waiting.is_empty(),
+            };
+            if waits {
+                self.settling.entry(client).or_default().extend(settles);
+                sized(effect, waiting.entry(client).or_default());
+                return;
+            }
+        } else {
             self.settled.extend(settles);
             sized(effect, &mut self.released);
-            return;
-        }
-        let waits = match client {
-            Some(client) => {
-                answers
-                    || self.waiting.contains_key(&Some(client))
-                    || !self.stamps.contains_key(&client)
-            }
-            None => !self.waiting.is_empty(),
-        };
-        if waits {
-            self.settling.entry(client).or_default().extend(settles);
-            sized(effect, self.waiting.entry(client).or_default());
             return;
         }
         if let Some(at) = client.and_then(|client| self.stamps.get(&client).copied()) {
@@ -256,12 +267,14 @@ impl Outbox {
 
     /// docs/spec/runtime/kernel.yaml, Released, Broken; docs/spec/queries/watches.yaml, Landed
     pub(crate) fn flush(&mut self, step: &storage::Step<'_>) -> Result<(), storage::StorageError> {
-        if self.waiting.is_empty() {
+        let Gate::Waits(waiting) = &self.gate else {
+            return Ok(());
+        };
+        if waiting.is_empty() {
             return Ok(());
         }
         let landed = step.fields().landed()?;
-        let leaving: Vec<Client> = self
-            .waiting
+        let leaving: Vec<Client> = waiting
             .keys()
             .filter_map(|client| *client)
             .filter(|client| !self.owing.contains_key(client))
@@ -270,7 +283,9 @@ impl Outbox {
             self.stamps.insert(client, landed);
             self.leave(Some(client), Some(landed));
         }
-        if self.waiting.keys().all(Option::is_none) {
+        if let Gate::Waits(waiting) = &self.gate
+            && waiting.keys().all(Option::is_none)
+        {
             self.leave(None, None);
         }
         Ok(())
@@ -278,9 +293,16 @@ impl Outbox {
 
     /// docs/spec/runtime/kernel.yaml, Released
     fn leave(&mut self, client: Option<Client>, landed: Option<u64>) {
-        let Some(waiting) = self.waiting.remove(&client) else {
+        let Gate::Waits(waiting) = &mut self.gate else {
             return;
         };
+        if let Some(waiting) = waiting.remove(&client) {
+            self.drain(client, waiting, landed);
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Released
+    fn drain(&mut self, client: Option<Client>, waiting: Writer<'static>, landed: Option<u64>) {
         if let Some(landed) = landed {
             self.lead(landed);
         }
@@ -773,7 +795,9 @@ impl Outbox {
                 Some(answer) => {
                     self.found.insert(watch, (call, answer));
                     let client = self.callers.get(&call).copied();
-                    self.waiting.entry(client).or_default();
+                    if let Gate::Waits(waiting) = &mut self.gate {
+                        waiting.entry(client).or_default();
+                    }
                 }
                 None => {
                     self.found.remove(&watch);
@@ -1010,10 +1034,10 @@ impl Outbox {
 
     /// docs/spec/runtime/kernel.yaml, Released; docs/spec/storage/close.md, Drained
     pub(crate) fn end(&mut self, (store, broken): (&EmbeddedStore, &mut Broken)) {
-        self.over = true;
-        let waiting: Vec<Option<Client>> = self.waiting.keys().copied().collect();
-        for client in waiting {
-            self.leave(client, None);
+        if let Gate::Waits(waiting) = std::mem::replace(&mut self.gate, Gate::Drained) {
+            for (client, waiting) in waiting {
+                self.drain(client, waiting, None);
+            }
         }
         self.owed.clear();
         self.oldest.clear();
