@@ -1179,17 +1179,26 @@ impl Keys {
         let Some(held) = self.audiences.get(name) else {
             return false;
         };
-        fits(log, &held.ring)
-            || std::iter::successors(held.audience.prior.as_deref(), |prior| {
-                prior.prior.as_deref()
-            })
-            .any(|prior| {
-                prior
-                    .ring
-                    .log
-                    .as_ref()
-                    .is_some_and(|log| fits(log, &prior.ring))
-            })
+        if fits(log, &held.ring) {
+            return true;
+        }
+        // docs/spec/sync/keys.yaml, Trusted, Succeeded
+        let mut successor = log;
+        let mut prior = held.audience.prior.as_deref();
+        while let Some(held) = prior {
+            let Some(log) = held.ring.log.as_ref() else {
+                return false;
+            };
+            if successor.removed(account).is_some() {
+                return false;
+            }
+            if fits(log, &held.ring) {
+                return true;
+            }
+            successor = log;
+            prior = held.prior.as_deref();
+        }
+        false
     }
 
     /// docs/spec/sync/keys.yaml, Invited

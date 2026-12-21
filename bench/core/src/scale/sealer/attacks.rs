@@ -58,6 +58,9 @@ struct Attacked {
     /// docs/spec/sync/keys.yaml, Trusted, Succeeded: sealed to the successor of a room its link
     /// pinned, whose `Succeeds` the held prior witnessed.
     succeeded: u64,
+    /// docs/spec/sync/keys.yaml, Trusted, Succeeded: sealed to that successor once its inviter
+    /// removed the joiner there and added it back.
+    readded: u64,
     fabricated: u64,
     forged: u64,
     forked: u64,
@@ -82,6 +85,7 @@ impl Attacked {
             + self.dropped
             + self.named
             + self.unremoved
+            + self.readded
             + self.fabricated
             + self.forged
             + self.forked
@@ -772,18 +776,25 @@ fn carried(
     joined(entropy, joiner, &pin, &mut paid)?;
     let mut device = Sealing::load(&joiner.seed, "alice", paid)?;
     attacked.paid = u64::from(sealed(&mut device, row).is_some());
-    let mut succeeding = copied(held);
-    succeeding.links.clone_from(&held.links);
-    succeeding.pins.clone_from(&held.pins);
-    succeed(
-        entropy,
-        row,
-        (inviter, joiner),
-        (phish, members),
-        &mut succeeding,
-    )?;
-    let mut device = Sealing::load(&joiner.seed, "alice", succeeding)?;
-    attacked.succeeded = u64::from(sealed(&mut device, row).is_some());
+    for readd in [false, true] {
+        let mut succeeding = copied(held);
+        succeeding.links.clone_from(&held.links);
+        succeeding.pins.clone_from(&held.pins);
+        succeed(
+            entropy,
+            (row, readd),
+            (inviter, joiner),
+            (phish, members),
+            &mut succeeding,
+        )?;
+        let mut device = Sealing::load(&joiner.seed, "alice", succeeding)?;
+        let sealed = u64::from(sealed(&mut device, row).is_some());
+        if readd {
+            attacked.readded = sealed;
+        } else {
+            attacked.succeeded = sealed;
+        }
+    }
     Ok(())
 }
 
@@ -983,10 +994,11 @@ fn phished(
 }
 
 /// A successor `inviter` roots for `row`, its `Succeeds` naming the whole of `prior`, `joiner`
-/// added among `members` with its wrap (docs/spec/sync/keys.yaml, Succeeded).
+/// added among `members` with its wrap, and with `readd` then removed and added again by
+/// `inviter` (docs/spec/sync/keys.yaml, Succeeded, Trusted).
 fn succeed(
     entropy: &mut Entropy,
-    row: &str,
+    (row, readd): (&str, bool),
     (inviter, joiner): (&Account, &Account),
     (prior, members): (&[Entry], &[&Account]),
     held: &mut KeyringsHeld,
@@ -1010,7 +1022,41 @@ fn succeed(
         .ok_or("an audience with no root")?
         .digest()
         .map_err(fail)?;
-    appended(root, &[], theirs, held)?;
+    let mut readded: Vec<Entry> = Vec::new();
+    if readd {
+        let member = Member {
+            kind: Kind::Account,
+            key: joiner.root().map_err(fail)?,
+        };
+        let ops = [
+            Op::Remove {
+                member: member.clone(),
+            },
+            Op::Add {
+                member,
+                recipient: Some(joiner.public),
+                via: Vec::new(),
+                public: None,
+            },
+        ];
+        let mut tip = log
+            .last()
+            .ok_or("an audience with no key")?
+            .digest()
+            .map_err(fail)?;
+        for op in ops {
+            let entry = Entry::signed(
+                &inviter.device,
+                tip,
+                Some(inviter.anchor().map_err(fail)?),
+                op,
+            )
+            .map_err(fail)?;
+            tip = entry.digest().map_err(fail)?;
+            readded.push(entry);
+        }
+    }
+    appended(root, &readded, theirs, held)?;
     wrapped(entropy, joiner, (root, &key), held)
 }
 
@@ -1331,7 +1377,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     ));
     for (label, at) in [("n", &sizes.0), ("10n", &sizes.1)] {
         lines.push(format!(
-            "sealer: attacks at {label}: sealed under a forged root by its creator {}; an invitee of an account it never added sealed on the directory's answer for its inviter alone {}, again after a reopen {}, though it pinned another root for its inviter's user {}; a trusted invitation sealed {}; sealed other than under the newest ordered generation with a removal owed {}, unanswered {}, errored {}, answered an inflated head {}; signing stuck after a read {}; sealed under the re-key once verified {}; signed on an unverified entry {}; Add of a deleted row {}, of an account added and removed since {}; sealed under an unverified ordinal {}; sender record dropped on an error {}; Named taken {}; roots of the removed user removed {}; sealed other than under the newest ordered generation by another device holding the membership delete before the Remove {}, under the re-key once a read gave it {}; under a phished link alone sealed {}, after a reopen once its `Joined` paid it {}, on its successor {}, signed an Add {}, a Remove {}; under a link to an Invite its log admitted it by none, sealed {}; to another row's log re-appending that Invite, sealed {}; to a keyed log admitting it by an Add, sealed {}; to a root its user's direct pin superseded, sealed {}",
+            "sealer: attacks at {label}: sealed under a forged root by its creator {}; an invitee of an account it never added sealed on the directory's answer for its inviter alone {}, again after a reopen {}, though it pinned another root for its inviter's user {}; a trusted invitation sealed {}; sealed other than under the newest ordered generation with a removal owed {}, unanswered {}, errored {}, answered an inflated head {}; signing stuck after a read {}; sealed under the re-key once verified {}; signed on an unverified entry {}; Add of a deleted row {}, of an account added and removed since {}; sealed under an unverified ordinal {}; sender record dropped on an error {}; Named taken {}; roots of the removed user removed {}; sealed other than under the newest ordered generation by another device holding the membership delete before the Remove {}, under the re-key once a read gave it {}; under a phished link alone sealed {}, after a reopen once its `Joined` paid it {}, on its successor {}, signed an Add {}, a Remove {}; on its successor once its inviter removed and re-added it there, sealed {}; under a link to an Invite its log admitted it by none, sealed {}; to another row's log re-appending that Invite, sealed {}; to a keyed log admitting it by an Add, sealed {}; to a root its user's direct pin superseded, sealed {}",
             at.forged_creator,
             at.invited,
             at.reinvited,
@@ -1357,6 +1403,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             at.succeeded,
             at.vouched_add,
             at.vouched_remove,
+            at.readded,
             at.fabricated,
             at.forged,
             at.forked,

@@ -88,7 +88,7 @@ Trusted:
     so an `Add` in its place counts no link; a keyless audience, whose admissions name no invite,
     for an account that inviter admitted there; a re-appended `Invite` (Reappended) counts
     nowhere, and a successor whose `Succeeds` the log this device holds and verified witnessed
-    (Succeeded) carries that log's link pins, so a log the deployment serves in its place for the
+    (Succeeded) carries that log's link pins of an account until a `Remove` of that account in it, so a log the deployment serves in its place for the
     same row holds no `Invite` it counts in. From the join's filing (Invited) the unlocking device
     makes the pin durable as its own account's `Joined{nonce, sealed}`: the audience's root, the
     `Invite` entry's digest and the inviter's root, sealed AES-256-GCM-SIV under the account's
