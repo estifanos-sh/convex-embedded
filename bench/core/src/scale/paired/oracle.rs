@@ -4319,6 +4319,23 @@ impl Rooms {
                     self.admissions[at] = Admission::Unadmitted;
                 }
                 peer.driven.drive(Vec::new())?;
+                // A corrupt end keeps only what the outbox holds: a block its views listed from a
+                // peer alone, which the deployment does not hold yet, leaves with the store
+                // (docs/spec/storage/end.md, Corrupt).
+                if matches!(act, Act::Corrupt { .. }) {
+                    let held: BTreeSet<String> = self
+                        .world
+                        .socket
+                        .rows("blocks")?
+                        .iter()
+                        .filter_map(|row| row["key"].as_str().map(str::to_owned))
+                        .collect();
+                    for made in &mut self.pages {
+                        if let Some(Some(view)) = made.views.get_mut(at) {
+                            view.listed.retain(|key| held.contains(key));
+                        }
+                    }
+                }
                 // A store ended for good: its host reports the runtime failed and the app
                 // relaunches (docs/spec/runtime/calls.yaml, Ended; docs/spec/storage/end.md, Corrupt).
                 if peer.driven.ended {
