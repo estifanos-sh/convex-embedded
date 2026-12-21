@@ -137,6 +137,21 @@ pub(super) struct Authored {
     pub(super) rendered: Vec<(FieldPlace, Value)>,
 }
 
+impl Authored {
+    /// docs/spec/storage/outbox.md, Claim, Reconcile
+    pub(super) const fn claimed(counter: u64) -> Self {
+        Self {
+            counter,
+            clock: 1,
+            minted: 0,
+            fields: Vec::new(),
+            named: Vec::new(),
+            shown: Vec::new(),
+            rendered: Vec::new(),
+        }
+    }
+}
+
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -4506,7 +4521,7 @@ impl Txn<'_> {
         })
     }
 
-    fn fields_queued(&self) -> Result<Vec<String>, StorageError> {
+    pub(super) fn fields_queued(&self) -> Result<Vec<String>, StorageError> {
         let identity = self.fields_identity();
         Ok(self
             .driver

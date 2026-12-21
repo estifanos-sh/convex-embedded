@@ -764,6 +764,8 @@ pub(crate) struct PushCall<'a> {
     pub asked: Option<Vec<Json<'a>>>,
     /// docs/spec/sync/push.yaml, Batch
     pub record: Option<Json<'a>>,
+    /// docs/spec/mutations/admission.yaml, Resend; docs/spec/sync/reclaim.yaml, Fresh
+    pub replayed: bool,
     /// docs/spec/fields/log.yaml, Hold
     pub waited: Option<(u64, u64)>,
 }
@@ -793,6 +795,9 @@ impl<'a> PushCall<'a> {
         }
         if let Some(record) = self.record {
             request.push(("record", record));
+            if self.replayed {
+                request.push(("replayed", Json::Owned(Value::Boolean(true))));
+            }
         }
         request.push(("replicaId", Json::Text(self.replica.as_str())));
         if self.root != self.replica {

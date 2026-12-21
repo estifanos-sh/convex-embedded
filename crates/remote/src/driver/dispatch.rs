@@ -1547,6 +1547,10 @@ impl PushLane {
         Ok(true)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one call's parts, measured and then sent in the order the wire carries them"
+    )]
     pub(crate) fn dispatch(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         if self.call.is_some() || self.unbound || session.refused() || self.waits().is_some() {
@@ -1590,6 +1594,7 @@ impl PushLane {
             held: Some(&bound),
             asked: Some(Vec::new()),
             record: Some(Json::Raw("")),
+            replayed: retired,
             waited,
         }
         .measure();
@@ -1633,6 +1638,7 @@ impl PushLane {
             held: member.as_ref(),
             asked: (!asked.is_empty()).then(|| asked.iter().map(Ready::entry).collect()),
             record: record.as_ref().map(Ready::entry),
+            replayed: retired,
             waited: self.waited(first.map(|ready| ready.envelope.counter)),
         }
         .args();

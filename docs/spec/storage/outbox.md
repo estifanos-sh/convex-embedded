@@ -798,7 +798,10 @@ placed against the complete queue.
 ## Replay
 
 A call whose commit a corrupt end lost answers as its replay settles (storage/end.md, Watches). A
-replayed call reads its ids through every rename; each row it inserted gets a newly minted id,
+replayed call reads its ids through every rename; each row it inserted keeps its id where the call
+goes under its claim (Reconcile), for that id is the claimed record's own, under the prefix its root
+owns (mutations/admission.yaml, Bound), so a peer that holds the row over a room holds the one the
+deployment files; under the store's current writer it gets a newly minted id,
 recorded as a rename, which the store keeps as the earlier id reaching it (storage/ids.md, Renamed), and each hosted row an image names takes the id this store gives it, the one a disclosing page binds.
 
 ## Validator

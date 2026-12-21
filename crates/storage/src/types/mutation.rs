@@ -117,6 +117,15 @@ pub struct CommitPush {
     pub(crate) sealed: Vec<SealedImage>,
     /// docs/spec/storage/outbox.md, Parked
     pub(crate) parked: bool,
+    /// docs/spec/storage/outbox.md, Claim, Reconcile
+    pub(crate) under: Under,
+}
+
+/// docs/spec/storage/outbox.md, Claim, Reconcile
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Under {
+    Current,
+    Claimed(crate::outbox::Claim),
 }
 
 #[derive(Debug, Clone, PartialEq)]

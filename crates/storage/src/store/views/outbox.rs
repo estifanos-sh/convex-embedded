@@ -15,7 +15,7 @@ use crate::store::{
     CommitMutation, CommitOptions, CommitSource, DocWrite, FileMetadata, IdMap, IdMappingContent,
     ORIGIN_FLAGS_NONE, StorageError, Txn, WriteBatch,
 };
-use crate::types::{CommitChanges, CommitPush, Forwarded, OriginKind, TablePlacement};
+use crate::types::{CommitChanges, CommitPush, Forwarded, OriginKind, TablePlacement, Under};
 use value::Value;
 
 scoped! {
@@ -354,9 +354,23 @@ impl Outbox<'_> {
                         "a replay mints one id for each row its call inserts".to_owned(),
                     ));
                 }
+                // docs/spec/storage/outbox.md, Claim, Reconcile
+                let claim = match &call.outcome {
+                    Outcome::Run(claim) | Outcome::Answered(_, claim) => Some(*claim),
+                    Outcome::Forwarded(_) | Outcome::Parked(_) | Outcome::Gated(_) => None,
+                };
+                let under = match claim {
+                    Some(claim) if txn.replica_claims(&claim)? => Under::Claimed(claim),
+                    _ => Under::Current,
+                };
                 let (mut inserts, mut minted) = (Vec::new(), Vec::new());
                 for ((table, recorded), fresh) in call.inserts.into_iter().zip(replayed.inserts) {
-                    if txn.store().replicated_def(&table).is_ok() {
+                    if txn.store().replicated_def(&table).is_err() {
+                        continue;
+                    }
+                    if matches!(under, Under::Claimed(_)) {
+                        inserts.push((table, recorded));
+                    } else {
                         inserts.push((table, fresh.clone()));
                         minted.push((recorded, fresh));
                     }
@@ -440,13 +454,31 @@ impl Outbox<'_> {
                         written,
                         sealed: Vec::new(),
                         parked: false,
+                        under,
                     }),
                     changes: CommitChanges::Omit,
                     kept: crate::types::CommitKept::Carried,
                     commit_ts: false,
                     mutation_result_commit_ts: false,
                 };
-                txn.commit_batch(&mut batch, options)?;
+                let committed = txn.commit_batch(&mut batch, options)?;
+                match (under, claim) {
+                    (Under::Claimed(claim), _) => {
+                        txn.replica_replayed(&claim, committed.commit_seq)?;
+                    }
+                    (Under::Current, Some(_)) => {
+                        let replica = txn.replica_record()?;
+                        if let Some(push) = txn.queued_push_held(&replayed.id)? {
+                            let claim = crate::outbox::Claim {
+                                root: replica.root,
+                                writer: replica.writer_of(committed.commit_seq),
+                                counter: push.counter,
+                            };
+                            txn.outbox_reclaimed(&replayed.id, claim)?;
+                        }
+                    }
+                    (Under::Current, None) => {}
+                }
                 Ok(Some(recorded))
             })?;
             #[cfg(feature = "counters")]

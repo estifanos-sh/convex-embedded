@@ -128,6 +128,45 @@ impl Txn<'_> {
         )
     }
 
+    /// docs/spec/storage/outbox.md, Claim
+    pub(in super::super) fn outbox_reclaimed(
+        &self,
+        id: &str,
+        claim: crate::outbox::Claim,
+    ) -> Result<(), StorageError> {
+        let Some(call) = self.driver.outbox_read(&mut |outbox| outbox.read(id))? else {
+            return Ok(());
+        };
+        let outcome = match call.outcome {
+            crate::outbox::Outcome::Run(_) => crate::outbox::Outcome::Run(claim),
+            crate::outbox::Outcome::Answered(receipt, _) => {
+                crate::outbox::Outcome::Answered(receipt, claim)
+            }
+            crate::outbox::Outcome::Forwarded(_)
+            | crate::outbox::Outcome::Parked(_)
+            | crate::outbox::Outcome::Gated(_) => return Ok(()),
+        };
+        let inserts: Vec<(&str, &str)> = call
+            .inserts
+            .iter()
+            .map(|(table, row)| (table.as_str(), row.as_str()))
+            .collect();
+        let images: Vec<std::borrow::Cow<'_, Image>> =
+            call.images.iter().map(std::borrow::Cow::Borrowed).collect();
+        self.driver
+            .outbox_stage(crate::outbox::Frame::Settled(id.to_owned()))?;
+        self.driver.outbox_stage(crate::outbox::Frame::patched(
+            id.to_owned(),
+            self.identity_key.read().as_ref().to_owned(),
+            &call.path,
+            &call.args,
+            &inserts,
+            &images,
+            &[],
+            &outcome,
+        ))
+    }
+
     /// docs/spec/storage/outbox.md, Call, Coded
     pub(in super::super) fn carried(
         &self,

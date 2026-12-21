@@ -253,6 +253,17 @@ impl Txn<'_> {
             self.write_replica_for_identity(&identity_key, &replica)?;
             let fresh = Writer::replica(&Hex::encode(&id));
             self.fields_rotate(fresh)?;
+            // docs/spec/storage/outbox.md, Claim
+            for queued in self.fields_queued()? {
+                if let Some(push) = self.queued_push_held(&queued)? {
+                    let claim = crate::outbox::Claim {
+                        root: replica.root,
+                        writer: id,
+                        counter: push.counter,
+                    };
+                    self.outbox_reclaimed(&queued, claim)?;
+                }
+            }
             #[cfg(feature = "counters")]
             if crate::UNTAKEN.swap(false, std::sync::atomic::Ordering::Relaxed) {
                 return Ok(super::held::Retaken::default());
@@ -266,6 +277,54 @@ impl Txn<'_> {
             unkeyed: released.unkeyed,
             written: released.written,
         })
+    }
+
+    /// docs/spec/storage/outbox.md, Reconcile; docs/spec/sync/reclaim.yaml, Fresh
+    pub(super) fn replica_claims(
+        &self,
+        claim: &crate::outbox::Claim,
+    ) -> Result<bool, StorageError> {
+        let identity = self.identity_key.read();
+        let mut replica = self.ensure_replica_for_identity(&identity, false)?;
+        if claim.writer == replica.id {
+            return Ok(false);
+        }
+        if replica.root == claim.root {
+            return Ok(true);
+        }
+        if !replica.retired.is_empty()
+            || replica.root != replica.id
+            || self.fields_replica()?.next > 0
+        {
+            return Ok(false);
+        }
+        replica.root = claim.root;
+        self.write_replica_for_identity(&identity, &replica)?;
+        Ok(true)
+    }
+
+    /// docs/spec/storage/outbox.md, Reconcile; docs/spec/sync/reclaim.yaml, Fresh
+    pub(super) fn replica_replayed(
+        &self,
+        claim: &crate::outbox::Claim,
+        commit_seq: i64,
+    ) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        let mut replica = self.ensure_replica_for_identity(&identity, false)?;
+        match replica.retired.last_mut() {
+            Some(last) if last.id == claim.writer => last.through = commit_seq,
+            _ => {
+                let fields = self.fields_replica()?;
+                replica.retired.push(Retired {
+                    id: claim.writer,
+                    through: commit_seq,
+                    sealed: false,
+                    draw: fields.draw,
+                    from: fields.base - fields.drawn,
+                });
+            }
+        }
+        self.write_replica_for_identity(&identity, &replica)
     }
 
     /// docs/spec/sync/reclaim.yaml, Rotate

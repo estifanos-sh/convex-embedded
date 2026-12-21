@@ -165,6 +165,7 @@ impl Carries {
             held: None,
             asked: None,
             record,
+            replayed: false,
             waited: None,
         };
         let bound = session.store.step(Partition, |store| {
