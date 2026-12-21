@@ -61,7 +61,16 @@ export class Opens {
 
   /** {@link Opened} */
   filled(value: unknown): void {
-    if (this.reads(value) !== undefined) throw Opens.#unheld();
+    const stack = [value];
+    while (stack.length > 0) {
+      const next = stack.pop();
+      if (this.reads(next) !== undefined) throw Opens.#unheld();
+      if (Array.isArray(next)) {
+        const items: readonly unknown[] = next;
+        stack.push(...items);
+      } else if (typeof next === "object" && next !== null && !(next instanceof ArrayBuffer))
+        stack.push(...Object.values(next));
+    }
   }
 
   static #unheld(this: void): Error {
