@@ -58,7 +58,12 @@ import type {
   Rendered,
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
-import type { Accessors, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
+import type {
+  Absent,
+  Accessors,
+  Capability,
+  Returned,
+} from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
@@ -1355,7 +1360,7 @@ export class Capture implements HostedWriter {
     return this.installation.indexes.get(table)?.get(index) ?? [];
   }
 
-  /** {@link Snapshot} */
+  /** {@link Snapshot}, {@link Absent} */
   async #projected(
     table: string,
     values: GenericDocument[],
@@ -1418,7 +1423,10 @@ export class Capture implements HostedWriter {
         table,
         rowId,
         fields,
-        mergeFields: mergeFields.filter((field) => Veiled.decode(fields[field]) === undefined),
+        mergeFields: mergeFields.filter(
+          (field) =>
+            fieldValue(fields, field) !== undefined && Veiled.decode(fields[field]) === undefined,
+        ),
       };
       const versions = embedded.shown;
       if (versions !== undefined) captured.embedded = versions;

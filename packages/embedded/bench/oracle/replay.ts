@@ -1058,12 +1058,11 @@ export class Replay {
     }
   }
 
-  /** docs/spec/fields/disclosure.yaml, Capability: a page of `listed` discloses a row's held
-   * fields under `{cap, upTo}`, the started `body` and the absent `t1` alike. A follow under that
-   * capability answers `body` and `t1` unstarted while nothing past `upTo` moved them; once a
-   * `jot` changed `body` and added `t1` after the page ran, it answers neither field's state, as
-   * a device whose access ended reads nothing past its last page, and a fresh page's capability
-   * reads them. */
+  /** docs/spec/fields/disclosure.yaml, Capability, Absent: a page of `listed` discloses a row's
+   * started `body` under `{cap, upTo}` and its absent `t1` under none. A follow under that
+   * capability answers `body` while nothing past `upTo` moved it; once a `jot` changed `body` and
+   * added `t1` after the page ran, it answers no state of `body`, as a device whose access ended
+   * reads nothing past its last page, and only a fresh page discloses `t1` and reads them both. */
   async disclosed(): Promise<Failure | undefined> {
     return await this.#quiet(async () => {
       try {
@@ -1131,19 +1130,21 @@ export class Replay {
             return valueText(valueField(field ?? null, "kind"));
           };
           const first = await disclose();
-          const before = [await follow(first, "body"), await follow(first, "t1")];
-          if (before[0] !== "started" || before[1] !== "unstarted")
+          if (first.has("t1"))
+            this.#fail("read", "a page handed a capability for t1, absent at its snapshot");
+          const before = await follow(first, "body");
+          if (before !== "started")
             this.#fail(
               "read",
-              `a follow under the page's capability answered body ${before[0]} and t1 ${before[1]} with nothing past its snapshot`,
+              `a follow under the page's capability answered body ${before} with nothing past its snapshot`,
             );
           await this.#push([await this.#jot(key, ["body", "t1"], "late")]);
           await this.#settle();
-          const after = [await follow(first, "body"), await follow(first, "t1")];
-          if (after.some((kind) => kind !== "renew"))
+          const after = await follow(first, "body");
+          if (after !== "renew")
             this.#fail(
               "read",
-              `a follow under the capability a page disclosed at its snapshot answered body ${after[0]} and t1 ${after[1]}, after body changed and t1 was added past that snapshot`,
+              `a follow under the capability a page disclosed at its snapshot answered body ${after}, after body changed past that snapshot`,
             );
           const fresh = await disclose();
           const renewed = [await follow(fresh, "body"), await follow(fresh, "t1")];
