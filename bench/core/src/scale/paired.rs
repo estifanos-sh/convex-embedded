@@ -126,6 +126,8 @@ struct Peer {
     listens: u32,
     /// The `listen`s still to fail, as a host whose socket does not bind.
     unbound: u32,
+    /// The device-slot reads still to fail, as a keychain read before the first unlock.
+    unslotted: u32,
     key: Option<[u8; 32]>,
     shares: Vec<String>,
     state: String,
@@ -169,6 +171,7 @@ impl Peer {
             endpoint: false,
             listens: 0,
             unbound: 0,
+            unslotted: 0,
             key: None,
             shares: Vec::new(),
             state: String::new(),
@@ -188,6 +191,18 @@ impl Peer {
     /// found without its marker, or whose marker counts more than its store, is emptied first
     /// (docs/spec/storage/durability.md, Marker).
     fn slotted(&mut self, op: u32, name: &str, count: Option<u32>) -> CoreInput<'static> {
+        if self.unslotted > 0 {
+            self.unslotted -= 1;
+            return CoreInput::Slotted {
+                op,
+                secret: None,
+                failure: Some(binding::HostFailure {
+                    kind: binding::HostFailureKind::Refused,
+                    message: "the keychain is locked until the device's first unlock".to_owned(),
+                }),
+                marker: true,
+            };
+        }
         if let Some(count) = count
             && self.slots.contains_key(name)
             && self.markers.get(name).is_none_or(|marked| *marked > count)
@@ -578,6 +593,18 @@ impl World {
                     synced,
                     count,
                 } => {
+                    // A slot holding a seed is never written again (docs/spec/runtime/swift.yaml,
+                    // Keychain; browser.yaml; node.yaml).
+                    if peer.slots.contains_key(&name) {
+                        inputs.push(CoreInput::Filled {
+                            op,
+                            failure: Some(binding::HostFailure {
+                                kind: binding::HostFailureKind::Refused,
+                                message: "the slot holds a seed already".to_owned(),
+                            }),
+                        });
+                        continue;
+                    }
                     if !synced {
                         peer.key = seal::Seed::take(secret.clone()).map(|seed| seed.key());
                     }

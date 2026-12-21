@@ -1823,5 +1823,24 @@
     ],
     "owner": "oracle (T-01a29263-1ba9)",
     "cause": "b81a9069: a token the deployment refused is fetched again forced, never handed back unforced from the provider's cache, so the session renews it and the device's spaces answer as its account (crates/remote/src/driver/session.rs, Auth::Stale; docs/spec/sync/auth/switch.yaml, Refreshed, Stale)"
+  },
+  {
+    "side": "planted",
+    "class": "settled | device # pages:create never settled once the world is quiet",
+    "steps": [
+      {
+        "op": "unslot",
+        "at": 0
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+    "cause": "a slot read the host refused is the slot's answer, so a mutation waiting on the device slot settles refused rather than waiting for a read the core asks again only at its next open (docs/spec/runtime/kernel.yaml, Slotted, Loaded)"
   }
 ]

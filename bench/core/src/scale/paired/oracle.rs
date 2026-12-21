@@ -396,6 +396,12 @@ pub(super) enum Act {
     Signout {
         at: usize,
     },
+    /// Device `at`'s app relaunched in the background before the device's first unlock, its
+    /// keychain refusing the device-slot read: the core asks the slot again only at its next open
+    /// (docs/spec/runtime/kernel.yaml, Slotted).
+    Unslot {
+        at: usize,
+    },
     /// `page` pinned or unpinned from its open view (`local/pins:toggle`): a row of a local table,
     /// which only device `at`'s store holds (docs/spec/runtime/local.yaml, Device).
     Pin {
@@ -423,7 +429,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 59;
+    pub(super) const KINDS: usize = 60;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -487,6 +493,7 @@ impl Act {
             Self::Pin { .. } => 56,
             Self::Expire { .. } => 57,
             Self::Signout { .. } => 58,
+            Self::Unslot { .. } => 59,
         }
     }
 }
@@ -640,6 +647,16 @@ enum Lock {
     New,
 }
 
+/// Whether a device's host answered the core's last read of its device slot
+/// (docs/spec/runtime/kernel.yaml, Slotted).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keychain {
+    Read,
+    /// Refused ([`Act::Unslot`]): the core holds no device key and asks the slot again only at
+    /// its next open.
+    Refused,
+}
+
 /// Whether a device's host keeps replication started ([`Act::Stop`], [`Act::Start`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Replication {
@@ -680,6 +697,10 @@ enum Refused {
 
 const UNHELD: &[Refused] = &[Refused::Code("EMBEDDED_UNHELD")];
 const THROWN: &[Refused] = &[Refused::Thrown];
+const UNSLOTTED: &[Refused] = &[
+    Refused::Code("EMBEDDED_UNHELD"),
+    Refused::Code("EMBEDDED_STORAGE"),
+];
 /// A stop judges a waiting mutation again: unheld, or a call only the deployment, no longer
 /// configured, answers.
 const STOPPED: &[Refused] = &[
@@ -791,6 +812,7 @@ pub(super) struct Rooms {
     backed: [bool; DEVICES],
     /// Whether each device's keys load, or it is a device its account's log does not name.
     locks: [Lock; DEVICES],
+    keychains: [Keychain; DEVICES],
     /// Whether each device's host keeps replication started.
     replication: [Replication; DEVICES],
     /// Each comment [`Act::React`] reacted to, by the deployment's id: the count the deployment
@@ -909,6 +931,7 @@ impl Rooms {
             plain,
             backed: [false; DEVICES],
             locks: std::array::from_fn(|at| if at == SECOND { Lock::New } else { Lock::Open }),
+            keychains: [Keychain::Read; DEVICES],
             replication: [Replication::Started; DEVICES],
             reacted: std::collections::BTreeMap::new(),
             visited: std::collections::BTreeMap::new(),
@@ -1262,6 +1285,18 @@ impl Rooms {
             _ if written.is_some() && !self.own(at) => Expect::Refuses {
                 codes: UNHELD,
                 rule: "docs/spec/sync/keys.yaml, Unlocked",
+            },
+            // A device whose host refused its slot holds no key to write with until it opens
+            // again; the refusal names the keys or the slot's own failure.
+            Then::Space | Then::Left if self.keychains[at] == Keychain::Refused => {
+                Expect::Refuses {
+                    codes: UNSLOTTED,
+                    rule: "docs/spec/runtime/kernel.yaml, Slotted",
+                }
+            }
+            _ if written.is_some() && self.keychains[at] == Keychain::Refused => Expect::Refuses {
+                codes: UNSLOTTED,
+                rule: "docs/spec/runtime/kernel.yaml, Slotted",
             },
             // A locked device trusts no account until its own secret's proof arrives, so it
             // writes into no audience, a keyless one included, whose root it cannot tell from
@@ -2293,6 +2328,7 @@ impl Rooms {
             Act::Stall { at } => Some((at, "stall")),
             Act::Reauth { at, .. } => Some((at, "reauth")),
             Act::Relaunch { at } => Some((at, "relaunch")),
+            Act::Unslot { at } => Some((at, "unslotted")),
             Act::Empty { at } => Some((at, "emptied")),
             Act::Corrupt { at } => Some((at, "corrupt")),
             Act::Expire { at } => Some((at, "expired")),
@@ -2791,6 +2827,8 @@ impl Rooms {
                 // rows and revisions are its own; one to the account already signed in moves none.
                 if moved {
                     self.forget(at);
+                    // A store standing elsewhere asks its slot again (kernel.yaml, Slotted).
+                    self.keychains[at] = Keychain::Read;
                 }
             }
             Act::Expire { at } => {
@@ -2814,6 +2852,7 @@ impl Rooms {
                 }])?;
             }
             Act::Signout { at } => {
+                self.keychains[at] = Keychain::Read;
                 for source in [false, true] {
                     let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                     let call = peer.driven.next_call();
@@ -2951,6 +2990,7 @@ impl Rooms {
                 }
             }
             Act::Relaunch { at }
+            | Act::Unslot { at }
             | Act::Crash { at }
             | Act::Empty { at }
             | Act::Backup { at }
@@ -2965,6 +3005,20 @@ impl Rooms {
                         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                         peer.unanswered = Some(Vec::new());
                     }
+                }
+                // The keychain refuses the Unslot launch's read alone, not a later launch's.
+                let unslot = matches!(act, Act::Unslot { .. });
+                self.world
+                    .peers
+                    .get_mut(at)
+                    .ok_or("no such device")?
+                    .unslotted = u32::from(unslot);
+                if let Some(keychain) = self.keychains.get_mut(at) {
+                    *keychain = if unslot {
+                        Keychain::Refused
+                    } else {
+                        Keychain::Read
+                    };
                 }
                 let online = self.online(at);
                 let crash = matches!(act, Act::Crash { .. });
@@ -3589,6 +3643,7 @@ impl Rooms {
         choices.push((Act::Corrupt { at }, 1));
         choices.push((Act::Expire { at }, 1));
         choices.push((Act::Signout { at }, 1));
+        choices.push((Act::Unslot { at }, 1));
         choices
     }
 
