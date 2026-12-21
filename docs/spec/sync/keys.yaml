@@ -1421,7 +1421,9 @@ Ordered:
     read answered left to the root until it is ordered, never filed as a log of its own. The calls
     carrying an audience's root stay in its store, with the memberships they pay, until the
     deployment orders or refuses the root, and an open finds the root as a session's end leaves it,
-    so a value sealed under a root this device minted opens across a restart; any other
+    so a value sealed under a root this device minted opens across a restart, and a keyless root,
+    which seals nothing, joins this device's log from its signing for any row, as a minted root
+    does (fields/sealed.yaml, Unkeyed); any other
     append a session ended unanswered is answered as one the log may hold: an entry's log is read
     before the device signs on it again, its entries ordered if the log holds them, sent again as
     they were while the log's tip is the one they were signed on and the log active, an `Invite` among

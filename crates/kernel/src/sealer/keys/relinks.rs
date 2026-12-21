@@ -298,10 +298,8 @@ impl Keys {
                 calls: calls.clone(),
             };
             self.sign(appended, rooting(owed));
-            // docs/spec/sync/keys.yaml, Hosted
-            if value::Minted::decode(&name.1).is_some() {
-                self.rooted(rooting(Vec::new()))?;
-            }
+            // docs/spec/sync/keys.yaml, Hosted, Ordered; docs/spec/fields/sealed.yaml, Unkeyed
+            self.rooted(rooting(Vec::new()))?;
             return Ok(());
         }
         let key = Key::fresh(entropy)?;

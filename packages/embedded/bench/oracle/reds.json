@@ -4179,7 +4179,7 @@
     "cause": "a reopen carries each watch's last answer over a store it keeps, so the blocks list holds what it showed while its first run on the reopened store loads, and lists the split once that run answers (docs/spec/runtime/kernel.yaml, Reopened; docs/spec/queries/watches.yaml, Holds)"
   },
   {
-    "side": "oracle",
+    "side": "planted",
     "class": "written | device # blocks:type: EMBEDDED_UNHELD this device holds no verified keyring of audience spaces.#",
     "steps": [
       {
@@ -4219,6 +4219,6 @@
     ],
     "entropy": 23,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
-    "cause": "a keyless root this device signed for a space the deployment made is not restored after an offline relaunch, so its next keystroke refuses EMBEDDED_UNHELD (crates/kernel/src/sealer/keys/owed.rs, rerooted)"
+    "cause": "a keyless root this device signed for a space the deployment made is restored after a relaunch only when its row id is minted, so a write to that space offline waits on a log no answer can bring and refuses EMBEDDED_UNHELD (crates/kernel/src/sealer/keys/owed.rs, rerooted)"
   }
 ]

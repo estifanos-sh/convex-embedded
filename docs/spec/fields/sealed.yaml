@@ -346,7 +346,13 @@ Unkeyed:
     moving; a row this device inserted needs no push answer, since its keyring roots it by the id
     the device minted (sync/keys.yaml, Hosted), and until the device holds its account's key that
     root waits on its keys' state, loading or locked, until no keys can come (sync/keys.yaml,
-    Unlocked), never on a read of the id the run minted. It refuses `EMBEDDED_UNHELD`, committing nothing, once the device is
+    Unlocked), never on a read of the id the run minted; a keyless root this device signed for a
+    row the deployment made is held from its signing, so a write to that row offline is plain and
+    waits on no answer. The deployment judges those writes against the root it orders: another
+    device's keyless root of the row admits them as its own, and a refusal of the row leaves each a
+    `rejected` revision with the deployment's typed code, never dropped (principles.NoLoss). A keyed
+    root of a row the deployment made is held only once ordered, so no value is sealed under a
+    proposal another root could replace. It refuses `EMBEDDED_UNHELD`, committing nothing, once the device is
     unreachable, or once the deployment answered what ends the wait for good: that no keyring
     roots its row or admits this device's account, that the account admitting it is one this
     device does not trust (sync/keys.yaml, Trusted), that no wrap of its newest generation names

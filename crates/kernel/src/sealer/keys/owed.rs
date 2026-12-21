@@ -461,7 +461,7 @@ impl Keys {
             return self.answered_proposal(root);
         }
         // docs/spec/sync/keys.yaml, Hosted; docs/spec/fields/sealed.yaml, Unkeyed
-        let installed = value::Minted::decode(row).is_some().then(|| Rooted {
+        let installed = (!*keyed || value::Minted::decode(row).is_some()).then(|| Rooted {
             name: Some(name.clone()),
             root,
             tip,
