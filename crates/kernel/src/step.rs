@@ -502,8 +502,7 @@ impl Core {
     fn reach_keys(&mut self) -> bool {
         let keying = self.slot.answering(&self.store);
         // docs/spec/sync/sealer.yaml, Needed, Stood
-        let online =
-            matches!(&self.client, ClientState::Active(client) if client.operations().online());
+        let online = self.reaches();
         let identified = online && self.replication.attached();
         let ended = (self.outbox.sealer.keying && !keying)
             || (self.outbox.sealer.online && !online)

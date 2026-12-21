@@ -39,7 +39,7 @@ pub(crate) struct Lens<'a> {
 
 /// docs/spec/runtime/dispatch.yaml, Reach
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum Link {
+pub(crate) enum Reach {
     #[default]
     Reachable,
     /// docs/spec/runtime/dispatch.yaml, Reach; docs/spec/mutations/online.yaml, Offline
@@ -292,7 +292,7 @@ impl View {
 pub(super) struct Hosts {
     /// docs/spec/runtime/dispatch.yaml, Reach
     replicates: bool,
-    link: Link,
+    reach: Reach,
     /// docs/spec/runtime/dispatch.yaml, Reach
     terminal: Option<binding::Failure>,
     scope: Scope,
@@ -446,12 +446,12 @@ enum Landed {
 impl Watches {
     /// docs/spec/runtime/dispatch.yaml, Reach
     pub(crate) fn online(&self) -> bool {
-        self.hosts.replicates && self.hosts.link == Link::Reachable
+        self.hosts.replicates && self.hosts.reach == Reach::Reachable
     }
 
     /// docs/spec/mutations/online.yaml, Offline
     pub(crate) fn reachable(&self) -> bool {
-        self.hosts.replicates && matches!(self.hosts.link, Link::Reachable | Link::Lost)
+        self.hosts.replicates && matches!(self.hosts.reach, Reach::Reachable | Reach::Lost)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Reach
@@ -468,9 +468,9 @@ impl Watches {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Reach
-    pub(crate) fn link(&mut self, link: Link) {
+    pub(crate) fn link(&mut self, reach: Reach) {
         let online = self.online();
-        self.hosts.link = link;
+        self.hosts.reach = reach;
         if online != self.online() {
             self.again_all();
         }

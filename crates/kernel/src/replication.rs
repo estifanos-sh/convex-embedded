@@ -13,7 +13,7 @@ use storage::Queued;
 use value::{Entropy, Time};
 
 use crate::client::{Caller, Client, Negotiation, Owner, Read, Report, exited};
-use crate::watches::Link;
+use crate::watches::Reach;
 use crate::{ClientState, Core, done, failed};
 
 /// docs/spec/sync/upgrade.yaml, Held
@@ -858,29 +858,29 @@ impl Core {
         let unreached = self.unreached(attached);
         // docs/spec/sync/status.yaml, States; docs/spec/queries/watches.yaml, Connected
         let (phase, failure, link) = if reopen {
-            (ReplicationPhase::Offline, None, Link::Offline)
+            (ReplicationPhase::Offline, None, Reach::Offline)
         } else if closed {
-            (ReplicationPhase::Closed, None, Link::Failed)
+            (ReplicationPhase::Closed, None, Reach::Failed)
         } else if let Some(ended) = &replication.terminal {
-            (ReplicationPhase::Error, Some(ended), Link::Failed)
+            (ReplicationPhase::Error, Some(ended), Reach::Failed)
         } else if replication.mismatched() {
             // docs/spec/sync/upgrade.yaml, Shown
-            (ReplicationPhase::Offline, None, Link::Failed)
+            (ReplicationPhase::Offline, None, Reach::Failed)
         } else if !online {
-            (ReplicationPhase::Offline, None, Link::Offline)
+            (ReplicationPhase::Offline, None, Reach::Offline)
         } else if let Some(held) = replication.held() {
-            (ReplicationPhase::Error, Some(held), Link::Failed)
+            (ReplicationPhase::Error, Some(held), Reach::Failed)
         } else if attached && (connected || renewing) {
             // docs/spec/sync/driver.yaml, Dial
-            (ReplicationPhase::Online, None, Link::Reachable)
+            (ReplicationPhase::Online, None, Reach::Reachable)
         } else if attached {
-            (ReplicationPhase::Offline, None, Link::Lost)
+            (ReplicationPhase::Offline, None, Reach::Lost)
         } else if let Some(fault) = replication.fault().filter(|_| replication.repeated()) {
-            (ReplicationPhase::Error, Some(fault), Link::Failed)
+            (ReplicationPhase::Error, Some(fault), Reach::Failed)
         } else if let Some(unreached) = &unreached {
-            (ReplicationPhase::Error, Some(unreached), Link::Lost)
+            (ReplicationPhase::Error, Some(unreached), Reach::Lost)
         } else {
-            (ReplicationPhase::Unopened, None, Link::Reachable)
+            (ReplicationPhase::Unopened, None, Reach::Reachable)
         };
         let status = Status {
             phase,

@@ -28,7 +28,7 @@ use self::scope::Watch;
 /// docs/spec/runtime/kernel.yaml, Watched
 pub(crate) type Withheld = BTreeMap<(String, String), Vec<u64>>;
 
-pub(crate) use self::hosted::{Lens, Link};
+pub(crate) use self::hosted::{Lens, Reach};
 #[cfg(feature = "counters")]
 pub use self::readers::Refiled;
 
