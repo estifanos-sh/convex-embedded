@@ -773,6 +773,31 @@ impl Containers {
         self.replace(heads, own, self.origin.is_some())
     }
 
+    /// docs/spec/sync/link.yaml, Failed
+    fn shelved(&self, address: &[String], head: &Head) -> Result<(), StorageError> {
+        let unshelved = match self.content_at(address) {
+            Some(Content::List | Content::Tree) => head.index.shelves().is_empty(),
+            Some(Content::Keyed) => head.directory.shelves().is_empty(),
+            Some(Content::Marks) => head.valued.shelves.is_empty(),
+            Some(Content::Text) | None => false,
+        };
+        let unrouted = head
+            .chunks
+            .iter()
+            .find(|chunk| !head.router.holds(chunk.inc));
+        match (unshelved, unrouted) {
+            (true, _) => Err(StorageError::undecoded(
+                "a head's directory",
+                "holds no shelf".to_owned(),
+            )),
+            (false, Some(chunk)) => Err(StorageError::undecoded(
+                "a head's chunk",
+                format!("incarnation {} its router does not rank", chunk.inc),
+            )),
+            (false, None) => Ok(()),
+        }
+    }
+
     /// docs/spec/fields/log.yaml, Viewed; docs/spec/fields/log.yaml, Carried
     // docs/spec/fields/log.yaml, Carried
     #[expect(
@@ -785,6 +810,9 @@ impl Containers {
         own: Option<u32>,
         whole: bool,
     ) -> Result<(), StorageError> {
+        for (address, head) in &heads {
+            self.shelved(address, head)?;
+        }
         if self.own.is_none()
             && let Some(own) = own
         {

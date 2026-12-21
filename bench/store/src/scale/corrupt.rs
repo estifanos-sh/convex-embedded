@@ -405,9 +405,42 @@ fn door() -> Result<bool, String> {
     Ok(pass)
 }
 
+/// The deployment door (docs/spec/sync/link.yaml, Failed): a started list whose head's index holds
+/// no shelf fails replication before it is adopted.
+fn started() -> Result<bool, String> {
+    let router = Router::new(vec![Entry {
+        inc: 1,
+        version: 0,
+        chars: 0,
+    }]);
+    let mut list =
+        storage::held::Containers::empty(sequence::Kind::List(Box::new(sequence::Kind::Value)))
+            .map_err(|error| error.to_string())?;
+    let started = list
+        .jump(
+            vec![(
+                Vec::new(),
+                storage::held::Head {
+                    router,
+                    ..storage::held::Head::default()
+                },
+            )],
+            None,
+        )
+        .err()
+        .map(|error| remote::RemoteError::from(error).code());
+    Ok(answered(
+        "D5",
+        "door started: a list's head whose index holds no shelf",
+        started,
+        "EMBEDDED_REPLICATION",
+    ))
+}
+
 pub fn run(dir: &Path) -> Result<bool, String> {
     let mut pass = followed();
     pass &= door()?;
+    pass &= started()?;
     for (n, flaw, name, answered, opens, replayed, refused) in CASES {
         let run = |n: usize| -> Result<Recovery, String> {
             probe(dir, n, flaw).map_err(|error| format!("corrupt {name}: {error}"))
