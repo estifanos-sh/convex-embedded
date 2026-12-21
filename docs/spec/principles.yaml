@@ -8,7 +8,8 @@ Convex:
     file storage and errors behave as Convex's do; Convex here is its application API and
     semantics, not its SDK's transport internals, and it does not govern the durability of a write
     the device accepted (NoLoss). Where the device must differ (offline) it differs in the one way
-    a rule states, never by a mode or option. Every model of Convex or a host (the oracle's
+    a rule states, never by a mode or option. The application's arguments reach its handler as it
+    passed them; the system narrows only what a spec rule names. Every model of Convex or a host (the oracle's
     deployment, sockets and hosts) behaves as Convex's client and server and the platform do; a red
     its own model causes is the model's bug.
   from: []
@@ -33,8 +34,8 @@ OnePath:
 Events:
   rule: >-
     An outcome is decided by causal facts, counts or explicit state, and every wait ends when its
-    event arrives. A wait names the events that end it. A wait for the absence of activity (no
-    pending writes, an empty queue) is a wait on time and is a bug: wait for the writes before it,
+    event arrives. A wait names the events that end it. In shipped code a wait for the absence of
+    activity (no pending writes, an empty queue) is a wait on time and is a bug: wait for the writes before it,
     by id. Reach is one state: the core's link to the deployment as its socket's last
     event left it; the host's network report is an event into it, and nothing reads the network
     beside it. A clock exists only where Convex's client or a protocol the spec names runs one,
@@ -59,7 +60,7 @@ Deterministic:
     every unit written together (a transaction, a page, a peer frame, a settlement) is applied and
     seen whole, never row by row, and a list is the in-order prefix of loaded pages.
     A shown answer changes only when the version it was read at, or the pending writes it ran over,
-    change. A read of a field held only as a manifest is waited for online and refused
+    change, and every commit that changes them reruns it through the one commit path. A read of a field held only as a manifest is waited for online and refused
     `EMBEDDED_UNHELD` offline. Every replicated answer is the deployment's at a version or the handler's own
     run over that version and the device's pending writes: the device runs a query exactly when it
     holds every row the run reads (an automatic optimistic update), and otherwise the query
@@ -114,7 +115,9 @@ Typed:
     event storage/end.md lists (Events, Failed). Every external byte enters the store only after
     the same codec and structure check its readers enforce, at the door it enters by (deployment,
     peer); a stored structure that then fails a check is the store's own damage. Problems are
-    found and gated as docs/engineering/shape.yaml, Gates states. A failure seen live lands first
+    found and gated as docs/engineering/shape.yaml, Gates states: a call's allowance is the union
+    of what every act since it allows, never replaced by the latest, and there is no example suite
+    beside the oracle, a fault it cannot drive landing as one gate row naming its rule. A failure seen live lands first
     as a red row (an oracle tape or a domain gate) that its fix turns green.
   from: []
 

@@ -3,7 +3,9 @@ valid:
   - 'type PeerState = { kind: "closed" } | { kind: "open"; endpoint: Endpoint };'
   - 'const block = { type: "heading", level: 1 };'
   - "class Keyring {}"
+  - 'const refusal = v.union(v.literal("capabilityMissing"), v.literal("idle"));'
 invalid:
   - 'type State = { kind: "opening"; id: number } | { kind: "open" };'
   - "class Framing {}"
   - 'this.state = { kind: "waiting" };'
+  - 'const collection = v.union(v.literal("idle"), v.literal("collecting"));'

@@ -233,7 +233,7 @@ export default defineSchema({
     /** docs/spec/mutations/admission.yaml, Retired */
     retiredThrough: v.optional(v.number()),
     /** docs/spec/mutations/admission.yaml, Retired */
-    collection: v.union(v.literal("idle"), v.literal("collecting")),
+    collection: v.union(v.literal("idle"), v.literal("started")),
     /** docs/spec/fields/ids.yaml, Deployed */
     deployed: v.optional(v.number()),
     /** docs/spec/fields/log.yaml, Snapshot */

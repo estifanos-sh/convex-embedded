@@ -240,7 +240,7 @@ export class Replicas {
           readyThrough: -1,
           clock: 0,
           sealed: true,
-          collection: "collecting",
+          collection: "started",
         });
         // docs/spec/storage/outbox.md, Twice
         await scheduler.runAfter(0, RETIRE, { writer, after: -1 });
@@ -248,7 +248,7 @@ export class Replicas {
       }
       if (row.sealed === true || row.root !== root || row.identity !== identity) continue;
       const acked = Math.max(row.acked ?? -1, row.readyThrough);
-      await db.patch("admissions", row._id, { sealed: true, acked, collection: "collecting" });
+      await db.patch("admissions", row._id, { sealed: true, acked, collection: "started" });
       if (row.collection === "idle")
         await scheduler.runAfter(0, RETIRE, { writer, after: row.retiredThrough ?? -1 });
     }

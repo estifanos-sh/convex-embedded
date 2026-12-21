@@ -55,8 +55,10 @@ const BASIC = new Set(["id", "time", "u32", "bool", "opaque"]);
 const SECTIONS = new Set(["states", "inputs", "transitions", "include"]);
 export class Machine {
   /**
-   * A PascalCase name that is an "-ing" word (docs/engineering/lexicon.yaml, Nouns), past the
-   * nouns `.ast-grep/rules/no-ing-name.yml` allows.
+   * A name, its first letter capitalised, that is an "-ing" word (docs/engineering/lexicon.yaml,
+   * Nouns), past the nouns `.ast-grep/rules/no-ing-name.yml` allows. It holds a state, input,
+   * field, `kind` tag and `v.literal` alike; `.ast-grep/rules/no-ing-name-ts.yml` holds the last
+   * two in the sources.
    */
   static readonly GERUND = new RegExp(`^(?!.*${Machine.allowed()})[A-Z][A-Za-z0-9]*ing$`);
 

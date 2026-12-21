@@ -1,12 +1,14 @@
 id: no-ing-name-ts
 language: typescript
 severity: error
-message: A type, class or union tag is named by a noun, an adjective or a past participle, never an "-ing" word.
+message: A type, class, union tag or `v.literal` is named by a noun, an adjective or a past participle, never an "-ing" word.
 note: |
   docs/engineering/lexicon.yaml, Nouns: a state is named for what holds (`"open"`, `"fenced"`,
-  `"asked"`), never for what is under way (`"opening"`, `"waiting"`). Words that are nouns and only
+  `"asked"`), never for what is under way (`"opening"`, `"waiting"`): a `kind`, `state`,
+  `status` or `phase` tag, and a `v.literal` of a validator union, are such names. Words that are nouns and only
   end in "ing" (`string`, `keyring`, `nothing`, `ping`, `heading`) are allowed; a name Convex
-  itself spells is kept as Convex spells it.
+  itself spells is kept as Convex spells it. `capabilityMissing` is a refusal code of the wire, an
+  adjective that names what a push lacks.
 files:
   - packages/embedded/src/**/*.ts
   - packages/embedded/bench/**/*.ts
@@ -41,7 +43,7 @@ rule:
     - kind: string_fragment
       regex: "^[a-z][A-Za-z0-9]*ing$"
       not:
-        regex: "^(string|ring|keyring|thing|nothing|ping|heading)$"
+        regex: "^(string|ring|keyring|thing|nothing|ping|heading)$|^capabilityMissing$"
       inside:
         stopBy: end
         any:
@@ -51,3 +53,5 @@ rule:
             has: { field: key, regex: "^(kind|state|status|phase)$" }
           - kind: property_signature
             has: { field: name, regex: "^(kind|state|status|phase)$" }
+          - kind: call_expression
+            has: { field: function, pattern: v.literal }

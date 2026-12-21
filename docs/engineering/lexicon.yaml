@@ -98,7 +98,7 @@ Nouns:
     another "-ing" word (`Frame`, not `Framing`), and a past participle names a thing by what was
     done to it (`Placed`, `Sown`, `Staged`); words that only end in "ing" (`String`, `Ring`,
     `Keyring`) are nouns already. The rule has no carve-out for states: an enum variant, a union's
-    `kind` tag, a Swift `case` and a Kotlin sealed member name a state by a noun, an adjective or
+    `kind` tag or `v.literal`, a Swift `case` and a Kotlin sealed member name a state by a noun, an adjective or
     a past participle (`Open`, `Fenced`, `Asked`, `Queued`), never an "-ing" word. The one
     exception is a name Convex itself spells, kept as Convex spells it: its sync protocol, its
     public client API, the convex-mobile SDK shape (`AuthLoading`, `Encoding.swift`,

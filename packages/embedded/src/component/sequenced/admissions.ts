@@ -111,7 +111,7 @@ export class Admissions implements Admitted<Logged> {
   async retire(writer: string, retired: number, acked: number): Promise<number> {
     const { through, owed } = await this.receipts(writer).retire(retired, acked);
     if (owed && (await this.#merged(writer))?.collection === "idle") {
-      this.settle({ collection: "collecting" });
+      this.settle({ collection: "started" });
       await this.ctx.scheduler.runAfter(0, internal.steps.retire, { writer, after: retired });
     }
     return through;

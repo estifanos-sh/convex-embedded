@@ -91,7 +91,8 @@ service or credential, or shared infrastructure goes to the owner.
    here is its application API and semantics, not its SDK's transport internals, and it does not
    govern the durability of a write the device accepted (principle 5). Where the device must
    differ (offline) it differs in the one way its spec rule states, never by a mode or option.
-   Every model of Convex or a host (the oracle's deployment, sockets and hosts) behaves as
+   The application's arguments reach its handler as it passed them; the system narrows only what a
+   spec rule names. Every model of Convex or a host (the oracle's deployment, sockets and hosts) behaves as
    Convex's client and server and the platform do; a red its own model causes is the model's bug.
 2. **One clean path.** One implementation and one rule per behaviour: no arbitrary number, no
    threshold that switches algorithms, no fallback, no second read path. Every change starts from
@@ -109,8 +110,8 @@ service or credential, or shared infrastructure goes to the owner.
 3. **Events, never elapsed time.** An outcome is decided by causal facts, counts or explicit
    state, and every wait ends when its event arrives: a reply, a socket's close or error, an
    `online`, `offline` or visibility change, a lock grant or release, a worker or port message, a
-   store completion. A wait names the events that end it. A wait for the absence of activity (no
-   pending writes, an empty queue) is a wait on time and is a bug: wait for the writes before it,
+   store completion. A wait names the events that end it. In shipped code a wait for the absence of
+   activity (no pending writes, an empty queue) is a wait on time and is a bug: wait for the writes before it,
    by id. No timeouts, polls, probes, grace periods or zero-delay yields; Convex's own
    client (`BaseConvexClient`, `WebSocketManager`) is the reference for what a wait ends on. Reach
    is one state: the core's link to the deployment as its socket's last event left it. The host's
@@ -125,7 +126,8 @@ service or credential, or shared infrastructure goes to the owner.
    device holds (`docs/spec/search/vector.yaml`, Surface). Every unit written together (a transaction, a
    page, a peer frame, a settlement) is applied and seen whole, never row by row, and a list is the
    in-order prefix of loaded pages. A shown answer changes only when the version it was read at,
-   or the pending writes it ran over, change. A
+   or the pending writes it ran over, change, and every commit that changes them reruns it
+   through the one commit path. A
    read of a field held only as a manifest is waited for online and refused `EMBEDDED_UNHELD`
    offline. Every replicated answer is the deployment's at a version or
    the handler's own run over that version and the device's pending writes: the device runs a query
@@ -164,7 +166,9 @@ service or credential, or shared infrastructure goes to the owner.
    items, which a read passes by and goes on (`docs/spec/storage/outbox.md`, Damaged); a store
    instance ends only on an event `docs/spec/storage/end.md` lists (Events, Failed). Problems are found by
    reading the paths, by cross-model review and by one seeded whole-system oracle
-   (`node packages/embedded/bench/run.ts --race oracle`); no example suites. Its growth sweep is the
+   (`node packages/embedded/bench/run.ts --race oracle`); a call's allowance is the union of what
+   every act since it allows, never replaced by the latest; no example suite beside the oracle: a
+   fault it cannot drive lands as one gate row naming its rule. The oracle's growth sweep is the
    quadratic gate: an operation whose counted work a unit grows more than twofold when one size axis
    grows tenfold, from at least 100 and past every fixed format bound (a chunk or block) so that a
    step across a bound is no red and a constant base hides no quadratic, is red. Size is reported,

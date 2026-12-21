@@ -203,7 +203,7 @@ Loaded:
     apart from the host's calls and never twice, so a host hears its answer only through a call of
     its own that joins it (runtime/tabs.yaml, Superseded). Once laid it waits on every refusal
     `EMBEDDED_UNHELD` until it runs, not only on an unreached field, while replication has not
-    ended for good, for its call was made where the deployment could answer and neither a relaunch
+    ended (sync/replication.yaml, Terminal), for its call was made where the deployment could answer and neither a relaunch
     nor a host's stop moves a fact it waits on: with no deployment configured it waits for the host
     to configure one, as a forwarded call does (mutations/online.yaml, Offline). An end judges it
     again, and its refusal then settles it. Its run, throw or
@@ -224,7 +224,7 @@ Loaded:
 Decided:
   rule: >-
     The deployment answers a replicated mutation whose device run ended while a deployment is
-    configured and replication has not ended for good, in reach or out of it
+    configured and replication has not ended (sync/replication.yaml, Terminal), in reach or out of it
     (mutations/online.yaml, Offline), when
     the run threw an application's error, a `ConvexError` or Convex's refusal of an argument or a
     write (mutations/online.yaml, Deployment), met a field the device holds only as a manifest
@@ -377,7 +377,7 @@ Barred:
     settled, every record those carried is placed and the store holds no row the deployment may not
     show, so its run reads each earlier write (mutations/online.yaml, Barrier); out of reach, a
     replicated one and a plain one alike wait for a session, and where no deployment can answer
-    (none configured, or replication ended for good) a replicated one still at its barrier runs on
+    (none configured, or replication has ended: sync/replication.yaml, Terminal) a replicated one still at its barrier runs on
     the device again and a plain one is refused (mutations/online.yaml, Offline); one
     ready but for a wedged field is refused with the wedge (fields/log.yaml, Wedged). A reset's
     reopen names each barrier by the first push queued past it and places it again among the pushes
@@ -405,7 +405,7 @@ Sessioned:
     receipt that the session took it (runtime/tabs.yaml, Hosted). An action waiting for a session
     that stops or starts waits for its start or end. A watch of the deployment's query is subscribed
     while the store stands in the identity it is made as, answers `EMBEDDED_OFFLINE` with no
-    deployment and the terminal failure once replication ended for good, subscribed again at the
+    deployment and the terminal failure once replication has ended (sync/replication.yaml, Terminal), subscribed again at the
     next session's start. A lost action answers Convex's own words ("Connection lost while action
     was in flight"); one the store's close took after a socket did is indeterminate
     (sync/hosted.yaml, Indeterminate); a returned mutation answers once every watch of its client

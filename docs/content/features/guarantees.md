@@ -351,6 +351,11 @@ feed page whose ids do not hold writes nothing and installs a snapshot of the fi
   receipt retired; and `taken` where the deployment holds another record at that counter. Then it
   moves every unresolved record to a fresh writer and pushes the rest. It never retries into the
   refusal, and none of its records runs twice (`docs/spec/sync/reclaim.yaml, Settled`).
+- A push names no writer its store retired, so the deployment takes its `replayed` mark as stated,
+  and a false mark gains nothing: it only answers a counter its writer already filed, from that
+  counter's own receipt and under the seed that receipt holds. It never runs a record, never
+  answers another call's receipt, and never reaches past the writer the push is bound to
+  (`docs/spec/mutations/admission.yaml, Bound`).
 - A store that opens after a power cut may have sent records the cut took back. It writes under a
   fresh writer from its open: a sent record the cut took back is answered from its receipt when the
   device holds it again, the deployment's record of one the store no longer holds is adopted as any

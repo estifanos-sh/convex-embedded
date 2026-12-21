@@ -120,7 +120,7 @@ the flash or of a 16 KiB kernel's cache holds both.
 | Bytes | Header field                                                                                                          |
 | ----- | --------------------------------------------------------------------------------------------------------------------- |
 | 0–7   | `CEOUTBOX`                                                                                                            |
-| 8     | the format, `0x10`                                                                                                    |
+| 8     | the format, `0x11`                                                                                                    |
 | 9     | `0x01` when the other file of calls is left (Left), `0x00` otherwise                                                  |
 | 10    | `0x01` when the outbox was shut (closed with its last sync landed), `0x00` otherwise                                  |
 | 11    | zero                                                                                                                  |
@@ -135,8 +135,8 @@ the flash or of a 16 KiB kernel's cache holds both.
 
 Each payload is sealed (Frame), so no two lays of one epoch mix and the region's checksum confirms
 no guess of a payload without the key. A header copy is valid when its magic and the checksum of
-its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x10` and its tag holds. A file
-of calls is of another format when a copy of its header is valid and its byte 8 is not `0x10`,
+its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x11` and its tag holds. A file
+of calls is of another format when a copy of its header is valid and its byte 8 is not `0x11`,
 whatever the other copy holds: copies that disagree on the format are never read as the one either
 names, and this version reads none of such a file (Frozen).
 This section, Frame, Records and Items are format 17's whole layout. The kept file a header names,

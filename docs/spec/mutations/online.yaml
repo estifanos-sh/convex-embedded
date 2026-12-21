@@ -55,10 +55,10 @@ Offline:
     after it run and resolve on the device as ever. A run that returns is the device's answer at
     its commit, online or offline, and is decided by its replay. The device's own run answers a
     throwing call only where no deployment can: none is configured when it is made, or replication
-    ended for good (sync/replication.yaml, Terminal). A call still at its barrier when replication
-    ends for good runs on the device again and its outcome is the answer; one past its barrier
+    has ended (sync/replication.yaml, Terminal). A call still at its barrier when replication
+    ends runs on the device again and its outcome is the answer; one past its barrier
     answers as a mutation the deployment alone runs does (runtime/kernel.yaml, Sessioned). A host's
-    stop, which leaves no deployment configured until it starts again, answers no waiting call: each
+    stop, which leaves no deployment configured until it starts again, answers no laid call: each
     waits on unanswered, at its barrier or sent, as Convex's client keeps a mutation pending while
     offline, for the deployment may already hold one it sent (runtime/kernel.yaml, Admitted). A waiting call is durable, for
     the whole point of the store is that writes are, and so is a call that waits to run on its
@@ -66,7 +66,7 @@ Offline:
     its barrier kept beside it (storage/outbox.md, Forwarded), so a store that closes answers its
     caller as it answers every unanswered call, and one that leaves the call's partition answers it
     `left` (sync/auth/switch.yaml, PartitionedLane), and keeps the call, a relaunch, or that
-    partition's next session, places it again at its barrier and sends it, or runs it on the device as above once replication ended for good, and a store emptied meanwhile
+    partition's next session, places it again at its barrier and sends it, or runs it on the device as above once replication has ended (sync/replication.yaml, Terminal), and a store emptied meanwhile
     (storage/outbox.md, Reconcile), or a reset's carry, places it again in written order among every
     live call, at the barrier of every push queued before it, its barrier record written again, so it
     goes as a forward and never as a push of no device run (runtime/kernel.yaml, Barred). Every
@@ -74,8 +74,8 @@ Offline:
     so an answered call never goes again, and its caller and every replay joined to it hear the
     answer only once that transaction commits: one that fails holds the answer and settles again
     at the next turn, so a replay never joins a call whose answer already left; with no caller left, its answer reaches its client's receipt where it
-    kept one (runtime/tabs.yaml, Receipt), and a refusal keeps a `rejected` revision of the call
-    (mutations/revisions.yaml, Called) beside the core's trace with its typed code. One
+    kept one (runtime/tabs.yaml, Receipt), and a refusal is traced with its typed code and kept as
+    mutations/revisions.yaml, Called says. One
     sent before a close that took its answer runs once: the deployment answers its resend from its
     receipt (storage/outbox.md, Twice). Reach decides one thing only, when a
     mutation waiting on an unreached field (runtime/kernel.yaml, Loaded) stops waiting for the

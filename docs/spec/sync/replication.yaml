@@ -70,7 +70,7 @@ Terminal:
     stands on the connection state alone, never keeping the application from its store. The connection state carries a narrower code where the failure
     has one (`EMBEDDED_INVARIANT` for a fault of the driver's own, as the store's own codes) and
     `EMBEDDED_REPLICATION` for the rest; local reads and writes go on and committed writes stay in
-    the outbox, counted in flight. Only the host's next `start` or the network coming back up meets the deployment again.
+    the outbox, counted in flight. Replication is ended from a terminal failure until the host's next `start` or the network coming back up, which alone meet the deployment again.
   from:
     [
       Mismatch,
