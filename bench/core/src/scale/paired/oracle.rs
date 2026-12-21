@@ -660,6 +660,13 @@ impl Kept {
 /// What a call's success makes of the world, applied once it settles returned: a call refused or
 /// failed changes nothing.
 enum Then {
+    /// An upload URL for a file attached to `page` in a block under `key`, `bytes` its content:
+    /// its answer the URL the file is posted to before `blocks:image` names it.
+    Upload {
+        page: usize,
+        key: String,
+        bytes: Vec<u8>,
+    },
     /// A savepoint of `page`: its answer the revision, whose `revId` a revert names.
     Saved {
         page: usize,
@@ -2395,6 +2402,44 @@ impl Rooms {
                 if let Some(asked) = self.asked.get_mut(at) {
                     *asked = Some(role);
                 }
+            }
+            Then::Upload { page, key, bytes } => {
+                let token = format!("token-{key}");
+                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                let posted = match value {
+                    Value::String(url) => peer.driven.uploaded(&url, &bytes, "text/plain"),
+                    other => Err(format!("files:generateUploadUrl answered {other:?}")),
+                };
+                let (file, Some(id)) = (posted, self.named(at, page)) else {
+                    return Ok(());
+                };
+                let file = match file {
+                    Ok(file) => file,
+                    Err(error) => {
+                        self.failed.push((
+                            "written",
+                            format!("device {at} could not upload attachment {token}: {error}"),
+                        ));
+                        return Ok(());
+                    }
+                };
+                self.call(
+                    at,
+                    "blocks:image",
+                    &object(&[
+                        ("space", self.place(page)),
+                        ("page", id),
+                        ("parent", Value::Null),
+                        ("after", Value::Null),
+                        ("key", Value::String(key.clone())),
+                        ("token", Value::String(token)),
+                        ("file", Value::String(file)),
+                        ("type", Value::String("file".to_owned())),
+                        ("props", object(&[])),
+                    ]),
+                    self.trashed(page),
+                    Then::Attached { page, key, bytes },
+                )?;
             }
             Then::Shared { sealed } => {
                 if let Some(shared) = self.shared.get_mut(at) {
@@ -4264,55 +4309,22 @@ impl Rooms {
                 }
             }
             Act::Attach { at, page } => {
-                let Some(id) = self.named(at, page) else {
+                if self.named(at, page).is_none() {
                     self.untaken(act, "its device names no such page");
                     return Ok(());
-                };
+                }
                 let key = self.key();
-                let token = format!("token-{key}");
                 let bytes = format!("the file {key} attaches").into_bytes();
-                let space = self.place(page);
-                // As the demo's apps attach: posted to an upload URL and named by `blocks:image`,
-                // which seals it in a sealed space, since a file a run stores is plain
-                // (docs/spec/fields/sealed.yaml, Attached).
-                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
-                let posted = match peer.driven.call(
-                    CallKind::Mutation,
-                    "files:generateUploadUrl",
-                    &object(&[]),
-                ) {
-                    Ok(Some(Value::String(url))) => {
-                        peer.driven.uploaded(&url, &bytes, "text/plain")
-                    }
-                    Ok(other) => Err(format!("files:generateUploadUrl answered {other:?}")),
-                    Err(error) => Err(error),
-                };
-                let file = match posted {
-                    Ok(file) => file,
-                    Err(error) => {
-                        self.failed.push((
-                            "written",
-                            format!("device {at} could not upload attachment {token}: {error}"),
-                        ));
-                        return Ok(());
-                    }
-                };
+                // As the demo's apps attach: posted to the URL `files:generateUploadUrl` answers
+                // once it settles, which may wait behind the calls before it, then named by
+                // `blocks:image`, which seals it in a sealed space, since a file a run stores is
+                // plain (docs/spec/fields/sealed.yaml, Attached).
                 self.call(
                     at,
-                    "blocks:image",
-                    &object(&[
-                        ("space", space),
-                        ("page", id),
-                        ("parent", Value::Null),
-                        ("after", Value::Null),
-                        ("key", Value::String(key.clone())),
-                        ("token", Value::String(token)),
-                        ("file", Value::String(file)),
-                        ("type", Value::String("file".to_owned())),
-                        ("props", object(&[])),
-                    ]),
-                    self.trashed(page),
-                    Then::Attached { page, key, bytes },
+                    "files:generateUploadUrl",
+                    &object(&[]),
+                    false,
+                    Then::Upload { page, key, bytes },
                 )?;
             }
             Act::Save { at, page } => {
