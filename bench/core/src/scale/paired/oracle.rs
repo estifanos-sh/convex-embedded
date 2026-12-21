@@ -320,11 +320,17 @@ pub(super) enum Act {
     /// in-place authentication, paused until the deployment's identity read answers. Its token is
     /// its own user's, or, when `other`, the co-member's, as a sign-in to another account whose
     /// store stands in the partition it left until that read answers
-    /// (docs/spec/sync/auth/switch.yaml, `PartitionedLane`).
+    /// (docs/spec/sync/auth/switch.yaml, `PartitionedLane`). When `refused`, its provider answers
+    /// that read with no token, forced or not, as a sign-in the user abandons: the device ends
+    /// signed out, and every call laid while the read was pending ends `signedOut`
+    /// (docs/spec/runtime/kernel.yaml, Gated). No seed draws it, since a device left signed out
+    /// shows none of its pages once the world is quiet; a tape takes it.
     Reauth {
         at: usize,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         other: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        refused: bool,
     },
     /// Device `at`'s host turn: its socket exchanged with the deployment while online, its host
     /// effects answered, its frames and link events queued at its co-member.
@@ -963,6 +969,10 @@ enum Excuse {
     /// account the device then left: it runs only once its device signs in to that account again
     /// (docs/spec/runtime/kernel.yaml, Gated).
     Closed(&'static str),
+    /// Laid while its device's sign-in read was pending, a read its provider then answered with
+    /// no token, forced or not: refused `EMBEDDED_REJECTED` before the gate opens
+    /// (docs/spec/runtime/kernel.yaml, Gated).
+    Ended,
     /// The world took its target away as it was made: its handler's error is Convex's answer.
     Taken,
     /// Answered with one of any allowance's codes, or its handler's error for
@@ -986,6 +996,12 @@ impl Excuse {
             Self::Account | Self::Closed(_) => {
                 *self = Self::Either(vec![
                     (ACCOUNT, "docs/spec/runtime/kernel.yaml, Gated"),
+                    (codes, rule),
+                ]);
+            }
+            Self::Ended => {
+                *self = Self::Either(vec![
+                    (ACCOUNT_ENDED, "docs/spec/runtime/kernel.yaml, Gated"),
                     (codes, rule),
                 ]);
             }
@@ -1871,7 +1887,7 @@ impl Rooms {
             self.signed
                 .insert((at, call), self.signing[at].and_then(|signing| signing.1));
         }
-        let excuse = match (excused, signing) {
+        let mut excuse = match (excused, signing) {
             (_, true) if self.replication.get(at) != Some(&Replication::Started) => {
                 Excuse::Either(vec![(STOPPED, "docs/spec/runtime/kernel.yaml, Admitted")])
             }
@@ -1879,6 +1895,9 @@ impl Rooms {
             (false, true) => Excuse::Unadmitted,
             (false, false) => Excuse::None,
         };
+        if unread && token.is_empty() {
+            excuse = Excuse::Ended;
+        }
         if let Some(answer) = peer.driven.settled(call) {
             return self.answered((at, call), name, answer, excuse, then);
         }
@@ -1895,6 +1914,10 @@ impl Rooms {
                 (ACCOUNT, "docs/spec/runtime/kernel.yaml, Gated"),
                 (UNHELD, "docs/spec/fields/sealed.yaml, Unkeyed"),
             ]),
+            Excuse::Ended => Expect::Refuses {
+                codes: ACCOUNT_ENDED,
+                rule: "docs/spec/runtime/kernel.yaml, Gated",
+            },
             Excuse::Closed(co) => {
                 let signed = self
                     .world
@@ -4362,16 +4385,31 @@ impl Rooms {
                 let peer = self.world.peers.get(at).ok_or("no such device")?;
                 self.world.socket.stalled.insert(peer.session);
             }
-            Act::Reauth { at, other } => {
+            Act::Reauth { at, other, refused } => {
                 let user = self
                     .world
                     .peers
                     .get(if other { self.co(at) } else { at })
                     .ok_or("no such device")?
                     .user;
+                let token = if refused {
+                    String::new()
+                } else {
+                    super::token(user)
+                };
                 let held = &self.world.peers.get(at).ok_or("no such device")?.token;
-                let moved = self.world.renewed(held) != super::token(user);
+                let moved = self.world.renewed(held) != token;
                 let own = self.own(at);
+                let reading = self.world.unread(at, None);
+                for (.., excuse, _) in self.pending.iter_mut().filter(|pending| pending.0 == at) {
+                    match excuse {
+                        _ if refused => {
+                            excuse.widen(ACCOUNT_ENDED, "docs/spec/runtime/kernel.yaml, Gated");
+                        }
+                        Excuse::Ended if reading => *excuse = Excuse::Unadmitted,
+                        _ => {}
+                    }
+                }
                 // A call an emptying carried as the account the device leaves is bound to it until
                 // the store admits it again, and waits for it; one awaiting a sign-in settles as
                 // the admission that ends that wait, this one included (docs/spec/runtime/kernel.yaml,
@@ -4426,7 +4464,7 @@ impl Rooms {
                 }
                 let stood = self.signing[at].map_or_else(|| self.account(at), |signing| signing.1);
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
-                peer.token = super::token(user);
+                peer.token = token;
                 let call = peer.driven.next_call();
                 let provider = peer.provider;
                 let before = peer.driven.identified;
@@ -6039,8 +6077,10 @@ impl Rooms {
                     choices.push((Act::Stall { at }, 1));
                 }
             }
-            choices.push((Act::Reauth { at, other: false }, 1));
-            choices.push((Act::Reauth { at, other: true }, 1));
+            choices.extend(
+                [(false, false, 1), (true, false, 1), (false, true, 0)]
+                    .map(|(other, refused, weight)| (Act::Reauth { at, other, refused }, weight)),
+            );
             if self.lock(at) == Lock::Open {
                 choices.extend(self.spaced(at));
             } else {
