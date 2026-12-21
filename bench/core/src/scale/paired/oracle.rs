@@ -1201,7 +1201,12 @@ impl Rooms {
 
     /// Every device's turn until none asks anything ([`World::settle`]): a store in reach of
     /// the deployment accepts its provider's identity (docs/spec/runtime/kernel.yaml, Admitted).
+    /// Each device takes what [`Act::Withhold`] held back first, as one socket's frames never pass
+    /// one another.
     fn settle(&mut self) -> Result<(), String> {
+        for at in 0..DEVICES {
+            self.late(at)?;
+        }
         self.world.settle()?;
         for at in 0..DEVICES {
             if self.reached(at) {
@@ -2250,6 +2255,9 @@ impl Rooms {
             },
         }])?;
         self.world.peers.push(carol);
+        for at in 0..DEVICES {
+            self.late(at)?;
+        }
         let settled = self.world.settle();
         let answer = self
             .world
