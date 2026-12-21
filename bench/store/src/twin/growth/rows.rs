@@ -4,14 +4,16 @@
 //! (docs/spec/fields/merge.yaml, Assigned), judged by a row's share, its comparisons among them
 //! (`rows compared`); and a replicated commit inserting one row or patching one over `n` rows an
 //! earlier push inserted, judged by what it touched whatever `n` is (`engine ops`, file bytes,
-//! allocations).
+//! allocations); and the born push's answer, whose verdicts name its `n` held fields, judged by its
+//! comparisons a field (docs/spec/fields/log.yaml, Prepared).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 
 use storage::{
-    ColumnDef, EmbeddedStore, IndexDef, MergeFieldDef, MergeFieldKind, RunEffects, RunFinish,
-    RunPush, RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement, Value,
+    ColumnDef, EmbeddedStore, Holds, IndexDef, MergeFieldDef, MergeFieldKind, Rejected,
+    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteVerdicts, RunEffects, RunFinish, RunPush,
+    RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement, Value,
 };
 use value::Object;
 
@@ -99,18 +101,78 @@ fn push(store: &EmbeddedStore, mutation: &str) -> Result<(), StorageError> {
     Ok(())
 }
 
-fn finish(store: &EmbeddedStore) -> Result<(), StorageError> {
-    store.run().finish(RunFinish::Returned {
-        result: None,
-        commit_ts: false,
-        effects: RunEffects::default(),
-        changes: false,
-    })?;
+fn finish(store: &EmbeddedStore) -> Result<i64, StorageError> {
+    Ok(store
+        .run()
+        .finish(RunFinish::Returned {
+            result: None,
+            commit_ts: false,
+            effects: RunEffects::default(),
+            changes: false,
+        })?
+        .commit_seq)
+}
+
+/// Verdicts applying every held field the born push wrote (docs/spec/fields/log.yaml, Prepared).
+struct Applied(Vec<String>);
+
+impl RemoteVerdicts for Applied {
+    fn names(&mut self) -> Vec<String> {
+        self.0.clone()
+    }
+
+    fn answer(&mut self, _: &mut Holds) -> Result<(BTreeSet<String>, Vec<Rejected>), StorageError> {
+        Ok((self.0.iter().cloned().collect(), Vec::new()))
+    }
+}
+
+/// Each of the `n` born rows' held list granted and held, as a held page's answer leaves it.
+fn granted(store: &EmbeddedStore, n: usize) -> Result<Vec<String>, StorageError> {
+    let grants: Vec<_> = (0..n)
+        .map(|at| {
+            (
+                NOTES.to_owned(),
+                note(at),
+                "items".to_owned(),
+                "cap".to_owned(),
+                1,
+            )
+        })
+        .collect();
+    store.fields().grant_all(&grants)?;
+    let rows: Vec<_> = (0..n).map(|at| (NOTES.to_owned(), note(at))).collect();
+    store.fields().prepare(&rows)
+}
+
+/// The born push's answer, its verdicts naming each held list `names`.
+fn answered(
+    store: &EmbeddedStore,
+    names: Vec<String>,
+    commit_seq: i64,
+) -> Result<(), StorageError> {
+    store.remote().settlement().answer(
+        &RemoteSettlementWrite {
+            rows: None,
+            mutation_id: "born",
+            expected_commit_seq: commit_seq,
+            now_ms: 1,
+            outcome: RemoteSettlementOutcome::Applied {
+                ids: Vec::new(),
+                dropped: Vec::new(),
+                schedules: Vec::new(),
+                projections: Vec::new(),
+                revisions: std::sync::Arc::from(Vec::new()),
+                committed_at: None,
+            },
+            observed: None,
+        },
+        &mut Applied(names),
+    )?;
     Ok(())
 }
 
 /// One pushed mutation inserting `n` rows, each with a one-item list naming no `_id`.
-fn inserting(store: &EmbeddedStore, n: usize) -> Result<(), StorageError> {
+fn inserting(store: &EmbeddedStore, n: usize) -> Result<i64, StorageError> {
     push(store, "born")?;
     for at in 0..n {
         let mut item = Object::new();
@@ -138,7 +200,7 @@ fn one(store: &EmbeddedStore, mutation: &str, write: &RunWrite) -> Result<(), St
     store
         .run()
         .write(write, ROOM, &Value::Object(row).encode())?;
-    finish(store)
+    finish(store).map(drop)
 }
 
 /// The sample of `work` on `store`, taken as the operation `op` over `records` units.
@@ -174,12 +236,23 @@ pub(super) fn probe(n: usize) -> Result<BTreeMap<&'static str, Vec<Sample>>, Str
             Some("born push"),
             Some("insert commit"),
             Some("patch commit"),
+            Some("held answer"),
         ],
         samples: BTreeMap::new(),
     };
     let store = open_with(&dir, &format!("born-{n}"), &listed()).map_err(held)?;
+    let mut commit_seq = 0;
     sampled(&mut meter, 0, &store, n as u64, &mut || {
-        inserting(&store, n)
+        commit_seq = inserting(&store, n)?;
+        Ok(())
+    })?;
+    let names = granted(&store, n).map_err(held)?;
+    if names.len() != n {
+        return Err(format!("{} of {n} held lists held", names.len()));
+    }
+    let mut names = Some(names);
+    sampled(&mut meter, 3, &store, n as u64, &mut || {
+        answered(&store, names.take().unwrap_or_default(), commit_seq)
     })?;
     for (at, insert) in [(1, true), (2, false)] {
         let store = open_with(&dir, &format!("commit-{n}-{insert}"), &indexed()).map_err(held)?;

@@ -428,6 +428,8 @@ impl Holds {
             if !field.moved(*sequence)? {
                 continue;
             }
+            #[cfg(feature = "counters")]
+            crate::COMPARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if unborn.contains(name) {
                 filed.push(name.clone());
             } else {
@@ -793,7 +795,11 @@ impl Shown {
             Self::Every => before.clone(),
             Self::Answered(shown) => before
                 .iter()
-                .filter(|(name, _)| shown.contains(*name))
+                .filter(|(name, _)| {
+                    #[cfg(feature = "counters")]
+                    crate::COMPARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    shown.contains(*name)
+                })
                 .map(|(name, sequence)| (name.clone(), *sequence))
                 .collect(),
         }
