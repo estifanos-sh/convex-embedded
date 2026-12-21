@@ -192,7 +192,7 @@ Scoped:
 Positioned:
   rule: >-
     An entry's pages are one ordered range by position: segments of four hex digits, empty for the
-    page the entry opened, a split's pieces extending the position of the page they split from and
+    page the entry opened, a split's halves extending the position of the page they split from and
     sorting before the entry's next page. The entry's result is every page's part in position
     order. A later page continues a held one at its continue cursor while it is not done, or after
     the row its last item is, each found by one lookup; the cursor, not the items, says where a
@@ -233,8 +233,8 @@ Refusals:
 
 Watched:
   rule: >-
-    Each held page is kept current by one `rows` watch naming its span alone, shared by every
-    device holding that span (sync/pages.yaml, Watch); a subscribe changes only the pages that came and
+    Each held page is kept current by its open, the watch Convex reruns over the journal that pins
+    its span, shared by every device making the identical read (sync/pages.yaml, Watch); a subscribe changes only the pages that came and
     went. A watch's answers are taken up only once every page write the lane staged has landed, and an answer fenced by the
     newest push the deployment answered waits until the results reach that push. Each page's
     currency (unread since it opened, read at a deployment time and behind, or current) is

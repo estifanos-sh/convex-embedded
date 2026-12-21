@@ -280,8 +280,8 @@ rows are minted, never resuming where that slice stopped.
 Until the reset ends, every device's call on that state (a page read, a push, a feed or snapshot, an
 upload) is refused `EMBEDDED_PROTOCOL_MISMATCH` expecting this contract, writing nothing; a refused
 query reads the stamp, so its next run is the reset's end. A pull reads the stamp (its contract is
-the connection's, sync/contracts.yaml, Said): an open, a re-run or a page's rows reads it in the call that reads the keys it seals
-under, before its runs (or alone after a throw before that); a feed reads it in its feed call. A device needs the reset done:
+the connection's, sync/contracts.yaml, Said): an open or its re-run reads it in the call that reads the keys its capabilities are sealed
+under, before its run (or alone after a throw before that); a feed or a tail reads it in its own call. A device needs the reset done:
 what it holds names state the reset clears. No hosted call is refused (Hosted).
 
 ## Unanswered

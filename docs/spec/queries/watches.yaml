@@ -335,9 +335,9 @@ Writer:
 
 Behind:
   rule: >-
-    A re-run's read held back by Settled leaves its page as the device held it and lands none of
-    its pieces: the page is read again, ahead of every re-run already owed where it holds no rows,
-    since no tiling of it stands anywhere but on the device (sync/pages.yaml, Stateless), and no
+    A re-run's read held back by Settled leaves its page as the device held it and lands nothing of
+    it: the page is read again, ahead of every re-run already owed where it holds no rows,
+    since the deployment keeps nothing of it (sync/pages.yaml, Stateless), and no
     re-run goes until the results reach the push that held it back, so a read is held back again
     only by a push answered since (Writer), never by the same one.
   from: [Settled, Writer, queries/pagination.Split, sync/pages.Stateless, principles.Events]
@@ -389,10 +389,10 @@ Arguments:
 StoreRefused:
   rule: >-
     A page answer the store refuses (a table or shape its bundle does not place, a payload the
-    protocol does not allow, a row it names that the device does not hold), an open's, a re-run's
-    or a `rows` answer's alike, drops the page, and its entry reads it whole once: an entry's only
-    page opens again, and a page beside others (a piece of a split) is held pending, its part
-    cleared so its query loads, and re-run naming no row it holds. The store refuses a page with the
+    protocol does not allow, a row it names that the device does not hold), an open's or a re-run's
+    alike, drops the page, and its entry reads it whole once: an entry's only
+    page opens again, and a page beside others (a half of a split) is held pending, its part
+    cleared so its query loads, and opened again as its own open (sync/pages.yaml, Owed). The store refuses a page with the
     write it is part of, which lands nothing (sync/pages.yaml, Untaken): each other page of that
     write is left as the store holds it and re-run, as a page of a write taken nothing of is, but
     for one the answer opened or gave another span, which no earlier page stands for: it is held

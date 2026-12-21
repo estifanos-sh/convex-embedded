@@ -32,17 +32,18 @@ Watch:
     One change costs the deployment at most plain Convex's rerun of each query it touches, once for
     every device holding the same read, and never grows with what a device holds that the change did
     not touch, beside the one crossing a read makes (Reduced): a page's rerun is its query's own run
-    in the read's transaction. So a page is one standing read of its span (its query's read, kind
-    `rows`, Transport) whose arguments are its query's and name the cursor, pinned end, bounds and
-    owed count, and nothing of
-    what the device holds of its rows, its feeds following on their own (fields/log.yaml, Feed):
-    no answer changes them, so a device subscribes a page once and Convex runs it again only when a
-    document or range its run read changes, never adding or removing a subscription for a change,
-    and devices holding one span share one subscription key (Caller). Each answer is the run's
+    in the read's transaction. So a page's watch is its open (its query's read, kind `open`, Transport),
+    whose arguments are its query's own and name nothing of the device: no answer changes them, so
+    a device subscribes a page once, with its open, and Convex runs it again only when a document or
+    range its run read changes, never adding or removing a subscription for a change or an answer,
+    and identical requests share one subscription key (Caller). A rerun answers the span its first
+    run answered (Pinned). A page is answered only by its open: a page refused or owed runs again
+    as its own open with its own Convex arguments (Owed), and a field's tail is its own read under
+    the field's capability, never a page's (fields/feeds.yaml, Tail). Each answer is the run's
     whole result at its snapshot, as a Convex query's is (Stateless): every row in page order,
     whole as an open's (Lean), a withheld row as Withholds says, or `split`. The device names each
     row's fingerprint and lands the answer against its store, writing only the rows whose
-    fingerprints differ (Unchanged), and a page's first open is its watch. An answer lands once its transition is past the device's own pushes' fence: Convex
+    fingerprints differ (Unchanged). An answer lands once its transition is past the device's own pushes' fence: Convex
     holds every result of a transition valid at the version it reaches and transitions only
     advance, so a landed answer is never older than one the page held, and a row a newer push wrote
     answers over it until released (Applied). A keystroke into a collaborative field changes no
@@ -50,7 +51,15 @@ Watch:
     field's feed, and the settle's render of the row reruns the pages that read the row once a
     settle, as one plain write of the row would. A row whose field needs a later bound than any
     change handed is read again on its own (fields/log.yaml, Reread).
-  from: [Stateless, principles.Convex, principles.Deterministic, principles.Events, principles.Cost]
+  from:
+    [
+      Stateless,
+      Pinned,
+      principles.Convex,
+      principles.Deterministic,
+      principles.Events,
+      principles.Cost,
+    ]
 
 Rewritten:
   rule: >-
@@ -87,24 +96,17 @@ Caller:
 
 Sealed:
   rule: >-
-    A page's span bounds (`lo`, `hi`, `edge`) and its query's cursors (`continueCursor`,
-    `splitCursor`, the `cursor` and `endCursor` a page asks) leave the deployment sealed, as
-    Convex seals its cursors: each is the key's id, the first 4 bytes of the HMAC of
-    nothing, its nonce, the first 12 bytes of its HMAC under one key, and its AES-128-GCM under
-    the other at that nonce, both keys derived from the deployment's secret, so a bound or cursor
-    taken at a row the run read and did not return names nothing of the row, the device holds and
-    echoes it opaque, and it seals to the same bytes every run (Caller). A deployment run mints
-    and opens its cursors itself, so a handler sees only the sealed text, as on Convex. A page's
-    read reads the keys before its runs, with the key its capabilities are sealed under
-    (fields/disclosure.yaml, Capability), in the one component call that also refuses a state of
-    another contract (sync/reset.md, Refused), and hands them to the runs it makes, nested ones
-    too; any other run that seals or opens a bound reads the keys itself.
-    So a deployment holding no secret refuses the read itself, never a page of it, and
-    its identity read answers `reset`, whose `reset` makes the secret; one sealed under
-    another key's id, before `contracts:rotate` drew another secret, is refused so, never read as
-    a span, and the rotation's epoch empties the store holding it (sync/reset.md, Epoch). A
-    device-only query's cursors are not sealed: they never leave the device and name only rows it
-    holds, and Convex's cursor is opaque to the application by its format, which the device's
+    A page's cursors (`continueCursor`, `splitCursor`, the `cursor` and `endCursor` a page asks) are
+    Convex's own, sealed by its `paginate` as on Convex, and the journal is Convex's too: the
+    device holds and echoes each opaque, and the read mints no cursor or bound of its own. A
+    page's read reads the keys its capabilities are sealed under (fields/disclosure.yaml,
+    Capability) before its run, in the one component call that also refuses a state of another
+    contract (sync/reset.md, Refused). So a deployment holding no secret refuses the read itself,
+    never a page of it, and its identity read answers `reset`, whose `reset` makes the secret; a
+    capability sealed under another key's id, before `contracts:rotate` drew another secret, is
+    refused so, and the rotation's epoch empties the store holding it (sync/reset.md, Epoch). A
+    device-only query's cursors are the device's: they never leave the device and name only rows
+    it holds, and Convex's cursor is opaque to the application by its format, which the device's
     keeps (queries/pagination.yaml, Cursors).
   from: [Stateless, Caller, principles.Authorization, principles.Convex]
   source:
@@ -121,9 +123,9 @@ Stand:
     device then holds, else none, so a stand names nothing the answer does not. The device
     positions the cursor at its stand; without one, where its own run of the page ended, the
     place a device cursor of the page holds, else at the page's start; a page answering another
-    page's copy, where that copy's rows end (queries/pagination.yaml, Taken). It compares two sealed
-    cursors by their sealed text, and sends a sealed cursor back as the cursor or end it names; a
-    page whose cursor has no place and starts at a sealed cursor holds no row of the read on the
+    page's copy, where that copy's rows end (queries/pagination.yaml, Taken). It compares two
+    deployment cursors by their text, and sends one back as the cursor or end it names; a
+    page whose cursor has no place and starts at a deployment cursor holds no row of the read on the
     device, so its run there answers no row up to it, and its watch answers the copy it holds,
     never that run's empty page. A withheld row is not one the answer carries,
     so no stand names it (Unreturned), and a page ending on one takes its stand from the row before;
@@ -294,14 +296,14 @@ Attempt:
 
 Stateless:
   rule: >-
-    The deployment keeps no page of any replica: an open, a re-run and a `rows` read are each a
-    query, answering what its run returns under the caller and writing nothing, and reading
-    no component state but the fields it renders and the keys its bounds are sealed under (Sealed),
-    so a page is the device's alone; an answer sending a collaborative field makes one component
-    call for its capabilities, sealed over the row's hosted id (fields/lineage.yaml, FieldRef) and
-    reading nothing per row, as does every `rows` answer, and a plain open or re-run makes none, its
-    index ranges Convex's own run of its query's. The device names its pages, keeps each one's span
-    (Watch, Owed) and runs it again by that span; a drop, a crash or a cleared store leaves nothing on the deployment
+    The deployment keeps no page of any replica: an open and its rerun are each a query, answering
+    what its run returns under the caller and writing nothing, and reading no component state but
+    the fields it renders and the keys its capabilities are sealed under (Sealed), so a page is
+    the device's alone; an answer sending a collaborative field makes one component call for its
+    capabilities, sealed over the row's hosted id (fields/lineage.yaml, FieldRef) and reading
+    nothing per row, and a plain open makes none, its index ranges Convex's own run of its query's.
+    What pins a page's span is Convex's journal, which the device holds (Pinned); the device names
+    its pages and subscribes each again with its journal; a drop, a crash or a cleared store leaves nothing on the deployment
     to close or collect, and a deployment restored from a backup is caught up by every watch its
     restore runs again, as a reopened store is (CatchUp). So a page discloses exactly what its run returns to the caller who ran it,
     an answer held while the caller's identity changes is dropped (sync/auth/switch.yaml, Ends), and a
@@ -321,15 +323,15 @@ Withheld:
 
 Owed:
   rule: >-
-    The device keeps, with a page its run refused, the count its read asked past its cursor and the
-    row its end was pinned past, as it keeps a pending page's, and its watch and re-run carry them,
-    so its re-run reads that page of the query again and never the rest of it; its watch answers `split` once its run answers, so that re-run holds it at the
-    end it reaches, as its open would have. A page refused while the deployment's state is reset
-    (sync/reset.md, Refused) so answers within one watch round after the reset ends, whatever the
-    query's length. A watch's refusal of a page its session already holds refused writes nothing and
-    has answered at its transition, reporting only a reason other than the one its query last
-    reported, as Convex's run failing anew replaces its query's error; a page a store reopened holds
-    refused writes and reports it once in the session, and has answered at that transition too.
+    A page its run refused, or one the device is owed, runs again as its own open with its own
+    Convex arguments, the `paginationOpts` its page asked (its cursor, `numItems` and `endCursor`),
+    and its journal where an answer gave one, so its rerun reads that page of the query and never
+    the rest of it. A page refused while the deployment's state is reset (sync/reset.md, Refused)
+    so answers within one watch round after the reset ends, whatever the query's length. A watch's
+    refusal of a page its session already holds refused writes nothing and has answered at its
+    transition, reporting only a reason other than the one its query last reported, as Convex's run
+    failing anew replaces its query's error; a page a store reopened holds refused writes and
+    reports it once in the session, and has answered at that transition too.
   from: [Watch, Stateless, principles.Convex, principles.Events, principles.Cost]
 
 Order:
@@ -338,7 +340,7 @@ Order:
     arrives, one read an entry and every entry waiting in one frame, as Convex's client subscribes
     its queries, beside them and beside every such read already on the wire, whose answer it never
     waits for: a later page whose predecessor has not landed opens past its cursor's row, unless a
-    pending page of its query may yet hold that row. A later page's open names the bounds its
+    pending page of its query may yet hold that row. A later page's open names the cursor its
     predecessor's read answered, reading no state of a replica's, so an edit to one page never runs
     the next page's open again. So a
     query asked while another opens costs its own round trips alone, and a list loaded a page at a
@@ -615,14 +617,26 @@ Cost:
     it. An open writes nothing on the deployment, so a page that never changes costs only its read.
   from: [Stateless, Watch, principles.Cost, principles.Events, Applied, errors/codes.Inadmissible]
 
+Pinned:
+  rule: >-
+    A page's rerun answers the span its first run answered, as Convex's rerun of a paginated query
+    answers the page its first run ended. The read cannot recompute that end from a seek of its
+    own: its open's arguments were fixed before its first run, the rows past the end change between
+    runs, and the deployment keeps nothing of a page (Stateless). So an open's run pages through
+    Convex's own `paginate`, whose end Convex's query journal records on the first run and every
+    rerun of the subscription reads; the device keeps each watch's journal from its answers and
+    sends it with the query when it subscribes again on a reconnect, as Convex's client does, so a
+    reconnect reruns the same span. A later page is the open of the cursor its page ended at,
+    pinned alike.
+  from: [Stateless, principles.Convex, principles.Deterministic, principles.Explicit]
+
 Reduced:
   rule: >-
     A page's read is one call (Transport) making one crossing, its call into the component that
     reads its keys and stamp (Sealed); every other call is one the application's handler makes.
     Convex refuses the read's arguments with its own `ArgumentValidationError` before it runs, the
-    query's failure alone (queries/watches.yaml, Arguments), and each of the read's runs takes the
-    read's arguments but for `paginationOpts`' cursor, count and end, each of the type Convex's
-    `paginationOptsValidator` declares, so no run is checked again; and the read's context spends
+    query's failure alone (queries/watches.yaml, Arguments), and its one run takes the read's
+    arguments, so no run is checked again; and the read's context spends
     its query's module's `_modules` reads and no other module's (runtime/bundler.yaml, Counted).
     The read runs the handler itself, in its own transaction (Transport), so a run's rows, reads and
     answer cross no call and are serialized once, in the read's return. A page is no subscription
@@ -638,9 +652,7 @@ Reduced:
     handler's own `getSession` answered in the same transaction, read by the read itself only where
     the handler read none. A value the run returns that is no Convex value is refused as Convex's
     own crossing refuses it, and the reads of the files the rows name (`_storage`) draw on the
-    read's transaction as the handler's reads do (runtime/limits/transactions.yaml, Line). A run
-    the tiling drops (it read none of its pin's rows, or fewer than its page) answers its cursor
-    and reads alone. A read making a second call into the component, a call that checks arguments
+    read's transaction as the handler's reads do (runtime/limits/transactions.yaml, Line). A read making another call into the component, a call that checks arguments
     or loads another query's module, or a run answering rows the answer drops, is a bug.
   from:
     [

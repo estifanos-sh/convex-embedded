@@ -9,8 +9,14 @@ Paginated:
   from: [principles.Convex]
 
 Journal:
-  rule: Watches answer no `journal` and restore none; the pin carries what a journal would.
-  from: [Pin]
+  rule: >-
+    A page's read is one Convex `paginate`, so Convex's query journal pins its end: the first run
+    records where its page ended and every rerun of that subscription answers the same span, as
+    Convex's runs of a client's page do. The device keeps each watch's journal with its page's copy,
+    from its answers, and sends it with the query whenever it subscribes again (a reconnect, a
+    reopened store), as Convex's client does, so the deployment reruns the span the device holds.
+    The journal is Convex's value, opaque to the device; the deployment keeps nothing of it.
+  from: [principles.Convex, principles.Deterministic]
 
 Experimental:
   rule: "`usePaginatedQuery_experimental` is refused `EMBEDDED_UNSUPPORTED`."
@@ -50,8 +56,8 @@ Complete:
     and its end are that copy's, even where the store's own run returns the same rows, so the page
     pins at the copy's cursor and the page chained from it starts where the copy's did; online,
     before that copy lands this session, the page loads (queries/watches.yaml, Online) and pins
-    where its run of the store ends, the copy's end while the store holds the copy's rows, which
-    its subscription carries (Sent), so its watch names the span the store holds and a page that
+    where its run of the store ends, the copy's end while the store holds the copy's rows, and its
+    subscription carries the copy's journal (Sent), so its watch reruns the span the copy holds and a page that
     did not change while the store was closed costs no body (sync/pages.yaml, Unchanged); the
     deployment's copy runs to that end, so a reloaded list shows the rows Convex's reloaded client
     shows, in order and gapless, its pages ending where the store's did rather than at
@@ -59,8 +65,8 @@ Complete:
     of its query and arguments from the same start, whatever `endCursor`, `numItems` or `id` its
     `paginationOpts` held them under (a half the hook split, a page from before a reload), the one
     whose least valid part is known valid latest. A start is the hosted row the page's cursor
-    stands after, the sealed cursor it starts at (sync/pages.yaml, Stand), or none for the first
-    page, so a page chained from a sealed cursor never takes the copy of the page before it. A part is valid at the snapshot the deployment
+    stands after, the deployment cursor it starts at (sync/pages.yaml, Stand), or none for the first
+    page, so a page chained from a deployment cursor never takes the copy of the page before it. A part is valid at the snapshot the deployment
     read it at, and while its page's watch holds it, at every transition its session applies once
     the store holds every watch's latest answer, since Convex sends a query's result again only when
     it changes; a page whose watch stops, or whose answer the store does not take as it stands,
@@ -80,9 +86,8 @@ Complete:
     (Taken) as any complete answer pins (Pin), and reads the store to it from then on. A page with
     no copy to read offline, as one its partition never held, pins where its first answer not done ends, as Convex's journal pins a first answer: the
     page chained from its cursor starts there, so a page left to float would take that page's rows
-    as rows of its own leave it, listing them twice; online its subscription carries that end
-    (Sent), and the deployment's copy, holding rows the store lacked, grows the page rather than
-    moving its end. Past the end of the copy taken, the next page's rows
+    as rows of its own leave it, listing them twice; online it holds no journal, so its
+    subscription opens unpinned and the page ends where the deployment's copy ends (Taken). Past the end of the copy taken, the next page's rows
     are no fresher than the store: a row only an older copy discloses, deleted since by the
     deployment, stands there until a page holding it is answered again, as every offline read of the
     store answers it.
@@ -107,17 +112,9 @@ Unpinned:
 
 Sent:
   rule: >-
-    The device sends its pin with the page's subscription, and the deployment's page ends there too.
-  from: [Pin, principles.Deterministic]
-
-Refused:
-  rule: >-
-    A cursor standing on a row this device inserted names its place alone once no pending write
-    may map the row, as when the deployment refused its insert: the device sends the row's key as
-    the boundary, which the deployment, holding no such row, seeks strictly past, as it seeks past
-    a deleted row's (Seeked, Position), so the page pinned there and the page chained from its
-    cursor tile the deployment's rows and wait on no mapping.
-  from: [Position, Sent, Complete, principles.Events, principles.Deterministic]
+    A page's subscription carries the journal its watch last answered, never an end of the
+    device's own, and the deployment's page ends where that journal pins it (Journal).
+  from: [Journal]
 
 Halves:
   rule: >-
@@ -139,33 +136,21 @@ Halves:
 
 Position:
   rule: >-
-    The deployment counts a pinned page to the end's position, not its row: the key it names, every
-    field of it a device's boundary included (Seeked), so a copy formed with an asked `endCursor`,
-    or with the pin the device sent once its pages opened there answered, answers it as
-    `continueCursor` even once the end's row is deleted or moved, filtered from what the page
-    returns, or a row the deployment never held (Refused).
-  from: [Sent]
+    The deployment's page ends at the position its journal names, a key, not a row, so it answers
+    that end as `continueCursor` once the end's row is deleted, moved or filtered out, as Convex's
+    does.
+  from: [Journal]
 
 Pass:
   rule: >-
-    A page is one run of its query at the count the device asked, or to its pinned end, as a Convex
-    `paginate` is one read and one subscription; a second run happens only past what the first could
-    not take (Spent, a transaction's limits), since each run reads its range again. A query has no
-    clock (its `Date.now` is frozen for the transaction), so what stops further runs is the
-    transaction's counted usage, never time spent.
-  from: [Sent, principles.Convex, principles.Cost]
-
-Spent:
-  rule: >-
-    A pinned page whose transaction renders none of the rows its scan kept ends at the last row
-    the scan read before them, which any row's key continues from, else is refused `limitExceeded`;
-    the next piece takes the kept rows, so a page that grew between two runs splits rather than
-    carry its run past Convex's limits.
-  from: [Sent, principles.Convex, principles.Typed]
+    A page is one run of its query, one Convex `paginate` and one subscription (Single), at the
+    count its `paginationOpts` ask, or to the end its journal pins; its read limits and splits are
+    Convex's own (Grown). A query has no clock (its `Date.now` is frozen for the transaction).
+  from: [Single, principles.Convex, principles.Cost]
 
 Unnamed:
   rule: >-
-    A copy ends where the deployment's `continueCursor` puts it, its sealed cursor standing where
+    A copy ends where the deployment's `continueCursor` puts it, that cursor standing where
     its stand puts it (sync/pages.yaml, Stand), so a page whose rows were deleted still names its
     end; one whose cursor names no end, or whose watch pinned another end, is no answer: while
     connected the watch loads until a copy it can name the end of lands. Only a pagination
@@ -175,16 +160,11 @@ Unnamed:
 
 Reloaded:
   rule: >-
-    A watch whose journal pins nothing yet, as after the store reopens, asks a first page as Convex's
-    reloaded client does: a held page a previous run left not done opens again unpinned unless the
-    store retains a copy of it, over which it pins as Complete says, so it ends in the deployment's
-    new page, never at an end whose rows the deployment deleted; a done one stays. A copy holding
-    no row while not done, of a page pinned that a page another watch holds starts at the end of,
-    keeps its pin, as Convex's journal keeps an emptied page's end (Position), so that page never
-    takes the next page's rows; of a page pinned that no other page starts at, as the last page
-    loaded, it unpins it, so the page opens again this way; of a page not pinned it pins as any
-    first complete answer (Pin), so the cursor the next page started from stays its end.
-  from: [Journal, Complete, Position, principles.Convex]
+    A watch whose page the store retains a copy of subscribes again with that copy's journal
+    (Journal), so the deployment reruns the span the copy holds, never a new first page; a page
+    with no copy, or a copy with no journal, opens as Convex's reloaded client does, unpinned, its
+    first answer's journal pinning it (Pin).
+  from: [Journal, Complete, principles.Convex]
 
 Short:
   rule: >-
@@ -246,36 +226,20 @@ Single:
 
 Split:
   rule: >-
-    A watch whose run is not the whole page answers `split`, and the device re-runs the rest on that
-    answer, never on a clock: past a search's one `paginate` (search/rank.yaml, Cursor), or
-    past a run once the remaining limits cannot hold its largest.
-  from: [Grown, principles.Events]
+    A page Convex's `paginate` marks `SplitRecommended` or `SplitRequired` answers that
+    `pageStatus` and its `splitCursor` as Convex's does, and the hook splits it into halves (Halves),
+    on that answer, never on a clock.
+  from: [Grown, Halves, principles.Events]
 
 Grown:
   rule: >-
-    A pinned page runs to its end, taking each row only while the remaining limits hold its costliest
-    row so far, so a grown page is split, never refused. Its rows render in waves read together,
-    each no larger than the rows before it and taken only while the remaining limits hold every row
-    of it at the most a wave has spent, the reads of a wave's rows not being told apart, so that
-    spend bounds any one of them. The deployment's run of a page, pinned or not, takes a row the
-    same way, and only while its walk's prediction of its own rows, each sized as Convex sizes a
-    return (`getConvexSize`) with its fingerprint, member, part slot and capabilities, holds its
-    costliest so far below the line at which Convex warns of a function's return near its 16 MiB
-    limit (`TooLargeFunctionResult`, 80%), less what the read's earlier runs measured to return.
-    The read's answer is what its runs measured to return, never a prediction: a later run starts
-    only while that and its largest run stay below the line, and a refusal's data is refused in
-    its place once it would carry the answer past the limit. A page whose rows exceed one
-    transaction's reads or one return ends at the last row it took, its rest a pending piece, so
-    it opens in pieces and is never refused or answered partial; a single run whose handler
-    returns more than its rows past the limit is refused as Convex refuses it.
-  from: [Pin, principles.OnePath, runtime/limits/transactions.Line]
-  source:
-    - name: Convex limits
-      what: the function return value size limit
-      url: https://docs.convex.dev/production/state/limits
-    - name: convex-backend `crates/isolate/src/environment/udf/mod.rs`
-      what: the `TooLargeFunctionResult` warning at `FUNCTION_LIMIT_WARNING_RATIO` of the return limit
-      url: https://github.com/get-convex/convex-backend/blob/main/crates/isolate/src/environment/udf/mod.rs
+    A page's read reads and returns within Convex's own limits, as Convex's `paginate` bounds them:
+    a page grown past what one read holds is split by Convex's `pageStatus` and `splitCursor`
+    (Split), and a single run whose handler returns more than Convex's return limit is refused as
+    Convex refuses it. The read's answer, the rows' capabilities, fingerprints and parts beside
+    the handler's value, is sized as Convex sizes a return (`getConvexSize`) and refused past it
+    `limitExceeded`.
+  from: [Pin, principles.Convex, principles.OnePath, runtime/limits/transactions.Line]
 
 Asked:
   rule: >-
@@ -311,7 +275,7 @@ Budget:
     A scan reads document bodies in batches that double until the bytes it has read pass its budget,
     at least one body, so a page of large documents stops early and one of small documents reads in
     few batches; the hit past the last body it read tells the page there are more.
-  from: [Pass, principles.Cost]
+  from: [principles.Cost]
 
 Resumed:
   rule: >-
@@ -322,43 +286,3 @@ Resumed:
     a page may over-approximate, and the caller checks exact order and bounds on the decoded
     documents.
   from: [Cursors, principles.Convex]
-
-Seeked:
-  rule: >-
-    A page's run over an index range seeks its start (the range's own, the position its cursor
-    names, or a device's boundary), reads its stages in order, each lazily, and stops once the page
-    is full, or for a pinned page once a row passes the pin: a full page hands on its last row's
-    key and its successor seeks past that key, so a page's run spends no Convex `paginate` and one
-    call runs as many pages as its limits hold. A search has no index range to seek: it spends its
-    call's one `paginate`, its first run past a boundary skipping the rows Convex ranks before it.
-    A device's boundary is the whole key the device ordered its page by, `_creationTime` and `_id`
-    with the index's fields, its creation time the device's own until a page answers the row
-    (sync/pages.yaml, Newer), and the run seeks strictly past it, whether the deployment still
-    holds the row there, deleted it, moved it or never held it: the pages tile the list as Convex's
-    do, the next repeating no row of the one before and skipping none past its position. A row the
-    deployment holds behind that position and the device did not stays behind it, as a row
-    inserted behind a Convex cursor does, wherever the deployment's clock stands to the device's.
-    The boundary's row, still held unmoved but for the creation time it adopted, is the row the
-    page before listed, wherever that creation time sorts: the run passes over it, and a count to
-    the boundary (Position) takes it in; a row moved by a write is listed where it now stands, as a
-    Convex cursor is a position a moved row does not move.
-    A seek fixes the leading values of the boundary past the
-    range's equality prefix: the boundary's own, every field of the key, so every run of a chain
-    seeks the same ranges whatever the deployment holds at it; a boundary naming less than the whole
-    key is refused `EMBEDDED_INVALID_ARGUMENT`.
-  from: [Answered, Single]
-
-Staged:
-  rule: >-
-    A seek past a key `(f1..fn, _creationTime, _id)`, a device's boundary or the last row of the
-    page before, reads the union of the index ranges that hold the rows past it, in order, each
-    stage its own Convex index range read lazily: a stage pins a prefix of the key by equality and
-    bounds the next field past the key's value on it, deepest first, so the last stage is the
-    read's own range past the key's first value, and the rows tied with the key are never read
-    before it. A pinned seek ends its stages at the pin the same way, mirrored, so its stream ends
-    at the pin as Convex's read of a page with its `endCursor` does, and a write past the pin runs
-    the page's watch no more than Convex's would. A key that names no value on the read's first
-    field, or lies before the read's range, reads the range whole; one past the range reads
-    nothing. A seek touches the rows it returns and at most `n + 1` range starts, `n` fixed by the
-    schema.
-  from: [Seeked]

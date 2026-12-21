@@ -1576,9 +1576,8 @@ Unlanded:
 
 Unlisted:
   rule: >-
-    Writes of a field wait unlanded only while a held page lists its row, for only a page's `rows`
-    read names the field and only a run that returns the row answers its tail (fields/feeds.yaml,
-    Tail). A page write that leaves the row on no held page and in no part of its query's result,
+    Writes of a field wait unlanded only while a held page lists its row, for only a held page hands the
+    capability its tail is read under (fields/feeds.yaml, Tail). A page write that leaves the row on no held page and in no part of its query's result,
     the deployment's run no longer returning it (a page the app unsubscribes stays held:
     sync/pages.yaml, Held), decides nothing itself: once
     every page write staged has landed and every held page has answered at or after that write's

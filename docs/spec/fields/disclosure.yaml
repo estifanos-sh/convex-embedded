@@ -31,12 +31,12 @@ Capability:
     absent field is disclosed by no page (Absent), so a row's seal would pass a field the row
     never disclosed at that bound. A request naming a field names its row and name, against which
     its capability is checked. A
-    page's tail answers only rows at or below its run's snapshot, read only for a row the run returned
-    (fields/feeds.yaml, Tail), and a held field's follow answers its state only while nothing
-    past its run's snapshot moved it (fields/feeds.yaml, Renewed), so losing access stops what a
-    device can read at the last page it was given: it reads no later row or state, and no
-    capability is refused for age, a stale one simply reading what it named. A row the run read and
-    did not return is withheld: no
+    field's tail is read only under its capability, which the one check a follow makes verifies,
+    and only up to its `upTo` (fields/feeds.yaml, Tail), and a held field's follow answers its
+    state only while nothing past its run's snapshot moved it (fields/feeds.yaml, Renewed), so
+    losing access stops what a device can read at the last page it was given: it reads no later row
+    or state, and no capability is refused for age, a stale one simply reading what it named. A row
+    the run read and did not return is withheld: no
     capability, manifest or value of it goes down. On the device a first read of a key builds it in every row handed with it in one store read, a row
     whose field the store lacks left to its own read, which alone refuses (Unbuilt).
   from: [sync/pages.Unreturned, principles.Authorization, principles.Cost]

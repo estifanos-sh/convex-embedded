@@ -9,93 +9,77 @@ Disclose:
 
 Piece:
   rule: >-
-    A split's piece names the rows it took over from the page it split from without their
+    A split's half (queries/pagination.yaml, Halves) names the rows it took over from the page it split from without their
     manifests or files, and discloses and holds of each what that page disclosed and held, stored
-    with the row in its write ahead of the page's own: a field or file a row the piece holds still
+    with the row in its write ahead of the page's own: a field or file a row the half holds still
     reads stays held when the page lets the row go.
   from: [fields/log.Followed, Durable, sync/pages.Watch, files/hosted.Leaves]
 
 Tail:
   rule: >-
-    A `rows` read names each followed field of a row its page holds, `follows`, by the `fieldRef` of
-    the row's hosted id, with the field's cursor, `own` while the device is owed rows of it
-    (fields/log.yaml, Reread), `behind` once its last tail said `more`, a push of its own row
-    waited, or the field was not read since the store opened, and `upTo` while writes of it wait
-    unlanded, the bound they wait under (fields/log.yaml, Unlanded), or while its row waits to
-    render, the row's one bound, pinned until every landed field of the row ends there
-    (fields/log.yaml, Unrendered); each watch names them starting
-    one entry further on, so no field named first starves the rest, the fields whose writes wait
-    ahead of those whose do not. Its answer carries a named field's tail, the feed's answer of it
-    bound by the run's snapshot or the entry's `upTo` where that is earlier, which it names
-    (`upTo`), only when the run returned the row with that field and the entry names `behind`,
-    `own` or `upTo`: row and tail are one read at
-    one snapshot, disclosed by the run itself, so no capability guards it. The answer reads its
-    tails in one component call after the run, and only an answer carrying one makes it, for the
-    run's keys are read before it and the rows it returns are known only after; a watch naming no
-    such entry reads no log range. The tails share what the run left in the order named, each
-    field's own reads counted, the first row any field reads always read where that holds a feed
-    page; once a field answers `more`, or what is left holds no other field's read, each later field
-    answers its cursor and `more` unread and is named `behind` again. Entries naming one field read
-    it once. The device files a tail in the page's write, in its transaction, dropping each row at
+    A field's tail is its own `tail` read, never a page's (sync/pages.yaml, Watch): it is
+    subscribed only while the device names a followed field of a row its pages hold, and shared
+    only by an identical request. It names each such field, `follows`, by the `fieldRef` of the
+    row's hosted id, with the `cap` and `upTo` its page handed (fields/disclosure.yaml, Capability),
+    the field's cursor, `own` while the device is owed rows of it (fields/log.yaml, Reread),
+    `behind` once its last tail said `more`, a push of its own row waited, or the field was not
+    read since the store opened, and `bound` while writes of it wait unlanded, the bound they wait
+    under (fields/log.yaml, Unlanded), or while its row waits to render, the row's one bound, pinned
+    until every landed field of the row ends there (fields/log.yaml, Unrendered); each read names
+    them starting one entry further on, so no field named first starves the rest, the fields whose
+    writes wait ahead of those whose do not. The read is one component call that reads the keys and
+    checks each entry's capability before it reads any log, by the one check a held field's
+    `chunks` follow makes: an entry whose capability does not verify is refused alone
+    (CapabilityRefused) and reads nothing, and one that verifies reads its field's feed only up to
+    its `upTo`, or its `bound` where that is earlier, which the tail names, and only while it names
+    `behind`, `own` or `bound`. A row logged past `upTo` reaches the device only under a fresh
+    capability, which the open's rerun hands once the settle's render of the row runs it again
+    (sync/pages.yaml, Watch); a device whose access ended is handed none, so it reads nothing
+    logged after the last page it was given. The tails share the read's Convex limits in the order
+    named, each field's own reads counted, the first row any field reads always read where that
+    holds a feed page; once a field answers `more`, or what is left holds no other field's read,
+    each later field answers its cursor and `more` unread and is named `behind` again. Entries
+    naming one field read it once. The device files a tail in its own write, dropping each row at
     or below its cursor and a tail of a field it no longer follows, or, while writes of the field
-    wait or its row waits, one read past their bound or the row's, keeping its cursor: a watch built before the writes names no
-    bound, and its rerun may read rows the writes were not made on. It lands the field once a tail
-    ends at the bound it waits under, its page's or its `open`'s (fields/log.yaml, Seeded): a run
-    reads at its own snapshot, which no `open`'s commit names, so the entry names the bound and the
-    writes compile on the log as far as it reaches (fields/log.yaml, Unlanded), where a tail read
-    past it would leave them no value to stand on and run them at head; a tail of `more` names the
-    field `behind` in the next watch, one of no row and no `more` clears it. Each event that leaves
-    a field unread asks again, never elapsed time: a tail that read rows watches its page again once
-    its page's newest write lands, naming the cursor it filed and the rows landed beside it, one
-    read an answer however much it moved (sync/pages.yaml, Watch), as a paginated Convex client
-    subscribes anew with new arguments, for a rerun of the old watch reads again every row since the cursor it
-    named. The advance is one query-set modification: the device adds the watch naming the new
-    cursor and removes the one it replaces in one `ModifyQuerySet` message, as Convex's client
-    does, so an advance costs no round trip beyond the watch's own answer; a tail stopping at the device's own row whose push has not answered files nothing and
-    watches again when a push answers; a tail stopping before a row naming a counter of another
-    writer the field lacks files what preceded it and names the field `behind` in its page's next
-    read; a follow that changes what a page names of its field, the field followed anew, first under
-    a capability, under a bound handed anew while a write of it waits unlanded (fields/log.yaml,
-    Seeded), or whose waiting writes landed or were let go, so its entry names no bound or no field,
-    watches again every held page the store's memberships list for its row, whatever the watches on
-    the wire last named, for the requests built before it name none of it and no change of the row
-    need rerun them, except that a watch still unanswered that names what its page holds stays on
-    the wire and its page is watched again once its answer is taken up, or its watch is replaced or
-    its page let go, an answer that has the page read again (split, desynced, or no longer refused
-    by the store) leaving it to that read's landing, so follows moving k times before a watch
-    answers cost one read, never k; a page holding a followed field is watched by a `rows` read from
-    its first answer, never by its `open`, which names none.
+    wait or its row waits, one read past their bound or the row's, keeping its cursor: a read built
+    before the writes names no bound, and its rerun may read rows the writes were not made on. It
+    lands the field once a tail ends at the bound it waits under, its page's or its `open`'s
+    (fields/log.yaml, Seeded): the writes compile on the log as far as it reaches (fields/log.yaml,
+    Unlanded), where a tail read past it would leave them no value to stand on and run them at
+    head; a tail of `more` names the field `behind` in the next read, one of no row and no `more`
+    clears it. Each event that leaves a field unread asks again, never elapsed time: a tail that
+    read rows is read again once its write lands, naming the cursor it filed, one read an answer
+    however much it moved, as a paginated Convex client subscribes anew with new arguments. The
+    advance is one query-set modification: the device adds the read naming the new cursor and
+    removes the one it replaces in one `ModifyQuerySet` message, as Convex's client does; a tail
+    stopping at the device's own row whose push has not answered files nothing and is read again
+    when a push answers; a tail stopping before a row naming a counter of another writer the field
+    lacks files what preceded it and names the field `behind` in the next read; a follow that
+    changes what the device names of its field (followed anew, under a fresh capability, under a
+    bound handed anew while a write of it waits unlanded, fields/log.yaml, Seeded, or with its
+    waiting writes landed or let go) reads its tail again, except that a read still unanswered that
+    names what the device holds stays on the wire and the field is read again once its answer is
+    taken up, so follows moving k times before a read answers cost one read, never k.
   from:
     [
       fields/log.Feed,
       fields/log.Reread,
+      fields/disclosure.Capability,
+      CapabilityRefused,
       sync/pages.Watch,
-      sync/pages.Fingerprint,
       principles.Authorization,
       principles.Cost,
     ]
 
 Walked:
   rule: >-
-    A read naming `follows` holds back what its tails may read and return, one feed page's bytes,
-    documents and index ranges, one document and one field's own reads, only from what its walk may
-    take, where a run ends early as a piece (queries/pagination.yaml, Grown), so a paginated run's
-    tails always fit. A run that cannot end early (a `collect`, `take`, `first` or `get`) is metered
-    by Convex's limits as a read naming none, never refused for its tails; one reading within a
-    field's read of those limits answers that field's tail `more` unread, and the field stays
-    `behind` while no lighter run of a page holding the row reads it. A tail of `more` for a field
-    its read did not name `behind` watches its page again once, for the `behind` it then names, and
-    the watch stands, as any watch does, until what it read changes: nothing spins and nothing times
-    out. Reads stay the deployment's copy, the run returning the row with its rendered value, and no
-    write is lost, a device's write of the field merging at the deployment on its push
-    (fields/merge.yaml, Head): the first tail of an answer, in the order the deployment answered,
-    that says `more` having read no row is the run's word that it carries none of the answer's
-    tails, so every tail of that answer that says `more` having read no row, for a field whose
-    writes wait to land (fields/log.yaml, Unlanded), is let go in that one page write and its writes
-    run at head. Such an answer names each tail's `upTo` as any tail does, the entry's where that is
-    earlier than the snapshot. The turn that writes the page watches each page holding a let-go
-    field's row again once, in that same turn, the write being the event that ends the wait.
-  from: [Tail, principles.Convex, principles.Events, principles.Deterministic, principles.NoLoss]
+    A tail read is metered by Convex's limits alone, the fields sharing them as Tail says, so it is
+    never refused for its tails: a field it could not read answers its cursor and `more` unread and
+    stays `behind`. A tail of `more` is read again once, for the `behind` it then names, and the
+    read stands, as any read does, until what it read changes: nothing spins and nothing times out.
+    Reads stay the deployment's copy and no write is lost, a device's write of the field merging at
+    the deployment on its push (fields/merge.yaml, Head).
+  from: [Tail, principles.Convex, principles.Events, principles.NoLoss]
 
 CapabilityRefused:
   rule: >-
