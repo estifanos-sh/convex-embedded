@@ -195,7 +195,7 @@ pub(super) fn adopt_batch(
             doc_writes: vec![DocWrite::encoded(
                 table,
                 local_id,
-                row.bytes(),
+                std::borrow::Cow::Borrowed(row.bytes()),
                 record.received_time,
             )?],
             id_mappings: vec![mapping(IdMappingContent::Mapped {

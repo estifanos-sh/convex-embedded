@@ -450,21 +450,28 @@ impl WriteBatch<'_> {
 }
 
 impl DocWrite<'_> {
+    /// docs/spec/principles.yaml, Cost
     pub(crate) fn encoded(
         table: &TableDef,
         local_id: &str,
-        row: &[u8],
+        row: Cow<'_, [u8]>,
         now_ms: i64,
     ) -> Result<Self, StorageError> {
-        let created = value::Entries::new(row)
-            .map_err(unbatched)?
-            .find(|(name, _)| *name == "_creationTime")
-            .and_then(|(_, created)| match value::Value::decode(created) {
-                Ok(value::Value::Float64(time)) => Some(time),
-                _ => None,
-            });
-        let data = value::Entries::patched(row, &mut [("_creationTime", None), ("_id", None)])
-            .map_err(unbatched)?;
+        let (mut created, mut system) = (None, false);
+        for (name, value) in value::Entries::new(&row).map_err(unbatched)? {
+            system |= name == "_creationTime" || name == "_id";
+            if name == "_creationTime"
+                && let Ok(value::Value::Float64(time)) = value::Value::decode(value)
+            {
+                created = Some(time);
+            }
+        }
+        let data = if system {
+            value::Entries::patched(&row, &mut [("_creationTime", None), ("_id", None)])
+                .map_err(unbatched)?
+        } else {
+            row.into_owned()
+        };
         Ok(Self {
             creation_time: created.unwrap_or_else(|| crate::clock::float(now_ms)),
             data: Cow::Owned(data),

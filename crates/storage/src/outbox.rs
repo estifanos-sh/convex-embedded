@@ -569,20 +569,19 @@ impl ItemRecord {
 }
 
 /// docs/spec/storage/outbox.md, Kept, Records
-struct Item {
+struct Item<'a> {
     table: String,
     id: String,
     kind: u8,
     created: f64,
-    fields: Vec<u8>,
+    fields: &'a [u8],
 }
 
-impl Item {
+impl<'a> Item<'a> {
     /// docs/spec/storage/outbox.md, Records
-    fn read(body: &[u8]) -> Result<(String, Vec<Self>), StorageError> {
+    fn read(unpacked: &'a [u8]) -> Result<(String, Vec<Self>), StorageError> {
         let shape = |_| unreadable("an item record is not its partition and its items");
-        let unpacked = unpacked(body)?;
-        let mut input = value::Reader::new(&unpacked);
+        let mut input = value::Reader::new(unpacked);
         let identity = input.str().map_err(shape)?;
         let mut items = Vec::new();
         while !input.rest().is_empty() {
@@ -600,8 +599,8 @@ impl Item {
             };
             let kind = flags & !MINTED;
             let (created, fields) = match kind {
-                ROW | REJECTED => (input.f64().map_err(shape)?, input.bytes().map_err(shape)?),
-                GONE | RETRACTED => (0.0, Vec::new()),
+                ROW | REJECTED => (input.f64().map_err(shape)?, input.slice().map_err(shape)?),
+                GONE | RETRACTED => (0.0, &[][..]),
                 _ => return Err(unreadable("an item of a kind this version does not hold")),
             };
             items.push(Self {
@@ -617,7 +616,8 @@ impl Item {
 
     /// docs/spec/storage/outbox.md, Kept
     fn keys(body: &[u8]) -> Result<Vec<Row>, StorageError> {
-        let (identity, items) = Self::read(body)?;
+        let unpacked = unpacked(body)?;
+        let (identity, items) = Item::read(&unpacked)?;
         Ok(items.iter().map(|item| item.key(&identity)).collect())
     }
 
@@ -628,7 +628,7 @@ impl Item {
     /// docs/spec/storage/outbox.md, Items
     fn payload(&self, identity: &str, out: &mut String) -> Result<(), StorageError> {
         let value = || -> Result<value::Object, StorageError> {
-            let Ok(Value::Object(mut fields)) = Value::decode(&self.fields) else {
+            let Ok(Value::Object(mut fields)) = Value::decode(self.fields) else {
                 return Err(unreadable("an item's fields are not an object"));
             };
             fields.insert("_creationTime".to_owned(), Value::Float64(self.created));
@@ -4813,7 +4813,8 @@ impl Outbox {
     ) -> Result<u64, StorageError> {
         let (identity, spot) = &region.items[at];
         let body = Self::read_at(here, *spot)?;
-        let (_, items) = Item::read(&body)?;
+        let unpacked = unpacked(&body)?;
+        let (_, items) = Item::read(&unpacked)?;
         let newest = self.index.rows.rows().map_or_default(|rows| {
             items
                 .iter()

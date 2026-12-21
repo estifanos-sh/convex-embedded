@@ -29,14 +29,17 @@ impl Txn<'_> {
         let mut held = Vec::new();
         for write in &batch.doc_writes {
             let mut found = files_in(&write.data)?;
+            let undecoded = |refusal: value::Refusal| {
+                StorageError::undecoded("a batch's document", refusal.to_string())
+            };
+            // docs/spec/principles.yaml, Cost
             if write.table == super::revision::REVISIONS
-                && let Some(Value::Bytes(bytes)) = Value::decode(&write.data)
-                    .map_err(|refusal| {
-                        StorageError::undecoded("a batch's document", refusal.to_string())
-                    })?
-                    .get("value")
+                && let Some((_, value)) = value::Entries::new(&write.data)
+                    .map_err(undecoded)?
+                    .find(|(name, _)| *name == "value")
+                && let Value::Bytes(bytes) = Value::decode(value).map_err(undecoded)?
             {
-                found.extend(files_in(bytes)?);
+                found.extend(files_in(&bytes)?);
                 found.sort_unstable();
                 found.dedup();
             }

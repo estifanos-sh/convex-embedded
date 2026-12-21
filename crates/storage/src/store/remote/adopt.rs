@@ -75,7 +75,7 @@ impl Txn<'_> {
                     vec![DocWrite::encoded(
                         self.store().def(table)?.as_ref(),
                         local_id,
-                        row.bytes(),
+                        std::borrow::Cow::Borrowed(row.bytes()),
                         now_ms,
                     )?]
                 };

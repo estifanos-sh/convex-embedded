@@ -390,7 +390,7 @@ impl Txn<'_> {
             let write = DocWrite::encoded(
                 &definition,
                 &head.local_document_id,
-                &row.encode(),
+                std::borrow::Cow::Owned(row.encode()),
                 head.updated_time,
             )?;
             self.rows_write(

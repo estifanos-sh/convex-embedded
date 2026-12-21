@@ -22,11 +22,8 @@ use std::collections::BTreeMap;
 pub(crate) struct Token(());
 
 /// docs/spec/mutations/revisions.yaml, Kept
-fn rejected(revision: Option<&value::Object>) -> bool {
-    matches!(
-        revision.and_then(|fields| fields.get("origin")),
-        Some(value::Value::String(origin)) if origin == "rejected"
-    )
+fn rejected(origin: Option<&value::Value>) -> bool {
+    matches!(origin, Some(value::Value::String(origin)) if origin == "rejected")
 }
 
 #[cfg(feature = "counters")]
@@ -866,28 +863,36 @@ impl Txn<'_> {
                 }
                 continue;
             }
-            let fields = match value::Value::decode(&write.data) {
-                Ok(value::Value::Object(fields)) => fields,
-                Ok(_) => {
-                    return Err(StorageError::corrupt(
-                        "a written revision",
-                        "not an object".to_owned(),
-                    ));
-                }
-                Err(refusal) => return Err(StorageError::unread("a written revision", &refusal)),
-            };
-            if rejected(Some(&fields)) {
+            let unread = |refusal| StorageError::unread("a written revision", &refusal);
+            // docs/spec/principles.yaml, Cost
+            let origin = value::Entries::new(&write.data)
+                .map_err(unread)?
+                .find(|(name, _)| *name == "origin")
+                .map(|(_, origin)| value::Value::decode(origin))
+                .transpose()
+                .map_err(unread)?;
+            if rejected(origin.as_ref()) {
                 items.insert(
                     ("", &write.id),
                     Carry::Rejected(write.creation_time, &write.data),
                 );
-            } else if !write.insert && rejected(self.doc_before(REVISIONS, &write.id)?.as_ref()) {
+            } else if !write.insert
+                && rejected(
+                    self.doc_before(REVISIONS, &write.id)?
+                        .as_ref()
+                        .and_then(|fields| fields.get("origin")),
+                )
+            {
                 items.insert(("", &write.id), Carry::Retracted);
             }
         }
         for delete in &batch.deletes {
             if delete.table == REVISIONS {
-                if rejected(self.doc_before(REVISIONS, &delete.id)?.as_ref()) {
+                if rejected(
+                    self.doc_before(REVISIONS, &delete.id)?
+                        .as_ref()
+                        .and_then(|fields| fields.get("origin")),
+                ) {
                     items.insert(("", &delete.id), Carry::Retracted);
                 }
             } else if self.store().def(&delete.table)?.placement == TablePlacement::Device {

@@ -885,7 +885,12 @@ impl Txn<'_> {
             return Ok(None);
         };
         let now = self.store().clock.lock().reading.now_ms();
-        let write = DocWrite::encoded(&def, id, &value::Value::Object(fields).encode(), now)?;
+        let write = DocWrite::encoded(
+            &def,
+            id,
+            std::borrow::Cow::Owned(value::Value::Object(fields).encode()),
+            now,
+        )?;
         rows.bytes += write.data.len();
         if remote {
             rows.remote.doc_writes.push(write);

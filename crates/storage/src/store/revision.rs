@@ -179,7 +179,7 @@ impl Txn<'_> {
             doc_writes.push(DocWrite::encoded(
                 &def,
                 &id,
-                &value::Value::Object(row).encode(),
+                std::borrow::Cow::Owned(value::Value::Object(row).encode()),
                 now_ms,
             )?);
         }
@@ -237,7 +237,7 @@ impl Txn<'_> {
                     doc_writes: vec![DocWrite::encoded(
                         &def,
                         &id,
-                        &value::Value::Object(row).encode(),
+                        std::borrow::Cow::Owned(value::Value::Object(row).encode()),
                         now_ms,
                     )?],
                     ..WriteBatch::default()
