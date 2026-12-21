@@ -564,6 +564,8 @@ impl Core {
                 self.urls.sweep();
                 self.release_pages();
                 if let Stop::Reopen { emptied } = stop {
+                    // docs/spec/mutations/online.yaml, Offline
+                    self.coordinate();
                     self.reopen(now, emptied);
                     return Decided::Landed(Step::Busy);
                 }
