@@ -2028,46 +2028,6 @@
   },
   {
     "side": "planted",
-    "class": "lost | the deployment holds # untrashed pages of the # made",
-    "steps": [
-      {
-        "op": "invite",
-        "at": 0,
-        "sealed": true
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "join",
-        "at": 1
-      },
-      {
-        "op": "quiet"
-      },
-      {
-        "op": "network",
-        "at": 1,
-        "online": false
-      },
-      {
-        "op": "page",
-        "at": 1,
-        "into": "joined"
-      },
-      {
-        "op": "expel",
-        "at": 0
-      },
-      {
-        "op": "quiet"
-      }
-    ],
-    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
-    "cause": "a page device 1 made offline in the space it joined, pushed after its co-member expelled it, is refused by the app's own pages:create (ConvexError NOT_FOUND, Principle 6) and kept as a rejected revision (Principle 5); lost counted a kept refusal only when its code began EMBEDDED_, and read it back through the app's rev:newest, which the same access check now refuses, so it counted the page lost. A kept refusal now counts whatever its code, and a page in a space its device was expelled from counts as kept, its view excused from online"
-  },
-  {
-    "side": "planted",
     "class": "retired | writer \"#\"'s receipts went by two collection passes at once",
     "steps": [
       {
@@ -2189,5 +2149,45 @@
     "gate": "absorb blocks:merge inside Convex's 1 s, beside plain Convex's walk",
     "owner": "storage (T-01a2923c-e384-7670-a695-abbf93a42ab4)",
     "cause": "a merge of 4,000 children, one write a child, is refused untyped by Convex's 1 s execution limit after 6,846 reads (about 3,400 children), writing nothing, where plain Convex's same walk over a page seeded alike moves all 4,000 in 0.25 s of user time (0.063 ms a child, 8,005 reads); each replicated row read and patched costs the run about 0.29 ms of user time (main 8875ce3d)"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment holds # untrashed pages of the # made",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "join",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "page",
+        "at": 1,
+        "into": "joined"
+      },
+      {
+        "op": "expel",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+    "cause": "a page device 1 made offline in the space it joined, pushed after its co-member expelled it, is refused by the app's own pages:create (ConvexError NOT_FOUND, Principle 6) and kept as a rejected revision (Principle 5); lost counted a kept refusal only when its code began EMBEDDED_, and read it back through the app's rev:newest, which the same access check now refuses, so it counted the page lost. A kept refusal now counts whatever its code, and a page in a space its device was expelled from counts as kept, its view excused from online. The expelled excuse is temporary: durable's call-keyed revision contract adds a device-side list of rejected revisions keyed by call, which no app read gates; once it lands, lost reads kept refusals through it and the excuse is deleted"
   }
 ]
