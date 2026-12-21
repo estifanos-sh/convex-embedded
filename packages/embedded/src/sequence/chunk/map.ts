@@ -101,6 +101,7 @@ export class KeyMap {
     const inc = reader.u32();
     const at = reader.u32();
     const segs = readSegments(reader, inc);
+    if (segs.length === 0) reader.refuse("a re-key map with an entry");
     const entries: Moved[] = segs.map((seg) => ({
       run: seg.run,
       off: seg.off,

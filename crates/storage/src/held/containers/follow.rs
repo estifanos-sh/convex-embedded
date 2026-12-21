@@ -11,7 +11,7 @@ use sequence::chunk::values::Values;
 
 use super::{Containers, Docs, Head, kind_at, undeclared};
 use crate::error::StorageError;
-use crate::fields::engine;
+use crate::fields::{engine, followed};
 use crate::held::BOUND;
 
 struct Held<'a>(&'a Docs);
@@ -117,7 +117,7 @@ impl Containers {
         for (at, record) in records.iter().enumerate() {
             for (edit, edited) in record.edits.iter().enumerate() {
                 let address = fold::named(&edited.address, &[record.index])
-                    .map_err(engine)?
+                    .map_err(followed)?
                     .unwrap_or_else(|| edited.address.clone());
                 match written.iter_mut().find(|(held, _)| *held == address) {
                     Some((_, edits)) => edits.push((at, edit)),
@@ -153,10 +153,11 @@ impl Containers {
                         let Some(edited) = record.edits.get(edit) else {
                             continue;
                         };
-                        if let Some(refused) =
-                            fold.record(&edited.ops, &[record.index]).map_err(engine)?
+                        if let Some(refused) = fold
+                            .record(&edited.ops, &[record.index])
+                            .map_err(followed)?
                         {
-                            return Err(engine(refused));
+                            return Err(followed(refused));
                         }
                     }
                     Ok(())

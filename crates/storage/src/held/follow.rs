@@ -9,7 +9,7 @@ use sequence::chunk::router::Router;
 
 use super::{BOUND, Chars, View};
 use crate::error::StorageError;
-use crate::fields::engine;
+use crate::fields::followed;
 
 /// docs/spec/storage/end.md, Corrupt
 struct Headed<'a> {
@@ -42,7 +42,7 @@ impl Chars {
         let folded = fold(router, &self.maps, &mut reader, records, (next, version));
         match (folded, reader.failed) {
             (_, Some(failed)) => Err(failed),
-            (Err(error), None) => Err(engine(error)),
+            (Err(error), None) => Err(followed(error)),
             (Ok(folded), None) => Ok((folded.router, folded.chunks, folded.maps)),
         }
     }

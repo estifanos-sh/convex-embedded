@@ -17,7 +17,7 @@ use std::rc::Rc;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::Edited;
 use sequence::chunk::key::{El, Run};
-use sequence::chunk::map::Maps;
+use sequence::chunk::map::{Map, Maps};
 use sequence::chunk::op::{Landed, Op};
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Seg, Span, Text};
@@ -333,8 +333,85 @@ fn followed() -> Result<bool, String> {
     Ok(met)
 }
 
+fn answered(item: &str, name: &str, answered: Option<&str>, want: &str) -> bool {
+    let met = answered == Some(want);
+    println!(
+        "{}",
+        super::gate(
+            item,
+            &format!("{name} answered {}", answered.unwrap_or("nothing")),
+            "calls",
+            (1, 1),
+            (u64::from(met), u64::from(met)),
+            "= 1",
+            met
+        )
+    );
+    met
+}
+
+/// The deployment door (docs/spec/sync/link.yaml, Failed): a followed record that does not fold
+/// over a whole held text fails replication, and a re-key map with no entry is refused where it is
+/// read, the store's (docs/spec/storage/end.md, Corrupt) as the deployment's.
+fn door() -> Result<bool, String> {
+    let run = |inc| -> Run { Rc::from([El::inc(inc)].as_slice()) };
+    let router = Router::new(vec![Entry {
+        inc: 1,
+        version: 0,
+        chars: 1,
+    }]);
+    let chunk = Chunk::new(1, Text::new(vec![Seg::new(run(1), 0, "x".to_owned())]));
+    let mut chars =
+        Chars::install(router, &[chunk], Maps::default()).map_err(|error| error.to_string())?;
+    let records = [Landed {
+        writer: sequence::Writer([0; sequence::WRITER]),
+        index: 0,
+        counter: 1,
+        edits: vec![Edited {
+            address: Vec::new(),
+            ops: vec![Op::Mark {
+                key: "bold".to_owned(),
+                value: None,
+                spans: vec![Span {
+                    run: run(1),
+                    off: 0,
+                    len: 1,
+                }],
+            }],
+        }],
+        rank: None,
+    }];
+    let followed = chars
+        .replay(&records, (&mut 1, 1))
+        .err()
+        .map(|error| remote::RemoteError::from(error).code());
+    let mut pass = answered(
+        "D5",
+        "door followed: a record that does not fold over the held text",
+        followed,
+        "EMBEDDED_REPLICATION",
+    );
+    let empty = storage::held::mapped(&Map {
+        inc: 1,
+        at: 0,
+        entries: Vec::new(),
+    })
+    .map_err(|error| error.to_string())?;
+    let read = storage::held::unmapped(&empty)
+        .err()
+        .map(|error| error.code());
+    pass &= answered(
+        "D5",
+        "door mapped: a re-key map with no entry",
+        read,
+        "EMBEDDED_STORE_ENDED",
+    );
+    Ok(pass)
+}
+
 pub fn run(dir: &Path) -> Result<bool, String> {
     let mut pass = followed()?;
+    pass &= door()?;
     for (n, flaw, name, answered, opens, replayed, refused) in CASES {
         let run = |n: usize| -> Result<Recovery, String> {
             probe(dir, n, flaw).map_err(|error| format!("corrupt {name}: {error}"))

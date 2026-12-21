@@ -181,10 +181,15 @@ impl Map {
         Ok(())
     }
 
+    /// docs/spec/storage/end.md, Corrupt; docs/spec/sync/link.yaml, Failed
     pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
         let inc = reader.u32()?;
         let at = reader.u32()?;
+        let start = reader.at();
         let segs = super::codec::read_segments(reader, inc)?;
+        if segs.is_empty() {
+            return Err(reader.refusal_at(start, "a re-key map with an entry"));
+        }
         let mut entries = Vec::with_capacity(segs.len());
         for seg in segs {
             entries.push(Moved {

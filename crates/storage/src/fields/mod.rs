@@ -15,6 +15,17 @@ pub(crate) use meta::{
 pub(crate) use names::Names;
 pub(crate) use renames::Renames;
 
+/// docs/spec/sync/link.yaml, Failed; docs/spec/storage/end.md, Corrupt
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+pub(crate) fn followed(error: sequence::Error) -> crate::error::StorageError {
+    match error {
+        sequence::Error::Limit(_) => engine(error),
+        other => crate::error::StorageError::undecoded("a followed record", other.to_string()),
+    }
+}
+
 #[cold]
 #[optimize(size)]
 #[inline(never)]
