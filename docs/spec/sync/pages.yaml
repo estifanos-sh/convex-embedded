@@ -2,10 +2,14 @@
 
 Transport:
   rule: >-
-    A page's read runs its query's handler itself, in the read's own transaction, after the
-    query's generated internal transport (`_embedded/transport/<module>`) has checked the run's
-    arguments (Reduced); any other run of a replicated query goes through that transport, the same
-    handler under the reserved `embeddedTransport` argument. Either way the handler cannot tell its run from a call: `ctx.meta.getFunctionMetadata()`
+    A page's read is a call of its query's generated public read, `_embedded/read/<module>:<name>`
+    for the query `<module>:<name>`, whose arguments are the query's own beside the reserved
+    `embeddedRead`, the page's request, which the read decodes itself: Convex checks the query's
+    arguments against its own validator as it checks a call of the query, the call loads the query's
+    module alone, and the read runs the handler itself in its own transaction (Reduced). Any other
+    run of a replicated query goes through its generated internal transport
+    (`_embedded/transport/<module>`), the same handler under the reserved `embeddedTransport`
+    argument. Either way the handler cannot tell its run from a call: `ctx.meta.getFunctionMetadata()`
     answers the query's own name and visibility, and the run answers the rows and reads it captured,
     or its refusal, each list of that answer in pages of at most Convex's 8,192 items an array
     (sync/push.yaml, Sent), so no count of rows a run reads fails its call untyped where plain
@@ -23,8 +27,9 @@ Watch:
     One change costs the deployment at most plain Convex's rerun of each query it touches, once for
     every device holding the same read, and never grows with what a device holds that the change did
     not touch, beside the one crossing a read makes (Reduced): a page's rerun is its query's own run
-    in the read's transaction. So a page is one standing read of its span (`embedded:pull` `rows`) whose arguments
-    name the query, its arguments, the cursor, pinned end, bounds and owed count, and nothing of
+    in the read's transaction. So a page is one standing read of its span (its query's read, kind
+    `rows`, Transport) whose arguments are its query's and name the cursor, pinned end, bounds and
+    owed count, and nothing of
     what the device holds of its rows, its feeds following on their own (fields/log.yaml, Feed):
     no answer changes them, so a device subscribes a page once and Convex runs it again only when a
     document or range its run read changes, never adding or removing a subscription for a change,
@@ -600,12 +605,14 @@ Cost:
 
 Reduced:
   rule: >-
-    A page's read is one query making one crossing, its call into the component that reads its
-    keys and stamp (Sealed), and, for each run, one call of its query's transport that runs Convex's
-    validation of the run's arguments and answers no value, so a run's arguments are refused with
-    Convex's own `ArgumentValidationError` as that query's failure alone (queries/watches.yaml,
-    Arguments) and nothing crosses back; every other call is one the application's handler makes.
-    It then runs the handler itself, in its own transaction (Transport), so a run's rows, reads and
+    A page's read is one call (Transport) making one crossing, its call into the component that
+    reads its keys and stamp (Sealed); every other call is one the application's handler makes.
+    Convex refuses the read's arguments with its own `ArgumentValidationError` before it runs, the
+    query's failure alone (queries/watches.yaml, Arguments), and each of the read's runs takes the
+    read's arguments but for `paginationOpts`' cursor, count and end, each of the type Convex's
+    `paginationOptsValidator` declares, so no run is checked again; and the read's context spends
+    its query's module's `_modules` reads and no other module's (runtime/bundler.yaml, Counted).
+    The read runs the handler itself, in its own transaction (Transport), so a run's rows, reads and
     answer cross no call and are serialized once, in the read's return. A page is no subscription
     of its query itself: a query declaring `returns` would refuse the read's answer. A run reduces where it ran
     to what the read's answer is built from: every row's fingerprint in page order, every row it
@@ -620,8 +627,8 @@ Reduced:
     own crossing refuses it, and the reads of the files the rows name (`_storage`) draw on the
     read's transaction as the handler's reads do (runtime/limits/transactions.yaml, Line). A run
     the tiling drops (it read none of its pin's rows, or fewer than its page) answers its cursor
-    and reads alone. A read making a second call into the component, a validation call that runs
-    the handler or answers a value, or a run answering rows the answer drops, is a bug.
+    and reads alone. A read making a second call into the component, a call that checks arguments
+    or loads another query's module, or a run answering rows the answer drops, is a bug.
   from:
     [
       Transport,

@@ -363,18 +363,20 @@ Thrown:
 
 Unplaced:
   rule: >-
-    A query the deployment does not place as replicated reports `EMBEDDED_INVALID_ARGUMENT` with
-    Convex's text for a missing function, else `EMBEDDED_UNSUPPORTED`, never failing the call carrying
-    it.
-  from: [principles.Convex, principles.Typed]
+    A query the device's build does not place as replicated reports `EMBEDDED_INVALID_ARGUMENT` with
+    Convex's text for a missing function, else `EMBEDDED_UNSUPPORTED`, on the device before any read
+    is sent (runtime/kernel.yaml, Validated); a deployment serving no read of a query the build
+    places is of another build (sync/replication.yaml, Mismatch).
+  from: [runtime/kernel.Validated, sync/replication.Mismatch, principles.Convex, principles.Typed]
 
 Arguments:
   rule: >-
     A query whose arguments its validator refuses (an id of another table or none, a missing or
     extra field) reports `EMBEDDED_INVALID_ARGUMENT` with Convex's `ArgumentValidationError` text,
-    that query's failure alone as Convex's client fails it, never failing the call carrying it nor
-    reading as the endpoint refusing its own arguments (sync/replication.yaml, Answers).
-  from: [Unplaced, principles.Convex, principles.Typed]
+    that query's failure alone as Convex's client fails it: Convex refuses the page's own read
+    (sync/pages.yaml, Transport), which carries no other, and the device reads it as the page's
+    refusal, never as the endpoint refusing its own arguments (sync/replication.yaml, Answers).
+  from: [Unplaced, sync/pages.Transport, principles.Convex, principles.Typed]
 
 StoreRefused:
   rule: >-

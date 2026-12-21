@@ -10,7 +10,8 @@ Identity:
 Mismatch:
   rule: >-
     A deployment of another wire contract, or one release apart (its envelope names another `wire`,
-    its `embedded:pull` refuses the identity read or names no such function), met in whichever of
+    its `embedded:pull` refuses the identity read, or it names no `embedded:pull` or no read of a
+    query this build places, sync/pages.yaml, Transport), met in whichever of
     its answers the device reads first (sync/upgrade.yaml, Judged), holds the device
     (sync/upgrade.yaml, Held): replication reports `offline` with no failure and the status's
     `protocol` naming which side is behind (sync/upgrade.yaml, Behind), never an error. Only the embedded lanes stop (pages, pushes, feeds, uploads and
@@ -22,6 +23,7 @@ Mismatch:
       sync/contracts.Identities,
       sync/upgrade.Judged,
       sync/hosted.Session,
+      sync/pages.Transport,
       principles.Convex,
       principles.Typed,
       principles.Events,
@@ -87,8 +89,9 @@ Answers:
     client fails one query of many; replication ends only for what no retry changes in any of them: a
     protocol failure (an answer that does not decode, or names what was not asked) or a contract
     failure (the deployment's contract is not this device's, its endpoint is missing, or it refuses
-    its arguments or return value by validator).
-  from: [Terminal, Mismatch, principles.Convex, principles.Typed]
+    its arguments or return value by validator, but for a page read's arguments, which are its
+    query's: queries/watches.yaml, Arguments).
+  from: [Terminal, Mismatch, queries/watches.Arguments, principles.Convex, principles.Typed]
 
 Thrown:
   rule: >-
