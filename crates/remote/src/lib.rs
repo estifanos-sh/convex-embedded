@@ -25,8 +25,8 @@ pub use claims::Claims;
 pub use config::{ConvexClientHeader, DeploymentUrl, RemoteConfig};
 pub use driver::clock::{Cause, Wake};
 pub use driver::{
-    AcceptedIdentity, ActionEnd, Answered, Card, CarriedAnswer, Carry, Command, Effect, Home,
-    Input, KeyringAnswer, KeyringAppend, KeyringRead, KeyringRefusal, Lent, Operations,
+    AcceptedIdentity, ActionEnd, Answered, Card, CarriedAnswer, Carry, Command, Effect, Forward,
+    Home, Input, KeyringAnswer, KeyringAppend, KeyringRead, KeyringRefusal, Lent, Operations,
     RemoteCursor, RemoteDriver, RemoteScope, RemoteSubscription, Route, Unpaired,
 };
 pub use error::{Behind, Halt, RemoteError, RemoteExit, Said};

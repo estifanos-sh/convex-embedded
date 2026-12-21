@@ -24,8 +24,7 @@ pub(crate) struct Asked {
     mapped: bool,
     request: Option<u32>,
     receipt: Option<(String, String)>,
-    /// docs/spec/sync/push.yaml, Forward; docs/spec/storage/outbox.md, Twice
-    forward: Option<(String, [u8; 16])>,
+    forward: Option<remote::Forward>,
     /// docs/spec/runtime/kernel.yaml, Sessioned
     provider: Option<u32>,
 }
@@ -50,11 +49,18 @@ impl Asked {
     }
 
     /// docs/spec/mutations/online.yaml, Offline
-    pub(crate) fn forwarded(self, durable: String, replica: [u8; 16]) -> Self {
+    pub(crate) fn forwarded(self, forwarding: remote::Forward) -> Self {
         Self {
-            forward: Some((durable, replica)),
+            forward: Some(forwarding),
             ..self
         }
+    }
+
+    /// docs/spec/sync/auth/partitions.yaml, Unpushed
+    fn left(&self, partition: &str) -> bool {
+        self.forward
+            .as_ref()
+            .is_some_and(|forwarding| forwarding.partition != partition)
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned
@@ -92,7 +98,7 @@ impl Asked {
         self.receipt.as_ref()
     }
 
-    pub(crate) const fn forward(&self) -> Option<&(String, [u8; 16])> {
+    pub(crate) const fn forward(&self) -> Option<&remote::Forward> {
         self.forward.as_ref()
     }
 
@@ -299,6 +305,7 @@ impl Hosted {
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/mutations/online.yaml, Offline
     pub(crate) fn relaunch(
         &mut self,
+        partition: &str,
         waiting: Vec<(Carried, storage::Forward, storage::Forwarded)>,
     ) -> Vec<(u32, String, CallRequest)> {
         let mut placed: Vec<(Asked, i64)> = Vec::with_capacity(waiting.len());
@@ -328,7 +335,11 @@ impl Hosted {
             placed.push((
                 Asked::new(call, carried.path, carried.args, None)
                     .kept(receipt)
-                    .forwarded(carried.id, forward.replica),
+                    .forwarded(remote::Forward {
+                        mutation: carried.id,
+                        replica: forward.replica,
+                        partition: partition.to_owned(),
+                    }),
                 forwarded.barrier,
             ));
         }
@@ -528,6 +539,33 @@ impl Hosted {
         self.mutations.append(&mut ended.mutations);
         self.relaunches = self.relaunches.max(ended.relaunches);
         self.stirred = true;
+    }
+
+    /// docs/spec/sync/auth/partitions.yaml, Unpushed; docs/spec/sync/auth/switch.yaml, `PartitionedLane`
+    fn leave(&mut self, partition: &str) -> Vec<u32> {
+        let mut left = Vec::new();
+        self.mutations.retain(|asked| {
+            let leaves = asked.left(partition);
+            if leaves {
+                left.push(asked.call);
+            }
+            !leaves
+        });
+        self.deferred.retain(|(asked, _)| {
+            let leaves = asked.left(partition);
+            if leaves {
+                left.push(asked.call);
+            }
+            !leaves
+        });
+        self.placing.retain(|call, asked| {
+            let leaves = asked.left(partition);
+            if leaves {
+                left.push(*call);
+            }
+            !leaves
+        });
+        left
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned
@@ -749,10 +787,10 @@ impl Core {
         // docs/spec/storage/outbox.md, Forwarded
         for (call, barrier) in &placed {
             if let Some(asked) = hosted.placing.get(call)
-                && let Some((durable, _)) = &asked.forward
+                && let Some(forwarding) = &asked.forward
             {
                 let forwarded = storage::Forwarded { barrier: *barrier };
-                store.outbox().placed(durable, forwarded)?;
+                store.outbox().placed(&forwarding.mutation, forwarded)?;
             }
         }
         hosted.anchors.clear();
@@ -804,6 +842,18 @@ impl Core {
         let answer = crate::dispatch::answer_of(crate::handlers::Ran::unready().done);
         self.refuse_unsent(&forwarded, &answer);
         self.place();
+    }
+
+    /// docs/spec/sync/auth/partitions.yaml, Unpushed; docs/spec/sync/auth/switch.yaml, `PartitionedLane`
+    pub(crate) fn fence_left(&mut self, unsent: Vec<Asked>) {
+        self.hosted.unsent(unsent);
+        let left: Vec<u32> = self
+            .hosted
+            .leave(self.calls.partition())
+            .into_iter()
+            .filter(|call| self.outbox.unforward(*call))
+            .collect();
+        self.refuse_unsent(&left, &CoreAnswer::Left);
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred

@@ -575,7 +575,7 @@ impl Core {
             logs,
             answers,
         } = report;
-        self.hosted.unsent(unsent);
+        self.fence_left(unsent);
         self.print(logs);
         for (mutation, client, answer) in answers {
             self.receipts(crate::receipts::Receipt::answer(client, mutation, answer));

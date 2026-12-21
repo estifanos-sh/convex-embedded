@@ -148,6 +148,15 @@ pub enum Unpaired {
     Left,
 }
 
+/// docs/spec/sync/push.yaml, Forward; docs/spec/storage/outbox.md, Twice
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Forward {
+    pub mutation: String,
+    pub replica: [u8; 16],
+    /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`
+    pub partition: String,
+}
+
 /// docs/spec/sync/remote.yaml, Called
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -165,8 +174,7 @@ pub enum Command {
         args: ConvexArgs,
         request: Option<SessionRequestSeqNumber>,
         receipt: Option<(String, String)>,
-        /// docs/spec/sync/push.yaml, Forward; docs/spec/storage/outbox.md, Twice
-        forward: Option<(String, [u8; 16])>,
+        forward: Option<Forward>,
     },
     /// docs/spec/sync/remote.yaml, Called
     Subscribe {
@@ -1520,8 +1528,8 @@ impl RemoteDriver {
                 receipt,
                 forward,
             } => {
-                let sent = if let Some((mutation, replica)) = forward {
-                    self.forward(path, args, mutation, *replica)
+                let sent = if let Some(forwarding) = forward {
+                    self.forward(path, args, forwarding)
                 } else {
                     path.parse::<UdfPath>()
                         .map(|path| (path, std::mem::take(args)))
@@ -1630,18 +1638,16 @@ impl RemoteDriver {
         &self,
         function: &str,
         args: &mut ConvexArgs,
-        mutation: &str,
-        replica: [u8; 16],
+        forwarding: &Forward,
     ) -> RemoteResult<(UdfPath, ConvexArgs)> {
         let session = &self.session;
-        let replica = crate::push::ReplicaId::held(replica)?;
-        let partition = session.store.partition()?;
+        let replica = crate::push::ReplicaId::held(forwarding.replica)?;
         let args = crate::push::Forward {
-            partition: &partition,
+            partition: &forwarding.partition,
             replica: &replica,
             root: &session.root()?,
             runtime: &session.config.runtime,
-            mutation,
+            mutation: &forwarding.mutation,
             function,
             args: std::mem::take(args),
         }

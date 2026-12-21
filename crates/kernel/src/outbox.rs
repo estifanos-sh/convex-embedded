@@ -380,6 +380,14 @@ impl Outbox {
         self.tracked.insert(call, Tracked::Forwarded(durable));
     }
 
+    /// docs/spec/sync/auth/partitions.yaml, Unpushed
+    pub(crate) fn unforward(&mut self, call: u32) -> bool {
+        self.tracked
+            .get_mut(&call)
+            .map(|tracked| *tracked = Tracked::Called)
+            .is_some()
+    }
+
     /// docs/spec/mutations/online.yaml, Offline
     pub(crate) fn reopens(&self, call: u32) -> bool {
         matches!(self.tracked.get(&call), Some(Tracked::Reopened(_)))

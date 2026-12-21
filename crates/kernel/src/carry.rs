@@ -161,6 +161,7 @@ impl Core {
             self.urls.keep(Some(self.calls.partition()));
         }
         if entered {
+            self.fence_left(Vec::new());
             self.drop_stages();
             if let Some(handlers) = &mut self.handlers {
                 handlers.moved();
@@ -243,7 +244,8 @@ impl Core {
 
     /// docs/spec/mutations/online.yaml, Offline; docs/spec/runtime/tabs.yaml, Suspended
     fn relaunched(&mut self, waiting: Vec<(Carried, storage::Forward, storage::Forwarded)>) {
-        for (call, durable, request) in self.hosted.relaunch(waiting) {
+        let partition = self.calls.partition().to_owned();
+        for (call, durable, request) in self.hosted.relaunch(&partition, waiting) {
             self.bar(call);
             if let Some(replay) = &request.replay {
                 self.scope.relaunched(call, crate::hosted::kept(replay));
