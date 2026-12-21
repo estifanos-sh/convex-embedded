@@ -652,7 +652,7 @@ Lent:
     The host moves a file's bytes by the transfer the core answers (`transfer.chunk`,
     `transfer.append`), as it does for the POSTs and downloads the core issues itself. An upload
     URL's token is good in the partition it was minted in for an hour, as Convex's, the oldest
-    expiring first (files/storage.yaml, Url). Local file URLs are written in the host's cache
+    expiring first, an instance's reopen keeping it (files/storage.yaml, Url). Local file URLs are written in the host's cache
     directory, a directory not already held starting empty and every such file removed when the
     store moves partition (files/reads.yaml, Local). A stage lent to an exclusive call is dropped
     when that call ends or the store moves, so none publishes into another partition. A sealed

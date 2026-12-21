@@ -55,7 +55,8 @@ refuses no open.
 
 Each entry is the plain Convex call: the mutation's id, its identity partition, the function's path,
 its arguments, the device ids of rows its run inserted, the plain values it left in
-each row it wrote, the envelopes its commit sealed (fields/sealed.yaml, Image), and for a call a client awaits the receipt its commit keeps (runtime/tabs.yaml,
+each row it wrote, the envelopes its commit sealed (fields/sealed.yaml, Image), the upload URLs and
+scheduled jobs its run allocated (mutations/scheduler.yaml, Allocated), and for a call a client awaits the receipt its commit keeps (runtime/tabs.yaml,
 Receipt): the client, its mutation id and the value its run returned, so a receipt
 lasts as long as the call that keeps it, whatever empties the store. A call its device ran keeps
 its claim (Claim). A call the deployment decides is one of no inserts and no images (Forwarded).
@@ -206,7 +207,10 @@ among the call's images, a count, its field, and the count of the digests it was
 each one's 32 bytes; its envelope is that image's value at the field and its row that image's, laid
 once (principles.Cost), and an image a rotted base loses (Rot) takes its sealed after-images with it,
 so a replay hands the deployment the envelopes its device sealed and never the run's own marks
-(Reconcile); then its outcome, one tag: `0` for a call its device ran, or `1` for one whose receipt it keeps,
+(Reconcile); then what its run allocated (mutations/scheduler.yaml, Allocated), the count of the
+upload URLs it minted, then its scheduled jobs, a count, then each one's id, its kind (`0` for a
+mutation, `1` for an action), its function's path, its arguments as a value, and its due and creation
+times, each a zigzag varint; then its outcome, one tag: `0` for a call its device ran, or `1` for one whose receipt it keeps,
 each followed by its claim (Claim), the root's 16 bytes, the writer's 16 bytes, the counter, and
 the clock and the minted count, each a zigzag varint, and
 `1` then by the receipt's client, its mutation id and its result as a value (Call), for a call the deployment decides `2` with the 16
@@ -825,6 +829,9 @@ gives it, the one a disclosing page binds. So a keyed audience row a replay inse
 keyring is rooted over, and the envelopes a later replayed call carries, sealed to that keyring and
 never sealed again (fields/sealed.yaml, Call), open under the row's root as they did before the
 emptying.
+Its record carries the ordinals of what its run allocated (Coded), so the deployment's replay
+allocates the same (mutations/scheduler.yaml, Allocated), and its commit writes the run's scheduled
+jobs again, pending, for their settlement to map (mutations/scheduler.yaml, Mapped).
 
 ## Validator
 
