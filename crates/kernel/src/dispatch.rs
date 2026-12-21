@@ -214,7 +214,7 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
-    fn load(&mut self, call: u32, request: CallRequest, arrival: u64) {
+    fn load(&mut self, call: u32, request: CallRequest, arrival: crate::calls::Arrival) {
         if self.outbox.waited(call).is_none()
             && request.job.is_none()
             && let Some((durable, _)) = self
@@ -258,7 +258,7 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/mutations/online.yaml, Offline
-    fn defer(&mut self, call: u32, request: CallRequest, arrival: u64) {
+    fn defer(&mut self, call: u32, request: CallRequest, arrival: crate::calls::Arrival) {
         let Ok(args @ Value::Object(_)) = Value::decode(&request.args) else {
             return self
                 .outbox

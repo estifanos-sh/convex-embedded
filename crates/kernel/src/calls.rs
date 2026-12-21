@@ -48,18 +48,25 @@ enum Verdict {
     Offline,
 }
 
+/// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Arrival {
+    Relaunched(u64),
+    Made(u64),
+}
+
 /// docs/spec/runtime/kernel.yaml, Gated
 struct Ticket {
     call: u32,
     request: CallRequest,
-    arrival: u64,
+    arrival: Arrival,
 }
 
 /// docs/spec/runtime/kernel.yaml, Gated
 #[derive(Default)]
 struct Blocked {
-    by_provider: BTreeMap<(u32, u64), Ticket>,
-    places: BTreeMap<u32, (u32, u64)>,
+    by_provider: BTreeMap<(u32, Arrival), Ticket>,
+    places: BTreeMap<u32, (u32, Arrival)>,
 }
 
 impl Blocked {
@@ -87,10 +94,11 @@ impl Blocked {
     }
 
     fn take(&mut self, provider: u32) -> Vec<Ticket> {
-        let keys: Vec<(u32, u64)> = self
+        let keys: Vec<(u32, Arrival)> = self
             .by_provider
-            .range((provider, 0)..=(provider, u64::MAX))
+            .range((provider, Arrival::Relaunched(0))..)
             .map(|(key, _)| *key)
+            .take_while(|(of, _)| *of == provider)
             .collect();
         let mut taken = Vec::with_capacity(keys.len());
         for key in keys {
@@ -120,7 +128,7 @@ pub(crate) struct Ready {
     pub(crate) request: CallRequest,
     pub(crate) identity: Option<Value>,
     pub(crate) partition: String,
-    pub(crate) arrival: u64,
+    pub(crate) arrival: Arrival,
 }
 
 /// docs/spec/runtime/kernel.yaml, Gated
@@ -153,7 +161,9 @@ pub(crate) struct Calls {
     /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/calls.yaml, Took
     waited: Vec<(u32, Wait)>,
     /// docs/spec/runtime/kernel.yaml, Gated
-    arrivals: u64,
+    made: u64,
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
+    relaunched: u64,
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     visits: u64,
@@ -177,7 +187,8 @@ impl Calls {
             looked: BTreeMap::new(),
             untaken: BTreeSet::new(),
             waited: Vec::new(),
-            arrivals: 0,
+            made: 0,
+            relaunched: 0,
             #[cfg(feature = "counters")]
             visits: 0,
             #[cfg(feature = "counters")]
@@ -201,8 +212,7 @@ impl Calls {
         match input {
             CoreInput::Call { call, request } => match refused {
                 None => {
-                    self.arrivals += 1;
-                    let arrival = self.arrivals;
+                    let arrival = self.made();
                     self.arrive(
                         Ticket {
                             call,
@@ -317,7 +327,7 @@ impl Calls {
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded
-    pub(crate) fn load(&mut self, call: u32, request: CallRequest, arrival: u64) {
+    pub(crate) fn load(&mut self, call: u32, request: CallRequest, arrival: Arrival) {
         self.loading.push_back(Ticket {
             call,
             request,
@@ -344,7 +354,7 @@ impl Calls {
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded
-    pub(crate) fn defer(&mut self, call: u32, request: CallRequest, arrival: u64) {
+    pub(crate) fn defer(&mut self, call: u32, request: CallRequest, arrival: Arrival) {
         self.deferred.insert(
             call,
             Ticket {
@@ -358,9 +368,14 @@ impl Calls {
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/reset.md, Carried
     pub(crate) fn carried(&mut self, call: u32, request: CallRequest) {
-        self.arrivals += 1;
-        let arrival = self.arrivals;
+        let arrival = self.made();
         self.defer(call, request, arrival);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated
+    fn made(&mut self) -> Arrival {
+        self.made += 1;
+        Arrival::Made(self.made)
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded
@@ -459,11 +474,11 @@ impl Calls {
         }
         let mut loading = VecDeque::with_capacity(calls.len() + self.loading.len());
         for (call, request) in calls {
-            self.arrivals += 1;
+            self.relaunched += 1;
             loading.push_back(Ticket {
                 call,
                 request,
-                arrival: self.arrivals,
+                arrival: Arrival::Relaunched(self.relaunched),
             });
         }
         loading.append(&mut self.loading);
@@ -639,21 +654,36 @@ impl Untaken {
     /// docs/spec/runtime/kernel.yaml, Gauged, Loaded; docs/spec/runtime/calls.yaml, Took
     pub fn took(&mut self) -> u64 {
         for call in 1..=self.count {
-            let request = CallRequest {
-                kind: CallKind::Mutation,
-                name: "notes:create".to_owned(),
-                args: Vec::new(),
-                stand: Stand::Any,
-                internal: false,
-                replay: None,
-                job: None,
-                landed: None,
-            };
             self.calls.untaken.insert(call);
-            self.calls.load(call, request, u64::from(call));
+            self.calls
+                .load(call, Self::request(), Arrival::Made(u64::from(call)));
             self.calls.took(&[]);
         }
         self.calls.visits
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
+    pub fn reloaded(&mut self) -> Vec<u32> {
+        for call in 1..=self.count {
+            let arrival = self.calls.made();
+            self.calls.load(call, Self::request(), arrival);
+        }
+        self.calls.reload(vec![(0, Self::request())]);
+        let carried = self.calls.carry();
+        carried.calls.into_iter().map(|(call, _)| call).collect()
+    }
+
+    fn request() -> CallRequest {
+        CallRequest {
+            kind: CallKind::Mutation,
+            name: "notes:create".to_owned(),
+            args: Vec::new(),
+            stand: Stand::Any,
+            internal: false,
+            replay: None,
+            job: None,
+            landed: None,
+        }
     }
 }
 

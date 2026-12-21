@@ -182,12 +182,38 @@ fn rejoins() -> ExitCode {
     }
 }
 
+/// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked: a reset carries
+/// the call an open reloaded ahead of the `n` and `10n` calls made since.
+fn reloaded() -> ExitCode {
+    let (n, m) = (1, 10);
+    let ahead = |count: u32| kernel::Untaken::new(count).reloaded().first() == Some(&0);
+    let (small, large) = (ahead(n), ahead(m));
+    println!(
+        "{}",
+        gate(
+            "S5",
+            "reloaded carried first",
+            "a reset carries the reloaded call ahead of the calls made since",
+            (u64::from(n), u64::from(m)),
+            (u64::from(small), u64::from(large)),
+            "= 1",
+            small && large,
+        )
+    );
+    if small && large {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         Some("sealer") => lines(sealer::run()),
         Some("layouts") => sealer::layouts::run(&args[1..]),
         Some("urls") => lines(urls()),
         Some("rejoins") => rejoins(),
+        Some("reloaded") => reloaded(),
         Some("auth") => auth::auth(&args[1..]),
         Some("sign") => sign::run(&args[1..]),
         Some("keystrokes") => keystrokes::run(&args[1..]),
@@ -211,7 +237,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | layouts | urls | rejoins | auth | sign | keystrokes | bounded | exhausted | spaced | created | followed | oracle | answers | pushed | queried | answered | searched | watched | fielded | held | inserted | tick | host"
+                "usage: bench-core scale sealer | layouts | urls | rejoins | reloaded | auth | sign | keystrokes | bounded | exhausted | spaced | created | followed | oracle | answers | pushed | queried | answered | searched | watched | fielded | held | inserted | tick | host"
             );
             ExitCode::FAILURE
         }
