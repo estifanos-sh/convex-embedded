@@ -2061,6 +2061,7 @@ const heapAxis = async (size: number): Promise<void> => {
       counted: { liveBytesPerRow: Math.round((last - base) / Math.max(1, rows)), rows },
     },
     window,
+    rows,
   );
   await reader.ask("release");
 };
