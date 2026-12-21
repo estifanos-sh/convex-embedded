@@ -5931,24 +5931,25 @@ impl Rooms {
                     continue;
                 }
                 // A mark's value is the block's content's, rendered in its row
-                // (docs/spec/fields/log.yaml, Rendered, Valued).
+                // (docs/spec/fields/log.yaml, Rendered, Valued); a private space's row holds its
+                // content sealed, so only the device reads its marks.
+                let held_marks = &row["content"]["marks"];
                 let shown = self.listed(at, block).map(|listed| {
                     let text = match listed.get("text") {
                         Some(Value::String(text)) => Some(text.clone()),
                         _ => None,
                     };
                     let marks = match listed.get("content") {
-                        Some(Value::Object(content)) => content.get("marks").and_then(|marks| {
-                            serde_json::from_str(&storage::json::text(marks)).ok()
-                        }),
+                        Some(Value::Object(content)) if held_marks.is_array() => {
+                            content.get("marks").and_then(|marks| {
+                                serde_json::from_str(&storage::json::text(marks)).ok()
+                            })
+                        }
                         _ => None,
                     };
                     (text, marks.unwrap_or(serde_json::Value::Null))
                 });
-                let held = Some((
-                    row["text"].as_str().map(str::to_owned),
-                    row["content"]["marks"].clone(),
-                ));
+                let held = Some((row["text"].as_str().map(str::to_owned), held_marks.clone()));
                 if shown != held {
                     self.failed.push((
                         "online",
