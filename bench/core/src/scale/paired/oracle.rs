@@ -36,7 +36,8 @@
 //!   its keys load, returns and the deployment holds her membership (docs/spec/sync/keys.yaml,
 //!   Added);
 //! - **stopped**: once a device's host stops replication and the world settles, every call it
-//!   made has settled (docs/spec/runtime/kernel.yaml, Loaded);
+//!   made has settled but a replicated mutation it laid, which waits on unanswered
+//!   (docs/spec/runtime/kernel.yaml, Loaded, Admitted);
 //!
 //! and at `quiet`, every device online and the world settled: **settled**, every call a device
 //! made has settled, a stalled socket closed by its core's inactivity clock and dialed again first; **lost**, the deployment holds every
@@ -828,6 +829,12 @@ const STOPPED: &[Refused] = &[
     Refused::Code("EMBEDDED_OFFLINE"),
 ];
 
+/// Whether a call of `name` waiting for its provider's admission is laid in the outbox: a
+/// replicated mutation, never one of the runtime's own (docs/spec/runtime/kernel.yaml, Gated).
+fn laid(name: &str) -> bool {
+    !name.starts_with("_embedded/") && !name.starts_with("local/")
+}
+
 /// Where a page stands in the trash, as the calls that returned left it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Bin {
@@ -1156,14 +1163,16 @@ impl Rooms {
     }
 
     /// Device `at`'s host stops replication: once the world settles, every call the device made
-    /// has settled, a parked one by the refusal a stop judges it to (**stopped**,
-    /// docs/spec/runtime/kernel.yaml, Loaded).
+    /// has settled but a replicated mutation still waiting, laid in the outbox, which waits on
+    /// unanswered as Convex's client keeps a mutation pending offline (**stopped**,
+    /// docs/spec/runtime/kernel.yaml, Loaded, Admitted).
     fn stop(&mut self, at: usize) -> Result<(), String> {
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         // docs/spec/runtime/kernel.yaml, Admitted
         if self.signing[at] == Some(peer.driven.identified) {
-            for (_, _, _, excuse, _) in self.pending.iter_mut().filter(|pending| pending.0 == at) {
-                if matches!(excuse, Excuse::Unadmitted) {
+            for (_, _, name, excuse, _) in self.pending.iter_mut().filter(|pending| pending.0 == at)
+            {
+                if matches!(excuse, Excuse::Unadmitted) && !laid(name) {
                     *excuse = Excuse::Either(STOPPED, "docs/spec/runtime/kernel.yaml, Admitted");
                 }
             }
@@ -1178,6 +1187,9 @@ impl Rooms {
             *replication = Replication::Stopped;
         }
         for (_, _, name, ..) in self.pending.iter().filter(|pending| pending.0 == at) {
+            if laid(name) {
+                continue;
+            }
             self.failed.push((
                 "stopped",
                 format!("device {at}'s {name} never settled once its host stopped replication"),
@@ -1448,13 +1460,13 @@ impl Rooms {
             _ => None,
         };
         let code = failure.code.as_deref().or(thrown);
-        // A refused reaction or visit counts nothing at the deployment, but one a stop answered
-        // offline, or an ending store answered as it ended, stays laid and may run yet
-        // (docs/spec/runtime/kernel.yaml, Admitted; docs/spec/mutations/online.yaml, Offline).
-        let laid = (code == Some("EMBEDDED_OFFLINE")
-            || ENDED
-                .iter()
-                .any(|ended| matches!(*ended, Refused::Code(ended) if code == Some(ended))))
+        // A refused reaction or visit counts nothing at the deployment, but one an ending store
+        // answered as it ended stays laid and may run yet (docs/spec/mutations/online.yaml,
+        // Offline). One a stop finds laid waits unanswered (docs/spec/runtime/kernel.yaml,
+        // Admitted), so an offline answer is a refusal and its later run a twice.
+        let laid = ENDED
+            .iter()
+            .any(|ended| matches!(*ended, Refused::Code(ended) if code == Some(ended)))
             && self.own(at);
         if let Then::Reacted { comment: ref id } | Then::Visited { page: ref id } = then
             && laid
@@ -1486,12 +1498,6 @@ impl Rooms {
                     failure.message
                 ),
             ));
-        } else if code == Some("EMBEDDED_OFFLINE")
-            && matches!(then, Then::Block { .. })
-            && self.own(at)
-        {
-            // docs/spec/runtime/kernel.yaml, Admitted
-            self.made(at, then, Value::Null)?;
         }
         Ok(None)
     }

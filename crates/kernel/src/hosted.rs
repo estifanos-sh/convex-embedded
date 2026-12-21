@@ -798,7 +798,7 @@ impl Core {
             let (mut forwarded, mut waiting) = (Vec::new(), Vec::new());
             for (asked, barrier) in std::mem::take(&mut self.hosted.deferred) {
                 // docs/spec/mutations/online.yaml, Offline
-                if open && matches!(deployed, Deployed::None) && self.outbox.reopens(asked.call) {
+                if open && matches!(deployed, Deployed::None) && self.outbox.lays(asked.call) {
                     waiting.push((asked, barrier));
                 } else if asked.forward.is_some() {
                     forwarded.push(asked.call);
@@ -1005,6 +1005,8 @@ impl Core {
             return true;
         }
         let answer = match deployed {
+            // docs/spec/mutations/online.yaml, Offline
+            Deployed::None if self.outbox.lays(call) => return false,
             Deployed::None => undeployed(),
             Deployed::Refused => self.refusal(),
             Deployed::Reachable | Deployed::Unreachable => return false,

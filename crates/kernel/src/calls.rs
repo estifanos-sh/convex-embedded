@@ -717,10 +717,12 @@ impl Calls {
                 self.wait(call, Wait::Provider);
             }
             Verdict::Left => outbox.settle((store, &mut *broken), waiting.call, CoreAnswer::Left),
+            // docs/spec/runtime/kernel.yaml, Admitted
             Verdict::Offline => match crate::provider_of(&waiting.request.stand) {
                 Some(provider) if outbox.waited(waiting.call).is_some() => {
-                    outbox.unwait(waiting.call, offline());
+                    let call = waiting.call;
                     self.blocked.push(provider, waiting);
+                    self.wait(call, Wait::Provider);
                 }
                 _ => outbox.settle((store, &mut *broken), waiting.call, offline()),
             },

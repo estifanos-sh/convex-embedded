@@ -181,10 +181,8 @@ impl Core {
                 .map(|settled| &settled.ran);
             let loading = ran.and_then(|ran| ran.loading.as_ref());
             let parks = loading.is_some_and(|loading| self.waits() && self.calls.parks(loading));
-            let waited = self.outbox.waited(call).is_some()
-                && self.terminal().is_none()
-                && (self.configured() || self.outbox.reparks(call))
-                && !self.reaches();
+            let waited =
+                self.outbox.waited(call).is_some() && self.terminal().is_none() && !self.reaches();
             if parks || waited && ran.is_some_and(unheld) {
                 if parks && matches!(loading, Some(crate::handlers::Unready::Unmapped(_))) {
                     self.hosted.stir();

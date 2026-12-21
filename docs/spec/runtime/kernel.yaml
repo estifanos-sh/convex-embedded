@@ -193,10 +193,10 @@ Loaded:
     apart from the host's calls and never twice, so a host hears its answer only through a call of
     its own that joins it (runtime/tabs.yaml, Superseded). Once laid it waits on every refusal
     `EMBEDDED_UNHELD` until it runs, not only on an unreached field, while replication has not
-    ended for good and, for a call of this session, stays configured, for its call was made where
-    the deployment could answer and a relaunch moves no fact it waits on: a relaunched one waits for
-    the host to configure its deployment as a relaunched forwarded call does (mutations/online.yaml,
-    Offline). A stop or an end judges it again, and its refusal then settles it. Its run, throw or
+    ended for good, for its call was made where the deployment could answer and neither a relaunch
+    nor a host's stop moves a fact it waits on: with no deployment configured it waits for the host
+    to configure one, as a forwarded call does (mutations/online.yaml, Offline). An end judges it
+    again, and its refusal then settles it. Its run, throw or
     refusal settles it once. A reset's reopen carries the
     calls not yet run in arrival order and those mutations in their place among the device's pushes
     (sync/reset.md, Carried).
@@ -417,8 +417,9 @@ Admitted:
     `EMBEDDED_OFFLINE` and every watch made as it answering that refusal, since no event can admit it
     (a signed-in store starts no replication session, sync/replication.yaml, Identity); a host's
     stop judges every provider awaiting the deployment so, its waiting calls then answered
-    `EMBEDDED_OFFLINE`, a laid one keeping its lay for that provider's next admission (Gated), and
-    a start judges each such provider the deployment's to accept again. A set source and `clear` withdraw what the one before admitted at once: calls and uploads wait and
+    `EMBEDDED_OFFLINE` but the laid ones, which wait on unanswered for that provider's next
+    admission (Gated), as Convex's client keeps a mutation pending while offline, and a start
+    judges each such provider the deployment's to accept again. A set source and `clear` withdraw what the one before admitted at once: calls and uploads wait and
     watches load until the next identity is admitted, none running as the old identity or in its
     partition, and `clear` admits signed out at once, offline. A waiting replicated
     mutation is laid in the outbox before it waits (Gated, Loaded), so a restart keeps it and an

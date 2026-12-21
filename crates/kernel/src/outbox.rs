@@ -417,11 +417,6 @@ impl Outbox {
             .is_some()
     }
 
-    /// docs/spec/mutations/online.yaml, Offline
-    pub(crate) fn reopens(&self, call: CallId) -> bool {
-        matches!(self.tracked.get(&call), Some(Tracked::Reopened(_)))
-    }
-
     /// docs/spec/storage/outbox.md, Reconcile; docs/spec/storage/outbox.md, Forwarded
     pub(crate) fn durable(&self) -> Vec<&str> {
         self.tracked
@@ -450,19 +445,9 @@ impl Outbox {
         self.tracked.insert(call, Tracked::Reparked(durable));
     }
 
-    /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/storage/outbox.md, Parked
-    pub(crate) fn unwait(&mut self, call: CallId, answer: CoreAnswer) {
-        let Some(Tracked::Parked(durable)) = self.tracked.get(&call) else {
-            return;
-        };
-        self.tracked
-            .insert(call, Tracked::Reparked(durable.clone()));
-        self.forwarded(call, answer, false);
-    }
-
-    /// docs/spec/storage/outbox.md, Parked; docs/spec/mutations/online.yaml, Offline
-    pub(crate) fn reparks(&self, call: CallId) -> bool {
-        matches!(self.tracked.get(&call), Some(Tracked::Reparked(_)))
+    /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/mutations/online.yaml, Offline
+    pub(crate) fn lays(&self, call: CallId) -> bool {
+        matches!(self.tracked.get(&call), Some(tracked) if !matches!(tracked, Tracked::Called))
     }
 
     /// docs/spec/storage/outbox.md, Parked
