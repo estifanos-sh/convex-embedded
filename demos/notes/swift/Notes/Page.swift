@@ -598,7 +598,7 @@ private struct CommentComposer: View {
         .padding(.horizontal, Theme.spaceLg)
         .padding(.vertical, Theme.spaceMd)
         .background(Theme.backgroundSecondary, in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
-        .onChange(of: draft) { _, body in Task { await page.keep(body) } }
+        .onChange(of: draft) { _, body in page.keep(body) }
       Button("Send", systemImage: "arrow.up") {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }

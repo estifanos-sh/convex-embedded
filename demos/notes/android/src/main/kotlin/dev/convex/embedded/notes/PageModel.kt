@@ -5,6 +5,8 @@ import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.ui.text.TextRange
 import sh.estifanos.convex.embedded.EmbeddedErrorCode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,8 +44,22 @@ sealed interface PagePhase {
 sealed interface PageOverlay {
     data object None : PageOverlay
 
-    /** The page's comments, and this device's unsent one on it (`local/comments:draft`). */
-    data class Comments(val list: Pages<CommentRow>, val draft: Live<String>) : PageOverlay
+    /**
+     * The page's comments, this device's unsent one on it (`local/comments:draft`) and the saves
+     * of it as typed: held while the sheet shows, and closed by the overlay that replaces it.
+     */
+    data class Comments(val list: Pages<CommentRow>, val draft: Live<String>, val drafts: Drafts) : PageOverlay {
+        fun reopen() {
+            list.reopen()
+            draft.reopen()
+        }
+
+        fun close() {
+            list.close()
+            draft.close()
+            drafts.close()
+        }
+    }
 
     data object Share : PageOverlay
 
@@ -52,6 +68,27 @@ sealed interface PageOverlay {
     data class Tags(val draft: String = "") : PageOverlay
 
     data object ConfirmTrash : PageOverlay
+}
+
+/**
+ * A draft's saves as it is typed: one consumer runs them one after another, so a later keystroke's
+ * save never reaches the client before an earlier one's. Only the newest unsaved body waits, and
+ * [close] lets it run before the consumer ends.
+ */
+class Drafts(scope: CoroutineScope, private val save: suspend (String) -> Unit) {
+    private val typed = Channel<String>(Channel.CONFLATED)
+
+    init {
+        scope.launch { for (body in typed) save(body) }
+    }
+
+    fun keep(body: String) {
+        typed.trySend(body)
+    }
+
+    fun close() {
+        typed.close()
+    }
 }
 
 class PageModel(
@@ -161,8 +198,6 @@ class PageModel(
     val failure: StateFlow<Failure?> = combine(title.failure, body.failure) { titleErr, bodyErr -> titleErr ?: bodyErr }
         .stateIn(scope, SharingStarted.Eagerly, null)
 
-    private var commentsQuery: Pages<CommentRow>? = null
-    private var draftQuery: Live<String>? = null
     private val entryWatch = scope.launch { entry.state.collect { syncTitleFromEntry() } }
 
     @OptIn(ExperimentalFoundationApi::class)
@@ -222,23 +257,31 @@ class PageModel(
     }
 
     fun openComments() {
-        val list = commentsQuery ?: client.pages<CommentRow>(
-            scope,
-            "comments:list",
-            mapOf("page" to id.raw),
-            numItems = Lists.PAGE,
-        ) { it.id.raw }.also { commentsQuery = it }
-        val draft = draftQuery
-            ?: client.live<String>(scope, "local/comments:draft", mapOf("page" to id.raw)).also { draftQuery = it }
-        _overlay.value = PageOverlay.Comments(list, draft)
+        if (_overlay.value is PageOverlay.Comments) return
+        show(
+            PageOverlay.Comments(
+                client.pages<CommentRow>(scope, "comments:list", mapOf("page" to id.raw), numItems = Lists.PAGE) {
+                    it.id.raw
+                },
+                client.live<String>(scope, "local/comments:draft", mapOf("page" to id.raw)),
+                Drafts(scope) { body -> workspace.run("local/comments:save", mapOf("page" to id.raw, "body" to body)) },
+            ),
+        )
     }
 
     fun openOverlay(next: PageOverlay) {
-        _overlay.value = next
+        show(next)
     }
 
     fun closeOverlay() {
-        _overlay.value = PageOverlay.None
+        show(PageOverlay.None)
+    }
+
+    /** Moves to `next`, closing what the comments sheet it leaves held. */
+    private fun show(next: PageOverlay) {
+        val left = _overlay.value
+        if (left is PageOverlay.Comments && left !== next) left.close()
+        _overlay.value = next
     }
 
     fun updateTagDraft(draft: String) {
@@ -251,8 +294,10 @@ class PageModel(
         workspace.run("comments:create", mapOf("space" to space.raw, "page" to id.raw, "body" to text))
 
     /** Keeps `body` as this device's unsent comment on the page; an empty one keeps none. */
-    suspend fun keepDraft(body: String) =
-        workspace.run("local/comments:save", mapOf("page" to id.raw, "body" to body))
+    fun keepDraft(body: String) {
+        val current = _overlay.value
+        if (current is PageOverlay.Comments) current.drafts.keep(body)
+    }
 
     suspend fun submitTag() {
         val current = _overlay.value as? PageOverlay.Tags ?: return
@@ -268,7 +313,7 @@ class PageModel(
         workspace.run("pages:lock", mapOf("id" to id.raw, "locked" to locked))
 
     suspend fun setIcon(icon: String?) {
-        _overlay.value = PageOverlay.None
+        show(PageOverlay.None)
         workspace.run("pages:update", mapOf("id" to id.raw, "icon" to icon))
     }
 
@@ -302,8 +347,8 @@ class PageModel(
         body.reopen()
         revisions.reopen()
         newest.reopen()
-        commentsQuery?.reopen()
-        draftQuery?.reopen()
+        val current = _overlay.value
+        if (current is PageOverlay.Comments) current.reopen()
         title.retry()
     }
 
@@ -314,7 +359,6 @@ class PageModel(
         body.close()
         revisions.close()
         newest.close()
-        commentsQuery?.close()
-        draftQuery?.close()
+        show(PageOverlay.None)
     }
 }

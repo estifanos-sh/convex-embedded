@@ -54,7 +54,7 @@ final class PageModel {
   private enum Panel {
     case none
     case history(Live<PageResult<Revision>>)
-    case comments(Pages<CommentRow>, draft: Live<String>)
+    case comments(Pages<CommentRow>, draft: Live<String>, drafts: Drafts)
     case icon
     case tags
   }
@@ -70,18 +70,18 @@ final class PageModel {
     if case .history(let read) = panel { read } else { nil }
   }
   var comments: Pages<CommentRow>? {
-    if case .comments(let read, _) = panel { read } else { nil }
+    if case .comments(let read, _, _) = panel { read } else { nil }
   }
   /// This device's unsent comment on the page (`local/comments:draft`), while the comments show.
   var draft: Live<String>? {
-    if case .comments(_, let draft) = panel { draft } else { nil }
+    if case .comments(_, let draft, _) = panel { draft } else { nil }
   }
   var history: Bool {
     get { revisions != nil }
     set {
       guard newValue != history else { return }
       let options: [String: ConvexEncodable?] = ["numItems": Lists.page, "cursor": nil]
-      panel = newValue ? .history(Live(client, "rev:list", ["id": id, "paginationOpts": options])) : .none
+      show(newValue ? .history(Live(client, "rev:list", ["id": id, "paginationOpts": options])) : .none)
     }
   }
   var sheet: Sheet? {
@@ -97,12 +97,14 @@ final class PageModel {
       guard newValue != sheet else { return }
       switch newValue {
       case .comments?:
-        panel = .comments(
+        let id = id
+        show(.comments(
           Pages(client, "comments:list", ["page": id], numItems: Lists.page),
-          draft: Live(client, "local/comments:draft", ["page": id]))
-      case .icon?: panel = .icon
-      case .tags?: panel = .tags
-      case nil: panel = .none
+          draft: Live(client, "local/comments:draft", ["page": id]),
+          drafts: Drafts { [weak self] body in await self?.run("local/comments:save", ["page": id, "body": body]) }))
+      case .icon?: show(.icon)
+      case .tags?: show(.tags)
+      case nil: show(.none)
       }
     }
   }
@@ -211,7 +213,15 @@ final class PageModel {
   }
 
   /// Keeps `body` as this device's unsent comment on the page; an empty one keeps none.
-  func keep(_ body: String) async { await run("local/comments:save", ["page": id, "body": body]) }
+  func keep(_ body: String) {
+    if case .comments(_, _, let drafts) = panel { drafts.keep(body) }
+  }
+
+  /// Moves to `next`, ending the draft saves of the comments it leaves once their last one runs.
+  private func show(_ next: Panel) {
+    if case .comments(_, _, let drafts) = panel { drafts.close() }
+    panel = next
+  }
 
   func react(_ comment: CommentRow.ID) async { await run("comments:react", ["id": comment, "delta": 1.0]) }
 
@@ -237,7 +247,7 @@ final class PageModel {
     read.close()
     newest.close()
     body.close()
-    panel = .none
+    show(.none)
   }
 
   private func run(_ name: String, _ args: [String: ConvexEncodable?]) async {
@@ -262,4 +272,22 @@ final class PageModel {
   private func fail(_ error: Error) {
     failure = Failure(error)
   }
+}
+
+/// A draft's saves as it is typed: one consumer runs them one after another, so a later
+/// keystroke's save never reaches the client before an earlier one's. Only the newest unsaved body
+/// waits, and `close` lets it run before the consumer ends.
+@MainActor
+final class Drafts {
+  private let typed: AsyncStream<String>.Continuation
+
+  init(save: @escaping @MainActor (String) async -> Void) {
+    let (stream, typed) = AsyncStream.makeStream(of: String.self, bufferingPolicy: .bufferingNewest(1))
+    self.typed = typed
+    Task { for await body in stream { await save(body) } }
+  }
+
+  func keep(_ body: String) { typed.yield(body) }
+
+  func close() { typed.finish() }
 }

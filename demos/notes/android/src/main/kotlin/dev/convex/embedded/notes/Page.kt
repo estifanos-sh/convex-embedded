@@ -1029,7 +1029,7 @@ private fun CommentComposer(page: PageModel, kept: String) {
     var draft by remember(page.id) { mutableStateOf(kept) }
     val edit = { body: String ->
         draft = body
-        scope.launch { page.keepDraft(body) }
+        page.keepDraft(body)
     }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
