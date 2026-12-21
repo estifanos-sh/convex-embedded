@@ -1,7 +1,6 @@
-//! The room world the oracle (`paired/oracle.rs`), the room's cost rows (`paired/spaced.rs`,
-//! `paired/created.rs`, `paired/followed.rs`, `paired/answers.rs`) and the component call check
-//! (`paired/forwarded.rs`) drive: devices of real kernel cores over a pack, each signed in to the
-//! bench application's deployment in process (`heavy.rs`,
+//! The room world the oracle (`paired/oracle.rs`) and the room's cost rows (`paired/spaced.rs`,
+//! `paired/created.rs`, `paired/followed.rs`, `paired/answers.rs`) drive: devices of real kernel
+//! cores over a pack, each signed in to the bench application's deployment in process (`heavy.rs`,
 //! `packages/embedded/bench/oracle/socket.ts`), whose `embedded:push`, `embedded:pull` and
 //! `_embedded/keyrings` are the component's and the server's own code, and whose links are played
 //! in process: a dial of a key reaches the device whose endpoint listens under it, and every byte a
@@ -22,7 +21,6 @@ use super::heavy::Socket;
 pub(super) mod answers;
 pub(super) mod created;
 pub(super) mod followed;
-pub(super) mod forwarded;
 pub(super) mod oracle;
 pub(super) mod spaced;
 

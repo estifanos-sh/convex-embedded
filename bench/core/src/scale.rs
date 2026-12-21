@@ -197,7 +197,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("spaced") => paired::spaced::run(&args[1..]),
         Some("created") => paired::created::run(&args[1..]),
         Some("followed") => paired::followed::run(&args[1..]),
-        Some("forwarded") => paired::forwarded::run(&args[1..]),
         Some("oracle") => paired::oracle::run(&args[1..]),
         Some("answers") => paired::answers::run(&args[1..]),
         Some("pushed") => pushed::run(&args[1..]),

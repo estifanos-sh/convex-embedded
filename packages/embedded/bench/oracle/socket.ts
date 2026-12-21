@@ -1,7 +1,7 @@
 /**
  * `socket.mjs`: the bench application's deployment behind one sync socket, in process, for a
  * device core a Rust gate drives (`bench-core scale`). Its functions are the bench
- * application's own (`bench/linear/convex`: the `reads`, `borns`, `ceilings`, `counted`, `notes`, `history`, `joined`, `kinds`, `nests`,
+ * application's own (`bench/linear/convex`: the `reads`, `borns`, `ceilings`, `notes`, `history`, `joined`, `kinds`, `nests`,
  * `papers`, `parts`, `settled`, `spreads`, `structured`, `titles`, `vaults` and `watch` modules and `settledJobs`, the job `settled:approve` schedules, their transports and run, the settle module, `embedded:push`,
  * `embedded:pull` and `_embedded/keyrings`), each run by its registered handler over a
  * {@link Versions} store by the {@link Registry}, so every answer the device reads is the one the
@@ -98,14 +98,12 @@ import * as raw from "../linear/convex/raw";
 import * as reads from "../linear/convex/reads";
 import * as spreads from "../linear/convex/spreads";
 import * as structured from "../linear/convex/structured";
-import * as countedCalls from "../linear/convex/counted";
 import * as titles from "../linear/convex/titles";
 import * as secrets from "../linear/convex/secrets";
 import * as vaults from "../linear/convex/vaults";
 import * as watch from "../linear/convex/watch";
 import * as bornsTransport from "../linear/convex/_embedded/transport/borns";
 import * as ceilingsTransport from "../linear/convex/_embedded/transport/ceilings";
-import * as countedTransport from "../linear/convex/_embedded/transport/counted";
 import * as historyTransport from "../linear/convex/_embedded/transport/history";
 import * as joinedTransport from "../linear/convex/_embedded/transport/joined";
 import * as kindsTransport from "../linear/convex/_embedded/transport/kinds";
@@ -217,7 +215,6 @@ const APPLICATIONS: Readonly<Record<string, Application>> = {
       ["reads", reads, readsTransport],
       ["borns", borns, bornsTransport],
       ["ceilings", ceilings, ceilingsTransport],
-      ["counted", countedCalls, countedTransport],
       ["notes", notes, notesTransport],
       ["history", history, historyTransport],
       ["joined", joined, joinedTransport],
