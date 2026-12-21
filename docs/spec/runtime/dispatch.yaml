@@ -36,9 +36,9 @@ Located:
     id no table spells is refused as convex-backend's `with_argument_error` refuses it, and one of
     another table than the call names as `check_table_name` does, asked only once it named no row of
     that table. Another replica's lineage whose row has not landed misses, and a query's miss waits
-    on that id (storage/ids.md, Unlanded). A read or write naming a row a held page withholds answers
-    nothing offline in a query (queries/watches.yaml, Named) and commits nothing in a mutation
-    (fields/disclosure.yaml, Withheld). A row a held row names whose file bytes have not been
+    on that id (storage/ids.md, Unlanded). A query's read by id of a hosted row the store does
+    not hold answers the deployment's copy (queries/watches.yaml, Named), and a mutation's read
+    or write of one commits nothing (fields/disclosure.yaml, Withheld). A row a held row names whose file bytes have not been
     installed is pending (files/reads.yaml, Uninstalled).
   from: [Port, storage/ids.Unlanded, principles.Convex]
 

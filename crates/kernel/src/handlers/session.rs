@@ -710,6 +710,9 @@ impl<'a, 'e> Session<'a, 'e> {
                 self.state.tracker.paired(id);
             }
             self.state.tracker.read_point(false, None);
+            if matches!(row, value::RowId::Hosted { .. }) {
+                self.withhold("hosted", id)?;
+            }
             return Ok(Located::Answered(vec![Tag::NULL]));
         }
         if system(table) {
@@ -768,7 +771,7 @@ impl<'a, 'e> Session<'a, 'e> {
             .map_err(authored)
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Located; docs/spec/queries/watches.yaml, Named; docs/spec/fields/disclosure.yaml, Withheld
+    /// docs/spec/runtime/dispatch.yaml, Located; docs/spec/queries/watches.yaml, Named; docs/spec/fields/disclosure.yaml, Withheld; docs/spec/mutations/online.yaml, Unheld
     #[cold]
     #[optimize(size)]
     #[inline(never)]

@@ -101,15 +101,14 @@ Forwarded:
 
 Withheld:
   rule: >-
-    A mutation naming a row a held page withholds that the store does not hold (sync/pages.yaml,
-    Unreturned), by `get`, `patch`, `replace` or `delete`, a blind `patch` too, or in its arguments,
-    commits and records nothing, though its handler caught the refusal: the deployment
-    runs the call (mutations/online.yaml, Deployment), once it is reached where it is out of reach
-    (mutations/online.yaml, Offline), and its answer carries nothing of the row,
-    which arrives by a page if a query returns it; with no deployment to answer,
-    `EMBEDDED_UNHELD`. A mutation's
-    indexed read over withheld rows names none of them: it runs on the device with them missing,
-    and only the deployment's replay of it corrects what it decided from that read. A row a
+    A mutation naming a hosted row the store holds no row for, by `get`, `patch`, `replace` or
+    `delete`, a blind `patch` too, or in its arguments, commits and records nothing, though its handler caught
+    the refusal: the deployment runs the call (mutations/online.yaml, Deployment), once it is
+    reached where it is out of reach (mutations/online.yaml, Offline), and its answer carries
+    nothing of the row, which arrives by a page if a query returns it; with no deployment to answer,
+    `EMBEDDED_UNHELD`. No answer names a row a query read and did not return (sync/pages.yaml,
+    Unreturned), so a mutation's indexed read runs with such a row missing, and only the
+    deployment's replay of it corrects what it decided from that read. A row a
     departure an end holds standing in the row's current epoch left (sync/peers.yaml, Departed) is
     withheld so at that room's ends, decided or not, for once decided the room's queries return it
     no more: their lists skip it, and a read of it loads online and is refused `EMBEDDED_UNHELD`
