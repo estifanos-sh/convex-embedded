@@ -1847,9 +1847,11 @@ impl Rooms {
                 codes: UNHELD,
                 rule: "docs/spec/sync/keys.yaml, Added",
             },
+            // The handler runs before its sealed arguments seal at the commit, so the
+            // application's own refusal of a caller it does not admit comes first.
             _ if written.is_some() && then.signs() && !self.own(at) => Expect::Refuses {
-                codes: UNHELD,
-                rule: "docs/spec/sync/keys.yaml, Unlocked",
+                codes: SIGNED_OUT,
+                rule: "docs/spec/fields/sealed.yaml, Call; docs/spec/sync/keys.yaml, Unlocked",
             },
             Then::Invited { .. } if !self.own(at) => {
                 Expect::Either(vec![(UNINVITED, "docs/spec/sync/keys.yaml, Invited")])
