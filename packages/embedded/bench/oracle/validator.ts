@@ -1,7 +1,7 @@
 /**
- * A registered function's `returns` validator as Convex holds a return value to it: the
- * `exportReturns()` JSON a deployment pushes, read back and walked over the value the handler
- * returned. An object admits no field its validator does not name and lacks none it requires, a
+ * A registered function's `args` or `returns` validator as Convex holds a call's arguments and its
+ * value to it: the `exportArgs()` or `exportReturns()` JSON a deployment pushes, read back and
+ * walked over the value. An object admits no field its validator does not name and lacks none it requires, a
  * field holding `undefined` standing absent as `convexToJson` drops it; a function declaring no
  * validator admits anything.
  */
@@ -29,7 +29,7 @@ const decodeObject = (value: unknown): Readonly<Record<string, unknown>> | undef
     ? Object.fromEntries(Object.entries(value))
     : undefined;
 
-export class Returns {
+export class Validator {
   readonly #shape: Shape | null;
 
   constructor(exported: string) {
@@ -39,12 +39,12 @@ export class Returns {
   /** Where `value` breaks the validator, or nothing where Convex admits it. */
   refusal(value: unknown): string | undefined {
     if (this.#shape === null) return undefined;
-    return Returns.#walk(this.#shape, value === undefined ? null : value, "");
+    return Validator.#walk(this.#shape, value === undefined ? null : value, "");
   }
 
   static #walk(shape: Shape, value: unknown, at: string): string | undefined {
     const wrong = (): string =>
-      `${at === "" ? "the value" : at} is ${JSON.stringify(Returns.#spelled(value))?.slice(0, 120)}, not ${shape.type}`;
+      `${at === "" ? "the value" : at} is ${JSON.stringify(Validator.#spelled(value))?.slice(0, 120)}, not ${shape.type}`;
     switch (shape.type) {
       case "any":
         return undefined;
@@ -63,13 +63,13 @@ export class Returns {
       case "commitTs":
         return typeof value === "bigint" ? undefined : wrong();
       case "literal":
-        return JSON.stringify(Returns.#spelled(value)) === JSON.stringify(shape.value)
+        return JSON.stringify(Validator.#spelled(value)) === JSON.stringify(shape.value)
           ? undefined
           : wrong();
       case "array": {
         if (!Array.isArray(value)) return wrong();
         for (const [index, item] of value.entries()) {
-          const refused = Returns.#walk(shape.value, item, `${at}[${index}]`);
+          const refused = Validator.#walk(shape.value, item, `${at}[${index}]`);
           if (refused !== undefined) return refused;
         }
         return undefined;
@@ -86,7 +86,7 @@ export class Returns {
             if (!field.optional) return `${at}.${key} is missing`;
             continue;
           }
-          const refused = Returns.#walk(field.fieldType, held, `${at}.${key}`);
+          const refused = Validator.#walk(field.fieldType, held, `${at}.${key}`);
           if (refused !== undefined) return refused;
         }
         return undefined;
@@ -97,8 +97,8 @@ export class Returns {
         for (const [key, held] of Object.entries(object)) {
           if (held === undefined) continue;
           const refused =
-            Returns.#walk(shape.keys, key, `${at} key ${key}`) ??
-            Returns.#walk(shape.values.fieldType, held, `${at}.${key}`);
+            Validator.#walk(shape.keys, key, `${at} key ${key}`) ??
+            Validator.#walk(shape.values.fieldType, held, `${at}.${key}`);
           if (refused !== undefined) return refused;
         }
         return undefined;
@@ -107,7 +107,7 @@ export class Returns {
         let nearest: { named: number; refused: string } | undefined;
         const object = decodeObject(value);
         for (const member of shape.value) {
-          const refused = Returns.#walk(member, value, at);
+          const refused = Validator.#walk(member, value, at);
           if (refused === undefined) return undefined;
           const named =
             member.type === "object" && object !== undefined

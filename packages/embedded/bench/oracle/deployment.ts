@@ -25,37 +25,49 @@ import {
 import { mutation } from "../../src/component/server";
 import { Admissions } from "../../src/component/sequenced/admissions";
 import { Loads } from "../../src/component/loads";
-import { EmbeddedInvariantError } from "../../src/lib/error";
+import { ApplicationError, EmbeddedInvariantError } from "../../src/lib/error";
 import { DocumentSize } from "../../src/lib/size";
 import type { Kind } from "../../src/sequence/schema";
 import { Folds } from "../../src/server/folds";
 import { Settles } from "../../src/server/settles";
 import { Pull } from "../../src/server/pull";
 import { Registry } from "./registry";
-import { Returns } from "./returns";
+import { Validator } from "./validator";
 import type { Ctx, Versions } from "./store";
 import type { Snapshot } from "../../../../docs/spec/fields/log.yaml";
 
 type Handler = (ctx: object, args: unknown) => Promise<unknown>;
 
-/** A registered function's handler and its `returns` validator, which every call's value is held
- * to as Convex holds it. */
+/** A registered function's handler, which refuses arguments its `args` validator refuses as
+ * Convex does before it runs, and its `returns` validator, which every call's value is held to as
+ * Convex holds it. */
 interface Registered {
   readonly run: Handler;
-  readonly returns: Returns;
+  readonly returns: Validator;
 }
 
 const registered = (registration: unknown): Registered => {
   const held: unknown = Reflect.get(Object(registration), "_handler");
+  const exportedArgs: unknown = Reflect.get(Object(registration), "exportArgs");
   const exported: unknown = Reflect.get(Object(registration), "exportReturns");
-  if (typeof held !== "function" || typeof exported !== "function")
+  if (
+    typeof held !== "function" ||
+    typeof exportedArgs !== "function" ||
+    typeof exported !== "function"
+  )
     throw new EmbeddedInvariantError("oracle: a registered function without its handler");
+  const args: unknown = Reflect.apply(exportedArgs, registration, []);
   const returns: unknown = Reflect.apply(exported, registration, []);
-  if (typeof returns !== "string")
-    throw new EmbeddedInvariantError("oracle: a registered function's returns not exported");
+  if (typeof args !== "string" || typeof returns !== "string")
+    throw new EmbeddedInvariantError("oracle: a registered function's validators not exported");
+  const argued = new Validator(args);
   return {
-    run: async (ctx, args) => await Promise.resolve(Reflect.apply(held, undefined, [ctx, args])),
-    returns: new Returns(returns),
+    run: async (ctx, called) => {
+      const refused = argued.refusal(called);
+      if (refused !== undefined) throw new ApplicationError(`ArgumentValidationError: ${refused}`);
+      return await Promise.resolve(Reflect.apply(held, undefined, [ctx, called]));
+    },
+    returns: new Validator(returns),
   };
 };
 

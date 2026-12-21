@@ -25,10 +25,11 @@ import * as replicas from "../../src/component/replicas";
 import * as rev from "../../src/component/rev";
 import * as rows from "../../src/component/rows";
 import * as steps from "../../src/component/steps";
-import { EmbeddedInvariantError } from "../../src/lib/error";
+import { ApplicationError, EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
 import { type Ctx, type Doc, type Tabled, type Used, Versions } from "./store";
+import { Validator } from "./validator";
 
 type Handler = (ctx: object, args: unknown) => Promise<unknown>;
 
@@ -198,16 +199,24 @@ export class Registry {
     this.#handlers.set(name, async (_, args) => await handler(args));
   }
 
-  /** `registration` under `name`, where it is a registered Convex function. */
+  /** `registration` under `name`, where it is a registered Convex function: arguments its `args`
+   * validator refuses are refused before its handler runs, as Convex refuses them. */
   add(name: string, registration: unknown): void {
     const held: unknown = Reflect.get(Object(registration), "_handler");
     const kind =
       Reflect.get(Object(registration), "isQuery") === true ||
       Reflect.get(Object(registration), "isMutation") === true;
     if (typeof held !== "function" || !kind) return;
-    this.#handlers.set(name, async (ctx, args) =>
-      Promise.resolve(Reflect.apply(held, undefined, [ctx, args])),
-    );
+    const exported: unknown = Reflect.get(Object(registration), "exportArgs");
+    if (typeof exported !== "function")
+      throw new EmbeddedInvariantError(`oracle: ${name}'s args not exported`);
+    const validator = new Validator(String(Reflect.apply(exported, registration, [])));
+    this.#handlers.set(name, async (ctx, args) => {
+      const refused = validator.refusal(args);
+      if (refused !== undefined)
+        throw new ApplicationError(`ArgumentValidationError: ${refused} in ${name}'s arguments`);
+      return await Promise.resolve(Reflect.apply(held, undefined, [ctx, args]));
+    });
   }
 
   /** The tables `name` reads and writes: its component's, the embedded one's or the
