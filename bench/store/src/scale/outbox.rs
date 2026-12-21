@@ -434,7 +434,8 @@ fn full(n: usize) -> Result<bool, String> {
 /// Whether its calls stay live is this gate's (an answer
 /// refused on a disk refusing every write leaves its call in the next open's queue).
 /// docs/spec/storage/end.md, Sync: F67, a failed sync whose calls the disk rotted one of in the
-/// middle is not answered read whole by the reopened store's scan, though the frames after it are.
+/// middle, past a maintenance piece's writeback start, is not answered read whole by the reopened
+/// store's scan, though the frames after it are.
 fn gapped(n: usize) -> Result<bool, String> {
     let read = |calls: usize| crate::probe::gapped(calls).map_err(|error| error.to_string());
     Ok(each(

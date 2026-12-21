@@ -82,10 +82,11 @@ pub fn torn(stale: usize) -> Result<usize, StorageError> {
         .count())
 }
 
-/// docs/spec/storage/end.md, Sync: `n` calls laid unsynced, a sync that fails, the middle call's
-/// frame rotted on the disk after it: whether the reopened store's scan answers the failed sync's
-/// calls read whole.
+/// docs/spec/storage/end.md, Sync: `n` calls laid unsynced, past a maintenance piece's writeback
+/// start, a sync that fails, the middle call's frame rotted on the disk after it: whether the
+/// reopened store's scan answers the failed sync's calls read whole.
 pub fn gapped(n: usize) -> Result<bool, StorageError> {
+    let padding = "x".repeat(lsm::STEP / n + 1);
     let memory = lsm::MemoryIo::new();
     let files = || probed(&memory, "gapped", &|file| file);
     let mut outbox = Outbox::open(files()?, keyed())?;
@@ -96,13 +97,14 @@ pub fn gapped(n: usize) -> Result<bool, StorageError> {
             format!("gapped{at}"),
             "probe".to_owned(),
             "probe:write",
-            &probe_args(&[("at", &at.to_string())]),
+            &probe_args(&[("at", &at.to_string()), ("padding", &padding)]),
             &[],
             &[],
             None,
             crate::probe::CLAIM,
         )])?;
     }
+    outbox.piece()?;
     outbox.fail(storage::outbox::Fault::Fails);
     if outbox.sync().is_ok() {
         return Err(unreadable("the probe's failing sync answered done"));

@@ -5691,7 +5691,7 @@ impl Outbox {
     }
 
     /// docs/spec/storage/maintenance.md, Ordered
-    pub(crate) fn piece(&mut self) -> Result<(), StorageError> {
+    pub fn piece(&mut self) -> Result<(), StorageError> {
         if let Compaction::Region(region) = &mut self.compaction
             && region.at > region.ordered
         {
