@@ -1689,5 +1689,19 @@
     "gate": "L2 held subscription resident (P3 floor 1,712 B, 1.6x)",
     "owner": "storage (T-01a2923c-e384-7670-a695-abbf93a42ab4)",
     "cause": "a held subscription's live bytes past the first stand at 4282 and 4408 B at 50 and 500 entries against the 2739 B bound (bench/driver/src/scale/driver.rs, resident); red on main d8ef8b7d, not traced"
+  },
+  {
+    "side": "scale",
+    "harness": "driver gates",
+    "gate": "L2 held subscription resident (P3 floor 1,712 B, 1.6x)",
+    "owner": "storage (T-01a2923c-e384-7670-a695-abbf93a42ab4)",
+    "cause": "the driver resident row's red, which the driver's held group measures too: 4282 and 4408 B at 50 and 500 entries against the 2739 B bound; red on main d8ef8b7d, not traced"
+  },
+  {
+    "side": "scale",
+    "harness": "driver gates",
+    "gate": "S8 drain-fields: a settled push (floor 30, 1.6x)",
+    "owner": "storage (T-01a2923c-e384-7670-a695-abbf93a42ab4)",
+    "cause": "a settled push's drain allocates 86 at 100 and 1000 against the 48 bound (bench/driver/src/scale/driver.rs, held); red on main d8ef8b7d, not traced"
   }
 ]

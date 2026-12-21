@@ -485,6 +485,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
       ["--no-warnings", walker, "layouts", dir("layouts.jsonl")],
       "crypto",
     ],
+    ["driver gates", driver, ["scale", "driver"], "costs"],
     ["driver edge", driver, ["scale", "edge"], "costs"],
     ["driver wire", driver, ["scale", "wire"], "costs"],
     ["driver resident", driver, ["scale", "resident"], "costs"],
