@@ -2055,6 +2055,21 @@ export class Growth {
     return { pairs: 0, failed: failures.length };
   }
 
+  /** What a nested call hands the function it calls: every input a run again reads
+   * ({@link Replay.drawn}). */
+  static async nested(
+    this: void,
+    _found: (red: Red) => void,
+    print: (line: string) => void,
+  ): Promise<{ pairs: number; failed: number }> {
+    const failures = [...(await new Replay(SEED).drawn())];
+    for (const failure of failures)
+      print(
+        `growth: RED deployment nested: ${failure.check}: ${failure.message}; replay: sweep nested`,
+      );
+    return { pairs: 0, failed: failures.length };
+  }
+
   /** docs/spec/sync/pages.yaml, Nested: the tape words a run recording `calls` nested calls, each
    * of a one-number tape, moves as it takes them, counted through the array operations that
    * move them. */
@@ -2324,6 +2339,8 @@ export class Growth {
       reds += bundled.failed;
       const ended = await Growth.ended(report, print);
       reds += ended.failed;
+      const nested = await Growth.nested(report, print);
+      reds += nested.failed;
       const echoed = await Growth.echoed(report, print);
       reds += echoed.failed;
       const argued = await Growth.argued(report, print);

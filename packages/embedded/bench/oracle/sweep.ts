@@ -2,7 +2,7 @@
  * `sweep [kind] [axis]`: the deployment's growth sweep ({@link Growth.sweep}) over every kind and
  * axis, or over the one named, each failure printed with the line that replays it. `sweep
  * list:fields` and `sweep tree:fields` are the items axis of a list and a tree whose items declare
- * a collaborative kind; `sweep answered`, `sweep list judged`, `sweep labels`, `sweep forged`, `sweep kept`, `sweep rooted`, `sweep hosted`, `sweep bundled`, `sweep ended`, `sweep chunked`, `sweep echoed`, `sweep argued`, `sweep spanned` and `sweep disclosed` the calls of the
+ * a collaborative kind; `sweep answered`, `sweep list judged`, `sweep labels`, `sweep forged`, `sweep kept`, `sweep rooted`, `sweep hosted`, `sweep bundled`, `sweep ended`, `sweep nested`, `sweep chunked`, `sweep echoed`, `sweep argued`, `sweep spanned` and `sweep disclosed` the calls of the
  * whole push path ({@link Replay}), `sweep sourced` a unit's render over many sources, `sweep viewed` a hosted run's view of a field not started, `sweep absorbed` the copies a hosted merge makes of the rows it reads, `sweep owed` a push's reserve over a row's held fields, and `sweep stamped` a revision's first read of a row its run inserted; each covers what the sweep's one line a row would hide.
  */
 import { AXES, Growth, KINDS, type Red } from "./growth";
@@ -56,6 +56,7 @@ if (kind === "stamping") {
   kind === "hosted" ||
   kind === "bundled" ||
   kind === "ended" ||
+  kind === "nested" ||
   kind === "chunked" ||
   kind === "echoed" ||
   kind === "argued" ||
@@ -90,9 +91,11 @@ if (kind === "stamping") {
                             ? Growth.disclosed
                             : kind === "tallied"
                               ? Growth.tallied
-                              : axis === "judged"
-                                ? Growth.judged
-                                : Growth.answered;
+                              : kind === "nested"
+                                ? Growth.nested
+                                : axis === "judged"
+                                  ? Growth.judged
+                                  : Growth.answered;
   const { failed } = await run(found, say);
   process.exitCode = red + failed === 0 ? 0 : 1;
 } else {

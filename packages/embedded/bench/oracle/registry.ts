@@ -42,6 +42,53 @@ import { Validator } from "./validator";
 
 type Handler = (ctx: object, args: unknown) => Promise<unknown>;
 
+/** A run's nested calls, one at a time in the order it made them, as Convex's isolate runs its
+ * syscalls (docs/spec/mutations/nested.yaml, Serial). */
+class Calls {
+  #last: Promise<void> = Promise.resolve();
+
+  /** Its turn, once the call before it ended; what is answered ends it. */
+  async turn(): Promise<() => void> {
+    const before = this.#last;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.#last = promise;
+    await before;
+    return resolve;
+  }
+}
+
+/** The globals a function draws and reads its clock from (docs/spec/runtime/globals.yaml, Drawn). */
+class Globals {
+  readonly #held = [
+    { of: globalThis, key: "Date" },
+    { of: Date, key: "now" },
+    { of: Math, key: "random" },
+    { of: crypto, key: "randomUUID" },
+    { of: crypto, key: "getRandomValues" },
+  ].map(({ of, key }) => ({ of, key, own: Reflect.getOwnPropertyDescriptor(of, key) }));
+
+  /** `body` over these, as Convex runs a nested call: in a context of its own, whose globals are
+   * the host's whatever its caller installed, once its caller's microtasks are done. */
+  async run<T>(body: () => Promise<T>): Promise<T> {
+    await new Promise<void>((resolve) => process.nextTick(resolve));
+    const caller = new Globals();
+    this.#put();
+    try {
+      return await body();
+    } catch (error) {
+      throw Registry.failed(error);
+    } finally {
+      caller.#put();
+    }
+  }
+
+  #put(): void {
+    for (const { of, key, own } of this.#held)
+      if (own === undefined) Reflect.deleteProperty(of, key);
+      else Reflect.defineProperty(of, key, own);
+  }
+}
+
 /** One root operation as it committed: its name, the component functions its application called,
  * the documents it read and wrote by table, and its units: the rows a pass's step covered
  * (docs/spec/fields/log.yaml, Hold, Collected), the counters a retire step passed
@@ -163,6 +210,7 @@ export class Registry {
   jobBytes = 0;
 
   readonly #components = new Set<string>();
+  readonly #globals = new Globals();
   /** The other components installed beside the embedded one, by mount. */
   readonly #mounts = new Set<string>();
   /** The registered modules that export `experimental_reuseContext` ({@link #start}). */
@@ -236,6 +284,37 @@ export class Registry {
     return held;
   }
 
+  /** A nested call as convex-js makes it: its options' properties read as it is called, where a
+   * throw is its caller's own, and the rest in `body`'s promise. A query's stale option is `read`, or
+   * `refused` in a query (docs/spec/runtime/meta.yaml, Stale); a mutation's is `unread`. */
+  static #asking(
+    this: void,
+    option: "read" | "refused" | "unread",
+    body: (
+      reference: unknown,
+      args: unknown,
+      asked: Handed | undefined,
+      stale: boolean,
+    ) => Promise<unknown>,
+  ) {
+    return (
+      reference: unknown,
+      args?: unknown,
+      options?: { useStaleSnapshot?: boolean; transactionLimits?: Handed },
+    ): Promise<unknown> => {
+      const stale = option !== "unread" && Boolean(options?.useStaleSnapshot);
+      if (stale && option === "refused")
+        throw new Error("`useStaleSnapshot` is only supported in mutations, not queries.");
+      return body(reference, args, options?.transactionLimits, stale);
+    };
+  }
+
+  /** The limits a nested call was handed, which Convex serializes as the call is made, after its
+   * arguments (convex-js `runUdf`). */
+  static #limits(this: void, asked: Handed | undefined): Handed | undefined {
+    return asked ? { ...asked } : undefined;
+  }
+
   /** `value` typed as a Convex value: the oracle's own values are built as Convex's. */
   static value(this: void, value: unknown): Value {
     const held: Value = Reflect.apply((input: Value) => input, undefined, [value]);
@@ -304,6 +383,7 @@ export class Registry {
    */
   ctx(ctx: Ctx, name: string, writable: boolean, job: string | null = null): object {
     const meta: unknown = ctx.meta;
+    const calls = new Calls();
     const schedule = async (at: number, reference: unknown, args: unknown): Promise<string> => {
       if (!writable) throw new EmbeddedInvariantError("oracle: a query scheduled a function");
       ctx.used.functionsScheduled += 1;
@@ -360,74 +440,61 @@ export class Registry {
             },
           }
         : {}),
-      runQuery: async (
-        reference: unknown,
-        args?: unknown,
-        options?: {
-          useStaleSnapshot?: boolean;
-          transactionLimits?: Handed;
+      runQuery: Registry.#asking(
+        writable ? "read" : "refused",
+        async (reference, args, asked, stale) => {
+          const { name: called, run } = this.#handler(reference);
+          this.calls += 1;
+          this.called.set(called, (this.called.get(called) ?? 0) + 1);
+          const given = crossed(args ?? {});
+          const limits = Registry.#limits(asked);
+          const sized = DocumentSize.value([Registry.value(given)]);
+          if (sized > LIMITS.functionArgumentBytes) throw new Error(Limit.arguments(called, sized));
+          this.#crossing(name, called);
+          const nested = async (): Promise<unknown> => {
+            this.#start(ctx, called);
+            return await this.#within(called, async () =>
+              crossed(await run(this.ctx(ctx, called, false, job), given)),
+            );
+          };
+          // A stale query runs in a transaction of its own, which its context's reads and the call's
+          // limits apply to (convex-backend `run_udf`, `clone_for_snapshot_query`;
+          // docs/spec/runtime/meta.yaml, Nested, Uncharged).
+          const end = await calls.turn();
+          const reading = ctx.used.documentsRead;
+          let answered: unknown;
+          try {
+            ctx.validate(name, called);
+            answered = await this.#globals.run(async () =>
+              stale
+                ? await this.store.read(ctx.version, async (read) => {
+                    const body = async (): Promise<unknown> => {
+                      this.#start(read, called);
+                      return crossed(await run(this.ctx(read, called, false, job), given));
+                    };
+                    return limits === undefined ? await body() : await read.bound(limits, body);
+                  })
+                : await ctx.journaled(async () =>
+                    limits === undefined ? await nested() : await ctx.bound(limits, nested),
+                  ),
+            );
+          } finally {
+            end();
+            this.#read(called, ctx.used.documentsRead - reading);
+          }
+          const size = DocumentSize.value(Registry.value(answered));
+          if (size > LIMITS.functionResultBytes) throw new Error(Limit.result(called, size));
+          this.#cross(stale ? `${called} (stale)` : called, given, answered);
+          return answered;
         },
-      ) => {
-        const { name: called, run } = this.#handler(reference);
-        this.calls += 1;
-        this.called.set(called, (this.called.get(called) ?? 0) + 1);
-        const given = crossed(args ?? {});
-        const sized = DocumentSize.value([Registry.value(given)]);
-        if (sized > LIMITS.functionArgumentBytes) throw new Error(Limit.arguments(called, sized));
-        const stale = options?.useStaleSnapshot === true;
-        const limits = options?.transactionLimits;
-        // docs/spec/runtime/meta.yaml, Stale
-        if (stale && !writable)
-          throw new Error("`useStaleSnapshot` is only supported in mutations, not queries.");
-        ctx.validate(name, called);
-        this.#crossing(name, called);
-        const nested = async (): Promise<unknown> => {
-          this.#start(ctx, called);
-          return await this.#within(called, async () =>
-            crossed(await run(this.ctx(ctx, called, false, job), given)),
-          );
-        };
-        // A stale query runs in a transaction of its own, which its context's reads and the call's
-        // limits apply to (convex-backend `run_udf`, `clone_for_snapshot_query`;
-        // docs/spec/runtime/meta.yaml, Nested, Uncharged).
-        const reading = ctx.used.documentsRead;
-        let answered: unknown;
-        try {
-          answered = stale
-            ? await this.store.read(ctx.version, async (read) => {
-                const body = async (): Promise<unknown> => {
-                  this.#start(read, called);
-                  return crossed(await run(this.ctx(read, called, false, job), given));
-                };
-                return limits === undefined ? await body() : await read.bound(limits, body);
-              })
-            : await ctx.journaled(async () =>
-                limits === undefined ? await nested() : await ctx.bound(limits, nested),
-              );
-        } catch (error) {
-          throw Registry.#failed(error);
-        } finally {
-          this.#read(called, ctx.used.documentsRead - reading);
-        }
-        const size = DocumentSize.value(Registry.value(answered));
-        if (size > LIMITS.functionResultBytes) throw new Error(Limit.result(called, size));
-        this.#cross(
-          options?.useStaleSnapshot === true ? `${called} (stale)` : called,
-          given,
-          answered,
-        );
-        return answered;
-      },
-      runMutation: async (
-        reference: unknown,
-        args?: unknown,
-        options?: { transactionLimits?: Handed },
-      ) => {
+      ),
+      runMutation: Registry.#asking("unread", async (reference, args, asked) => {
         if (!writable) throw new EmbeddedInvariantError("oracle: a query ran a mutation");
         const { name: called, run } = this.#handler(reference);
         this.calls += 1;
         this.called.set(called, (this.called.get(called) ?? 0) + 1);
         const given = crossed(args ?? {});
+        const limits = Registry.#limits(asked);
         const sized = DocumentSize.value([Registry.value(given)]);
         if (sized > LIMITS.functionArgumentBytes) throw new Error(Limit.arguments(called, sized));
         const handed = this.handed.get(called) ?? { calls: 0, bytes: 0 };
@@ -435,9 +502,7 @@ export class Registry {
         handed.bytes += JSON.stringify(convexToJson(Registry.value(given))).length;
         handed.given = given;
         this.handed.set(called, handed);
-        const limits = options?.transactionLimits;
-        ctx.validate(name, called);
-        const restore = ctx.mark();
+        let restore: (() => void) | undefined;
         this.#crossing(name, called);
         const nested = async (): Promise<unknown> => {
           this.#start(ctx, called);
@@ -445,13 +510,19 @@ export class Registry {
             crossed(await run(this.ctx(ctx, called, true, job), given)),
           );
         };
+        const end = await calls.turn();
         const reading = ctx.used.documentsRead;
         const writing = ctx.used.documentsWritten;
         try {
-          const answered = limits === undefined ? await nested() : await ctx.bound(limits, nested);
-          this.handing?.(called, answered);
-          const size = DocumentSize.value([Registry.value(answered)]);
-          if (size > LIMITS.functionResultBytes) throw new Error(Limit.result(called, size));
+          ctx.validate(name, called);
+          const answered = await this.#globals.run(async () => {
+            restore = ctx.mark();
+            const ran = limits === undefined ? await nested() : await ctx.bound(limits, nested);
+            this.handing?.(called, ran);
+            const size = DocumentSize.value([Registry.value(ran)]);
+            if (size > LIMITS.functionResultBytes) throw new Error(Limit.result(called, size));
+            return ran;
+          });
           this.#cross(called, given, answered);
           if (job === null && called.startsWith(`${Transport.MODULE}/`)) {
             const step: unknown = Reflect.get(Object(given), Transport.FIELD);
@@ -471,19 +542,20 @@ export class Registry {
           }
           return answered;
         } catch (error) {
-          restore();
-          throw Registry.#failed(error);
+          restore?.();
+          throw error;
         } finally {
+          end();
           this.#read(called, ctx.used.documentsRead - reading);
         }
-      },
+      }),
     };
   }
 
   /** A nested query's or mutation's throw as its caller catches it: convex-backend formats the thrown value
    * (`format_uncaught_error`, or V8's message of a value no `Error` is) and convex-js rethrows a
    * `ConvexError` of that message and its data, or an `Error` of it (`performAsyncSyscall`). */
-  static #failed(this: void, error: unknown): Error {
+  static failed(this: void, error: unknown): Error {
     const { name, message, data } = Registry.#thrown(error);
     const formatted =
       name !== "" && message.startsWith(`Uncaught ${name}: `)

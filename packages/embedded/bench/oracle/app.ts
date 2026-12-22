@@ -267,6 +267,12 @@ const NAMES = [
   "metered",
   "outlived",
   "brimmed",
+  "drawing",
+  "drawingOver",
+  "drawingThrown",
+  "drawings",
+  "drew",
+  "drewLate",
   "draw",
   "brims",
   "zeros",
@@ -385,6 +391,10 @@ const QUERIES: ReadonlySet<string> = new Set([
   "metered",
   "outlived",
   "brimmed",
+  "drawing",
+  "drawingOver",
+  "drawingThrown",
+  "drawings",
   "draw",
   "brims",
   "zeros",
@@ -428,6 +438,18 @@ const brimmed = makeFunctionReference<"query", Record<string, Value>, string>("n
 const zeros = makeFunctionReference<"query", Record<string, never>, unknown>("notes:zeros");
 const taken = makeFunctionReference<"query", { s: string; size?: number }, unknown>("notes:taken");
 const draw = makeFunctionReference<"query", Record<string, never>, string>("notes:draw");
+const drawing = makeFunctionReference<"query", Record<string, never>, Drawing[]>("notes:drawing");
+const drawingOver = makeFunctionReference<"query", Record<string, never>, Drawing[]>(
+  "notes:drawingOver",
+);
+const drawingThrown = makeFunctionReference<"query", Record<string, never>, null>(
+  "notes:drawingThrown",
+);
+const drewLate = makeFunctionReference<
+  "mutation",
+  { thrown: boolean; plain?: true },
+  { clock: number }
+>("notes:drewLate");
 const weighed = makeFunctionReference<"query", Record<string, Value>, string>("notes:weighed");
 const drawer = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:drawer");
 const spent = makeFunctionReference<"query", Record<string, Value>, number>("notes:spent");
@@ -464,6 +486,51 @@ type Lazy = "getter" | "symbol" | "sliced";
 const lazyValidator = v.optional(
   v.union(v.literal("getter"), v.literal("symbol"), v.literal("sliced")),
 );
+
+/** docs/spec/runtime/globals.yaml, Drawn: what a run draws, the clock it reads and the snapshot it
+ * names. */
+interface Drawing {
+  readonly drew: string;
+  readonly clock: number;
+  readonly at: bigint;
+}
+class Draws {
+  static of(this: void, ctx: { meta: { getSnapshotTs(): bigint } }): Drawing {
+    return {
+      drew: `${Math.random()} ${crypto.randomUUID()}`,
+      clock: Date.now(),
+      at: ctx.meta.getSnapshotTs(),
+    };
+  }
+
+  /** What a run draws and the clock it reads as Convex serializes them. */
+  static late(this: void): { readonly drew: string; readonly clock: number } {
+    return {
+      get drew() {
+        return `${Math.random()} ${crypto.randomUUID()}`;
+      },
+      get clock() {
+        return Date.now();
+      },
+    };
+  }
+
+  /** An `Error` whose message is Convex's of a limit crossed only where the clock it reads is not
+   * the one this run reads. */
+  static plain(this: void): Error {
+    const own = Date.now();
+    return Object.defineProperty(new Error(), "message", {
+      get: () => (Date.now() === own ? "own" : "This is a Convex limit"),
+    });
+  }
+
+  /** A throw whose message reads the clock as its data does. */
+  static thrown(this: void): ConvexError<{ readonly drew: string; readonly clock: number }> {
+    return Object.defineProperty(new ConvexError(Draws.late()), "message", {
+      get: () => `${Date.now()}`,
+    });
+  }
+}
 
 /** docs/spec/sync/pages.yaml, Nested: whose `Math.random` draw `brimmed` returns. */
 const drawnValidator = v.union(v.literal("own"), v.literal("nested"));
@@ -989,6 +1056,75 @@ const notes = {
     handler: (ctx, args) => {
       void ctx.runQuery(bulky, { ...args, pad: 0 });
       return 1;
+    },
+  }),
+  /** docs/spec/runtime/globals.yaml, Drawn: what this run draws. */
+  drawing: replicated.query({
+    args: {},
+    handler: async (ctx) => await Promise.resolve([Draws.of(ctx)]),
+  }),
+  /** docs/spec/runtime/globals.yaml, Drawn: what this run and then its nested `drawing` draw. */
+  drawingOver: replicated.query({
+    args: {},
+    handler: async (ctx) => {
+      const own = Draws.of(ctx);
+      return [own, ...(await ctx.runQuery(drawing, {}))];
+    },
+  }),
+  /** docs/spec/runtime/globals.yaml, Drawn: throws what this run draws, drawn as its throw is
+   * serialized. */
+  drawingThrown: replicated.query({
+    args: {},
+    handler: () => {
+      throw Draws.thrown();
+    },
+  }),
+  /** docs/spec/sync/pages.yaml, Chunked: what `drawingOver` answers and `drawingThrown` throws
+   * beside this run's own clock and snapshot, and `size` quotes, which its text escapes. */
+  drawings: replicated.query({
+    args: { size: v.number() },
+    handler: async (ctx, { size }) => ({
+      nested: await ctx.runQuery(drawingOver, {}),
+      thrown: await ctx
+        .runQuery(drawingThrown, {})
+        .catch((error: unknown) =>
+          error instanceof ConvexError ? { ...record(error.data), said: error.message } : null,
+        ),
+      clock: Date.now(),
+      at: ctx.meta.getSnapshotTs(),
+      pad: '"'.repeat(size),
+    }),
+  }),
+  /** docs/spec/mutations/nested.yaml, Random: a row's label set to its run's draws around the ones
+   * `drawingOver` and `drawing` make, the second started before the first settled, and the clocks a
+   * `drewLate` answers and throws. */
+  drew: replicated.mutation({
+    args: { id: v.id("notes") },
+    handler: async (ctx, { id }) => {
+      const before = Math.random();
+      const calls = [ctx.runQuery(drawingOver, {}), ctx.runQuery(drawing, {})];
+      const after = Math.random();
+      const nested = (await Promise.all(calls)).flat().map(({ drew, clock }) => [drew, clock]);
+      const late = [
+        (await ctx.runMutation(drewLate, { thrown: false })).clock,
+        await ctx
+          .runMutation(drewLate, { thrown: true })
+          .catch((error: unknown) =>
+            error instanceof ConvexError ? record(error.data)?.clock : null,
+          ),
+      ];
+      await ctx.db.patch("notes", id, { label: JSON.stringify([before, after, nested, late]) });
+      return null;
+    },
+  }),
+  /** docs/spec/runtime/globals.yaml, Drawn: answers or throws what this run draws, drawn as its
+   * answer or its throw is serialized. */
+  drewLate: replicated.mutation({
+    args: { thrown: v.boolean(), plain: v.optional(v.literal(true)) },
+    handler: (_ctx, { thrown, plain }) => {
+      if (plain === true) throw Draws.plain();
+      if (thrown) throw Draws.thrown();
+      return Draws.late();
     },
   }),
   /** docs/spec/sync/pages.yaml, Nested: a `Math.random` draw. */

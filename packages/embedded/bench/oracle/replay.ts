@@ -185,7 +185,9 @@ interface Sent {
     | "thenned"
     | "told"
     | "retally"
-    | "recount";
+    | "recount"
+    | "drew"
+    | "drewLate";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -363,7 +365,7 @@ export class Replay {
   readonly #origins = new Map<number, string>();
   /** Each answered record's held verdicts, by counter: none where every one applied. */
   readonly #verdicts = new Map<number, string[]>();
-  /** The `forge` record's answered error. */
+  /** The `forge` or `drewLate` record's answered error. */
   #forge: Value | undefined;
   /** The `opened` record's answered error. */
   #opened: Value | undefined;
@@ -1944,14 +1946,7 @@ export class Replay {
         args: Record<string, unknown>,
         path = drawnPath,
         chunk = 1,
-      ) =>
-        await this.#registry
-          .query(path, { ...args, [Transport.READ]: { kind: "open", chunk, drawn } })
-          .then(
-            () => "answered",
-            (error: unknown) =>
-              String(record(error instanceof ConvexError ? error.data : undefined)?.code),
-          );
+      ) => await this.#chunk(path, args, drawn, chunk);
       for (const [what, answered] of [
         [
           "a seed its open did not mint",
@@ -2022,6 +2017,128 @@ export class Replay {
         this.#red(
           "refused",
           `padded's range callback, its bound the next of ${JSON.stringify([keys[0], keys[2]])} each call, read from ${JSON.stringify(first)}, not ${String(keys[0])}: it ran more than once`,
+        );
+    });
+  }
+
+  /** Whether `path`'s set query of `chunk` at `drawn` is answered, else its refusal's code. */
+  async #chunk(
+    path: string,
+    args: Record<string, unknown>,
+    drawn: unknown,
+    chunk = 1,
+  ): Promise<string> {
+    return await this.#registry
+      .query(path, { ...args, [Transport.READ]: { kind: "open", chunk, drawn } })
+      .then(
+        () => "answered",
+        (error: unknown) =>
+          String(record(error instanceof ConvexError ? error.data : undefined)?.code),
+      );
+  }
+
+  /** docs/spec/runtime/globals.yaml, Drawn; docs/spec/sync/pages.yaml, Nested, Chunked: a set
+   * query of `drawings` answers its open's evaluation though a commit it read nothing of landed
+   * between them, every call beneath it at the page's one clock and snapshot; and
+   * docs/spec/mutations/nested.yaml, Random: a pushed `drew`'s nested queries draw from the words
+   * its device's calls drew, at its clock, a nested call's answer and a throw read there too. */
+  async drawn(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      const key = this.#key();
+      await this.#registry.mutation("notes:insert", { key });
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      const path = `${Transport.READS}/notes:drawings`;
+      const opened = (size: number) => ({
+        [Transport.READ]: { kind: "open" },
+        [Transport.ARGS]: { size },
+      });
+      const whole = valueField(await this.#landed(path, opened(1)), "result") ?? null;
+      const nested = valueItems(valueField(whole, "nested"));
+      for (const input of ["clock", "at"]) {
+        const [own, ...theirs] = [whole, ...nested].map((each) => valueField(each, input));
+        if (nested.length !== 2 || theirs.some((each) => each !== own))
+          this.#red(
+            "refused",
+            `drawings' two nested runs read ${input} ${JSON.stringify(theirs, int64s)}, not their page's ${JSON.stringify(own, int64s)}`,
+          );
+      }
+      const now = valueField(whole, "clock");
+      const caught = valueField(whole, "thrown") ?? null;
+      if (
+        valueField(caught, "clock") !== now ||
+        valueField(caught, "said") !== `Uncaught ConvexError: ${String(now)}`
+      )
+        this.#red(
+          "refused",
+          `drawings' nested throw read its clock ${JSON.stringify(caught, int64s)} as it was serialized, not its page's ${JSON.stringify(now)}`,
+        );
+      const args = opened(LIMITS.functionResultBytes / 2);
+      const open = Registry.value(await this.#registry.query(path, args));
+      const chunks = valueField(open, "chunks");
+      await this.#registry.mutation("notes:parent", { key: this.#key() });
+      const later = await this.#chunk(path, args, valueField(open, "drawn"));
+      if (typeof chunks !== "number" || chunks < 2 || later !== "answered")
+        this.#red(
+          "refused",
+          `drawings' chunk 1 of ${JSON.stringify(chunks ?? null)}, asked at its open's seed, clock and snapshot across a commit to parents, answered ${later}, not its chunk: a call beneath it ran on other inputs than its open's`,
+        );
+      this.#counter += 1;
+      const counter = this.#counter;
+      await this.#push([
+        {
+          ...this.#sent(
+            "drew",
+            { id: this.#row(key)._id },
+            counter,
+            key,
+            false,
+            [],
+            undefined,
+            () => {},
+          ),
+          asked: true,
+        },
+      ]);
+      const clock = EPOCH + counter;
+      const own = EntropyStream.seeded("0".repeat(32));
+      const drew = (stream: EntropyStream) => [`${stream.random()} ${stream.uuid()}`, clock];
+      const before = own.random();
+      const [first, second] = [new EntropyStream(own.word()), new EntropyStream(own.word())];
+      const after = own.random();
+      const calls = [drew(first), drew(new EntropyStream(first.word())), drew(second)];
+      const expect = JSON.stringify([before, after, calls, [clock, clock]]);
+      const { label } = this.#row(key);
+      if (label !== expect)
+        this.#red(
+          "refused",
+          `a pushed drew (${this.#answers.get(counter)}) wrote ${JSON.stringify(label)}, not its device's ${expect}`,
+        );
+      this.#counter += 1;
+      const refused = EPOCH + this.#counter;
+      await this.#push([
+        this.#sent("drewLate", { thrown: true }, this.#counter, key, true, [], undefined, () => {}),
+      ]);
+      const data = valueField(this.#forge ?? null, "data") ?? null;
+      if (valueField(data, "clock") !== refused)
+        this.#red(
+          "refused",
+          `a pushed drewLate's throw is kept as ${JSON.stringify(data, int64s)}, not read at its device's clock ${refused}`,
+        );
+      this.#counter += 1;
+      const plain = { thrown: true, plain: true } as const;
+      await this.#push([
+        {
+          ...this.#sent("drewLate", plain, this.#counter, key, true, [], undefined, () => {}),
+          asked: true,
+        },
+      ]);
+      const code = valueText(valueField(this.#forge ?? null, "code"));
+      if (code !== "EMBEDDED_REJECTED")
+        this.#red(
+          "refused",
+          `a pushed drewLate's Error, whose message is a limit's at any clock but its device's, is refused ${code}, not EMBEDDED_REJECTED`,
         );
     });
   }
@@ -3640,7 +3757,7 @@ export class Replay {
     );
     if (code.includes("INVARIANT"))
       this.#fail("invariant", `record #${record.counter} answered ${code}`);
-    if (record.name === "forge" || record.name === "forgeNested")
+    if (["forge", "forgeNested", "drewLate"].includes(record.name))
       this.#forge = valueField(answer, "error");
     if (record.name === "opened") this.#opened = valueField(answer, "error");
     if (record.asked === true) return;
