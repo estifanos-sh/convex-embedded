@@ -379,6 +379,9 @@ fn unloaded(error: &seal::SealError) -> Failure {
     )
 }
 
+/// docs/spec/fields/sealed.yaml, Call, Bound
+type Veiled<'a> = (&'a Validator, String, (String, String), bool);
+
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -866,51 +869,12 @@ impl Sealer {
         let Value::Object(object) = args else {
             return Ok((attaching, marked));
         };
-        for crate::handlers::SealedArg {
-            name: argument,
-            audience,
-            veil,
-        } in sealed
-        {
+        for arg in sealed {
+            let (argument, audience) = (&arg.name, &arg.audience);
             let Some(plain) = object.get(argument) else {
                 continue;
             };
-            let (validator, table, placed, file) = match veil {
-                crate::handlers::Veil::Field(table, field) => {
-                    let declared = self
-                        .fields
-                        .get(table)
-                        .and_then(|fields| fields.iter().find(|held| held.name == *field))
-                        .ok_or_else(|| {
-                            refused(
-                                "EMBEDDED_DEFINITION",
-                                &format!("{table}.{field} is no sealed field of the schema"),
-                            )
-                        })?;
-                    (
-                        &declared.validator,
-                        declared.table.clone(),
-                        (table.clone(), field.clone()),
-                        declared.file,
-                    )
-                }
-                crate::handlers::Veil::Argument {
-                    table,
-                    validator,
-                    place,
-                } => {
-                    let Some(table) = table else {
-                        return Err(refused(
-                            "EMBEDDED_DEFINITION",
-                            &format!(
-                                "sealed argument {argument} names audience {audience}, which is no argument of an id"
-                            ),
-                        )
-                        .into());
-                    };
-                    (validator, table.clone(), place.clone(), false)
-                }
-            };
+            let (validator, table, placed, file) = self.veiled(arg)?;
             if validator
                 .refusal(plain, argument, &|table| store.id().hosted().number(table))
                 .map_err(Failure::from)?
@@ -1703,6 +1667,168 @@ impl Sealer {
             asking,
         )
         .map_err(|unsealed| unsealed_of(&unsealed, audience, row))
+    }
+
+    /// docs/spec/fields/sealed.yaml, Call, Bound
+    fn veiled<'a>(&'a self, arg: &'a crate::handlers::SealedArg) -> Result<Veiled<'a>, Failure> {
+        match &arg.veil {
+            crate::handlers::Veil::Field(table, field) => {
+                let declared = self
+                    .fields
+                    .get(table)
+                    .and_then(|fields| fields.iter().find(|held| held.name == *field))
+                    .ok_or_else(|| {
+                        refused(
+                            "EMBEDDED_DEFINITION",
+                            &format!("{table}.{field} is no sealed field of the schema"),
+                        )
+                    })?;
+                Ok((
+                    &declared.validator,
+                    declared.table.clone(),
+                    (table.clone(), field.clone()),
+                    declared.file,
+                ))
+            }
+            crate::handlers::Veil::Argument {
+                table: Some(table),
+                validator,
+                place,
+            } => Ok((validator, table.clone(), place.clone(), false)),
+            crate::handlers::Veil::Argument { table: None, .. } => Err(refused(
+                "EMBEDDED_DEFINITION",
+                &format!(
+                    "sealed argument {} names audience {}, which is no argument of an id",
+                    arg.name, arg.audience
+                ),
+            )),
+        }
+    }
+
+    /// docs/spec/fields/sealed.yaml, Laid; docs/spec/storage/outbox.md, Parked
+    fn open_laid(
+        &mut self,
+        store: &storage::Step<'_>,
+        argument: &str,
+        (audience, row): (&str, Option<&str>),
+        (table, field): &(String, String),
+        envelope: &[u8],
+    ) -> Result<Value, Unsealed> {
+        let Some(row) = row else {
+            return Err(Unsealed {
+                failure: Box::new(unheld(&format!(
+                    "sealed argument {argument} was laid before its device held a key of its audience"
+                ))),
+                loading: false,
+            });
+        };
+        let place = kept::Place {
+            audience: (audience.to_owned(), row.to_owned()),
+            table: table.clone(),
+            field: field.clone(),
+        };
+        self.open_placed(store, &place, envelope)
+    }
+
+    /// docs/spec/fields/sealed.yaml, Laid; docs/spec/storage/outbox.md, Parked
+    pub(crate) fn seal_laid(
+        &mut self,
+        store: &storage::Step<'_>,
+        entropy: &mut Entropy,
+        sealed: &[crate::handlers::SealedArg],
+        args: &mut Value,
+    ) -> Result<(), StorageError> {
+        let Value::Object(object) = args else {
+            return Ok(());
+        };
+        for arg in sealed {
+            let Some(plain) = object.get(&arg.name) else {
+                continue;
+            };
+            let Ok((_, table, placed, false)) = self.veiled(arg) else {
+                continue;
+            };
+            let hosted = match object.get(&arg.audience).and_then(Value::as_str) {
+                Some(row) => named(store, &table, row)?,
+                None => None,
+            };
+            let laid = match hosted {
+                Some(row) => self.seal_stored(store, entropy, &placed, (&table, &row), plain)?,
+                None => Value::Array(Vec::new()),
+            };
+            object.insert(arg.name.as_str(), laid);
+        }
+        Ok(())
+    }
+
+    /// docs/spec/fields/sealed.yaml, Laid
+    pub(crate) fn unlay(
+        &mut self,
+        store: &storage::Step<'_>,
+        sealed: &[crate::handlers::SealedArg],
+        args: &mut Value,
+    ) -> Result<(), Unsealed> {
+        let Value::Object(object) = args else {
+            return Ok(());
+        };
+        for arg in sealed {
+            let Some(laid) = object.get(&arg.name) else {
+                continue;
+            };
+            let Ok((_, table, placed, false)) = self.veiled(arg) else {
+                continue;
+            };
+            let plain = match laid {
+                Value::Bytes(envelope) => {
+                    let row = object.get(&arg.audience).and_then(Value::as_str);
+                    self.open_laid(store, &arg.name, (&table, row), &placed, envelope)?
+                }
+                Value::Array(kept) if kept.len() == 1 => kept[0].clone(),
+                _ => {
+                    return Err(Unsealed {
+                        failure: Box::new(unheld(&format!(
+                            "sealed argument {} was laid before its device held a key of its audience",
+                            arg.name
+                        ))),
+                        loading: false,
+                    });
+                }
+            };
+            object.insert(arg.name.as_str(), plain);
+        }
+        Ok(())
+    }
+
+    /// docs/spec/fields/sealed.yaml, Laid, Audience
+    fn seal_stored(
+        &mut self,
+        store: &storage::Step<'_>,
+        entropy: &mut Entropy,
+        (table, field): &(String, String),
+        (audience, row): (&str, &str),
+        plain: &Value,
+    ) -> Result<Value, StorageError> {
+        let standin = Value::Array(Vec::new());
+        let Some(keys) = self.held.keys_mut() else {
+            return Ok(standin);
+        };
+        let resolved = resolved(store, keys, audience)?;
+        let resolve = |_: &str, row: &str| resolved.get(row).cloned();
+        match keys.keyless((audience, row), &resolve, false) {
+            Ok(true) => return Ok(Value::Array(vec![plain.clone()])),
+            Ok(false) => {}
+            Err(_) => return Ok(standin),
+        }
+        Ok(keys
+            .seal(
+                entropy,
+                (audience, row),
+                (table, field),
+                &plain.encode(),
+                &resolve,
+                false,
+            )
+            .map_or(standin, Value::Bytes))
     }
 
     /// docs/spec/fields/sealed.yaml, Call

@@ -338,8 +338,8 @@ Unkeyed:
     which would carry its plaintext: where a device run would let the deployment decide a call
     (mutations/online.yaml, Unheld; fields/disclosure.yaml, Forwarded), one with a sealed argument
     waits or refuses as this rule states instead. While the deployment is reachable it waits in
-    memory, its plaintext held there as a call's arguments are while a field lands
-    (fields/disclosure.yaml, Unlanded), and runs again at each event that moves what it waits on:
+    memory, its plaintext held there alone as a call's arguments are while a field lands
+    (fields/disclosure.yaml, Unlanded; Laid), and runs again at each event that moves what it waits on:
     an answer of the device's keyrings or of the directory, the lookup of a hosted id it names that
     the store maps to no row (Looked), the last page of a `Key`'s recipients
     read (sync/keys.yaml, Staged), the answer of an append this device owes, a held file's bytes landing, or reachability
@@ -366,6 +366,26 @@ Unkeyed:
     answer again, opened. Until the device key's slot answered, a read loads too, and the slot's
     answer delivers it.
   from: [Call, Delivered, errors/codes.Unheld, fields/disclosure.Unlanded, principles.Events]
+
+Laid:
+  rule: >-
+    A call the outbox lays to wait (storage/outbox.md, Parked) holds each sealed argument marked by
+    its shape, never by what its validator admits: the bytes of the envelope its commit would seal
+    from the generation the device holds, never asking the deployment; a one-item array of the
+    plaintext for a verified keyless audience (Audience); or an empty array, a stand-in, where the
+    deployment has not filed the audience row or the device holds no generation, wrap or sender key
+    of it. A file's sealed argument is laid as given, a storage id whose bytes were sealed at upload.
+    The run that takes the laid call opens each envelope before it checks the argument (Call),
+    waiting where the key it needs loads (Unkeyed), and refuses `EMBEDDED_UNHELD` at a stand-in,
+    committing nothing.
+  from: [Call, Unkeyed, Audience, errors/codes.Unheld, principles.Authorization]
+
+Relaid:
+  rule: >-
+    Laying a call is the one write of its sealed arguments: a later rewrite of the laid call (its
+    gate, its partition or the account it names) changes only its outcome and keeps the arguments
+    as laid, never the plaintext the device was called with.
+  from: [Laid, principles.OnePath, principles.Authorization]
 
 Looked:
   rule: >-

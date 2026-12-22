@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use binding::{CallRequest, CoreAnswer, CoreEffect, HostFailure, Stand, Writer};
 use storage::EmbeddedStore;
+use value::Value;
 
 use crate::broken::Broken;
 use crate::calls::CallId;
@@ -94,10 +95,16 @@ enum Tracked {
     Forwarded(String),
     /// docs/spec/storage/outbox.md, Forwarded, Reconcile
     Reopened(String),
-    /// docs/spec/storage/outbox.md, Parked
-    Parked(String),
-    /// docs/spec/storage/outbox.md, Parked, Reconcile
-    Reparked(String),
+    /// docs/spec/storage/outbox.md, Parked; docs/spec/fields/sealed.yaml, Laid
+    Parked {
+        durable: String,
+        laid: Value,
+    },
+    /// docs/spec/storage/outbox.md, Parked, Reconcile; docs/spec/fields/sealed.yaml, Laid
+    Reparked {
+        durable: String,
+        laid: Value,
+    },
 }
 
 /// docs/spec/runtime/kernel.yaml, Released; docs/spec/queries/watches.yaml, Landed
@@ -371,13 +378,16 @@ impl Outbox {
     /// docs/spec/runtime/kernel.yaml, Released
     fn delivered(&mut self, call: CallId, answer: CoreAnswer) {
         let tracked = self.tracked.remove(&call);
-        let reopened = matches!(tracked, Some(Tracked::Reopened(_) | Tracked::Reparked(_)));
+        let reopened = matches!(
+            tracked,
+            Some(Tracked::Reopened(_) | Tracked::Reparked { .. })
+        );
         if let Some(tracked) = tracked {
             let durable = match tracked {
                 Tracked::Called => None,
                 Tracked::Forwarded(durable) | Tracked::Reopened(durable) => Some(durable),
                 // docs/spec/storage/outbox.md, Parked
-                Tracked::Parked(durable) | Tracked::Reparked(durable) => {
+                Tracked::Parked { durable, .. } | Tracked::Reparked { durable, .. } => {
                     matches!(answer, CoreAnswer::Threw { .. } | CoreAnswer::Failed { .. })
                         .then_some(durable)
                 }
@@ -478,8 +488,8 @@ impl Outbox {
                 Tracked::Called => None,
                 Tracked::Forwarded(durable)
                 | Tracked::Reopened(durable)
-                | Tracked::Parked(durable)
-                | Tracked::Reparked(durable) => Some(durable.as_str()),
+                | Tracked::Parked { durable, .. }
+                | Tracked::Reparked { durable, .. } => Some(durable.as_str()),
             })
             .chain(self.ended.iter().filter_map(|ended| match ended {
                 Ended::Called(_) => None,
@@ -489,13 +499,29 @@ impl Outbox {
     }
 
     /// docs/spec/storage/outbox.md, Parked
-    pub(crate) fn laid(&mut self, call: CallId, durable: String) {
-        self.tracked.insert(call, Tracked::Parked(durable));
+    pub(crate) fn laid(&mut self, call: CallId, durable: String, laid: Value) {
+        self.tracked.insert(call, Tracked::Parked { durable, laid });
     }
 
     /// docs/spec/storage/outbox.md, Parked, Reconcile
-    pub(crate) fn relaid(&mut self, call: CallId, durable: String) {
-        self.tracked.insert(call, Tracked::Reparked(durable));
+    pub(crate) fn relaid(&mut self, call: CallId, durable: String, laid: Value) {
+        self.tracked
+            .insert(call, Tracked::Reparked { durable, laid });
+    }
+
+    /// docs/spec/fields/sealed.yaml, Laid; docs/spec/runtime/kernel.yaml, Gated
+    pub(crate) fn kept(&self, call: CallId) -> Option<(&str, &Value)> {
+        match self.tracked.get(&call)? {
+            Tracked::Parked { durable, laid } | Tracked::Reparked { durable, laid } => {
+                Some((durable, laid))
+            }
+            Tracked::Called | Tracked::Forwarded(_) | Tracked::Reopened(_) => None,
+        }
+    }
+
+    /// docs/spec/fields/sealed.yaml, Laid
+    pub(crate) fn reparked(&self, call: CallId) -> bool {
+        matches!(self.tracked.get(&call), Some(Tracked::Reparked { .. }))
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted; docs/spec/mutations/online.yaml, Offline
@@ -506,7 +532,7 @@ impl Outbox {
     /// docs/spec/storage/outbox.md, Parked
     pub(crate) fn waited(&self, call: CallId) -> Option<&str> {
         match self.tracked.get(&call)? {
-            Tracked::Parked(durable) | Tracked::Reparked(durable) => Some(durable),
+            Tracked::Parked { durable, .. } | Tracked::Reparked { durable, .. } => Some(durable),
             Tracked::Called | Tracked::Forwarded(_) | Tracked::Reopened(_) => None,
         }
     }

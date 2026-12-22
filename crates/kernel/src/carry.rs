@@ -225,7 +225,8 @@ impl Core {
         type Gated = (
             CallId,
             String,
-            binding::CallRequest,
+            (String, value::Value),
+            Option<(String, String)>,
             Option<(String, String)>,
         );
         let gated: Vec<Gated> = self
@@ -233,21 +234,24 @@ impl Core {
             .gated()
             .filter(|(call, ..)| only.is_none_or(|only| only.contains(call)))
             .filter_map(|(call, request, account)| {
-                self.outbox
-                    .waited(call)
-                    .map(|durable| (call, durable.to_owned(), request.clone(), account))
+                // docs/spec/fields/sealed.yaml, Relaid
+                let (durable, laid) = self.outbox.kept(call)?;
+                let receipt = request.replay.as_ref().map(crate::hosted::kept);
+                let name = request.name.clone();
+                Some((
+                    call,
+                    durable.to_owned(),
+                    (name, laid.clone()),
+                    receipt,
+                    account,
+                ))
             })
             .collect();
-        for (call, durable, request, account) in gated {
-            let Some(args) = self.objected(call, &request) else {
-                self.calls.unblock(call);
-                continue;
-            };
-            let receipt = request.replay.as_ref().map(crate::hosted::kept);
+        for (call, durable, (name, args), receipt, account) in gated {
             if let Err(error) = self.stored(&mut |step| {
                 step.outbox().regate(
                     &durable,
-                    (&request.name, &args),
+                    (&name, &args),
                     &storage::Outcome::Gated {
                         receipt: receipt.clone(),
                         account: account.clone(),
@@ -361,14 +365,15 @@ impl Core {
                 _ => continue,
             };
             let call = self.hosted.relaunched();
-            self.outbox.relaid(call, carried.id);
+            let args = carried.args.encode();
+            self.outbox.relaid(call, carried.id, carried.args);
             if let Some(receipt) = &receipt {
                 self.scope.relaunched(call, receipt.clone());
             }
             let request = binding::CallRequest {
                 kind: binding::CallKind::Mutation,
                 name: carried.path,
-                args: carried.args.encode(),
+                args,
                 stand: binding::Stand::Any,
                 internal: false,
                 replay: receipt.map(|(mutation_id, owner)| binding::Replay {

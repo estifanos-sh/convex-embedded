@@ -36,7 +36,7 @@ fn options_of(
     identity: Option<Value>,
     partition: String,
     token: Option<String>,
-    push: Option<(Pushed, Push)>,
+    (push, laid): (Option<(Pushed, Push)>, bool),
     pins: Pins,
 ) -> Options {
     Options {
@@ -53,6 +53,7 @@ fn options_of(
         partition,
         identity,
         handed: request.landed.and_then(|landed| u64::try_from(landed).ok()),
+        laid,
     }
 }
 
@@ -294,16 +295,37 @@ impl Core {
         durable: String,
         parked: &storage::Outcome,
     ) -> bool {
-        let Some(args) = self.objected(call, request) else {
+        let Some(mut args) = self.objected(call, request) else {
             return false;
         };
-        if let Err(error) =
-            self.stored(&mut |step| step.outbox().wait(&durable, (&request.name, &args), parked))
+        let store = std::sync::Arc::clone(&self.store);
+        let (handlers, sealer, entropy) = (
+            self.handlers.as_ref(),
+            &mut self.outbox.sealer,
+            &mut self.sealing,
+        );
+        let mut laid = Err(StorageError::Ended);
+        let took = crate::broken::Broken::held(self.broken.own(
+            &store,
+            crate::broken::Asked::Somebody,
+            &mut self.budgets.stored,
+            |step| {
+                laid = handlers
+                    .map_or(Ok(()), |handlers| {
+                        handlers.seal_laid((step, sealer, entropy), &request.name, &mut args)
+                    })
+                    .and_then(|()| step.outbox().wait(&durable, (&request.name, &args), parked));
+                Ok(())
+            },
+        ));
+        if let Err(error) = took
+            .map_err(|error| error.unwrap_or(StorageError::Ended))
+            .and(laid)
         {
             self.unstored(call, error);
             return false;
         }
-        self.outbox.laid(call, durable);
+        self.outbox.laid(call, durable, args);
         true
     }
 
@@ -553,7 +575,8 @@ impl Core {
             self.authoring
                 .insert(call, (mutation_id.id().to_owned(), provider));
         }
-        let options = options_of(request, identity, partition, token, push, pins);
+        let laid = runner.call().is_some_and(|call| self.outbox.reparked(call));
+        let options = options_of(request, identity, partition, token, (push, laid), pins);
         let mut cx = Context {
             store: &*self.store,
             urls: &mut self.urls,

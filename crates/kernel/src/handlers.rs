@@ -138,6 +138,8 @@ pub(crate) struct Options {
     pub(crate) identity: Option<Value>,
     /// docs/spec/runtime/kernel.yaml, Acked; docs/spec/fields/base.yaml, Device
     pub(crate) handed: Option<u64>,
+    /// docs/spec/fields/sealed.yaml, Laid
+    pub(crate) laid: bool,
 }
 
 pub(crate) struct Call<'a> {
@@ -939,6 +941,27 @@ impl Handlers {
             .any(|arg| object.get(&arg.name).is_some())
     }
 
+    /// docs/spec/fields/sealed.yaml, Laid; docs/spec/storage/outbox.md, Parked
+    pub(crate) fn seal_laid(
+        &self,
+        (step, sealer, entropy): (
+            &storage::Step<'_>,
+            &mut crate::sealer::Sealer,
+            &mut seal::Entropy,
+        ),
+        name: &str,
+        args: &mut Value,
+    ) -> Result<(), StorageError> {
+        let Some(declared) = self
+            .registry
+            .get(canonical(name))
+            .and_then(|function| self.registry.declared(function).ok())
+        else {
+            return Ok(());
+        };
+        sealer.seal_laid(step, entropy, &declared.sealed, args)
+    }
+
     pub(crate) fn local(&self, name: &str) -> bool {
         self.registry
             .get(canonical(name))
@@ -1031,21 +1054,20 @@ impl Handlers {
         given: Option<Value>,
     ) -> Result<(Value, Vec<u8>, crate::sealer::Marked), Refused> {
         let store = cx.store;
-        let mut args = match given {
-            Some(args) => args,
-            None => Value::decode(call.args).map_err(|_| {
-                fault(
+        let mut args = given
+            .or_else(|| Value::decode(call.args).ok())
+            .filter(|args| matches!(args, Value::Object(_)))
+            .ok_or_else(|| {
+                Refused::from(fault(
                     "EMBEDDED_INVALID_ARGUMENT",
                     "The arguments to a Convex function must be an object.",
-                )
-            })?,
-        };
-        if !matches!(args, Value::Object(_)) {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                "The arguments to a Convex function must be an object.",
-            )
-            .into());
+                ))
+            })?;
+        // docs/spec/fields/sealed.yaml, Laid
+        if call.options.laid {
+            cx.sealer
+                .unlay(store, &declared.sealed, &mut args)
+                .map_err(Refused::from)?;
         }
         ids::filed(store, &mut args).map_err(authored)?;
         let mut forwarded = None;
