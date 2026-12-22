@@ -17,14 +17,14 @@ import {
 import { ReplicaWriter } from "../component/replicawriter";
 import { digest, versionValidator } from "../component/chunked/version";
 import { Lineage } from "../component/sequenced/lineage";
-import { cursorValidator, tailsValidator } from "../component/sequenced/answers";
+import { followFields, tailsValidator } from "../component/sequenced/answers";
 import { LOG_FIELD } from "../component/sequenced/log";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import type { CapabilityRefused, Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import { homeValidator, listedValidator } from "../component/listed";
 import type { Follow } from "../../../../docs/spec/fields/log.yaml";
-import { statusAnswerValidator } from "../component/status";
+import { markersValidator, statusAnswerValidator } from "../component/status";
 import { errorMessage, hostedError } from "../lib/error";
 import { Limit, type Usage } from "../lib/limit";
 import { Meter, readValidator as costValidator } from "../component/meter";
@@ -34,6 +34,7 @@ import {
   renewedFollowValidator,
   startedValidator,
   unstartedValidator,
+  rowValidator,
 } from "./batch";
 import { entryOf, valueOf } from "./settles";
 import { HeldKind } from "./held";
@@ -86,7 +87,7 @@ const pullRequestValidator = () =>
     /** {@link Looked} */
     v.object({
       kind: v.literal("lookup"),
-      rows: v.array(v.object({ table: v.string(), rowId: v.string() })),
+      rows: v.array(rowValidator()),
     }),
     /** {@link Owed}, {@link Hold} */
     v.object({
@@ -132,12 +133,7 @@ const pullRequestValidator = () =>
           table: v.string(),
           rowId: v.string(),
           name: v.string(),
-          field: v.string(),
-          cap: v.optional(v.string()),
-          upTo: v.optional(v.int64()),
-          cursor: v.union(cursorValidator(), v.null()),
-          own: v.optional(v.string()),
-          bound: v.optional(v.int64()),
+          ...followFields(),
         }),
       ),
     }),
@@ -229,18 +225,7 @@ const pullReturnsValidator = () =>
       ),
     }),
     statusAnswerValidator(),
-    v.object({
-      markers: v.array(
-        v.object({
-          id: v.string(),
-          field: v.string(),
-          flipped: v.array(v.object({ counter: v.number(), code: v.string() })),
-        }),
-      ),
-      ready: v.optional(v.number()),
-      clock: v.optional(v.number()),
-      sealed: v.optional(v.literal(true)),
-    }),
+    markersValidator({ id: v.string() }),
   );
 
 export class Pull {

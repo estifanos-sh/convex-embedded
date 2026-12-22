@@ -109,8 +109,10 @@ export type PushedField = Infer<ReturnType<typeof pushedFieldValidator>>;
  * fold folded ({@link Batch}). */
 export const unfoldedValidator = () => v.object({ ...cellFields(), field: v.string() });
 
+export const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
+
 /** A held field's place: its row and its name there. */
-export const cellFields = () => ({ table: v.string(), rowId: v.string(), name: v.string() });
+export const cellFields = () => ({ ...rowValidator().fields, name: v.string() });
 
 export const heldFieldValidator = () =>
   v.object({
@@ -182,7 +184,7 @@ export type SealedImage = Infer<ReturnType<typeof sealedImageValidator>>;
 export const failedValidator = () =>
   v.object({
     error: errorValidator(),
-    gone: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
+    gone: v.optional(v.array(rowValidator())),
     claims: v.optional(v.array(roomClaimValidator())),
   });
 
@@ -221,7 +223,7 @@ export const pushedValidator = () =>
     /** The eight-byte digest of each row it wrote as its device holds it. */
     rows: v.optional(v.bytes()),
     /** {@link Reads}: the rows of tables holding held fields its device's run read. */
-    reads: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
+    reads: v.optional(v.array(rowValidator())),
     /** {@link Batch}: each held field of those rows that holds a record of its device no fold
      * folded, which the call's check reads `S` of. */
     unfolded: v.optional(v.array(unfoldedValidator())),
@@ -456,8 +458,6 @@ export function encodeAnswer(answer: RecordAnswer, counter: number | undefined):
   }
   return sent;
 }
-
-const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
 
 const leftValidator = () => ({
   written: v.array(rowValidator()),

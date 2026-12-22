@@ -46,7 +46,7 @@ import { Contract } from "./contract";
 import { Controls } from "./sequenced/controls";
 import { logPast, ORIGIN, pastOrder } from "./sequenced/log";
 import { ROWS } from "./chunked/fold";
-import { nextValidator, statusAnswerValidator } from "./status";
+import { markersValidator, nextValidator, statusAnswerValidator } from "./status";
 import type {
   Follow,
   Hold,
@@ -298,22 +298,6 @@ export const log = mutation({
   },
 });
 
-const foldedValidator = () =>
-  v.union(
-    v.object({ kind: v.literal("idle") }),
-    v.object({
-      kind: v.literal("folded"),
-      value: v.any(),
-      version: versionValidator(),
-      shown: v.boolean(),
-      entered: v.boolean(),
-      records: v.number(),
-      flipped: v.number(),
-      more: v.boolean(),
-    }),
-    v.object({ kind: v.literal("collected"), flipped: v.number(), more: v.boolean() }),
-  );
-
 /** {@link Slice}, {@link Settled}, {@link Folded} */
 export const fold = mutation({
   get args() {
@@ -324,7 +308,7 @@ export const fold = mutation({
     };
   },
   get returns() {
-    return foldedValidator();
+    return heldValidator(v.any());
   },
   handler: async (ctx, { refused, room, ...args }): Promise<Answer> => {
     const reset = await Reset.settles(ctx.db, args.field);
@@ -369,7 +353,9 @@ export const drafted = internalQuery({
   get returns() {
     return v.object({
       full: v.boolean(),
-      answers: pagedValidator(v.object({ folded: heldValidator(), held: v.boolean() })),
+      answers: pagedValidator(
+        v.object({ folded: heldValidator(v.optional(v.any())), held: v.boolean() }),
+      ),
       taken: pagedValidator(
         v.array(
           v.object({
@@ -510,7 +496,7 @@ export const hostedFieldValidator = () =>
   v.union(
     v.literal("unchanged"),
     v.object({
-      folded: heldValidator(),
+      folded: heldValidator(v.optional(v.any())),
       row: v.object({ writer: v.string(), index: v.number(), records: v.bytes() }),
     }),
   );
@@ -754,18 +740,7 @@ export const markers = query({
     };
   },
   get returns() {
-    return v.object({
-      markers: v.array(
-        v.object({
-          _id: v.id("chunkMarkers"),
-          field: v.string(),
-          flipped: v.array(v.object({ counter: v.number(), code: v.string() })),
-        }),
-      ),
-      ready: v.optional(v.number()),
-      clock: v.optional(v.number()),
-      sealed: v.optional(v.literal(true)),
-    });
+    return markersValidator({ _id: v.id("chunkMarkers") });
   },
   handler: async (ctx, args) => {
     const answers = new Answers(new ConvexReads(ctx));

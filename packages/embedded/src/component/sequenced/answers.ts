@@ -191,6 +191,16 @@ export type Admission = Infer<ReturnType<typeof admissionValidator>>;
 
 export const cursorValidator = () => v.object({ ts: v.int64(), seq: v.number() });
 
+/** {@link Tail} */
+export const followFields = () => ({
+  field: v.string(),
+  cap: v.optional(v.string()),
+  upTo: v.optional(v.int64()),
+  cursor: v.union(cursorValidator(), v.null()),
+  own: v.optional(v.string()),
+  bound: v.optional(v.int64()),
+});
+
 /** {@link Feed}, {@link Diverged}, {@link Reread} */
 export const feedValidator = () =>
   v.object({

@@ -23,7 +23,12 @@ import { Pass } from "./pass";
 import { Cross } from "./crossing";
 import { handlesValidator } from "./handles";
 import { Reset } from "./reset";
-import { crossAnswerValidator, crossingValidator, forwardedValidator } from "../server/batch";
+import {
+  crossAnswerValidator,
+  crossingValidator,
+  forwardedValidator,
+  rowValidator,
+} from "../server/batch";
 import { heldFields, writtenValidator } from "../schema/embedded";
 import { Stamp } from "./stamp";
 import { Keyrings } from "./keyring";
@@ -31,7 +36,7 @@ import { Signers } from "./signers";
 import type { Era } from "../sequence/room/rank";
 import type { Usage } from "../lib/limit";
 import { hostedFields, hostedFieldValidator, hostingFieldValidator } from "./chunks";
-import { cursorValidator, tailsValidator } from "./sequenced/answers";
+import { followFields, tailsValidator } from "./sequenced/answers";
 import { Capabilities } from "./sequenced/capabilities";
 import { Collect } from "./sequenced/collect";
 import { type Begun, Controls, type Key } from "./sequenced/controls";
@@ -124,7 +129,7 @@ const askValidator = () =>
     tail: v.optional(tailValidator()),
     row: v.optional(v.bytes()),
     dot: v.optional(v.object({ writer: v.bytes(), counter: v.number() })),
-    owner: v.optional(v.object({ table: v.string(), rowId: v.string() })),
+    owner: v.optional(rowValidator()),
     at: v.optional(v.int64()),
     framed: v.optional(v.literal(true)),
     holds: v.optional(
@@ -338,7 +343,7 @@ export const walk = query({
           kind: v.any(),
           digest: v.string(),
           tail: v.optional(tailValidator()),
-          owner: v.optional(v.object({ table: v.string(), rowId: v.string() })),
+          owner: v.optional(rowValidator()),
         }),
       ),
       records: v.array(
@@ -1870,12 +1875,7 @@ export const tails = query({
       fields: v.array(
         v.object({
           owner: v.object({ table: v.string(), rowId: v.string(), name: v.string() }),
-          field: v.string(),
-          cap: v.optional(v.string()),
-          upTo: v.optional(v.int64()),
-          cursor: v.union(cursorValidator(), v.null()),
-          own: v.optional(v.string()),
-          bound: v.optional(v.int64()),
+          ...followFields(),
         }),
       ),
       room: v.object({ bytes: v.number(), documents: v.number(), ranges: v.number() }),

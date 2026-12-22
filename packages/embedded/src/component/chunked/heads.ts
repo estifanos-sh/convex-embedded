@@ -23,6 +23,7 @@ import {
   type HostedRow,
   type Pushed,
   type Wrote,
+  rowValidator,
 } from "../../server/batch";
 import { hostedError } from "../../lib/error";
 import { Paged, pagedValidator } from "../../server/paged";
@@ -36,8 +37,6 @@ import type {
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Cut, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Respelled } from "../../../../../docs/spec/fields/lineage.yaml";
-
-const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
 
 type Held = Pick<Pushed, "counter" | "held">;
 

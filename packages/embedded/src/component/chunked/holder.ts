@@ -1,4 +1,4 @@
-import { type Infer, v } from "convex/values";
+import { type Infer, type OptionalProperty, v, type Value, type VAny } from "convex/values";
 
 import { inadmissible } from "../../lib/error";
 import { DocumentSize } from "../../lib/size";
@@ -55,12 +55,12 @@ export const heldFieldValidator = () =>
 export type HeldField = Infer<ReturnType<typeof heldFieldValidator>>;
 
 /** {@link Hold} */
-export const heldValidator = () =>
+export const heldValidator = <Optional extends OptionalProperty>(value: VAny<Value, Optional>) =>
   v.union(
     v.object({ kind: v.literal("idle") }),
     v.object({
       kind: v.literal("folded"),
-      value: v.optional(v.any()),
+      value,
       version: versionValidator(),
       shown: v.boolean(),
       entered: v.boolean(),
@@ -70,7 +70,7 @@ export const heldValidator = () =>
     }),
     v.object({ kind: v.literal("collected"), flipped: v.number(), more: v.boolean() }),
   );
-export type Held = Infer<ReturnType<typeof heldValidator>>;
+export type Held = Infer<ReturnType<typeof heldValidator<"optional">>>;
 
 export interface Folded {
   readonly answers: readonly { readonly folded: Held; readonly held: boolean }[];
