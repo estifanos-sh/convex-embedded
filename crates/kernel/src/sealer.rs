@@ -296,6 +296,9 @@ pub(crate) struct Sealer {
     unsent: Option<Unsent>,
     /// docs/spec/sync/keys.yaml, Borne
     queue: queue::Queue,
+    /// docs/spec/runtime/dispatch.yaml, Harness
+    #[cfg(feature = "counters")]
+    placed: std::cell::Cell<u64>,
     /// docs/spec/sync/sealer.yaml, Noted; docs/spec/storage/lifecycle.yaml, Owed
     noting: std::collections::VecDeque<storage::Owed<remote::ChangedRow>>,
     /// docs/spec/sync/sealer.yaml, Asked; docs/spec/storage/lifecycle.yaml, Owed
@@ -1536,6 +1539,10 @@ impl Sealer {
         let get = |name: &str| {
             entries
                 .clone()
+                .inspect(|_| {
+                    #[cfg(feature = "counters")]
+                    self.placed.set(self.placed.get() + 1);
+                })
                 .find(|(at, _)| *at == name)
                 .map(|(_, bytes)| bytes)
         };
@@ -3485,6 +3492,29 @@ fn principal(store: &storage::Step<'_>) -> Result<Option<String>, storage::Stora
         .and_then(|identity| identity.get("tokenIdentifier"))
         .and_then(Value::as_str)
         .map(str::to_owned))
+}
+
+/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/fields/sealed.yaml, Opened
+#[cfg(feature = "counters")]
+pub struct Placer(Sealer);
+
+#[cfg(feature = "counters")]
+impl Placer {
+    /// docs/spec/runtime/dispatch.yaml, Harness
+    #[must_use]
+    pub fn new(schema: &binding::Schema) -> Self {
+        Self(Sealer::new(Some(schema)))
+    }
+
+    /// docs/spec/fields/sealed.yaml, Opened
+    pub fn places(&self, table: &str, row: &[u8]) -> Result<(usize, u64), String> {
+        let before = self.0.placed.get();
+        let placed = self
+            .0
+            .places(table, row)
+            .map_err(|refusal| refusal.to_string())?;
+        Ok((placed.len(), self.0.placed.get() - before))
+    }
 }
 
 /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/keys.yaml, Borne
