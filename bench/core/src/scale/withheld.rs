@@ -33,9 +33,16 @@
 //! `reads:any` answers whether a run has a row and returns none: another client's row joining the
 //! run, the answer still `true`, hands the device no query update, and the rows removed, the
 //! answer `false`, hand it one, the control that the subscription runs again.
+//!
+//! One more row counts the edit holds a watch keeps (docs/spec/queries/watches.yaml, Unreturned)
+//! once `reads:thrown`, which reads the newest row of a run and throws, has rerun offline over `n`
+//! and `10n` inserts, each a newer row: a pass's holds go when the next pass ends, so the watch
+//! keeps at most twice as many at `10n`.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+use bench_trace::gate;
 
 use binding::{CallKind, CoreAnswer, CoreInput};
 use value::{Object, Value};
@@ -47,6 +54,9 @@ const RUN: &str = "withheld-exists";
 const BODY: &str = "withheld-body";
 const REWRITTEN: &str = "withheld-rewritten";
 const ANY: &str = "withheld-any";
+const THROWN: &str = "withheld-thrown";
+/// The inserts the smaller size of the thrown row reruns `reads:thrown` over.
+const RERUNS: u32 = 100;
 
 /// What the device was handed, none where the control failed: the query never answered `true`.
 struct Withheld {
@@ -458,6 +468,39 @@ fn hidden(pack: &str, program: &str, dir: &Path) -> Result<Option<usize>, String
     Ok((first && held && emptied).then_some(updated))
 }
 
+/// docs/spec/queries/watches.yaml, Unreturned: the edit holds a watch of `reads:thrown` keeps once
+/// it has rerun offline over `n` inserts, each a newer row it reads and then throws over.
+fn thrown(pack: &str, program: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut socket = Socket::open(program)?;
+    let mut driven = Driven::opened(pack, &dir.join(format!("thrown-{n}")), true, &|_| Ok(()))?;
+    socket.answer(&mut driven)?;
+    driven.drive(vec![CoreInput::Watch {
+        watch: 2,
+        provider: 0,
+        request: request(
+            CallKind::Query,
+            "reads:thrown",
+            &object(&[("run", Value::String(THROWN.to_owned()))]),
+        ),
+        hosted: true,
+    }])?;
+    socket.answer(&mut driven)?;
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    socket.answer(&mut driven)?;
+    for at in 0..n {
+        driven.call(
+            CallKind::Mutation,
+            "reads:insert",
+            &object(&[
+                ("run", Value::String(THROWN.to_owned())),
+                ("n", Value::Float64(f64::from(at))),
+                ("body", Value::String(BODY.to_owned())),
+            ]),
+        )?;
+    }
+    Ok(driven.core.watch_held())
+}
+
 fn measured(pack: &str, program: &str, dir: &Path) -> Result<Withheld, String> {
     let mut socket = Socket::open(program)?;
     let mut driven = Driven::opened(pack, &dir.join("exists"), true, &|_| Ok(()))?;
@@ -540,7 +583,29 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         PathBuf::from,
     );
     let measured = measured(pack, program, &dir);
+    let held = thrown(pack, program, &dir, RERUNS)
+        .and_then(|small| Ok((small, thrown(pack, program, &dir, 10 * RERUNS)?)));
     std::fs::remove_dir_all(&dir).ok();
+    let held = match held {
+        Ok(held) => held,
+        Err(error) => {
+            eprintln!("withheld thrown: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let kept = held.1 <= 2 * held.0.max(1);
+    println!(
+        "{}",
+        gate(
+            "withheld",
+            "edit holds a watch keeps once its query reran offline over n newer rows, each read and thrown over",
+            "edit holds",
+            (u64::from(RERUNS), u64::from(10 * RERUNS)),
+            held,
+            "<= 2x",
+            kept,
+        )
+    );
     let withheld = match measured {
         Ok(withheld) => withheld,
         Err(error) => {
@@ -563,7 +628,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             "facts": { "named": withheld.named, "shown": withheld.shown, "redacted": withheld.redacted, "moved": withheld.moved.iter().copied().collect::<std::collections::BTreeMap<_, _>>(), "boxed": withheld.boxed.iter().copied().collect::<std::collections::BTreeMap<_, _>>(), "once": withheld.once.iter().copied().collect::<std::collections::BTreeMap<_, _>>(), "hidden": withheld.hidden },
         })
     );
-    if pass {
+    if pass && kept {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

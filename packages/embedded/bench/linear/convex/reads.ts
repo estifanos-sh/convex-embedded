@@ -188,6 +188,20 @@ export const exists = replicated.query({
       .first()) !== null,
 });
 
+/** The newest row of `run` by `n`, read and then refused, so each insert reruns it over another
+ * row. */
+export const thrown = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const row = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .order("desc")
+      .first();
+    throw new ConvexError(row === null ? "empty" : "thrown");
+  },
+});
+
 /** Whether `run` has a row among its first ten, none returned. */
 export const any = replicated.query({
   args: { run: v.string() },

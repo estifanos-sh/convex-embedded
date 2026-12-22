@@ -25,6 +25,7 @@ const $transports = new Transports($app, "reads").register([
   "row",
   "shaped",
   "shift",
+  "thrown",
   "under",
   "view",
 ]);
@@ -47,6 +48,7 @@ export const {
   row,
   shaped,
   shift,
+  thrown,
   under,
   view,
 } = $transports;
