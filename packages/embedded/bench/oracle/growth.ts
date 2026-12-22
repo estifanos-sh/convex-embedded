@@ -2195,7 +2195,7 @@ export class Growth {
     _found: (red: Red) => void,
     print: (line: string) => void,
   ): Promise<{ pairs: number; failed: number }> {
-    const failure = await new Replay(SEED).argued();
+    const failure = (await new Replay(SEED).argued()) ?? (await new Replay(SEED).rolled());
     if (failure === undefined) return { pairs: 0, failed: 0 };
     print(
       `growth: RED deployment argued: ${failure.check}: ${failure.message}; replay: sweep argued`,

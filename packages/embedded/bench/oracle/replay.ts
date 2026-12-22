@@ -4216,12 +4216,26 @@ export class Replay {
               ),
               asked: true as const,
             };
+            const before = await this.#store.read(
+              this.#store.now,
+              async (ctx) => (await ctx.app.get("notes", id))?.["body"],
+            );
             await this.#push([memoing]);
             const audited = this.#answers.get(memoing.counter) ?? "none";
             if (audited !== "rejected EMBEDDED_REJECTED")
               this.#fail(
                 "refused",
                 `memoing, its held body as its crossing prepares it and a plain memo in an unrooted room, answered ${audited}, where its crossing's audit refuses it`,
+              );
+            // docs/spec/fields/log.yaml, Hold: a refused run's writes roll back with its transport.
+            const [after, memo] = await this.#store.read(this.#store.now, async (ctx) => [
+              (await ctx.app.get("notes", id))?.["body"],
+              (await ctx.app.get(App.TALLIES, tally))?.["memo"],
+            ]);
+            if (after !== before || memo !== undefined)
+              this.#fail(
+                "refused",
+                `memoing, refused, left its body ${JSON.stringify(after).slice(0, 80)} (was ${JSON.stringify(before).slice(0, 80)}) and its memo ${JSON.stringify(memo)}, where its run's writes roll back`,
               );
           }
           // docs/spec/fields/log.yaml, Prepared: a run handed a held argument staler than the one
@@ -4292,6 +4306,84 @@ export class Replay {
             this.#fail(
               "refused",
               `strict, handed a body a hosted write outgrew since its device's view, answered ${answered}, where its crossing prepares the body grown and the record goes again prepared first`,
+            );
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/fields/log.yaml, Hold, Prepared: a run that wrote and then threw is refused, and
+   * one handed a held argument staler than its crossing prepares answers stale, each one's writes
+   * rolled back with its transport; its own replay, as its replica's next record waits for the
+   * stale one's resend. */
+  async rolled(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          const failed = this.#key();
+          this.#counter += 1;
+          const refused = {
+            ...this.#sent(
+              "insert",
+              { key: failed, fail: true },
+              this.#counter,
+              failed,
+              false,
+              [],
+              this.#local(),
+              (rows) => {
+                rows.set(failed, { ...EMPTY, key: failed });
+              },
+            ),
+            asked: true as const,
+          };
+          await this.#push([refused]);
+          const said = this.#answers.get(refused.counter) ?? "none";
+          const inserted = await this.#store.read(
+            this.#store.now,
+            async (ctx) =>
+              (await ctx.app.query("notes").collect()).filter((row) => row["key"] === failed)
+                .length,
+          );
+          if (said !== "rejected EMBEDDED_REJECTED" || inserted !== 0)
+            this.#fail(
+              "refused",
+              `insert, refused after it inserted, answered ${said} and left ${inserted} note(s) it inserted, where its run's writes roll back`,
+            );
+          const { key, id, viewed } = await this.#grown();
+          const viewing = await this.#view(key, "body", new Map(), new Map());
+          await this.#registry.mutation("notes:jot", { id, body: `${viewed}x` });
+          const body = `${viewed}z`;
+          const tagged = this.#key();
+          this.#counter += 1;
+          const tag = {
+            ...this.#sent(
+              "tag",
+              { key: tagged, id, body },
+              this.#counter,
+              key,
+              false,
+              [{ ...(await this.#held(viewing, "body", body, this.#counter)), argument: "body" }],
+              undefined,
+              () => undefined,
+            ),
+            asked: true as const,
+          };
+          await this.#push([tag]);
+          const answered = this.#answers.get(tag.counter) ?? "none";
+          const [kept, tags] = await this.#store.read(this.#store.now, async (ctx) => [
+            (await ctx.app.get("notes", id))?.["body"],
+            (await ctx.app.query(App.PARENTS).collect()).filter((row) => row["key"] === tagged)
+              .length,
+          ]);
+          if (answered !== "stale" || kept !== `${viewed}x` || tags !== 0)
+            this.#fail(
+              "refused",
+              `tag, its held body staler than its crossing prepares, answered ${answered}, left its body ${JSON.stringify(kept).slice(0, 80)} and ${tags} parent(s) it inserted, where it answers stale and its run's writes roll back`,
             );
         });
         return undefined;
