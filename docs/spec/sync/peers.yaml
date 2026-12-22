@@ -1478,8 +1478,10 @@ Ranked:
     the fold of a field-log or held field whose last record no frame made, so every cell of a room
     row has a source; an answer carries a row's distinct sources once, each cell naming its own by
     index. A cell that holds a source keeps it through the deployment's own write there, so that
-    write ranks as the write it replaced: a frame above that one stands above it and none at or
-    below, and an end that lands it shows it at that floor alike; so the deployment's own write of
+    write ranks as the write it replaced: a frame above that one stands above it, one at or below
+    stands only as an undecided whole record does over any landed source (`whole_under_source`),
+    and an end that lands it shows it at that floor alike; a run that moves a row and moves it back
+    leaves the plain unit it found; so the deployment's own write of
     standing plain cells in the room they are in writes what plain Convex writes and no unit
     (principles.Cost). Each fold unit of a room row, its plain fields, which the push
     that writes them renders, and each collaborative field, which its fold renders

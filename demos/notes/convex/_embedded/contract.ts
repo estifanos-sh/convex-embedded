@@ -178,6 +178,7 @@ const entries = {
     appended: { kind: "mutation", placement: "replicated", visibility: "internal" },
     filled: { kind: "mutation", placement: "replicated", visibility: "internal" },
     lock: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    roundTrip: { kind: "mutation", placement: "replicated", visibility: "internal" },
     workspace: { kind: "mutation", placement: "replicated", visibility: "internal" },
   },
   seed: {
@@ -203,7 +204,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "9df1a7b3a21e1d195ade6d237aa8e7fe0f2ca6b43d31ecda23656f8589d385f7";
+export const moduleGraphHash = "1ce739787fe3fc485c2058498058901f99737eec2dc9fe11c8d9d05e3f669231";
 
 export const schemaHash = "8a7e25ec07ed87144a6dbf3764cfed4530fa3269885338382d170cb864dc15de";
 

@@ -379,6 +379,22 @@ export const absorb = mutation({
     return null;
   },
 });
+
+// The room placement a block's row stores, its units and room digest, as plain Convex reads it.
+export const placed = query({
+  args: { key: v.string() },
+  handler: async (ctx, { key }) => {
+    const block = await ctx.db.query("blocks").withIndex("by_key", (q) => q.eq("key", key)).unique();
+    const held: unknown = block?.embedded;
+    if (typeof held !== "object" || held === null) return null;
+    const spelled = (bytes: unknown) =>
+      bytes instanceof ArrayBuffer ? Array.from(new Uint8Array(bytes)) : null;
+    return {
+      units: "units" in held ? spelled(held.units) : null,
+      room: "room" in held ? spelled(held.room) : null,
+    };
+  },
+});
 `,
 );
 // `FRESH_TTL` shortens Convex Auth's access tokens, so `fresh` idles past one's lifetime sooner.
@@ -2909,6 +2925,30 @@ const absorbAxis = async (size: number): Promise<void> => {
     return { kept, taken };
   };
   const [demo, plain] = [await seeded("Absorb"), await seeded("Plain absorb")];
+  const away = await space(owner, `Round trip ${size}`);
+  const before = JSON.stringify(await hosted.query("plain:placed", { key: demo.kept }));
+  const answer = await fetch(`${backend.url}/api/mutation`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Convex ${backend.key}` },
+    body: JSON.stringify({
+      path: "samples:roundTrip",
+      args: { key: demo.kept, into: away },
+      format: "json",
+    }),
+  });
+  const moved = record(await answer.json());
+  const after = JSON.stringify(await hosted.query("plain:placed", { key: demo.kept }));
+  report({
+    axis: "absorb",
+    size,
+    operation: "a run that moves a block to another space and back keeps its placement",
+    counted: { same: before === after ? 1 : 0 },
+    ...(moved?.status !== "success"
+      ? { red: `samples:roundTrip: ${JSON.stringify(moved)}` }
+      : before === after
+        ? {}
+        : { red: `the block's placement was ${before}, and ${after} after the round trip` }),
+  });
   let refused: string | undefined;
   await timed(`absorb ${size}`, async () => {
     try {

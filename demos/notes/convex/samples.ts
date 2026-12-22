@@ -481,6 +481,26 @@ export const lock = replicated.internalMutation({
  * harness's bulk seed of a long page or of one block's children, `count` sized by its caller to
  * stay inside Convex's per-transaction write limits.
  */
+/**
+ * The block keyed `key` moved to the space `into` and back in one run, the way a run that undoes
+ * its own move writes: the block ends where it started, with the room placement it started with
+ * (docs/spec/sync/peers.yaml, Ranked).
+ */
+export const roundTrip = replicated.internalMutation({
+  args: { key: v.string(), into: v.id("spaces") },
+  returns: v.null(),
+  handler: async (ctx, { key, into }) => {
+    const block = await ctx.db
+      .query("blocks")
+      .withIndex("by_key", (q) => q.eq("key", key))
+      .unique();
+    if (block === null) return null;
+    await ctx.db.patch(block._id, { space: into });
+    await ctx.db.patch(block._id, { space: block.space });
+    return null;
+  },
+});
+
 export const appended = replicated.internalMutation({
   args: {
     page: v.id("pages"),

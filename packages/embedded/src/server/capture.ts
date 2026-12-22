@@ -969,8 +969,10 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Ranked} */
-  static #same(this: void, left: ArrayBuffer, right: ArrayBuffer | undefined): boolean {
-    if (right === undefined || left.byteLength !== right.byteLength) return false;
+  static #same(this: void, left: ArrayBuffer | undefined, right: ArrayBuffer | undefined): boolean {
+    if (left === right) return true;
+    if (left === undefined || right === undefined || left.byteLength !== right.byteLength)
+      return false;
     const [a, b] = [new Uint8Array(left), new Uint8Array(right)];
     return a.every((byte, at) => byte === b[at]);
   }
@@ -1008,7 +1010,20 @@ export class Capture implements HostedReader {
     const moves = digest !== undefined && !Capture.#same(digest, stored.room);
     const sourced = moves ? new Set<string>() : stored.sourced;
     const cells = [...written.cells].filter((cell) => !sourced.has(cell)).sort(compare);
-    if (cells.length === 0) return undefined;
+    if (cells.length === 0) {
+      const now = Embedded.decode(row);
+      const plain = stored.units.find(({ unit }) => unit === "");
+      if (
+        plain === undefined ||
+        stored.held === undefined ||
+        (Capture.#same(now.held, stored.held) && Capture.#same(now.room, stored.room))
+      )
+        return undefined;
+      return {
+        unit: { unit: plain, ...(stored.room === undefined ? {} : { room: stored.room }) },
+        units: stored.held,
+      };
+    }
     const key = [
       Capture.#spelled(stored.held),
       Capture.#spelled(stored.room),
