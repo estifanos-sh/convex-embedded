@@ -116,9 +116,10 @@ Released:
     alone builds a `settle` and a `publish`, so no answer overtakes what was released before it
     (queries/watches.yaml, Landed); it is not the store's outbox of unsent writes. A client is the
     provider its host numbered, 0 for one that stands as none, and the settlements of calls no
-    client made leave once nothing of any client's waits, but the store's own (Stored), which
-    leave as they settle: each answers an event of the store no client's release orders, so a
-    client's wait never holds an edge's flush. Each effect is encoded with its room
+    client made leave once nothing of any client's waits, but the store's own (Stored) and the
+    number an arrival is given (Admitted), which leave as they settle: each answers an event of the
+    store or its host no client's release orders, so a client's wait never holds an edge's flush or
+    another client's arrival. Each effect is encoded with its room
     reserved first, so an answer larger than the buffer is allocated once at its size. The core's
     own replay of an input answers no host, a refusal of one traced. A store ended for good releases
     every held settlement and waiting release at once (storage/close.md, Drained).
@@ -175,27 +176,21 @@ Gated:
     deployment can admit it (runtime/kernel.yaml, Admitted), so no call runs as an identity it was not
     made as. A call taken after the store began to close is refused while those before it run, and
     once it closes the calls waiting for a partition nothing can now enter are refused. A replicated
-    mutation that waits so is made as the account its provider's source names, as Convex runs a
-    call as the client that made it: the turn that takes it lays it in the outbox before it waits,
-    naming that account, or none while the source's token is unread, and the read that names one
-    lays each such call again naming it (storage/outbox.md, Parked); a close, an emptying or a
-    relaunch keeps it with its account. It runs only as its account, whatever it waited on since:
-    on its provider while that provider names it and the store stands in that account, else on
-    another live provider naming it, else on the next whose token names it, in arrival order and
-    ahead of the calls made since. A source its host clears or retires before its token named
-    anyone ends the calls laid as it, since no provider can name their account; a sign-in that
-    replaces it, named or not, lays every call waiting on it again naming none, so a call laid while
-    a sign-in is pending settles as the account of the admission that ends that wait, the
-    superseding one included. An open binds a laid call naming no account to
-    the account of the partition it was laid in, the one the store stands in as it puts the call
-    back (storage/outbox.md, Parked), never guessed from whoever signs in next, so a crash is no
-    signout where the partition names an account; in the signed-out partition, which is no
-    account's, the open ends it as a cleared source's. A `clear`, or a token naming no one, is that account's signout on its
-    provider, which ends the calls waiting there as it unless another live provider names it; an
-    admission of that provider signed out first ends every call laid naming none while its token
-    was unread, as a cleared source's, so none runs signed out; a
-    token naming another account, or a retire, is no end, its calls waiting for a provider naming
-    their account. An ended laid call is refused
+    mutation made as a token provider is bound to its subject once, by its admission, as Convex runs
+    a call as the client that made it: the account its provider's admitted source names when the
+    core serves it or it waits, or, while that source's token is unread, that exact source, which
+    only its own read binds. The turn that binds it lays it in the outbox naming that account, or
+    none while unread, before it waits (storage/outbox.md, Parked); a close, an emptying or a
+    relaunch keeps it with its account. A later event moves it to another provider, never to
+    another subject: it runs only as its account, on its provider while that provider names it and
+    the store stands in that account, else on another live provider naming it, else on the next
+    whose token names it, in arrival order and ahead of the calls made since. A call no admission
+    can now bind ends: one whose source is replaced, cleared, retired or admitted signed out before
+    its token named anyone, and one an open finds laid naming no account, its source's read lost
+    with the process, never guessed from the partition or whoever signs in next. A `clear`, or a token naming no one,
+    is that account's signout on its provider, which ends the calls waiting there as it unless
+    another live provider names it; a token naming another account, or a retire, is no end, its
+    calls waiting for a provider naming their account. An ended call is refused
     `EMBEDDED_REJECTED` with `data.reason` `signedOut`: its caller hears it, and with no caller left
     it keeps a `rejected` revision of the call (mutations/revisions.yaml, Called). A provider the
     host retires answers its other waiting calls as left; a laid call ends only by its own run's

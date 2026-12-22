@@ -11,15 +11,11 @@ use value::Time;
 use super::{Core, Phase, Phased, Stored, done, failed, provider_of, scope, signed, stage};
 
 impl Core {
-    /// docs/spec/runtime/kernel.yaml, Admitted
+    /// docs/spec/runtime/kernel.yaml, Admitted, Released
     #[inline(never)]
     pub(super) fn arrive(&mut self, call: u32, hosted: bool) {
         let provider = self.number(hosted);
-        self.outbox.settle(
-            (&self.store, &mut self.broken),
-            CallId::Made(call),
-            CoreAnswer::Provider { provider },
-        );
+        self.outbox.stored(call, CoreAnswer::Provider { provider });
     }
 
     pub(super) fn number(&mut self, hosted: bool) -> u32 {

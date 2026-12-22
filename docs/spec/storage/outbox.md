@@ -97,16 +97,15 @@ settles it. An open puts every waiting call of its partition back, ahead of the 
 to wait as it waited, its receipt key claimed as a running call's (runtime/tabs.yaml, Receipt) so
 its client's replay joins it; a close answers its caller and keeps it, and with no caller left its
 answer goes where a relaunched forwarded call's does (mutations/online.yaml, Offline). A
-mutation that waits for its token provider's admission (runtime/kernel.yaml, Gated) is laid the
-same way, marked gated with the account it was made as, or none while its provider's token is
-unread, before it waits; the read that names the account, a sign-in replacing its provider's
-source, which lays it naming none, and the turn the store moves partition, lay it again under the
-same mutation id, the move in the partition entered, so an open finds every
-gated call where the store stands, naming its account; an emptying puts each back with its
-account under the same mutation id. An open binds each that names no account to the account of its
-partition and ends it `signedOut` in the signed-out partition (runtime/kernel.yaml, Gated), and
-puts each other back unbound, to wait on a provider naming its account, and a run, a throw, a
-refusal or its account's signout settles it.
+mutation its token provider's admission binds (runtime/kernel.yaml, Gated) is laid the same way,
+marked gated with the account it is bound to, or none while its provider's token is unread, before
+it waits; the read that names the account, never renamed after, and the turn the store moves
+partition lay it again under the same mutation id, the move in the partition entered, so an open
+finds every gated call where the store stands, naming its account; an emptying puts each back with
+its account under the same mutation id. An open ends each that names no account `signedOut`, its
+binding lost with the process (runtime/kernel.yaml, Gated), and puts each other back unbound, to
+wait on a provider naming its account, and a run, a throw, a refusal or its account's signout
+settles it.
 
 ## Files
 

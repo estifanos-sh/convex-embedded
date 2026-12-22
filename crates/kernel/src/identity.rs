@@ -209,13 +209,18 @@ impl Identity {
         let generation = entry.source.generation;
         self.claims.set(provider, fresh);
         gate(&mut self.claims, provider, Gate::Awaited, stage);
-        stage.calls.replaced(
-            provider,
-            !source,
-            &self.named(),
-            (stage.store, &mut *stage.broken),
-            stage.outbox,
-        );
+        stage
+            .calls
+            .end_unread(provider, (stage.store, &mut *stage.broken), stage.outbox);
+        if !source {
+            stage.calls.named(
+                (provider, generation),
+                None,
+                &self.named(),
+                (stage.store, &mut *stage.broken),
+                stage.outbox,
+            );
+        }
         let rereads = stage.watches.reread(Some(provider), stage.outbox);
         stage.tally.reread(rereads);
         Some(generation)
@@ -251,13 +256,15 @@ impl Identity {
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated
-    pub(crate) fn subject(&self, provider: u32) -> Option<Subject> {
-        self.providers
-            .get(&provider)?
-            .source
-            .named
-            .subject()
-            .cloned()
+    pub(crate) fn account(&self, provider: u32) -> Option<crate::calls::Account> {
+        let source = &self.providers.get(&provider)?.source;
+        Some(source.named.subject().cloned().map_or(
+            crate::calls::Account::Unread {
+                provider,
+                generation: source.generation,
+            },
+            crate::calls::Account::Named,
+        ))
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted
@@ -332,14 +339,16 @@ impl Identity {
             Ok(None) => {
                 entry.source.named.refuse();
                 entry.state = State::SignedOut;
-                self.named_by(provider, None, stage);
+                let generation = entry.source.generation;
+                self.named_by((provider, generation), None, stage);
             }
             Ok(Some(token)) => {
                 if let Named::Named { subject, .. } = &mut entry.source.named {
                     *subject = Subject::of(&token);
                 }
                 let subject = entry.source.named.subject().cloned();
-                self.named_by(provider, subject.as_ref(), stage);
+                let generation = entry.source.generation;
+                self.named_by((provider, generation), subject.as_ref(), stage);
                 self.judge(provider, deployed, stage);
             }
             Err(_) => {
@@ -352,9 +361,9 @@ impl Identity {
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated
-    fn named_by(&self, provider: u32, subject: Option<&Subject>, stage: &mut Stage<'_>) {
+    fn named_by(&self, source: (u32, u32), subject: Option<&Subject>, stage: &mut Stage<'_>) {
         stage.calls.named(
-            provider,
+            source,
             subject,
             &self.named(),
             (stage.store, &mut *stage.broken),

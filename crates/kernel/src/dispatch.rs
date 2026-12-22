@@ -144,6 +144,7 @@ impl Core {
             }
         }
         self.calls.judged();
+        self.renamed();
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/keys.yaml, Added
@@ -251,8 +252,15 @@ impl Core {
         waiter: Option<Parked>,
         account: Option<crate::calls::Account>,
     ) {
+        let made = account.as_ref().and_then(crate::calls::Account::record);
         if self.outbox.waited(call).is_none()
-            && !self.lay(call, &request, &storage::Outcome::Parked)
+            && !self.lay(call, &request, &|receipt| match &made {
+                Some(_) => storage::Outcome::Gated {
+                    receipt,
+                    account: made.clone(),
+                },
+                None => storage::Outcome::Parked(receipt),
+            })
         {
             return;
         }

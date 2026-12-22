@@ -164,8 +164,8 @@ impl Core {
             && let Some(provider) = crate::provider_of(&request.stand)
         {
             let call = CallId::Made(*call);
-            let subject = self.identity.subject(provider);
-            let account = subject.as_ref().map(crate::identity::Subject::record);
+            let made = self.identity.account(provider);
+            let account = made.as_ref().and_then(crate::calls::Account::record);
             if !self.lay(call, request, &|receipt| storage::Outcome::Gated {
                 receipt,
                 account: account.clone(),
@@ -173,10 +173,7 @@ impl Core {
                 return self.entered(before);
             }
             if self.outbox.waited(call).is_some() {
-                bound = Some(subject.map_or(
-                    crate::calls::Account::Unread { provider },
-                    crate::calls::Account::Named,
-                ));
+                bound = made;
             }
         }
         self.calls.take(
@@ -221,7 +218,7 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
-    fn regate(&mut self, only: Option<&[CallId]>) {
+    fn regate(&mut self, only: Option<&std::collections::BTreeSet<CallId>>) {
         type Gated = (
             CallId,
             String,
@@ -229,10 +226,12 @@ impl Core {
             Option<(String, String)>,
             Option<(String, String)>,
         );
-        let gated: Vec<Gated> = self
-            .calls
-            .gated()
-            .filter(|(call, ..)| only.is_none_or(|only| only.contains(call)))
+        let calls: Vec<_> = match only {
+            Some(only) => self.calls.gated_of(only),
+            None => self.calls.gated().collect(),
+        };
+        let gated: Vec<Gated> = calls
+            .into_iter()
             .filter_map(|(call, request, account)| {
                 // docs/spec/fields/sealed.yaml, Relaid
                 let (durable, laid) = self.outbox.kept(call)?;
