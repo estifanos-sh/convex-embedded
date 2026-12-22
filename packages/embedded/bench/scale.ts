@@ -38,6 +38,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -2442,7 +2443,7 @@ const devicesAxis = async (size: number): Promise<void> => {
     };
     const end = ended(await one.ask("read", { tag: "pages" }));
     const moved = `Reconnected ${size}`;
-    const shown = one.until("pages", moved);
+    const shown = deviceShown(moved);
     await one.ask("unplug");
     await hosted.mutation("pages:editTitle", {
       space: id,
@@ -2450,7 +2451,7 @@ const devicesAxis = async (size: number): Promise<void> => {
       title: moved,
     });
     await one.ask("replug");
-    await shown;
+    await Promise.all(shown);
     const journals = await one.ask("journals");
     const kept = ended(await one.ask("read", { tag: "pages" }));
     const carried = Array.isArray(journals) && journals.length > 0 && journals.every(Boolean);
@@ -2472,6 +2473,19 @@ const devicesAxis = async (size: number): Promise<void> => {
     size,
     operation: "device memory MiB (max)",
     counted: { rss: Math.max(...rss) },
+  });
+  // What holding the list costs a device's store: its files' bytes once every change has landed.
+  const stored = devices.map((one) =>
+    readdirSync(one.store, { recursive: true, encoding: "utf8" }).reduce((sum, file) => {
+      const at = statSync(join(one.store, file));
+      return at.isFile() ? sum + at.size : sum;
+    }, 0),
+  );
+  report({
+    axis: "devices",
+    size,
+    operation: "device store bytes (max)",
+    counted: { bytes: Math.max(...stored) },
   });
   // Convex Auth keeps 100 sessions a user and evicts the least recently refreshed past that, so
   // the devices end their sessions before the `size` plain clients and their writer sign in.
