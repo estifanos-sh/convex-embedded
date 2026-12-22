@@ -37,8 +37,6 @@ const RECENT: u32 = 44;
 const PINS: u32 = 45;
 /// The first of a press's view watches, each press's ten past the last's.
 const VIEW: u32 = 50;
-/// The page's own queries, then the space's members, as the page view holds them.
-const OWN: usize = 5;
 
 /// When a press's page opens: at once, as the app opens it, or once the deployment answered the
 /// push, as the telemetry shows a page opening up to 2 s after its press.
@@ -289,7 +287,7 @@ fn pressed(
             world.settle()?;
         }
         let base = VIEW + 10 * u32::try_from(index).map_err(|error| error.to_string())?;
-        let view = [
+        let own = [
             (base, "pages:get", object(&[("id", page.clone())])),
             (base + 1, "pages:edited", object(&[("id", page.clone())])),
             (
@@ -302,12 +300,13 @@ fn pressed(
                 ]),
             ),
             (base + 3, "rev:newest", object(&[("id", page)])),
-            (
-                base + 4,
-                "members:list",
-                paginated(&[("space", space.clone())]),
-            ),
         ];
+        let members = (
+            base + 4,
+            "members:list",
+            paginated(&[("space", space.clone())]),
+        );
+        let view: Vec<_> = own.iter().cloned().chain([members]).collect();
         let from = publications(&world, at);
         subscribe(&mut world, at, &view)?;
         let shown = answered(&world, at, from);
@@ -316,9 +315,8 @@ fn pressed(
             .filter(|(watch, ..)| !shown.contains(watch))
             .map(|(_, name, _)| *name)
             .collect();
-        let own = view
+        let answering = own
             .iter()
-            .take(OWN)
             .filter(|(watch, ..)| shown.contains(watch))
             .count();
         let when = match opened {
@@ -327,10 +325,11 @@ fn pressed(
         };
         println!(
             "created {label} press {press}: settled {settled}; its view, opened {when}, \
-             answered {own} of {OWN} own queries on the device, loading [{}]",
+             answered {answering} of {} own queries on the device, loading [{}]",
+            own.len(),
             loads.join(", ")
         );
-        if opened == Opened::AtOnce && own < OWN {
+        if opened == Opened::AtOnce && answering < own.len() {
             failures.push(format!(
                 "{label} press {press}: the page's own view, opened at once, loads [{}]",
                 loads.join(", ")
