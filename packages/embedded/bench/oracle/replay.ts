@@ -1417,8 +1417,9 @@ export class Replay {
           ]);
           if (!keyrooted(App.PARENTS, born))
             this.#fail("refused", `a record inserting ${born} did not root it: ${bearing}`);
-          // docs/spec/sync/keys.yaml, Paged: a root naming more members than one call holds goes
-          // as its root's page of 1,024 entries, then its `Key` alone with every member's wrap.
+          // docs/spec/sync/keys.yaml, Borne, Paged: a resend carries its root's own call alone; one
+          // carrying the root's `Add`s or its `Key` beside it roots nothing, and the root's pages
+          // and `Key` land after it as the device's own calls.
           const crowded = parented(7);
           const crowding = { c: 4, n: "parent", a: { key: "crowded" }, i: crowded };
           await send(crowding);
@@ -1463,29 +1464,45 @@ export class Replay {
           const [rootEntry] = chained;
           if (keyEntry === undefined || rootEntry === undefined)
             return this.#fail("threw", "no paged root");
-          const paged = await send(crowding, [
+          const wraps = members.map((each) => ({
+            key: Hex.encode(generation),
+            kind: "account" as const,
+            member: Hex.encode(each),
+            recipient: new Uint8Array(32).buffer,
+            bytes: sealed,
+            filed: true as const,
+          }));
+          const stage = { key: Hex.encode(generation), device: Hex.encode(signer), entries: [] };
+          const root = Keyrings.entry(rootEntry).digest;
+          const besides = await send(crowding, [
             { entries: chained },
-            {
-              root: Keyrings.entry(rootEntry).digest,
-              entries: [keyEntry],
-              wraps: members.map((each) => ({
-                key: Hex.encode(generation),
-                kind: "account" as const,
-                member: Hex.encode(each),
-                recipient: new Uint8Array(32).buffer,
-                bytes: sealed,
-                filed: true as const,
-              })),
-              stage: { key: Hex.encode(generation), device: Hex.encode(signer), entries: [] },
-            },
+            { root, entries: [keyEntry], wraps, stage },
           ]);
+          if (keyrooted(App.PARENTS, crowded))
+            this.#fail(
+              "refused",
+              `a resend carrying the root of ${crowded} beside its \`Add\`s and its \`Key\` rooted it: ${besides}`,
+            );
+          const alone = await send(crowding, [{ entries: [rootEntry] }]);
+          const trailed: string[] = [];
+          for (const call of [
+            { root, entries: chained.slice(1), wraps: [], senders: [] },
+            { root, entries: [], wraps, senders: [], stage },
+            { root, entries: [keyEntry], wraps: [], senders: [], stage },
+          ])
+            trailed.push(
+              await this.#registry.mutation(App.APPEND, call).then(
+                () => "appended",
+                (error: unknown) => `threw ${message(error)}`,
+              ),
+            );
           const filedPaged = this.#store
             .docs("keyrings")
             .find((doc) => doc.table === App.PARENTS && doc.row === crowded);
           if (filedPaged?.length !== 1025 || record(filedPaged.status)?.kind !== "keyed")
             this.#fail(
               "refused",
-              `a resend carrying the root of ${crowded} and its 1,023 \`Add\`s in one page, its \`Key\` in the next, filed ${JSON.stringify(filedPaged?.length ?? null)} entries, ${JSON.stringify(filedPaged?.status ?? null)}: ${paged}`,
+              `a resend carrying the root of ${crowded} alone, its 1,023 \`Add\`s and its \`Key\` trailing it, filed ${JSON.stringify(filedPaged?.length ?? null)} entries, ${JSON.stringify(filedPaged?.status ?? null)}: ${alone}; ${trailed.join(", ")}`,
             );
           const joined = parented(3, App.SEATS);
           const room = await this.#store.write(
