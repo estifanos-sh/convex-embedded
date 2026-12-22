@@ -127,8 +127,9 @@ Unnamed:
   rule: >-
     A copy ends where the deployment's `continueCursor` puts it, that cursor standing where
     its stand puts it (sync/pages.yaml, Stand), so a page whose rows were deleted still names its
-    end; one whose cursor names no end, or whose watch pinned another end, is no answer: while
-    connected the watch loads until a copy it can name the end of lands. Only a pagination
+    end; one whose cursor names no end is no answer: while connected the watch loads until a copy
+    it can name the end of lands. A copy ending elsewhere than its watch's pin answers at its own
+    end, which pins the watch (runtime/dispatch.yaml, Pinned). Only a pagination
     result has an end: a handler that paginates and returns something else, as the page's array,
     answers an ordinary value, and its copy is that value as the deployment returned it.
   from: [Scoped, principles.Deterministic, principles.Convex, sync/pages.Stand]

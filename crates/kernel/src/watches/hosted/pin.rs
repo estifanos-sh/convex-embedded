@@ -143,12 +143,13 @@ impl Watches {
             return Some(());
         }
         if fields.field("isDone") != Some(&Value::Boolean(false)) {
-            let continued = if !read.pinned {
-                cursor::Answer::provisional(&read.scope, &read.key)
-            } else if Cursor::decode(&read.continue_cursor).is_some_and(|end| end.is_end()) {
+            // docs/spec/runtime/dispatch.yaml, Pinned
+            let continued = if read.pinned
+                && Cursor::decode(&read.continue_cursor).is_some_and(|end| end.is_end())
+            {
                 read.continue_cursor.clone()
             } else {
-                return None;
+                cursor::Answer::provisional(&read.scope, &read.key)
             };
             fields.set("continueCursor", Value::String(continued));
             return Some(());
@@ -169,7 +170,7 @@ impl Watches {
             return Some(());
         }
         let pinned = Cursor::decode(&read.continue_cursor)?;
-        // docs/spec/queries/pagination.yaml, Sent, Reloaded
+        // docs/spec/runtime/dispatch.yaml, Pinned
         if !same(&at, &pinned, "_creationTime") {
             at.past = past;
             fields.set("continueCursor", Value::String(at.encode()));
@@ -252,8 +253,8 @@ impl Watches {
                 if let Ends::Named(prev) = &entry.view.ends
                     && let Some(pinned) = prev.get(&read.key)
                 {
-                    // docs/spec/queries/pagination.yaml, Sent, Reloaded
-                    let end = answered.as_ref().filter(|(done, _)| !done && read.pinned);
+                    // docs/spec/runtime/dispatch.yaml, Pinned
+                    let end = answered.as_ref().filter(|_| read.pinned);
                     map.insert(read.key.clone(), end.map_or(pinned, |(_, end)| end).clone());
                     continue;
                 }
