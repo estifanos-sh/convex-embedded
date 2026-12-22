@@ -496,6 +496,36 @@ impl EmbeddedStore {
 
     /// docs/spec/storage/end.md, Corrupt
     #[cfg(feature = "counters")]
+    pub fn misroomed(&self, room: &str, mutation_id: &[u8]) -> Result<(), StorageError> {
+        let txn = self.lock();
+        txn.atomic(|| {
+            txn.origin_record_put(
+                &crate::keyspace::origin::framed_key(room, mutation_id),
+                &crate::types::Origin::PushFrames(vec![crate::room::Pushed {
+                    room: format!("{room}-elsewhere"),
+                    header: Vec::new(),
+                    signature: [0; 64],
+                    claims: Vec::new(),
+                    arrivals: Vec::new(),
+                }]),
+            )
+        })
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    #[cfg(feature = "counters")]
+    pub fn unroomed(&self, room: &str, mutation_id: &[u8]) -> Result<(), StorageError> {
+        let txn = self.lock();
+        txn.atomic(|| {
+            txn.origin_record_put(
+                mutation_id,
+                &crate::types::Origin::PushRooms(vec![room.to_owned()]),
+            )
+        })
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    #[cfg(feature = "counters")]
     pub fn unreplicated(&self) -> Result<(), StorageError> {
         let txn = self.lock();
         let identity = txn.identity_key.read();

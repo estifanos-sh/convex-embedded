@@ -58,7 +58,7 @@ type Case = (
     bool,
 );
 
-const CASES: [Case; 29] = [
+const CASES: [Case; 31] = [
     (8, Flaw::Frame, "frame", None, 1, true, true),
     (8, Flaw::Tail, "tail", None, 1, false, false),
     (8, Flaw::Format, "format", None, 1, false, true),
@@ -236,6 +236,15 @@ const CASES: [Case; 29] = [
     ),
     (
         8,
+        Flaw::Misroomed,
+        "misroomed",
+        Some("EMBEDDED_STORE_ENDED"),
+        2,
+        true,
+        true,
+    ),
+    (
+        8,
         Flaw::Unclocked,
         "unclocked",
         Some("EMBEDDED_STORE_ENDED"),
@@ -247,6 +256,15 @@ const CASES: [Case; 29] = [
         8,
         Flaw::Unheadered,
         "unheadered",
+        Some("EMBEDDED_STORE_ENDED"),
+        2,
+        true,
+        true,
+    ),
+    (
+        8,
+        Flaw::Unroomed,
+        "unroomed",
         Some("EMBEDDED_STORE_ENDED"),
         2,
         true,

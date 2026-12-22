@@ -158,8 +158,14 @@ pub enum Flaw {
     Uncounted,
     /// A push's frames record keyed by no mutation id, met as a room restores.
     Unkeyed,
+    /// A push's frames record under the room `AUDIENCE` holding another room's frame, met as a room
+    /// restores.
+    Misroomed,
     /// A push's frame whose header its codec refuses, met as the push settles.
     Unheadered,
+    /// A push's list of the rooms it framed naming a room whose frames are gone, met as the push
+    /// settles.
+    Unroomed,
     /// A searched row's text that is no UTF-8, met as a staged row replaces it.
     Untexted,
     /// A vector row's element that is text in no UTF-8, met as a search scores it.
@@ -199,7 +205,9 @@ impl Flaw {
             Self::Unsent => "unsent",
             Self::Uncounted => "uncounted",
             Self::Unkeyed => "unkeyed",
+            Self::Misroomed => "misroomed",
             Self::Unheadered => "unheadered",
+            Self::Unroomed => "unroomed",
             Self::Untexted => "untexted",
             Self::Unvectored => "unvectored",
             Self::Unspelled => "unspelled",
@@ -417,7 +425,9 @@ pub(super) fn damage(
         | Flaw::Unsent
         | Flaw::Uncounted
         | Flaw::Unkeyed
+        | Flaw::Misroomed
         | Flaw::Unheadered
+        | Flaw::Unroomed
         | Flaw::Untexted
         | Flaw::Unvectored
         | Flaw::Unspelled
@@ -636,12 +646,25 @@ fn meet(
             store.unframed(stream.name(), &[0xff], &[])?;
             store.step(&mut |_| stream.restore().map(drop)).err()
         }
+        Flaw::Misroomed => {
+            store.migration().prepare(&notes())?;
+            let mut stream = room(store);
+            store.misroomed(stream.name(), b"misroomed")?;
+            store.step(&mut |_| stream.restore().map(drop)).err()
+        }
         Flaw::Unheadered => {
             store.migration().prepare(&notes())?;
             let at = 1 << 20;
             let seq = put(store, "unheadered", at)?;
             store.unframed(AUDIENCE, b"unheadered", &[0xff; 3])?;
             store.step(&mut |_| applied(store, "unheadered", seq)).err()
+        }
+        Flaw::Unroomed => {
+            store.migration().prepare(&notes())?;
+            let at = 1 << 20;
+            let seq = put(store, "unroomed", at)?;
+            store.unroomed(AUDIENCE, b"unroomed")?;
+            store.step(&mut |_| applied(store, "unroomed", seq)).err()
         }
         Flaw::Untexted | Flaw::Unspelled => {
             store.migration().prepare(&searched())?;
