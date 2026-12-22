@@ -55,6 +55,12 @@ impl Open {
 pub enum PageAnswer {
     /// docs/spec/sync/pages.yaml, Fingerprint
     Rows { page_id: String, page: PullPage },
+    /// docs/spec/queries/pagination.yaml, Grown
+    Split {
+        page_id: String,
+        page: PullPage,
+        rows: u64,
+    },
     Withheld {
         refused: String,
         code: String,
@@ -119,16 +125,25 @@ impl PageAnswer {
             "resultKeys",
             "resultItems",
             "withheld",
+            "splitRows",
             "resultHash",
         ])?;
+        let split = fields.optional_count("splitRows")?;
         let page = PullPage::fields(&fields, answer, Some(seam))?;
-        Ok(Self::Rows { page_id, page })
+        Ok(match split {
+            Some(rows) => Self::Split {
+                page_id,
+                page,
+                rows,
+            },
+            None => Self::Rows { page_id, page },
+        })
     }
 
     /// docs/spec/sync/pages.yaml, Watch, Fingerprint
     #[must_use]
     pub fn at(mut self, snapshot: Option<Timestamp>) -> Self {
-        if let Self::Rows { page, .. } = &mut self {
+        if let Self::Rows { page, .. } | Self::Split { page, .. } = &mut self {
             page.read_at = snapshot;
         }
         self
@@ -137,7 +152,9 @@ impl PageAnswer {
     #[must_use]
     pub fn page_id(&self) -> &str {
         match self {
-            Self::Rows { page_id, .. } | Self::Refused { page_id, .. } => page_id,
+            Self::Rows { page_id, .. }
+            | Self::Split { page_id, .. }
+            | Self::Refused { page_id, .. } => page_id,
             Self::Withheld { .. } => "",
         }
     }

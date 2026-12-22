@@ -107,6 +107,8 @@ export const resultPartValidator = () =>
     resultItems: v.optional(v.number()),
     /** {@link Unreturned} */
     withheld: v.optional(v.literal(true)),
+    /** {@link Grown} */
+    splitRows: v.optional(v.number()),
     resultHash: v.string(),
   });
 
@@ -203,6 +205,8 @@ export class Answer {
     returned: ReadonlySet<QueryRow>,
     minted: readonly Minted[],
     ask: Ask,
+    paged: number,
+    split?: number,
   ): Promise<{ answered: Answered; bytes: number }> {
     const crossed = refusal(value);
     if (crossed !== undefined) throw crossed;
@@ -216,7 +220,10 @@ export class Answer {
     const part = resultPart(value, rows, returned, minted);
     const sized = new Sized(this.ctx.meta);
     sized.set("resultHash", part.resultHash);
-    sized.set("part", Answer.#part(value, rows, part));
+    sized.set("part", {
+      ...Answer.#part(value, rows, part),
+      ...(split === undefined ? {} : { splitRows: split }),
+    });
     const send = async (held: Sent) => {
       sized.add("changes", Answer.#change(held));
       sent.push(held);
@@ -235,8 +242,7 @@ export class Answer {
     if (!sized.over) return { answered: sized.answered, bytes: sized.bytes };
     /** {@link Grown} */
     const page = record(value);
-    const items = Array.isArray(page?.page) ? page.page.length : 0;
-    if (items < 2 || typeof page?.continueCursor !== "string") return await sized.refuse();
+    if (paged < 2 || typeof page?.continueCursor !== "string") return await sized.refuse();
     const splitCursor = typeof page.splitCursor === "string" ? page.splitCursor : null;
     return await this.read(
       {
@@ -250,6 +256,8 @@ export class Answer {
       new Set(),
       minted,
       ask,
+      paged,
+      paged,
     );
   }
 
