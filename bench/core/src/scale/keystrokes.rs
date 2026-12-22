@@ -789,8 +789,11 @@ fn renders(pack: &str, dir: &Path) -> Result<bool, String> {
 /// dirty head, the queue's header and the field counter), not an insert's 6. Its push is appended
 /// to the queue without reading it; the commit then moves what four readers of the queue hold, each
 /// reading it once: the sealer its newest push and that push, the status its oldest and the field
-/// writer its front, so the queue's scans' floor is 4 (docs/spec/storage/outbox.md, Append;
-/// docs/spec/sync/keys.yaml, Borne; docs/spec/sync/push.yaml, Queued; principles.Cost).
+/// writer its front, so the queue's scans' floor is 4. The outbox's records are read 3 times:
+/// the commit its runtimes and the row's base it diffs against, and the sealer's queue the new
+/// push's envelope for its inserts and deletes, never the push whole
+/// (docs/spec/storage/outbox.md, Append, Base; docs/spec/sync/keys.yaml, Borne;
+/// docs/spec/sync/push.yaml, Queued; principles.Cost).
 fn floors(
     name: &str,
     n: u32,
@@ -812,6 +815,7 @@ fn floors(
             .get("RemoteEnvelopes")
             .map_or(0, |counts| counts[2])
     };
+    let records = |typed: &Typed| typed.keyspaces.get("Origin").map_or(0, |counts| counts[0]);
     let mut pass = true;
     for (item, what, unit, ceiling, at, at_m) in [
         (
@@ -830,6 +834,14 @@ fn floors(
             4,
             scans(small),
             scans(large),
+        ),
+        (
+            "B3",
+            "outbox record reads",
+            "reads",
+            3,
+            records(small),
+            records(large),
         ),
         (
             "B3",
