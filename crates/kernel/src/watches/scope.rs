@@ -1,10 +1,13 @@
 //! docs/spec/runtime/dispatch.yaml, Scoped
 
+use std::borrow::Borrow;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use remote::{RemoteScope, RemoteSubscription};
-use value::{Digest, Domain, Value};
+use remote::{Key, RemoteScope, RemoteSubscription, ResultKey};
+use value::Value;
 
 use crate::few::Few;
 
@@ -12,86 +15,165 @@ pub(super) type Watch = u32;
 
 /// docs/spec/runtime/dispatch.yaml, Scoped
 pub(super) struct Held {
-    canonical: Digest,
-    pull: Digest,
-    subscription: Arc<RemoteSubscription>,
-    key: Arc<str>,
+    pull: Key,
+    canonical: Canonical,
 }
 
 impl Held {
     pub(super) fn new(subscription: RemoteSubscription) -> Self {
-        let cursor = || {
-            subscription.cursor.as_ref().map_or(Value::Null, |cursor| {
-                Value::Array(vec![
-                    Value::String(cursor.path.clone()),
-                    cursor.boundary.clone(),
-                ])
-            })
-        };
-        let pull = Value::Array(vec![
-            Value::String(subscription.pull_fn.to_string()),
-            subscription.pull_args.clone(),
-            cursor(),
-        ]);
-        let canonical = Value::Array(vec![
-            pull.clone(),
-            subscription.end.as_deref().cloned().unwrap_or(Value::Null),
-            Value::String(subscription.result_cache_key.to_string()),
-        ]);
         Self {
-            canonical: digest(&canonical),
-            pull: digest(&pull),
-            key: Arc::from(&*subscription.result_cache_key),
-            subscription: Arc::new(subscription),
+            pull: Key::of(&subscription),
+            canonical: Canonical(Arc::new(subscription)),
         }
     }
 
     pub(super) fn subscription(&self) -> &RemoteSubscription {
-        &self.subscription
+        &self.canonical.0
     }
 
     /// docs/spec/sync/pages.yaml, Unreturned
     pub(super) fn shared(&self) -> Arc<RemoteSubscription> {
-        Arc::clone(&self.subscription)
+        Arc::clone(&self.canonical.0)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(super) fn same(&self, other: &Self) -> bool {
-        self.canonical == other.canonical
+        self.pull == other.pull && self.canonical == other.canonical
     }
 
     /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(super) fn key(&self) -> &str {
-        &self.key
+        self.canonical.key()
     }
 }
 
-fn digest(value: &Value) -> Digest {
-    Domain::VALUE.hash(&value.encode())
+/// docs/spec/runtime/dispatch.yaml, Scoped
+#[derive(Clone)]
+struct Canonical(Arc<RemoteSubscription>);
+
+impl Canonical {
+    fn key(&self) -> &str {
+        &self.0.result_cache_key
+    }
+
+    fn end(&self) -> Option<Vec<u8>> {
+        self.0.end.as_deref().map(Value::encode)
+    }
+}
+
+impl PartialEq for Canonical {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Canonical {}
+
+impl PartialOrd for Canonical {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Canonical {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.key()
+            .cmp(other.key())
+            .then_with(|| self.end().cmp(&other.end()))
+    }
+}
+
+/// docs/spec/runtime/dispatch.yaml, Scoped
+struct Subscribed {
+    canonical: Canonical,
+    holders: NonZeroU32,
+}
+
+impl Borrow<Canonical> for Subscribed {
+    fn borrow(&self) -> &Canonical {
+        &self.canonical
+    }
+}
+
+impl PartialEq for Subscribed {
+    fn eq(&self, other: &Self) -> bool {
+        self.canonical == other.canonical
+    }
+}
+
+impl Eq for Subscribed {}
+
+impl PartialOrd for Subscribed {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Subscribed {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.canonical.cmp(&other.canonical)
+    }
+}
+
+/// docs/spec/runtime/dispatch.yaml, Scoped
+#[derive(Default)]
+struct Pull {
+    held: Few<Subscribed>,
+    sent: Option<Canonical>,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Scoped
+#[derive(Default)]
+struct Read {
+    watches: Few<Watch>,
+    told: Told,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Scoped
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Told {
+    #[default]
+    Unsent,
+    Sent(NonZeroU32),
+    /// docs/spec/queries/watches.yaml, Call
+    Landed(NonZeroU32),
+}
+
+impl Told {
+    const fn send(self) -> Self {
+        match self {
+            Self::Unsent => Self::Sent(NonZeroU32::MIN),
+            Self::Sent(count) => Self::Sent(count.saturating_add(1)),
+            Self::Landed(count) => Self::Landed(count.saturating_add(1)),
+        }
+    }
+
+    /// docs/spec/queries/watches.yaml, Replaced
+    fn unsend(self) -> Self {
+        let less = |count: NonZeroU32| NonZeroU32::new(count.get() - 1);
+        match self {
+            Self::Unsent => Self::Unsent,
+            Self::Sent(count) => less(count).map_or(Self::Unsent, Self::Sent),
+            Self::Landed(count) => less(count).map_or(Self::Unsent, Self::Landed),
+        }
+    }
+
+    const fn land(self) -> Self {
+        match self {
+            Self::Unsent => Self::Unsent,
+            Self::Sent(count) | Self::Landed(count) => Self::Landed(count),
+        }
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Scope {
     /// docs/spec/runtime/dispatch.yaml, Scoped
-    held: BTreeMap<Digest, Subscribed>,
+    pulls: BTreeMap<Key, Pull>,
     /// docs/spec/runtime/dispatch.yaml, Scoped
-    pulls: BTreeMap<Digest, Few<Digest>>,
+    results: BTreeMap<ResultKey, Read>,
     /// docs/spec/runtime/dispatch.yaml, Scoped
-    sent: BTreeMap<Digest, (Digest, Arc<RemoteSubscription>, Arc<str>)>,
-    /// docs/spec/runtime/dispatch.yaml, Scoped
-    sending: BTreeMap<Arc<str>, usize>,
-    /// docs/spec/runtime/dispatch.yaml, Scoped
-    dirty: BTreeSet<Digest>,
-    /// docs/spec/runtime/dispatch.yaml, Scoped
-    results: BTreeMap<Arc<str>, Few<Watch>>,
-    /// docs/spec/queries/watches.yaml, Call
-    landed: BTreeSet<Arc<str>>,
-}
-
-struct Subscribed {
-    holders: Few<Watch>,
-    subscription: Arc<RemoteSubscription>,
-    key: Arc<str>,
+    dirty: BTreeSet<Key>,
 }
 
 impl Scope {
@@ -101,65 +183,80 @@ impl Scope {
     }
 
     pub(super) fn hold(&mut self, watch: Watch, held: &Held) {
-        let entry = self.held.entry(held.canonical).or_insert_with(|| {
-            self.pulls
-                .entry(held.pull)
-                .or_default()
-                .insert(held.canonical);
-            self.dirty.insert(held.pull);
+        let pull = self.pulls.entry(held.pull.clone()).or_default();
+        let subscribed = if let Some(subscribed) = pull.held.take(&held.canonical) {
             Subscribed {
-                holders: Few::default(),
-                subscription: Arc::clone(&held.subscription),
-                key: Arc::clone(&held.key),
+                holders: subscribed.holders.saturating_add(1),
+                ..subscribed
             }
-        });
-        entry.holders.insert(watch);
+        } else {
+            self.dirty.insert(held.pull.clone());
+            Subscribed {
+                canonical: held.canonical.clone(),
+                holders: NonZeroU32::MIN,
+            }
+        };
+        pull.held.insert(subscribed);
         self.results
-            .entry(Arc::clone(&held.key))
+            .entry(ResultKey(held.shared()))
             .or_default()
+            .watches
             .insert(watch);
     }
 
     pub(super) fn release(&mut self, watch: Watch, held: &Held) {
-        if let Some(subscribed) = self.held.get_mut(&held.canonical) {
-            subscribed.holders.remove(&watch);
-            if subscribed.holders.is_empty() {
-                self.held.remove(&held.canonical);
-                if let Some(canonicals) = self.pulls.get_mut(&held.pull) {
-                    canonicals.remove(&held.canonical);
-                    if canonicals.is_empty() {
-                        self.pulls.remove(&held.pull);
-                    }
+        if let Some(pull) = self.pulls.get_mut(&held.pull)
+            && let Some(subscribed) = pull.held.take(&held.canonical)
+        {
+            match NonZeroU32::new(subscribed.holders.get() - 1) {
+                Some(holders) => {
+                    pull.held.insert(Subscribed {
+                        holders,
+                        ..subscribed
+                    });
                 }
-                self.dirty.insert(held.pull);
+                None => {
+                    self.dirty.insert(held.pull.clone());
+                }
             }
         }
-        if let Some(watches) = self.results.get_mut(held.key()) {
-            watches.remove(&watch);
-            if watches.is_empty() {
-                self.results.remove(held.key());
+        self.read(held.key(), |read| {
+            read.watches.remove(&watch);
+        });
+    }
+
+    fn read(&mut self, key: &str, change: impl FnOnce(&mut Read)) {
+        if let Some(read) = self.results.get_mut(key) {
+            change(read);
+            if read.watches.is_empty() && read.told == Told::Unsent {
+                self.results.remove(key);
             }
         }
     }
 
     /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(super) fn land(&mut self, key: &str) {
-        if let (true, Some((key, _))) = (
-            self.results.contains_key(key),
-            self.sending.get_key_value(key),
-        ) {
-            self.landed.insert(Arc::clone(key));
-        }
+        self.read(key, |read| {
+            if !read.watches.is_empty() {
+                read.told = read.told.land();
+            }
+        });
     }
 
     /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(super) fn landed(&self, key: &str) -> bool {
-        self.landed.contains(key)
+        self.results
+            .get(key)
+            .is_some_and(|read| matches!(read.told, Told::Landed(_)))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(super) fn holders(&self, key: &str) -> impl Iterator<Item = Watch> + use<'_> {
-        self.results.get(key).into_iter().flatten().copied()
+        self.results
+            .get(key)
+            .into_iter()
+            .flat_map(|read| &read.watches)
+            .copied()
     }
 
     /// docs/spec/runtime/dispatch.yaml, Scoped
@@ -171,67 +268,47 @@ impl Scope {
         let span = key.get(..span).unwrap_or(key);
         self.results
             .range::<str, _>((std::ops::Bound::Included(span), std::ops::Bound::Unbounded))
+            .map(|(held, read)| (&*held.0.result_cache_key, read))
             .take_while(move |(held, _)| held.starts_with(span))
-            .flat_map(|(held, watches)| watches.iter().map(move |watch| (&**held, *watch)))
+            .flat_map(|(held, read)| read.watches.iter().map(move |watch| (held, *watch)))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(super) fn write(&mut self, whole: bool) -> RemoteScope {
         if whole {
-            self.sent.clear();
-            self.sending.clear();
-            self.landed.clear();
-            self.dirty.extend(self.pulls.keys().copied());
+            for pull in self.pulls.values_mut() {
+                pull.sent = None;
+            }
+            self.results.retain(|_, read| {
+                read.told = Told::Unsent;
+                !read.watches.is_empty()
+            });
+            self.dirty.extend(self.pulls.keys().cloned());
         }
         let mut scope = RemoteScope::default();
-        for pull in std::mem::take(&mut self.dirty) {
-            let least = self
-                .pulls
-                .get(&pull)
-                .and_then(|canonicals| canonicals.first())
-                .and_then(|canonical| Some((*canonical, self.held.get(canonical)?)));
-            match least {
-                Some((canonical, subscribed)) => {
-                    if self
-                        .sent
-                        .get(&pull)
-                        .is_some_and(|(sent, _, _)| *sent == canonical)
-                    {
-                        continue;
-                    }
-                    scope.hold.push(Arc::clone(&subscribed.subscription));
-                    *self.sending.entry(Arc::clone(&subscribed.key)).or_default() += 1;
-                    if let Some((_, _, replaced)) = self.sent.insert(
-                        pull,
-                        (
-                            canonical,
-                            Arc::clone(&subscribed.subscription),
-                            Arc::clone(&subscribed.key),
-                        ),
-                    ) {
-                        Self::unsend(&mut self.sending, &mut self.landed, &replaced);
-                    }
-                }
-                None => {
-                    if let Some((_, sent, key)) = self.sent.remove(&pull) {
-                        Self::unsend(&mut self.sending, &mut self.landed, &key);
-                        // docs/spec/sync/pages.yaml, Held
-                        scope.leave.push(sent);
-                    }
-                }
+        for key in std::mem::take(&mut self.dirty) {
+            let Some(pull) = self.pulls.get_mut(&key) else {
+                continue;
+            };
+            let least = pull.held.first().map(|held| held.canonical.clone());
+            if least.is_some() && least == pull.sent {
+                continue;
+            }
+            let replaced = std::mem::replace(&mut pull.sent, least.clone());
+            if let Some(least) = least {
+                self.read(least.key(), |read| read.told = read.told.send());
+                scope.hold.push(least.0);
+            } else {
+                self.pulls.remove(&key);
+                // docs/spec/sync/pages.yaml, Held
+                scope
+                    .leave
+                    .extend(replaced.iter().map(|sent| Arc::clone(&sent.0)));
+            }
+            if let Some(replaced) = replaced {
+                self.read(replaced.key(), |read| read.told = read.told.unsend());
             }
         }
         scope
-    }
-
-    /// docs/spec/queries/watches.yaml, Replaced
-    fn unsend(sending: &mut BTreeMap<Arc<str>, usize>, landed: &mut BTreeSet<Arc<str>>, key: &str) {
-        if let Some(count) = sending.get_mut(key) {
-            *count -= 1;
-            if *count == 0 {
-                sending.remove(key);
-                landed.remove(key);
-            }
-        }
     }
 }

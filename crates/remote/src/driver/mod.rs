@@ -58,6 +58,7 @@ use ops::{Completion, Host, OpId, Retry, Waiter};
 pub use ops::{Lent, Operations};
 use owed::Owed;
 use rows::RowsLane;
+pub use scope::{Key, ResultKey};
 pub use session::AcceptedIdentity;
 use session::{Received, Session};
 use subscription::{PullLane, Written};

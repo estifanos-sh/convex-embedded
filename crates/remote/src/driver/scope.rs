@@ -10,10 +10,11 @@ use super::RemoteSubscription;
 
 /// docs/spec/sync/remote.yaml, Scoped
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Key(Arc<value::Digest>);
+pub struct Key(Arc<value::Digest>);
 
 impl Key {
-    pub(crate) fn of(subscription: &RemoteSubscription) -> Self {
+    #[must_use]
+    pub fn of(subscription: &RemoteSubscription) -> Self {
         Self(Arc::new(super::remote_subscription_key(subscription)))
     }
 
@@ -90,7 +91,8 @@ impl Scope {
     }
 }
 
-pub(crate) struct ResultKey(pub Arc<RemoteSubscription>);
+/// docs/spec/sync/remote.yaml, Scoped
+pub struct ResultKey(pub Arc<RemoteSubscription>);
 
 impl Borrow<str> for ResultKey {
     fn borrow(&self) -> &str {
