@@ -13,7 +13,7 @@ use super::{
     front::Front,
     ops::Waiter,
     pages::{self, Effect, Event, Names, Seen},
-    scope::{Key, ResultKey, Scope},
+    scope::{Key, Scope},
     session::{Session, read_failure},
     subscription::{Changed, PendingRemoteWrite, PullLane, RemoteWrite, Settle, WriteQueue},
 };
@@ -468,7 +468,7 @@ impl HeldPage {
             query: Arc::new(RemoteSubscription {
                 pull_fn: page.function.into_boxed_str(),
                 pull_args: page.args,
-                result_cache_key: page.result_key.into_boxed_str(),
+                result_cache_key: page.result_key.into(),
                 cursor: None,
                 end: None,
             }),
@@ -933,7 +933,7 @@ pub(crate) struct RowsLane {
     /// docs/spec/sync/remote.yaml, Refusals
     rereading: BTreeSet<(Key, String)>,
     /// docs/spec/sync/remote.yaml, Restored
-    filed: BTreeMap<ResultKey, BTreeSet<Arc<str>>>,
+    filed: BTreeMap<Arc<str>, BTreeSet<Arc<str>>>,
     unread: BTreeSet<String>,
     /// docs/spec/sync/remote.yaml, Opened
     asking: Option<Ask>,
@@ -1108,7 +1108,7 @@ impl RowsLane {
             self.tally(false, page.landed);
         }
         self.filed
-            .entry(ResultKey(Arc::clone(&page.query)))
+            .entry(Arc::clone(&page.query.result_cache_key))
             .or_default()
             .insert(Arc::clone(&page_id));
         self.opening.remove(&page.scope);
@@ -3347,7 +3347,7 @@ impl RowsLane {
                 continue;
             }
             if let Some(entry) = scope.get(&key) {
-                ready.push(entry.result_cache_key.clone().into_string());
+                ready.push(entry.result_cache_key.to_string());
             }
         }
         self.stood = deferred;
@@ -3359,12 +3359,7 @@ impl RowsLane {
         std::mem::take(&mut self.refusals)
             .into_iter()
             .filter_map(|(key, why)| {
-                let result_cache_key = pulls
-                    .scope
-                    .get(&key)?
-                    .result_cache_key
-                    .clone()
-                    .into_string();
+                let result_cache_key = pulls.scope.get(&key)?.result_cache_key.to_string();
                 Some(match why {
                     None => QueryRefusal {
                         result_cache_key,

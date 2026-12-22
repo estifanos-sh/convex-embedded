@@ -6,6 +6,9 @@ use crate::keyspace::fields::FieldPlace;
 use crate::store::StorageError;
 use crate::types::{CommitResult, RetainedRevision};
 
+/// docs/spec/sync/pages.yaml, Rewritten
+type Unprinted = Vec<(String, [u8; 8])>;
+
 type Unlogged = (Vec<CommitResult>, Vec<RetainedRevision>);
 type RowGrant = (String, String, Vec<(String, String, i64)>);
 /// docs/spec/sync/reclaim.yaml, Ahead
@@ -336,13 +339,7 @@ impl Fields<'_> {
 
     /// docs/spec/fields/log.yaml, Unlanded; docs/spec/sync/pages.yaml, Rewritten
     pub fn unreached(&self, place: &FieldPlace) -> Result<Vec<(String, [u8; 8])>, StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                let mut unprinted = Vec::new();
-                txn.fields_unreached(place, &mut unprinted)?;
-                Ok(unprinted)
-            })
-        })
+        self.unprinted(&mut |txn, unprinted| txn.fields_unreached(place, unprinted))
     }
 
     /// docs/spec/fields/log.yaml, Seeded
@@ -506,14 +503,25 @@ impl Fields<'_> {
     }
 
     /// docs/spec/sync/pages.yaml, Rewritten
-    pub fn unprint(&self, table: &str, row: &str) -> Result<Vec<(String, [u8; 8])>, StorageError> {
+    fn unprinted(
+        &self,
+        unprint: &mut dyn FnMut(
+            &crate::store::txn::Txn<'_>,
+            &mut Unprinted,
+        ) -> Result<(), StorageError>,
+    ) -> Result<Unprinted, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let mut unprinted = Vec::new();
-                txn.remote_row_unprint(table, row, &mut unprinted)?;
+                unprint(txn, &mut unprinted)?;
                 Ok(unprinted)
             })
         })
+    }
+
+    /// docs/spec/sync/pages.yaml, Rewritten
+    pub fn unprint(&self, table: &str, row: &str) -> Result<Vec<(String, [u8; 8])>, StorageError> {
+        self.unprinted(&mut |txn, unprinted| txn.remote_row_unprint(table, row, unprinted))
     }
 
     /// docs/spec/fields/feeds.yaml, Unrevoked; docs/spec/sync/pages.yaml, Rewritten

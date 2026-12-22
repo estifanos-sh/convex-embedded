@@ -386,6 +386,20 @@ pub(crate) struct Ready {
     pub(crate) replicated: bool,
 }
 
+/// docs/spec/runtime/kernel.yaml, Gated
+impl From<Ready> for Ticket {
+    fn from(ready: Ready) -> Self {
+        Self {
+            call: ready.call,
+            request: ready.request,
+            arrival: ready.arrival,
+            waiter: ready.waiter,
+            account: ready.account,
+            replicated: ready.replicated,
+        }
+    }
+}
+
 /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
 pub(crate) type Laid<'a> = (CallId, &'a CallRequest, Option<(String, String)>);
 
@@ -581,14 +595,7 @@ impl Calls {
             .into_iter()
             .chain(self.blocked.drain())
             .chain(self.unbound.drain())
-            .chain(self.ready.drain().into_iter().map(|ready| Ticket {
-                call: ready.call,
-                request: ready.request,
-                arrival: ready.arrival,
-                waiter: ready.waiter,
-                account: ready.account,
-                replicated: ready.replicated,
-            }))
+            .chain(self.ready.drain().into_iter().map(Ticket::from))
             .collect();
         calls.sort_unstable_by_key(Ticket::arrival);
         let mut deferred: Vec<Ticket> = std::mem::take(&mut self.deferred).into_values().collect();
@@ -1227,17 +1234,7 @@ impl Calls {
         {
             self.visits += u64::try_from(ended.len()).unwrap_or(u64::MAX);
         }
-        ended
-            .into_iter()
-            .map(|ready| Ticket {
-                call: ready.call,
-                request: ready.request,
-                arrival: ready.arrival,
-                waiter: ready.waiter,
-                account: ready.account,
-                replicated: ready.replicated,
-            })
-            .collect()
+        ended.into_iter().map(Ticket::from).collect()
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated

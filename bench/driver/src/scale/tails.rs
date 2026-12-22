@@ -370,7 +370,7 @@ fn sibling(dir: &Path) -> Result<(bool, usize), String> {
 
 /// When the deployment refuses the tail a reopened store asks under the capability it kept.
 #[derive(Clone, Copy, Debug)]
-enum Refusing {
+enum RefusalAt {
     /// Before the reopened page's first answer.
     Before,
     /// After it.
@@ -402,7 +402,7 @@ fn under(deployment: &Deployment, cap: &str) -> usize {
 /// The page's rows equal, `B` handed them and the store closed before `B` is used; the store
 /// opened again, its page's first answer equal, and the tails under `A` refused `when`. The tails
 /// refused, those then asked under `B`, and the rows the store holds `B` for.
-fn restarted(dir: &Path, when: Refusing) -> Result<[usize; 3], String> {
+fn restarted(dir: &Path, when: RefusalAt) -> Result<[usize; 3], String> {
     let store = settled(dir, &format!("restarted-{when:?}"), 2)?;
     let mut deployment = held(store, 1, "A")?;
     handed(&mut deployment, 0, ("B", 2))?;
@@ -417,7 +417,7 @@ fn restarted(dir: &Path, when: Refusing) -> Result<[usize; 3], String> {
     deployment.withheld = true;
     deployment.drain()?;
     let mut refused = 0;
-    if matches!(when, Refusing::Before) {
+    if matches!(when, RefusalAt::Before) {
         refused = foreign(&mut deployment)?;
     }
     deployment.withheld = false;
@@ -426,7 +426,7 @@ fn restarted(dir: &Path, when: Refusing) -> Result<[usize; 3], String> {
     let first = page_to(0, ("B", 2), "B");
     deployment.transition(set, &[(query, first)]);
     deployment.drain()?;
-    if matches!(when, Refusing::After) {
+    if matches!(when, RefusalAt::After) {
         refused = foreign(&mut deployment)?;
     }
     let mut kept = 0;
@@ -1009,8 +1009,8 @@ type Verdict = (&'static str, String, bool);
 fn refusals(dir: &Path) -> Result<Vec<Verdict>, String> {
     let [asked, reported, kept, standing, reasked] = refused(dir)?;
     let (stands, renewed) = sibling(dir)?;
-    let before = restarted(dir, Refusing::Before)?;
-    let after = restarted(dir, Refusing::After)?;
+    let before = restarted(dir, RefusalAt::Before)?;
+    let after = restarted(dir, RefusalAt::After)?;
     let (bare, followed) = unfollowed(dir)?;
     let members = left(dir)?;
     let reports = failing(dir)?;

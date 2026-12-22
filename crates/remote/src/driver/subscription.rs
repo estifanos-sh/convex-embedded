@@ -250,7 +250,7 @@ impl PullLane {
         storage::ResultEntry {
             withheld,
             ..storage::ResultEntry::new(
-                descriptor.result_cache_key.clone().into_string(),
+                descriptor.result_cache_key.to_string(),
                 position,
                 payload.skeleton,
                 rows,

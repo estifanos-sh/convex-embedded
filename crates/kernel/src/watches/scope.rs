@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use remote::{Key, RemoteScope, RemoteSubscription, ResultKey};
+use remote::{Key, RemoteScope, RemoteSubscription};
 use value::Digest;
 
 use crate::few::Few;
@@ -173,7 +173,7 @@ pub(super) struct Scope {
     /// docs/spec/runtime/dispatch.yaml, Scoped
     pulls: BTreeMap<Key, Pull>,
     /// docs/spec/runtime/dispatch.yaml, Scoped
-    results: BTreeMap<ResultKey, Read>,
+    results: BTreeMap<Arc<str>, Read>,
     /// docs/spec/runtime/dispatch.yaml, Scoped
     dirty: BTreeSet<Key>,
 }
@@ -200,7 +200,7 @@ impl Scope {
         };
         pull.held.insert(subscribed);
         self.results
-            .entry(ResultKey(held.shared()))
+            .entry(Arc::clone(&held.subscription().result_cache_key))
             .or_default()
             .watches
             .insert(watch);
@@ -270,7 +270,7 @@ impl Scope {
         let span = key.get(..span).unwrap_or(key);
         self.results
             .range::<str, _>((std::ops::Bound::Included(span), std::ops::Bound::Unbounded))
-            .map(|(held, read)| (&*held.0.result_cache_key, read))
+            .map(|(held, read)| (&**held, read))
             .take_while(move |(held, _)| held.starts_with(span))
             .flat_map(|(held, read)| read.watches.iter().map(move |watch| (held, *watch)))
     }

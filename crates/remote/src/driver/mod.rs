@@ -58,9 +58,9 @@ use ops::{Completion, Host, OpId, Retry, Waiter};
 pub use ops::{Lent, Operations};
 use owed::Owed;
 use rows::RowsLane;
+pub use scope::Key;
 #[cfg(feature = "counters")]
 pub use scope::Unpinned;
-pub use scope::{Key, ResultKey};
 pub use session::AcceptedIdentity;
 use session::{Received, Session};
 use subscription::{PullLane, Written};
@@ -78,7 +78,7 @@ pub struct RemoteSubscription {
     /// docs/spec/sync/remote.yaml, Scoped
     pub pull_args: Value,
     /// docs/spec/sync/remote.yaml, Scoped
-    pub result_cache_key: Box<str>,
+    pub result_cache_key: Arc<str>,
     /// docs/spec/sync/remote.yaml, Scoped
     pub cursor: Option<Box<RemoteCursor>>,
     /// docs/spec/sync/remote.yaml, Scoped

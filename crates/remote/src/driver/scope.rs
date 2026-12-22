@@ -1,7 +1,5 @@
 //! docs/spec/sync/remote.yaml, Scoped
 
-use std::borrow::Borrow;
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
@@ -38,7 +36,7 @@ impl fmt::Debug for Key {
 #[derive(Default)]
 pub(crate) struct Scope {
     entries: BTreeMap<Key, Arc<RemoteSubscription>>,
-    readers: BTreeMap<ResultKey, u32>,
+    readers: BTreeMap<Arc<str>, u32>,
     unread: BTreeSet<String>,
 }
 
@@ -62,7 +60,7 @@ impl Scope {
     pub(crate) fn insert(&mut self, key: Key, subscription: Arc<RemoteSubscription>) {
         *self
             .readers
-            .entry(ResultKey(Arc::clone(&subscription)))
+            .entry(Arc::clone(&subscription.result_cache_key))
             .or_default() += 1;
         if let Some(before) = self.entries.insert(key, subscription) {
             self.release(&before.result_cache_key);
@@ -88,35 +86,6 @@ impl Scope {
                 self.unread.insert(key.to_owned());
             }
         }
-    }
-}
-
-/// docs/spec/sync/remote.yaml, Scoped
-pub struct ResultKey(pub Arc<RemoteSubscription>);
-
-impl Borrow<str> for ResultKey {
-    fn borrow(&self) -> &str {
-        &self.0.result_cache_key
-    }
-}
-
-impl PartialEq for ResultKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.result_cache_key == other.0.result_cache_key
-    }
-}
-
-impl Eq for ResultKey {}
-
-impl PartialOrd for ResultKey {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for ResultKey {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.0.result_cache_key.cmp(&other.0.result_cache_key)
     }
 }
 
