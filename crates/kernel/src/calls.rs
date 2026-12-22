@@ -747,6 +747,7 @@ impl Calls {
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
+        let naming = self.naming(live, None);
         for (call, mut request, account) in calls {
             self.relaunched += 1;
             let arrival = (Origin::Relaunched, self.relaunched);
@@ -770,7 +771,8 @@ impl Calls {
             };
             match named {
                 Some(subject) => {
-                    self.rebind(waiting, &subject, live, (store, &mut *broken), outbox);
+                    let to = naming.get(&subject).copied();
+                    self.rehome(waiting, to, (store, &mut *broken), outbox);
                 }
                 None => self.arrive(waiting, (store, &mut *broken), outbox),
             }
@@ -791,6 +793,7 @@ impl Calls {
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
+        let naming = self.naming(live, Some(provider));
         if let Some(subject) = named {
             for waiting in self
                 .blocked
@@ -806,9 +809,7 @@ impl Calls {
                     self.renamed.insert(waiting.call);
                 }
             }
-            #[cfg(feature = "counters")]
-            self.examine(live);
-            let (gates, naming) = (&self.gates, naming(live, provider));
+            let gates = &self.gates;
             let mut unbound = Vec::new();
             for mut waiting in std::mem::take(&mut self.loading) {
                 match &waiting.account {
@@ -836,27 +837,24 @@ impl Calls {
             self.unbound.extend(unbound);
         }
         for call in self.blocked.on(provider) {
-            if let Some(Account::Named(subject)) = self.blocked.account(call)
-                && Some(subject) != named
-            {
-                let subject = subject.clone();
-                if named.is_none() {
-                    self.left(
-                        call,
-                        provider,
-                        &subject,
-                        live,
-                        (store, &mut *broken),
-                        outbox,
-                    );
-                } else if let Some(waiting) = self.blocked.remove(call) {
-                    self.rebind(waiting, &subject, live, (store, &mut *broken), outbox);
-                }
+            let Some(Account::Named(subject)) = self.blocked.account(call) else {
+                continue;
+            };
+            if Some(subject) == named {
+                continue;
+            }
+            let to = naming.get(subject).copied();
+            let Some(waiting) = self.blocked.remove(call) else {
+                continue;
+            };
+            match (named, to) {
+                (None, None) => outbox.settle((store, &mut *broken), call, signed_out()),
+                _ => self.rehome(waiting, to, (store, &mut *broken), outbox),
             }
         }
         match named {
             Some(subject) => self.bind(provider, &|of| of == subject, (store, broken), outbox),
-            None => self.signed_off(provider, live, (store, broken), outbox),
+            None => self.signed_off(provider, &naming, (store, broken), outbox),
         }
     }
 
@@ -864,13 +862,10 @@ impl Calls {
     fn signed_off(
         &mut self,
         provider: u32,
-        live: &[(u32, Subject)],
+        naming: &HashMap<&Subject, u32>,
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
-        #[cfg(feature = "counters")]
-        self.examine(live);
-        let naming = naming(live, provider);
         let mut ended = Vec::new();
         for mut waiting in std::mem::take(&mut self.loading) {
             if crate::provider_of(&waiting.request.stand) == Some(provider)
@@ -928,48 +923,20 @@ impl Calls {
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated
-    fn left(
+    fn naming<'a>(
         &mut self,
-        call: CallId,
-        provider: u32,
-        subject: &Subject,
-        live: &[(u32, Subject)],
-        (store, broken): (&EmbeddedStore, &mut Broken),
-        outbox: &mut Outbox,
-    ) {
-        let Some(waiting) = self.blocked.remove(call) else {
-            return;
-        };
+        live: &'a [(u32, Subject)],
+        but: Option<u32>,
+    ) -> HashMap<&'a Subject, u32> {
         #[cfg(feature = "counters")]
-        self.examine(live);
-        if live
-            .iter()
-            .any(|(other, named)| *other != provider && named == subject)
         {
-            self.rebind(waiting, subject, live, (store, broken), outbox);
-        } else {
-            outbox.settle((store, broken), waiting.call, signed_out());
+            self.examined += u64::try_from(live.len()).unwrap_or(u64::MAX);
         }
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gated
-    fn rebind(
-        &mut self,
-        waiting: Ticket,
-        subject: &Subject,
-        live: &[(u32, Subject)],
-        (store, broken): (&EmbeddedStore, &mut Broken),
-        outbox: &mut Outbox,
-    ) {
-        #[cfg(feature = "counters")]
-        self.examine(live);
-        let to = live
-            .iter()
-            .find(|(other, named)| {
-                named == subject && Some(*other) != crate::provider_of(&waiting.request.stand)
-            })
-            .map(|(other, _)| *other);
-        self.rehome(waiting, to, (store, broken), outbox);
+        let mut naming = HashMap::new();
+        for (other, named) in live.iter().filter(|(other, _)| Some(*other) != but) {
+            naming.entry(named).or_insert(*other);
+        }
+        naming
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated
@@ -1213,9 +1180,7 @@ impl Calls {
         outbox: &mut Outbox,
     ) {
         self.end_unread(provider, (store, &mut *broken), outbox);
-        #[cfg(feature = "counters")]
-        self.examine(live);
-        let naming = naming(live, provider);
+        let naming = self.naming(live, Some(provider));
         for waiting in &mut self.loading {
             if crate::provider_of(&waiting.request.stand) == Some(provider)
                 && let Some(Account::Named(subject)) = &waiting.account
@@ -1278,11 +1243,6 @@ impl Calls {
     #[cfg(feature = "counters")]
     pub(crate) const fn examined(&self) -> u64 {
         self.examined
-    }
-
-    #[cfg(feature = "counters")]
-    fn examine(&mut self, live: &[(u32, Subject)]) {
-        self.examined += u64::try_from(live.len()).unwrap_or(u64::MAX);
     }
 
     #[cfg(feature = "counters")]
@@ -1351,15 +1311,6 @@ fn unordered(ready: &[Ready]) -> u64 {
         .windows(2)
         .filter(|pair| matches!(pair, [first, second] if second.arrival < first.arrival));
     u64::try_from(behind.count()).unwrap_or(u64::MAX)
-}
-
-/// docs/spec/runtime/kernel.yaml, Gated
-fn naming(live: &[(u32, Subject)], but: u32) -> HashMap<&Subject, u32> {
-    let mut naming = HashMap::new();
-    for (other, named) in live.iter().filter(|(other, _)| *other != but) {
-        naming.entry(named).or_insert(*other);
-    }
-    naming
 }
 
 /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/errors/codes.yaml, Rejected
