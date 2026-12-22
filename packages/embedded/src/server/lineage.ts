@@ -52,6 +52,13 @@ interface Hosted {
 }
 
 /** {@link Inline} */
+interface Known {
+  read?: string;
+  lineage?: string | null;
+  hosted?: string | null;
+}
+
+/** {@link Inline} */
 interface Rows {
   get(table: string, id: GenericId<string>): Promise<GenericDocument | null>;
 }
@@ -68,11 +75,10 @@ export class Lineages {
     minted: new Map<string, Hosted>(),
   };
   #took: readonly { table: string; id: string; localId?: string }[] = [];
-  readonly #read = new Map<string, string>();
-  readonly #found = new Map<string, string | null>();
-  readonly #lineaged = new Map<string, string | null>();
-  readonly #unfound = new Set<string>();
-  readonly #unlineaged = new Set<string>();
+  /** {@link Inline} */
+  readonly #ids = new Map<string, Map<string, Known>>();
+  /** {@link Uninserted} */
+  readonly #unknowns = new Map<string, Set<string>>();
   readonly #numbers = new Map<string, number | undefined>();
   /** {@link Addressed} */
   readonly #tabled = new Map<string, string>();
@@ -165,17 +171,16 @@ export class Lineages {
     const normalized = this.ctx.db.normalizeId(table, id);
     const row = normalized === null ? null : await this.rows.get(table, normalized);
     const lineage = row === null ? undefined : Embedded.decode(row).lineage;
-    this.#lineage(`${table}\u0000${id}`, lineage === undefined || lineage === id ? null : lineage);
+    this.#lineage(table, id, lineage === undefined || lineage === id ? null : lineage);
     return lineage ?? id;
   }
 
   #known(table: string, id: string): string | undefined {
-    const key = `${table}\u0000${id}`;
-    const lineaged = this.#lineaged.get(key);
+    const known = this.#of(table, id);
     return (
       this.insertion(table, id) ??
-      this.#read.get(key) ??
-      (lineaged === undefined ? undefined : (lineaged ?? id))
+      known?.read ??
+      (known?.lineage === undefined ? undefined : (known.lineage ?? id))
     );
   }
 
@@ -199,10 +204,10 @@ export class Lineages {
     const mints = this.#mints(args);
     const pending = new Map(mints);
     for (const id of pending.keys()) if (this.#minted.has(id) || behind.has(id)) pending.delete(id);
-    const found = await this.#look([...pending.values()]);
+    await this.#look([...pending.values()]);
     const looked = new Map<string, string>();
     for (const [id, { table }] of pending) {
-      const named = found.get(`${table}\u0000${id}`) ?? this.#missing(table, id);
+      const named = this.#hosted(table, id) ?? this.#missing(table, id);
       if (typeof named === "string") looked.set(id, named);
     }
     const hosted = new Map<string, string>();
@@ -218,13 +223,13 @@ export class Lineages {
     const minted = [...claimedMints(envelope)].map(([lineage, table]) => ({ table, lineage }));
     const unseen = minted.filter(
       ({ table, lineage }) =>
-        !this.#found.has(`${table}\u0000${lineage}`) &&
+        this.#hosted(table, lineage) === undefined &&
         this.#minted.get(lineage)?.kind !== "inserted",
     );
     if (unseen.length > 0) await this.#look(unseen);
     const hosted = new Map<string, string>();
     for (const { table, lineage } of minted) {
-      const found = this.#found.get(`${table}\u0000${lineage}`);
+      const found = this.#hosted(table, lineage);
       const held = this.#minted.get(lineage);
       const named =
         typeof found === "string" ? found : held?.kind === "inserted" ? held.id : undefined;
@@ -237,9 +242,7 @@ export class Lineages {
   placed<T>(table: string, field: string, value: T): { value: T; ids: Positions[] } {
     const references = this.#references(table, field, value);
     if (references.length === 0) return { value, ids: [] };
-    const unknown = new Set(
-      this.#unknown(references).map(({ table: owner, id }) => `${owner}\u0000${id}`),
-    );
+    const unknown = Lineages.#keyed(this.#unknown(references));
     const named = ({ table: owner, id }: { table: string; id: string }) => {
       return this.#known(owner, id) ?? id;
     };
@@ -248,7 +251,7 @@ export class Lineages {
       value: moves ? Lineages.#rewrite(field, value, references, named) : value,
       ids: Lineages.#positions(
         references.flatMap(({ path, table: owner, id }) =>
-          unknown.has(`${owner}\u0000${id}`)
+          unknown.get(owner)?.has(id) === true
             ? [{ path: Lineages.#within(path), table: owner }]
             : [],
         ),
@@ -276,22 +279,41 @@ export class Lineages {
   }
 
   #unknown(references: readonly { table: string; id: string }[]): { table: string; id: string }[] {
-    return [
-      ...new Map(
-        references
-          .filter(
-            ({ table: owner, id }) =>
-              this.insertion(owner, id) === undefined &&
-              !this.#read.has(`${owner}\u0000${id}`) &&
-              !this.#lineaged.has(`${owner}\u0000${id}`),
-          )
-          .map(({ table: owner, id }) => [`${owner}\u0000${id}`, { table: owner, id }]),
-      ).values(),
-    ];
+    const unknown = Lineages.#keyed(
+      references.filter(
+        ({ table: owner, id }) =>
+          this.insertion(owner, id) === undefined &&
+          this.#of(owner, id)?.read === undefined &&
+          this.#of(owner, id)?.lineage === undefined,
+      ),
+    );
+    return [...unknown].flatMap(([owner, ids]) => [...ids].map((id) => ({ table: owner, id })));
+  }
+
+  /** {@link Inline} */
+  static #slot<V>(this: void, tables: Map<string, Map<string, V>>, table: string): Map<string, V> {
+    const held = tables.get(table);
+    if (held !== undefined) return held;
+    const made = new Map<string, V>();
+    tables.set(table, made);
+    return made;
+  }
+
+  static #keyed(
+    this: void,
+    rows: readonly { table: string; id: string }[],
+  ): Map<string, Set<string>> {
+    const out = new Map<string, Set<string>>();
+    for (const { table, id } of rows) {
+      const ids = out.get(table) ?? new Set<string>();
+      out.set(table, ids);
+      ids.add(id);
+    }
+    return out;
   }
 
   static #positions(this: void, paths: readonly { path: string; table: string }[]): Positions[] {
-    const runs = new Map<string, { path: string; table: string; at: number[] }>();
+    const runs = new Map<string, Map<string, { path: string; table: string; at: number[] }>>();
     const out: Positions[] = [];
     for (const { path, table } of paths) {
       const end = path.lastIndexOf("/");
@@ -302,12 +324,16 @@ export class Lineages {
         continue;
       }
       const parent = path.slice(0, end);
-      const key = `${table}\u0000${parent}`;
-      const run = runs.get(key) ?? { path: parent, table, at: [] };
+      const tabled =
+        runs.get(table) ?? new Map<string, { path: string; table: string; at: number[] }>();
+      runs.set(table, tabled);
+      const run = tabled.get(parent) ?? { path: parent, table, at: [] };
       run.at.push(at);
-      runs.set(key, run);
+      tabled.set(parent, run);
     }
-    for (const { path, table, at } of runs.values()) {
+    for (const { path, table, at } of [...runs.values()].flatMap((tabled) => [
+      ...tabled.values(),
+    ])) {
       at.sort((left, right) => left - right);
       let from = 0;
       for (let next = 1; next <= at.length; next += 1) {
@@ -345,11 +371,8 @@ export class Lineages {
           });
     pending.forEach(({ table: owner, id }, index) => {
       const lineage = found[index];
-      this.#lineage(
-        `${owner}\u0000${id}`,
-        lineage === undefined || lineage === id ? null : lineage,
-      );
-      if (lineage !== undefined && lineage !== id) this.#find(`${owner}\u0000${lineage}`, id);
+      this.#lineage(owner, id, lineage === undefined || lineage === id ? null : lineage);
+      if (lineage !== undefined && lineage !== id) this.#find(owner, lineage, id);
     });
     return ({ table: owner, id }) => {
       return this.#known(owner, id) ?? id;
@@ -375,21 +398,20 @@ export class Lineages {
     const references = values.map((value) => this.#references(table, field, value));
     const local = this.#minted;
     /** {@link Shared} */
-    const found = await this.#look(
+    await this.#look(
       references
         .flat()
         .filter(
           ({ table: owner, id }) =>
-            !local.has(id) && !this.#found.has(`${owner}\u0000${id}`) && Minted.owner(id) === owner,
+            !local.has(id) && this.#hosted(owner, id) === undefined && Minted.owner(id) === owner,
         )
         .map(({ table: owner, id }) => ({ table: owner, lineage: id })),
     );
     return references.map((held) =>
       held.flatMap(({ path, table: owner, id }) => {
-        const hosted =
-          local.get(id)?.id ?? found.get(`${owner}\u0000${id}`) ?? this.#behind(owner, id);
+        const hosted = local.get(id)?.id ?? this.#hosted(owner, id) ?? this.#behind(owner, id);
         if (hosted === id) return [];
-        this.#read.set(`${owner}\u0000${hosted}`, id);
+        this.#at(owner, hosted).read = id;
         return [{ path, id: hosted }];
       }),
     );
@@ -404,7 +426,7 @@ export class Lineages {
   /** {@link Respelled} */
   spelled(id: string): string | undefined {
     const table = Minted.owner(id);
-    const found = table === undefined ? undefined : this.#found.get(`${table}\u0000${id}`);
+    const found = table === undefined ? undefined : this.#hosted(table, id);
     return typeof found === "string" ? found : this.#minted.get(id)?.id;
   }
 
@@ -428,7 +450,7 @@ export class Lineages {
     const rows = [...this.#mints(values).values()];
     if (
       rows.every(
-        ({ table, lineage }) => this.#found.has(`${table}\u0000${lineage}`) || behind.has(lineage),
+        ({ table, lineage }) => this.#hosted(table, lineage) !== undefined || behind.has(lineage),
       )
     )
       return [];
@@ -442,23 +464,20 @@ export class Lineages {
 
   /** {@link Shared} */
   known(taken: ReadonlySet<string> = new Set()): Named[] {
-    const out = new Map<string, Named>();
-    const add = (key: string, lineage: string | null | undefined): void => {
-      const [table, id] = key.split("\u0000");
-      if (table === undefined || id === undefined || typeof lineage !== "string") return;
-      out.set(key, { table, id, lineage });
+    const out = new Map<string, Map<string, Named>>();
+    const add = (table: string, id: string, lineage: string | null | undefined): void => {
+      if (typeof lineage === "string") Lineages.#slot(out, table).set(id, { table, id, lineage });
     };
     for (const [id, { table, lineage }] of this.#held.inserted)
-      if (!taken.has(id)) add(`${table}\u0000${id}`, lineage);
-    for (const { table, id, localId } of this.#took)
-      if (!taken.has(id)) add(`${table}\u0000${id}`, localId);
-    for (const held of [this.#read, this.#lineaged])
-      for (const [key, lineage] of held) add(key, lineage);
-    for (const [key, id] of this.#found) {
-      const [table, lineage] = key.split("\u0000");
-      if (typeof id === "string" && table !== undefined) add(`${table}\u0000${id}`, lineage);
-    }
-    return [...out.values()];
+      if (!taken.has(id)) add(table, id, lineage);
+    for (const { table, id, localId } of this.#took) if (!taken.has(id)) add(table, id, localId);
+    for (const [table, ids] of this.#ids) for (const [id, { read }] of ids) add(table, id, read);
+    for (const [table, ids] of this.#ids)
+      for (const [id, { lineage }] of ids) add(table, id, lineage);
+    for (const [table, ids] of this.#ids)
+      for (const [lineage, { hosted }] of ids)
+        if (typeof hosted === "string") add(table, hosted, lineage);
+    return [...out.values()].flatMap((ids) => [...ids.values()]);
   }
 
   /** {@link Behind} */
@@ -525,11 +544,12 @@ export class Lineages {
 
   /** {@link Rendered} */
   answered(cuts: readonly Cut[], named: readonly Named[]): void {
-    const pairs = new Map(named.map(({ table, id, lineage }) => [`${table}\u0000${lineage}`, id]));
+    const pairs = new Map<string, Map<string, string>>();
+    for (const { table, id, lineage } of named) Lineages.#slot(pairs, table).set(lineage, id);
     for (const { table, lineage } of Minting.minting(Minting.values(cuts)).values()) {
-      const id = pairs.get(`${table}\u0000${lineage}`) ?? null;
-      this.#find(`${table}\u0000${lineage}`, id);
-      if (id !== null) this.#lineage(`${table}\u0000${id}`, lineage);
+      const id = pairs.get(table)?.get(lineage) ?? null;
+      this.#find(table, lineage, id);
+      if (id !== null) this.#lineage(table, id, lineage);
     }
   }
 
@@ -542,9 +562,11 @@ export class Lineages {
       else for (const item of Object.values(record(held) ?? {})) walk(item);
     };
     walk(values);
-    const out = new Map<string, Named>();
+    const out = new Map<string, Map<string, Named>>();
     const minted = (table: string, id: string, lineage: string): void => {
-      out.set(`${table}\u0000${id}`, { table, id, lineage });
+      const tabled = out.get(table) ?? new Map<string, Named>();
+      out.set(table, tabled);
+      tabled.set(id, { table, id, lineage });
     };
     for (const id of ids) {
       const owner = Minted.owner(id);
@@ -552,31 +574,31 @@ export class Lineages {
       const hosted = this.#minted.get(id)?.id;
       if (owner !== undefined && hosted !== undefined) minted(owner, hosted, id);
       for (const table of this.installation.walks.keys()) {
-        const key = `${table}\u0000${id}`;
         const lineage = this.#known(table, id);
         if (lineage !== undefined) minted(table, id, lineage);
-        const found = this.#found.get(key);
+        const found = this.#hosted(table, id);
         if (typeof found === "string") minted(table, found, id);
       }
     }
-    return [...out.values()];
+    return [...out.values()].flatMap((tabled) => [...tabled.values()]);
   }
 
   /** {@link Shared} */
   learned(handed: readonly Named[], taken: ReadonlySet<string> = new Set()): Named[] {
-    const given = new Set(
-      handed.map(({ table, id, lineage }) => `${table}\u0000${id}\u0000${lineage}`),
-    );
+    const given = new Map<string, Map<string, Set<string>>>();
+    for (const { table, id, lineage } of handed) {
+      const ids = Lineages.#slot(given, table);
+      ids.set(id, (ids.get(id) ?? new Set<string>()).add(lineage));
+    }
     const known = this.known(taken);
-    const mapped = new Set(known.map(({ table, id }) => `${table}\u0000${id}`));
-    const selves = [...this.#lineaged].flatMap(([key, lineage]) => {
-      const [table, id] = key.split("\u0000");
-      return lineage !== null || mapped.has(key) || table === undefined || id === undefined
-        ? []
-        : [{ table, id, lineage: id }];
-    });
+    const mapped = Lineages.#keyed(known);
+    const selves = [...this.#ids].flatMap(([table, ids]) =>
+      [...ids].flatMap(([id, { lineage }]) =>
+        lineage !== null || mapped.get(table)?.has(id) === true ? [] : [{ table, id, lineage: id }],
+      ),
+    );
     return [...known, ...selves].filter(
-      ({ table, id, lineage }) => !given.has(`${table}\u0000${id}\u0000${lineage}`),
+      ({ table, id, lineage }) => given.get(table)?.get(id)?.has(lineage) !== true,
     );
   }
 
@@ -585,11 +607,11 @@ export class Lineages {
     for (const { table, number } of numbers) this.#learn(table, number);
     for (const { table, id, lineage } of pairs) {
       if (lineage === id) {
-        if (!this.#lineaged.has(`${table}\u0000${id}`)) this.#lineage(`${table}\u0000${id}`, null);
+        if (this.#of(table, id)?.lineage === undefined) this.#lineage(table, id, null);
         continue;
       }
-      this.#find(`${table}\u0000${lineage}`, id);
-      this.#lineage(`${table}\u0000${id}`, lineage);
+      this.#find(table, lineage, id);
+      this.#lineage(table, id, lineage);
     }
   }
 
@@ -612,12 +634,12 @@ export class Lineages {
       return hosted?.kind === "inserted" ? hosted.id : undefined;
     };
     for (const id of mints.keys()) if (taken(id) !== undefined) mints.delete(id);
-    const found = await this.#look([...mints.values()]);
+    await this.#look([...mints.values()]);
     return fields.map((field) => {
       const minted = mints.get(field.rowId);
       const hosted =
         taken(field.rowId) ??
-        (minted === undefined ? undefined : found.get(`${minted.table}\u0000${minted.lineage}`));
+        (minted === undefined ? undefined : this.#hosted(minted.table, minted.lineage));
       return typeof hosted === "string" ? { ...field, rowId: hosted } : field;
     });
   }
@@ -627,8 +649,7 @@ export class Lineages {
     return rows.flatMap((row) => {
       const table = Minted.owner(row.rowId);
       if (table === undefined) return [row];
-      const hosted =
-        this.#minted.get(row.rowId)?.id ?? this.#found.get(`${table}\u0000${row.rowId}`);
+      const hosted = this.#minted.get(row.rowId)?.id ?? this.#hosted(table, row.rowId);
       return typeof hosted === "string" ? [{ ...row, rowId: hosted }] : [];
     });
   }
@@ -636,22 +657,53 @@ export class Lineages {
   /** {@link Uninserted} */
   clear(): void {
     this.#inserting = undefined;
-    for (const key of this.#unfound) this.#found.delete(key);
-    for (const key of this.#unlineaged) this.#lineaged.delete(key);
-    this.#unfound.clear();
-    this.#unlineaged.clear();
+    for (const [table, unknown] of this.#unknowns) {
+      const ids = this.#ids.get(table);
+      if (ids === undefined) continue;
+      for (const id of unknown) {
+        const known = ids.get(id);
+        if (known === undefined) continue;
+        if (known.hosted === null) delete known.hosted;
+        if (known.lineage === null) delete known.lineage;
+        if (known.read === undefined && known.lineage === undefined && known.hosted === undefined)
+          ids.delete(id);
+      }
+      if (ids.size === 0) this.#ids.delete(table);
+    }
+    this.#unknowns.clear();
   }
 
-  #find(key: string, id: string | null): void {
-    this.#found.set(key, id);
-    if (id === null) this.#unfound.add(key);
-    else if (this.#unfound.size > 0) this.#unfound.delete(key);
+  #of(table: string, id: string): Known | undefined {
+    return this.#ids.get(table)?.get(id);
   }
 
-  #lineage(key: string, lineage: string | null): void {
-    this.#lineaged.set(key, lineage);
-    if (lineage === null) this.#unlineaged.add(key);
-    else if (this.#unlineaged.size > 0) this.#unlineaged.delete(key);
+  #at(table: string, id: string): Known {
+    const ids = Lineages.#slot(this.#ids, table);
+    const held = ids.get(id);
+    if (held !== undefined) return held;
+    const known: Known = {};
+    ids.set(id, known);
+    return known;
+  }
+
+  #unknownAt(table: string, id: string): void {
+    const ids = this.#unknowns.get(table) ?? new Set<string>();
+    this.#unknowns.set(table, ids);
+    ids.add(id);
+  }
+
+  #hosted(table: string, lineage: string): string | null | undefined {
+    return this.#of(table, lineage)?.hosted;
+  }
+
+  #find(table: string, lineage: string, id: string | null): void {
+    this.#at(table, lineage).hosted = id;
+    if (id === null) this.#unknownAt(table, lineage);
+  }
+
+  #lineage(table: string, id: string, lineage: string | null): void {
+    this.#at(table, id).lineage = lineage;
+    if (lineage === null) this.#unknownAt(table, id);
   }
 
   /** {@link Behind} */
@@ -678,9 +730,7 @@ export class Lineages {
     return out;
   }
 
-  async #look(
-    rows: readonly { table: string; lineage: string }[],
-  ): Promise<ReadonlyMap<string, string | null>> {
+  async #look(rows: readonly { table: string; lineage: string }[]): Promise<void> {
     const { pending, held } = this.#split(rows, (lineage) => this.#inserts(lineage));
     if (pending.length > 0) {
       const found = await this.ctx.runQuery(this.installation.component.fields.named, {
@@ -689,11 +739,10 @@ export class Lineages {
       });
       pending.forEach(({ table, lineage }, at) => {
         const named = found[at];
-        this.#find(`${table}\u0000${lineage}`, typeof named === "string" ? named : null);
-        if (typeof named === "string") this.#lineage(`${table}\u0000${named}`, lineage);
+        this.#find(table, lineage, typeof named === "string" ? named : null);
+        if (typeof named === "string") this.#lineage(table, named, lineage);
       });
     }
-    return this.#found;
   }
 
   /** {@link Shared} */
@@ -701,13 +750,15 @@ export class Lineages {
     rows: readonly { table: string; lineage: string }[],
     own: (lineage: string) => boolean,
   ): { pending: { table: string; lineage: string }[]; held: { table: string; lineage: string }[] } {
-    const pending = new Map<string, { table: string; lineage: string }>();
-    const held = new Map<string, { table: string; lineage: string }>();
+    const pending = new Map<string, Map<string, { table: string; lineage: string }>>();
+    const held = new Map<string, Map<string, { table: string; lineage: string }>>();
     for (const row of rows) {
-      const key = `${row.table}\u0000${row.lineage}`;
-      (this.#found.has(key) || own(row.lineage) ? held : pending).set(key, row);
+      const into =
+        this.#hosted(row.table, row.lineage) !== undefined || own(row.lineage) ? held : pending;
+      Lineages.#slot(into, row.table).set(row.lineage, row);
     }
-    return { pending: [...pending.values()], held: [...held.values()] };
+    const rowsOf = (keyed: typeof pending) => [...keyed.values()].flatMap((at) => [...at.values()]);
+    return { pending: rowsOf(pending), held: rowsOf(held) };
   }
 
   #inserts(lineage: string): boolean {
