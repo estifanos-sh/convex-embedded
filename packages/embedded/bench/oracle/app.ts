@@ -261,6 +261,7 @@ const NAMES = [
   "caught",
   "repeated",
   "skimmed",
+  "branched",
   "count",
   "echoed",
   "omitted",
@@ -341,6 +342,7 @@ const QUERIES: ReadonlySet<string> = new Set([
   "thrown",
   "caught",
   "repeated",
+  "branched",
   "count",
   "echoed",
   "omitted",
@@ -721,6 +723,19 @@ const notes = {
         sibling ? skim("sibling") : null,
       ]);
       return page;
+    },
+  }),
+  /** docs/spec/sync/pages.yaml, Chunked: `pad` characters for each of up to two notes under
+   * `prefix`, reading the caller's identity only once three are there. */
+  branched: replicated.query({
+    args: { prefix: v.string(), pad: v.number() },
+    handler: async (ctx, { prefix, pad }) => {
+      const notes = await ctx.db
+        .query("notes")
+        .withIndex("by_key", (q) => q.gte("key", prefix).lt("key", `${prefix}~`))
+        .take(3);
+      if (notes.length === 3) await ctx.auth.getUserIdentity();
+      return "x".repeat(pad * (notes.length === 3 ? 1 : notes.length));
     },
   }),
   count: replicated.query({

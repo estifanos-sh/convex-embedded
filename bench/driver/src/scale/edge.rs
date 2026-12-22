@@ -192,6 +192,8 @@ struct Deployment {
     /// The seed and clock each query asked, and those the open's runs minted.
     drawn: BTreeMap<u64, serde_json::Value>,
     minted: Vec<serde_json::Value>,
+    /// Whether a set's chunks answer no seed and clock.
+    undrawn: bool,
 }
 
 impl Deployment {
@@ -219,6 +221,7 @@ impl Deployment {
             sent: BTreeMap::new(),
             drawn: BTreeMap::new(),
             minted: Vec::new(),
+            undrawn: false,
         };
         deployment.drain()?;
         Ok(deployment)
@@ -316,13 +319,18 @@ impl Deployment {
                         minted
                     }
                 };
-                let chunk = serde_json::json!({
+                let mut chunk = serde_json::json!({
                     "text": &text[from..((at + 1) * piece).min(text.len())],
                     "chunk": at,
                     "chunks": self.counts.get(&at).copied().unwrap_or(count),
                     "digest": digest,
                     "drawn": drawn,
                 });
+                if self.undrawn
+                    && let Some(chunk) = chunk.as_object_mut()
+                {
+                    chunk.remove("drawn");
+                }
                 format!(r#""value":{chunk}"#)
             };
             if self.sent.get(&query) == Some(&value) {
@@ -591,6 +599,24 @@ fn respelled() -> Result<(), String> {
     }
 }
 
+/// docs/spec/sync/pages.yaml, Chunked: a landed set rerun at its count with no seed and clock
+/// refuses the read.
+fn undrawn() -> Result<(), String> {
+    let mut set = Deployment::open()?;
+    set.transition(1, 1, 2, false, false)?;
+    set.transition(2, 2, 2, true, false)?;
+    set.undrawn = true;
+    set.transition(3, 3, 2, true, false)?;
+    if set.invariant() {
+        Ok(())
+    } else {
+        Err(
+            "a landed set rerun with no seed and clock is not refused EMBEDDED_INVARIANT"
+                .to_owned(),
+        )
+    }
+}
+
 /// docs/spec/sync/pages.yaml, Chunked: chunks naming two counts refuse the read beside a failure.
 fn disordered() -> Result<(), String> {
     let mut disordered = Deployment::open()?;
@@ -623,6 +649,7 @@ fn chunks() -> Result<(), String> {
         singleton(),
         respelled(),
         disordered(),
+        undrawn(),
     ]
     .into_iter()
     .filter_map(Result::err)

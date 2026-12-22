@@ -1747,9 +1747,14 @@ export class Replay {
           const minted = record(
             valueField(Registry.value(await this.#registry.query(drawnPath, drawnArgs)), "drawn"),
           );
-          const forged = async (drawn: unknown, args: Record<string, unknown>) =>
+          const forged = async (
+            drawn: unknown,
+            args: Record<string, unknown>,
+            path = drawnPath,
+            chunk = 1,
+          ) =>
             await this.#registry
-              .query(drawnPath, { ...args, [Transport.READ]: { kind: "open", chunk: 1, drawn } })
+              .query(path, { ...args, [Transport.READ]: { kind: "open", chunk, drawn } })
               .then(
                 () => "answered",
                 (error: unknown) =>
@@ -1770,6 +1775,22 @@ export class Replay {
                 "refused",
                 `padded's chunk 1 asked with ${what} answered ${answered}, not EMBEDDED_INVALID_ARGUMENT`,
               );
+          const prefix = this.#key();
+          for (const key of [`${prefix}a`, `${prefix}b`])
+            await this.#registry.mutation("notes:insert", { key });
+          const branched = {
+            [Transport.READ]: { kind: "open" },
+            [Transport.ARGS]: { prefix, pad: Math.floor((LIMITS.functionResultBytes - 64) / 2) },
+          };
+          const branchedPath = `${Transport.READS}/notes:branched`;
+          const unbound = Registry.value(await this.#registry.query(branchedPath, branched));
+          await this.#registry.mutation("notes:insert", { key: `${prefix}c` });
+          const shrunk = await forged(valueField(unbound, "drawn"), branched, branchedPath, 0);
+          if (valueField(unbound, "chunks") !== 2 || shrunk !== "EMBEDDED_INVALID_ARGUMENT")
+            this.#fail(
+              "refused",
+              `branched's open of ${JSON.stringify(valueField(unbound, "chunks") ?? null)} chunks reading no identity, its set's chunk shrunk to one by a run reading it, answered ${shrunk}, not EMBEDDED_INVALID_ARGUMENT`,
+            );
           const past = await this.#landed(
             `${Transport.READS}/notes:wrapped`,
             opened({}, Math.floor((LIMITS.functionResultBytes + 1024 - bare) / 2)),
