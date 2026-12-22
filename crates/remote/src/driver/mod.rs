@@ -2283,10 +2283,12 @@ impl RemoteDriver {
                 )?);
             }
             Waiter::Seed { open } => {
-                let unprinted = self
-                    .pulls
-                    .feeds
-                    .opened(&mut self.session, open, result, tick)?;
+                let unprinted = self.pulls.feeds.opened(
+                    &mut self.session,
+                    open,
+                    result,
+                    (tick, &mut self.rows.ungranted),
+                )?;
                 self.rows.unprint(names, &unprinted);
             }
             Waiter::Lookup { call, count } => self.looked(call, count, &result, tick)?,
@@ -2460,7 +2462,20 @@ impl RemoteDriver {
             self.pulls.feeds.shown(&at, shown, more);
         }
         self.reread(names)?;
+        self.reask(names)?;
         Ok(moved)
+    }
+
+    /// docs/spec/fields/feeds.yaml, Unrevoked, Durable
+    fn reask(&mut self, names: &mut dyn Namer) -> RemoteResult<()> {
+        self.rows.ungranted.append(&mut self.pulls.paged.ungranted);
+        if self.authenticating()
+            || self.rows.ungranted.is_empty()
+            || !self.rows.quiet(&self.session)
+        {
+            return Ok(());
+        }
+        self.rows.reask(&mut self.session, names)
     }
 
     /// docs/spec/sync/remote.yaml, Turn
@@ -2525,7 +2540,7 @@ impl RemoteDriver {
             .unbound(&self.session, &|key| self.rows.awake(key))?;
         for (page, table, row) in unbound {
             self.rows
-                .again(&mut self.session, names, &page, table, row)?;
+                .again(&mut self.session, names, &page, vec![(table, row)])?;
         }
         Ok(())
     }

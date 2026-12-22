@@ -150,9 +150,24 @@ Durable:
     Each disclosure is stored with its row in the page's write, a write changing it only for the rows
     it carries or lets go of, so a crash loses none the store held and a reopened or moved store
     follows every disclosed field again once a subscribed page discloses it and releases the rest. The
-    capability a page hands is stored with its row, in its transaction, so a reopened store follows
-    each field under the newest it held. The page's write also keeps which held pages disclose each
-    field, so a reopen costs the fields followed, never a field held and not followed. The fields a page
-    discloses are followed together, one follow for the page's rows (sync/driver.yaml, Follow), so
-    the deployment holds a subscription a held page, never one a row.
-  from: [fields/log.Followed, principles.NoLoss, principles.Cost]
+    capability a page hands is stored with its row, in its transaction; one handed beside a row whose
+    fingerprint the page holds is not (sync/pages.yaml, Unchanged), so the store may keep a
+    capability older than the page last handed. A refusal ends that gap: when a tail, an `open` or a
+    `chunks` read is refused under a capability older than the page's last answer, the device reads
+    that page again, once for every row refused together, and the answer hands each row's newer one;
+    a refusal of one as new as that answer reads nothing again (Unrevoked). The page keeps the bound
+    of its last answer for this, none until a reopened page's first answer, which itself hands the
+    rows refused before it (sync/pages.yaml, Rewritten). The page's write also keeps which held pages
+    disclose each field, so a reopen costs the fields followed, never a field held and not followed.
+    The fields a page discloses are followed together, one follow for the page's rows
+    (sync/driver.yaml, Follow), so the deployment holds a subscription a held page, never one a row.
+  from:
+    [
+      Unrevoked,
+      fields/log.Followed,
+      sync/pages.Unchanged,
+      sync/pages.Rewritten,
+      principles.Events,
+      principles.NoLoss,
+      principles.Cost,
+    ]

@@ -8,6 +8,7 @@ use storage::{Fed, Follow, WIRE_ENDPOINT_PUSH};
 use super::{
     ops::Waiter,
     session::{Session, capability_refused, function_result_error},
+    tails::{Place, Ungranted},
 };
 use crate::{
     RemoteMutationCause, RemoteResult, RemoteTick,
@@ -18,13 +19,9 @@ use crate::{
     sync::{FunctionResult, Value},
 };
 
-type Place = (String, String, String);
-
 /// docs/spec/sync/driver.yaml, Seed; docs/spec/fields/feeds.yaml, Unrevoked
 struct Open {
     name: String,
-    /// docs/spec/sync/pages.yaml, Unchanged
-    row: (String, String),
     grant: Option<(String, i64)>,
 }
 
@@ -416,14 +413,6 @@ impl Feeds {
         self.landing.len()
     }
 
-    /// docs/spec/fields/feeds.yaml, Unrevoked; docs/spec/sync/pages.yaml, Unchanged
-    pub(crate) fn opening(&self) -> BTreeSet<(&str, &str)> {
-        self.opens
-            .values()
-            .map(|open| (open.row.0.as_str(), open.row.1.as_str()))
-            .collect()
-    }
-
     /// docs/spec/fields/log.yaml, Seeded
     pub(crate) fn fed(&mut self, session: &mut Session, at: &Place, fed: &Fed) -> RemoteResult<()> {
         if !matches!(fed, Fed::Unseeded) {
@@ -496,7 +485,6 @@ impl Feeds {
             number,
             Open {
                 name: name.to_owned(),
-                row: (held.follow.table.clone(), row),
                 grant,
             },
         );
@@ -514,9 +502,9 @@ impl Feeds {
         session: &mut Session,
         number: u32,
         result: FunctionResult,
-        tick: &mut RemoteTick,
+        (tick, ungranted): (&mut RemoteTick, &mut Ungranted),
     ) -> RemoteResult<Vec<(String, [u8; 8])>> {
-        let Some(Open { name, grant, .. }) = self.opens.remove(&number) else {
+        let Some(Open { name, grant }) = self.opens.remove(&number) else {
             return Ok(Vec::new());
         };
         let (mut stale, mut unseeded) = (false, false);
@@ -561,6 +549,7 @@ impl Feeds {
             return Ok(Vec::new());
         }
         let FunctionResult::Value(value) = result else {
+            self.spent(&name, grant.as_ref(), ungranted);
             return self.ungrant(session, &name, grant);
         };
         let answer = Spans::exact(value.bytes(), "open answer", &["fields"])?;
@@ -587,7 +576,15 @@ impl Feeds {
         if answered {
             return Ok(Vec::new());
         }
+        self.spent(&name, grant.as_ref(), ungranted);
         self.unreached(session, [&name])
+    }
+
+    /// docs/spec/fields/feeds.yaml, Unrevoked, Durable
+    fn spent(&self, name: &str, grant: Option<&(String, i64)>, ungranted: &mut Ungranted) {
+        if let (Some(held), Some(grant)) = (self.held.get(name), grant) {
+            ungranted.insert(place(&held.follow), grant.clone());
+        }
     }
 
     /// docs/spec/fields/feeds.yaml, Unrevoked

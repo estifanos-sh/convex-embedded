@@ -105,6 +105,8 @@ pub(crate) struct Paged {
     pub(crate) taken: u64,
     /// docs/spec/sync/driver.yaml, Follow
     pub(crate) moved: BTreeSet<String>,
+    /// docs/spec/fields/feeds.yaml, Unrevoked
+    pub(crate) ungranted: super::tails::Ungranted,
 }
 
 impl Paged {
@@ -546,6 +548,11 @@ impl Watch {
                     }
                     other => other,
                 };
+            }
+            // docs/spec/fields/feeds.yaml, Unrevoked
+            if matches!(response, Response::Refused) {
+                let names: Vec<Name> = self.names(&row).collect();
+                self.deferred.extend(names);
             }
             // docs/spec/fields/feeds.yaml, Renewed
             if matches!(response, Response::Renewed) {
@@ -1263,6 +1270,16 @@ impl Watch {
             }
             for want in asks {
                 if let Some(open) = self.open.get(&want) {
+                    if matches!(want, Want::Chunks(..))
+                        && matches!(self.follow(name), Follow::Refused { .. })
+                        && let Some((place, _, Some(grant), ..)) = &placement
+                        && open.grant.as_ref() == Some(grant)
+                    {
+                        paged.ungranted.insert(
+                            (place.table.clone(), place.row.clone(), place.name.clone()),
+                            grant.clone(),
+                        );
+                    }
                     if !matches!(want, Want::Chunks(..))
                         || !self.spent(name)
                         || placement.as_ref().and_then(|placed| placed.2.as_ref())

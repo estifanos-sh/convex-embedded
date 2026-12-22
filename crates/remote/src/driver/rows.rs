@@ -119,21 +119,17 @@ enum First {
 
 impl PageWatch {
     fn spans(&self, held: &HeldPage) -> bool {
-        self.span == Self::span(held, held.again.as_ref().map(|again| again.since))
+        self.span == Self::span(held)
     }
 
     /// docs/spec/sync/remote.yaml, Opened
-    fn span(held: &HeldPage, since: Option<i64>) -> value::Digest {
+    fn span(held: &HeldPage) -> value::Digest {
         let mut hash = value::Hasher::new(value::Domain::VALUE);
         match &held.seam {
             Some(seam) => hash.fixed(&[1]).value(seam),
             None => hash.fixed(&[0]),
         };
         hash.fixed(&[u8::from(held.owed)]);
-        match since {
-            Some(since) => hash.fixed(&[1]).fixed(&since.to_be_bytes()),
-            None => hash.fixed(&[0]),
-        };
         hash.finish()
     }
 }
@@ -163,6 +159,8 @@ pub(crate) struct HeldPage {
     /// docs/spec/sync/pages.yaml, Owed
     owed: bool,
     again: Option<Box<Again>>,
+    /// docs/spec/fields/feeds.yaml, Durable
+    handed: Option<i64>,
     stage: Staged,
     /// docs/spec/queries/pagination.yaml, Complete
     lived: bool,
@@ -195,9 +193,8 @@ enum Pace {
 }
 
 /// docs/spec/fields/log.yaml, Reread
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Again {
-    since: i64,
     rows: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -488,6 +485,7 @@ impl HeldPage {
             part: page.part.map(String::into_boxed_str),
             owed: page.owed,
             again: None,
+            handed: None,
             stage: if page.answered {
                 Staged::Settled
             } else {
@@ -566,6 +564,7 @@ impl HeldPage {
             part: self.part.clone(),
             owed: false,
             again: None,
+            handed: None,
             stage: Staged::Asked,
             lived: false,
             followed: false,
@@ -621,6 +620,7 @@ impl HeldPage {
         std::mem::replace(&mut self.prints, prints).release(names);
         self.owed = false;
         self.again = None;
+        self.handed = page.up_to;
         let result = page.result.take();
         self.answer(names, result.as_ref());
         result
@@ -641,6 +641,7 @@ impl HeldPage {
             prints: self.prints.fork(names),
             owed: self.owed,
             again: self.again.clone(),
+            handed: self.handed,
             stage: self.stage.fork(names),
             lived: self.lived,
             followed: self.followed,
@@ -655,12 +656,11 @@ impl HeldPage {
     fn unchanged(
         &self,
         names: &dyn Namer,
-        (prints, opening): (&Prints, &BTreeSet<(&str, &str)>),
+        prints: &Prints,
         page: &mut pull::PullPage,
     ) -> RemoteResult<Changed> {
         page.changes.retain(|change| {
             !self.prints.holds(change.fingerprint.print)
-                || opening.contains(&(change.row.table.as_str(), change.row.id.as_str()))
                 || self
                     .again
                     .as_ref()
@@ -883,6 +883,8 @@ pub(crate) struct RowsLane {
     pub tails: super::tails::Tails,
     /// docs/spec/fields/feeds.yaml, Tail
     retails: BTreeSet<Arc<str>>,
+    /// docs/spec/fields/feeds.yaml, Unrevoked, Durable
+    pub ungranted: super::tails::Ungranted,
     /// docs/spec/sync/pages.yaml, Closed
     lingering: BTreeMap<Arc<str>, BTreeSet<String>>,
     /// docs/spec/sync/pages.yaml, Closed
@@ -2291,6 +2293,7 @@ impl RowsLane {
         }
         self.tails.clear(session);
         self.retails.clear();
+        self.ungranted.clear();
         for failing in std::mem::take(&mut self.failing).into_values() {
             session.base.unsubscribe(failing.subscriber);
         }
@@ -2773,6 +2776,7 @@ impl RowsLane {
             part: None,
             owed: false,
             again: None,
+            handed: None,
             stage: Staged::Asked,
             lived: false,
             followed: false,
@@ -3021,7 +3025,7 @@ impl RowsLane {
             }
             let watch = Box::new(PageWatch {
                 subscriber_id,
-                span: PageWatch::span(page, None),
+                span: PageWatch::span(page),
                 taken: NonZeroU64::new(stamp),
                 printed: None,
                 first: First::Taken,
@@ -3552,6 +3556,7 @@ impl RowsLane {
             })?;
             self.unprint(names, &unprinted);
             self.retails.extend(self.tails.naming(&place));
+            self.ungranted.insert(place, (cap, up_to));
         }
         for (page_id, tails) in answers.tails {
             let (tails, again) = self.tails.taken(&page_id, tails);
@@ -3815,13 +3820,54 @@ impl RowsLane {
         Ok(())
     }
 
+    /// docs/spec/fields/feeds.yaml, Unrevoked, Durable
+    pub(crate) fn reask(
+        &mut self,
+        session: &mut Session,
+        names: &mut dyn Namer,
+    ) -> RemoteResult<()> {
+        let refused = std::mem::take(&mut self.ungranted);
+        let mut asks: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        let mut unprinted = Vec::new();
+        session.store.step(Partition, |store| {
+            let fields = store.fields();
+            for (place, grant) in &refused {
+                let (table, row, field) = place;
+                if fields
+                    .read_grant(table, row, field)?
+                    .is_some_and(|held| held != *grant)
+                {
+                    continue;
+                }
+                unprinted.extend(fields.unprint(table, row)?);
+                let newer = fields.disclosers(table, row)?.into_iter().find(|key| {
+                    self.awake(key)
+                        && Self::page_id(key)
+                            .and_then(|page_id| self.pages.get(page_id))
+                            .is_some_and(|page| page.handed > Some(grant.1))
+                });
+                if let Some(key) = newer {
+                    asks.entry(key)
+                        .or_default()
+                        .push((table.clone(), fields.hosted(table, row)?));
+                }
+            }
+            Ok(())
+        })?;
+        self.unprint(names, &unprinted);
+        for (key, rows) in asks {
+            self.again(session, names, &key, rows)?;
+        }
+        Ok(())
+    }
+
+    /// docs/spec/fields/log.yaml, Reread
     pub(crate) fn again(
         &mut self,
         session: &mut Session,
         names: &mut dyn Namer,
         key: &str,
-        table: String,
-        row: String,
+        rows: Vec<(String, String)>,
     ) -> RemoteResult<()> {
         let Some(page_id) = Self::page_id(key).and_then(|id| self.pages.get_key_value(id)) else {
             return Ok(());
@@ -3830,15 +3876,10 @@ impl RowsLane {
         let Some(page) = self.pages.get_mut(&page_id) else {
             return Ok(());
         };
-        let since = session.base.version().ts.nanos();
-        let again = page.again.get_or_insert_with(|| {
-            Box::new(Again {
-                since,
-                rows: BTreeMap::new(),
-            })
-        });
-        again.since = since;
-        again.rows.entry(table).or_default().insert(row);
+        let again = page.again.get_or_insert_default();
+        for (table, row) in rows {
+            again.rows.entry(table).or_default().insert(row);
+        }
         self.unheld.insert(Arc::clone(&page_id));
         self.unwatched.insert(page_id);
         self.watched(session, names)?;
@@ -3890,7 +3931,7 @@ impl RowsLane {
         page.followed = true;
         let watch = Box::new(PageWatch {
             subscriber_id,
-            span: PageWatch::span(page, page.again.as_ref().map(|again| again.since)),
+            span: PageWatch::span(page),
             taken: None,
             first: if self.printed.remove(&page_id) || replaced {
                 First::Run
@@ -4076,6 +4117,12 @@ impl RowsLane {
                 }
                 Effect::Held => {
                     self.clear_behind_page(page_id);
+                    // docs/spec/fields/feeds.yaml, Durable
+                    if let (Some(PageAnswer::Rows { page, .. }), Some(held)) =
+                        (answer.as_deref(), self.pages.get_mut(&**page_id))
+                    {
+                        held.handed = page.up_to;
+                    }
                     self.held(session, page_id, latest);
                 }
                 Effect::Stands => {
@@ -4585,7 +4632,6 @@ impl RowsLane {
         let _apply = storage::Phase::enter("rows: apply");
         let mut tick = RemoteTick::default();
         let mut pages = Vec::with_capacity(answers.len());
-        let opening = pulls.feeds.opening();
         for (answer, held) in answers {
             let printed = split.is_none();
             let mut held = held;
@@ -4603,7 +4649,7 @@ impl RowsLane {
                         .pages
                         .get(&*page_id)
                         .filter(|_| printed)
-                        .map(|before| before.unchanged(names, (&held.prints, &opening), &mut page))
+                        .map(|before| before.unchanged(names, &held.prints, &mut page))
                         .transpose()?;
                     self.taken(&page);
                     Some((page_id, page, false, part, removed))
@@ -4702,6 +4748,7 @@ impl RowsLane {
             files: Vec::new(),
             result: None,
             read_at,
+            up_to: None,
             seam: None,
         }
     }

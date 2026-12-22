@@ -992,8 +992,7 @@ Reread:
     `fieldRendered` (Shown): a count of the caller's own rows discloses no value, so it is answered
     past the capability's bound, and only an owing device's entry names a replica. Once the feed
     reaches its bound with an own row unshown that `shown` covers, the device reads a page listing
-    the row again (sync/pages.yaml, Watch), which discloses what any run does and names the
-    transition it stands past (`since`), for Convex keeps a read by its arguments and read set. A
+    the row again (sync/pages.yaml, Watch), which discloses what any run does. A
     retired writer's rows are logged before its fresh writer's (sync/reclaim.yaml, Rotate), so a
     field owed them reads the page again once its feed reaches its bound with them unbrought.
   from: [Feed, Shown, fields/disclosure.Capability, principles.Events, principles.NoLoss]

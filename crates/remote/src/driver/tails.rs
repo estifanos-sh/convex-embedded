@@ -64,7 +64,10 @@ impl Follows {
     }
 }
 
-type Place = (String, String, String);
+pub(crate) type Place = (String, String, String);
+
+/// docs/spec/fields/feeds.yaml, Unrevoked
+pub(crate) type Ungranted = BTreeMap<Place, (String, i64)>;
 
 /// docs/spec/fields/feeds.yaml, Tail
 struct Read {

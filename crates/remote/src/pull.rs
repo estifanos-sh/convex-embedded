@@ -421,6 +421,8 @@ pub struct PullPage {
     pub result: Option<PullResult>,
     /// docs/spec/sync/pages.yaml, Lean, Applied
     pub read_at: Option<Timestamp>,
+    /// docs/spec/fields/feeds.yaml, Durable
+    pub up_to: Option<i64>,
     pub seam: Option<Value>,
 }
 
@@ -529,6 +531,10 @@ impl PullPage {
     }
 
     /// docs/spec/sync/pages.yaml, Lean
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one decoder: each part of a page's answer, in wire order"
+    )]
     pub(crate) fn fields(
         fields: &Spans<'_>,
         answer: &Shared,
@@ -633,6 +639,7 @@ impl PullPage {
             files,
             result: Some(result),
             read_at: None,
+            up_to,
             seam,
         })
     }
