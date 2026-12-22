@@ -32,10 +32,6 @@ export class Large {
     return shape === undefined ? undefined : new Large(shape);
   }
 
-  static get all(): Large[] {
-    return SHAPES.map((shape) => new Large(shape));
-  }
-
   get column(): Column {
     switch (this.shape) {
       case "caption":
@@ -65,24 +61,6 @@ export class Large {
         return ["a", "b".repeat(524_000), "c".repeat(524_000)];
       case "thirds":
         return ["a", "b", "c"].map((char) => char.repeat(300_000));
-    }
-  }
-
-  /** `value` as the device's next edit (`notes:adopt`) leaves it. */
-  get edited(): Value {
-    switch (this.shape) {
-      case "caption":
-        return { caption: "a".repeat(600_000), note: "n" };
-      case "longest":
-        return { caption: "a".repeat(LONGEST), note: "n" };
-      case "head":
-      case "tail":
-      case "pair":
-      case "thirds": {
-        const value = this.value;
-        if (!Array.isArray(value)) return value;
-        return [...value, this.column === "items" ? [[1n]] : "z"];
-      }
     }
   }
 }

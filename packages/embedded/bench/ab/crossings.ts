@@ -1,4 +1,16 @@
-import type { Counts } from "./pairs";
+/** What a side's operations have cost beside time, as running totals. */
+interface Counts {
+  /** Store calls: each an encoded request and its reply. */
+  readonly calls: number;
+  /** The core turns: each a batch of inputs exchanged for the effects it released. */
+  readonly exchanges: number;
+  /** The calls answered later, by ticket: a store job on the store's thread, two thread wakes. */
+  readonly waits: number;
+  /** The bytes the calls carried: requests, their tails and replies. */
+  readonly bytes: number;
+  /** The bytes the store's artifact allocated, where its build counts them (`--heap`). */
+  readonly native?: number;
+}
 
 /**
  * Every crossing into the addon's host, counted from outside the build that loaded it: its

@@ -57,11 +57,4 @@ export class Recorded {
   watch(trace: { subscribe(listener: (span: Span) => void): () => void }): void {
     trace.subscribe((span) => this.devtools.push(JSON.stringify(span)));
   }
-
-  /** How many recorded texts hold any of `secrets`, in each place a trace goes. */
-  count(secrets: readonly string[]): { devtools: number; otel: number } {
-    const holding = (texts: readonly string[]): number =>
-      texts.filter((text) => secrets.some((secret) => text.includes(secret))).length;
-    return { devtools: holding(this.devtools), otel: holding(this.exported) };
-  }
 }

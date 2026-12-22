@@ -1,18 +1,16 @@
 import { mkdir, readdir, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
-import type { FunctionReference, FunctionReturnType, OptionalRestArgs } from "convex/server";
+import type { FunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
 import type { EmbeddedClient, Watch } from "../../src/client/client";
-import type { EmbeddedConnectionState, PeersState } from "../../src/client/connection";
+import type { EmbeddedConnectionState } from "../../src/client/connection";
 import { handle } from "../../src/client/handle";
 import type { Attributes, Span } from "../../src/client/trace";
-import type { Breaks, Speaks } from "./tamper";
-import { Threaded, type Crossed, type Instruments, type Denial } from "./threaded";
-import type { Closed, Held } from "../../../../docs/spec/sync/pages.yaml";
+import { Threaded, type Instruments } from "./threaded";
+import type { Held } from "../../../../docs/spec/sync/pages.yaml";
 import type { Terminal } from "../../../../docs/spec/sync/replication.yaml";
-import type { Carried } from "../../../../docs/spec/sync/reset.md";
 
 /** What a product check's device drives: its store on a host, replicating while online. */
 export interface ReplicaPort {
@@ -94,27 +92,11 @@ export class Replica implements ReplicaPort {
   /** Each `retained` revision no settlement names, and whether its cause is a flip. */
   readonly #unclaimed = new Map<string, boolean>();
 
-  /** The `retained` flips no settlement names: writes answered merged and refused after. */
-  get unclaimed(): number {
-    return [...this.#unclaimed.values()].filter(Boolean).length;
-  }
-
-  /** The `retained` archives no settlement names: a release's or a page's, its write's Head or `none`. */
-  get kept(): number {
-    return [...this.#unclaimed.values()].filter((flip) => !flip).length;
-  }
-
   readonly #waiters: {
     readonly events: readonly Attributes[];
     readonly count: number;
     readonly resolve: () => void;
   }[] = [];
-
-  /** Resolves once `events` (`settled` or `retained`) holds `count` events. */
-  holding(events: readonly Attributes[], count: number): Promise<void> {
-    if (events.length >= count) return Promise.resolve();
-    return new Promise((resolve) => this.#waiters.push({ events, count, resolve }));
-  }
 
   /**
    * The push calls the deployment failed untyped (`embedded:push failed: ...`), and the last push
@@ -131,40 +113,14 @@ export class Replica implements ReplicaPort {
    */
   #ended: string | undefined;
 
-  /** The failure the core's last `replication.ended` span reported, kept whatever the state reads. */
-  #reported: string | undefined;
-
   /** The waits a report of replication's end wakes. */
   readonly #ending: (() => void)[] = [];
-
-  /**
-   * Resolves with the failure replication ended by once the core reports its end
-   * (`replication.ended`): a driver's fault, or a reopen of the store that failed, which ends the
-   * store under every call after ({@link Carried}).
-   */
-  ended(): Promise<string> {
-    return new Promise((resolve) => {
-      const wake = () => {
-        if (this.#reported === undefined) return;
-        this.#ending.splice(this.#ending.indexOf(wake), 1);
-        resolve(this.#reported);
-      };
-      this.#ending.push(wake);
-      wake();
-    });
-  }
-
-  /** Resolves once the client's next span ends: a tick of its core, which the store acts in. */
-  ticked(): Promise<void> {
-    return new Promise((resolve) => this.#ticked.push(resolve));
-  }
 
   private count(span: Span): void {
     if (span.end === undefined) return;
     for (const resolve of this.#ticked.splice(0)) resolve();
     if (span.name === "replication.ended") {
       this.#ended = span.failure?.message ?? "replication ended";
-      this.#reported = this.#ended;
       for (const wake of this.#ending.slice()) wake();
     }
     this.latest.set(span.name, span.attributes);
@@ -211,29 +167,6 @@ export class Replica implements ReplicaPort {
     return this.client().mutation(reference, args);
   }
 
-  /** Signs the device in mid-session, as an application's `setAuth` after open does. */
-  auth(token: () => Promise<string>, changed: (signedIn: boolean) => void): void {
-    this.client().setAuth(token, changed);
-  }
-
-  /** Signs the device out, as an application's `clearAuth` does. */
-  signOut(): void {
-    this.client().clearAuth();
-  }
-
-  /** Runs a device-only action of the bench's application. */
-  action<Action extends FunctionReference<"action">>(
-    reference: Action,
-    ...args: OptionalRestArgs<Action>
-  ): Promise<FunctionReturnType<Action>> {
-    return this.client().action(reference, ...args);
-  }
-
-  /** Runs the deployment's action `reference`, which the device sends on its session. */
-  deployed(reference: FunctionReference<"action">, args: Record<string, Value>): Promise<unknown> {
-    return this.client().action(reference, args);
-  }
-
   /** Runs `reference` on the device: from its store alone while it is offline. */
   query(reference: FunctionReference<"query">, args: Record<string, Value>): Promise<unknown> {
     return this.client().query(reference, args);
@@ -249,18 +182,6 @@ export class Replica implements ReplicaPort {
     settled: (answer: T) => boolean,
   ): Promise<T> {
     return this.settle(reference, args, settled, true);
-  }
-
-  /**
-   * As {@link until}, but the watch stays until the client closes, as an application showing the
-   * query keeps it: the device holds what the query reads, across a reopen too ({@link Closed}).
-   */
-  hold<T>(
-    reference: FunctionReference<"query">,
-    args: Record<string, Value>,
-    settled: (answer: T) => boolean,
-  ): Promise<T> {
-    return this.settle(reference, args, settled, false);
   }
 
   private settle<T>(
@@ -321,50 +242,6 @@ export class Replica implements ReplicaPort {
     return stop;
   }
 
-  /**
-   * Watches every query of `watched` and, on each update any of them is handed, calls `seen` with
-   * what each answers then, `undefined` while it loads: Convex's client lands a transition's
-   * results in every query before it notifies any, so each call shows one transition whole.
-   */
-  together(
-    watched: readonly { reference: FunctionReference<"query">; args: Record<string, Value> }[],
-    seen: (answers: unknown[]) => void,
-  ): () => void {
-    const watches: Watch<unknown>[] = watched.map(({ reference, args }) =>
-      this.client().watchQuery(reference, args),
-    );
-    const read = () =>
-      seen(
-        watches.map((watch) => {
-          try {
-            return watch.localQueryResult();
-          } catch {
-            return undefined;
-          }
-        }),
-      );
-    const stops = watches.map((watch) => watch.onUpdate(read));
-    return () => {
-      for (const stop of stops) stop();
-    };
-  }
-
-  /**
-   * Clears the signed-in user's partition as the client's `clear()` does: its rows go, and the
-   * store takes a fresh replica, keeping the one it left for the deployment to retire.
-   */
-  clear(): Promise<void> {
-    return this.client().clear();
-  }
-
-  /**
-   * Whether the store holds the row, read at once from its current state as devtools reads rows:
-   * no query runs, so the read holds nothing and waits for nothing.
-   */
-  holds(table: string, id: string): Promise<boolean> {
-    return this.opened.holds(table, id);
-  }
-
   /** Whether the device still owes a write: its replication is not online and idle. */
   ahead(): Promise<boolean> {
     if (this.device === undefined) return Promise.resolve(true);
@@ -373,146 +250,15 @@ export class Replica implements ReplicaPort {
   }
 
   /** What crossed between the device's threads since the last call, counting on while `on`. */
-  /** Node's own modules the store's thread has loaded. */
-  builtins(): Promise<string[]> {
-    return this.opened.builtins();
-  }
-
-  meter(): Promise<unknown> {
-    return this.opened.meter();
-  }
-
-  frames(): Promise<unknown> {
-    return this.opened.frames();
-  }
-
-  /** What the device's endpoint carried since it opened. */
-  peered(): Promise<unknown> {
-    return this.opened.peered();
-  }
-
-  /**
-   * Resolves with the account scope's links once it holds `want` of them
-   * (docs/spec/sync/peers.yaml, Observed).
-   */
-  linked(want = 1): Promise<number> {
-    const client = this.client();
-    return new Promise((resolve) => {
-      const now = client.peers()?.links ?? 0;
-      if (now >= want) return resolve(now);
-      const stop = client.subscribeToPeers((peers) => {
-        const links = peers?.links ?? 0;
-        if (links < want) return;
-        stop();
-        resolve(links);
-      });
-    });
-  }
-
-  /**
-   * Resolves with the peer report once the account scope holds no link (docs/spec/sync/peers.yaml,
-   * Observed).
-   */
-  unlinked(): Promise<PeersState | undefined> {
-    const client = this.client();
-    return new Promise((resolve) => {
-      const now = client.peers();
-      if ((now?.links ?? 0) === 0) return resolve(now);
-      const stop = client.subscribeToPeers((peers) => {
-        if ((peers?.links ?? 0) !== 0) return;
-        stop();
-        resolve(peers);
-      });
-    });
-  }
-
-  /** The client the device's application holds. */
-  get embedded(): EmbeddedClient {
-    return this.client();
-  }
-
-  flush(): Promise<void> {
-    return this.client().flush();
-  }
-
-  calls(): ReturnType<Threaded["calls"]> {
-    return this.opened.calls();
-  }
-
-  crossings(on: boolean): Promise<Crossed> {
-    return this.opened.count(on);
-  }
-
-  /** Stops handing this thread the socket's frames. */
-  untap(): void {
-    this.opened.untap();
-  }
-
-  /** Arms or disarms the received frames' tamper (`tamper.ts`); answers the frames it altered. */
-  tamper(breaks: Breaks | null): Promise<number> {
-    return this.opened.tamper(breaks);
-  }
-
-  tampered(count: number): Promise<void> {
-    return this.opened.tampered(count);
-  }
-
-  /** Builds `speaks` against another wire contract, or neither on `null` (`tamper.ts`). */
-  speaks(speaks: Speaks | null): Promise<void> {
-    return this.opened.speaks(speaks);
-  }
-
-  /** A deploy of this device's contract (`Tamper.deploy`), running its foreign queries again through `run`. */
-  deploy(
-    answer: unknown,
-    run: (udfPath: string, args: unknown) => Promise<unknown>,
-  ): Promise<void> {
-    return this.opened.deploy(answer, run);
-  }
-
-  /** Posts `blob` to the local upload URL `url` a mutation minted, as an application's `fetch` does. */
-  upload(url: string, blob: Blob): Promise<{ storageId: string }> {
-    return this.client()[handle].upload(url, blob);
-  }
 
   /** The type and bytes of an object URL an answer of this device carried. */
   resolve(url: string): Promise<{ type: string; bytes: ArrayBuffer } | undefined> {
     return this.opened.resolve(url);
   }
 
-  /** Hands the core the network's change, as a browser's `online` and `offline` events do. */
-  online(online: boolean): Promise<void> {
-    return this.opened.online(online);
-  }
-
-  /** Withholds every download from now as `downloads` says, garbling uploads while `garbles`. */
-  withhold(downloads: Denial, garbles = false): Promise<void> {
-    return this.opened.withhold(downloads, garbles);
-  }
-
-  /** Arms the store thread's fault: every store turn from the next on throws. */
-  fail(): Promise<void> {
-    return this.opened.fault();
-  }
-
-  /** Fails the landing of the next `count` publications' edits; answers the landings failed so far. */
-  unland(count: number): Promise<number> {
-    return this.opened.unland(count);
-  }
-
-  /** The device's network, which its store's thread dials over. */
-  get network(): Threaded["network"] {
-    return this.opened.network;
-  }
-
   /** The client's connection state, for a workload that reports where it stalled. */
   state(): unknown {
     return this.client()[handle].connection.get();
-  }
-
-  /** The writes the device committed and the deployment has not settled. */
-  inflight(): number {
-    return this.client()[handle].connection.get().session.inflightMutations;
   }
 
   stall(): Promise<string | undefined> {
@@ -536,10 +282,6 @@ export class Replica implements ReplicaPort {
         : [`${failed} push calls failed untyped; the last push error: ${error}`]),
     ];
     return said.length === 0 ? undefined : said.join("; ");
-  }
-
-  protocol(): "current" | "update" | "deploy" | "rebuild" | "tabs" {
-    return this.client().protocol();
   }
 
   /**
@@ -575,13 +317,6 @@ export class Replica implements ReplicaPort {
       };
       check();
     });
-  }
-
-  /** Resolves once the client's replication state satisfies `reached`. */
-  async replication(
-    reached: (state: EmbeddedConnectionState["replication"]) => boolean,
-  ): Promise<void> {
-    await this.reach((state) => reached(state.replication));
   }
 
   reach(reached: (state: EmbeddedConnectionState) => boolean): Promise<EmbeddedConnectionState> {

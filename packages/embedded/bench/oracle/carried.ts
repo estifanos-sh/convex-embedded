@@ -26,12 +26,11 @@ import { decodeValue } from "../../src/runtime/context/values";
 import { Embedded } from "../../src/schema/embedded";
 import { emptyValue } from "../../src/sequence/schema";
 import { equalValues } from "../../src/sequence/values";
-import { type Owed, Recorder } from "../../src/server/recorder";
+import type { Owed } from "../../src/server/recorder";
 import { Folds } from "../../src/server/folds";
 import { HeldKind } from "../../src/server/held";
 import { Paged, pagedValidator } from "../../src/server/paged";
 import { entryOf, Settles, valueOf } from "../../src/server/settles";
-import type { Usage } from "../../src/lib/limit";
 import type { Deployment } from "./deployment";
 
 const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
@@ -101,10 +100,6 @@ export class Carried {
     this.#forget = [...call.forget];
   }
 
-  get carried(): boolean {
-    return this.#record !== undefined || this.#forget.length > 0;
-  }
-
   /** docs/spec/fields/log.yaml, Snapshot, Born */
   async read(
     rows: readonly Row[],
@@ -128,28 +123,8 @@ export class Carried {
     }
   }
 
-  bear(rows: readonly Row[]): void {
-    for (const row of rows) this.#born.set(Carried.#key(row), row);
-  }
-
-  born(row: Row): boolean {
-    return this.#born.has(Carried.#key(row));
-  }
-
-  leave(place: { table: string; rowId: string; name: string }, value: Value): void {
-    this.#left.set(`${Carried.#key(place)}\u0000${place.name}`, { ...place, value });
-  }
-
-  get left(): readonly { table: string; rowId: string; name: string; value: Value }[] {
-    return [...this.#left.values()];
-  }
-
   drop(rows: readonly Row[]): void {
     for (const row of rows) this.#gone.add(Carried.#key(row));
-  }
-
-  spell(pairs: Iterable<readonly [string, string]>): void {
-    for (const [id, lineage] of pairs) this.#spelled.set(id, lineage);
   }
 
   add(pushed: Pushed): void {
@@ -185,16 +160,6 @@ export class Carried {
       spelled: Paged.encode([...this.#spelled].map(([id, lineage]) => ({ id, lineage }))),
       ...(record === undefined ? {} : { record }),
     };
-  }
-
-  /** docs/spec/mutations/nested.yaml, Seated */
-  owe(owed: readonly Owed[]): void {
-    for (const patch of owed)
-      this.#owed.set(Carried.#key({ table: patch.table, rowId: patch.id }), patch);
-  }
-
-  get unwritten(): Partial<Usage> {
-    return Recorder.unwritten(this.#owed.values());
   }
 
   async flush(): Promise<void> {

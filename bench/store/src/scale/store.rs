@@ -10,7 +10,6 @@ mod corrupt;
 mod cut;
 mod damage;
 mod idled;
-pub mod ingest;
 mod kept;
 pub(crate) mod notes;
 mod removed;

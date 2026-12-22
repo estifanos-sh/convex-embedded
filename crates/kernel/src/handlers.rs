@@ -22,16 +22,6 @@ pub(crate) fn meter_predicted() -> Result<crate::Predicted, storage::StorageErro
 
 /// docs/spec/runtime/kernel.yaml, Gauged
 #[cfg(feature = "counters")]
-pub(crate) fn meter_fielded(
-    rows: usize,
-    size: usize,
-    held: bool,
-) -> Result<[u64; 4], storage::StorageError> {
-    meter::Meter::fielded(rows, size, held)
-}
-
-/// docs/spec/runtime/kernel.yaml, Gauged
-#[cfg(feature = "counters")]
 pub(crate) fn meter_nested(
     calls: usize,
     size: usize,
@@ -40,17 +30,6 @@ pub(crate) fn meter_nested(
     meter::Meter::nesting(calls, size, context)
 }
 
-/// docs/spec/runtime/kernel.yaml, Gauged
-#[cfg(feature = "counters")]
-pub(crate) fn meter_inserted(rows: usize, size: usize) -> Result<[u64; 4], storage::StorageError> {
-    meter::Meter::inserting(rows, size)
-}
-
-/// docs/spec/runtime/kernel.yaml, Gauged
-#[cfg(feature = "counters")]
-pub(crate) fn meter_bound(ids: usize, step: u64) -> Result<[u64; 3], storage::StorageError> {
-    meter::Meter::binding(ids, step)
-}
 mod nest;
 mod open;
 mod query;

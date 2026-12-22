@@ -1,4 +1,4 @@
-import { createServer, type Server } from "node:http";
+import { createServer } from "node:http";
 
 import WebSocket, { WebSocketServer } from "ws";
 
@@ -19,13 +19,11 @@ interface Relayed {
  */
 export class Plug {
   readonly url: string;
-  readonly #server: Server;
   readonly #relayed = new Set<Relayed>();
   #held: [WebSocket, WebSocket.RawData][] | undefined;
   journals: boolean[] = [];
 
-  private constructor(server: Server, url: string) {
-    this.#server = server;
+  private constructor(url: string) {
     this.url = url;
   }
 
@@ -58,7 +56,7 @@ export class Plug {
     await new Promise<void>((listening) => server.listen(0, "127.0.0.1", listening));
     const address = server.address();
     const port = typeof address === "object" && address !== null ? address.port : 0;
-    const plug = new Plug(server, `http://127.0.0.1:${port}`);
+    const plug = new Plug(`http://127.0.0.1:${port}`);
     server.unref();
     sockets.on("connection", (client, request) => {
       const target = new URL(request.url ?? "/", upstream);
@@ -126,9 +124,5 @@ export class Plug {
       if (deployment.readyState === WebSocket.OPEN) deployment.send(data);
       else deployment.once("open", () => deployment.send(data));
     }
-  }
-
-  close(): void {
-    this.#server.close();
   }
 }

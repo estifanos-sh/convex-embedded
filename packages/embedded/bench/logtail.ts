@@ -36,24 +36,6 @@ export class LogTail {
     return new LogTail(child, path);
   }
 
-  get requests(): Writable | null {
-    return this.#child.stdin;
-  }
-
-  get pid(): number | undefined {
-    return this.#child.pid;
-  }
-
-  attach(wake: Writable): void {
-    wake.on("error", () => this.#wakes.delete(wake));
-    if (this.#ended) wake.end();
-    else this.#wakes.add(wake);
-  }
-
-  detach(wake: Writable): void {
-    this.#wakes.delete(wake);
-  }
-
   async close(): Promise<void> {
     if (!this.#ended) {
       const closed = new Promise<void>((done) => this.#child.once("close", () => done()));

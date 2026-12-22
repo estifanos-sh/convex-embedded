@@ -3,11 +3,10 @@ import { pathToFileURL } from "node:url";
 
 import { EmbeddedClient } from "../../src/client/client";
 import { ThreadRunner, type ThreadStart } from "../../src/node/runner";
-import type { Counts } from "../ab/pairs";
 import { benchApplication } from "./application";
 import type { ThreadBundle } from "../../src/node/host";
 import type { DeviceWorkerData } from "./device-worker";
-import type { Breaks, Rerun, Speaks } from "./tamper";
+import type { Breaks, Speaks } from "./tamper";
 import type { Recorded } from "../recorded";
 
 /** What the main thread asks the bench's store thread over its probe port. */
@@ -121,14 +120,6 @@ export interface Instruments {
   readonly recorded?: Recorded;
 }
 
-/** What crossed between the threads while counting (`Threaded.count`). */
-export interface Crossed {
-  readonly messages: number;
-  readonly bytes: number;
-  readonly watches: number;
-  readonly answers: number;
-}
-
 interface Build {
   readonly entry: URL;
   readonly addon: string;
@@ -171,35 +162,6 @@ export class Threaded {
     });
   }
 
-  /** Whether the store holds the row, read at once from its current state. */
-  holds(table: string, row: string): Promise<boolean> {
-    return this.ask((id) => ({ id, op: "holds", row, table })).then((held) => held === true);
-  }
-
-  /** The row's document as the store holds it, or `null`. */
-  read(table: string, row: string): Promise<unknown> {
-    return this.ask((id) => ({ id, op: "read", row, table }));
-  }
-
-  /** What the store thread's JavaScript heap has allocated since it started, in bytes. */
-  allocations(): Promise<number> {
-    return this.ask((id) => ({ id, op: "allocations" })).then((bytes) =>
-      typeof bytes === "number" ? bytes : 0,
-    );
-  }
-
-  meter(): Promise<unknown> {
-    return this.ask((id) => ({ id, op: "meter" }));
-  }
-
-  frames(): Promise<unknown> {
-    return this.ask((id) => ({ id, op: "frames" }));
-  }
-
-  peered(): Promise<unknown> {
-    return this.ask((id) => ({ id, op: "peered" }));
-  }
-
   /** The type and bytes of the object URL `url` the device minted, or `undefined` for none. */
   async resolve(url: string): Promise<{ type: string; bytes: ArrayBuffer } | undefined> {
     const said = await this.ask((id) => ({ id, op: "resolve", url }));
@@ -213,143 +175,6 @@ export class Threaded {
       typeof said === "string" ? said : undefined,
     );
   }
-
-  /** What the store thread's core has counted of its reads, as running totals. */
-  reads(): Promise<Record<string, number>> {
-    return this.ask((id) => ({ id, op: "reads" })).then((counted) => {
-      const fields = typeof counted === "object" && counted !== null ? counted : {};
-      return Object.fromEntries(
-        Object.entries(fields).flatMap(([name, value]) =>
-          typeof value === "number" ? [[name, value]] : [],
-        ),
-      );
-    });
-  }
-
-  builtins(): Promise<string[]> {
-    return this.ask((id) => ({ id, op: "builtins" })).then((loaded) =>
-      Array.isArray(loaded) ? loaded.filter((name) => typeof name === "string") : [],
-    );
-  }
-
-  /** The addon path the store thread loaded. */
-  loaded(): Promise<string | undefined> {
-    return this.ask((id) => ({ id, op: "loaded" })).then((addon) =>
-      typeof addon === "string" ? addon : undefined,
-    );
-  }
-
-  /** The store calls the store thread's addon answered, as running totals. */
-  calls(): Promise<Counts> {
-    return this.ask((id) => ({ id, op: "calls" })).then((counted) => {
-      const fields = typeof counted === "object" && counted !== null ? counted : {};
-      const total = (name: string): number => {
-        const value: unknown = Reflect.get(fields, name);
-        return typeof value === "number" ? value : 0;
-      };
-      const native: unknown = Reflect.get(fields, "native");
-      return {
-        calls: total("calls"),
-        exchanges: total("exchanges"),
-        waits: total("waits"),
-        bytes: total("bytes"),
-        ...(typeof native === "number" ? { native } : {}),
-      };
-    });
-  }
-
-  /**
-   * The messages that crossed between the threads, and their serialized bytes, since the last
-   * call, with the `watches` messages among them and the answers those carry; counting goes on
-   * from now while `on`.
-   */
-  count(on: boolean): Promise<Crossed> {
-    return this.ask((id) => ({ id, on, op: "count" })).then((counted) => {
-      const fields = typeof counted === "object" && counted !== null ? counted : {};
-      const total = (name: string): number => {
-        const value: unknown = Reflect.get(fields, name);
-        return typeof value === "number" ? value : 0;
-      };
-      return {
-        messages: total("messages"),
-        bytes: total("bytes"),
-        watches: total("watches"),
-        answers: total("answers"),
-      };
-    });
-  }
-
-  /** Arms the store thread's fault, answered once armed: every turn from the next on throws. */
-  async fault(): Promise<void> {
-    await this.ask((id) => ({ id, op: "fault" }));
-  }
-
-  /** Fails the landing of the next `count` publications' edits; answers the landings failed so far. */
-  async unland(count: number): Promise<number> {
-    const thrown = await this.ask((id) => ({ count, id, op: "unland" }));
-    return typeof thrown === "number" ? thrown : 0;
-  }
-
-  /** Arms the received frames' tamper with what it breaks, or disarms it on `null`; answers the frames it altered so far. */
-  async tamper(breaks: Breaks | null): Promise<number> {
-    const tampered = await this.ask((id) => ({ breaks, id, op: "tamper" }));
-    return typeof tampered === "number" ? tampered : 0;
-  }
-
-  async tampered(count: number): Promise<void> {
-    await this.ask((id) => ({ count, id, op: "tampered" }));
-  }
-
-  /** Builds `speaks` against another wire contract, or neither on `null`. */
-  async speaks(speaks: Speaks | null): Promise<void> {
-    await this.ask((id) => ({ id, op: "speaks", speaks }));
-  }
-
-  /** A deploy answering `answer`, with `run` answering each query the device added under another contract. */
-  async deploy(
-    answer: unknown,
-    run: (udfPath: string, args: unknown) => Promise<unknown>,
-  ): Promise<void> {
-    const held = await this.ask((id) => ({ id, op: "rerun" }));
-    const reruns = await Promise.all(
-      (Array.isArray(held) ? (held as Rerun[]) : []).map(async ({ queryId, udfPath, args }) => ({
-        queryId,
-        value: await run(udfPath, args),
-      })),
-    );
-    await this.ask((id) => ({ answer, id, op: "deploy", reruns }));
-  }
-
-  /** Hands the core the network's change, answered once the core took it. */
-  async online(online: boolean): Promise<void> {
-    await this.ask((id) => ({ id, online, op: "online" }));
-  }
-
-  /** Withholds every download from now as `downloads` says, garbling uploads while `garbles`; answered once taken. */
-  async withhold(downloads: Denial, garbles = false): Promise<void> {
-    await this.ask((id) => ({ id, downloads, garbles, op: "withhold" }));
-  }
-
-  /** Stops handing the main thread the socket's frames. */
-  untap(): void {
-    this.probe?.postMessage({ op: "untap" } satisfies Asked);
-  }
-
-  /** The device's network: down fails every dial; `cut` takes it down and ends every socket; `raise` brings it up and sends the dials a hold kept. */
-  readonly network = {
-    cut: (): void => {
-      this.down = true;
-      this.probe?.postMessage({ cut: true, down: true, op: "network" } satisfies Asked);
-    },
-    raise: (): void => {
-      this.down = false;
-      this.held = false;
-      this.probe?.postMessage({ down: false, op: "network" } satisfies Asked);
-    },
-    close: (code: number, reason: string): void => {
-      this.probe?.postMessage({ code, op: "close", reason } satisfies Asked);
-    },
-  };
 
   async close(): Promise<void> {
     try {

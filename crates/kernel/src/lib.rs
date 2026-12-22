@@ -48,12 +48,8 @@ pub use value::Time;
 #[cfg(unix)]
 pub use crate::handlers::{Placed, mapped, place};
 
-#[cfg(feature = "counters")]
-pub use crate::calls::Untaken;
 use crate::calls::{Calls, Tenure};
 use crate::client::Client;
-#[cfg(feature = "counters")]
-pub use crate::fan::Bench as Fan;
 use crate::files::Urls;
 use crate::handlers::Handlers;
 #[cfg(feature = "counters")]
@@ -161,26 +157,8 @@ pub fn meter_predicted() -> Result<Predicted, String> {
 
 /// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/limits/transactions.yaml, Predicted
 #[cfg(feature = "counters")]
-pub fn meter_fielded(rows: usize, size: usize, held: bool) -> Result<[u64; 4], String> {
-    handlers::meter_fielded(rows, size, held).map_err(|error| error.to_string())
-}
-
-/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/limits/transactions.yaml, Predicted
-#[cfg(feature = "counters")]
 pub fn meter_nested(calls: usize, size: usize, context: usize) -> Result<u64, String> {
     handlers::meter_nested(calls, size, context).map_err(|error| error.to_string())
-}
-
-/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/limits/transactions.yaml, Predicted
-#[cfg(feature = "counters")]
-pub fn meter_inserted(rows: usize, size: usize) -> Result<[u64; 4], String> {
-    handlers::meter_inserted(rows, size).map_err(|error| error.to_string())
-}
-
-/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/limits/transactions.yaml, Predicted
-#[cfg(feature = "counters")]
-pub fn meter_bound(ids: usize, step: u64) -> Result<[u64; 3], String> {
-    handlers::meter_bound(ids, step).map_err(|error| error.to_string())
 }
 
 /// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/limits/transactions.yaml, Predicted

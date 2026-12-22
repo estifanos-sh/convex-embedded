@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 
 import { type Json, record, records, text } from "./json.ts";
-import { Table } from "./table.ts";
 import type { Started } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 
@@ -68,7 +67,6 @@ const USAGE = [
 const NEAR = /Many (.+?) in a single function execution \(actual: (\d+), limit: (\d+)\)/;
 const CROSSED = /Too many (.+?) in a single function execution \(limit: (\d+)\)/;
 const round = (value: number): number => Math.round(value * 10) / 10;
-const SETTLE = /_settle:run$/;
 
 /** A function's name: its component's path, when it runs in one, and identifier. */
 const named = (event: Json): string => {
@@ -210,43 +208,6 @@ export class Functions {
     };
   }
 
-  /** The pulls in `window`, `embedded:pull`'s and page reads' (docs/spec/sync/pages.yaml, Transport),
-   * that ran after a settle's commit, the last before them. */
-  settled(window: Window): number {
-    const events = this.within(window);
-    const commits = events
-      .filter(
-        (event) =>
-          event.udfType === "Mutation" &&
-          !event.occInfo &&
-          !event.error &&
-          record(event.usageStats) &&
-          Number(event.usageStats.databaseWriteDocuments ?? 0) > 0,
-      )
-      .map((event) => ({
-        at: Number(event.timestamp),
-        settle: SETTLE.test(text(event.identifier)),
-      }))
-      .sort((a, b) => a.at - b.at);
-    let settled = 0;
-    for (const event of events) {
-      const pulled =
-        event.identifier === "embedded:pull" ||
-        text(event.identifier).startsWith("_embedded/read/");
-      if (!pulled || event.cachedResult === true) continue;
-      const at = Number(event.executionTimestamp);
-      let low = 0;
-      let high = commits.length;
-      while (low < high) {
-        const middle = (low + high) >> 1;
-        if ((commits[middle]?.at ?? Infinity) <= at) low = middle + 1;
-        else high = middle;
-      }
-      if (commits[low - 1]?.settle === true) settled += 1;
-    }
-    return settled;
-  }
-
   /**
    * Each pair of functions that conflicted within `window`, most first. An attempt that lost an
    * optimistic concurrency race carries `occInfo` (the log stream's `occ_info`): `writeSource`,
@@ -272,28 +233,6 @@ export class Functions {
       pair.attempts = Math.max(pair.attempts, Number(occ.retryCount ?? 0) + 1);
     }
     return [...pairs.values()].sort((a, b) => b.count - a.count);
-  }
-
-  /** The `embedded:push` runs within `window`, and those whose last attempt ended in an error or lost its optimistic concurrency race: an attempt Convex retries (`willRetry`) is not a failed push. */
-  pushes(window: Window): { runs: number; failed: number } {
-    const runs = this.within(window).filter((event) => event.identifier === "embedded:push");
-    return {
-      runs: runs.length,
-      failed: runs.filter((event) => !event.willRetry && (event.error || event.occInfo)).length,
-    };
-  }
-
-  /** The documents every run within `window` read and wrote, and the conflicts they met. */
-  spent(window: Window): { documents: number; conflicts: number; exhausted: number } {
-    let documents = 0;
-    for (const stat of this.functions(window).values())
-      documents += stat.count * (stat.databaseReadDocuments + stat.databaseWriteDocuments);
-    const pairs = this.conflicts(window);
-    return {
-      documents,
-      conflicts: pairs.reduce((sum, pair) => sum + pair.count, 0),
-      exhausted: pairs.reduce((sum, pair) => sum + pair.failed, 0),
-    };
   }
 
   /** Each limit a function came near or crossed within `window`, the nearest first. */
@@ -335,78 +274,5 @@ export class Functions {
     if (crossed?.[1] !== undefined)
       peaks.set(crossed[1], [Number(crossed[2]), Number(crossed[2]), ""]);
     return peaks;
-  }
-
-  table(): Table {
-    const rows = this.windows.flatMap((window) =>
-      [...this.functions(window)].map(([name, stat]) => [
-        window.name,
-        name,
-        String(stat.count),
-        String(stat.cached),
-        Table.number(stat.totalMs),
-        stat.p50Ms.toFixed(1),
-        stat.userP50Ms.toFixed(1),
-        stat.databaseReadDocuments.toFixed(0),
-        stat.databaseWriteDocuments.toFixed(0),
-      ]),
-    );
-    return new Table(
-      [
-        "workload",
-        "function",
-        "runs",
-        "cached",
-        "total ms",
-        "p50 ms",
-        "own p50",
-        "reads",
-        "writes",
-      ],
-      rows,
-      "Backend executions over each timed part (cached: of the runs, answered from Convex's " +
-        "query cache; reads and writes: documents per run)",
-      [2, 3, 4, 5, 6, 7, 8],
-    );
-  }
-
-  health(): Table[] {
-    const conflicts = this.windows.flatMap((window) =>
-      this.conflicts(window).map((pair) => [
-        window.name,
-        pair.reader,
-        pair.writer,
-        pair.table,
-        String(pair.count),
-        String(pair.attempts),
-        String(pair.failed),
-      ]),
-    );
-    const limits = this.windows.flatMap((window) =>
-      this.limits(window).map((row) => [
-        window.name,
-        row.function,
-        row.limit,
-        String(row.runs),
-        String(row.crossed),
-        `${Table.number(row.peak)}/${Table.number(row.of)} (${((100 * row.peak) / row.of).toFixed(0)}%)`,
-        row.at,
-      ]),
-    );
-    return [
-      new Table(
-        ["workload", "function", "conflicted with", "table", "count", "attempt", "failed"],
-        conflicts,
-        "Write conflicts over each timed part (attempt: the most a retry reached; failed: " +
-          "mutations that failed after their retries)",
-        [4, 5, 6],
-      ),
-      new Table(
-        ["workload", "function", "limit", "runs near", "crossed", "peak", "at"],
-        limits,
-        "Transaction limits approached over each timed part (runs near: warned)",
-        [3, 4, 5],
-      ),
-    ];
   }
 }

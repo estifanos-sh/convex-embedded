@@ -4,7 +4,6 @@
  * from it alone. A step's choices are fractions, resolved against whatever view it lands on, so
  * deleting steps or devices (the shrinker) leaves every other step meaningful.
  */
-import { EmbeddedInvariantError } from "../../src/lib/error";
 import type { Kind } from "./model";
 
 export type Step =
@@ -73,8 +72,6 @@ export interface History {
   readonly keys?: number;
 }
 
-const KINDS: readonly Kind[] = ["text", "list", "tree", "map", "object"];
-const STALE = [0, 0, 1, 2, 4] as const;
 /** The keys a wide map draws from, past four: 16 and 64 keys of 128 characters, the second past a
  * chunk's bound in one map. */
 const WIDE = [16, 64] as const;
@@ -94,16 +91,6 @@ export class Random {
     z = Math.imul(z ^ (z >>> 13), 0xc2b2ae35) >>> 0;
     return ((z ^ (z >>> 16)) >>> 0) / 0x1_0000_0000;
   }
-
-  below(n: number): number {
-    return Math.floor(this.next() * n);
-  }
-
-  of<T>(items: readonly T[]): T {
-    const item = items[this.below(items.length)];
-    if (item === undefined) throw new EmbeddedInvariantError("Random.of: no items");
-    return item;
-  }
 }
 
 /** What a record's replayed handler writes of its field ({@link Step} `write`'s `run`). */
@@ -120,152 +107,6 @@ export function decodeHandler(run: number | undefined): Handler {
 }
 
 export class Histories {
-  static draw(this: void, seed: number): History {
-    const random = new Random(seed);
-    const kind = random.of(KINDS);
-    const roll = random.next();
-    const size = roll < 0.15 ? 0 : roll < 0.3 ? 5 : roll < 0.55 ? 40 : roll < 0.8 ? 400 : 3000;
-    const devices = 2 + random.below(2);
-    const length = 8 + random.below(23);
-    const steps: Step[] = [];
-    for (let at = 0; at < length; at += 1) {
-      const d = random.below(devices);
-      const pick = random.next();
-      const where = random.next();
-      const stale = random.of(STALE);
-      const roll = random.next();
-      const run = random.next();
-      steps.push(
-        roll < 0.34
-          ? { t: "write", d, pick, at: where, run }
-          : roll < 0.54
-            ? run < 0.2
-              ? { t: "push", d, stale, raced: { pick, at: where } }
-              : run < 0.45
-                ? { t: "push", d, stale, with: (d + 1) % devices }
-                : { t: "push", d, stale }
-            : roll < 0.59
-              ? { t: "refuse", d, pick, at: where }
-              : roll < 0.66
-                ? { t: "hosted", pick, at: where, stale }
-                : roll < 0.71
-                  ? { t: "plain", pick, at: where }
-                  : roll < 0.81
-                    ? { t: "settle" }
-                    : roll < 0.91
-                      ? { t: "sync", d }
-                      : roll < 0.955
-                        ? { t: "offline", d }
-                        : { t: "online", d },
-      );
-    }
-    const unstarted = random.next() < 0.25;
-    const named = random.next() < 0.25;
-    const wide = random.next();
-    const keys = wide < 0.2 ? WIDE[1] : wide < 0.45 ? WIDE[0] : undefined;
-    return {
-      seed,
-      kind,
-      size,
-      devices,
-      steps,
-      unstarted,
-      named,
-      ...(keys === undefined ? {} : { keys }),
-    };
-  }
-
-  /** A history as `replay` takes it: the JSON a shrunk counterexample prints. */
-  static decode(this: void, input: unknown): History | undefined {
-    if (typeof input !== "object" || input === null) return undefined;
-    const field = (key: string): unknown => Reflect.get(input, key);
-    const [seed, kind, size, devices, steps] = ["seed", "kind", "size", "devices", "steps"].map(
-      field,
-    );
-    if (typeof seed !== "number" || typeof size !== "number" || typeof devices !== "number")
-      return undefined;
-    const known = KINDS.find((each) => each === kind);
-    if (known === undefined || !Array.isArray(steps)) return undefined;
-    const decoded: Step[] = [];
-    for (const step of steps) {
-      const t: unknown =
-        typeof step === "object" && step !== null ? Reflect.get(step, "t") : undefined;
-      const number = (key: string): number => {
-        const held: unknown = Reflect.get(step, key);
-        return typeof held === "number" ? held : 0;
-      };
-      const d = number("d");
-      switch (t) {
-        case "write":
-          decoded.push({ t, d, pick: number("pick"), at: number("at"), run: number("run") });
-          break;
-        case "refuse":
-          decoded.push({ t, d, pick: number("pick"), at: number("at") });
-          break;
-        case "push": {
-          const raced: unknown = Reflect.get(step, "raced");
-          const pick: unknown = typeof raced === "object" ? Reflect.get(Object(raced), "pick") : 0;
-          const at: unknown = typeof raced === "object" ? Reflect.get(Object(raced), "at") : 0;
-          const ahead = Reflect.get(step, "ahead") === true ? { ahead: true as const } : {};
-          const other: unknown = Reflect.get(step, "with");
-          const beside = typeof other === "number" ? { with: other } : {};
-          decoded.push(
-            typeof raced === "object" && typeof pick === "number" && typeof at === "number"
-              ? { t, d, stale: number("stale"), raced: { pick, at }, ...ahead, ...beside }
-              : { t, d, stale: number("stale"), ...ahead, ...beside },
-          );
-          break;
-        }
-        case "hosted":
-          decoded.push({
-            t,
-            pick: number("pick"),
-            at: number("at"),
-            stale: number("stale"),
-            ...(typeof Reflect.get(step, "also") === "number" ? { also: number("also") } : {}),
-          });
-          break;
-        case "plain":
-          decoded.push({ t, pick: number("pick"), at: number("at") });
-          break;
-        case "settle":
-          decoded.push({ t });
-          break;
-        case "sync":
-        case "offline":
-        case "online":
-          decoded.push({ t, d });
-          break;
-        default:
-          return undefined;
-      }
-    }
-    return {
-      seed,
-      kind: known,
-      size,
-      devices,
-      steps: decoded,
-      unstarted: field("unstarted") === true,
-      named: field("named") === true,
-      ...(typeof field("keys") === "number" ? { keys: Number(field("keys")) } : {}),
-    };
-  }
-
-  /** `history` without device `gone`, each later device's steps renumbered down. */
-  static without(this: void, history: History, gone: number): History {
-    const steps = history.steps.flatMap((step): Step[] => {
-      if (!("d" in step)) return [step];
-      if (step.d === gone) return [];
-      const d = step.d > gone ? step.d - 1 : step.d;
-      if (step.t !== "push" || step.with === undefined) return [{ ...step, d }];
-      const { with: other, ...alone } = step;
-      if (other === gone) return [{ ...alone, d }];
-      return [{ ...alone, d, with: other > gone ? other - 1 : other }];
-    });
-    return { ...history, devices: history.devices - 1, steps };
-  }
-
   static line(this: void, step: Step): string {
     const f = (n: number): string => n.toFixed(3);
     switch (step.t) {

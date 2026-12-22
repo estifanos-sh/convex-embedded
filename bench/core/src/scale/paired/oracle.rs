@@ -4641,16 +4641,7 @@ impl Rooms {
                     self.call(
                         at,
                         "blocks:insert",
-                        &object(&[
-                            ("space", self.place(page)),
-                            ("page", id),
-                            ("parent", Value::Null),
-                            ("after", Value::Null),
-                            ("key", Value::String(key.clone())),
-                            ("type", Value::String("paragraph".to_owned())),
-                            ("props", object(&[])),
-                            ("text", Value::String(String::new())),
-                        ]),
+                        &self.paragraph(page, id, &key, String::new()),
                         self.trashed(page),
                         Then::Forged { key, held: false },
                     )?;
@@ -4664,16 +4655,7 @@ impl Rooms {
                 self.call(
                     at,
                     "blocks:insert",
-                    &object(&[
-                        ("space", self.place(page)),
-                        ("page", id),
-                        ("parent", Value::Null),
-                        ("after", Value::Null),
-                        ("key", Value::String(key.clone())),
-                        ("type", Value::String("paragraph".to_owned())),
-                        ("props", object(&[])),
-                        ("text", Value::String(String::new())),
-                    ]),
+                    &self.paragraph(page, id, &key, String::new()),
                     self.trashed(page),
                     if miswritten {
                         Then::Forged { key, held: true }
@@ -4734,16 +4716,7 @@ impl Rooms {
                     self.call(
                         at,
                         "blocks:insert",
-                        &object(&[
-                            ("space", self.place(page)),
-                            ("page", id),
-                            ("parent", Value::Null),
-                            ("after", Value::Null),
-                            ("key", Value::String(key.clone())),
-                            ("type", Value::String("paragraph".to_owned())),
-                            ("props", object(&[])),
-                            ("text", Value::String(String::new())),
-                        ]),
+                        &self.paragraph(page, id, &key, String::new()),
                         self.trashed(page),
                         Then::Block {
                             page,
@@ -4831,16 +4804,7 @@ impl Rooms {
                     self.call(
                         at,
                         "blocks:insert",
-                        &object(&[
-                            ("space", self.place(page)),
-                            ("page", id.clone()),
-                            ("parent", Value::Null),
-                            ("after", Value::Null),
-                            ("key", Value::String(key.clone())),
-                            ("type", Value::String("paragraph".to_owned())),
-                            ("props", object(&[])),
-                            ("text", Value::String(format!("line {line}"))),
-                        ]),
+                        &self.paragraph(page, id.clone(), &key, format!("line {line}")),
                         self.trashed(page),
                         Then::Block {
                             page,
@@ -8343,6 +8307,20 @@ impl Rooms {
             .flatten()
             .filter_map(|name| name.as_str().map(str::to_owned))
             .find(|name| pages.iter().any(|row| row["_id"].as_str() == Some(name)))
+    }
+
+    /// `blocks:insert`'s arguments for a top-level paragraph of `page` (named `id`) under `key`.
+    fn paragraph(&self, page: usize, id: Value, key: &str, text: String) -> Value {
+        object(&[
+            ("space", self.place(page)),
+            ("page", id),
+            ("parent", Value::Null),
+            ("after", Value::Null),
+            ("key", Value::String(key.to_owned())),
+            ("type", Value::String("paragraph".to_owned())),
+            ("props", object(&[])),
+            ("text", Value::String(text)),
+        ])
     }
 
     /// The space page `page` is in.

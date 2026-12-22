@@ -54,11 +54,8 @@ mod bounded;
 mod device;
 pub(crate) mod edited;
 mod exhausted;
-mod fielded;
 mod heavy;
-mod held;
 mod host;
-mod inserted;
 mod keysload;
 mod keystrokes;
 mod landed;
@@ -110,51 +107,6 @@ impl Listed {
             .zip(text(row, "owner"))
             .map(|(growth, owner)| Some(Self { growth, owner }))
             .ok_or_else(|| format!("bench/oracle/reds.json: {item} {gate} lacks growth or owner"))
-    }
-}
-
-/// docs/spec/queries/watches.yaml, Urls: the core's lease accounting over seeded random histories
-/// of subscribers and publications, at `n` and `10n` cases.
-fn urls() -> Result<Vec<String>, String> {
-    let (n, m) = (100, 1_000);
-    let (differ, idle, revoked) = kernel::Fan::urls(n);
-    let (differ_m, idle_m, revoked_m) = kernel::Fan::urls(m);
-    let held = differ == 0 && differ_m == 0;
-    let quiet = idle == 0 && idle_m == 0;
-    let shown = revoked == 0 && revoked_m == 0;
-    let lines = vec![
-        gate(
-            "S2",
-            "fan URLs",
-            "random subscriber histories whose held URLs differ from those their answers name",
-            (u64::from(n), u64::from(m)),
-            (differ, differ_m),
-            "= 0",
-            held,
-        ),
-        gate(
-            "S2",
-            "fan URL leases, no file changed",
-            "leases an edit naming no file moved",
-            (u64::from(n), u64::from(m)),
-            (idle, idle_m),
-            "= 0",
-            quiet,
-        ),
-        gate(
-            "S2",
-            "fan URLs given up while shown",
-            "URLs given up while a subscriber whose edits did not land shows an answer naming them",
-            (u64::from(n), u64::from(m)),
-            (revoked, revoked_m),
-            "= 0",
-            shown,
-        ),
-    ];
-    if held && quiet && shown {
-        Ok(lines)
-    } else {
-        Err(lines.join("\n"))
     }
 }
 
@@ -218,38 +170,11 @@ fn rejoins() -> ExitCode {
     }
 }
 
-/// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked: a reset carries
-/// the call an open reloaded ahead of the `n` and `10n` calls made since.
-fn reloaded() -> ExitCode {
-    let (n, m) = (1, 10);
-    let ahead = |count: u32| kernel::Untaken::new(count).reloaded();
-    let (small, large) = (ahead(n), ahead(m));
-    println!(
-        "{}",
-        gate(
-            "S5",
-            "reloaded carried first",
-            "a reset carries the reloaded call ahead of the calls made since",
-            (u64::from(n), u64::from(m)),
-            (u64::from(small), u64::from(large)),
-            "= 1",
-            small && large,
-        )
-    );
-    if small && large {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
-}
-
 pub(crate) fn run(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         Some("sealer") => lines(sealer::run()),
         Some("layouts") => sealer::layouts::run(&args[1..]),
-        Some("urls") => lines(urls()),
         Some("rejoins") => rejoins(),
-        Some("reloaded") => reloaded(),
         Some("auth") => auth::auth(&args[1..]),
         Some("sign") => sign::run(&args[1..]),
         Some("keystrokes") => keystrokes::run(&args[1..]),
@@ -280,15 +205,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("searched") => searched::run(&args[1..]),
         Some("sized") => sized::run(&args[1..]),
         Some("watched") => watched::run(&args[1..]),
-        Some("fielded") => fielded::run(),
-        Some("held") => held::run(),
-        Some("inserted") => inserted::run(),
         Some("withheld") => withheld::run(&args[1..]),
         Some("tick") => tick::run(),
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | layouts | urls | rejoins | reloaded | auth | sign | keystrokes | bounded | exhausted | spaced | created | followed | oracle | answers | pushed | queried | answered | searched | watched | withheld | fielded | held | inserted | tick | host"
+                "usage: bench-core scale sealer | layouts | rejoins | auth | sign | keystrokes | bounded | inserts | exhausted | spaced | created | followed | oracle | answers | left | parked | keyed | lost | stored | laid | closed | dormant | reopened | audiences | looked | recovered | restored | pushed | queried | answered | searched | sized | watched | withheld | tick | host"
             );
             ExitCode::FAILURE
         }

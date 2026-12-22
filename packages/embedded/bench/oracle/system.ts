@@ -326,10 +326,6 @@ export class System {
     };
   }
 
-  get lines(): readonly string[] {
-    return this.#log ?? [];
-  }
-
   #say(line: string): void {
     this.#log?.push(`  [${this.#step}] ${line}`);
   }
