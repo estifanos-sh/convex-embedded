@@ -61,6 +61,7 @@
  * named, read, components, invalidated, diverged, error}}, "handed": {seat: {kind: bytes}}}`, `diverged` the runs that
  * answered it, `handed` the bytes of the values each seated session was handed);
  * `{"rows": table}` the documents the table holds (`{"frames": [], "rows": [doc]}`);
+ * `{"relays": text}` the deployment's `CONVEX_EMBEDDED_RELAYS` from then on (`{"frames": []}`);
  * `{"written": true}` the bytes every
  * committed mutation wrote so far, by table (`{"frames": [], "written": {table: bytes}}`);
  * `{"documents": table}` how many documents the table holds (`{"frames": [], "documents": n}`); a held
@@ -1044,10 +1045,10 @@ class Socket {
   static #failed(args: unknown, path: string | undefined): boolean {
     const request: unknown = Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request");
     const record: unknown = Reflect.get(Object(request), "record");
+    if (path === undefined) return false;
+    if (record === undefined) return Reflect.get(Object(request), "kind") === path;
     return (
-      path !== undefined &&
-      Reflect.get(Object(record), "n") === path &&
-      Reflect.get(Object(record), "x") === undefined
+      Reflect.get(Object(record), "n") === path && Reflect.get(Object(record), "x") === undefined
     );
   }
 
@@ -1442,6 +1443,13 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "written") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], written: socket.written })}\n`);
+    continue;
+  }
+  // docs/spec/sync/peers.yaml, Members: the deployment's relays moved, read at its next answer.
+  const relays: unknown = Reflect.get(Object(asked), "relays");
+  if (typeof relays === "string") {
+    process.env.CONVEX_EMBEDDED_RELAYS = relays;
+    process.stdout.write(`${JSON.stringify({ frames: [] })}\n`);
     continue;
   }
   const listed: unknown = Reflect.get(Object(asked), "rows");

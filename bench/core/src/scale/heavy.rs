@@ -474,7 +474,14 @@ impl Socket {
         )
     }
 
-    /// Fails every later record of mutation `path` untyped, or none once `path` is absent.
+    /// docs/spec/sync/peers.yaml, Members
+    pub(super) fn relay(&mut self, relays: &str) -> Result<(), String> {
+        self.exchange(&serde_json::json!({ "relays": relays }).to_string())
+            .map(drop)
+    }
+
+    /// Fails every later record of mutation `path`, or push of request kind `path` that carries no
+    /// record, untyped, or none once `path` is absent.
     pub(super) fn fail(&mut self, path: Option<&str>) -> Result<(), String> {
         self.exchange(&serde_json::json!({ "fail": path }).to_string())
             .map(drop)

@@ -8,11 +8,18 @@
 //! they read, every kind summed, grow at most linearly as her devices grow tenfold: the open tells
 //! each other device of one new member, which costs that device what changed, not every member
 //! again (sync/peers.yaml, Members; principles.Cost). Reported: each kind's runs and reads.
+//!
+//! Retired: `replicas:retire` deletes the newest device's row, the highest change her directory
+//! held, and its tombstone takes a change past it, so a device that read through it reads the
+//! tombstone (Members).
+//! Rehomed: a device's first row is refused, its refusal arriving after an answer that names the
+//! deployment's moved relay; the device writes its row at that relay (sync/remote.yaml, Listed).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use bench_trace::gate;
 use binding::{CallKind, CoreInput};
 
 use super::{Driven, Peer, Socket, World, paginated, request, token};
@@ -20,15 +27,8 @@ use super::{Driven, Peer, Socket, World, paginated, request, token};
 const DEVICES: u64 = 5;
 const SPACES: u32 = 41;
 
-/// Each subscription kind's runs and documents read over the last of `devices` of Alice's devices
-/// opening after her first.
-fn opened(
-    pack: &str,
-    program: &str,
-    dir: &Path,
-    devices: u64,
-) -> Result<BTreeMap<String, (u64, u64)>, String> {
-    let mut world = World {
+fn world(program: &str) -> Result<World, String> {
+    Ok(World {
         socket: Socket::serving(program, "notes", 0)?,
         peers: Vec::new(),
         links: BTreeMap::new(),
@@ -41,32 +41,48 @@ fn opened(
         keyed: (0, 0),
         sent: BTreeMap::new(),
         late: None,
-    };
+    })
+}
+
+/// Alice's device `at` signs in and, once it settles, holds her space list.
+fn join(world: &mut World, pack: &str, dir: &Path, at: u64) -> Result<(), String> {
+    let session = u32::try_from(2 * at + 1).map_err(|error| error.to_string())?;
+    let mut peer = Peer::new(
+        "alice",
+        session,
+        Driven::apart(pack, &dir.join(format!("device-{at}")))?,
+    );
+    peer.token = token("alice");
+    peer.boot()?;
+    let provider = peer.provider;
+    world.peers.push(peer);
+    world.settle()?;
+    let last = world.peers.last_mut().ok_or("no such device")?;
+    last.driven.drive(vec![CoreInput::Watch {
+        watch: SPACES,
+        provider,
+        request: request(CallKind::Query, "spaces:list", &paginated(&[])),
+        hosted: true,
+    }])?;
+    world.settle()
+}
+
+/// Each subscription kind's runs and documents read over the last of `devices` of Alice's devices
+/// opening after her first.
+fn opened(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    devices: u64,
+) -> Result<BTreeMap<String, (u64, u64)>, String> {
+    let mut world = world(program)?;
     let dir = dir.join(format!("devices-{devices}"));
     let mut before = BTreeMap::new();
     for at in 0..=devices {
         if at == devices {
             before = counted(&mut world.socket)?;
         }
-        let session = u32::try_from(2 * at + 1).map_err(|error| error.to_string())?;
-        let mut peer = Peer::new(
-            "alice",
-            session,
-            Driven::apart(pack, &dir.join(format!("device-{at}")))?,
-        );
-        peer.token = token("alice");
-        peer.boot()?;
-        let provider = peer.provider;
-        world.peers.push(peer);
-        world.settle()?;
-        let last = world.peers.last_mut().ok_or("no such device")?;
-        last.driven.drive(vec![CoreInput::Watch {
-            watch: SPACES,
-            provider,
-            request: request(CallKind::Query, "spaces:list", &paginated(&[])),
-            hosted: true,
-        }])?;
-        world.settle()?;
+        join(&mut world, pack, &dir, at)?;
     }
     Ok(counted(&mut world.socket)?
         .into_iter()
@@ -75,6 +91,67 @@ fn opened(
             (kind, (runs - was, read - had))
         })
         .collect())
+}
+
+/// Whether the tombstone `replicas:retire` leaves of Alice's newest device takes a change past
+/// the one its row held, the highest of her directory, so every device past that change reads it
+/// (docs/spec/sync/peers.yaml, Members).
+fn retired(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let mut world = world(program)?;
+    let dir = dir.join("retired");
+    for at in 0..=DEVICES {
+        join(&mut world, pack, &dir, at)?;
+    }
+    let newest = world
+        .socket
+        .pushes()?
+        .iter()
+        .rev()
+        .find(|push| push["components"]["directory:write"].as_u64() > Some(0))
+        .and_then(|push| push["replica"].as_str().map(str::to_owned))
+        .ok_or("no directory row was written")?;
+    let held: BTreeMap<String, serde_json::Value> = world
+        .socket
+        .rows("directory")?
+        .into_iter()
+        .filter_map(|row| Some((row["key"].as_str()?.to_owned(), row["changed"].clone())))
+        .collect();
+    world
+        .socket
+        .write("replicas:retire", &serde_json::json!({ "replica": newest }))?;
+    world.settle()?;
+    let gone = world.socket.rows("directoryGone")?;
+    let [tombstone] = gone.as_slice() else {
+        return Err(format!("{} tombstones", gone.len()));
+    };
+    let was = tombstone["key"].as_str().and_then(|key| held.get(key));
+    Ok(was.is_some_and(|was| *was != tombstone["changed"]))
+}
+
+/// Whether Alice's device lists itself at the deployment's moved relay once the refusal of its row
+/// at the first one arrives after an answer naming the second (docs/spec/sync/remote.yaml,
+/// Listed).
+fn rehomed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    const MOVED: &str = "https://moved.oracle.test/";
+    let mut world = world(program)?;
+    let dir = dir.join("rehomed");
+    join(&mut world, pack, &dir, 0)?;
+    world.socket.fail(Some("directory"))?;
+    world.late = Some((1, "directory", Vec::new()));
+    join(&mut world, pack, &dir, 1)?;
+    world.socket.fail(None)?;
+    world.socket.relay(MOVED)?;
+    join(&mut world, pack, &dir, 2)?;
+    let (_, _, kept) = world.late.take().ok_or("no late answers")?;
+    world
+        .peers
+        .get_mut(1)
+        .ok_or("no such device")?
+        .driven
+        .drive(kept)?;
+    world.settle()?;
+    let rows = world.socket.rows("directory")?;
+    Ok(rows.len() == 3 && rows.iter().all(|row| row["relay"] == MOVED))
 }
 
 fn counted(socket: &mut Socket) -> Result<BTreeMap<String, (u64, u64)>, String> {
@@ -97,6 +174,13 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness/devices"),
         PathBuf::from,
     );
+    let planted = match (retired(pack, program, &dir), rehomed(pack, program, &dir)) {
+        (Ok(retired), Ok(rehomed)) => (retired, rehomed),
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("devices: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let (small, large) = match (
         opened(pack, program, &dir, DEVICES),
         opened(pack, program, &dir, 10 * DEVICES),
@@ -135,7 +219,26 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         total(&small, |(_, read)| *read),
         total(&large, |(_, read)| *read),
     );
-    if runs && read {
+    let retired = gate(
+        "P5",
+        "devices: a retired device's tombstone takes a change past its row's, the newest",
+        "tombstones past the row",
+        (1, 1),
+        (u64::from(planted.0), 1),
+        "= 1",
+        planted.0,
+    );
+    let rehomed = gate(
+        "P5",
+        "devices: a row refused at the old home relay is written at the home relay an answer moved it to",
+        "rows at the moved relay",
+        (1, 1),
+        (u64::from(planted.1), 1),
+        "= 1",
+        planted.1,
+    );
+    println!("{retired}\n{rehomed}");
+    if runs && read && planted.0 && planted.1 {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
