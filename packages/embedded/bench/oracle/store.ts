@@ -5,6 +5,7 @@
  * {@link Rows}, persistent, so a commit costs the documents it wrote and a version shares the rest.
  */
 import { Value } from "../../src/client/value";
+import { Answer } from "../../src/lib/answer";
 import { commitTsPlaceholder } from "../../src/lib/commit";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
@@ -444,6 +445,8 @@ class Scan implements AsyncIterable<Doc> {
       options.endCursor === undefined || options.endCursor === null
         ? undefined
         : Scan.decode(options.endCursor);
+    // convex-backend `async_syscall.rs`, `query_page`
+    Answer.check(options);
     if (start === undefined || (options.endCursor && !end))
       throw new EmbeddedInvariantError("oracle store: a cursor this store did not write");
     // docs/spec/queries/pagination.yaml, Single: Convex's journal refuses a query's second page.
