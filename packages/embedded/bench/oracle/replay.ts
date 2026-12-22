@@ -1479,9 +1479,8 @@ export class Replay {
           const open = async (sibling: boolean) => {
             const answer = Registry.value(
               await this.#registry.query(`${Transport.READS}/notes:skimmed`, {
-                paginationOpts: { numItems: 1, cursor: null },
-                sibling,
                 [Transport.READ]: { kind: "open" },
+                [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, sibling },
               }),
             );
             const [page] = valueItems(valueField(answer, "pages"));
