@@ -53,10 +53,12 @@ Watch:
     every device holding the same read, and never grows with what a device holds that the change did
     not touch, beside the one crossing a read makes (Reduced): a page's rerun is its query's own run
     in the read's transaction. That crossing is the price of the secret staying in the component,
-    paid once a call: measured on Convex's local backend (`precompiled-2026-12-17-eff3605`) with 5
-    devices, it adds about 6 ms to an edit shown on every peer device (p50 207 to 212 ms) and about
-    3 ms to a remote change (p50 114 to 117 ms), and with 50 devices rerunning one change it makes
-    each rerun 1.4 to 1.5 times plain Convex's of the same query. So a page's watch
+    paid once a call: on Convex's local backend (`precompiled-2026-12-17-eff3605`) with 5 devices,
+    a read making it twice instead of once shows an edit on every peer device about 6 ms later (p50
+    207 to 212 ms) and a remote change about 3 ms later (p50 114 to 117 ms), the estimated cost of
+    one crossing; with 50 devices rerunning one change, the whole Embedded rerun's median execution
+    is 1.49 times plain Convex's of the same query (269.8 against 181.6 ms), the crossing a part of
+    it. So a page's watch
     is its open (its query's read, kind `open`, Transport), whose arguments are its query's own and
     name nothing of the device: no answer changes them, so a device subscribes a page once, with
     its open, and Convex runs it again only when a document or range its run read changes, never
