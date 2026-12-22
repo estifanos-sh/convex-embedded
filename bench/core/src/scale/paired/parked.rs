@@ -13,7 +13,10 @@
 //! calls `vaults:repay` as a provider whose sign-in never answered, so the call waits for its
 //! admission in no account whose keys his device holds, its store holds a stand-in of the pay
 //! (docs/spec/fields/sealed.yaml, Unkeyed, Laid; docs/spec/storage/outbox.md, Parked;
-//! docs/spec/runtime/kernel.yaml, Gated).
+//! docs/spec/runtime/kernel.yaml, Gated). Where his admitted call of `vaults:repay` waits on his
+//! keys and Carol's token replaces his provider's before he relaunches, the call runs as no one
+//! but Bob: it waits while Carol stands and runs once his own token stands again
+//! (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -63,6 +66,16 @@ impl Close {
             Self::Gated => "gated",
         }
     }
+}
+
+/// What [`replaced`] found of Bob's waiting pay.
+#[derive(Default)]
+struct Replaced {
+    /// The pays pushed, and the call revisions of `vaults:repay` kept, while Carol's token stood
+    /// on his provider.
+    foreign: usize,
+    /// The pays pushed once his own token stood on it again.
+    returned: usize,
 }
 
 /// What Bob's device pushed, and what it kept of the secret.
@@ -208,6 +221,75 @@ fn closed(world: &mut World, close: Close, action: u32) -> Result<(bool, usize),
     Ok((answered, plain))
 }
 
+/// Bob's `vaults:repay` made as his admitted provider while it waits on his keys, which the
+/// deployment answers late: the provider's source is installed again with Carol's token, which his
+/// host answers before the deployment hears anything, his device relaunches while the pay waits
+/// and the world quiets, and then his own token is installed again. What ran as Carol, the call
+/// revisions her partition keeps and the pays pushed while she stood, and the pays pushed once Bob
+/// was back (docs/spec/runtime/kernel.yaml, Gated).
+fn replaced(world: &mut World, args: &Value) -> Result<Replaced, String> {
+    world.late = Some((1, "query", Vec::new()));
+    while world.serve(1)? {}
+    world.late = None;
+    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    let provider = peer.provider;
+    let call = peer.driven.next_call();
+    peer.driven.drive(vec![CoreInput::Call {
+        call,
+        request: CallRequest {
+            stand: Stand::Provider { provider },
+            ..request(CallKind::Mutation, REPAID, args)
+        },
+    }])?;
+    let resource = |world: &mut World, account: &str| -> Result<(), String> {
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        peer.token = token(account);
+        let auth = peer.driven.next_call();
+        peer.driven.drive(vec![CoreInput::Auth {
+            call: auth,
+            provider,
+            source: true,
+            fresh: true,
+        }])
+    };
+    resource(world, "carol")?;
+    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    let heard = peer
+        .driven
+        .heard
+        .as_mut()
+        .map_or_else(Vec::new, std::mem::take);
+    let mut answers = Vec::new();
+    for effect in heard {
+        match effect {
+            binding::CoreEffect::Auth { op, provider, .. } => {
+                answers.push(peer.answer(op, provider, None));
+            }
+            effect => peer.driven.heard.get_or_insert_default().push(effect),
+        }
+    }
+    peer.driven.drive(answers)?;
+    world.restart_between(1, true, &|_| Ok(()))?;
+    world.settle()?;
+    let (_, carol) = pushes(world);
+    let called = world.call(1, CallKind::Query, "vaults:called", &object(&[]))?;
+    let revisions = called
+        .get("page")
+        .and_then(Value::as_array)
+        .map_or(0, |page| {
+            page.iter()
+                .filter(|revision| revision.get("path").and_then(Value::as_str) == Some(REPAID))
+                .count()
+        });
+    world.socket.heard = Some(Vec::new());
+    resource(world, "bob")?;
+    world.settle()?;
+    Ok(Replaced {
+        foreign: carol.len() + revisions,
+        returned: pushes(world).1.len(),
+    })
+}
+
 /// Bob's `salary` of the pay, as the calls `owner` writes it.
 pub(super) fn pay() -> Value {
     object(&[("owner", text("bob")), ("salary", Value::Float64(SALARY))])
@@ -290,6 +372,66 @@ pub(super) fn booted(pack: &str, program: &str, dir: &Path) -> Result<World, Str
     Ok(world)
 }
 
+/// Bob's sealed vault and its secret, made and settled, his network dropped and back since, so his
+/// keys answer again only once the deployment does: the vault and the secret.
+fn seated(world: &mut World) -> Result<(Value, Value), String> {
+    let created = world.call(
+        1,
+        CallKind::Mutation,
+        "vaults:create",
+        &object(&[
+            ("run", text(RUN)),
+            (
+                "pay",
+                object(&[("owner", text("bob")), ("salary", Value::Float64(1.0))]),
+            ),
+        ]),
+    )?;
+    let field = |name: &str| {
+        created
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("vaults:create answered no {name}"))
+    };
+    let seated = (field("vault")?, field("secret")?);
+    world.settle()?;
+    world.socket.heard = Some(Vec::new());
+    world.peers.get_mut(1).ok_or("no bob")?.driven.drive(vec![
+        CoreInput::Network { online: false },
+        CoreInput::Network { online: true },
+    ])?;
+    Ok(seated)
+}
+
+/// The run of [`replaced`] in a world of its own at `dir`, which it removes after; a run that
+/// failed counts as one that ran as Carol.
+fn swapped(pack: &str, program: &str, dir: &Path) -> Replaced {
+    let ran = (|| -> Result<Replaced, String> {
+        let mut world = booted(pack, program, dir)?;
+        let ran = seated(&mut world).and_then(|(vault, secret)| {
+            replaced(
+                &mut world,
+                &object(&[
+                    ("secret", secret),
+                    ("vault", vault),
+                    ("run", text(RUN)),
+                    ("pay", pay()),
+                ]),
+            )
+        });
+        world.socket.close();
+        ran
+    })();
+    std::fs::remove_dir_all(dir).ok();
+    ran.unwrap_or_else(|error| {
+        eprintln!("parked: {error}");
+        Replaced {
+            foreign: usize::MAX,
+            returned: 0,
+        }
+    })
+}
+
 fn measured(pack: &str, program: &str, dir: &Path, close: Close) -> Result<Pushed, String> {
     let mut world = booted(pack, program, dir)?;
     let ran = (|| -> Result<Pushed, String> {
@@ -301,31 +443,7 @@ fn measured(pack: &str, program: &str, dir: &Path, close: Close) -> Result<Pushe
                 &object(&[("run", text(RUN))]),
             )?;
         }
-        let created = world.call(
-            1,
-            CallKind::Mutation,
-            "vaults:create",
-            &object(&[
-                ("run", text(RUN)),
-                (
-                    "pay",
-                    object(&[("owner", text("bob")), ("salary", Value::Float64(1.0))]),
-                ),
-            ]),
-        )?;
-        let field = |name: &str| {
-            created
-                .get(name)
-                .cloned()
-                .ok_or_else(|| format!("vaults:create answered no {name}"))
-        };
-        let (vault, secret) = (field("vault")?, field("secret")?);
-        world.settle()?;
-        world.socket.heard = Some(Vec::new());
-        world.peers.get_mut(1).ok_or("no bob")?.driven.drive(vec![
-            CoreInput::Network { online: false },
-            CoreInput::Network { online: true },
-        ])?;
+        let (vault, secret) = seated(&mut world)?;
         if close == Close::Gated {
             let args = object(&[
                 ("secret", secret),
@@ -386,6 +504,63 @@ fn measured(pack: &str, program: &str, dir: &Path, close: Close) -> Result<Pushe
     ran
 }
 
+/// Each gate of the row: its name, its count and its bound.
+fn passes(
+    [kept, crashed, refused, corrupted, unsynced, closed, gated]: [&Pushed; 7],
+    replaced: &Replaced,
+) -> [(&'static str, u64, u64); 8] {
+    let overtaken = |pushed: &Pushed| {
+        let waited = pushed.order.iter().position(|function| function == REPAID);
+        let later = pushed
+            .order
+            .iter()
+            .position(|function| function == "spreads:seed");
+        waited.is_none_or(|waited| later.is_some_and(|later| later < waited))
+    };
+    [
+        (
+            "an action's waiting write pushed after a write its device called later",
+            u64::from(overtaken(kept)) + u64::from(overtaken(crashed)),
+            0,
+        ),
+        (
+            "an action's waiting write pushed after its device crashed",
+            crashed.ids.len() as u64,
+            1,
+        ),
+        (
+            "pushes of an action's waiting write, its device relaunched after",
+            kept.ids.len() as u64,
+            1,
+        ),
+        (
+            "rejected revisions of a waiting write refused after its action ended",
+            refused.rejected.len() as u64,
+            1,
+        ),
+        (
+            "waiting writes whose closed store held a sealed argument as plaintext",
+            (closed.plain + gated.plain) as u64,
+            0,
+        ),
+        (
+            "admitted waiting writes run as the account whose token replaced their provider's",
+            replaced.foreign as u64,
+            0,
+        ),
+        (
+            "admitted waiting writes pushed once their account's token stood again",
+            replaced.returned as u64,
+            1,
+        ),
+        (
+            "actions waiting on a write unanswered once a reopen quieted",
+            u64::from(!corrupted.answered) + u64::from(!unsynced.answered),
+            0,
+        ),
+    ]
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale parked <pack> <socket> [dir]");
@@ -419,51 +594,18 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             }
         })
     });
+    let replaced = swapped(pack, program, &dir.join("replaced"));
     let shown = |pushed: &Pushed| serde_json::json!({ "order": pushed.order, "ids": pushed.ids, "rejected": pushed.rejected, "answered": pushed.answered, "plain": pushed.plain });
     println!(
         "parked {}",
-        serde_json::json!({ "kept": shown(&kept), "crashed": shown(&crashed), "refused": shown(&refused), "corrupted": shown(&corrupted), "unsynced": shown(&unsynced), "closed": shown(&closed), "gated": shown(&gated) })
+        serde_json::json!({ "kept": shown(&kept), "crashed": shown(&crashed), "refused": shown(&refused), "corrupted": shown(&corrupted), "unsynced": shown(&unsynced), "closed": shown(&closed), "gated": shown(&gated), "replaced": { "foreign": replaced.foreign, "returned": replaced.returned } })
     );
-    let overtaken = |pushed: &Pushed| {
-        let waited = pushed.order.iter().position(|function| function == REPAID);
-        let later = pushed
-            .order
-            .iter()
-            .position(|function| function == "spreads:seed");
-        waited.is_none_or(|waited| later.is_some_and(|later| later < waited))
-    };
-    let passes = [
-        (
-            "an action's waiting write pushed after a write its device called later",
-            u64::from(overtaken(&kept)) + u64::from(overtaken(&crashed)),
-            0,
-        ),
-        (
-            "an action's waiting write pushed after its device crashed",
-            crashed.ids.len() as u64,
-            1,
-        ),
-        (
-            "pushes of an action's waiting write, its device relaunched after",
-            kept.ids.len() as u64,
-            1,
-        ),
-        (
-            "rejected revisions of a waiting write refused after its action ended",
-            refused.rejected.len() as u64,
-            1,
-        ),
-        (
-            "waiting writes whose closed store held a sealed argument as plaintext",
-            (closed.plain + gated.plain) as u64,
-            0,
-        ),
-        (
-            "actions waiting on a write unanswered once a reopen quieted",
-            u64::from(!corrupted.answered) + u64::from(!unsynced.answered),
-            0,
-        ),
-    ]
+    let passes = passes(
+        [
+            &kept, &crashed, &refused, &corrupted, &unsynced, &closed, &gated,
+        ],
+        &replaced,
+    )
     .map(|(name, count, bound)| {
         let pass = count == bound;
         println!(
