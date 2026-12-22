@@ -7,9 +7,12 @@
 //! The device's live heap after the scroll, less what it held before it, less the answers the
 //! harness keeps as a host does and less what the store's block cache grew by, which its budget
 //! bounds whatever the rows (docs/spec/storage/lsm.yaml, Bounded) and which is reported apart, is
-//! divided by the rows the lists hold. One watch of `spaces:get`, which returns no page row,
-//! answered and closed before the scroll warms the device (the pack's install among what it
-//! leaves); its bytes are reported apart too. Plain Convex's client keeps each loaded page's answer
+//! divided by the rows the lists hold. It is read once a hide folded the live log, which a scroll
+//! alone never asks and whose backlog bounds it whatever the rows (Woken, Bounded): the bytes that
+//! log's memtables held are a row of their own, within that backlog. One watch of `spaces:get`, which
+//! returns no page row, answered and closed before the scroll warms the device (the pack's install
+//! among what it leaves), as does a first hide, whose fold leaves the store's one write buffer; its
+//! bytes are reported apart too. Plain Convex's client keeps each loaded page's answer
 //! and nothing else, so its cost of a held row is that page's answer bytes divided by its rows. Two
 //! rows (Principle 7, a live value keeps one representation): a held row costs no more at `10n`
 //! than twice what it costs at `n`, and no more than `PLAIN` times what plain's client keeps for
@@ -48,6 +51,8 @@ const LISTS: [&str; 2] = ["pages:list", "pages:edits"];
 const WATCHES: u32 = 1000;
 /// What a held row may cost the device beyond what plain Convex's client keeps for it.
 const PLAIN: u64 = 2;
+/// The live log's backlog, past which a commit folds it (docs/spec/storage/lsm.yaml, Bounded).
+const BACKLOG: u64 = 4 * 1024 * 1024;
 const SCANS: u32 = 1_000;
 const FIELDS: u32 = 100;
 /// The watches of the asked row, and the first of them.
@@ -65,7 +70,10 @@ struct Held {
     /// The bytes the store's block cache grew by, bounded by its budget whatever the rows
     /// (docs/spec/storage/lsm.yaml, Bounded), kept out of `live`.
     cached: u64,
-    /// The bytes the warm-up's watch, answered and closed before the scroll, left.
+    /// The bytes the live log's memtables held before the hide that folded them, bounded by its
+    /// backlog whatever the rows (docs/spec/storage/lsm.yaml, Bounded), kept out of `live`.
+    logged: u64,
+    /// The bytes the warm-up's watch and hide, before the scroll, left.
     warmed: u64,
     answers: u64,
     rows: u64,
@@ -87,8 +95,36 @@ fn cached(world: &World) -> u64 {
         .map_or(0, |peer| peer.driven.core.store_memory()[1])
 }
 
+/// The bytes the live log's memtables hold.
+fn logged(world: &World) -> u64 {
+    world
+        .peers
+        .first()
+        .map_or(0, |peer| peer.driven.core.store_memory()[0])
+}
+
+/// The app hidden, which folds its live log, and shown again: the bytes the log's memtables held
+/// (docs/spec/storage/lsm.yaml, Woken).
+fn folded(world: &mut World) -> Result<u64, String> {
+    let held = logged(world);
+    for visible in [false, true] {
+        let peer = world.peers.first_mut().ok_or("no device")?;
+        let edge = peer.shown(visible);
+        peer.driven.drive(edge)?;
+        world.settle()?;
+    }
+    let left = logged(world);
+    if left > held / 10 {
+        return Err(format!(
+            "a hide left {left} of the {held} bytes the live log held"
+        ));
+    }
+    Ok(held)
+}
+
 /// The bytes one watch of `spaces:get`, which returns no page row, leaves once answered and
-/// closed: the pack's install and whatever else a first run warms.
+/// closed, and a first hide: the pack's install, the first fold's write buffer and whatever else
+/// a first run warms.
 fn warm(world: &mut World, space: &Value) -> Result<u64, String> {
     let first = HEAP.process().live;
     let peer = world.peers.first_mut().ok_or("no device")?;
@@ -128,6 +164,7 @@ fn warm(world: &mut World, space: &Value) -> Result<u64, String> {
     peer.driven
         .drive(vec![CoreInput::Unwatch { watch: WATCHES - 1 }])?;
     world.settle()?;
+    folded(world)?;
     Ok(u64::try_from(HEAP.process().live - first).unwrap_or_default())
 }
 
@@ -214,6 +251,7 @@ fn scrolled(pack: &str, program: &str, dir: &Path, n: usize) -> Result<Held, Str
             };
         }
     }
+    let logged = folded(&mut world)?;
     // The harness keeps each watch's last answer as a host does; that is plain's share, not the
     // device's.
     let cached = cached(&world).saturating_sub(cache);
@@ -225,6 +263,7 @@ fn scrolled(pack: &str, program: &str, dir: &Path, n: usize) -> Result<Held, Str
     Ok(Held {
         live,
         cached,
+        logged,
         warmed,
         answers,
         rows,
@@ -354,9 +393,11 @@ fn holding(pack: &str, program: &str, dir: &Path) -> Result<u64, String> {
         Ok(())
     };
     watching(&mut world, 0, HOLDING)?;
+    folded(&mut world)?;
     let before = HEAP.process().live;
     let cache = cached(&world);
     watching(&mut world, HOLDING, 2 * HOLDING)?;
+    folded(&mut world)?;
     let cached = cached(&world).saturating_sub(cache);
     let live = u64::try_from(HEAP.process().live - before)
         .unwrap_or_default()
@@ -404,40 +445,9 @@ fn once(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     Ok(stands)
 }
 
-pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
-    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: bench-core scale resident <notes pack> <socket.mjs> [dir]");
-        return ExitCode::FAILURE;
-    };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness/resident"),
-        PathBuf::from,
-    );
-    let outcome = SIZES
-        .iter()
-        .map(|n| scrolled(pack, program, &dir, *n))
-        .collect::<Result<Vec<_>, String>>();
-    let once = once(pack, program, &dir);
-    match holding(pack, program, &dir) {
-        Ok(bytes) => println!("resident {}", serde_json::json!({ "bytes a watch": bytes })),
-        Err(error) => eprintln!("resident holding: {error}"),
-    }
-    std::fs::remove_dir_all(&dir).ok();
-    let once = match once {
-        Ok(once) => once,
-        Err(error) => {
-            eprintln!("RED resident asked: {error}");
-            false
-        }
-    };
-    let [small, large] = match outcome.as_deref() {
-        Ok([small, large]) => [small, large],
-        Ok(_) => return ExitCode::FAILURE,
-        Err(error) => {
-            eprintln!("RED resident: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
+/// The scroll's rows: a held row's live bytes at either size and beside plain's, and the live log's
+/// within its backlog.
+fn kept(small: &Held, large: &Held) -> bool {
     let sizes = (
         u64::try_from(SIZES[0]).unwrap_or_default(),
         u64::try_from(SIZES[1]).unwrap_or_default(),
@@ -450,6 +460,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
                 "rows held": held.rows,
                 "device bytes a row": Held::per_row(held.live, held.rows),
                 "block cache bytes": held.cached,
+                "live log bytes": held.logged,
                 "warm-up bytes": held.warmed,
                 "plain bytes a row": Held::per_row(held.answers, held.rows),
                 "a row's encoded bytes": Held::per_row(held.listed.0, held.listed.1),
@@ -490,7 +501,57 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             near,
         )
     );
-    if shaped() & once && grown && near {
+    let bounded = small.logged.max(large.logged) <= BACKLOG;
+    println!(
+        "{}",
+        gate(
+            "resident",
+            "live log bytes before a hide folds them",
+            "bytes",
+            sizes,
+            (small.logged, large.logged),
+            "<= 4 MiB",
+            bounded,
+        )
+    );
+    grown && near && bounded
+}
+
+pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
+    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: bench-core scale resident <notes pack> <socket.mjs> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = args.get(2).map_or_else(
+        || std::env::temp_dir().join("device-harness/resident"),
+        PathBuf::from,
+    );
+    let outcome = SIZES
+        .iter()
+        .map(|n| scrolled(pack, program, &dir, *n))
+        .collect::<Result<Vec<_>, String>>();
+    let once = once(pack, program, &dir);
+    match holding(pack, program, &dir) {
+        Ok(bytes) => println!("resident {}", serde_json::json!({ "bytes a watch": bytes })),
+        Err(error) => eprintln!("resident holding: {error}"),
+    }
+    std::fs::remove_dir_all(&dir).ok();
+    let once = match once {
+        Ok(once) => once,
+        Err(error) => {
+            eprintln!("RED resident asked: {error}");
+            false
+        }
+    };
+    let [small, large] = match outcome.as_deref() {
+        Ok([small, large]) => [small, large],
+        Ok(_) => return ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("RED resident: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if shaped() & once & kept(small, large) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
