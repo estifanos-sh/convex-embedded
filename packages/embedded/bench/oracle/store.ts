@@ -329,6 +329,13 @@ class Scan implements AsyncIterable<Doc> {
   }
 
   async *[Symbol.asyncIterator](): AsyncGenerator<Doc> {
+    yield* this.#read();
+  }
+
+  /** The rows the index range reads, in order. As Convex's index range finds its next row before
+   * it counts a read limit, `spent` is asked of each row it finds before the row is charged, and
+   * the read ends there uncharged. */
+  async *#read(spent?: () => boolean): AsyncGenerator<Doc> {
     this.txn.versions.counted.ranges += 1;
     this.txn.versions.meter("ranges", 1);
     this.txn.interval(
@@ -364,6 +371,7 @@ class Scan implements AsyncIterable<Doc> {
     try {
       for (const doc of held) {
         if (stop !== undefined && this.#past(doc, stop)) break;
+        if (spent?.() === true) return;
         if (search === undefined) read.until = doc;
         this.txn.versions.meter("read", 1);
         this.txn.versions.counted.read += 1;
@@ -498,13 +506,14 @@ class Scan implements AsyncIterable<Doc> {
     this.#stop = end?.kind === "after" ? end.key : undefined;
     const page: Doc[] = [];
     const past = (doc: Doc) => Scan.encode({ kind: "after", key: this.#key(doc) });
-    const rows = this[Symbol.asyncIterator]();
+    // As Convex's `queryPage`: a read limit ends an unpinned page before its next row, and a page
+    // whose range ends first is done.
+    const rows = this.#read(() => scanned.spent);
     try {
-      // As Convex's `queryPage`: a read limit ends an unpinned page before its next row.
-      while (!scanned.spent) {
+      for (;;) {
         const next = await rows.next();
         if (next.done === true) {
-          scanned.drained();
+          if (!scanned.cut) scanned.drained();
           break;
         }
         page.push(next.value);
