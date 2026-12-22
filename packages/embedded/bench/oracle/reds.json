@@ -6568,5 +6568,94 @@
     "gate": "runtime:returnsLongArray",
     "owner": "handler-hole (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
     "cause": "the value encoder (crates/runtime/src/walk.rs, array) bounds an array's length only where it has a hole, so the engine returns a full array past Convex's 8192 elements, which Convex refuses as `Array length is too long`"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # _embedded/keys:invite: EMBEDDED_REJECTED The account this call was made as signed out on this device before the call ran.",
+    "steps": [
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "signout",
+        "at": 0
+      }
+    ],
+    "entropy": 69,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "red since d35365ca (a run that parks keeps the account its call was admitted as): Calls::arrive binds every provider mutation naming no account to its admitted identity's account, device-only `_embedded/keys` calls too, so a signout ends a pending `keys:invite` `EMBEDDED_REJECTED` signedOut (crates/kernel/src/calls.rs, arrive), where Gated binds only replicated mutations and a signed-out device's keys call is refused `EMBEDDED_UNHELD` (docs/spec/runtime/kernel.yaml, Gated; docs/spec/sync/keys.yaml, Unlocked)"
+  },
+  {
+    "side": "planted",
+    "class": "landed | device # reaching the deployment lists a level of page # out of its order",
+    "steps": [
+      {
+        "op": "retype",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "drag",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "paste",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "relaunch",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 157,
+    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+    "cause": "red since 971ea0cd (withheld-final): after a drag moves block-0 to the front and a paste, a relaunch and quiet, device 0 releases page 0's top level as [block-1 Zz, block-0 Zy], done: block-0's row carries the order its drag landed while the page keeps the kept answer's row order, and the paste's lines are absent; a kept answer is the deployment's whole last answer or the device's own run over the current rows, never rows refreshed in place (Principle 4; docs/spec/queries/watches.yaml, Landed, Unreturned)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # blocks:split:  {\"code\":\"MOVED\",\"id\":\"#\"}",
+    "steps": [
+      {
+        "op": "clear",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "type",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "unmark",
+        "at": 0
+      },
+      {
+        "op": "stop",
+        "at": 1
+      },
+      {
+        "op": "break",
+        "at": 0,
+        "block": 0
+      }
+    ],
+    "entropy": 115,
+    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+    "cause": "red since ef1ddc50 (withheld-4): device 1's keystroke, its replication then stopped, reaches device 0 as a peer frame whose merged `seen` lands without the plain `stamp` written beside it in the same run, so device 0's row holds seen.stamp 2231203021 over stamp 1947613349 while the deployment holds both at 1947613349, and device 0's own split is refused MOVED by blocks.ts seen() over a row no writer wrote (Principle 4; docs/spec/sync/peers.yaml, Released)"
   }
 ]

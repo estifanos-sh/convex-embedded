@@ -2315,7 +2315,13 @@ impl Rooms {
                 // Made as `co`, it ran as `co` before the store moved, or ends `signedOut` where no
                 // provider names `co` (docs/spec/runtime/kernel.yaml, Gated).
                 let codes = if signed { ACCOUNT } else { ACCOUNT_ENDED };
-                Expect::Either(vec![(codes, "docs/spec/runtime/kernel.yaml, Gated")])
+                let mut allowed = vec![(codes, "docs/spec/runtime/kernel.yaml, Gated")];
+                // Waiting holds no key: an unslotted device's keyed write is refused when it runs
+                // as one made unousted is (docs/spec/runtime/kernel.yaml, Slotted).
+                if self.unslotted(at) && then.keyed() {
+                    allowed.push((UNSLOTTED, "docs/spec/runtime/kernel.yaml, Slotted"));
+                }
+                Expect::Either(allowed)
             }
             Excuse::None | Excuse::Unadmitted => self.expect(at, then, self.taken(then)),
             Excuse::Ran(expect) => expect,
