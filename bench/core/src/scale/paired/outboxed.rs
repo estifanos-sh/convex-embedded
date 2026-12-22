@@ -25,7 +25,7 @@ use std::time::Instant;
 use binding::{CallKind, CoreInput};
 use value::Value;
 
-use super::spaced::id;
+use super::spaced::{id, space};
 use super::{Driven, Peer, Socket, World, object, token};
 use crate::HEAP;
 use bench_trace::phases;
@@ -332,6 +332,99 @@ fn session(
     })
 }
 
+/// The rooms [`stood`] opens and the writes it queues before them: `n` and `10n` of each.
+const STOOD: [usize; 2] = [10, 100];
+
+/// docs/spec/sync/peers.yaml, Superseded: Alice and Bob share `rooms` spaces; offline, Alice
+/// writes `rooms` pages in a private space of hers, whose pushes frame no room, then creates
+/// `rooms` shared spaces, each opening its room over the queue: the Origin records the restores of
+/// those rooms read.
+fn stood(pack: &str, program: &str, dir: &Path, rooms: usize) -> Result<u64, String> {
+    let (mut world, _, _) = space(pack, program, &dir.join(format!("stood-{rooms}")), 0)?;
+    for at in 1..rooms {
+        let shared = world.call(
+            0,
+            CallKind::Mutation,
+            "spaces:create",
+            &object(&[
+                ("kind", Value::String("shared".to_owned())),
+                ("name", Value::String(format!("Space {at}"))),
+            ]),
+        )?;
+        world.call(
+            0,
+            CallKind::Mutation,
+            "members:create",
+            &object(&[
+                ("space", shared),
+                ("user", Value::String("bob".to_owned())),
+                ("name", Value::String("bob".to_owned())),
+                ("role", Value::String("editor".to_owned())),
+            ]),
+        )?;
+    }
+    let private = world.call(
+        0,
+        CallKind::Mutation,
+        "spaces:create",
+        &object(&[
+            ("kind", Value::String("private".to_owned())),
+            ("name", Value::String("Mine".to_owned())),
+        ]),
+    )?;
+    world.settle()?;
+    world.network(0, false)?;
+    for at in 0..rooms {
+        world.call(0, CallKind::Mutation, "pages:create", &create(&private, at))?;
+    }
+    storage::FRAMED.store(0, std::sync::atomic::Ordering::Relaxed);
+    for at in 0..rooms {
+        world.call(
+            0,
+            CallKind::Mutation,
+            "spaces:create",
+            &object(&[
+                ("kind", Value::String("shared".to_owned())),
+                ("name", Value::String(format!("Offline {at}"))),
+            ]),
+        )?;
+    }
+    let framed = storage::FRAMED.load(std::sync::atomic::Ordering::Relaxed);
+    world.socket.close();
+    Ok(framed)
+}
+
+/// Gates the Origin records the restores of rooms opened over a queue read, a room and a queued
+/// write, flat from `n` to `10n` (docs/spec/sync/peers.yaml, Superseded; AGENTS.md, Principle 7).
+fn stand(pack: &str, program: &str, dir: &Path, red: &mut Vec<String>) {
+    let [small, large] = STOOD;
+    let measured = stood(pack, program, dir, small)
+        .and_then(|at| stood(pack, program, dir, large).map(|at_m| (at, at_m)));
+    let (at, at_m) = match measured {
+        Ok(measured) => measured,
+        Err(failure) => {
+            eprintln!("RED stood: {failure}");
+            red.push(failure);
+            return;
+        }
+    };
+    let growth = per(at_m, large) / per(at, small).max(1.0);
+    let pass = growth <= GROWTH;
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": "outboxed: Origin records the restores of rooms opened over a queue read, a room and a queued write",
+            "n": small, "m": large, "at": at, "atM": at_m, "growth": growth,
+            "bound": "<= 2x", "pass": pass,
+        })
+    );
+    if !pass {
+        red.push(format!(
+            "stood: {large} rooms over {large} queued writes read {at_m} Origin records"
+        ));
+    }
+}
+
 #[expect(clippy::cast_precision_loss, reason = "counts of a bench run")]
 fn per(total: u64, writes: usize) -> f64 {
     total as f64 / writes as f64
@@ -524,6 +617,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     );
     bench_trace::phased();
     let mut red = Vec::new();
+    stand(pack, program, &dir, &mut red);
     for kind in KINDS {
         if let Err(failure) = rested(pack, program, &dir, kind) {
             eprintln!("RED {failure}");

@@ -416,6 +416,8 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut fields, value| {
+                #[cfg(feature = "counters")]
+                crate::FRAMED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let record_key = record_key(&mut fields)?;
                 if !pushed || fields.ordinal()?.cast_signed() == kind {
                     out.push(record_decode(identity.to_owned(), kind, record_key, value)?);
