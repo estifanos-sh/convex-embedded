@@ -1,19 +1,24 @@
-//! `grown <notes pack> <socket.mjs> [dir]`: the notes list held while its space grows at the top,
-//! as the web demo's space list holds it (`demos/notes/web/src/space-list.tsx`): `pages:list` a
-//! page of 64, held as `usePaginatedQuery` holds it, which replaces a page whose answer names a
+//! `grown <notes pack> <bench pack> <socket.mjs> [dir]`: a list held while it grows at the top,
+//! as `usePaginatedQuery` holds it, a page of 64, replacing a page whose answer names a
 //! `splitCursor` and asks for a split or lists more than twice its 64 rows by its two halves once
-//! both answered (docs/spec/queries/pagination.yaml, Split).
+//! both answered (docs/spec/queries/pagination.yaml, Split). Three lists: the notes demo's
+//! `pages:list`, as its space list holds it (`demos/notes/web/src/space-list.tsx`), whose sealed
+//! titles its device reads from the deployment's copy, and the bench application's plain
+//! `watch:paged` and `watch:shown`, whose `.filter()` drops a third of the rows its read takes, so
+//! Convex splits it past a read row its answer may not carry (docs/spec/sync/pages.yaml, Stand), each
+//! a list the device runs itself once it holds its rows (docs/spec/sync/pages.yaml, Sealed).
 //!
-//! The deployment seeds one space and fills [`FILL`] pages into it [`FILLS`] times, each newer
-//! than every page before, so each lands in the first held page. Gated (Principle 8): once the
-//! hook settles after each fill, every page it holds answered, none splitting, together they list
-//! the space's first 64 rows and every filled one, in order and once each, and none lists more
-//! than twice its 64, so a page's reads stay the page's and never the space's.
+//! The deployment seeds the list and fills [`FILL`] rows into it, each before every row before,
+//! so each fill lands in the first held page. Gated (Principle 8): once the hook settles after each
+//! fill, every page it holds answered, none splitting, together they list the list's first 64
+//! rows and every filled one, in order and once each, and none lists more than twice its 64, so a
+//! page's reads stay the page's and never the list's. The bench lists are held so again offline,
+//! after their device writes a row of them, and once the device is back.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreAnswer, CoreInput};
+use binding::{CallKind, CallRequest, CoreAnswer, CoreInput};
 use value::Value;
 
 use super::followed::{alone, seeded};
@@ -23,6 +28,41 @@ const SEEDED: usize = 1_000;
 const FILL: usize = 250;
 const FILLS: usize = 24;
 const PAGE: u32 = 64;
+/// The bench application's run its lists read.
+const RUN: &str = "grown";
+/// A row of the bench lists whose `n` this divides is `hidden`, which `watch:shown` drops.
+const HIDDEN: i64 = 3;
+
+/// The list the hook holds: one notes space's `pages:list`, or the bench application's
+/// `watch:shown` of [`RUN`] when `filtered`, else its `watch:paged`.
+enum Listed {
+    Pages { space: Value },
+    Watched { filtered: bool },
+}
+
+impl Listed {
+    fn request(&self, opts: Value) -> CallRequest {
+        match self {
+            Self::Pages { space } => request(
+                CallKind::Query,
+                "pages:list",
+                &object(&[("space", space.clone()), ("paginationOpts", opts)]),
+            ),
+            Self::Watched { filtered } => request(
+                CallKind::Query,
+                if *filtered {
+                    "watch:shown"
+                } else {
+                    "watch:paged"
+                },
+                &object(&[
+                    ("run", Value::String(RUN.to_owned())),
+                    ("paginationOpts", opts),
+                ]),
+            ),
+        }
+    }
+}
 
 /// A page the list holds: its watch, its cursor, and the halves replacing it until both answer.
 struct Held {
@@ -62,7 +102,7 @@ impl List {
         &mut self,
         cursor: Value,
         end: Option<Value>,
-        space: &Value,
+        listed: &Listed,
         provider: u32,
     ) -> (u32, CoreInput<'static>) {
         let watch = self.next;
@@ -79,11 +119,7 @@ impl List {
             CoreInput::Watch {
                 watch,
                 provider,
-                request: request(
-                    CallKind::Query,
-                    "pages:list",
-                    &object(&[("space", space.clone()), ("paginationOpts", object(&opts))]),
-                ),
+                request: listed.request(object(&opts)),
                 hosted: true,
             },
         )
@@ -91,7 +127,7 @@ impl List {
 
     /// One round of the hook over every held page: a page whose halves both answered gives way to
     /// them, and a page whose answer asks for a split opens its halves. Whether anything changed.
-    fn settle(&mut self, world: &mut World, space: &Value) -> Result<bool, String> {
+    fn settle(&mut self, world: &mut World, listed: &Listed) -> Result<bool, String> {
         let provider = world.peers.first().ok_or("no device")?.provider;
         let mut inputs = Vec::new();
         let mut pages = Vec::new();
@@ -136,9 +172,9 @@ impl List {
                 continue;
             }
             let (first, opened) =
-                self.open(page.cursor.clone(), Some(split.clone()), space, provider);
+                self.open(page.cursor.clone(), Some(split.clone()), listed, provider);
             inputs.push(opened);
-            let (second, opened) = self.open(split.clone(), Some(end.clone()), space, provider);
+            let (second, opened) = self.open(split.clone(), Some(end.clone()), listed, provider);
             inputs.push(opened);
             self.splits += 1;
             changed = true;
@@ -161,10 +197,9 @@ impl List {
     }
 }
 
-/// The held list once the space grew: the documents its pages' runs read, the pages it holds, the
-/// most rows a page listed once the hook settled after a fill, each fill after which a page was
-/// unanswered or splitting or the pages did not list the space's first rows in order, and the
-/// splits.
+/// The held list once it grew: the documents its pages' runs read, the pages it holds, the most
+/// rows a page listed once the hook settled, each settle after which a page was unanswered or
+/// splitting or the pages did not list the list's first rows in order, and the splits.
 struct Grown {
     read: u64,
     held: usize,
@@ -195,11 +230,103 @@ fn listed(world: &mut World, space: &str, rows: usize) -> Result<Vec<String>, St
         .collect())
 }
 
-fn grown(pack: &str, program: &str, dir: &Path) -> Result<Grown, String> {
-    let mut world = alone(pack, program, &dir.join("grown"))?;
-    let (space, _) = seeded(&mut world, SEEDED)?;
-    let Value::String(id) = &space else {
-        return Err("a space id is a string".to_owned());
+/// The ids the bench list lists of [`RUN`], in `n` order, through the first page's last row of the
+/// seed: every filled row the hook holds and the first page's 64; the `hidden` rows when not
+/// `filtered`.
+fn shown(world: &mut World, filtered: bool) -> Result<Vec<String>, String> {
+    let mut rows: Vec<(f64, String)> = world
+        .socket
+        .rows("watch")?
+        .into_iter()
+        .filter(|row| {
+            row["run"].as_str() == Some(RUN)
+                && (!filtered || row["body"].as_str() != Some("hidden"))
+        })
+        .filter_map(|row| Some((row["n"].as_f64()?, row["_id"].as_str()?.to_owned())))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let last = rows
+        .iter()
+        .filter(|(n, _)| *n >= 0.0)
+        .nth(PAGE as usize - 1)
+        .map(|(n, _)| *n)
+        .ok_or("the seed wrote fewer shown rows than a page")?;
+    Ok(rows
+        .into_iter()
+        .take_while(|(n, _)| *n <= last)
+        .map(|(_, id)| id)
+        .collect())
+}
+
+/// Writes `count` rows of [`RUN`] from `from`, each whose `n` [`HIDDEN`] divides then `hidden`.
+fn written(world: &mut World, from: i64, count: usize) -> Result<(), String> {
+    world.socket.write(
+        "watch:seed",
+        &serde_json::json!({ "run": RUN, "count": count, "bytes": 16, "from": from }),
+    )?;
+    let to = from + i64::try_from(count).map_err(|_| "a fill's count is an i64")?;
+    for n in (from..to).filter(|n| n.rem_euclid(HIDDEN) == 0) {
+        world.socket.write(
+            "watch:bump",
+            &serde_json::json!({ "run": RUN, "n": n, "body": "hidden" }),
+        )?;
+    }
+    Ok(())
+}
+
+/// The first `n` of fill `fill` of a bench list: each fill's rows end where the one before's
+/// begin.
+fn filled(fill: usize) -> Result<i64, String> {
+    i64::try_from((fill + 1) * FILL)
+        .map(|rows| -rows)
+        .map_err(|_| "a fill's start is an i64".to_owned())
+}
+
+impl Grown {
+    /// What the hook holds once it settled, against the `expected` ids: a fault named `when` if a
+    /// page is unanswered or splitting or the pages list other rows, and the widest page.
+    fn held(&mut self, world: &World, list: &List, expected: &[String], when: &str) {
+        let mut shown = Vec::new();
+        let mut pending = 0;
+        for page in &list.pages {
+            let answered = answer(world, page.watch);
+            if page.halves.is_some() || answered.is_none() {
+                pending += 1;
+            }
+            if let Some(Value::Array(rows)) = answered.as_ref().and_then(|value| value.get("page"))
+            {
+                self.widest = self.widest.max(rows.len());
+                shown.extend(rows.iter().filter_map(|row| match row.get("_id") {
+                    Some(Value::String(id)) => Some(id.clone()),
+                    _ => None,
+                }));
+            }
+        }
+        if pending > 0 || shown != expected {
+            self.faults.push(format!(
+                "{when} {pending} held pages were unanswered or splitting and they listed {} rows where the list's first {} are Convex's",
+                shown.len(),
+                expected.len()
+            ));
+        }
+    }
+}
+
+/// The list `pages:list` when `watched` is none, else the bench list, filtered or not.
+fn grown(pack: &str, program: &str, dir: &Path, watched: Option<bool>) -> Result<Grown, String> {
+    let (mut world, source) = if let Some(filtered) = watched {
+        let mut world = alone(
+            pack,
+            program,
+            "bench",
+            &dir.join(format!("watched-{filtered}")),
+        )?;
+        written(&mut world, 0, SEEDED)?;
+        (world, Listed::Watched { filtered })
+    } else {
+        let mut world = alone(pack, program, "notes", &dir.join("grown"))?;
+        let (space, _) = seeded(&mut world, SEEDED)?;
+        (world, Listed::Pages { space })
     };
     world.peers.first_mut().ok_or("no device")?.driven.published = Some(Vec::new());
     let provider = world.peers.first().ok_or("no device")?.provider;
@@ -207,7 +334,7 @@ fn grown(pack: &str, program: &str, dir: &Path) -> Result<Grown, String> {
         next: 1000,
         ..List::default()
     };
-    let (watch, opened) = list.open(Value::Null, None, &space, provider);
+    let (watch, opened) = list.open(Value::Null, None, &source, provider);
     list.pages.push(Held {
         watch,
         cursor: Value::Null,
@@ -220,90 +347,119 @@ fn grown(pack: &str, program: &str, dir: &Path) -> Result<Grown, String> {
         .driven
         .drive(vec![opened])?;
     world.settle()?;
-    let mut widest = 0;
-    let mut faults = Vec::new();
+    let mut grown = Grown {
+        read: 0,
+        held: 0,
+        widest: 0,
+        faults: Vec::new(),
+        splits: 0,
+    };
     for fill in 0..FILLS {
-        world.socket.write(
-            "samples:filled",
-            &serde_json::json!({ "space": id, "from": SEEDED + fill * FILL, "count": FILL }),
-        )?;
-        world.settle()?;
-        while list.settle(&mut world, &space)? {}
-        let mut shown = Vec::new();
-        let mut pending = 0;
-        for page in &list.pages {
-            let answered = answer(&world, page.watch);
-            if page.halves.is_some() || answered.is_none() {
-                pending += 1;
+        let expected = match &source {
+            Listed::Pages { space } => {
+                let Value::String(id) = space else {
+                    return Err("a space id is a string".to_owned());
+                };
+                world.socket.write(
+                    "samples:filled",
+                    &serde_json::json!({ "space": id, "from": SEEDED + fill * FILL, "count": FILL }),
+                )?;
+                world.settle()?;
+                while list.settle(&mut world, &source)? {}
+                listed(&mut world, id, PAGE as usize + FILL * (fill + 1))?
             }
-            if let Some(Value::Array(rows)) = answered.as_ref().and_then(|value| value.get("page"))
-            {
-                widest = widest.max(rows.len());
-                shown.extend(rows.iter().filter_map(|row| match row.get("_id") {
-                    Some(Value::String(id)) => Some(id.clone()),
-                    _ => None,
-                }));
+            Listed::Watched { filtered } => {
+                written(&mut world, filled(fill)?, FILL)?;
+                world.settle()?;
+                while list.settle(&mut world, &source)? {}
+                shown(&mut world, *filtered)?
             }
-        }
-        let expected = listed(&mut world, id, PAGE as usize + FILL * (fill + 1))?;
-        if pending > 0 || shown != expected {
-            faults.push(format!(
-                "after fill {fill} {pending} held pages were unanswered or splitting and they listed {} rows where the space's first {} are Convex's",
-                shown.len(),
-                expected.len()
-            ));
-        }
+        };
+        grown.held(&world, &list, &expected, &format!("after fill {fill}"));
     }
-    let read = world.socket.kinds()?["open"]["read"].as_u64().unwrap_or(0);
+    if let Listed::Watched { filtered } = source {
+        // A shown row of the middle fill, which a page past a split holds.
+        let from = filled(FILLS / 2)?;
+        let n = (from..from + HIDDEN)
+            .find(|n| n.rem_euclid(HIDDEN) != 0)
+            .and_then(|n| i32::try_from(n).ok())
+            .ok_or("a fill holds a shown row")?;
+        world.network(0, false)?;
+        world.loaded(
+            0,
+            CallKind::Mutation,
+            "watch:bump",
+            &object(&[
+                ("run", Value::String(RUN.to_owned())),
+                ("n", Value::Float64(f64::from(n))),
+                ("body", Value::String("offline".to_owned())),
+            ]),
+        )?;
+        while list.settle(&mut world, &source)? {}
+        let expected = shown(&mut world, filtered)?;
+        grown.held(&world, &list, &expected, "offline after its write");
+        world.network(0, true)?;
+        while list.settle(&mut world, &source)? {}
+        let expected = shown(&mut world, filtered)?;
+        grown.held(&world, &list, &expected, "back online");
+    }
+    grown.read = world.socket.kinds()?["open"]["read"].as_u64().unwrap_or(0);
+    grown.held = list.pages.len();
+    grown.splits = list.splits;
     world.socket.close();
-    Ok(Grown {
-        read,
-        held: list.pages.len(),
-        widest,
-        faults,
-        splits: list.splits,
-    })
+    Ok(grown)
+}
+
+/// Holds one list, as [`grown`] names it, and reports it: whether it held.
+fn report(name: &str, pack: &str, program: &str, dir: &Path, watched: Option<bool>) -> bool {
+    let outcome = grown(pack, program, dir, watched);
+    let grown = match outcome {
+        Ok(grown) => grown,
+        Err(error) => {
+            eprintln!("RED {name}: {error}");
+            return false;
+        }
+    };
+    println!(
+        "{name} {}",
+        serde_json::json!({ "fills": FILLS, "documents read": grown.read, "pages held": grown.held, "widest page": grown.widest, "faults": grown.faults.len(), "splits": grown.splits })
+    );
+    if grown.faults.is_empty() && grown.widest <= 2 * PAGE as usize {
+        println!("{name}: held");
+        return true;
+    }
+    for fault in grown.faults.iter().take(3) {
+        eprintln!("RED {name}: {fault}");
+    }
+    if grown.widest > 2 * PAGE as usize {
+        eprintln!(
+            "RED {name}: once the hook settled a held page listed {} rows, where it lists at most {}",
+            grown.widest,
+            2 * PAGE
+        );
+    }
+    false
 }
 
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
-    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: bench-core scale grown <notes pack> <socket.mjs> [dir]");
+    let (Some(notes), Some(bench), Some(program)) = (args.first(), args.get(1), args.get(2)) else {
+        eprintln!("usage: bench-core scale grown <notes pack> <bench pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
     let dir = args
-        .get(2)
+        .get(3)
         .map_or_else(
             || std::env::temp_dir().join("device-harness"),
             PathBuf::from,
         )
         .join(format!("grown-{}", std::process::id()));
-    let outcome = grown(pack, program, &dir);
+    let notes = report("grown", notes, program, &dir, None);
+    let paged = report("grown paged", bench, program, &dir, Some(false));
+    let shown = report("grown filtered", bench, program, &dir, Some(true));
     std::fs::remove_dir_all(&dir).ok();
-    let grown = match outcome {
-        Ok(grown) => grown,
-        Err(error) => {
-            eprintln!("RED grown: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    println!(
-        "grown {}",
-        serde_json::json!({ "fills": FILLS, "documents read": grown.read, "pages held": grown.held, "widest page": grown.widest, "faults": grown.faults.len(), "splits": grown.splits })
-    );
-    if grown.faults.is_empty() && grown.widest <= 2 * PAGE as usize {
-        println!("grown: held");
+    if notes && paged && shown {
         ExitCode::SUCCESS
     } else {
-        for fault in grown.faults.iter().take(3) {
-            eprintln!("RED grown: {fault}");
-        }
-        if grown.widest > 2 * PAGE as usize {
-            eprintln!(
-                "RED grown: once the hook settled a held page listed {} rows, where it lists at most {}",
-                grown.widest,
-                2 * PAGE
-            );
-        }
         ExitCode::FAILURE
     }
 }

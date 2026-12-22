@@ -117,7 +117,7 @@ fn scrolled(
     dir: &Path,
     n: usize,
 ) -> Result<(Vec<Step>, [u64; 2], Controls, usize), String> {
-    let mut world = alone(pack, program, &dir.join(format!("scrolled-{n}")))?;
+    let mut world = alone(pack, program, "notes", &dir.join(format!("scrolled-{n}")))?;
     let (space, _) = seeded(&mut world, n)?;
     world.peers.first_mut().ok_or("no device")?.driven.published = Some(Vec::new());
     let mut cursors = [Some(Value::Null), Some(Value::Null)];

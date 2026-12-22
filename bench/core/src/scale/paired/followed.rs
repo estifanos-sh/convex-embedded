@@ -148,10 +148,16 @@ fn named(open: &Open) -> BTreeMap<&str, u64> {
     named
 }
 
-/// A world of one device, Alice's, signed in and settled, the socket keeping every frame it heard.
-pub(super) fn alone(pack: &str, program: &str, dir: &Path) -> Result<World, String> {
+/// A world of one device, Alice's, signed in and settled over `application`'s deployment
+/// (`socket.ts`, `APPLICATIONS`), the socket keeping every frame it heard.
+pub(super) fn alone(
+    pack: &str,
+    program: &str,
+    application: &str,
+    dir: &Path,
+) -> Result<World, String> {
     let mut world = World {
-        socket: Socket::serving(program, "notes", 0)?,
+        socket: Socket::serving(program, application, 0)?,
         peers: Vec::new(),
         links: BTreeMap::new(),
         dialers: BTreeSet::new(),
@@ -174,7 +180,7 @@ pub(super) fn alone(pack: &str, program: &str, dir: &Path) -> Result<World, Stri
 }
 
 fn followed(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
-    let mut world = alone(pack, program, dir)?;
+    let mut world = alone(pack, program, "notes", dir)?;
     let mut spaces = Vec::new();
     for (at, name) in ["Held", "Other"].into_iter().enumerate() {
         world.call(
@@ -360,7 +366,12 @@ fn stepped(
     (n, whole): (usize, bool),
 ) -> Result<Stepped, String> {
     let started = std::time::Instant::now();
-    let mut world = alone(pack, program, &dir.join(format!("stepped-{n}-{whole}")))?;
+    let mut world = alone(
+        pack,
+        program,
+        "notes",
+        &dir.join(format!("stepped-{n}-{whole}")),
+    )?;
     let (space, pages) = seeded(&mut world, n)?;
     let peer = world.peers.first_mut().ok_or("no device")?;
     let provider = peer.provider;
@@ -449,7 +460,7 @@ fn stepped(
 /// The follow reads the core adds and the rows they name over the settles of `n` titles, one a
 /// row of a held page of `n` rows the deployment seeded, written in one turn: `[reads, rows]`.
 fn settled(pack: &str, program: &str, dir: &Path, n: usize) -> Result<[u64; 2], String> {
-    let mut world = alone(pack, program, &dir.join(format!("settled-{n}")))?;
+    let mut world = alone(pack, program, "notes", &dir.join(format!("settled-{n}")))?;
     let (space, pages) = seeded(&mut world, n)?;
     let peer = world.peers.first_mut().ok_or("no device")?;
     let provider = peer.provider;
@@ -897,7 +908,7 @@ fn typing(space: &Value, block: &Value, base: &str, typed: &str) -> Value {
 /// The follow runs and the failed ones once `n` pages created and retitled offline in a shared
 /// space drained.
 fn offline(pack: &str, program: &str, dir: &Path, n: usize) -> Result<[u64; 2], String> {
-    let mut world = alone(pack, program, &dir.join(format!("offline-{n}")))?;
+    let mut world = alone(pack, program, "notes", &dir.join(format!("offline-{n}")))?;
     world.call(
         0,
         CallKind::Mutation,

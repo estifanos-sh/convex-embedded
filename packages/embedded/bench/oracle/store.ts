@@ -5,10 +5,13 @@
  * {@link Rows}, persistent, so a commit costs the documents it wrote and a version shares the rest.
  */
 import type { PaginationOptions, PaginationResult } from "convex/server";
+import { filterBuilderImpl } from "convex-js/filter";
 
 import { Value } from "../../src/client/value";
 import { Answer } from "../../src/lib/answer";
+import { Filter } from "../../src/client/filter";
 import { Scan as Scanned } from "../../src/client/scan";
+import { Expression } from "../../src/server/expression";
 import { commitTsPlaceholder } from "../../src/lib/commit";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
@@ -170,6 +173,8 @@ class Scan implements AsyncIterable<Doc> {
   #search: Searched | undefined;
   /** Each row a search ranked, by id, with its score. */
   readonly #scores = new Map<string, number>();
+  /** The scan's `filter` expressions, which test each row after the index range reads it. */
+  readonly #tests: Expression[] = [];
 
   constructor(
     private readonly txn: Txn,
@@ -328,14 +333,30 @@ class Scan implements AsyncIterable<Doc> {
     return this;
   }
 
-  async *[Symbol.asyncIterator](): AsyncGenerator<Doc> {
-    yield* this.#read();
+  /** Convex's `filter`: the expression convex-js's builder built tests each row the index range
+   * read, so the read counts every row it takes and a page lists the ones that pass. */
+  filter(predicate: (q: typeof filterBuilderImpl) => unknown): this {
+    const built = Filter.decode(predicate(filterBuilderImpl));
+    if (built === undefined)
+      throw new EmbeddedInvariantError("oracle store: a filter convex-js's builder did not build");
+    this.#tests.push(Expression.decode(built));
+    return this;
   }
 
-  /** The rows the index range reads, in order. As Convex's index range finds its next row before
-   * it counts a read limit, `scanned` is asked of each row it finds before the row is charged, and
-   * the read ends there uncharged; a range that runs out is drained before it counts as read to
-   * its end, so a byte limit that cuts it leaves its read ending at its last row. */
+  #passes(doc: Doc): boolean {
+    const row = Value.object(doc, 0, "share");
+    return this.#tests.every((test) => test.passes(row));
+  }
+
+  async *[Symbol.asyncIterator](): AsyncGenerator<Doc> {
+    for await (const doc of this.#read()) if (this.#passes(doc)) yield doc;
+  }
+
+  /** The rows the index range reads, in order, before the scan's filters test them. As Convex's
+   * index range finds its next row before it counts a read limit, `scanned` is asked of each row
+   * it finds before the row is charged, and the read ends there uncharged; a range that runs out
+   * is drained before it counts as read to its end, so a byte limit that cuts it leaves its read
+   * ending at its last row. */
   async *#read(scanned?: Scanned<Doc>): AsyncGenerator<Doc> {
     this.txn.versions.counted.ranges += 1;
     this.txn.versions.meter("ranges", 1);
@@ -510,21 +531,24 @@ class Scan implements AsyncIterable<Doc> {
     const page: Doc[] = [];
     const past = (doc: Doc) => Scan.encode({ kind: "after", key: this.#key(doc) });
     // As Convex's `queryPage`: a read limit ends an unpinned page before its next row, and a page
-    // whose range ends first is done.
+    // whose range ends first is done; the index range reads a row before its filter tests it, so
+    // the middle row and a read limit count the rows read, and `numItems` the rows that passed.
     const rows = this.#read(scanned);
+    let last: Doc | undefined;
     try {
       for (;;) {
         const next = await rows.next();
         if (next.done === true) break;
-        page.push(next.value);
+        last = next.value;
         scanned.read(next.value);
+        if (!this.#passes(next.value)) continue;
+        page.push(next.value);
         if (end === undefined && page.length >= options.numItems)
           return { page, isDone: false, continueCursor: past(next.value), ...split(page) };
       }
     } finally {
       await rows.return(undefined);
     }
-    const last = page.at(-1);
     if (scanned.cut && last !== undefined)
       return { page, isDone: false, continueCursor: past(last), ...split(page) };
     if (this.#stop !== undefined && pinned !== undefined)

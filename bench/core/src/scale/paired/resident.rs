@@ -58,7 +58,7 @@ impl Held {
 
 /// The lists scrolled to their ends over a space of `n` pages, every page held.
 fn scrolled(pack: &str, program: &str, dir: &Path, n: usize) -> Result<Held, String> {
-    let mut world = alone(pack, program, &dir.join(format!("resident-{n}")))?;
+    let mut world = alone(pack, program, "notes", &dir.join(format!("resident-{n}")))?;
     world.socket.heard = None;
     let space = seeded(&mut world, n)?.0;
     let before = HEAP.process().live;

@@ -4,7 +4,6 @@ import {
   type JSONValue,
   type Value as ConvexValue,
 } from "convex/values";
-import type { GenericDocument } from "convex/server";
 
 import { base64 } from "../lib/base64";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
@@ -15,6 +14,7 @@ import type { Filter } from "../../../../docs/engineering/shape.yaml";
 import type { Expressed } from "../../../../docs/spec/runtime/dispatch.yaml";
 
 type Maybe = ConvexValue | undefined;
+type Row = Readonly<Record<string, Maybe>>;
 type Comparison = (typeof COMPARISONS)[number];
 
 type Node =
@@ -49,7 +49,7 @@ export class Expression {
     return new Expression(parse(json));
   }
 
-  passes(doc: GenericDocument): boolean {
+  passes(doc: Row): boolean {
     return boolean(evaluate(this.node, doc));
   }
 
@@ -171,7 +171,7 @@ function first(text: string, test: (code: number) => boolean): string | undefine
   return undefined;
 }
 
-function evaluate(node: Node, doc: GenericDocument): Maybe {
+function evaluate(node: Node, doc: Row): Maybe {
   switch (node.kind) {
     case "field":
       return field(doc, node.path);
@@ -219,8 +219,8 @@ function evaluate(node: Node, doc: GenericDocument): Maybe {
   return undefined;
 }
 
-function field(doc: GenericDocument, path: readonly string[]): Maybe {
-  let current: Maybe = doc;
+function field(doc: Row, path: readonly string[]): Maybe {
+  let current: Maybe | Row = doc;
   for (const name of path) {
     if (
       current === null ||
