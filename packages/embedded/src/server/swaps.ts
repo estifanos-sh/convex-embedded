@@ -24,7 +24,7 @@ export class Swaps {
     for (const { table, rowId, field, reads, envelope } of await this.capture.lineages.bindFields(
       images,
     )) {
-      const id = this.capture.normalizeId(table, rowId);
+      const id = this.capture.normalized(table, rowId);
       const held = id === null ? undefined : (await this.capture.row(table, id))?.[field];
       const computed = opens.reads(held);
       const met =
@@ -49,7 +49,7 @@ export class Swaps {
   async #filled(opens: Opens): Promise<void> {
     if (opens.count === 0) return;
     for (const [table, rowId, { cells }] of this.capture.cells.entries()) {
-      const id = this.capture.normalizeId(table, rowId);
+      const id = this.capture.normalized(table, rowId);
       const row = id === null ? null : await this.capture.row(table, id);
       for (const field of cells) opens.filled(row?.[field]);
     }

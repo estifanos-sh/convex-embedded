@@ -17,12 +17,12 @@ Port:
 
 Reached:
   rule: >-
-    A run reaches a table by its definition: a name in no schema is unknown, a table the
-    deployment's schema keeps for itself is the deployment's (a replicated mutation reaching it
+    A run reaches a table by its definition: a table the pack does not define is the deployment's,
+    whether its schema keeps it for itself or no schema names it (a replicated mutation reaching it
     commits nothing and is the deployment's to decide whatever its handler does with the refusal
     (mutations/replay.yaml, Deployment), a local function's or a query's reach is refused as the
-    deployment refuses it), and a table the function's placement may not reach is refused. Only
-    Convex's system tables are `db.system`'s; the embedded component's tables are held under the
+    deployment refuses it), and a table the function's placement may not reach is refused in the
+    same words on the device and on the deployment. Only Convex's system tables are `db.system`'s; the embedded component's tables are held under the
     prefix `__e_` in the application's layout and addressed by a component function under their own
     names. A table's hosted id length, which a document is measured with as Convex counts it (its
     `_id` the hosted id), is read once a run, for only a page or a settlement, which never lands
@@ -57,11 +57,10 @@ Handed:
 
 Thrown:
   rule: >-
-    A failure crosses to a handler as an `Error` named as Convex names it where it does, else as
-    the host's typed error for a device code with no Convex counterpart
-    (errors/names.yaml, Embedded), and a handler's throw crosses back as a failure: an
-    application's `ConvexError` by its data, else the error's own name beside the device code it
-    carries, or beside none for the application's plain error.
+    A failure crosses to a handler as an `Error` named as Convex names it where it does, else as the
+    `ConvexError` the deployment throws (errors/names.yaml, Embedded), and a handler's throw crosses
+    back as a failure: an application's `ConvexError` by its data, else the error's own name beside
+    the device code it carries, or beside none for the application's plain error.
   from: [errors/names.Embedded, principles.Typed]
 
 Fetched:
@@ -261,8 +260,8 @@ Registered:
     the path Convex names it by, a default export by its module alone. A validator is kept as the
     JSON text its registration printed, so it nests as deep as JSON admits, and compiled at the
     first call that reads it, for the packer already refused a pack whose validators a deployment
-    would refuse. The registry names the deployment's own functions and tables, which the device
-    never runs or holds, though a replicated mutation may schedule such a function
+    would refuse. The registry names the deployment's own functions, which the device
+    never runs, though a replicated mutation may schedule such a function
     (mutations/scheduler.yaml, Named), and each module's counted context, a whole count; a pack whose
     build counted no context a replay predicts (the component's `fields` and `chunks` modules, the
     push endpoint's and the settle module) is no build of this core's and is refused rather than

@@ -11,9 +11,7 @@ use value::{Limits, Minted, Object, Tag, Value, Writer};
 use super::convert::{at, expression};
 use super::cursor::{self, Answer, Cursor, Journal, Options, Position};
 use super::meter::{End, Interval};
-use super::session::{
-    Fault, Session, authored, count, fault, given, invalid, page_fault, system, text,
-};
+use super::session::{Fault, Session, authored, count, given, invalid, page_fault, system, text};
 use super::state::{Buffer, Search, SearchInputs, Stream, SystemRead};
 use super::tracker::Match;
 
@@ -164,10 +162,9 @@ fn bounds_of(fields: &[String], range: &[Value]) -> Result<Vec<Bound>, Fault> {
         let Some(first) = range.get(at) else { break };
         let path = text(first, "fieldPath").unwrap_or("");
         if path != field {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("index range field {path} does not match index field {field}"),
-            ));
+            return Err(invalid(&format!(
+                "index range field {path} does not match index field {field}"
+            )));
         }
         if text(first, "type") == Some("Eq") {
             out.push(Bound::Eq {
@@ -410,10 +407,10 @@ impl Session<'_, '_> {
                 } else {
                     let declared = def.indexes.iter().find(|held| held.name == index);
                     let Some(declared) = declared else {
-                        return Err(fault(
-                            "EMBEDDED_INVALID_ARGUMENT",
-                            &format!("unknown index {index} on table {}", def.name),
-                        ));
+                        return Err(invalid(&format!(
+                            "unknown index {index} on table {}",
+                            def.name
+                        )));
                     };
                     stream.index = Some(index.to_owned());
                     stream.index_fields.clone_from(&declared.fields);
@@ -425,10 +422,10 @@ impl Session<'_, '_> {
                     .and_then(|name| name.split_once('.').map(|(_, index)| index))
                     .unwrap_or("");
                 if !def.search_indexes.iter().any(|held| held.name == index) {
-                    return Err(fault(
-                        "EMBEDDED_INVALID_ARGUMENT",
-                        &format!("unknown search index {index} on table {}", def.name),
-                    ));
+                    return Err(invalid(&format!(
+                        "unknown search index {index} on table {}",
+                        def.name
+                    )));
                 }
                 let mut search = Search {
                     index: index.to_owned(),
@@ -1010,7 +1007,7 @@ impl Session<'_, '_> {
             &scope,
             &journal,
         )
-        .map_err(|message| fault("EMBEDDED_INVALID_ARGUMENT", &message))?;
+        .map_err(|message| invalid(&message))?;
         let equal: Vec<ColValue> = stream
             .bounds
             .iter()
@@ -1354,7 +1351,7 @@ impl Session<'_, '_> {
             &scope,
             &journal,
         )
-        .map_err(|message| fault("EMBEDDED_INVALID_ARGUMENT", &message))?;
+        .map_err(|message| invalid(&message))?;
         let _ = options;
         if answer.start.as_ref().is_some_and(Cursor::is_end) {
             let continue_cursor = answer
@@ -1649,10 +1646,7 @@ impl Session<'_, '_> {
         if let Some(table) = named
             && !system(table)
         {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                "User tables cannot be accessed with db.system.",
-            ));
+            return Err(invalid("User tables cannot be accessed with db.system."));
         }
         let (both, one);
         let candidates: &[&str] = if let Some(held) = named {
@@ -2055,10 +2049,7 @@ fn file_row(file: &storage::FileMetadata) -> Vec<u8> {
 #[optimize(size)]
 #[inline(never)]
 fn unknown_table(table: &str) -> Fault {
-    fault(
-        "EMBEDDED_INVALID_ARGUMENT",
-        &format!("unknown table: {table}"),
-    )
+    invalid(&format!("unknown table: {table}"))
 }
 
 /// docs/spec/runtime/dispatch.yaml, Cursored

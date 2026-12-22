@@ -4,8 +4,10 @@ import {
   EmbeddedDefinitionError,
   type EmbeddedErrorCode,
   hostedError,
+  unreached,
   vouched,
 } from "../lib/error";
+import { reach } from "../contract/reach";
 import { record } from "../lib/record";
 import { inlineFields, unitValidator } from "../schema/embedded";
 import type { ComponentApi } from "../component/_generated/component";
@@ -572,7 +574,7 @@ export function unplaced(
 
 /** {@link Principal} */
 export function replicatedRunQuery(
-  { tableNames, manifest }: Installation,
+  { replicated, manifest }: Installation,
   lineages: Lineages,
   call: (
     reference: Reference<"query">,
@@ -603,7 +605,7 @@ export function replicatedRunQuery(
               },
             };
       return projectComponentQueryResult(
-        tableNames,
+        replicated,
         component,
         await call(reference, bound, options).catch((error: unknown) => {
           throw vouched(error);
@@ -613,11 +615,7 @@ export function replicatedRunQuery(
     if (referencePath(reference) === referencePath(GET_SESSION))
       return await call(reference, args, options);
     const installed = installedPath(reference);
-    if (installed !== undefined)
-      throw hostedError(
-        "EMBEDDED_UNSUPPORTED",
-        `Replicated functions cannot access component function ${installed}.`,
-      );
+    if (installed !== undefined) throw unreached(`component function ${installed}`);
     ensureReplicated(manifest, reference, "query");
     return await nested(reference, args, options, drawn);
   };
@@ -676,19 +674,19 @@ async function disclosedRevisions(
 }
 
 export function projectComponentQueryResult(
-  tableNames: string[],
+  replicated: ReadonlySet<string>,
   path: string,
   result: unknown,
 ): unknown {
   if (path.endsWith("/rev/get") || path.endsWith("/rev/scoped"))
-    return projectRevision(tableNames, result);
+    return projectRevision(replicated, result);
   if (path.endsWith("/rev/newest")) {
     if (!Array.isArray(result))
       throw hostedError(
         "EMBEDDED_INVARIANT",
         "Embedded newest revisions returned a malformed result.",
       );
-    return result.map((revision) => projectRevision(tableNames, revision));
+    return result.map((revision) => projectRevision(replicated, revision));
   }
   if (path.endsWith("/rev/list")) {
     if (
@@ -704,25 +702,20 @@ export function projectComponentQueryResult(
     }
     return {
       ...result,
-      page: result.page.map((revision) => projectRevision(tableNames, revision)),
+      page: result.page.map((revision) => projectRevision(replicated, revision)),
     };
   }
   return result;
 }
 
-export function projectRevision(tableNames: string[], revision: unknown): unknown {
+export function projectRevision(replicated: ReadonlySet<string>, revision: unknown): unknown {
   if (revision === null) return null;
   const fields = record(revision);
   if (fields === undefined) {
     throw hostedError("EMBEDDED_INVARIANT", "Embedded revision returned a malformed result.");
   }
   const table = String(fields.table);
-  if (!tableNames.includes(table)) {
-    throw hostedError(
-      "EMBEDDED_UNSUPPORTED",
-      `Replicated functions cannot access revisions for non-replicated table ${table}.`,
-    );
-  }
+  if (!replicated.has(table)) throw unreached(reach("revisions", table));
   const value = fields.deleted === true ? undefined : record(fields.value);
   return value === undefined ? fields : { ...fields, value };
 }

@@ -2380,7 +2380,7 @@ impl Handlers {
                         name: thrown_name(failure),
                         code: failure.code.as_deref(),
                         refusal: failure.refusal.as_deref(),
-                        message: if data.is_some() {
+                        message: if data.is_some() && failure.code.is_none() {
                             "ConvexError"
                         } else {
                             &failure.message
@@ -2482,7 +2482,7 @@ impl Handlers {
                     .map_err(Rejected::from),
             ),
             8 => Performed::Now(
-                cx.step(|cx| vector::search(cx.store, &self.registry, argument))
+                cx.step(|cx| vector::search(cx.store, argument))
                     .map_err(Rejected::from),
             ),
             op => Performed::Now(Err(

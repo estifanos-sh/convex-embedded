@@ -143,7 +143,6 @@ export class Packer {
       const { convexDir, transportDir } = bundle.project;
       const held = {
         functions: hosted(bundle.manifest, node),
-        tables: bundle.project.analysis.placements.remoteTables,
         contexts: (await Contexts.open(convexDir, transportDir, new Set(Object.keys(node)))).reads,
       };
       await new Device(root(), functions, files, plugins, held).write(js);

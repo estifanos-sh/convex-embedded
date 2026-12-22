@@ -196,16 +196,16 @@ Deployment:
   rule: >-
     What only the deployment holds is reached as Convex reaches it, judged by the function the call
     runs in, a query a mutation nests being a query: a deployment-only table (a plain `defineTable`,
-    `kind: "table"` in the pack), a function of any component the deployment installs but
-    `embedded` and Convex Auth's `getSession` (runtime/dispatch.yaml, Nested), and what convex-js
-    asks outside `ctx` (`signJwt`, `createFunctionHandle`, `log.audit`). Where Convex answers it in a
-    replicated mutation, the device run commits and records nothing whatever its handler does with
-    the refusal, and is the deployment's to decide as a withheld row's run is
-    (fields/disclosure.yaml, Withheld): reachable, the deployment runs the call
-    (mutations/online.yaml, Deployment), its `ctx.db` and calls going straight through Convex's,
-    with no record, lineage or log of what they touch; out of reach the call waits for it
-    (mutations/online.yaml, Offline), and with no deployment to answer it is refused
-    `EMBEDDED_UNHELD`. A replicated mutation that must stay optimistic schedules a hosted
+    or one no schema names, which Convex creates at its first insert) and an id asked of one,
+    a function of any component the deployment installs but `embedded` and Convex Auth's
+    `getSession` (runtime/dispatch.yaml, Nested), and what convex-js asks outside `ctx` (`signJwt`,
+    `createFunctionHandle`, `log.audit`). Where Convex answers it in a replicated mutation, the
+    device run commits and records nothing whatever its handler does with the refusal, and is the
+    deployment's to decide as a withheld row's run is (fields/disclosure.yaml, Withheld): reachable,
+    the deployment runs the call (mutations/online.yaml, Deployment), its `ctx.db` and calls going
+    straight through Convex's, with no record, lineage or log of what they touch; out of reach the
+    call waits for it (mutations/online.yaml, Offline), and with no deployment to answer it is
+    refused `EMBEDDED_UNHELD`. A replicated mutation that must stay optimistic schedules a hosted
     `internalMutation` that makes the call (mutations/scheduler.yaml, Any): the device commits the
     write at once, the deployment schedules the job once (mutations/scheduler.yaml, Once) and only
     the deployment runs the call, at the cost of atomicity: the write and the call land in separate
@@ -214,7 +214,7 @@ Deployment:
     words, so no query's answer depends on the side that ran it; where Convex refuses it, it fails in
     Convex's words (errors/unsupported.yaml, Jwt). What only an action answers, convex-js's
     `getServiceToken` and `getServiceUrl` with the deployment's service credentials, is refused
-    `EMBEDDED_UNSUPPORTED` in every device run. A name in no schema is `EMBEDDED_INVALID_ARGUMENT`.
+    `EMBEDDED_UNSUPPORTED` in every device run.
   from:
     [
       principles.Convex,

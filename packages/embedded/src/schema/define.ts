@@ -1,5 +1,6 @@
 import { root } from "./disclosure";
-import { EmbeddedDefinitionError, EmbeddedInvariantError, hostedError } from "../lib/error";
+import { EmbeddedDefinitionError, EmbeddedInvariantError, unreached } from "../lib/error";
+import { reach } from "../contract/reach";
 import {
   defineSchema,
   defineTable,
@@ -506,13 +507,8 @@ export function defineEmbeddedSchema<Tables extends GenericSchema>(
 }
 
 /** {@link Replicated} */
-export function ensureReplicatedTable(tables: readonly string[], table: string): void {
-  if (!tables.includes(table)) {
-    throw hostedError(
-      "EMBEDDED_UNSUPPORTED",
-      `Replicated functions cannot access non-replicated table ${table}.`,
-    );
-  }
+export function ensureReplicatedTable(tables: ReadonlySet<string>, table: string): void {
+  if (!tables.has(table)) throw unreached(reach("table", table));
 }
 
 /** {@link Replicated} */
@@ -522,10 +518,7 @@ export function ensureReplicatedIndex(
   index: unknown,
 ): void {
   if (typeof index === "string" && placements.indexes[table]?.remote.includes(index) === true) {
-    throw hostedError(
-      "EMBEDDED_UNSUPPORTED",
-      `Replicated functions cannot access remote index ${table}.${index}.`,
-    );
+    throw unreached(`remote index ${table}.${index}`);
   }
 }
 

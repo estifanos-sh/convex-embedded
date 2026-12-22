@@ -269,7 +269,7 @@ const device = defineConfig({
  * `streams` takes web-streams-polyfill's `browser` build, the patched file Convex's runtime bundles
  * (`patches/web-streams-polyfill@3.3.3.patch`).
  */
-const chunks = ["streams", "inspect"].map((name) =>
+const chunks = ["streams", "inspect", "errors"].map((name) =>
   defineConfig({
     clean: false,
     dts: false,

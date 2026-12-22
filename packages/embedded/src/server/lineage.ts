@@ -147,10 +147,10 @@ export class Lineages {
     const refs: Record<string, string> = {};
     const walk = this.installation.walks.get(table);
     if (walk === undefined) return refs;
-    const names = this.installation.tableNames;
+    const { replicated } = this.installation;
     for (const { path, tables, id } of walk.references(value)) {
       const owner = this.#owner(tables, id);
-      if (owner === undefined || !names.includes(owner)) continue;
+      if (owner === undefined || !replicated.has(owner)) continue;
       const lineage =
         kept(path, id) ??
         (this.#deleted.get(owner)?.has(id) === true
@@ -173,7 +173,7 @@ export class Lineages {
     if (owner === undefined || typeof value !== "string") return false;
     if (value === current) return true;
     if (Object.hasOwn(refs, `/${pointerPart(field)}`)) return false;
-    if (!this.installation.tableNames.includes(owner)) return true;
+    if (!this.installation.replicated.has(owner)) return true;
     if (this.#deleted.get(owner)?.has(value) === true) return true;
     return (this.#known(owner, value) ?? (await this.lineage(owner, value))) === value;
   }
@@ -634,9 +634,7 @@ export class Lineages {
   stray(fields: readonly { table: string; rowId: string }[]): string | undefined {
     return fields.find(({ table, rowId }) => {
       const owner = Minted.owner(rowId);
-      return (
-        owner !== undefined && (owner !== table || !this.installation.tableNames.includes(table))
-      );
+      return owner !== undefined && (owner !== table || !this.installation.replicated.has(table));
     })?.rowId;
   }
 
@@ -734,7 +732,7 @@ export class Lineages {
   }
 
   #behind(table: string, id: string): string {
-    return Minted.owner(id) === table && this.installation.tableNames.includes(table)
+    return Minted.owner(id) === table && this.installation.replicated.has(table)
       ? (this.#missing(table, id) ?? id)
       : id;
   }
@@ -742,7 +740,7 @@ export class Lineages {
   #mints(held: unknown): Map<string, { table: string; lineage: string }> {
     const out = new Map<string, { table: string; lineage: string }>();
     for (const [id, table] of new Mentions(held).minted)
-      if (this.installation.tableNames.includes(table)) out.set(id, { table, lineage: id });
+      if (this.installation.replicated.has(table)) out.set(id, { table, lineage: id });
     return out;
   }
 

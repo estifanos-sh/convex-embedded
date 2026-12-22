@@ -79,6 +79,7 @@ export class Declaration {
         digest: await load("DIGEST_DECLARATION", "./digest.ts"),
         codes: await load("EMBEDDED_ERROR_CODES", "./codes.ts"),
         refusals: await load("ADMISSION_CODES", "../lib/refusal.ts"),
+        reach: await load("REACH", "./reach.ts"),
       }),
     );
     if (typeof data.surface === "object" && data.surface !== null) {
@@ -115,6 +116,9 @@ export class Declaration {
         Object.keys(data.codes).every((code) => /^EMBEDDED(_[A-Z]+)+$/.test(code)) &&
         Array.isArray(data.refusals) &&
         data.refusals.every((refusal: unknown) => /^[a-z][A-Za-z]*$/.test(String(refusal))) &&
+        Object.entries(data.reach).every(
+          ([name, cut]) => /^[a-z]+$/.test(name) && Array.isArray(cut) && cut.length === 2,
+        ) &&
         Digests.decode(data.digest) !== undefined &&
         Exchange.decode(data.binding) !== undefined &&
         Object.keys(RECORDS).every((name) => codec(data[name]) !== undefined);

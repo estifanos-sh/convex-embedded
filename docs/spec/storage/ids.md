@@ -121,7 +121,9 @@ nothing on the device (docs/spec/mutations/online.yaml, Unheld).
 filed under, whether or not the row exists, for a minted spelling is a lineage every store files its
 row under (First); a minted spelling of `_storage` or `_scheduled_functions` only if this run
 minted it, else `null`; and a hosted id, as the id its row is filed under (First), unless its table
-number, or the table another number names, says another table. Existence is never checked.
+number, or the table another number names, says another table. Existence is never checked. An id
+asked of a table the run may not reach is refused as a read of it is
+(docs/spec/mutations/replay.yaml, Deployment; docs/spec/runtime/dispatch.yaml, Reached).
 
 ## Spelled
 

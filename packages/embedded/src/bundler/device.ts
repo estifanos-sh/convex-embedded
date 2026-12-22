@@ -7,13 +7,13 @@ import { parseSync } from "oxc-parser";
 
 import { EmbeddedDefinitionError } from "../lib/error";
 import type { Wasm } from "../../../../docs/spec/runtime/globals.yaml";
+import type { Embedded } from "../../../../docs/spec/errors/names.yaml";
 import type { Bundled, Counted, Entries } from "../../../../docs/spec/runtime/bundler.yaml";
 import type { Device as Trimmed, Pack } from "../../../../docs/engineering/size.yaml";
 
 /** {@link Bundled} {@link Counted} */
 export interface Hosted {
   functions: Record<string, "query" | "mutation" | "action">;
-  tables: string[];
   contexts: Record<string, number>;
 }
 
@@ -21,6 +21,8 @@ export interface Hosted {
 export const DEVICE_ENTRY = "entry.js";
 /** {@link Bundled} */
 const SHIM = "shim/root";
+/** {@link Bundled} {@link Embedded} */
+const ERRORS = "errors";
 /** {@link Bundled} */
 const CHUNKS = ["streams", "inspect"];
 const APP = "app";
@@ -45,7 +47,7 @@ export class Device {
     dir: string,
     modules: Record<string, string>,
     plugins: Plugin[] = [],
-    hosted: Hosted = { functions: {}, tables: [], contexts: {} },
+    hosted: Hosted = { functions: {}, contexts: {} },
   ) {
     this.root = root;
     this.dir = dir;
@@ -59,16 +61,11 @@ export class Device {
     const registry = Object.keys(this.modules)
       .sort()
       .map((id) => {
-        const file = path
-          .relative(this.dir, this.modules[id] ?? "")
-          .split(path.sep)
-          .join("/");
-        return `  ${JSON.stringify(id)}: ${JSON.stringify(`${APP}/${file.replace(/\.[^./]+$/, "")}.js`)},`;
+        return `  ${JSON.stringify(id)}: ${JSON.stringify(`${this.#placed(this.modules[id] ?? "")}.js`)},`;
       });
-    const { functions, tables, contexts } = this.hosted;
+    const { functions, contexts } = this.hosted;
     const hosted = {
       functions: Object.fromEntries(Object.entries(functions).sort(([a], [b]) => compare(a, b))),
-      tables: [...tables].sort(),
       contexts: Object.fromEntries(Object.entries(contexts).sort(([a], [b]) => compare(a, b))),
     };
     return [
@@ -81,6 +78,18 @@ export class Device {
   }
 
   /** {@link Bundled} */
+  #placed(module: string): string {
+    const file = path.relative(this.dir, module).split(path.sep).join("/");
+    return `${APP}/${file.replace(/\.[^./]+$/, "")}`;
+  }
+
+  /** {@link Bundled} */
+  #chunk(name: string): { in: string; out: string } {
+    const file = `${name}${path.extname(this.root)}`;
+    return { in: path.join(path.dirname(this.root), "chunks", file), out: `shim/${name}` };
+  }
+
+  /** {@link Bundled} */
   async write(out: string): Promise<string[]> {
     await rm(out, { force: true, recursive: true });
     await mkdir(out, { recursive: true });
@@ -88,20 +97,24 @@ export class Device {
     const wasm: string[] = [];
     // docs/spec/runtime/bundler.yaml, Bundled
     const app = await build({
-      entryPoints: Object.values(this.modules).sort(convex),
+      entryPoints: [
+        ...Object.values(this.modules)
+          .sort(convex)
+          .map((module) => ({ in: module, out: this.#placed(module) })),
+        this.#chunk(ERRORS),
+      ],
       bundle: true,
       platform: "browser",
       format: "esm",
       target: "esnext",
       jsx: "automatic",
       absWorkingDir: this.dir,
-      outdir: path.join(out, APP),
-      outbase: this.dir,
+      outdir: out,
       conditions: ["convex", "module"],
       plugins: [SHIMS, ...this.plugins, refuseWasm(wasm)],
       write: false,
       splitting: true,
-      chunkNames: path.join("_deps", "[hash]"),
+      chunkNames: path.join(APP, "_deps", "[hash]"),
       treeShaking: true,
       minifySyntax: true,
       minifyIdentifiers: true,
@@ -145,12 +158,7 @@ export class Device {
         self: "undefined",
         global: "undefined",
       },
-      entryPoints: Object.fromEntries(
-        CHUNKS.map((name) => [
-          `shim/${name}`,
-          path.join(path.dirname(this.root), "chunks", `${name}${path.extname(this.root)}`),
-        ]),
-      ),
+      entryPoints: CHUNKS.map((name) => this.#chunk(name)),
     });
     for (const file of [...app.outputFiles, ...shim.outputFiles, ...chunks.outputFiles]) {
       await mkdir(path.dirname(file.path), { recursive: true });

@@ -59,9 +59,8 @@ impl Session<'_, '_> {
         };
         let expected = Row::of(args);
         if self.env.store.table(&expected.table).is_err() || system(&expected.table) {
-            return Err(unsupported(&format!(
-                "Replicated functions cannot access revisions for non-replicated table {}.",
-                expected.table
+            return Err(unsupported(&value::Reach::replicated(
+                &value::Reach::revisions(&expected.table),
             )));
         }
         if operation == "create" {

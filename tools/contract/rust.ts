@@ -220,6 +220,23 @@ export class Rust {
     );
   }
 
+  /** `Reach`, `crates/value/src/reach.rs`: what a refused reach says, each text cut at what it
+   * names, declared once for the device and the deployment. */
+  static reach(header: string, declared: Record<string, readonly [string, string]>): string {
+    const texts = Object.entries(declared)
+      .map(
+        ([name, [before, after]]) =>
+          `    #[must_use]\n    pub fn ${name}(named: &str) -> String {\n` +
+          `        [${JSON.stringify(before)}, named, ${JSON.stringify(after)}].concat()\n    }\n`,
+      )
+      .join("");
+    return (
+      `${header}/// What a refused reach says, declared once\n` +
+      "/// (`packages/embedded/src/contract/reach.ts`).\n" +
+      `pub struct Reach;\n\nimpl Reach {\n${texts}}\n`
+    );
+  }
+
   /**
    * The shapes that hold a `text`, which the decoder lends from the input buffer: each carries the
    * lifetime of that buffer, and one that names such a shape carries it too.

@@ -9,7 +9,7 @@ import type {
 import { hostedError, limited } from "../lib/error";
 import { Cells } from "../lib/cells";
 import { Rows } from "../lib/rows";
-import { ensureReplicatedTable } from "../schema/define";
+import { TableNumber } from "../lib/table";
 import { fieldValue } from "../schema/field";
 import { EMBEDDED, Embedded } from "../schema/embedded";
 import { pointerPart } from "../schema/id";
@@ -44,7 +44,7 @@ import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
-import type { Owned } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
 
 type Address<V> =
   | [id: GenericId<string>, value: V]
@@ -86,7 +86,6 @@ function fieldsOf(rows: Written, table: string, id: string): Map<string, unknown
 export class Recorder extends Capture implements HostedWriter {
   /** {@link Seated} */
   #owed: Rows<Owed> | undefined;
-  protected override readonly hosted: ReadonlySet<string>;
 
   constructor(
     ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery" | "meta">,
@@ -96,7 +95,21 @@ export class Recorder extends Capture implements HostedWriter {
     views?: Views,
   ) {
     super(ctx, installation, source, false, undefined, views);
-    this.hosted = new Set(installation.remoteTables);
+  }
+
+  /** {@link Deployment} */
+  protected override hosts(table: string): boolean {
+    return (
+      (!this.installation.replicated.has(table) && !this.installation.local.has(table)) ||
+      super.hosts(table)
+    );
+  }
+
+  /** {@link Deployment} */
+  protected override async unnamed(id: GenericId<string>): Promise<GenericDocument | null> {
+    return TableNumber.decode(id) === undefined
+      ? null
+      : await this.turn.after(() => this.real.get(id));
   }
 
   /** {@link Single} */
@@ -127,11 +140,10 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   async insert<T extends string>(table: T, handed: GenericDocument): Promise<GenericId<T>> {
-    if (this.hosted.has(table)) {
+    if (this.hosts(table)) {
       const value = captured(handed, "dropped", "hosted");
       return await this.turn.write(() => this.writes.insert(table, value));
     }
-    ensureReplicatedTable(this.installation.tableNames, table);
     const value = Capture.bare(captured(handed, "dropped", "hosted"));
     return await this.turn.write(() => this.#insert(table, value));
   }
@@ -228,11 +240,12 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   async #patch(
-    table: string,
+    table: string | undefined,
     id: GenericId<string>,
     value: PatchValue<GenericDocument>,
   ): Promise<void> {
-    if (this.hosted.has(table)) return await this.writes.patch(table, id, value);
+    if (table === undefined) return await this.writes.patch(id, value);
+    if (this.hosts(table)) return await this.writes.patch(table, id, value);
     const current = await this.row(table, id);
     await this.#plain(table, value, current, id);
     this.collaborative(table, id, value, false);
@@ -381,8 +394,13 @@ export class Recorder extends Capture implements HostedWriter {
     await this.turn.write(() => this.committing(table, id, () => this.#replace(table, id, value)));
   }
 
-  async #replace(table: string, id: GenericId<string>, value: GenericDocument): Promise<void> {
-    if (this.hosted.has(table)) return await this.writes.replace(table, id, value);
+  async #replace(
+    table: string | undefined,
+    id: GenericId<string>,
+    value: GenericDocument,
+  ): Promise<void> {
+    if (table === undefined) return await this.writes.replace(id, value);
+    if (this.hosts(table)) return await this.writes.replace(table, id, value);
     this.undefer(table, id);
     await this.#plain(table, value, null, id);
     this.collaborative(table, id, value, true);
@@ -440,8 +458,9 @@ export class Recorder extends Capture implements HostedWriter {
     await this.turn.write(() => this.committing(table, id, () => this.#delete(table, id)));
   }
 
-  async #delete(table: string, id: GenericId<string>): Promise<void> {
-    if (this.hosted.has(table)) return await this.writes.delete(table, id);
+  async #delete(table: string | undefined, id: GenericId<string>): Promise<void> {
+    if (table === undefined) return await this.writes.delete(id);
+    if (this.hosts(table)) return await this.writes.delete(table, id);
     this.ledger.track(table, id, true);
     this.ledger.drop(table, id);
     this.undefer(table, id);
@@ -636,22 +655,22 @@ export class Recorder extends Capture implements HostedWriter {
     return owed;
   }
 
-  private located(id: GenericId<string>): [table: string, id: GenericId<string>] {
-    const [table, known] = this.lineages.address(id, this.tables);
-    if (table === undefined || known === undefined) {
-      throw hostedError(
-        "EMBEDDED_INVALID_ARGUMENT",
-        "Unable to resolve the table for an unqualified document ID.",
-      );
-    }
-    return [table, known];
+  /** {@link Deployment} */
+  private located(id: GenericId<string>): [table: string | undefined, id: GenericId<string>] {
+    const [table, known] = this.lineages.address(id, this.installation.addressed);
+    if (table !== undefined && known !== undefined) return [table, known];
+    if (TableNumber.decode(id) !== undefined) return [undefined, id];
+    throw hostedError(
+      "EMBEDDED_INVALID_ARGUMENT",
+      "Unable to resolve the table for an unqualified document ID.",
+    );
   }
 
   /** {@link Owned} {@link Serial} */
   private write<V extends PatchValue<GenericDocument>>(
     address: Address<V>,
     absent: "dropped" | "kept",
-  ): [table: string, id: GenericId<string>, value: V] {
+  ): [table: string | undefined, id: GenericId<string>, value: V] {
     if (address.length === 2) {
       if (typeof address[1] === "string")
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A table write needs the document value.");

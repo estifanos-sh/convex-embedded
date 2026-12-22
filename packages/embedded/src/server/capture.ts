@@ -82,9 +82,6 @@ export class Capture implements HostedReader {
   protected readonly real: HostedReader;
   /** {@link Stated} */
   protected readonly ask: Pick<GenericQueryCtx<GenericDataModel>, "runQuery">;
-  protected readonly tables: ReadonlySet<string>;
-  /** {@link Deployment} */
-  protected readonly hosted: ReadonlySet<string> = new Set();
   readonly ledger = new Ledger(async (table, id, field) => {
     const row = await this.known(table, id);
     return (row === null ? undefined : fieldValue(row, field)) ?? null;
@@ -174,7 +171,6 @@ export class Capture implements HostedReader {
     this.lineages = new Lineages(ctx, installation, {
       get: async (table, id) => await this.row(table, id),
     });
-    this.tables = new Set([...installation.tableNames, ...installation.remoteTables]);
     this.reads = paging ? new Reads(installation.indexes) : undefined;
   }
 
@@ -195,22 +191,43 @@ export class Capture implements HostedReader {
     return this.turn.through(this.real.system);
   }
 
+  /** {@link Deployment} */
+  protected hosts(table: string): boolean {
+    ensureReplicatedTable(this.installation.replicated, table);
+    return false;
+  }
+
+  /** {@link Deployment} */
+  protected async unnamed(_id: GenericId<string>): Promise<GenericDocument | null> {
+    return null;
+  }
+
   holds(table: string, id: string): boolean {
     return this.lineages.holds(table, id);
   }
 
+  /** {@link Deployment} */
   normalizeId<T extends string>(table: T, id: string): GenericId<T> | null {
+    if (!table.startsWith("_")) this.hosts(table);
+    return this.normalized(table, id);
+  }
+
+  /** {@link Spelled} */
+  normalized<T extends string>(table: T, id: string): GenericId<T> | null {
     return this.real.normalizeId(table, id);
   }
 
   async get(
     ...address: [id: GenericId<string>] | [table: string, id: GenericId<string>]
   ): Promise<GenericDocument | null> {
-    const [table, id] =
-      address.length === 2 ? address : this.lineages.address(address[0], this.tables);
-    if (table === undefined || id === undefined) return null;
-    if (this.hosted.has(table)) return await this.turn.after(() => this.real.get(table, id));
-    ensureReplicatedTable(this.installation.tableNames, table);
+    if (address.length === 1) {
+      const [table, id] = this.lineages.address(address[0], this.installation.addressed);
+      return table === undefined || id === undefined
+        ? await this.unnamed(address[0])
+        : await this.get(table, id);
+    }
+    const [table, id] = address;
+    if (this.hosts(table)) return await this.turn.after(() => this.real.get(table, id));
     const [held = null] = await this.turn.after(
       async () => await this.#held(table, await this.#joined(table, id)),
     );
@@ -224,8 +241,7 @@ export class Capture implements HostedReader {
   }
 
   query(table: string): ProjectedQuery | ReturnType<HostedReader["query"]> {
-    if (this.hosted.has(table)) return this.turn.through(this.real.query(table));
-    ensureReplicatedTable(this.installation.tableNames, table);
+    if (this.hosts(table)) return this.turn.through(this.real.query(table));
     return new ProjectedQuery(this, table, { kind: "initial", inner: this.real.query(table) });
   }
 
@@ -315,7 +331,12 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Rooted} */
-  protected async committing<T>(table: string, rowId: string, write: () => Promise<T>): Promise<T> {
+  protected async committing<T>(
+    table: string | undefined,
+    rowId: string,
+    write: () => Promise<T>,
+  ): Promise<T> {
+    if (table === undefined) return await write();
     const { fields, rows, cancelled } = this.deferred;
     const fielded = fields.get(table, rowId);
     const held = fielded === undefined ? undefined : new Map(fielded);

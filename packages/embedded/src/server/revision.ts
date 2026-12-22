@@ -1,5 +1,6 @@
 import type { FunctionReference, GenericDataModel, GenericMutationCtx } from "convex/server";
-import { hostedError } from "../lib/error";
+import { hostedError, unreached } from "../lib/error";
+import { reach } from "../contract/reach";
 
 import { revisionAddress } from "../lib/hash";
 import { Value } from "../client/value";
@@ -152,17 +153,12 @@ export class RevisionCapture {
   }
 
   private project(result: unknown): unknown {
-    return projectRevision(this.installation.tableNames, result);
+    return projectRevision(this.installation.replicated, result);
   }
 
   private row(args: Record<string, unknown>): RevisionRow {
     const table = String(args.table);
-    if (!this.installation.tableNames.includes(table)) {
-      throw hostedError(
-        "EMBEDDED_UNSUPPORTED",
-        `Replicated functions cannot access revisions for non-replicated table ${table}.`,
-      );
-    }
+    if (!this.installation.replicated.has(table)) throw unreached(reach("revisions", table));
     const deleted = args.deleted === true;
     const value = deleted ? undefined : record(args.value);
     /** {@link Scope} */

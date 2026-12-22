@@ -3,6 +3,8 @@
 import type { Value } from "convex/values";
 
 import type { Forged } from "../../../../docs/spec/errors/codes.yaml";
+import type { Embedded } from "../../../../docs/spec/errors/names.yaml";
+import type { EmbeddedData } from "../lib/error";
 import type { NativeShim } from "./chunks";
 import type { Described } from "./registry";
 import type { IntlNatives } from "./globals/intl/natives";
@@ -356,6 +358,8 @@ export interface ScriptEntry {
   invalid(value: unknown): string;
   /** {@link Forged} */
   decoded(text: string): unknown;
+  /** {@link Embedded} */
+  refused(message: string, data: EmbeddedData): unknown;
   /** {@link Recorded} */
   mapped(list: Value[], root: Value, steps: Steps): unknown;
   /** {@link Recorded} */

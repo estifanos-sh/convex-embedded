@@ -246,7 +246,7 @@ export class Replays {
     const stood = await new Roots(ctx.db).stood(
       installation,
       {
-        id: (table, row) => capture.normalizeId(table, capture.lineages.spelled(row) ?? row),
+        id: (table, row) => capture.normalized(table, capture.lineages.spelled(row) ?? row),
         get: async (table, id) => await capture.known(table, id),
       },
       principal.name,

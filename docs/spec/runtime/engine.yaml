@@ -98,17 +98,16 @@ Warm:
 
 Port:
   rule: >-
-    The core drives the engine through the handler port: `run` starts a handler under a run id,
-    and while it runs the shim calls `__port.read`, `write`, `sync` and `effect`, each with an
+    The core drives the engine through the handler port: `run` starts a handler under a run id, and
+    while it runs the shim calls `__port.read`, `write`, `sync` and `effect`, each with an
     operation's number the core and the shim agree on and its argument's value encoding. A read
     answers at once from the run's version, a write stages, `sync` answers the value itself as
     Convex's synchronous syscalls do, and an effect is a promise the core settles later through
-    `complete`, with its answer or an `Error` carrying the refusal's message and `name`, its
-    `data` the lexicon `code`, the `refusal` and, as `data.data`, a `ConvexError`'s data
-    (errors/codes.yaml, Typed); `finish` takes each run's outcome. An answered
-    row is set on its value as `row`, as the store read it, never encoded again. The port is
-    reachable only while one of the engine's calls is on the stack and only by a run within its
-    budget.
+    `complete`, with its answer or its refusal, an `Error` in Convex's own words or the
+    `ConvexError` `__script.refused` builds of any other (errors/names.yaml, Convex, Embedded);
+    `finish` takes each run's outcome. An answered row is set on its value as `row`, as the store
+    read it, never encoded again. The port is reachable only while one of the engine's calls is on
+    the stack and only by a run within its budget.
   from: [runtime/handlers.Owned, runtime/calls.Exchange]
 
 Batched:

@@ -133,12 +133,13 @@ Bundled:
     conditions, minified syntax and identifiers with names kept, `async_hooks` from the globals, so
     a function's text and every name an error carries match the deployment's. The shim is bundled
     apart, under `shim/`, its `streams` and `inspect` chunks apart from its root, since each probes
-    a global once as it evaluates; the device build reads the server entry as `internal/device`,
-    and the component's revision functions as its own `rev` module built with device builders for
-    its server's, so the device registers exactly the functions the component deploys.
-    The entry imports the shim first, then registers each function module under its module id by
-    the pack module holding it, and names the deployment's own functions and tables, which a device
-    never runs or holds. A `.wasm` import or a read of `WebAssembly` is refused before anything is
+    a global once as it evaluates, and its `errors` chunk with the application, so an error it
+    builds is an instance of the application's own `ConvexError`; the device build reads the server
+    entry as `internal/device`, and the component's revision functions as its own `rev` module built
+    with device builders for its server's, so the device registers exactly the functions the
+    component deploys. The entry imports the shim first, then registers each function module under
+    its module id by the pack module holding it, and names the deployment's own functions, which a
+    device never runs. A `.wasm` import or a read of `WebAssembly` is refused before anything is
     written (runtime/globals.yaml, Wasm). Each esbuild run takes the functions directory as its
     working directory, so the process's own never enters a chunk's hash and the pack's bytes are the
     same under Node, Bun and any bundler.

@@ -12,7 +12,6 @@ export type Kind = "query" | "mutation" | "action";
 /** {@link Recorded} */
 export interface Hosted {
   functions: Record<string, Kind>;
-  tables: string[];
   contexts: Record<string, number>;
 }
 
@@ -150,7 +149,7 @@ export class Registry {
     files: Record<string, string>,
     private readonly loader: Loader,
     evaluated: Record<string, Record<string, unknown>>,
-    private readonly hosted: Hosted = { functions: {}, tables: [], contexts: {} },
+    private readonly hosted: Hosted = { functions: {}, contexts: {} },
   ) {
     this.unloaded = new Map(Object.entries(files));
     this.contexts = {
@@ -180,7 +179,6 @@ export class Registry {
         kind,
         placement: "hosted",
       })),
-      ...this.hosted.tables.map((name) => ({ name, kind: "table", placement: "hosted" })),
       ...Object.entries(this.hosted.contexts)
         .filter(
           ([module]) => module.startsWith(COMPONENT) || module.includes(":") || module === SETTLE,

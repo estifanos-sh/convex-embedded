@@ -5,18 +5,18 @@
 Surface:
   rule: >-
     `ctx.vectorSearch(table, index, { vector, limit, filter })` exists in actions alone and answers
-    `{ _id, _score }` rows from the rows the device holds, online or off. As convex-js, it refuses a `vector` that is not a non-empty array and
-    calls any `filter` given; as Convex's runtime, a table or index that is no string, an element
-    that is not a finite number and a `limit` that is no `u32` are refused
-    `EMBEDDED_INVALID_ARGUMENT`, an element beyond `f32`'s range narrows to an infinity, and
-    `limit` defaults to 10 when absent or null and is 0 to 256 (`VectorLimitTooLargeError`'s text
-    past it), 0 answering nothing once the call is validated. The filter is parsed first, then a
-    table the schema lacks answers nothing; a table only the deployment holds
-    is refused `EMBEDDED_UNSUPPORTED`; an index the table lacks, one that is no vector index, a
+    `{ _id, _score }` rows from the rows the device holds, online or off. As convex-js, it refuses a
+    `vector` that is not a non-empty array and calls any `filter` given; as Convex's runtime, a
+    table or index that is no string, an element that is not a finite number and a `limit` that is
+    no `u32` are refused `EMBEDDED_INVALID_ARGUMENT`, an element beyond `f32`'s range narrows to an
+    infinity, and `limit` defaults to 10 when absent or null and is 0 to 256
+    (`VectorLimitTooLargeError`'s text past it), 0 answering nothing once the call is validated. The
+    filter is parsed first, then the deployment's table is refused as every local reach of one is
+    (mutations/replay.yaml, Deployment); an index the table lacks, one that is no vector index, a
     staged one and a vector of other dimensions are refused with Convex's texts
     (`IndexNotFoundError`, `IndexNotAVectorIndexError`, `IndexStagedError`,
     `VectorDimensionsMismatch`).
-  from: [principles.Convex, principles.Typed]
+  from: [mutations/replay.Deployment, principles.Convex, principles.Typed]
   source:
     - name: convex-js
       what: the vector argument's one check
@@ -27,9 +27,6 @@ Surface:
     - name: Convex vector search
       what: the index that is no vector index
       url: https://github.com/get-convex/convex-backend/blob/306d92ae7c6dd52069ada3cf191f3688895a34a9/crates/vector/src/vector_index_manager.rs#L459-L466
-    - name: Convex database
-      what: a missing table answering nothing
-      url: https://github.com/get-convex/convex-backend/blob/306d92ae7c6dd52069ada3cf191f3688895a34a9/crates/database/src/database.rs#L2689-L2691
     - name: Convex index registry
       what: the not-found and staged refusals
       url: https://github.com/get-convex/convex-backend/blob/306d92ae7c6dd52069ada3cf191f3688895a34a9/crates/indexing/src/index_registry.rs#L725-L746

@@ -2,6 +2,7 @@ import { convexToJson, jsonToConvex, type Value } from "convex/values";
 
 import { commitTsPlaceholder } from "../lib/commit";
 import { serialized } from "../lib/error";
+import { errors } from "./chunks";
 import { Context } from "./context/context";
 import { Handouts } from "./context/handouts";
 import { Op } from "./context/port";
@@ -57,6 +58,7 @@ export class Script {
       describe: () => registry.describe(),
       invalid: (value) => refusal(value)?.message ?? "",
       decoded: (text) => jsonToConvex(JSON.parse(text)),
+      refused: (message, data) => errors().hostedFailure({ message, data }),
       mapped: Script.#mapped,
       joined: Script.#joined,
       commitTs,

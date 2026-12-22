@@ -9,6 +9,8 @@ import {
   type StorageCode,
 } from "./refusal";
 import { EMBEDDED_ERROR_CODES } from "../contract/codes";
+import { reach } from "../contract/reach";
+import type { Deployment } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Failure } from "../storage/call";
 import type { Reopen } from "../../../../docs/spec/storage/end.md";
 import type { Data, Redacted } from "../../../../docs/spec/errors/redaction.yaml";
@@ -218,9 +220,12 @@ export type EmbeddedData = {
 /** {@link Forged} */
 const BUILT = Symbol("ConvexEmbeddedBuilt");
 
-/** {@link Forged} */
+/** {@link Forged} {@link Hosted} */
 function built<E extends Error>(error: E): E {
   Object.defineProperty(error, BUILT, { value: true });
+  const words: unknown =
+    error instanceof ConvexError ? Reflect.get(Object(error.data), "message") : undefined;
+  if (typeof words === "string") error.message = words;
   return error;
 }
 
@@ -522,26 +527,23 @@ export function hostedError(
   return built(new ConvexError({ code, message }));
 }
 
-/** {@link Hosted} */
-export function capabilityRefused(
-  refusal: CapabilityCode,
-  message: string,
-): ConvexError<{ code: "EMBEDDED_INVALID_ARGUMENT"; message: string; refusal: CapabilityCode }> {
-  return built(new ConvexError({ code: "EMBEDDED_INVALID_ARGUMENT", message, refusal }));
+/** {@link Deployment} */
+export function unreached(what: string): ReturnType<typeof hostedError> {
+  return hostedError("EMBEDDED_UNSUPPORTED", reach("replicated", what));
 }
 
 /** {@link Hosted} {@link PeerRefused} */
 export function peerRefused(
   message: string,
 ): ConvexError<{ code: "EMBEDDED_PEER_REFUSED"; reason: "identity"; message: string }> {
-  return built(new ConvexError({ code: "EMBEDDED_PEER_REFUSED", reason: "identity", message }));
+  return built(new ConvexError({ code: "EMBEDDED_PEER_REFUSED", message, reason: "identity" }));
 }
 
 /** {@link Hosted} {@link Sealed} */
 export function unsuited(
   message: string,
 ): ConvexError<{ code: "EMBEDDED_SEALED"; reason: "unsuited"; message: string }> {
-  return built(new ConvexError({ code: "EMBEDDED_SEALED", reason: "unsuited", message }));
+  return built(new ConvexError({ code: "EMBEDDED_SEALED", message, reason: "unsuited" }));
 }
 
 /** {@link Hosted} {@link Appended} */
@@ -586,21 +588,24 @@ export function inadmissible(refusal: AdmissionCode, message?: string) {
     new ConvexError(
       message === undefined
         ? { code: "EMBEDDED_INADMISSIBLE", refusal }
-        : { code: "EMBEDDED_INADMISSIBLE", refusal, message },
+        : { code: "EMBEDDED_INADMISSIBLE", message, refusal },
     ),
   );
 }
 
-/** {@link Hosted} */
-export function hostedFailure(error: EmbeddedError): ConvexError<Record<string, string>> {
-  const { code, refusal } = error.data;
-  const admission = ADMISSION_CODES.find((known) => known === refusal);
-  if (code === "EMBEDDED_INADMISSIBLE" && admission !== undefined)
-    return inadmissible(admission, error.message);
-  const capability = CAPABILITY_CODES.find((known) => known === refusal);
-  if (code === "EMBEDDED_INVALID_ARGUMENT" && capability !== undefined)
-    return capabilityRefused(capability, error.message);
-  return hostedError(code, error.message);
+/** {@link Hosted} {@link Embedded} */
+export function hostedFailure({
+  message,
+  data: { code, data, refusal },
+}: Pick<EmbeddedError, "data" | "message">): ConvexError<EmbeddedData & { message: string }> {
+  return built(
+    new ConvexError({
+      code,
+      ...(data === undefined ? {} : { data }),
+      message,
+      ...(refusal === undefined ? {} : { refusal }),
+    }),
+  );
 }
 
 /** {@link Recorded} {@link Bridged} */

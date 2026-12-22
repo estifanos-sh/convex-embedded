@@ -204,7 +204,7 @@ export const pack = async (
     paths.app ?? join(paths.root, GATE),
     sources,
     [],
-    { functions: {}, tables: [], contexts },
+    { functions: {}, contexts },
   ).write(js);
   return compile(paths, js, join(out, "gate.pack"), schema);
 };

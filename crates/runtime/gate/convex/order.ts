@@ -161,11 +161,11 @@ export const readAfterMicrotasks = queryGeneric({
       .then(() => log.push("3"))
       .then(() => log.push("4"));
     const first = ctx.db
-      .query("nothing")
+      .query("items")
       .first()
       .then(() => log.push("first read"));
     const second = ctx.db
-      .query("nothing")
+      .query("items")
       .first()
       .then(() => log.push("second read"));
     log.push("sync");

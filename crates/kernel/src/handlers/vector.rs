@@ -3,8 +3,7 @@
 use storage::{Step, TableDef, VectorHit, VectorSpec};
 use value::{Limits, Object, Value};
 
-use super::registry::Registry;
-use super::session::{Fault, authored, fault, invalid, unsupported};
+use super::session::{Fault, authored, invalid, unsupported};
 
 /// docs/spec/search/vector.yaml, Filter
 type Pairs = Vec<(String, Option<Vec<u8>>)>;
@@ -12,10 +11,7 @@ type Pairs = Vec<(String, Option<Vec<u8>>)>;
 fn text<'v>(value: &'v Value, name: &str) -> Result<&'v str, Fault> {
     match value.get(name) {
         Some(Value::String(text)) => Ok(text),
-        _ => Err(fault(
-            "EMBEDDED_INVALID_ARGUMENT",
-            &format!("vectorSearch's {name} is not a string"),
-        )),
+        _ => Err(invalid(&format!("vectorSearch's {name} is not a string"))),
     }
 }
 
@@ -66,10 +62,7 @@ fn limit(argument: &Value) -> Result<usize, Fault> {
         Some(_) => -1.0,
     };
     if !(limit.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&limit)) {
-        return Err(fault(
-            "EMBEDDED_INVALID_ARGUMENT",
-            "vectorSearch's limit is not a u32",
-        ));
+        return Err(invalid("vectorSearch's limit is not a u32"));
     }
     #[expect(
         clippy::cast_possible_truncation,
@@ -101,8 +94,7 @@ fn vector(argument: &Value) -> Result<Vec<f32>, Fault> {
             )]
             Value::Float64(element) if element.is_finite() => out.push(*element as f32),
             _ => {
-                return Err(fault(
-                    "EMBEDDED_INVALID_ARGUMENT",
+                return Err(invalid(
                     "vectorSearch's vector holds an element that is not a finite number",
                 ));
             }
@@ -112,11 +104,7 @@ fn vector(argument: &Value) -> Result<Vec<f32>, Fault> {
 }
 
 /// docs/spec/search/vector.yaml, Surface
-pub(crate) fn search(
-    store: &Step<'_>,
-    registry: &Registry,
-    argument: &Value,
-) -> Result<Value, Fault> {
+pub(crate) fn search(store: &Step<'_>, argument: &Value) -> Result<Value, Fault> {
     let (table, index) = (text(argument, "table")?, text(argument, "index")?);
     let vector = vector(argument)?;
     let limit = limit(argument)?;
@@ -124,15 +112,9 @@ pub(crate) fn search(
     if let Some(expression) = argument.get("filter").filter(|held| **held != Value::Null) {
         pairs(expression, &mut filter)?;
     }
-    let def = match store.table(table) {
-        Ok(def) => def,
-        Err(_) if registry.hosts(table) => {
-            return Err(unsupported(&format!(
-                "Local functions cannot access non-replicated table {table}."
-            )));
-        }
-        Err(_) => return Ok(Value::Array(Vec::new())),
-    };
+    let def = store
+        .table(table)
+        .map_err(|_| unsupported(&value::Reach::local(&value::Reach::table(table))))?;
     let name = format!("{table}.{index}");
     let declared = held(&def, index, &name)?;
     for (field, _) in &filter {

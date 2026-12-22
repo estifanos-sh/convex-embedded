@@ -1,9 +1,11 @@
+import type * as Errors from "./chunks/errors";
 import type * as Inspect from "./chunks/inspect";
 import type { ReadableStream } from "web-streams-polyfill";
 
 import type * as Streams from "./chunks/streams";
 
 import { globals } from "./installed";
+import type { Embedded } from "../../../../docs/spec/errors/names.yaml";
 import type { Chunked } from "../../../../docs/spec/runtime/shim.yaml";
 import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 
@@ -25,8 +27,12 @@ export const inspect = (...args: Parameters<typeof Inspect.default>): string =>
     .chunk("inspect")
     .default(...args);
 
+/** {@link Embedded} */
+export const errors = (): typeof Errors => native().chunk("errors");
+
 /** {@link Chunked} */
 export interface NativeShim {
+  chunk(name: "errors"): typeof Errors;
   chunk(name: "streams"): typeof Streams;
   chunk(name: "inspect"): typeof Inspect;
   /** {@link Chunked} */

@@ -136,10 +136,9 @@ impl<'a> Document<'a> {
         if bytes.first() == Some(&Tag::OBJECT) {
             return Ok(Self::read(bytes));
         }
-        Err(fault(
-            "EMBEDDED_INVALID_ARGUMENT",
-            &format!("Invalid argument `value` for `db.{method}`: Value must be an Object"),
-        ))
+        Err(invalid(&format!(
+            "Invalid argument `value` for `db.{method}`: Value must be an Object"
+        )))
     }
 
     fn read(bytes: &'a [u8]) -> Self {
@@ -249,10 +248,9 @@ fn undecodable(method: &str, id: &str) -> Fault {
     let reason = value::Hosted::read(id)
         .err()
         .map_or_else(String::new, |reason| reason.to_string());
-    fault(
-        "EMBEDDED_INVALID_ARGUMENT",
-        &format!("Invalid argument `id` for `db.{method}`: {reason}"),
-    )
+    invalid(&format!(
+        "Invalid argument `id` for `db.{method}`: {reason}"
+    ))
 }
 
 /// docs/spec/runtime/dispatch.yaml, Located
@@ -260,12 +258,9 @@ fn undecodable(method: &str, id: &str) -> Fault {
 #[optimize(size)]
 #[inline(never)]
 fn mismatch(method: &str, table: &str, actual: &str) -> Fault {
-    fault(
-        "EMBEDDED_INVALID_ARGUMENT",
-        &format!(
-            "Invalid argument `id` for `db.{method}`: expected to be an Id<\"{table}\">, got Id<\"{actual}\"> instead."
-        ),
-    )
+    invalid(&format!(
+        "Invalid argument `id` for `db.{method}`: expected to be an Id<\"{table}\">, got Id<\"{actual}\"> instead."
+    ))
 }
 
 #[cold]
@@ -310,13 +305,7 @@ impl<'a, 'e> Session<'a, 'e> {
     pub(crate) fn def(&mut self, table: &str) -> Result<Arc<TableDef>, Fault> {
         match self.env.store.table(table) {
             Ok(def) => Ok(def),
-            Err(_) if self.env.registry.hosts(table) => {
-                Err(self.deployment(&format!("non-replicated table {table}")))
-            }
-            Err(_) => Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("unknown table: {table}"),
-            )),
+            Err(_) => Err(self.deployment(&value::Reach::table(table))),
         }
     }
 
@@ -326,10 +315,10 @@ impl<'a, 'e> Session<'a, 'e> {
     #[inline(never)]
     pub(super) fn deployment(&mut self, what: &str) -> Fault {
         if self.state.device {
-            return unsupported(&format!("Local functions cannot access {what}."));
+            return unsupported(&value::Reach::local(what));
         }
         if !self.state.mutation || self.querying() {
-            return unsupported(&format!("Replicated functions cannot access {what}."));
+            return unsupported(&value::Reach::replicated(what));
         }
         self.state.forwarded = true;
         authored(StorageError::Unheld(format!(
@@ -362,9 +351,8 @@ impl<'a, 'e> Session<'a, 'e> {
     /// docs/spec/runtime/dispatch.yaml, Reached
     pub(crate) fn view(&self, def: &TableDef) -> Result<(), Fault> {
         if !self.state.device && def.placement != TablePlacement::Replicated {
-            return Err(unsupported(&format!(
-                "Replicated functions cannot access device table {}.",
-                def.name
+            return Err(unsupported(&value::Reach::replicated(
+                &value::Reach::table(&def.name),
             )));
         }
         Ok(())
@@ -729,8 +717,7 @@ impl<'a, 'e> Session<'a, 'e> {
             return Ok(Located::Answered(vec![Tag::NULL]));
         }
         if system(table) {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
+            return Err(invalid(
                 "System tables can only be accessed with db.system.",
             ));
         }
@@ -1008,10 +995,9 @@ impl<'a, 'e> Session<'a, 'e> {
         let def = if is_system {
             None
         } else {
-            match self.env.store.table(table) {
-                Ok(def) => Some(def),
-                Err(_) => return Ok(Value::Null),
-            }
+            let def = self.def(table)?;
+            self.view(&def)?;
+            Some(def)
         };
         let name = def.as_ref().map_or(table, |def| def.name.as_str());
         let row = value::RowId::decode(id);
@@ -1440,23 +1426,18 @@ impl<'a, 'e> Session<'a, 'e> {
     fn insert(&mut self, argument: &Value, document: &[u8]) -> Result<Value, Fault> {
         let table = text(argument, "table").unwrap_or("");
         if system(table) {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                "System tables (prefixed with `_`) are read-only.",
-            ));
+            return Err(invalid("System tables (prefixed with `_`) are read-only."));
         }
         let fields = Document::object("insert", document)?;
         let def = self.def(table)?;
         self.view(&def)?;
         if fields.has("_id") {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
+            return Err(invalid(
                 "insert: document must not contain the system field \"_id\"",
             ));
         }
         if fields.has("_creationTime") {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
+            return Err(invalid(
                 "insert: document must not contain the system field \"_creationTime\"",
             ));
         }
@@ -1513,7 +1494,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Located
-    fn named<'v>(&self, method: &str, argument: &'v Value) -> Result<(String, &'v str), Fault> {
+    fn named<'v>(&mut self, method: &str, argument: &'v Value) -> Result<(String, &'v str), Fault> {
         let id = text(argument, "id").ok_or_else(|| invalid("a write names an id"))?;
         let Some(row) = value::RowId::decode(id) else {
             return Err(undecodable(method, id));
@@ -1523,13 +1504,10 @@ impl<'a, 'e> Session<'a, 'e> {
             .or_else(|| row.table())
         {
             Some(table) => table.to_owned(),
-            None => self
-                .env
-                .store
-                .id()
-                .owner(row)
-                .map_err(authored)?
-                .unwrap_or_default(),
+            None => match self.env.store.id().owner(row).map_err(authored)? {
+                Some(table) => table,
+                None => return Err(self.deployment(&format!("non-replicated row {id}"))),
+            },
         };
         Ok((table, id))
     }
@@ -1556,19 +1534,17 @@ impl<'a, 'e> Session<'a, 'e> {
             let named = Value::decode(named).unwrap_or(Value::Null);
             if named.as_str() != Some(id) {
                 let shown = named.as_str().unwrap_or("");
-                return Err(fault(
-                    "EMBEDDED_INVALID_ARGUMENT",
-                    &format!("{method}: \"_id\" ({shown}) does not match the document id {id}"),
-                ));
+                return Err(invalid(&format!(
+                    "{method}: \"_id\" ({shown}) does not match the document id {id}"
+                )));
             }
         }
         match fields.remove("_creationTime").map(Value::decode) {
             None => Ok(None),
             Some(Ok(Value::Float64(time))) => Ok(Some(time)),
-            Some(_) => Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("{method}: \"_creationTime\" does not match the stored document"),
-            )),
+            Some(_) => Err(invalid(&format!(
+                "{method}: \"_creationTime\" does not match the stored document"
+            ))),
         }
     }
 
@@ -1576,8 +1552,7 @@ impl<'a, 'e> Session<'a, 'e> {
     fn patch(&mut self, argument: &Value, document: &[u8]) -> Result<Value, Fault> {
         let (table, named) = self.named("patch", argument)?;
         if system(&table) {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
+            return Err(invalid(
                 "System tables can only be accessed with db.system.",
             ));
         }
@@ -1593,10 +1568,9 @@ impl<'a, 'e> Session<'a, 'e> {
                 )?;
             }
             self.unnamed(&def.name, named)?;
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("Update on nonexistent document ID {named}"),
-            ));
+            return Err(invalid(&format!(
+                "Update on nonexistent document ID {named}"
+            )));
         };
         if let Some(row) = row.filter(|row| !Self::belongs(&table, *row, &def)) {
             return Err(mismatch("patch", &table, row.table().unwrap_or_default()));
@@ -1656,10 +1630,9 @@ impl<'a, 'e> Session<'a, 'e> {
                 )?;
             }
             self.unnamed(&def.name, named)?;
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("Replace on nonexistent document ID {named}"),
-            ));
+            return Err(invalid(&format!(
+                "Replace on nonexistent document ID {named}"
+            )));
         };
         if let Some(row) = row.filter(|row| !Self::belongs(&table, *row, &def)) {
             return Err(mismatch("replace", &table, row.table().unwrap_or_default()));
@@ -1699,10 +1672,9 @@ impl<'a, 'e> Session<'a, 'e> {
                 )?;
             }
             self.unnamed(&def.name, named)?;
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("Delete on nonexistent document ID {named}"),
-            ));
+            return Err(invalid(&format!(
+                "Delete on nonexistent document ID {named}"
+            )));
         };
         if self.state.device && def.placement == TablePlacement::Replicated {
             return Err(unsupported(&format!(
@@ -1949,10 +1921,7 @@ impl<'a, 'e> Session<'a, 'e> {
         let storage_id = text(argument, "storageId").unwrap_or("");
         if self.state.effects.files.contains(storage_id) {
             if self.state.effects.deletes.contains(storage_id) {
-                return Err(fault(
-                    "EMBEDDED_INVALID_ARGUMENT",
-                    &format!("File {storage_id} not found"),
-                ));
+                return Err(invalid(&format!("File {storage_id} not found")));
             }
             self.state
                 .effects
@@ -1972,10 +1941,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 .map_err(authored)?
                 .is_none();
         if gone {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("File {storage_id} not found"),
-            ));
+            return Err(invalid(&format!("File {storage_id} not found")));
         }
         self.state.effects.deletes.push(&local, local.clone());
         Ok(Value::Null)
@@ -1985,10 +1951,7 @@ impl<'a, 'e> Session<'a, 'e> {
     #[inline(never)]
     fn file_store(&mut self, argument: &Value) -> Result<Value, Fault> {
         let Some(Value::Bytes(bytes)) = argument.get("bytes") else {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                "store() expects a Blob.",
-            ));
+            return Err(invalid("store() expects a Blob."));
         };
         let mut hasher = value::Hasher::new(value::Domain::FILE);
         hasher.fixed(bytes);
@@ -1996,10 +1959,9 @@ impl<'a, 'e> Session<'a, 'e> {
         if let Some(expected) = text(argument, "sha256") {
             let actual = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, sha256);
             if expected != actual {
-                return Err(fault(
-                    "EMBEDDED_INVALID_ARGUMENT",
-                    &format!("Sha256 mismatch. Expected: {expected} Actual: {actual}"),
-                ));
+                return Err(invalid(&format!(
+                    "Sha256 mismatch. Expected: {expected} Actual: {actual}"
+                )));
             }
         }
         self.state.meter.stored(bytes.len()).map_err(authored)?;

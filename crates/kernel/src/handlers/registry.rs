@@ -3,7 +3,7 @@
 use runtime::Kind;
 use std::cell::OnceCell;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use storage::StorageError;
 use value::{Object, Validator, Value};
 
@@ -85,8 +85,6 @@ pub(crate) struct Registry {
     /// docs/spec/runtime/dispatch.yaml, Registered, Foreseen
     contexts: [usize; 4],
     /// docs/spec/runtime/dispatch.yaml, Registered
-    tables: FxHashSet<String>,
-    /// docs/spec/runtime/dispatch.yaml, Registered
     described: Value,
 }
 
@@ -146,7 +144,6 @@ impl Registry {
         let mut hosted = FxHashMap::default();
         let mut contexts = FxHashMap::default();
         let mut replicated = false;
-        let mut tables = FxHashSet::default();
         let mut held = Vec::with_capacity(items.len());
         for item in items {
             let name = item
@@ -155,10 +152,6 @@ impl Registry {
                 .ok_or_else(malformed)?;
             let hosts = item.get("placement").and_then(Value::as_str) == Some("hosted");
             let kind = match item.get("kind").and_then(Value::as_str) {
-                Some("table") if hosts => {
-                    tables.insert(name.to_owned());
-                    continue;
-                }
                 Some("context") => {
                     contexts.insert(name.to_owned(), counted(&item)?);
                     continue;
@@ -210,7 +203,6 @@ impl Registry {
             functions,
             hosted,
             contexts,
-            tables,
             described: Value::Array(held),
         })
     }
@@ -291,11 +283,6 @@ impl Registry {
             returns_walk,
             sealed,
         }))
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Registered
-    pub(crate) fn hosts(&self, table: &str) -> bool {
-        self.tables.contains(table)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Registered, Foreseen; docs/spec/runtime/limits/transactions.yaml, Guarded, Replay

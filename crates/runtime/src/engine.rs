@@ -82,6 +82,8 @@ pub(crate) struct State {
     invalid: JSValue,
     /// docs/spec/runtime/engine.yaml, Returned
     decoded: JSValue,
+    /// docs/spec/errors/names.yaml, Embedded
+    refused: JSValue,
     /// docs/spec/runtime/engine.yaml, Encoded
     pub(crate) mapped: JSValue,
     /// docs/spec/runtime/engine.yaml, Encoded
@@ -122,6 +124,7 @@ struct Coded {
     error: JSValue,
     /// docs/spec/errors/codes.yaml, Rethrown
     message: Option<JSValue>,
+    name: Box<str>,
     code: Box<str>,
     refusal: Option<Box<str>>,
 }
@@ -504,6 +507,7 @@ impl Engine {
             entry: JSValue::UNDEFINED,
             invalid: JSValue::UNDEFINED,
             decoded: JSValue::UNDEFINED,
+            refused: JSValue::UNDEFINED,
             mapped: JSValue::UNDEFINED,
             joined: JSValue::UNDEFINED,
             #[cfg(feature = "compile")]
@@ -706,6 +710,7 @@ impl Engine {
             let run = sys::JS_GetPropertyStr(ctx, entry, c"run".as_ptr());
             let invalid = sys::JS_GetPropertyStr(ctx, entry, c"invalid".as_ptr());
             let decoded = sys::JS_GetPropertyStr(ctx, entry, c"decoded".as_ptr());
+            let refused = sys::JS_GetPropertyStr(ctx, entry, c"refused".as_ptr());
             let mapped = sys::JS_GetPropertyStr(ctx, entry, c"mapped".as_ptr());
             let joined = sys::JS_GetPropertyStr(ctx, entry, c"joined".as_ptr());
             #[cfg(feature = "compile")]
@@ -717,6 +722,7 @@ impl Engine {
             state.entry = run;
             state.invalid = invalid;
             state.decoded = decoded;
+            state.refused = refused;
             state.mapped = mapped;
             state.joined = joined;
             #[cfg(feature = "compile")]
@@ -1278,7 +1284,6 @@ impl Engine {
                 // SAFETY: docs/spec/runtime/engine.yaml, Freed
                 unsafe { sys::JS_DupValue(ctx, read.data) }
             }
-            Some(_) if built => property(ctx, thrown, c"data"),
             _ => JSValue::UNDEFINED,
         };
         // docs/spec/errors/codes.yaml, Typed
@@ -1335,10 +1340,10 @@ impl Engine {
                 Outcome::Threw(Thrown {
                     code: coded.as_ref().map(|coded| &*coded.code),
                     refusal: coded.as_ref().and_then(|coded| coded.refusal.as_deref()),
-                    name: if forged {
-                        "Error"
-                    } else {
-                        extracted.as_ref().map_or_default(|read| read.name.as_str())
+                    name: match &coded {
+                        Some(coded) => &coded.name,
+                        None if forged => "Error",
+                        None => extracted.as_ref().map_or_default(|read| read.name.as_str()),
                     },
                     message: described
                         .as_deref()
@@ -1484,6 +1489,7 @@ impl Drop for Engine {
                 state.entry,
                 state.invalid,
                 state.decoded,
+                state.refused,
                 state.mapped,
                 state.joined,
             ] {
@@ -1715,42 +1721,54 @@ fn error(ctx: *mut JSContext, message: &str) -> JSValue {
 
 /// docs/spec/runtime/engine.yaml, Port
 pub(crate) fn refused(ctx: *mut JSContext, rejected: &Rejected<'_>) -> JSValue {
-    let value = error(ctx, rejected.message);
     let string = |text: &str| {
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe { sys::JS_NewStringLen(ctx, text.as_ptr().cast(), text.len()) }
     };
-    if let Some(name) = rejected.name {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { define(ctx, value, c"name", string(name)) };
-    }
     let kept = rejected.data.and_then(|data| {
         let state = state(ctx);
         state.builder.build(ctx, data, state.placeholder).ok()
     });
-    // docs/spec/errors/codes.yaml, Typed; docs/spec/errors/names.yaml, Convex
-    let data = match rejected.code.filter(|_| rejected.name != Some("Error")) {
-        Some(code) => {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            let data = unsafe { sys::JS_NewObject(ctx) };
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe {
-                enumerable(ctx, data, c"code", string(code));
-                if let Some(refusal) = rejected.refusal {
-                    enumerable(ctx, data, c"refusal", string(refusal));
-                }
-                if let Some(kept) = kept {
-                    enumerable(ctx, data, c"data", kept);
-                }
-            }
-            Some(data)
-        }
-        None => kept,
-    };
-    if let Some(data) = data {
+    let name = rejected.name.unwrap_or("Error");
+    // docs/spec/errors/names.yaml, Embedded, Convex
+    let value = if let Some(code) = rejected.code.filter(|_| name != "Error") {
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { define(ctx, value, c"data", data) };
-    }
+        unsafe {
+            let data = sys::JS_NewObject(ctx);
+            enumerable(ctx, data, c"code", string(code));
+            if let Some(refusal) = rejected.refusal {
+                enumerable(ctx, data, c"refusal", string(refusal));
+            }
+            if let Some(kept) = kept {
+                enumerable(ctx, data, c"data", kept);
+            }
+            let mut given = [string(rejected.message), data];
+            let built = sys::JS_Call(
+                ctx,
+                state(ctx).refused,
+                JSValue::UNDEFINED,
+                2,
+                given.as_mut_ptr(),
+            );
+            for value in given {
+                sys::JS_FreeValue(ctx, value);
+            }
+            if built.is_exception() {
+                return sys::JS_GetException(ctx);
+            }
+            built
+        }
+    } else {
+        let value = error(ctx, rejected.message);
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        unsafe {
+            define(ctx, value, c"name", string(name));
+            if let Some(kept) = kept {
+                define(ctx, value, c"data", kept);
+            }
+        }
+        value
+    };
     if let Some(code) = rejected.code {
         // docs/spec/errors/codes.yaml, Rethrown
         let message = (!rejected.message.is_empty()).then(|| {
@@ -1763,6 +1781,7 @@ pub(crate) fn refused(ctx: *mut JSContext, rejected: &Rejected<'_>) -> JSValue {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
             error: unsafe { sys::JS_DupValue(ctx, value) },
             message,
+            name: name.into(),
             code: code.into(),
             refusal: rejected
                 .refusal

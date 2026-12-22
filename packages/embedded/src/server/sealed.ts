@@ -62,7 +62,7 @@ export class SealedArgs {
       let invalid: unknown;
       try {
         validateJson(value, inner, name, {
-          holds: (table, id) => capture.normalizeId(table, id) !== null,
+          holds: (table, id) => capture.normalized(table, id) !== null,
         });
       } catch (error) {
         invalid =
@@ -73,7 +73,7 @@ export class SealedArgs {
         continue;
       }
       const { named } = await capture.lineages.bind({ named: authored[audience] });
-      const id = capture.normalizeId(validator.tableName, String(named));
+      const id = capture.normalized(validator.tableName, String(named));
       if (invalid === undefined) {
         await capture.argued(validator.tableName, id, refused);
         continue;

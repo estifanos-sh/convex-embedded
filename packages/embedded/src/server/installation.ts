@@ -11,6 +11,7 @@ import { Embedded } from "../schema/embedded";
 import type { Filed, Inline } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Projected } from "../../../../docs/spec/sync/peers.yaml";
 import type { Scope } from "../../../../docs/spec/mutations/revisions.yaml";
+import type { Deployment } from "../../../../docs/spec/mutations/replay.yaml";
 
 type Readers = NonNullable<StoreTables["tables"][number]["readers"]>;
 
@@ -31,6 +32,9 @@ class Derived {
   readonly sealed: ReadonlyMap<string, readonly SealedFieldDef[]>;
   readonly kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>;
   readonly walks: ReadonlyMap<string, Walk>;
+  #replicated: ReadonlySet<string> | undefined;
+  #local: ReadonlySet<string> | undefined;
+  #addressed: ReadonlySet<string> | undefined;
   #named: ReadonlySet<string> | undefined;
   #audienced: ReadonlySet<string> | undefined;
 
@@ -91,12 +95,26 @@ class Derived {
     return this.#audienced;
   }
 
-  get tableNames(): string[] {
+  private get tableNames(): string[] {
     return this.schema.placed.replicatedTables;
   }
 
-  get remoteTables(): string[] {
-    return this.schema.placed.remoteTables;
+  /** {@link Deployment} */
+  get replicated(): ReadonlySet<string> {
+    this.#replicated ??= new Set(this.tableNames);
+    return this.#replicated;
+  }
+
+  /** {@link Deployment} */
+  get local(): ReadonlySet<string> {
+    this.#local ??= new Set(this.placements.localTables);
+    return this.#local;
+  }
+
+  /** {@link Deployment} */
+  get addressed(): ReadonlySet<string> {
+    this.#addressed ??= new Set([...this.tableNames, ...this.schema.placed.remoteTables]);
+    return this.#addressed;
   }
 }
 
@@ -129,12 +147,19 @@ export class Installation {
     return this.#derived;
   }
 
-  get tableNames(): string[] {
-    return this.derived.tableNames;
+  /** {@link Deployment} */
+  get replicated(): ReadonlySet<string> {
+    return this.derived.replicated;
   }
 
-  get remoteTables(): string[] {
-    return this.derived.remoteTables;
+  /** {@link Deployment} */
+  get local(): ReadonlySet<string> {
+    return this.derived.local;
+  }
+
+  /** {@link Deployment} */
+  get addressed(): ReadonlySet<string> {
+    return this.derived.addressed;
   }
 
   get mergeFields(): MergeFields {

@@ -242,6 +242,9 @@ impl Speller {
             let data = if serialized.is_string() {
                 // SAFETY: docs/spec/runtime/engine.yaml, Freed
                 unsafe { sys::JS_Call(ctx, decoded, JSValue::UNDEFINED, 1, &raw const serialized) }
+            } else if built {
+                // SAFETY: docs/spec/runtime/engine.yaml, Freed
+                unsafe { sys::JS_DupValue(ctx, serialized) }
             } else {
                 JSValue::EXCEPTION
             };

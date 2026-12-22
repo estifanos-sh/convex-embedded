@@ -1,4 +1,4 @@
-import { hostedError } from "../lib/error";
+import { unreached } from "../lib/error";
 import type { Deployment } from "../../../../docs/spec/mutations/replay.yaml";
 
 /** {@link Deployment} */
@@ -19,8 +19,7 @@ export class Syscalls {
     this.#held = { syscalls, asyncSyscall };
     Reflect.set(syscalls, "asyncSyscall", async (op: unknown, arg: unknown): Promise<unknown> => {
       const what = typeof op === "string" ? REFUSED[op] : undefined;
-      if (what !== undefined)
-        throw hostedError("EMBEDDED_UNSUPPORTED", `Replicated functions cannot access ${what}.`);
+      if (what !== undefined) throw unreached(what);
       return await Reflect.apply(asyncSyscall, syscalls, [op, arg]);
     });
   }

@@ -66,7 +66,7 @@ impl Session<'_, '_> {
     ) -> Result<(), Fault> {
         let number = |table: &str| self.env.store.id().hosted().number(table);
         match validator.map(|validator| validator.refusal(checked, root, &number)) {
-            Some(Ok(Some(refusal))) => Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal)),
+            Some(Ok(Some(refusal))) => Err(invalid(&refusal)),
             Some(Err(error)) => Err(authored(error)),
             Some(Ok(None)) | None => Ok(()),
         }
@@ -141,8 +141,7 @@ impl Session<'_, '_> {
         };
         self.admit(&name, function.kind, function.placement, kind)?;
         if stale && !self.state.mutation {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
+            return Err(invalid(
                 "`useStaleSnapshot` is only supported in mutations, not queries.",
             ));
         }
@@ -390,10 +389,7 @@ impl Session<'_, '_> {
             return Ok(None);
         };
         if !matches!(budget, Value::Object(_)) {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                "transactionLimits must be an object",
-            ));
+            return Err(invalid("transactionLimits must be an object"));
         }
         let mut named = Vec::new();
         for metric in METRICS {
@@ -403,13 +399,10 @@ impl Session<'_, '_> {
                     named.push((metric, *amount as u64));
                 }
                 Some(_) => {
-                    return Err(fault(
-                        "EMBEDDED_INVALID_ARGUMENT",
-                        &format!(
-                            "transactionLimits.{} must be a non-negative integer",
-                            metric.name()
-                        ),
-                    ));
+                    return Err(invalid(&format!(
+                        "transactionLimits.{} must be a non-negative integer",
+                        metric.name()
+                    )));
                 }
             }
         }
