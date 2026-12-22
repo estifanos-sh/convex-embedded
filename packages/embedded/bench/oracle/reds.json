@@ -6591,7 +6591,7 @@
     ],
     "entropy": 157,
     "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
-    "cause": "red since 971ea0cd (withheld-final): after a drag moves block-0 to the front and a paste, a relaunch and quiet, device 0 releases page 0's top level as [block-1 Zz, block-0 Zy], done: block-0's row carries the order its drag landed while the page keeps the kept answer's row order, and the paste's lines are absent; a kept answer is the deployment's whole last answer or the device's own run over the current rows, never rows refreshed in place (Principle 4; docs/spec/queries/watches.yaml, Landed, Unreturned)"
+    "cause": "a kept answer is the deployment's whole last answer or the device's own run over the current rows, so a run that reads other than its copy while a row the copy holds is this device's edit keeps its last answer, never the copy refilled with current rows (Principle 4; docs/spec/queries/watches.yaml, Holds; crates/kernel/src/watches/hosted/serve.rs, answer): with the copy built over the edited rows, after a drag, a paste and a relaunch device 0 releases page 0's top level as [block-1 Zz, block-0 Zy], the dragged row's order under the copy's row order and the paste's lines absent"
   },
   {
     "side": "planted",

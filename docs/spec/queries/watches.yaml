@@ -121,10 +121,14 @@ Holds:
     error, until the transition that moves it lands whole; one that has answered nothing yet loads.
     A watch whose run's unreturned digest is not its result's keeps its answer offline too, since
     only the deployment's answer moves it (Unreturned): its run offline answers the copy it last
-    showed, so it is handed nothing. Offline, a watch that answered a value and whose run reads
-    other than the copy it holds, a copy the store cannot read back (runtime/dispatch.yaml,
-    Readback), keeps that value and is handed nothing, never the run's own answer in its place,
-    until a run whose copy reads back, or the reconnect, answers it (principles.Deterministic).
+    showed, so it is handed nothing. A watch that answered a value and whose run reads other than
+    the copy it holds keeps that value and is handed nothing, never the run's own answer in its
+    place, while that copy cannot answer: offline when the store cannot read it back
+    (runtime/dispatch.yaml, Readback), and when a row of it is this device's edit, since the copy
+    read back over that row is neither the deployment's answer nor the run's
+    (principles.Deterministic), online even for a run over the device's own write, which offline
+    answers (OwnWrites). A run whose copy reads back, the deployment's answer, or the reconnect
+    answers it.
     Every write it owes an answer for resolves only once it answers at or after the write
     (mutations/settlement.yaml, Answered), as a Convex mutation resolves with the transition its
     queries show it in; the session ends that wait by the answer, a refusal, or a move off
@@ -246,7 +250,8 @@ OwnWrites:
     its watch keeping its last answer meanwhile (Holds), so such a query and one whose rows the
     store holds whole show different moments until then; and, online, in a page whose end has not
     pinned, which loads until the deployment's copy of it lands (queries/pagination.yaml,
-    Unpinned), or whose formed subscription the store
+    Unpinned), or whose copy its run reads other than, which keeps its last answer (Holds), or
+    whose formed subscription the store
     holds no copy of, which loads until that copy lands (Call): its run reads only the rows other
     pages hold and the device's own, as a Convex optimistic update finds no result of a query not
     yet loaded to stand over; once the write settles the deployment's copy holds it, and a

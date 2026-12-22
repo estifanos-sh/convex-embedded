@@ -44,9 +44,17 @@ impl Local {
 
 /// docs/spec/runtime/dispatch.yaml, Readback
 pub(super) struct Coverage {
-    pub(super) retained: bool,
+    pub(super) stands: Stands,
     pub(super) covered: bool,
     pub(super) own: bool,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Readback; docs/spec/queries/watches.yaml, Holds
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stands {
+    Run,
+    Copy,
+    Held,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Readback
@@ -258,32 +266,40 @@ impl Readback {
         let returned = edits.returned(store, value)?;
         let agrees = if self.covered {
             self.unmapped == 0
-                && self.every_kept(store, edits)?
+                && !self.any_heard(store, edits, false)?
                 && edits.every_returned(|id| !self.holds(id))
         } else {
             !self.deleted.is_empty() || returned
         };
-        edits.forget();
         let foreign = foreign || misses.iter().any(|id| !self.deleted.contains(id));
+        let stands = if !foreign && agrees {
+            Stands::Run
+        } else if self.any_heard(store, edits, true)? {
+            Stands::Held
+        } else {
+            Stands::Copy
+        };
+        edits.forget();
         Ok(Coverage {
-            retained: foreign || !agrees,
+            stands,
             covered: !self.hosted.is_empty() && self.covered,
             own: returned,
         })
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readback
-    fn every_kept(
+    /// docs/spec/runtime/dispatch.yaml, Readback; docs/spec/queries/watches.yaml, Holds
+    fn any_heard(
         &self,
         store: &storage::Step<'_>,
         edits: &mut Heard<'_>,
+        edited: bool,
     ) -> Result<bool, StorageError> {
         for id in self.hosted.iter().filter_map(|place| self.id(*place)) {
-            if !edits.output(id) && !edits.edited(store, id, false)? {
-                return Ok(false);
+            if (edited || !edits.output(id)) && edits.edited(store, id, false)? == edited {
+                return Ok(true);
             }
         }
-        Ok(true)
+        Ok(false)
     }
 }
 
@@ -442,13 +458,16 @@ impl Heard<'_> {
         'reads: for ids in docs.values() {
             for id in ids {
                 match self.held(store, (id, Some(id)), false)? {
-                    Hold::Edit => {
-                        held = Hold::Edit;
-                        break 'reads;
+                    Hold::Edit => held = Hold::Edit,
+                    Hold::Applied(at) | Hold::Rendered(Some(at)) if held != Hold::Edit => {
+                        held = held.newest(at);
                     }
-                    Hold::Applied(at) | Hold::Rendered(Some(at)) => held = held.newest(at),
                     Hold::Archived => archived = true,
-                    Hold::Rendered(None) | Hold::Free => {}
+                    Hold::Applied(_) | Hold::Rendered(_) | Hold::Free => {}
+                }
+                // docs/spec/mutations/revisions.yaml, Listed
+                if held == Hold::Edit && archived {
+                    break 'reads;
                 }
             }
         }

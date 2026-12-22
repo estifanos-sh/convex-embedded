@@ -1,7 +1,7 @@
 //! docs/spec/runtime/dispatch.yaml, Served
 
 use super::super::Watches;
-use super::super::retained::{Edits, Readback};
+use super::super::retained::{Edits, Readback, Stands};
 use super::super::scope::Watch;
 use crate::handlers::{Opened, Reads};
 use crate::outbox::Outbox;
@@ -308,7 +308,7 @@ impl Watches {
         watch: Watch,
         returned: &mut Returned,
         reads: &Reads,
-        scoped: bool,
+        (scoped, own): (bool, bool),
         lens: &Lens<'_>,
     ) -> Result<Served, StorageError> {
         // docs/spec/files/reads.yaml, Uninstalled
@@ -323,13 +323,14 @@ impl Watches {
             .watched
             .get(&watch)
             .is_some_and(|entry| entry.view.cover != Cover::Uncovered);
-        if covered && !hidden && !reads.foreign && !reads.unreached && reads.misses.is_empty() {
-            return Ok(Served::Run(Run {
-                cache: None,
-                complete: true,
-                local: true,
-                pins: true,
-            }));
+        if covered
+            && !own
+            && !hidden
+            && !reads.foreign
+            && !reads.unreached
+            && reads.misses.is_empty()
+        {
+            return Ok(Served::Run(Run::LOCAL));
         }
         let key = self.scoping(step, watch, lens);
         let spans = (!self.online()).then_some(self.hosts.turns);
@@ -341,6 +342,10 @@ impl Watches {
             return Ok(Served::run(entry.view.described.is_some()));
         };
         let kept = kept(step, &mut entry.view, &key, spans)?;
+        // docs/spec/queries/watches.yaml, `OwnWrites`
+        if own && (!current || !kept) {
+            return Ok(Served::Run(Run::LOCAL));
+        }
         if !current || !kept || hidden {
             // docs/spec/runtime/dispatch.yaml, Pinned
             return Ok(Served::Run(Run {
@@ -352,7 +357,7 @@ impl Watches {
             return Ok(Served::run(false));
         };
         let mut edits = std::mem::take(&mut entry.view.edits);
-        let served = self.answer(step, watch, returned, reads, (&mut kept, &mut edits), lens);
+        let served = self.answer(step, watch, returned, reads, (&mut kept, &mut edits, own), lens);
         if let Some(entry) = self.watched.get_mut(&watch) {
             entry.view.retained = Some(kept);
             entry.view.edits = edits;
@@ -372,7 +377,7 @@ impl Watches {
         watch: Watch,
         returned: &mut Returned,
         reads: &Reads,
-        (kept, edits): (&mut Kept, &mut Edits),
+        (kept, edits, own): (&mut Kept, &mut Edits, bool),
         lens: &Lens<'_>,
     ) -> Result<Served, StorageError> {
         let value = returned.value()?;
@@ -408,40 +413,52 @@ impl Watches {
             return Ok(Served::run(true));
         };
         // docs/spec/runtime/dispatch.yaml, Readback
-        entry.view.cover =
-            if standing.covered && !standing.retained && !short && !withheld && !unplaced {
-                Cover::Covered
-            } else {
-                Cover::Uncovered
-            };
+        entry.view.cover = if standing.covered
+            && standing.stands == Stands::Run
+            && !short
+            && !withheld
+            && !unplaced
+        {
+            Cover::Covered
+        } else {
+            Cover::Uncovered
+        };
         // docs/spec/queries/pagination.yaml, Complete
         let ends = !standing.own && open && reads.pages.iter().any(|read| !read.pinned);
-        if !standing.retained && !short && !ends && !reads.unreached && !withheld && !unplaced {
-            return Ok(Served::run(true));
-        }
-        Ok(
-            match self.copy(step, watch, reads, kept, Some(value), lens)? {
-                None if withheld && !self.online() => {
-                    return Err(StorageError::Unheld(kept.held.key().to_owned()));
-                }
-                // docs/spec/queries/watches.yaml, Holds
-                None if !self.online()
-                    && self
-                        .watched
-                        .get(&watch)
-                        .is_some_and(|entry| matches!(entry.view.last, Last::Value { .. })) =>
-                {
-                    Served::Kept
-                }
-                None => Served::run(false),
-                Some(cache) => Served::Run(Run {
-                    cache: Some(cache),
-                    complete: true,
-                    local: false,
-                    pins: true,
-                }),
-            },
-        )
+        // docs/spec/queries/watches.yaml, `OwnWrites`, Holds
+        let held = match standing.stands {
+            Stands::Run if own => return Ok(Served::Run(Run::LOCAL)),
+            Stands::Run if !short && !ends && !reads.unreached && !withheld && !unplaced => {
+                return Ok(Served::run(true));
+            }
+            Stands::Run | Stands::Copy => own,
+            Stands::Held => true,
+        };
+        let answered = self
+            .watched
+            .get(&watch)
+            .is_some_and(|entry| matches!(entry.view.last, Last::Value { .. }));
+        let copy = if held {
+            None
+        } else {
+            self.copy(step, watch, reads, kept, Some(value), lens)?
+        };
+        Ok(match copy {
+            // docs/spec/queries/watches.yaml, Holds
+            None if held && answered => Served::Kept,
+            None if withheld && !self.online() => {
+                return Err(StorageError::Unheld(kept.held.key().to_owned()));
+            }
+            // docs/spec/queries/watches.yaml, Holds
+            None if !self.online() && answered => Served::Kept,
+            None => Served::run(false),
+            Some(cache) => Served::Run(Run {
+                cache: Some(cache),
+                complete: true,
+                local: false,
+                pins: true,
+            }),
+        })
     }
 }
 

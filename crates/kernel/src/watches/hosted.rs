@@ -551,6 +551,14 @@ enum Served {
 }
 
 impl Run {
+    /// docs/spec/queries/watches.yaml, `OwnWrites`
+    const LOCAL: Self = Self {
+        cache: None,
+        complete: true,
+        local: true,
+        pins: true,
+    };
+
     const fn new(complete: bool) -> Self {
         Self {
             cache: None,

@@ -396,7 +396,7 @@ impl Watches {
         lens: &Lens<'_>,
     ) -> Result<Result<Served, binding::CoreAnswer>, StorageError> {
         let mut withheld = false;
-        let mut local = false;
+        let mut local = Own::Not;
         if scoped {
             let key = self.scoping(step, watch, lens);
             let (own, archived) = if reads.waiting {
@@ -416,7 +416,14 @@ impl Watches {
                 self.again(watch);
                 return Ok(Ok(Served::Kept));
             }
-            local = (own || archived) && !withheld && !reads.unpinned() && !self.hides(&reads.set);
+            local = if !(own || archived) || withheld || reads.unpinned() || self.hides(&reads.set)
+            {
+                Own::Not
+            } else if archived || !self.online() {
+                Own::Local
+            } else {
+                Own::Read
+            };
         }
         // docs/spec/queries/watches.yaml, Named
         if reads.unreturned && !withheld && !self.online() {
@@ -426,20 +433,15 @@ impl Watches {
                 .map(|entry| entry.request.name.clone());
             return Err(StorageError::Unheld(name.unwrap_or_default()));
         }
-        if scoped {
-            if local {
-                return Ok(Ok(Served::Run(Run {
-                    cache: None,
-                    complete: true,
-                    local: true,
-                    pins: true,
-                })));
-            }
-            if let Some(refused) = self.refusal(watch) {
+        match local {
+            Own::Local => return Ok(Ok(Served::Run(Run::LOCAL))),
+            Own::Not if scoped && let Some(refused) = self.refusal(watch) => {
                 return Ok(Err(refused));
             }
+            Own::Not | Own::Read => {}
         }
-        self.serve(step, watch, returned, reads, scoped, lens)
+        let own = matches!(local, Own::Read);
+        self.serve(step, watch, returned, reads, (scoped, own), lens)
             .map(Ok)
     }
 
@@ -516,4 +518,14 @@ impl Watches {
         view.ranging = ranging;
         Ok((own, archived && !bare))
     }
+}
+
+/// docs/spec/queries/watches.yaml, `OwnWrites`, Holds; docs/spec/mutations/revisions.yaml, Listed
+#[derive(Clone, Copy)]
+enum Own {
+    Not,
+    /// docs/spec/queries/watches.yaml, Holds
+    Read,
+    /// docs/spec/queries/watches.yaml, Online; docs/spec/mutations/revisions.yaml, Listed
+    Local,
 }
