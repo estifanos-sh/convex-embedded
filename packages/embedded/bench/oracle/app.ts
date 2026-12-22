@@ -386,6 +386,7 @@ const NAMES = [
   "recaught",
   "phantom",
   "misnamed",
+  "misgot",
   "refailed",
   "outer",
   "inner",
@@ -2906,6 +2907,29 @@ const notes = {
       const name = { long: "k".repeat(1025), dollar: "$bad", ascii: "\u00e9" }[kind];
       await ctx.db.patch("tallies", tally, { [name]: 1 });
       return null;
+    },
+  }),
+  /** docs/spec/mutations/nested.yaml, Serial: a patch of `tally` whose field getter throws an
+   * error whose message getter throws too; the run catches the very error its getter threw. */
+  misgot: replicated.mutation({
+    args: { tally: v.id("tallies") },
+    handler: async (ctx, { tally }) => {
+      const thrown = new Error("getter");
+      Object.defineProperty(thrown, "message", {
+        get(): string {
+          throw new ConvexError({ code: "message read" });
+        },
+      });
+      const value = {
+        get n(): number {
+          throw thrown;
+        },
+      };
+      const caught: unknown = await ctx.db.patch("tallies", tally, value).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      return caught === thrown;
     },
   }),
   /** docs/spec/fields/sealed.yaml, Rooted: a plain memo on `tally`, then `refailed` run nested

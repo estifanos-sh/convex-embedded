@@ -783,6 +783,19 @@ export class Replay {
               "refused",
               `a run thrown after its nested call wrote plain in an unrooted room answered ${String(thrown)}, not EMBEDDED_INVALID_ARGUMENT`,
             );
+          const misgot = await this.#store.write(async (ctx) => {
+            const room = await ctx.app.insert(App.ROOMS, { kind: "shared" });
+            return await ctx.app.insert(App.TALLIES, { room, n: 0 });
+          });
+          const same = await this.#registry.mutation("notes:misgot", { tally: misgot }).then(
+            (answer: unknown) => String(answer),
+            (error: unknown) => String(error).slice(0, 200),
+          );
+          if (same !== "true")
+            this.#fail(
+              "refused",
+              `a patch whose field getter threw handed its catch another error: ${same}`,
+            );
           const cleared = await this.#store.write(async (ctx) => {
             const room = await ctx.app.insert(App.ROOMS, { kind: "shared" });
             return await ctx.app.insert(App.TALLIES, { room, n: 0 });
