@@ -86,6 +86,8 @@ const MARGIN = 4096;
 const ENDED = 6;
 /** The most job runs one settle takes before it is no settle. */
 const JOBS = 400;
+/** {@link Replay.hosted}'s keystrokes. */
+const HOSTED = 4;
 
 type Row = Record<string, Value>;
 /** A keyring call a record carries (docs/spec/sync/keys.yaml, Borne). */
@@ -612,6 +614,64 @@ export class Replay {
         return { crossed };
       } catch (error) {
         if (error instanceof Stop) return { failure: error.failure, crossed };
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/fields/hosted.yaml, Write; docs/spec/storage/component/tables.md, Crossed;
+   * principles.Cost: `pages:editTitle`'s shape, a run no device made patching two collaborative
+   * texts of one row by its id, each a keystroke past the last, over a stamped store. Each edit
+   * past the first crosses into the component once and reads each document it writes at most
+   * twice, its own read and the one Convex's rewrite of it makes, as plain Convex's `editTitle`
+   * reads its row, and nothing it does not write but the stamp (docs/spec/sync/reset.md, Hosted). */
+  async hosted(): Promise<{ failure?: Failure; counted: string[] }> {
+    return await this.#quiet(async () => {
+      const counted: string[] = [];
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          await this.#registry.drain(JOBS);
+          const key = this.#key();
+          await this.#registry.mutation("notes:insert", { key });
+          await this.#registry.drain(JOBS);
+          const id = this.#store
+            .docs(this.#store.scoped(App.TABLE))
+            .find((doc) => doc.key === key)?._id;
+          if (id === undefined) return this.#fail("threw", "the hosted insert left no row");
+          let title = "Untitled";
+          for (let at = 0; at < HOSTED; at += 1) {
+            title = `${title}${at}`;
+            this.#registry.costs();
+            await this.#registry.mutation("notes:jot", { id, body: title, t1: title });
+            const [op, ...more] = this.#registry.costs();
+            await this.#registry.drain(JOBS);
+            if (op === undefined || more.length > 0)
+              return this.#fail("threw", `edit ${at} committed ${1 + more.length} operations`);
+            const { read, rows = {} } = op.tabled;
+            const listed = (counts: Record<string, number>): string =>
+              Object.entries(counts)
+                .map(([table, docs]) => `${table} ${docs}`)
+                .join(", ");
+            counted.push(
+              `edit ${at}: crossed ${op.crossed.join(", ")}; read ${listed(read)}; wrote ${listed(rows)}`,
+            );
+            if (at === 0) continue;
+            if (op.crossed.length > 1)
+              this.#fail("crossed", `edit ${at} crossed ${op.crossed.join(", ")}`);
+            const over = Object.entries(read).flatMap(([table, docs]) => {
+              const allowed = table === "contracts" ? 1 : 2 * (rows[table] ?? 0);
+              return docs > allowed ? [`${table} ${docs} of ${allowed}`] : [];
+            });
+            if (over.length > 0)
+              this.#fail("crossed", `edit ${at} read past what it writes: ${over.join(", ")}`);
+          }
+        });
+        return { counted };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, counted };
         throw error;
       }
     });

@@ -737,6 +737,22 @@ export class Growth {
     return { pairs: 0, failed: 1 };
   }
 
+  /** docs/spec/fields/hosted.yaml, Write; docs/spec/storage/component/tables.md, Crossed
+   * ({@link Replay.hosted}): what each keystroke of a run no device made reads and writes. */
+  static async hosted(
+    this: void,
+    _found: (red: Red) => void,
+    print: (line: string) => void,
+  ): Promise<{ pairs: number; failed: number }> {
+    const { failure, counted } = await new Replay(SEED).hosted();
+    for (const line of counted) print(`growth: deployment hosted ${line}`);
+    if (failure === undefined) return { pairs: 0, failed: 0 };
+    print(
+      `growth: RED deployment hosted: ${failure.check}: ${failure.message}; replay: sweep hosted`,
+    );
+    return { pairs: 0, failed: 1 };
+  }
+
   /** docs/spec/fields/log.yaml, Hosted: a hosted run's view of a list not started whose item holds
    * a rich text with no marks renders it as the row holds it. */
   static viewed(
@@ -1020,6 +1036,8 @@ export class Growth {
       reds += kept.failed;
       const rooted = await Growth.rooted(report, print);
       reds += rooted.failed;
+      const hosted = await Growth.hosted(report, print);
+      reds += hosted.failed;
       const ended = await Growth.ended(report, print);
       reds += ended.failed;
       const echoed = await Growth.echoed(report, print);
