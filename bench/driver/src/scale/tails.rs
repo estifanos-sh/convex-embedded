@@ -20,6 +20,9 @@
 //!   `A` and the field opens under it, a page hands `B` at the same `upTo` and `B`'s empty final
 //!   tail answers while that open is out, then the open is refused. Gated: the refusal itself
 //!   opens the field under `B`, no tail answered after it.
+//! - `covered`, `empty`: as `reversed`, `B` handed at a later `upTo`, and the open answered
+//!   applied late, granting the field under `A` alone or no field. Gated: the store still holds
+//!   `B`, and the answer opens the field under it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -121,12 +124,17 @@ fn settled(dir: &Path, name: &str, rows: usize) -> Result<Arc<EmbeddedStore>, St
 
 /// The page `at` reads: rows `2at` and `2at + 1`, each disclosing `items` under `cap`.
 fn page(at: usize, cap: &str, hash: &str) -> String {
+    page_to(at, (cap, 1), hash)
+}
+
+/// [`page`], its rows' capability `cap` reading up to `up_to`.
+fn page_to(at: usize, (cap, up_to): (&str, i64), hash: &str) -> String {
     let rows = [2 * at, 2 * at + 1];
     let changes = rows
         .iter()
         .map(|row| {
             format!(
-                r#"{{"table":"{TABLE}","rowId":"{}","fields":{{"{FIELD}":[{{"title":["x"]}}]}},"caps":[{{"field":"{FIELD}","cap":"{cap}","upTo":1}}]}}"#,
+                r#"{{"table":"{TABLE}","rowId":"{}","fields":{{"{FIELD}":[{{"title":["x"]}}]}},"caps":[{{"field":"{FIELD}","cap":"{cap}","upTo":{up_to}}}]}}"#,
                 hosted(*row)
             )
         })
@@ -343,7 +351,7 @@ fn sent(deployment: &Deployment, kind: &str, carry: &str) -> usize {
         .count()
 }
 
-/// A tail of `follow` that reads nothing and ends at `upTo` 1.
+/// A tail of `follow` that reads nothing and ends at the `upTo` it named.
 fn unread(follow: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({
         "field": follow["field"],
@@ -352,7 +360,7 @@ fn unread(follow: &serde_json::Value) -> serde_json::Value {
         "cursor": { "ts": 10, "seq": 0 },
         "more": false,
         "named": [],
-        "upTo": 1,
+        "upTo": follow["upTo"],
     })
 }
 
@@ -418,9 +426,9 @@ fn raced(dir: &Path) -> Result<(bool, usize, usize), String> {
 }
 
 /// The page `at` handed again under `cap`, as its read reruns.
-fn handed(deployment: &mut Deployment, at: usize, cap: &str) -> Result<(), String> {
+fn handed(deployment: &mut Deployment, at: usize, cap: (&str, i64)) -> Result<(), String> {
     let query = watched(deployment, at)?;
-    let again = page(at, cap, cap);
+    let again = page_to(at, cap, cap.0);
     deployment.hold_page(at, &again);
     let set = deployment.version.0;
     deployment.transition(set, &[(query, again)]);
@@ -499,12 +507,28 @@ fn placed(store: &EmbeddedStore, row: &str) -> Result<(), String> {
         .ok_or_else(|| "the placement did not render".to_owned())
 }
 
+/// How the deployment answers the open sent under `A` once `B` was handed.
+#[derive(Clone, Copy)]
+enum Late {
+    /// Refused `capabilityForeign`, `B` handed at `A`'s `upTo`.
+    Refused,
+    /// Applied, granting the field under `A` alone, `B` handed at a later `upTo`.
+    Covered,
+    /// Applied, granting no field, `B` handed at a later `upTo`.
+    Empty,
+}
+
 /// A row with no pending write whose field a co-member's frame placed: a page hands `A` and the
-/// field opens under it; a page hands `B` and `B`'s empty final tail answers while that open is on
-/// the wire; then the open is refused. The opens under `A`, and those under `B` the refusal
-/// sent, no tail answered after it.
-fn reversed(dir: &Path) -> Result<(usize, usize), String> {
-    let (store, entropy) = store(dir, "reversed")?;
+/// field opens under it; a page hands `B` and `B`'s empty final tail answers while that open is
+/// on the wire; then the deployment answers the open `late`. The opens under `A`, those under
+/// `B` the answer sent, no tail answered after it, and whether the store still holds `B`.
+fn reversed(dir: &Path, late: Late) -> Result<(usize, usize, bool), String> {
+    let name = match late {
+        Late::Refused => "reversed",
+        Late::Covered => "covered",
+        Late::Empty => "empty",
+    };
+    let (store, entropy) = store(dir, name)?;
     prepare(&store, &super::counter::schema()).map_err(failed)?;
     let mut deployment = carrying(Arc::clone(&store), entropy, 1, Operations::default())?;
     deployment.hold_page(0, &page(0, "first", "h"));
@@ -516,18 +540,40 @@ fn reversed(dir: &Path) -> Result<(usize, usize), String> {
         .ok_or("the page changed no row")?;
     placed(&store, &row)?;
     woken(&mut deployment, 9)?;
-    handed(&mut deployment, 0, "A")?;
+    handed(&mut deployment, 0, ("A", 1))?;
+    let field = tails(&deployment)
+        .first()
+        .and_then(|(_, follows)| follows.first().map(|follow| follow["field"].clone()))
+        .ok_or("no tail named the field")?;
     answer(&mut deployment, &unread)?;
     let first = opens(&deployment, "A");
     let open = *deployment.pushes.last().ok_or("no open on the wire")?;
-    handed(&mut deployment, 0, "B")?;
+    let b = match late {
+        Late::Refused => ("B", 1),
+        Late::Covered | Late::Empty => ("B", 2),
+    };
+    handed(&mut deployment, 0, b)?;
     answer(&mut deployment, &unread)?;
     let before = opens(&deployment, "B");
-    deployment.feed(&format!(
-        r#"{{"type":"MutationResponse","requestId":{open},"success":false,"result":"refused","logLines":[],"errorData":{{"code":"EMBEDDED_INVALID_ARGUMENT","refusal":"capabilityForeign"}}}}"#
-    ));
+    let answered = match late {
+        Late::Refused => format!(
+            r#"{{"type":"MutationResponse","requestId":{open},"success":false,"result":"refused","logLines":[],"errorData":{{"code":"EMBEDDED_INVALID_ARGUMENT","refusal":"capabilityForeign"}}}}"#
+        ),
+        Late::Covered => format!(
+            r#"{{"type":"MutationResponse","requestId":{open},"success":true,"result":{{"fields":[{{"field":{field},"cap":"A","upTo":1}}]}},"logLines":[]}}"#
+        ),
+        Late::Empty => format!(
+            r#"{{"type":"MutationResponse","requestId":{open},"success":true,"result":{{"fields":[]}},"logLines":[]}}"#
+        ),
+    };
+    deployment.feed(&answered);
     deployment.drain()?;
-    Ok((first, opens(&deployment, "B") - before))
+    let held = store.fields().grant(TABLE, &row, FIELD).map_err(failed)?;
+    Ok((
+        first,
+        opens(&deployment, "B") - before,
+        held == Some((b.0.to_owned(), b.1)),
+    ))
 }
 
 /// One record the device runs, patching `row`'s `items` to one other item.
@@ -579,7 +625,9 @@ fn gates(dir: &Path) -> Result<bool, String> {
     let reports = failing(dir)?;
     let [judged, starts] = rotated(dir)?;
     let (stood, opened, pushed) = raced(dir)?;
-    let (first, reopened) = reversed(dir)?;
+    let (first, reopened, _) = reversed(dir, Late::Refused)?;
+    let (_, covered, held) = reversed(dir, Late::Covered)?;
+    let (_, emptied, stayed) = reversed(dir, Late::Empty)?;
     let verdicts = [
         (
             "a tail read's refused entries: refusals reported, capabilities kept, reads standing on them, reads under the capability handed next",
@@ -602,6 +650,16 @@ fn gates(dir: &Path) -> Result<bool, String> {
             "an open refused after a tail under the capability handed since answered: opens under the first, then under the other with no tail answered after",
             format!("{first} under the first, {reopened} under the other"),
             first == 1 && reopened == 1,
+        ),
+        (
+            "a late success of an open covering only the capability it sent, after another was handed at a later bound and its tail answered: the other held, opens under it",
+            format!("{held}, {covered} opened"),
+            held && covered == 1,
+        ),
+        (
+            "a late success of an open granting no field, after another was handed at a later bound and its tail answered: the other held, opens under it",
+            format!("{stayed}, {emptied} opened"),
+            stayed && emptied == 1,
         ),
         (
             "successive tail reads of a page over the same fields alike: pairs starting at the same field",
