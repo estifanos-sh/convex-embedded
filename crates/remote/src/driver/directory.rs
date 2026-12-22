@@ -48,6 +48,8 @@ pub(crate) struct Directory {
     homes: BTreeMap<String, Housed>,
     publish: Publish,
     /// docs/spec/sync/remote.yaml, Listed
+    home: Option<String>,
+    /// docs/spec/sync/remote.yaml, Listed
     moved: bool,
 }
 
@@ -146,7 +148,8 @@ impl Directory {
             self.watch = Some(Watch::asked(session, Some((principal.clone(), through)))?);
             session.need()?;
         }
-        let home = answer.relays.first();
+        self.home = answer.relays.first().cloned();
+        let home = self.home.as_ref();
         if matches!(&self.publish, Publish::Refused { home: refused } if refused.as_ref() != home) {
             self.publish = Publish::Idle;
         }
@@ -297,6 +300,12 @@ impl Directory {
             Publish::Idle | Publish::Refused { .. } => None,
         };
         if matches!(result, FunctionResult::Value(_)) {
+            if let Some((card, home)) = sent
+                && (Some(&card) != self.listing.as_ref() || home != self.home)
+                && let Some(watch) = &mut self.watch
+            {
+                watch.taken = None;
+            }
             return;
         }
         tick.notice(function_result_error(WIRE_ENDPOINT_PUSH, result).cause());
