@@ -119,7 +119,7 @@ pub fn store(dir: &Path, name: &str) -> Result<(Arc<EmbeddedStore>, value::Entro
 
 /// A store as a host hands the driver one: its setup laid out for the bench schema
 /// (docs/spec/storage/migration.md, Setup).
-fn laid(dir: &Path, name: &str) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
+pub(super) fn laid(dir: &Path, name: &str) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
     let (store, entropy) = store(dir, name)?;
     prepare(&store, &schema()).map_err(|error| error.to_string())?;
     Ok((store, entropy))
@@ -4412,7 +4412,7 @@ type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 8] = [
+const GROUPS: [Group; 9] = [
     ("placed", placed),
     ("paired", paired),
     ("held", held),
@@ -4421,6 +4421,7 @@ const GROUPS: [Group; 8] = [
     ("keyrings", keyrings),
     ("sharing", sharing),
     ("relayed", relayed),
+    ("directory", super::directory::directory),
 ];
 
 /// A group that stopped before its last row prints a red gate line naming it and why, so an early
