@@ -286,8 +286,12 @@ impl Txn<'_> {
             schedules: push
                 .local_schedules
                 .iter()
-                .map(|job| self.schedule_read(job)?.ok_or_else(unscheduled))
-                .collect::<Result<_, _>>()?,
+                .map(|job| {
+                    let mut job = self.schedule_read(job)?.ok_or_else(unscheduled)?;
+                    job.args = self.hosted_value(&job.args)?.into_owned();
+                    Ok(job)
+                })
+                .collect::<Result<_, StorageError>>()?,
         })
     }
 

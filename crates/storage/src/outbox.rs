@@ -946,6 +946,9 @@ impl Called {
                 reached |= renamed(value, names);
             }
         }
+        for job in &mut self.allocated.schedules {
+            reached |= renamed(&mut job.args, names);
+        }
         if let Outcome::Answered(receipt, _) = &mut self.outcome {
             reached |= renamed(&mut receipt.result, names);
         }
