@@ -190,8 +190,8 @@ Foreseen:
     `component/meter.ts` and `server/call.ts` count it. The meter keeps a frame for the record's run
     and each nested application call it is in (the rows it read or wrote, which it reads no more,
     those it wrote, which its caller reads again once it answers, the ids whose lineage its lookups
-    hold), the rows written since their last seat (mutations/nested.yaml, Seated), the minted pages
-    and prefixes its inserts reached, the rows it inserted, whose held fields the push reads nothing
+    hold), the rows written since their last seat (mutations/nested.yaml, Seated), the prefixes its
+    inserts reached, the rows it inserted, whose held fields the push reads nothing
     of (fields/log.yaml, Born), the row and the held fields' unfolded logs a record that is not pure
     has its push read in its transaction (fields/log.yaml, Snapshot), predicted only once the
     record turns mixed (it inserts, writes a plain field, deletes, writes a second row, calls a

@@ -150,14 +150,14 @@ Replay:
     of it reads. The writes a push makes once are predicted only where the device's state leaves
     them possible: the stamp's while its pushes name no epoch, a new replica's ancestry, and the
     reads of its root's last ancestry row by its bind and its settle, while no record of its replica
-    was answered. Each insert of a minted id files its `mints` page in the same transaction, and its
+    was answered. Each insert of a minted id files its `mints` row in the same transaction, and its
     `insertions` row where a collaborative value may name it (fields/lineage.yaml, Filed), so a
     replicated record lands at most what Convex's documents written leave once each insert counts
-    once, or twice into a table a collaborative value names, a page once per 32 ids, the receipt and
-    the admission row; its settle reads no row the record's own run
+    twice, or three times into a table a collaborative value names, the receipt and the admission
+    row; its settle reads no row the record's own run
     inserted and wrote no more (sync/push.yaml, Answered), and again only one a nested call
-    inserted, and it reads the `mints` pages a record's inserts reach in one index range for each
-    run of consecutive pages of a prefix, so an insert spends no index range of its own. A record
+    inserted, and an insert reads no document: its point read of its counter's `mints` row, one
+    index range, finds none. A record
     reads the rows it names and the rows its run writes, and the settled state of fields held as
     chunks (fields/merge.yaml, Holds), on the stale snapshot, the stale read charging nothing
     (fields/log.yaml, Snapshot); what the record names
@@ -275,8 +275,8 @@ Started:
     that stand no more, fields/log.yaml, Collected) and the birth of the rows the record inserts (fields/log.yaml, Born), what it can spend before
     the record's handler runs that no guard holds: the load of the record's own call
     (`callIndexRanges`) and, when the record names ids a replica minted, the load of their lookup
-    and what it reads, an index range for each run of consecutive `mints` pages it reads and each
-    page within (`mintBytes`, besides two copies of its table's name) (fields/lineage.yaml,
+    and what it reads, an index range and a `mints` row for each id it looks up (`componentRowBytes`,
+    besides two copies of its table's name) (fields/lineage.yaml,
     Shared). The record's call is handed what the transaction has left past the settling cost once
     the lookup ran, so no later step spends what the lookup took. Every nested call starts only
     while a call's load is free (Guarded) and a crossing within a handler is refused typed, so no
@@ -371,7 +371,7 @@ Declared:
     call answers), and the rows a search ranks with the filters it takes; and what a push holds back
     (Settle) or spends beyond a handler's own reads and writes. A push spends, past a record's
     handler, the admit, the stamp of the deployment's first push, each record's replay and settle, each insert's
-    lineage and mint pages, each collaborative field's records and view, and each held field's log
+    lineage and `mints` row, each collaborative field's records and view, and each held field's log
     and hold; the device's meter adds them to its run of a record it will push, so a run the replay
     would carry past a Convex limit is refused on the device first (Predicted). A held field of a
     row a record inserts is bare and spends none of the row or field terms, only the run's read of

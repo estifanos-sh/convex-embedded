@@ -562,7 +562,7 @@ export class Room {
     const { ctx } = this;
     const stale = await ctx.runQuery(
       internal.fields.snapshot,
-      { audiences: [], signers: [named], mints: [] },
+      { audiences: [], signers: [named] },
       { useStaleSnapshot: true },
     );
     if (stale.at < ctx.meta.getSnapshotTs()) return await new Signers(ctx.db).find(named);

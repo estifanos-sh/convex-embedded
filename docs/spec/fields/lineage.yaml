@@ -92,13 +92,14 @@ Inline:
 
 Filed:
   rule: >-
-    An insert of a minted id files its row in the `mints` page of its counter, so a minted id an
-    argument, a value or a field names finds its hosted row, and files the row's lineage, the
+    An insert of a minted id files one `mints` row, its table, prefix and counter beside the hosted
+    id it took, so a minted id an argument, a value or a field names finds its hosted row by one
+    point read, and files the row's lineage, the
     `insertions` row that is the one way back from its hosted id, only where a collaborative value
     may name the row: a table some replicated table's collaborative field types `v.id` of, which
     the device and the deployment each derive from the schema alike. Any other row's lineage is
-    read off the row (Inline), and a replicated insert into it writes beside its row only its share
-    of a page, as plain Convex's insert writes the row alone. Within the call that inserted it, and
+    read off the row (Inline), and a replicated insert into it writes beside its row only its `mints`
+    row and reads none, as plain Convex's insert writes the row alone. Within the call that inserted it, and
     in a call that binds its minted id from an argument, the call's pairs name it by that id, as
     the device that minted it does while the row is filed under it.
     Whether a collaborative field of any replicated table types an id of a table is read from each
@@ -138,9 +139,8 @@ Shared:
     and its rows hold; the run answers the pairs it learned (the rows it inserted, read or looked up
     either way) beyond those it was handed, a row a device insert took by the record's inserts and
     its answer's hosted ids alone (mutations/replay.yaml, Inserts), so a run's answer carries what
-    it learned. A record's lookup reads one index range for each run of consecutive `mints` pages
-    of a prefix its minted ids reach, from the first page an id it looks up reaches to the last, as
-    the device counts a range for each run (runtime/limits/transactions.yaml, Started). A pair
+    it learned. A record's lookup reads one index range and one `mints` row for each minted id it
+    looks up, as the device counts them (runtime/limits/transactions.yaml, Started). A pair
     Behind fabricated (storage/ids.md, Behind) goes to the run too, so a handler writing the id it
     was handed stores the device's bytes.
     Within a record a nested call is handed the pairs its caller knows of the ids its arguments

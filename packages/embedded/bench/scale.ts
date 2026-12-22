@@ -198,8 +198,8 @@ const rows: Row[] = [];
 const windows: Window[] = [];
 /** Which window each row's counted work is read from, and how many operations it held. */
 const counting = new Map<Row, { window: string; units: number }>();
-/** Each size's tables its plain create inserted rows into, one `mints` page share a table of a
- * create's record (docs/spec/fields/lineage.yaml, Filed). */
+/** Each size's tables its plain create inserted a row into, one `mints` row each of a create's
+ * record (docs/spec/fields/lineage.yaml, Filed). */
 const inserted = new Map<number, ReadonlySet<string>>();
 
 const timed = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
@@ -1233,8 +1233,8 @@ const grownRows = (events: readonly Record<string, unknown>[]): void => {
 
 /**
  * The documents a create's push reads and writes a run beside plain Convex's create, from `events`:
- * red past plain's, plus the record's own admission and receipt and its `mints` page share of each
- * table its create inserts into, which its patch reads once (docs/spec/fields/log.yaml, Snapshot;
+ * red past plain's, plus the record's own admission and receipt and the `mints` row of each row
+ * its create inserts, which reads none (docs/spec/fields/log.yaml, Snapshot;
  * fields/lineage.yaml, Filed; Principle 7).
  */
 const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {

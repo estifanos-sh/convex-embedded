@@ -16,8 +16,9 @@
 //! reply that carries that settle; and the page's own queries, opened at once as the app opens them, answer from the
 //! device, since each reads the device's pending write (docs/spec/queries/watches.yaml,
 //! `OwnWrites`). Gated once the deployment answered: each press's push reads no keyring or entry
-//! in its transaction and its writer's `mints` pages only by its write of its share, since it reads
-//! them on its stale snapshot (docs/spec/fields/log.yaml, Snapshot). Reported, not gated: `members:list`, whose range no answer has disclosed, and the
+//! in its transaction, since it reads them on its stale snapshot, and no `mints` row, since its
+//! inserts write theirs and read none (docs/spec/fields/log.yaml, Snapshot; fields/lineage.yaml,
+//! Filed). Reported, not gated: `members:list`, whose range no answer has disclosed, and the
 //! view opened once the deployment answered the push, which loads until its copy lands
 //! (docs/spec/queries/watches.yaml, Online, `OwnWrites`).
 
@@ -38,8 +39,8 @@ const LIST: u32 = 43;
 const RECENT: u32 = 44;
 const PINS: u32 = 45;
 /// The gate of each press's push's reads in its transaction (docs/spec/fields/log.yaml, Snapshot).
-const PUSHED: &str = "pushed: a press's push reads no keyring or entry, and its mints pages only \
-                      by its shares' writes, in its transaction";
+const PUSHED: &str =
+    "pushed: a press's push reads no keyring, entry or mints row in its transaction";
 /// The first of a press's view watches, each press's ten past the last's.
 const VIEW: u32 = 50;
 
@@ -363,14 +364,15 @@ fn pressed(
         let shares = counted(&push["tabled"]["written"], "mints");
         println!(
             "created {label} push {}: read keyrings {keyrings}, entries {entries}, mints {mints} \
-             in its transaction, writing {shares} mints page share(s)",
+             in its transaction, writing {shares} mints row(s)",
             press + 1
         );
-        if keyrings + entries > 0 || mints > shares {
+        if keyrings + entries + mints > 0 {
             past.push(format!(
                 "{label} push {}: read keyrings {keyrings}, entries {entries} and mints {mints} in \
-                 its transaction where its stale snapshot holds them and only its {shares} mints \
-                 page share(s) read their page (docs/spec/fields/log.yaml, Snapshot)",
+                 its transaction where its stale snapshot holds the first two and its {shares} \
+                 mints row(s) are inserts that read nothing (docs/spec/fields/log.yaml, Snapshot; \
+                 fields/lineage.yaml, Filed)",
                 press + 1
             ));
         }

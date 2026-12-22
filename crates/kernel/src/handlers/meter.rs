@@ -450,13 +450,10 @@ struct Frame {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Foreseen
-type Pages = FxHashMap<String, FxHashMap<u64, FxHashSet<u64>>>;
-
-/// docs/spec/runtime/dispatch.yaml, Foreseen
 type Added = [usize; 3];
 
 /// docs/spec/runtime/dispatch.yaml, Foreseen
-type Reach<'a> = dyn FnMut(&mut Pages, &mut Added) -> Result<(), StorageError> + 'a;
+type Reach<'a> = dyn FnMut(&mut FxHashSet<String>, &mut Added) -> Result<(), StorageError> + 'a;
 
 /// docs/spec/runtime/dispatch.yaml, Foreseen
 #[derive(Default)]
@@ -490,8 +487,6 @@ fn missing() -> StorageError {
 #[derive(Default)]
 struct Replay {
     /// docs/spec/runtime/dispatch.yaml, Foreseen
-    pages: FxHashMap<String, FxHashSet<(u64, u64)>>,
-    /// docs/spec/runtime/dispatch.yaml, Foreseen
     prefixes: FxHashSet<u64>,
     /// docs/spec/fields/log.yaml, Born
     born: FxHashSet<(String, String)>,
@@ -507,7 +502,7 @@ struct Replay {
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     rows: usize,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
-    bound: Pages,
+    bound: FxHashSet<String>,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     looked: FxHashSet<String>,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
@@ -665,7 +660,7 @@ impl Meter {
         ] {
             self.predicted[metric.at()] = reserved as u64;
         }
-        self.bound(&mut |pages, added| Self::mints(args, pages, added))
+        self.bound(&mut |looked, added| Self::mints(args, looked, added))
     }
 
     /// docs/spec/fields/lineage.yaml, Shared
@@ -687,18 +682,22 @@ impl Meter {
         ])
     }
 
-    fn mints(value: &Value, pages: &mut Pages, added: &mut Added) -> Result<(), StorageError> {
+    fn mints(
+        value: &Value,
+        looked: &mut FxHashSet<String>,
+        added: &mut Added,
+    ) -> Result<(), StorageError> {
         match value {
-            Value::String(text) => Self::minted(text, pages, added)?,
+            Value::String(text) => Self::minted(text, looked, added),
             Value::Array(items) => {
                 for item in items {
-                    Self::mints(item, pages, added)?;
+                    Self::mints(item, looked, added)?;
                 }
             }
             Value::Object(fields) => {
                 for (key, item) in fields.iter() {
-                    Self::minted(key, pages, added)?;
-                    Self::mints(item, pages, added)?;
+                    Self::minted(key, looked, added);
+                    Self::mints(item, looked, added)?;
                 }
             }
             Value::Null
@@ -711,32 +710,16 @@ impl Meter {
         Ok(())
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Foreseen
-    fn minted(text: &str, pages: &mut Pages, added: &mut Added) -> Result<(), StorageError> {
+    /// docs/spec/runtime/dispatch.yaml, Foreseen; docs/spec/fields/lineage.yaml, Shared
+    fn minted(text: &str, looked: &mut FxHashSet<String>, added: &mut Added) {
         let Some(value::RowId::Minted { table, .. }) = value::RowId::decode(text) else {
-            return Ok(());
+            return;
         };
-        let Some(minted) = Minted::decode(text) else {
-            return Ok(());
-        };
-        let &[prefix, counter] = minted.bits.as_chunks::<8>().0 else {
-            return Ok(());
-        };
-        let [prefix, counter] = [prefix, counter].map(u64::from_be_bytes);
-        let page = counter / Limits::MINT_PAGE as u64;
-        let reached = slot(pages, table)?.entry(prefix).or_default();
-        if reached.insert(page) {
-            let joined = page
-                .checked_sub(1)
-                .is_some_and(|before| reached.contains(&before))
-                || page
-                    .checked_add(1)
-                    .is_some_and(|after| reached.contains(&after));
-            added[0] += usize::from(!joined);
+        if Minted::decode(text).is_some() && looked.insert(text.to_owned()) {
+            added[0] += 1;
             added[1] += 1;
-            added[2] += Limits::MINT_BYTES + 2 * table.len();
+            added[2] += Limits::COMPONENT_ROW_BYTES + 2 * table.len();
         }
-        Ok(())
     }
 
     /// docs/spec/runtime/limits/transactions.yaml, Guarded
@@ -828,52 +811,34 @@ impl Meter {
         let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
         };
-        let (prefix, counter) = match Minted::decode(id)
+        let prefix = match Minted::decode(id)
             .as_ref()
             .map(|minted| minted.bits.as_chunks::<8>().0)
         {
-            Some(&[prefix, counter]) => (u64::from_be_bytes(prefix), u64::from_be_bytes(counter)),
-            _ => (0, 0),
+            Some(&[prefix, _]) => u64::from_be_bytes(prefix),
+            _ => 0,
         };
-        let page = counter / Limits::MINT_PAGE as u64;
-        let pages = slot(&mut replay.pages, table)?;
-        let reached = pages.insert((prefix, page));
-        let joined = reached
-            && (page
-                .checked_sub(1)
-                .is_some_and(|before| pages.contains(&(prefix, before)))
-                || page
-                    .checked_add(1)
-                    .is_some_and(|after| pages.contains(&(prefix, after))));
         // docs/spec/runtime/dispatch.yaml, Foreseen
         let minter = usize::from(replay.prefixes.insert(prefix));
+        // docs/spec/fields/lineage.yaml, Filed
+        let mint = Limits::COMPONENT_ROW_BYTES + 2 * table.len();
         self.predict(&[
             (Metric::DocumentsRead, nested + minter),
             (
                 Metric::BytesRead,
                 nested * size + minter * Limits::COMPONENT_ROW_BYTES,
             ),
-            (Metric::DatabaseQueries, nested + minter),
+            (Metric::DatabaseQueries, nested + minter + 1),
             (
                 Metric::DocumentsWritten,
-                usize::from(named) * Limits::INSERT_DOCUMENTS_WRITTEN + minter,
+                usize::from(named) * Limits::INSERT_DOCUMENTS_WRITTEN + minter + 1,
             ),
             (
                 Metric::BytesWritten,
                 usize::from(named) * (Limits::INSERT_BYTES_WRITTEN + 4 * table.len())
-                    + minter * Limits::COMPONENT_ROW_BYTES,
+                    + minter * Limits::COMPONENT_ROW_BYTES
+                    + mint,
             ),
-        ])?;
-        if !reached {
-            return Ok(());
-        }
-        let bytes = Limits::MINT_BYTES + 2 * table.len();
-        self.predict(&[
-            (Metric::DocumentsRead, 1),
-            (Metric::BytesRead, bytes),
-            (Metric::DatabaseQueries, usize::from(!joined)),
-            (Metric::DocumentsWritten, 1),
-            (Metric::BytesWritten, bytes),
         ])
     }
 
@@ -938,7 +903,10 @@ impl Meter {
         deferred: bool,
     ) -> Result<(), StorageError> {
         if !merged.is_empty() {
-            self.bound(&mut |pages, added| Self::minted(id, pages, added))?;
+            self.bound(&mut |looked, added| {
+                Self::minted(id, looked, added);
+                Ok(())
+            })?;
         }
         for RunMerged {
             field,

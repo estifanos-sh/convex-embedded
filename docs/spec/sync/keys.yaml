@@ -68,7 +68,7 @@ Hosted:
     reader asks it by the lineage (fields/lineage.yaml, Inline). No device appends `Named{row}`; the
     logs are frozen (fields/sealed.yaml, Frozen), so a verifier still admits one `Named` in a log
     written before, only of a `row` root, only signed by the device that signed the root and, at
-    the component, only naming the hosted id its `mints` page names (fields/lineage.yaml, Filed);
+    the component, only naming the hosted id its `mints` row names (fields/lineage.yaml, Filed);
     a device reads the hosted id it names as the row's lineage (Rooted), and the component files
     nothing under it, noting it on the keyring's head alone, so a second `Named` is refused.
     An envelope binds its root's digest and no row id (fields/sealed.yaml, Bound), so a value

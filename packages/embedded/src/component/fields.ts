@@ -765,9 +765,6 @@ export const snapshot = internalQuery({
           device: v.number(),
         }),
       ),
-      mints: v.array(
-        v.object({ table: v.string(), prefix: v.string(), first: v.number(), last: v.number() }),
-      ),
     };
   },
   get returns() {
@@ -782,36 +779,25 @@ export const snapshot = internalQuery({
           }),
         ),
       ),
-      mints: v.array(
-        v.array(
-          v.object({
-            _id: v.id("mints"),
-            page: v.number(),
-            rows: v.array(v.object({ counter: v.number(), rowId: v.string() })),
-          }),
-        ),
-      ),
       at: v.int64(),
     });
   },
-  handler: async (ctx, { audiences, signers, mints }) => {
+  handler: async (ctx, { audiences, signers }) => {
     const keyrings = new Keyrings(ctx);
     const found = new Signers(ctx.db);
     const meter = new Meter(ctx);
     const roots: Infer<ReturnType<typeof rootedValidator>>[] = [];
     const keys: ({ key: ArrayBuffer; era: Era } | null)[] = [];
-    const pages: Pick<Doc<"mints">, "_id" | "page" | "rows">[][] = [];
     const items = [
       ...audiences.map((audience) => ({ kind: "audience" as const, audience })),
       ...signers.map((named) => ({ kind: "signer" as const, named })),
-      ...mints.map((span) => ({ kind: "mints" as const, span })),
     ];
     // docs/spec/runtime/meta.yaml, Uncharged
     let costliest: Partial<Usage> = {};
     for (const item of items) {
       const metrics = await meter.metrics();
-      const answered = roots.length + keys.length + pages.length;
-      const ranges = item.kind === "audience" ? Keyrings.ROOTED : item.kind === "mints" ? 1 : 0;
+      const answered = roots.length + keys.length;
+      const ranges = item.kind === "audience" ? Keyrings.ROOTED : 0;
       const reserve = {
         ...costliest,
         databaseQueries: Math.max(costliest.databaseQueries ?? 0, ranges),
@@ -823,22 +809,15 @@ export const snapshot = internalQuery({
       if (answered > 0 && Meter.short(metrics, reserve) !== undefined) break;
       if (item.kind === "audience")
         roots.push(await keyrings.rooted(item.audience.table, item.audience.row));
-      else if (item.kind === "signer") {
+      else {
         const signer = await found.find(item.named);
         keys.push(
           signer === undefined ? null : { key: signer.key.slice().buffer, era: signer.era },
         );
-      } else
-        pages.push(
-          (await Lineage.pages(ctx.db, item.span)).map(({ _id, page, rows }) => ({
-            _id,
-            page,
-            rows,
-          })),
-        );
+      }
       costliest = Meter.most(costliest, Meter.usage(metrics), await meter.used());
     }
-    return { roots, signers: keys, mints: pages, at: ctx.meta.getSnapshotTs() };
+    return { roots, signers: keys, at: ctx.meta.getSnapshotTs() };
   },
 });
 

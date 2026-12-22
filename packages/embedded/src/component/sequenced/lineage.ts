@@ -1,10 +1,8 @@
 import { Rows } from "../../lib/rows";
-import { Cells } from "../../lib/cells";
 import { type Infer, v, type Value } from "convex/values";
 
 import { Hasher, Hex } from "../../lib/digest";
 import { Domain } from "../../lib/domain";
-import { LIMITS } from "../../lib/limits";
 import { Minted } from "../../lib/minted";
 import { Pointer } from "../../lib/pointer";
 import { Writer } from "../../lib/writer";
@@ -151,90 +149,29 @@ export class Lineage {
   }
 
   /** {@link Lookup} {@link Shared} */
-  async hosted(
-    rows: readonly { table: string; lineage: string }[],
-    held: readonly { table: string; lineage: string }[] = [],
-  ): Promise<(string | null)[]> {
-    const found = new Cells<string>();
-    await Promise.all(
-      Lineage.spans(rows, held).map(async (span) => {
-        const { table, prefix } = span;
-        for (const page of await Lineage.pages(this.db, span))
-          for (const { counter, rowId } of page.rows)
-            found.set(table, prefix, String(counter), rowId);
+  async hosted(rows: readonly Lineaged[]): Promise<(string | null)[]> {
+    return await Promise.all(
+      rows.map(async ({ table, lineage }) => {
+        const parts = Lineage.minted(lineage);
+        return parts === undefined
+          ? null
+          : ((await this.mint(table, parts.prefix, parts.counter))?.rowId ?? null);
       }),
     );
-    return rows.map(({ table, lineage }) => {
-      const parts = Lineage.minted(lineage);
-      return parts === undefined
-        ? null
-        : (found.get(table, parts.prefix, String(parts.counter)) ?? null);
-    });
   }
 
   /** {@link Lookup} */
-  static async pages(this: void, db: QueryCtx["db"], span: Span): Promise<Doc<"mints">[]> {
-    return await db
+  protected async mint(
+    table: string,
+    prefix: string,
+    counter: number,
+  ): Promise<Doc<"mints"> | null> {
+    return await this.db
       .query("mints")
-      .withIndex("by_table_and_prefix_and_page", (q) =>
-        q
-          .eq("table", span.table)
-          .eq("prefix", span.prefix)
-          .gte("page", span.first)
-          .lte("page", span.last),
+      .withIndex("by_table_and_prefix_and_counter", (q) =>
+        q.eq("table", table).eq("prefix", prefix).eq("counter", counter),
       )
-      .collect();
-  }
-
-  /** {@link Shared} */
-  static spans(
-    this: void,
-    rows: readonly { table: string; lineage: string }[],
-    held: readonly { table: string; lineage: string }[] = [],
-  ): Span[] {
-    const prefixes = new Rows<Map<number, boolean>>();
-    const reach = (listed: readonly { table: string; lineage: string }[], asked: boolean) => {
-      for (const { table, lineage } of listed) {
-        const parts = Lineage.minted(lineage);
-        if (parts === undefined) continue;
-        const pages = prefixes.get(table, parts.prefix) ?? new Map<number, boolean>();
-        const page = Math.floor(parts.counter / LIMITS.mintPage);
-        pages.set(page, asked || pages.get(page) === true);
-        prefixes.set(table, parts.prefix, pages);
-      }
-    };
-    reach(held, false);
-    reach(rows, true);
-    return [...prefixes.entries()].flatMap(([table, prefix, pages]) =>
-      Lineage.runs([...pages.keys()], (page) => pages.get(page) === true).map((run) => ({
-        table,
-        prefix,
-        ...run,
-      })),
-    );
-  }
-
-  protected static runs(
-    this: void,
-    pages: readonly number[],
-    read: (page: number) => boolean,
-  ): { first: number; last: number }[] {
-    const runs: { first: number; last: number }[] = [];
-    let first: number | undefined;
-    let last = 0;
-    let previous: number | undefined;
-    for (const page of [...pages].sort((a, b) => a - b)) {
-      if (previous !== undefined && page !== previous + 1 && first !== undefined) {
-        runs.push({ first, last });
-        first = undefined;
-      }
-      previous = page;
-      if (!read(page)) continue;
-      first ??= page;
-      last = page;
-    }
-    if (first !== undefined) runs.push({ first, last });
-    return runs;
+      .unique();
   }
 
   /** {@link Rendered} */
@@ -284,15 +221,10 @@ export class Lineage {
   }
 }
 
-export interface Span {
-  table: string;
-  prefix: string;
-  first: number;
-  last: number;
-}
+export const lineagedValidator = () => v.object({ table: v.string(), lineage: v.string() });
+export type Lineaged = Infer<ReturnType<typeof lineagedValidator>>;
 
-export const namedValidator = () =>
-  v.object({ table: v.string(), id: v.string(), lineage: v.string() });
+export const namedValidator = () => lineagedValidator().extend({ id: v.string() });
 export type Named = Infer<ReturnType<typeof namedValidator>>;
 
 export const positionsValidator = () =>

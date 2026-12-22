@@ -52,7 +52,6 @@ internal object Limits {
   const val replayDocumentsWritten: Long = 2L
   const val replayBytesWritten: Long = 4096L
   const val insertBytesWritten: Long = 512L
-  const val mintBytes: Long = 2304L
   const val fieldDocumentsRead: Long = 5L
   const val fieldBytesRead: Long = 4096L
   const val fieldDocumentsWritten: Long = 4L
@@ -66,7 +65,6 @@ internal object Limits {
   const val addressIndexRanges: Long = 1L
   const val viewIndexRanges: Long = 17L
   const val viewContainerIndexRanges: Long = 3L
-  const val mintPage: Long = 32L
   const val stepArgumentBytes: Long = 256L
   const val uploadBytesRead: Long = 512L
   const val insertDocumentsWritten: Long = 1L

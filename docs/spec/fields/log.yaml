@@ -134,10 +134,11 @@ Render:
 Snapshot:
   rule: >-
     A pure record's push reads nothing another transaction writes concurrently, so it conflicts with no push and no settle on any document of the component; a mixed record's push settles its row inline (Hold). It reads and writes its writer's own admission, receipt and render of each field it writes in its transaction, which only that writer's calls write, one at a time
-    (sync/push.yaml, Serial), and reads everything else of the component on its stale snapshot, a
-    query outside its read set (mutations/commit/timestamps.yaml, Snapshot): the state's stamp and
-    epoch, the writer's dictionary entry, an id's lineage and its writer's `mints` pages
-    (sync/push.yaml, Chained), the field's control and seed, and the settled state and own
+    (sync/push.yaml, Serial), reads there too each minted id it looks up by one point read of its
+    `mints` row, which is never rewritten and so conflicts with nothing (sync/push.yaml, Chained),
+    and reads everything else of the component on its stale
+    snapshot, a query outside its read set (mutations/commit/timestamps.yaml, Snapshot): the
+    state's stamp and epoch, the writer's dictionary entry, an id's lineage, the field's control and seed, and the settled state and own
     unfolded rows a read renders (Reads); a mixed record's push reads in its transaction what
     Hold names besides. Each row the record names (its fields', its held fields' and the audiences
     its call names, fields/sealed.yaml, Rooted) the push reads once on that snapshot, uncharged

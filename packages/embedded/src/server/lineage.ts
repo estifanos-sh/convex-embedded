@@ -13,12 +13,7 @@ import { record } from "../lib/record";
 import { TableNumber } from "../lib/table";
 import type { IdReference } from "../schema/id";
 import type { Cut } from "../component/sequenced/cut";
-import {
-  Lineage as Minting,
-  type Named,
-  type Positions,
-  type Span,
-} from "../component/sequenced/lineage";
+import { Lineage as Minting, type Named, type Positions } from "../component/sequenced/lineage";
 import type { Installation } from "./installation";
 import { Inserts } from "./inserts";
 import { Numbers } from "./numbers";
@@ -445,23 +440,6 @@ export class Lineages {
     return false;
   }
 
-  /** {@link Runs} */
-  asked(values: unknown, inserting: string, behind: ReadonlySet<string> = new Set()): Span[] {
-    const rows = [...this.#mints(values).values()];
-    if (
-      rows.every(
-        ({ table, lineage }) => this.#hosted(table, lineage) !== undefined || behind.has(lineage),
-      )
-    )
-      return [];
-    const own = new Set(new Inserts(inserting).minted);
-    const { pending, held } = this.#split(
-      rows,
-      (lineage) => own.has(lineage) || behind.has(lineage),
-    );
-    return pending.length === 0 ? [] : Minting.spans(pending, held);
-  }
-
   /** {@link Shared} */
   known(taken: ReadonlySet<string> = new Set()): Named[] {
     const out = new Map<string, Map<string, Named>>();
@@ -731,34 +709,20 @@ export class Lineages {
   }
 
   async #look(rows: readonly { table: string; lineage: string }[]): Promise<void> {
-    const { pending, held } = this.#split(rows, (lineage) => this.#inserts(lineage));
-    if (pending.length > 0) {
-      const found = await this.ctx.runQuery(this.installation.component.rows.named, {
-        rows: pending,
-        held,
-      });
-      pending.forEach(({ table, lineage }, at) => {
-        const named = found[at];
-        this.#find(table, lineage, typeof named === "string" ? named : null);
-        if (typeof named === "string") this.#lineage(table, named, lineage);
-      });
-    }
-  }
-
-  /** {@link Shared} */
-  #split(
-    rows: readonly { table: string; lineage: string }[],
-    own: (lineage: string) => boolean,
-  ): { pending: { table: string; lineage: string }[]; held: { table: string; lineage: string }[] } {
     const pending = new Map<string, Map<string, { table: string; lineage: string }>>();
-    const held = new Map<string, Map<string, { table: string; lineage: string }>>();
-    for (const row of rows) {
-      const into =
-        this.#hosted(row.table, row.lineage) !== undefined || own(row.lineage) ? held : pending;
-      Lineages.#slot(into, row.table).set(row.lineage, row);
-    }
-    const rowsOf = (keyed: typeof pending) => [...keyed.values()].flatMap((at) => [...at.values()]);
-    return { pending: rowsOf(pending), held: rowsOf(held) };
+    for (const row of rows)
+      if (this.#hosted(row.table, row.lineage) === undefined && !this.#inserts(row.lineage))
+        Lineages.#slot(pending, row.table).set(row.lineage, row);
+    const asked = [...pending.values()].flatMap((at) => [...at.values()]);
+    if (asked.length === 0) return;
+    const found = await this.ctx.runQuery(this.installation.component.rows.named, {
+      rows: asked,
+    });
+    asked.forEach(({ table, lineage }, at) => {
+      const named = found[at];
+      this.#find(table, lineage, typeof named === "string" ? named : null);
+      if (typeof named === "string") this.#lineage(table, named, lineage);
+    });
   }
 
   #inserts(lineage: string): boolean {

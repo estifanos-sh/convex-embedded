@@ -340,9 +340,9 @@ export default defineSchema({
   mints: defineTable({
     table: v.string(),
     prefix: v.string(),
-    page: v.number(),
-    rows: v.array(v.object({ counter: v.number(), rowId: v.string() })),
-  }).index("by_table_and_prefix_and_page", ["table", "prefix", "page"]),
+    counter: v.number(),
+    rowId: v.string(),
+  }).index("by_table_and_prefix_and_counter", ["table", "prefix", "counter"]),
 
   passes: defineTable({ work: workValidator() }),
 

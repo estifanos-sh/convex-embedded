@@ -52,7 +52,6 @@ impl Limits {
     pub const REPLAY_DOCUMENTS_WRITTEN: usize = 2;
     pub const REPLAY_BYTES_WRITTEN: usize = 4_096;
     pub const INSERT_BYTES_WRITTEN: usize = 512;
-    pub const MINT_BYTES: usize = 2_304;
     pub const FIELD_DOCUMENTS_READ: usize = 5;
     pub const FIELD_BYTES_READ: usize = 4_096;
     pub const FIELD_DOCUMENTS_WRITTEN: usize = 4;
@@ -66,7 +65,6 @@ impl Limits {
     pub const ADDRESS_INDEX_RANGES: usize = 1;
     pub const VIEW_INDEX_RANGES: usize = 17;
     pub const VIEW_CONTAINER_INDEX_RANGES: usize = 3;
-    pub const MINT_PAGE: usize = 32;
     pub const STEP_ARGUMENT_BYTES: usize = 256;
     pub const UPLOAD_BYTES_READ: usize = 512;
     pub const INSERT_DOCUMENTS_WRITTEN: usize = 1;

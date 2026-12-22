@@ -581,7 +581,7 @@ export class Cross {
         root: args.replicaRoot,
         retired: args.retired ?? [],
       });
-    await this.#snapshot(record?.pushed);
+    await this.#snapshot();
     return await this.#finish(record === undefined ? undefined : await this.#record(record));
   }
 
@@ -770,37 +770,26 @@ export class Cross {
   }
 
   /** {@link Rooted}, {@link Snapshot} */
-  async #snapshot(pushed: Sent | undefined): Promise<void> {
+  async #snapshot(): Promise<void> {
     const { ctx, args } = this;
-    const mints = pushed === undefined ? [] : this.#insertions.asked(pushed.inserts);
     const audiences = args.audiences.map(({ table, row }) => ({ table, row }));
     const rooted: Snapped["roots"] = [];
-    const pages: Snapped["mints"] = [];
     let older = false;
     // docs/spec/runtime/meta.yaml, Uncharged
-    while (!older && (rooted.length < audiences.length || pages.length < mints.length)) {
+    while (!older && rooted.length < audiences.length) {
       const asked = Math.min(
         audiences.length - rooted.length,
         Math.floor(LIMITS.indexRanges / Keyrings.ROOTED),
       );
-      const spans = Math.min(
-        mints.length - pages.length,
-        LIMITS.indexRanges - asked * Keyrings.ROOTED,
-      );
       const read = await ctx.runQuery(
         internal.fields.snapshot,
-        {
-          audiences: audiences.slice(rooted.length, rooted.length + asked),
-          signers: [],
-          mints: mints.slice(pages.length, pages.length + spans),
-        },
+        { audiences: audiences.slice(rooted.length, rooted.length + asked), signers: [] },
         { useStaleSnapshot: true },
       );
       older = read.at < ctx.meta.getSnapshotTs();
-      if (!older && read.roots.length + read.mints.length === 0)
+      if (!older && read.roots.length === 0)
         throw hostedError("EMBEDDED_INVARIANT", "a push's snapshot answered nothing it asked");
       rooted.push(...read.roots);
-      pages.push(...read.mints);
     }
     const keyrings = new Keyrings(ctx);
     const roots: Root[] = [];
@@ -811,7 +800,6 @@ export class Cross {
       roots.push({ table, row, rooted: root, ...(was === undefined ? {} : { read: was }) });
     }
     this.#roots = roots;
-    if (!older) this.#insertions.know(mints, pages);
   }
 
   /** {@link Hold}, {@link RunsLaw}, {@link Budget} */

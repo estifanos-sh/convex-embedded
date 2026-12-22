@@ -19,7 +19,6 @@ import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { Overrun } from "./overrun";
 import type { Loads } from "./loads";
-import type { Span } from "./sequenced/lineage";
 import type {
   Born,
   Hold,
@@ -36,7 +35,6 @@ import type {
   Ranged,
   Replay,
   Settle,
-  Started,
   System,
   Text,
   Worded,
@@ -123,22 +121,6 @@ export class Meter {
     documentsRead: 6,
     bytesRead: 2 * LIMITS.documentBytes + 4 * LIMITS.componentRowBytes,
   };
-
-  /** {@link Started} */
-  static record(this: void, spans: readonly Span[]): Partial<Usage> {
-    if (spans.length === 0) return { databaseQueries: LIMITS.callIndexRanges };
-    let pages = 0;
-    let bytes = 0;
-    for (const { table, first, last } of spans) {
-      pages += last - first + 1;
-      bytes += (last - first + 1) * (LIMITS.mintBytes + 2 * table.length);
-    }
-    return {
-      databaseQueries: 2 * LIMITS.callIndexRanges + spans.length,
-      documentsRead: pages,
-      bytesRead: bytes,
-    };
-  }
 
   /** {@link Born} */
   static born(this: void, rows: number, containers: number, bytes: number): Partial<Usage> {

@@ -4,7 +4,7 @@ import { stateRefused } from "../contract/wire";
 import { Secret } from "./sequenced/secret";
 import { Contract } from "./contract";
 import { Roots } from "./roots";
-import { Lineage } from "./sequenced/lineage";
+import { Lineage, lineagedValidator } from "./sequenced/lineage";
 import { query } from "./server";
 import type { Priced, Sealed } from "../../../../docs/spec/sync/pages.yaml";
 import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
@@ -62,13 +62,12 @@ export const lineages = query({
 /** {@link Priced} */
 export const named = query({
   get args() {
-    const rows = v.array(v.object({ table: v.string(), lineage: v.string() }));
-    return { rows, held: v.optional(rows) };
+    return { rows: v.array(lineagedValidator()) };
   },
   get returns() {
     return v.array(v.union(v.string(), v.null()));
   },
-  handler: async (ctx, { rows, held }) => await new Lineage(ctx.db).hosted(rows, held),
+  handler: async (ctx, { rows }) => await new Lineage(ctx.db).hosted(rows),
 });
 
 /** {@link Rooted}, {@link Priced} */

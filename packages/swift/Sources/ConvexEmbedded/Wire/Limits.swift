@@ -49,7 +49,6 @@ extension Wire {
     static let replayDocumentsWritten: Int = 2
     static let replayBytesWritten: Int = 4096
     static let insertBytesWritten: Int = 512
-    static let mintBytes: Int = 2304
     static let fieldDocumentsRead: Int = 5
     static let fieldBytesRead: Int = 4096
     static let fieldDocumentsWritten: Int = 4
@@ -63,7 +62,6 @@ extension Wire {
     static let addressIndexRanges: Int = 1
     static let viewIndexRanges: Int = 17
     static let viewContainerIndexRanges: Int = 3
-    static let mintPage: Int = 32
     static let stepArgumentBytes: Int = 256
     static let uploadBytesRead: Int = 512
     static let insertDocumentsWritten: Int = 1
