@@ -142,6 +142,8 @@ export class Capture implements HostedReader {
   /** {@link Ranked} */
   #placing = false;
   /** {@link Ranked} */
+  #named: { named: Uint8Array; cells: ReadonlySet<string> } | undefined;
+  /** {@link Ranked} */
   readonly #rooms = new Map<string, ArrayBuffer>();
   /** {@link SupersededLaw} */
   #watched: Watched | undefined;
@@ -969,6 +971,20 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Ranked} */
+  #sourced(named: Uint8Array): ReadonlySet<string> {
+    const last = this.#named;
+    if (
+      last !== undefined &&
+      last.named.length === named.length &&
+      last.named.every((byte, at) => byte === named[at])
+    )
+      return last.cells;
+    const cells = Embedded.cells(named);
+    this.#named = { named, cells };
+    return cells;
+  }
+
+  /** {@link Ranked} */
   static #same(this: void, left: ArrayBuffer | undefined, right: ArrayBuffer | undefined): boolean {
     if (left === right) return true;
     if (left === undefined || right === undefined || left.byteLength !== right.byteLength)
@@ -1008,8 +1024,13 @@ export class Capture implements HostedReader {
     if (typeof room === "string" && digest === undefined)
       this.#rooms.set(room, (digest = UnitRow.room(room)));
     const moves = digest !== undefined && !Capture.#same(digest, stored.room);
-    const sourced = moves ? new Set<string>() : stored.sourced;
-    const cells = [...written.cells].filter((cell) => !sourced.has(cell)).sort(compare);
+    const cells: string[] = [];
+    if (moves) cells.push(...written.cells);
+    else {
+      const sourced = this.#sourced(stored.named);
+      for (const cell of written.cells) if (!sourced.has(cell)) cells.push(cell);
+    }
+    cells.sort(compare);
     if (cells.length === 0) {
       const now = Embedded.decode(row);
       if (Capture.#same(now.held, stored.held) && Capture.#same(now.room, stored.room))

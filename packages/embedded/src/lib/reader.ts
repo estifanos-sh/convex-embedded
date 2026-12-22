@@ -43,6 +43,11 @@ export class Reader {
   ) {}
 
   /** {@link Encoded} */
+  get offset(): number {
+    return this.at;
+  }
+
+  /** {@link Encoded} */
   get spots(): readonly Spot[] {
     return this.#spots;
   }

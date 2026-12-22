@@ -100,22 +100,40 @@ export class Embedded {
 
   /** {@link Ranked} */
   get sourced(): ReadonlySet<string> {
-    if (this.#units !== undefined || this.held === undefined)
-      return new Set(this.units.find(({ unit }) => unit === "")?.cells.map(({ cell }) => cell));
-    const input = new Reader(new Uint8Array(this.held));
+    return Embedded.cells(this.named);
+  }
+
+  /** {@link Ranked} */
+  get named(): Uint8Array {
+    if (this.held === undefined) return new Uint8Array(0);
+    const all = new Uint8Array(this.held);
+    const input = new Reader(all);
     for (let left = input.count(); left > 0; left -= 1) {
-      const unit = input.name();
+      const plain = input.bytes().length === 0;
       input.bytes();
       input.bytes();
-      const cells = Array.from({ length: input.count() }, () => {
-        const cell = input.name();
+      const from = input.offset;
+      for (let cells = input.count(); cells > 0; cells -= 1) {
+        input.bytes();
         input.u32();
-        return cell;
-      });
+      }
+      const to = input.offset;
       if (input.bool()) input.take(REFERENCE);
-      if (unit === "") return new Set(cells);
+      if (plain) return all.subarray(from, to);
     }
-    return new Set();
+    return new Uint8Array(0);
+  }
+
+  /** {@link Ranked} */
+  static cells(this: void, named: Uint8Array): ReadonlySet<string> {
+    const cells = new Set<string>();
+    if (named.length === 0) return cells;
+    const input = new Reader(named);
+    for (let left = input.count(); left > 0; left -= 1) {
+      cells.add(input.name());
+      input.u32();
+    }
+    return cells;
   }
 
   /** {@link Versioned} */

@@ -290,22 +290,25 @@ export class Recorder extends Capture implements HostedWriter {
     written?: readonly string[],
   ): Promise<Embedded | undefined> {
     const was = current[EMBEDDED] === next[EMBEDDED] ? embedded : Embedded.decode(current);
-    const roots = written === undefined ? undefined : new Set(written.map(pointerPart));
-    const touched = (path: string): boolean => {
-      if (roots === undefined) return true;
-      const end = path.indexOf("/", 1);
-      return roots.has(path.slice(1, end === -1 ? undefined : end));
-    };
-    const found = await this.lineages.refs(
-      table,
-      written === undefined
-        ? next
-        : Object.fromEntries(
-            written.flatMap((field) => (Object.hasOwn(next, field) ? [[field, next[field]]] : [])),
-          ),
-      (path, id) => (new Pointer(path).read(current) === id ? (was.refs[path] ?? id) : undefined),
+    let value: GenericDocument = next;
+    let roots: Set<string> | undefined;
+    if (written !== undefined) {
+      value = {};
+      roots = new Set();
+      for (const field of written) {
+        roots.add(pointerPart(field));
+        if (Object.hasOwn(next, field)) value[field] = next[field];
+      }
+    }
+    const found = await this.lineages.refs(table, value, (path, id) =>
+      new Pointer(path).read(current) === id ? (was.refs[path] ?? id) : undefined,
     );
-    const kept = Object.entries(was.refs).filter(([path]) => !touched(path));
+    const kept: [string, string][] = [];
+    for (const [path, lineage] of Object.entries(was.refs)) {
+      const end = path.indexOf("/", 1);
+      if (roots !== undefined && !roots.has(path.slice(1, end === -1 ? undefined : end)))
+        kept.push([path, lineage]);
+    }
     if (was === embedded && kept.length === Object.keys(was.refs).length) {
       let same = true;
       for (const path in found) same &&= embedded.refs[path] === found[path];
