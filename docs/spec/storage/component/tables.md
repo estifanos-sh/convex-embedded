@@ -11,10 +11,11 @@ each replica's admission row and receipts, and its render of each held field it 
 
 ## Crossed
 
-Embedded's hot tables stay in `components.embedded`, and every write or rerun crosses into the
-component exactly once: a call into `components.embedded` beyond the calls the same function makes
-without Embedded is a crossing, and the application's own component calls, its authentication's
-among them, are not. A call one function of `components.embedded` makes to another, a nested query
+Embedded's hot tables stay in `components.embedded`, and a write or rerun crosses into it only for
+what its own writes must commit with, each crossing started through the run's one guard
+(runtime/limits/transactions.yaml, Overhead, Guarded): a call into
+`components.embedded` beyond the calls the same function makes without Embedded is a crossing, and
+the application's own component calls, its authentication's among them, are not. A call one function of `components.embedded` makes to another, a nested query
 or mutation, is a crossing too, since it runs as a function of its own.
 
 ## Schema

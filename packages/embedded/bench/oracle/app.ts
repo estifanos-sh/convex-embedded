@@ -56,7 +56,9 @@
  * of a row, and a restore of one (the `restore` shape), and `keep`: a row's rich text and
  * {@link REFS} read and cut to their last characters and first items (the `rewrite` shape), and
  * `heavy`: `parents` rows written until the transaction's `bytesWritten` leaves `room`, answering
- * `value` characters (docs/spec/storage/outbox.md, Twice; the `kept` shape). Each
+ * `value` characters (docs/spec/storage/outbox.md, Twice; the `kept` shape), and `spend`: a row
+ * read, index ranges spent until `room` are left, then the row deleted, or its `body` patched where
+ * `body` is given (docs/spec/runtime/limits/transactions.yaml, Guarded; the `spent` shape). Each
  * is registered in a {@link Registry} as Convex registers the application's
  * modules: its functions, their transports, the module's run, the settle module and the push
  * endpoint.
@@ -277,6 +279,7 @@ const NAMES = [
   "forgeNested",
   "opened",
   "heavy",
+  "spend",
   "save",
   "restore",
   "keep",
@@ -726,6 +729,28 @@ const notes = {
           pin: "p".repeat(Math.min(left - PADDED, LIMITS.documentBytes / 2)),
         });
       return "v".repeat(value);
+    },
+  }),
+  spend: replicated.mutation({
+    args: { key: v.string(), room: v.number(), body: v.optional(v.string()) },
+    handler: async (ctx, { key, room, body }) => {
+      const row = await ctx.db
+        .query("notes")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .unique();
+      if (row === null) throw new ConvexError("oracle: no note");
+      for (
+        let at = 0;
+        (await ctx.meta.getTransactionMetrics()).databaseQueries.remaining > room;
+        at += 1
+      )
+        await ctx.db
+          .query("notes")
+          .withIndex("by_key", (q) => q.eq("key", `spend${at}`))
+          .first();
+      if (body === undefined) await ctx.db.delete("notes", row._id);
+      else await ctx.db.patch("notes", row._id, { body });
+      return null;
     },
   }),
   span: replicated.mutation({

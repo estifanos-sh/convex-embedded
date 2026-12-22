@@ -23,6 +23,8 @@ import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
 import { Hex } from "../../src/lib/digest";
 import { EntropyStream, withEntropy } from "../../src/lib/entropy";
 import { EmbeddedInvariantError } from "../../src/lib/error";
+import { Limit } from "../../src/lib/limit";
+import { LIMITS } from "../../src/lib/limits";
 import { Minted } from "../../src/lib/minted";
 import { Partition } from "../../src/lib/partition";
 import { record } from "../../src/lib/record";
@@ -1395,6 +1397,68 @@ export class Replay {
           }
         });
         return reads;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/runtime/limits/transactions.yaml, Guarded: a `spend` that deletes its row, a
+   * crossing of the component carrying only its collected rows, and one that patches its `body`,
+   * each left every room from past a call's load to none, applied or refused
+   * `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text and its row untouched, never its
+   * transaction lost though the refusal answers typed ({@link Versions.lost}); each applied at the
+   * widest room and refused at none. */
+  async spent(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          for (const body of [undefined, "spent"]) {
+            const outcomes = new Set<string>();
+            for (let room = 2 * LIMITS.callIndexRanges + 32; room >= 0; room -= 1) {
+              const key = `spent-${body ?? "drop"}-${room}`;
+              await this.#registry.mutation("notes:insert", { key });
+              const answered = await this.#registry
+                .mutation("notes:spend", { key, room, ...(body === undefined ? {} : { body }) })
+                .then(
+                  () => "applied",
+                  (error: unknown) => {
+                    const data = record(error instanceof ConvexError ? error.data : undefined);
+                    if (
+                      data?.code === "EMBEDDED_INADMISSIBLE" &&
+                      data.refusal === "limitExceeded" &&
+                      data.message === Limit.text("databaseQueries")
+                    )
+                      return "refused";
+                    return `lost: ${error instanceof Error ? error.message : String(error)}`;
+                  },
+                );
+              const row = this.#store
+                .docs(this.#store.scoped("notes"))
+                .find((doc) => doc.key === key);
+              const untouched = row !== undefined && row.body !== body;
+              if (answered.startsWith("lost") || this.#store.lost !== undefined)
+                this.#fail(
+                  "refused",
+                  `spend ${key} lost its transaction (${this.#store.lost ?? answered.slice(0, 200)})`,
+                );
+              if (answered === "refused" && !untouched)
+                this.#fail("refused", `spend ${key} refused, its row written`);
+              if (answered === "applied" && untouched)
+                this.#fail("refused", `spend ${key} applied, its row unwritten`);
+              if (room === 2 * LIMITS.callIndexRanges + 32 && answered !== "applied")
+                this.#fail("refused", `spend ${key} answered ${answered} at the widest room`);
+              outcomes.add(answered);
+            }
+            if (!outcomes.has("refused"))
+              this.#fail("refused", `spend ${body ?? "drop"} refused at no room`);
+          }
+        });
+        return undefined;
       } catch (error) {
         if (error instanceof Stop) return error.failure;
         throw error;

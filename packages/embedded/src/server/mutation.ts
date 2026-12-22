@@ -136,11 +136,6 @@ export class Mutation {
       );
       const handles = writes.length === 0 ? undefined : await Settles.handles();
       const asking = await this.asking(run.capture, writes);
-      if (logged.length > 0)
-        Meter.held(
-          await ctx.meta.getTransactionMetrics(),
-          this.installation.loads.of(component.fields.hosted),
-        );
       const audiences = run.capture.cross();
       // docs/spec/storage/component/tables.md, Crossed
       const answered =

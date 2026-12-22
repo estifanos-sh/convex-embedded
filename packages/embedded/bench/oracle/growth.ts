@@ -830,13 +830,17 @@ export class Growth {
   /** docs/spec/queries/pagination.yaml, Asked: an open whose `endCursor` ends past its
    * `numItems` answered every row to that cursor, as Convex answers it; and
    * docs/spec/runtime/limits/transactions.yaml, Query: a page read after its handler's own index
-   * ranges reach `PAGE_LIMITS` answered. */
+   * ranges reach `PAGE_LIMITS` answered; and Guarded: a run's every crossing of the component
+   * refused typed where it cannot start ({@link Replay.spent}). */
   static async ended(
     this: void,
     _found: (red: Red) => void,
     print: (line: string) => void,
   ): Promise<{ pairs: number; failed: number }> {
-    const failure = (await new Replay(SEED).ended()) ?? (await new Replay(SEED).skimmed());
+    const failure =
+      (await new Replay(SEED).spent()) ??
+      (await new Replay(SEED).ended()) ??
+      (await new Replay(SEED).skimmed());
     if (failure === undefined) return { pairs: 0, failed: 0 };
     print(
       `growth: RED deployment ended: ${failure.check}: ${failure.message}; replay: sweep ended`,

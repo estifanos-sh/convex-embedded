@@ -185,7 +185,9 @@ Replay:
 
 Guarded:
   rule: >-
-    Every nested call of a replicated run, its first of a module and each later one, starts only
+    Every nested call of a replicated run, the handler's and the run's own crossings of the
+    component alike (Overhead), its first of a module and each later one, through the one guard
+    its context passes every call through, starts only
     while the transaction holds back the context reads of the module it reaches, as the build
     counted them, or a call's load (`callIndexRanges`) where the build counted none, else it is
     refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed and catchable, since a call crossing a
@@ -239,15 +241,22 @@ Guarded:
 
 Overhead:
   rule: >-
-    A replicated mutation spends Convex's own 4,096 index ranges (Convex) on its handler's reads and
-    on a fixed overhead its handler's reads do not grow: the context reads Convex counts for loading
-    the run's module graph, one for each file (Guarded), so the package ships the modules only its
-    deployment entries reach as one file, which no browser or native entry loads, and one crossing of the component a run, which carries the run's held
-    fields, audiences, writes and collected rows together (fields/log.yaml, Collected). A run that
-    fits plain Convex but not its overhead is refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with
-    Convex's text (Guarded), writing nothing; the overhead is measured, never a limit of its own
-    (principles.Cost): 71 ranges beyond plain Convex's for the notes demo's `blocks:merge`.
-  from: [Convex, Guarded, principles.Cost]
+    A replicated mutation spends Convex's own limits (Convex) on its handler's work and on a cost its
+    handler's reads do not grow, of two kinds. Its atomic cost commits with its writes or not at
+    all: the context reads Convex counts for loading the run's module graph, one for each file, so
+    the package ships the modules only its deployment entries reach as one file, which no browser
+    or native entry loads; the crossing of the component that carries the run's held fields,
+    audiences, logged writes and the collection passes it enters (fields/log.yaml, Collected); and
+    the crossing that stamps each logged field whose render differs from its log's digest
+    (fields/log.yaml, Adopted); and the reads a sealed write takes of the component, the root of
+    each audience row it names, once a run, and each filed value's envelope (fields/sealed.yaml,
+    Rooted). It is the cost of the handler's own writes, as an index entry is a
+    write's, so a run whose writes cannot commit with it is refused `EMBEDDED_INADMISSIBLE`
+    `limitExceeded` with Convex's text as the crossing that cannot start would start (Guarded),
+    writing nothing. Its backlog, each collection pass's steps and each settle a logged write wakes
+    (fields/log.yaml, Settled), runs after the run in bounded steps of its own and never refuses it
+    (principles.OnePath). The cost is measured, never a limit of its own (principles.Cost).
+  from: [Convex, Guarded, principles.Cost, principles.OnePath]
 
 Started:
   rule: >-
