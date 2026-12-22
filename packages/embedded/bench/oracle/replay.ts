@@ -981,8 +981,8 @@ export class Replay {
               "refused",
               `a resend whose record did not insert self-named row ${plain} rooted it: ${taken}`,
             );
-          const parented = (fill: number): string =>
-            Minted.text(App.PARENTS, new Uint8Array(16).fill(0xe2, 0, 4).fill(fill, 15));
+          const parented = (low: number, table: string = App.PARENTS): string =>
+            Replay.#minted(table, "e2".repeat(16), low);
           const stray = parented(5);
           const straying = { c: 2, n: "parent", a: { key: "stray" }, i: stray };
           await send(straying);
@@ -1074,10 +1074,7 @@ export class Replay {
               "refused",
               `a resend carrying the root of ${crowded} and its 1,023 \`Add\`s in one page, its \`Key\` in the next, filed ${JSON.stringify(filedPaged?.length ?? null)} entries, ${JSON.stringify(filedPaged?.status ?? null)}: ${paged}`,
             );
-          const minted = new Uint8Array(16);
-          minted.fill(0xe2, 0, 4);
-          minted[15] = 3;
-          const joined = Minted.text(App.SEATS, minted);
+          const joined = parented(3, App.SEATS);
           const room = await this.#store.write(
             async (ctx) => await ctx.app.insert(App.ROOMS, { kind: "shared" }),
           );
@@ -1110,8 +1107,7 @@ export class Replay {
           const kept = await this.#store.write(
             async (ctx) => await ctx.app.insert(App.ROOMS, { kind: "private" }),
           );
-          minted[15] = 4;
-          const membership = Minted.text(App.SEATS, minted);
+          const membership = parented(4, App.SEATS);
           const keptSeat = await send(
             { c: 6, n: "seat", a: { room: kept, user: principal }, i: membership },
             [row(kept, App.ROOMS)],
@@ -1380,13 +1376,9 @@ export class Replay {
           const key = this.#key();
           const room = LIMITS.bytesWritten - STEPPED;
           this.#counter += 1;
-          const ids = Array.from({ length: STEPPED_ROWS }, (_, at) => {
-            const bits = new Uint8Array(16);
-            new DataView(bits.buffer).setUint32(0, 0xd2d2d2d2);
-            new DataView(bits.buffer).setUint32(8, at);
-            new DataView(bits.buffer).setUint32(12, this.#counter);
-            return Minted.text(App.PARENTS, bits);
-          });
+          const ids = Array.from({ length: STEPPED_ROWS }, (_, at) =>
+            Replay.#minted(App.PARENTS, REPLICA, this.#counter, at),
+          );
           await this.#push([
             {
               ...this.#sent(
@@ -2934,9 +2926,15 @@ export class Replay {
   }
 
   #local(table = App.TABLE): string {
+    return Replay.#minted(table, REPLICA, this.#counter + 1);
+  }
+
+  /** docs/spec/fields/ids.yaml, Prefix: an id `replica` mints, under its writer's prefix. */
+  static #minted(table: string, replica: string, low: number, high = 0): string {
     const bits = new Uint8Array(16);
-    new DataView(bits.buffer).setUint32(0, 0xd1d1d1d1);
-    new DataView(bits.buffer).setUint32(12, this.#counter + 1);
+    bits.set(Hex.decode(Writer.replica(replica).prefix) ?? []);
+    new DataView(bits.buffer).setUint32(8, high);
+    new DataView(bits.buffer).setUint32(12, low);
     return Minted.text(table, bits);
   }
 
