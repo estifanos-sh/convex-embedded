@@ -21,6 +21,7 @@ use super::heavy::{Cut, Dies, Severs, Socket};
 pub(super) mod answers;
 pub(super) mod audiences;
 pub(super) mod closed;
+pub(super) mod copied;
 pub(super) mod created;
 pub(super) mod dormant;
 pub(super) mod downed;

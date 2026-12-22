@@ -124,6 +124,14 @@ Gap:
     writer's meets that as another epoch (sync/reset.md, Forgotten).
   from: [Counter, Resend, Bound, principles.Convex, principles.NoLoss]
 
+Clone:
+  rule: >-
+    A writer belongs to one store, and a copy of it, a backup restored on another device among
+    them, is a clone: a record of the copy at a counter the admission passed with no receipt of it
+    is answered `acked`, which its device refuses `EMBEDDED_REPLAY_RECLAIMED` and keeps as a
+    `rejected` revision holding the record's run, never applied and never lost.
+  from: [Gap, Resend, mutations/revisions.Called, principles.NoLoss]
+
 Clock:
   rule: >-
     A record whose clock, the first id it mints, is below its replica's clock is answered `clock`

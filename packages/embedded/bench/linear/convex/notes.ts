@@ -83,6 +83,15 @@ export const setRun = replicated.mutation({
   },
 });
 
+/** The row's `run` alone patched: a record writing no collaborative field. */
+export const rerun = replicated.mutation({
+  args: { id: v.id("notes"), run: v.string() },
+  handler: async (ctx, { id, run }) => {
+    await ctx.db.patch(id, { run });
+    return null;
+  },
+});
+
 /** `write` with the row's `run` patched too: a rich text's row-writing record. */
 export const writeRun = replicated.mutation({
   args: { id: v.id("notes"), body: e.rich(), run: v.string() },

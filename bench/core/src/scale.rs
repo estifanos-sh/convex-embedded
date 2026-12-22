@@ -208,6 +208,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("grown") => paired::grown::run(&args[1..]),
         Some("recovered") => paired::recovered::run(&args[1..]),
         Some("restored") => paired::restored::run(&args[1..]),
+        Some("copied") => paired::copied::run(&args[1..]),
         Some("pushed") => pushed::run(&args[1..]),
         Some("queried") => queried::run(&args[1..]),
         Some("answered") => answered::run(&args[1..]),

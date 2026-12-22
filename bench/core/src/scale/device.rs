@@ -257,6 +257,19 @@ impl Driven {
         Ok(())
     }
 
+    /// A second core over the store copied to `db` while this one was closed, as a backup restored
+    /// on another device holds it (docs/spec/mutations/admission.yaml, Clone).
+    pub(super) fn copy(&self, db: &Path) -> Result<Self, String> {
+        let root = self.root.clone().ok_or("a core that installed no root")?;
+        Self::relaunched(
+            Host::default(),
+            &db.to_string_lossy(),
+            (self.plays, self.step),
+            root,
+            true,
+        )
+    }
+
     /// The store's layout made unreadable before a close, as a format its next open cannot read
     /// (docs/spec/storage/outbox.md, Recovery).
     pub(super) fn unlaid(&self) -> Result<(), String> {
