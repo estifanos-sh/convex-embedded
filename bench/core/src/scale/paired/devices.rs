@@ -21,6 +21,9 @@
 //! Sized: a device joins past Convex's read and return bytes of rows under one array and lists
 //! itself; each sync reads in pages within one array and Convex's read and return limits (Members). Exact: an open's directory reads are its
 //! predecessors' rows and the one row each device's watch is told, none past them (Members; Cost).
+//! Shared: Alice's second device holds the space list her first holds, which withholds nothing,
+//! with no commit between that touches what it reads: Convex's query cache answers its open from
+//! the first device's run (sync/pages.yaml, Caller, Unreturned; principles.Cost).
 //! Succeeded: as Rehomed, but the row lands at the first relay and its success arrives late; the
 //! device writes its row again at the moved relay (Listed).
 
@@ -101,6 +104,20 @@ fn opened(
             (kind, (runs - was, read - had))
         })
         .collect())
+}
+
+/// The opens of Alice's second device that Convex's query cache answers from her first device's
+/// run of the same space list (docs/spec/sync/pages.yaml, Caller, Unreturned).
+fn shared(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let mut world = world(program)?;
+    let dir = dir.join("shared");
+    join(&mut world, pack, &dir, 0)?;
+    let cached = |world: &mut World| -> Result<u64, String> {
+        Ok(world.socket.pulls("open")?["cached"].as_u64().unwrap_or(0))
+    };
+    let before = cached(&mut world)?;
+    join(&mut world, pack, &dir, 1)?;
+    Ok(cached(&mut world)? > before)
 }
 
 /// Whether the tombstone `replicas:retire` leaves of Alice's newest device takes a change past
@@ -362,6 +379,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             Some(relayed(2_080))
         }),
         paged(pack, program, &dir, ("late", LATE + 3), &relayed_late),
+        shared(pack, program, &dir),
     ]
     .into_iter()
     .collect();
@@ -383,7 +401,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         }
     };
     let opens = opens(&small, &large);
-    let rows: [(&str, &str, &str); 7] = [
+    let rows: [(&str, &str, &str); 8] = [
         (
             "P5",
             "devices: a retired device's tombstone takes a change past its row's, the newest",
@@ -418,6 +436,11 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             "P1",
             "devices: a device joining past rows whose late relays outgrow every earlier one lists itself",
             "devices listed",
+        ),
+        (
+            "P7",
+            "devices: two callers of one withhold-nothing page are one run",
+            "opens Convex's cache answers",
         ),
     ];
     for ((item, name, unit), pass) in rows.into_iter().zip(planted.iter().copied()) {

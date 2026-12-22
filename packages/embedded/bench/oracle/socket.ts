@@ -59,8 +59,9 @@
  * the subject it ran as (`{"frames": [], "applied": [{seat, path, subject}]}`, {@link
  * Socket.applied}); `{"pulls": true}` each query's runs
  * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, most, failed, gets,
- * named, read, components, invalidated, diverged, error}}, "handed": {seat: {kind: bytes}}}`, `diverged` the runs that
- * answered it, `handed` the bytes of the values each seated session was handed);
+ * named, read, components, invalidated, diverged, cached, error}}, "handed": {seat: {kind: bytes}}}`, `diverged` the runs that
+ * answered it, `cached` the runs Convex's query cache answers, keyed by function, arguments and
+ * journal and by identity where a run observed it, no commit since its run touching what it read, `handed` the bytes of the values each seated session was handed);
  * `{"rows": table}` the documents the table holds (`{"frames": [], "rows": [doc]}`);
  * `{"relays": text}` the deployment's `CONVEX_EMBEDDED_RELAYS` from then on (`{"frames": []}`);
  * `{"insert": {table, docs}}` the Convex JSON documents inserted into the table as one commit past
@@ -229,6 +230,13 @@ interface Subscribed {
    * none where that run paged nothing, or the one its `Add` carried (docs/spec/queries/pagination.yaml,
    * Journal). */
   journal?: string | undefined;
+}
+
+/** One query's runs in Convex's cache: the last that observed no identity, and the last by each
+ * identity it observed (docs/spec/sync/pages.yaml, Caller). */
+interface Cached {
+  shared?: { readonly reads: readonly Read[]; readonly at: number };
+  readonly observed: Map<string, { readonly reads: readonly Read[]; readonly at: number }>;
 }
 
 /** A frame's field as a count, or a typed refusal of the frame. */
@@ -479,9 +487,14 @@ class Socket {
       components: number;
       invalidated: number;
       diverged: number;
+      /** The runs Convex's query cache answers (docs/spec/sync/pages.yaml, Caller). */
+      cached: number;
       error?: string;
     }
   >();
+  /** Convex's query cache: each run by its function, arguments and journal, the identity it
+   * observed and what it read at its version (docs/spec/sync/pages.yaml, Caller). */
+  readonly #cache = new Map<string, Cached>();
   /** The bytes of the values each seated session was handed, by the request's kind. */
   readonly handed = new Map<number, Map<string, number>>();
   #seat = 0;
@@ -589,6 +602,16 @@ class Socket {
     const called = new Map(this.#registry.called);
     const invalidated = query.read !== undefined && this.#invalidated(query);
     const at = this.#store.now;
+    const cache = JSON.stringify([query.udfPath, convexToJson(query.args), query.journal ?? null]);
+    const identity = JSON.stringify(this.#registry.identity);
+    const observed = this.#registry.observed;
+    const entries: Cached = this.#cache.get(cache) ?? { observed: new Map() };
+    const fresh = (read: Cached["shared"]): boolean =>
+      read !== undefined &&
+      this.#store.overlap(read.reads, this.#store.since(read.at)).length === 0;
+    if (entries.shared !== undefined && !fresh(entries.shared)) delete entries.shared;
+    if (!fresh(entries.observed.get(identity))) entries.observed.delete(identity);
+    const cached = entries.shared !== undefined || entries.observed.has(identity);
     let diverged = false;
     let failed = false;
     if (kind === "lookup") this.#store.unread = this.#unlooked;
@@ -628,8 +651,14 @@ class Socket {
         components: 0,
         invalidated: 0,
         diverged: 0,
+        cached: 0,
       };
       held.runs += 1;
+      if (cached) held.cached += 1;
+      const read = query.read ?? { reads: [], at };
+      if (this.#registry.observed === observed) entries.shared = read;
+      else entries.observed.set(identity, read);
+      this.#cache.set(cache, entries);
       held.most = Math.max(held.most, this.#store.counted.ranges - before.ranges);
       if (failed) {
         held.failed += 1;
