@@ -572,10 +572,9 @@ impl Txn<'_> {
             #[cfg(feature = "counters")]
             crate::Walked::room();
             let key = crate::keyspace::origin::framed_key(room, mutation_id.as_bytes());
-            if let Some(crate::types::Origin::PushFrames(framed)) =
-                self.queued_origin(OriginKind::PushFrames, &key)?
-            {
-                frames.extend(framed);
+            match self.queued_origin(OriginKind::PushFrames, &key)? {
+                Some(crate::types::Origin::PushFrames(held)) => frames.extend(roomed(room, held)?),
+                _ => return Err(unroomed(room)),
             }
         }
         Ok(frames)
@@ -624,7 +623,7 @@ impl Txn<'_> {
                     if let crate::types::Origin::PushFrames(frames) =
                         crate::types::Origin::decode(OriginKind::PushFrames as i64, payload)?
                     {
-                        framed.push((mutation_id, frames));
+                        framed.push((mutation_id, roomed(room, frames)?));
                     }
                     Ok(())
                 },
@@ -739,6 +738,30 @@ fn laid(
 fn unscheduled() -> StorageError {
     StorageError::Invariant(
         "a queued call names a scheduled job its store does not hold".to_owned(),
+    )
+}
+
+/// docs/spec/storage/layout.md, `OriginLog`
+fn roomed(
+    room: &str,
+    frames: Vec<crate::room::Pushed>,
+) -> Result<Vec<crate::room::Pushed>, StorageError> {
+    if frames.is_empty() || frames.iter().any(|frame| frame.room != room) {
+        return Err(unroomed(room));
+    }
+    Ok(frames)
+}
+
+/// docs/spec/storage/layout.md, `OriginLog`
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unroomed(room: &str) -> StorageError {
+    StorageError::corrupt(
+        "a push's frames",
+        format!(
+            "the push's frames record of room {room} holds none of its frames or another room's"
+        ),
     )
 }
 
