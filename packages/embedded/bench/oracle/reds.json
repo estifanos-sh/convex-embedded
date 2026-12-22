@@ -4935,5 +4935,50 @@
     "entropy": 62,
     "owner": "localreds (T-01a29b7a-81fd-7070-83c1-f10d7685d297)",
     "cause": "seed 206's reopen read reachable with no session, met from the co-member's side (docs/spec/sync/status.yaml, States; docs/spec/runtime/dispatch.yaml, Reach)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # blocks:insert: EMBEDDED_REJECTED The account this call was made as signed out on this device before the call ran.",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 0,
+        "page": 0,
+        "other": false
+      },
+      {
+        "op": "signout",
+        "at": 0
+      }
+    ],
+    "entropy": 129,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "the oracle judged a tab's call unnamed by the device's provider, though the call was laid while the tab's own token was unread, which the signout's emptied read admits signed out and so ends signedOut (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # pages:visit: EMBEDDED_REJECTED The account this call was made as signed out on this device before the call ran.",
+    "steps": [
+      {
+        "op": "corrupt",
+        "at": 0
+      },
+      {
+        "op": "late",
+        "at": 0
+      },
+      {
+        "op": "visit",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "signout",
+        "at": 0
+      }
+    ],
+    "entropy": 185,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "the oracle admitted only a thrown or unheld answer for a laid call named as the account that signed out, which ends signedOut since no other live provider names it (docs/spec/runtime/kernel.yaml, Gated)"
   }
 ]

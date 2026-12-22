@@ -4909,10 +4909,32 @@ impl Rooms {
                 let superseded = self.signing[at].map(|signing| signing.0) == Some(identified);
                 let stood = self.signing[at].map_or_else(|| self.account(at), |signing| signing.1);
                 let unread = self.world.unread(at, None);
-                for (_, call, _, excuse, then) in
+                // A tab of the device's own account reads the token the signout empties.
+                let tab = self.tabs[at].is_some_and(|(provider, _, other)| {
+                    !other && self.world.unread(at, Some(provider))
+                });
+                for (_, call, name, excuse, then) in
                     self.pending.iter_mut().filter(|pending| pending.0 == at)
                 {
-                    let unnamed = unread && self.unread.contains(&(at, *call));
+                    let unnamed = (unread || tab) && self.unread.contains(&(at, *call));
+                    // A laid call named as the account signing out ends with it, no other live
+                    // provider naming it (docs/spec/runtime/kernel.yaml, Gated).
+                    let named = !self.unread.contains(&(at, *call))
+                        && laid(name)
+                        && !matches!(
+                            then,
+                            Then::Invited { .. }
+                                | Then::Unlocked
+                                | Then::Approved { .. }
+                                | Then::Recovered
+                        );
+                    if named && matches!(excuse, Excuse::None) {
+                        *excuse = Excuse::Ended;
+                        continue;
+                    }
+                    if named {
+                        excuse.widen(ACCOUNT_ENDED, "docs/spec/runtime/kernel.yaml, Gated");
+                    }
                     let (codes, rule) = match (&*excuse, &*then) {
                         (
                             _,
