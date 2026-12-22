@@ -150,11 +150,16 @@ impl Blocked {
     }
 
     fn take(&mut self, provider: u32) -> Vec<Ticket> {
+        self.take_if(provider, &|_| true)
+    }
+
+    fn take_if(&mut self, provider: u32, taken: &dyn Fn(&Ticket) -> bool) -> Vec<Ticket> {
         let keys: Vec<(u32, Arrival)> = self
             .by_provider
             .range((provider, (Origin::Relaunched, 0))..)
+            .take_while(|((of, _), _)| *of == provider)
+            .filter(|(_, waiting)| taken(waiting))
             .map(|(key, _)| *key)
-            .take_while(|(of, _)| *of == provider)
             .collect();
         let mut taken = Vec::with_capacity(keys.len());
         for key in keys {
@@ -731,18 +736,16 @@ impl Calls {
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
-        let ended: Vec<CallId> = self
-            .blocked
-            .by_provider
-            .values()
-            .chain(&self.loading)
-            .filter(|waiting| {
-                matches!(waiting.account, Some(Account::Unread { provider: of }) if of == provider)
-            })
-            .map(|waiting| waiting.call)
-            .collect();
-        for call in ended {
-            self.end(call, (store, &mut *broken), outbox);
+        let unread = |waiting: &Ticket| matches!(waiting.account, Some(Account::Unread { provider: of }) if of == provider);
+        let mut ended = self.blocked.take_if(provider, &unread);
+        let (loading, kept): (VecDeque<Ticket>, VecDeque<Ticket>) =
+            std::mem::take(&mut self.loading)
+                .into_iter()
+                .partition(|waiting| unread(waiting));
+        self.loading = kept;
+        ended.extend(loading);
+        for waiting in ended {
+            outbox.settle((store, &mut *broken), waiting.call, signed_out());
         }
     }
 
@@ -816,15 +819,16 @@ impl Calls {
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
+        let Some(waiting) = self.blocked.remove(call) else {
+            return;
+        };
         if live
             .iter()
             .any(|(other, named)| *other != provider && named == subject)
         {
-            if let Some(waiting) = self.blocked.remove(call) {
-                self.rebind(waiting, subject, live, (store, broken), outbox);
-            }
+            self.rebind(waiting, subject, live, (store, broken), outbox);
         } else {
-            self.end(call, (store, broken), outbox);
+            outbox.settle((store, broken), waiting.call, signed_out());
         }
     }
 
@@ -846,17 +850,6 @@ impl Calls {
             }
             None => self.unbound.push(waiting),
         }
-    }
-
-    /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/errors/codes.yaml, Rejected
-    fn end(
-        &mut self,
-        call: CallId,
-        (store, broken): (&EmbeddedStore, &mut Broken),
-        outbox: &mut Outbox,
-    ) {
-        self.unblock(call);
-        outbox.settle((store, broken), call, signed_out());
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated
