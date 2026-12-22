@@ -254,10 +254,13 @@ The origin log, which outlives every generation: what the device alone holds tha
 of a generation keeps (a queued push's envelope, the accepted row a pending write stands on),
 which a migration carries from its source generation's records.
 
-- records: `[Origin][generation][identity][kind][record key]` → flags and payload;
+- a queued push's records: `[Origin][generation][identity][push][mutation id][kind]` → flags and
+  payload;
+- every other record: `[Origin][generation][identity][kind][record key]` → flags and payload;
 
-A record's kind follows its identity in the key, so the records of one kind are one range per
-identity.
+A push's records follow its mutation id in the key, so a queue walk reads all of one push's records
+as one range; every other record's kind follows its identity, so the records of one such kind are
+one range per identity.
 
 ## RefsKeys
 
