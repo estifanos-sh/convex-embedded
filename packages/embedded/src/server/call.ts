@@ -1,5 +1,10 @@
 import type { GenericId, Value } from "convex/values";
-import type { GenericDataModel, GenericDocument, GenericMutationCtx } from "convex/server";
+import {
+  type GenericDataModel,
+  type GenericDocument,
+  type GenericMutationCtx,
+  getFunctionName,
+} from "convex/server";
 
 import { ReplicaWriter } from "../component/replicawriter";
 import { Meter } from "../component/meter";
@@ -40,7 +45,7 @@ import {
   type Pushed,
   type RecordAnswer,
   type Step,
-  steppingCrossing,
+  carriedRunCrossing,
 } from "./batch";
 import { type Unfile, Unfiled } from "../component/unfiled";
 import { Digests } from "./digests";
@@ -145,7 +150,7 @@ export class Call {
     const crossed =
       record === undefined || record.unrun !== undefined
         ? await this.#cross(crossing)
-        : await this.#ran(crossing, record, handed);
+        : await this.#ran(crossing, record);
     this.#bound = crossed.bound;
     await this.#enter(crossed.final);
     await new Settles(ctx.scheduler).rows(Paged.decode(crossed.final.woken));
@@ -162,17 +167,13 @@ export class Call {
   }
 
   /** {@link Hold}, {@link ResentLaw} */
-  async #ran(
-    crossing: CrossingArgs,
-    record: Crossed,
-    handed: readonly HandedRow[],
-  ): Promise<CrossAnswer> {
+  async #ran(crossing: CrossingArgs, record: Crossed): Promise<CrossAnswer> {
     let prepared: Step["prepared"];
     let unfiled: Unfile | { readonly kind: "crossed"; readonly crossed: CrossAnswer } = {
       kind: "prepare",
     };
     if (record.pushed.prepared !== true)
-      unfiled = await this.#transport(crossing, record, handed, undefined);
+      unfiled = await this.#transport(crossing, record, undefined);
     if (unfiled.kind === "prepare") {
       try {
         return await this.#cross({ ...crossing, run: { kind: "prepare" } });
@@ -181,7 +182,7 @@ export class Call {
         if (first?.kind !== "prepared") throw error;
         prepared = preparedCrossing.decode(first.step);
       }
-      unfiled = await this.#transport(crossing, record, handed, prepared);
+      unfiled = await this.#transport(crossing, record, prepared);
     }
     switch (unfiled.kind) {
       case "crossed":
@@ -214,42 +215,24 @@ export class Call {
   async #transport(
     crossing: CrossingArgs,
     { pushed }: Crossed,
-    handed: readonly HandedRow[],
     prepared: Step["prepared"],
   ): Promise<Unfile | { readonly kind: "crossed"; readonly crossed: CrossAnswer }> {
     const { ctx } = this;
-    const { args: authored, ...rest } = pushed;
-    const { from, succeeds } = crossing;
-    const named = new Rows<true>();
-    for (const { table, rowId } of pushed.fields) named.set(table, rowId, true);
-    const step: Step = {
-      replicaId: crossing.replicaId,
-      replicaRoot: crossing.replicaRoot,
-      ...(crossing.identity === undefined ? {} : { identity: crossing.identity }),
-      contractId: crossing.contractId,
-      epoch: crossing.epoch,
-      acked: crossing.acked,
-      ...(from === undefined || succeeds === undefined ? {} : { moved: { from, succeeds } }),
-      ...(crossing.carried === true ? { carried: true as const } : {}),
-      seq: pushed.counter + 1,
-      pushed: rest,
-      functionName: pushed.functionName,
-      args: authored,
-      rows: handed.filter(({ table, rowId }) => named.has(table, rowId)),
-      ...(crossing.held === undefined
-        ? {}
-        : { held: { writer: crossing.held.writer, forget: [], whole: crossing.held.whole } }),
-      ...(prepared === undefined ? {} : { prepared }),
-    };
     const { module } = new Transport(pushed.functionName);
+    const transport = new Transport(module).run;
+    const carried = {
+      [Transport.FIELD]: carriedRunCrossing.encode({
+        crossing,
+        ...(prepared === undefined ? {} : { prepared }),
+      }),
+    };
+    const size = DocumentSize.value([carried]);
+    if (size > LIMITS.functionArgumentBytes)
+      throw inadmissible("limitExceeded", Limit.arguments(getFunctionName(transport), size));
     try {
-      const crossed: unknown = await ctx.runMutation(
-        new Transport(module).run,
-        {
-          [Transport.FIELD]: steppingCrossing.encode({ step, crossing }),
-        },
-        { transactionLimits: await new Meter(ctx).residual(Meter.SETTLE) },
-      );
+      const crossed: unknown = await ctx.runMutation(transport, carried, {
+        transactionLimits: await new Meter(ctx).residual(Meter.SETTLE),
+      });
       return { kind: "crossed", crossed: crossAnswerCrossing.decode(crossed) };
     } catch (error) {
       const unfiled = Unfiled.decode(error);

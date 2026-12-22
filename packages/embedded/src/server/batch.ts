@@ -797,10 +797,12 @@ export const crossingValidator = () =>
     caps: v.optional(v.literal(true)),
   });
 export type CrossingArgs = Infer<ReturnType<typeof crossingValidator>>;
+
+/** {@link Hold}: what a record's transport is handed, its step derived from its crossing. */
+export const carriedRunValidator = () =>
+  v.object({ crossing: crossingValidator(), prepared: v.optional(preparedValidator()) });
 /** {@link Hold} */
-export const steppingCrossing = new Crossed(() =>
-  v.object({ step: stepValidator(), crossing: crossingValidator() }),
-);
+export const carriedRunCrossing = new Crossed(carriedRunValidator);
 
 /** {@link Hold} */
 export const finalValidator = () =>

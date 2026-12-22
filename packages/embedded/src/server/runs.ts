@@ -8,7 +8,9 @@ import { Unpushed } from "../component/chunked/unpushed";
 import { WIRE_REASON_CHARS } from "../contract/generated";
 import { builtData, hostedError, redacted } from "../lib/error";
 import { record as recordOf } from "../lib/record";
-import type { Step, Stepped } from "./batch";
+import type { CrossingArgs, Step, Stepped } from "./batch";
+import { Paged } from "./paged";
+import { Rows } from "../lib/rows";
 import { Replays } from "./replays";
 import { Transport } from "./transport";
 import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
@@ -22,6 +24,37 @@ export class Runs {
     private readonly ctx: Ctx,
     private readonly replaying: ReadonlyMap<string, Replays>,
   ) {}
+
+  /** {@link Hold}: the step of the record its crossing carries, run on what that crossing
+   * prepared where it was prepared first. */
+  static step(this: void, crossing: CrossingArgs, prepared: Step["prepared"]): Step {
+    const pushed = crossing.record?.pushed;
+    if (pushed === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "a transport was handed a crossing of no record");
+    const { args, ...rest } = pushed;
+    const { from, succeeds } = crossing;
+    const named = new Rows<true>();
+    for (const { table, rowId } of pushed.fields) named.set(table, rowId, true);
+    return {
+      replicaId: crossing.replicaId,
+      replicaRoot: crossing.replicaRoot,
+      ...(crossing.identity === undefined ? {} : { identity: crossing.identity }),
+      contractId: crossing.contractId,
+      epoch: crossing.epoch,
+      acked: crossing.acked,
+      ...(from === undefined || succeeds === undefined ? {} : { moved: { from, succeeds } }),
+      ...(crossing.carried === true ? { carried: true as const } : {}),
+      seq: pushed.counter + 1,
+      pushed: rest,
+      functionName: pushed.functionName,
+      args,
+      rows: Paged.decode(crossing.rows).filter(({ table, rowId }) => named.has(table, rowId)),
+      ...(crossing.held === undefined
+        ? {}
+        : { held: { writer: crossing.held.writer, forget: [], whole: crossing.held.whole } }),
+      ...(prepared === undefined ? {} : { prepared }),
+    };
+  }
 
   /** {@link Hold} */
   async run(step: Step): Promise<Stepped> {

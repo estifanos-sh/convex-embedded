@@ -1140,6 +1140,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     table: string;
                   }>;
                   unrun?: {
+                    argued?: Array<{ argument: string; digest: string }>;
                     audiences?: Array<{
                       message: string;
                       refuse: Array<"keyed" | "keyless" | "unrooted">;
@@ -1152,6 +1153,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       reason?: string;
                       refusal?: "limitExceeded";
                     };
+                    files?: Array<{
+                      ordinal: number;
+                      sha256: string;
+                      size: number;
+                      storageId: string;
+                    }>;
                     gone: Array<{
                       fields: Array<string>;
                       rowId: string;

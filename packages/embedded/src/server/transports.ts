@@ -14,7 +14,7 @@ import { EmbeddedDefinitionError, hostedError, inadmissible } from "../lib/error
 import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
-import { crossAnswerCrossing, steppedCrossing, steppingCrossing } from "./batch";
+import { carriedRunCrossing, crossAnswerCrossing, steppedCrossing } from "./batch";
 import { Unfiled } from "../component/unfiled";
 import { Evaluation } from "./evaluation";
 import { Meter } from "../component/meter";
@@ -158,7 +158,8 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
         return { [Transport.FIELD]: v.any() };
       },
       handler: async (ctx: Ctx, { [Transport.FIELD]: carried }: Record<string, unknown>) => {
-        const { step, crossing } = steppingCrossing.decode(carried);
+        const { crossing, prepared } = carriedRunCrossing.decode(carried);
+        const step = Runs.step(crossing, prepared);
         const target = replaying.get(step.functionName);
         if (target === undefined)
           throw hostedError("EMBEDDED_INVARIANT", `a push's step names ${step.functionName} unrun`);
