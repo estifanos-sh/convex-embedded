@@ -87,8 +87,11 @@ Allocated:
     A replay allocates the scheduled functions and upload URLs its record carries an ordinal for,
     one id each, in the order its handler and its nested calls ask, and the count it allocated
     must equal the ordinals the record carried once the handler returns. A nested call counts on
-    from its caller's ordinal and answers the ids it allocated, which its caller takes up.
-  from: [Once, mutations/nested.Seated]
+    from its caller's ordinal and answers the ids it allocated, which its caller takes up. The store
+    keeps the jobs a queued push's run scheduled beside it, as they were scheduled, until the push
+    settles, and a call it lays again from that push (storage/outbox.md, Rot) carries their ordinals
+    from that record alone, so a job that expired meanwhile (Retention) still has its ordinal.
+  from: [Once, Retention, mutations/nested.Seated]
 
 Ended:
   rule: >-
