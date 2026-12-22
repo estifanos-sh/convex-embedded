@@ -21,6 +21,12 @@
 //! copy's `splitCursor` as the first holder does, and so is a late holder of the page pinned at the
 //! first answer's end, once that pinned page's copy landed, opened in the turn the device edits a
 //! row it lists, so its first run reads that pending write (Halved).
+//!
+//! Pages chained offline from a page the store answers done, at its provisional end, are gated on
+//! starting where that page ends once its copy lands, each list's at its own page's end, and again
+//! as another page of that start pins further on and closes (queries/pagination.yaml, Provisional,
+//! Repin); and a page starting at an end that names a withheld row is gated on running again the
+//! page ending there and the other starting there as it pins its own (sync/pages.yaml, Stand).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -52,8 +58,14 @@ enum Writes {
 /// The list the hook holds: one notes space's `pages:list`, or the bench application's
 /// `watch:shown` of [`RUN`] when `filtered`, else its `watch:paged`.
 enum Listed {
-    Pages { space: Value },
-    Watched { filtered: bool },
+    Pages {
+        space: Value,
+    },
+    Watched {
+        filtered: bool,
+    },
+    /// The bench application's `watch:heads` of [`RUN`].
+    Heads,
 }
 
 impl Listed {
@@ -64,12 +76,12 @@ impl Listed {
                 "pages:list",
                 &object(&[("space", space.clone()), ("paginationOpts", opts)]),
             ),
-            Self::Watched { filtered } => request(
+            Self::Watched { .. } | Self::Heads => request(
                 CallKind::Query,
-                if *filtered {
-                    "watch:shown"
-                } else {
-                    "watch:paged"
+                match self {
+                    Self::Watched { filtered: true } => "watch:shown",
+                    Self::Heads => "watch:heads",
+                    _ => "watch:paged",
                 },
                 &object(&[
                     ("run", Value::String(RUN.to_owned())),
@@ -412,7 +424,7 @@ fn grown(
                     &serde_json::json!({ "space": id, "from": SEEDED + fill * FILL, "count": FILL }),
                 )?;
             }
-            Listed::Watched { .. } => written(&mut world, filled(fill)?, FILL)?,
+            Listed::Watched { .. } | Listed::Heads => written(&mut world, filled(fill)?, FILL)?,
         }
         list.fill = fill;
         if writes == Writes::Continuous {
@@ -498,6 +510,7 @@ fn expected(world: &mut World, source: &Listed, fills: usize) -> Result<Vec<Stri
             listed(world, id, PAGE as usize + FILL * fills)
         }
         Listed::Watched { filtered } => shown(world, *filtered),
+        Listed::Heads => shown(world, false),
     }
 }
 
@@ -626,6 +639,149 @@ fn placed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
     world.settle()?;
     faults.extend(halved(&mut world)?);
     faults.extend(own(&mut world)?);
+    world.socket.close();
+    Ok(faults)
+}
+
+/// The `n`s `watch`'s last answer lists, in order.
+fn numbers(world: &World, watch: u32) -> Option<Vec<i64>> {
+    let answered = answer(world, watch)?;
+    let rows = answered.get("page").and_then(Value::as_array)?;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the seed writes each row's `n` a small whole number"
+    )]
+    let n = |row: &Value| match row.get("n") {
+        Some(Value::Float64(n)) => Some(*n as i64),
+        _ => None,
+    };
+    rows.iter().map(n).collect()
+}
+
+/// `watch`'s last `continueCursor`.
+fn continued(world: &World, watch: u32) -> Result<Value, String> {
+    answer(world, watch)
+        .and_then(|page| page.get("continueCursor").cloned())
+        .ok_or_else(|| format!("page {watch} answered no continueCursor"))
+}
+
+/// The options of a page of `items` from `cursor`, of the list whose pagination `id` is `list`.
+fn paging(items: u32, cursor: Value, list: u32) -> [(&'static str, Value); 3] {
+    [
+        ("numItems", Value::Float64(f64::from(items))),
+        ("cursor", cursor),
+        ("id", Value::Float64(f64::from(list))),
+    ]
+}
+
+/// Pages chained offline from a provisional end over a run of 12 rows, each a fault where it does
+/// not start at its own list's first page's end once the device is back, and after a wider page of
+/// the first list's start opens and closes (docs/spec/queries/pagination.yaml, Provisional, Repin).
+fn chained(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = alone(pack, program, "bench", &dir.join("chained"))?;
+    world.peers.first_mut().ok_or("no device")?.driven.published = Some(Vec::new());
+    world.socket.write(
+        "watch:seed",
+        &serde_json::json!({ "run": RUN, "count": 12, "bytes": 16, "from": 0 }),
+    )?;
+    let paged = Listed::Watched { filtered: false };
+    world.network(0, false)?;
+    opened(&mut world, 4000, &paged, &paging(4, Value::Null, 1))?;
+    opened(&mut world, 4001, &paged, &paging(6, Value::Null, 2))?;
+    let (first, second) = (continued(&world, 4000)?, continued(&world, 4001)?);
+    if first != second {
+        return Err("two empty pages of one read answered two provisional ends".to_owned());
+    }
+    opened(&mut world, 4002, &paged, &paging(100, first, 1))?;
+    opened(&mut world, 4003, &paged, &paging(100, second, 2))?;
+    let mut faults = Vec::new();
+    let mut lists = |world: &World, when: &str, expected: &[(u32, std::ops::Range<i64>)]| {
+        for (watch, rows) in expected {
+            let listed = numbers(world, *watch);
+            if listed.as_deref() != Some(&rows.clone().collect::<Vec<_>>()) {
+                faults.push(format!(
+                    "{when}, page {watch} listed {} where it lists rows {} to {}",
+                    serde_json::json!(listed),
+                    rows.start,
+                    rows.end
+                ));
+            }
+        }
+    };
+    world.network(0, true)?;
+    world.settle()?;
+    lists(
+        &world,
+        "back online",
+        &[(4000, 0..4), (4002, 4..12), (4001, 0..6), (4003, 6..12)],
+    );
+    opened(&mut world, 4004, &paged, &paging(8, Value::Null, 1))?;
+    lists(
+        &world,
+        "beside a wider first page",
+        &[(4004, 0..8), (4002, 8..12), (4003, 6..12)],
+    );
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    peer.driven
+        .drive(vec![CoreInput::Unwatch { watch: 4004 }])?;
+    world.settle()?;
+    lists(
+        &world,
+        "once the wider first page closed",
+        &[(4000, 0..4), (4002, 4..12), (4003, 6..12)],
+    );
+    world.socket.close();
+    Ok(faults)
+}
+
+/// A page of `watch:heads`, whose rows name their `n` alone and so are withheld, over a run of 12
+/// rows another watch holds whole; the page chained from it offline at its provisional end; and,
+/// back online, a page of another list starting at the end its copy landed: a fault unless both
+/// the others run again as that page pins its own (docs/spec/sync/pages.yaml, Stand).
+fn withheld(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = alone(pack, program, "bench", &dir.join("withheld"))?;
+    world.peers.first_mut().ok_or("no device")?.driven.published = Some(Vec::new());
+    world.socket.write(
+        "watch:seed",
+        &serde_json::json!({ "run": RUN, "count": 12, "bytes": 16, "from": 0 }),
+    )?;
+    world.network(0, false)?;
+    opened(&mut world, 5000, &Listed::Heads, &paging(4, Value::Null, 1))?;
+    let end = continued(&world, 5000)?;
+    opened(&mut world, 5001, &Listed::Heads, &paging(3, end, 1))?;
+    world.network(0, true)?;
+    world.settle()?;
+    let whole = Listed::Watched { filtered: false };
+    opened(&mut world, 5003, &whole, &paging(100, Value::Null, 3))?;
+    let end = continued(&world, 5000)?;
+    let peer = world.peers.first().ok_or("no device")?;
+    let before = peer.driven.core.watch_causes().len();
+    opened(&mut world, 5002, &Listed::Heads, &paging(2, end, 2))?;
+    let core = &world.peers.first().ok_or("no device")?.driven.core;
+    let again: Vec<Option<u32>> = core
+        .watch_causes()
+        .iter()
+        .skip(before)
+        .filter(|(_, cause)| matches!(cause, kernel::Queued::Bounded))
+        .map(|(watch, _)| Some(*watch))
+        .collect();
+    let mut faults = Vec::new();
+    for (at, page) in [(5000, "ending"), (5001, "starting")] {
+        if !again.contains(&core.watch_of(at)) {
+            faults.push(format!(
+                "the page {page} at a withheld row did not run again as another page starting there pinned"
+            ));
+        }
+    }
+    for (at, rows) in [(5000, 0..4), (5001, 4..7), (5002, 4..6)] {
+        let listed = numbers(&world, at);
+        if listed.as_deref() != Some(&rows.collect::<Vec<_>>()) {
+            faults.push(format!(
+                "page {at} about a withheld row listed {}",
+                serde_json::json!(listed)
+            ));
+        }
+    }
     world.socket.close();
     Ok(faults)
 }
@@ -972,24 +1128,23 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Some(true),
         Writes::Settled,
     );
-    let placed = match placed(bench, program, &dir) {
-        Ok(faults) if faults.is_empty() => {
-            println!("grown placed: held");
-            true
+    let mut placing = true;
+    for (name, scenario) in [
+        ("placed", placed as fn(&str, &str, &Path) -> _),
+        ("chained", chained),
+        ("withheld", withheld),
+    ] {
+        let faults = scenario(bench, program, &dir).unwrap_or_else(|error| vec![error]);
+        if faults.is_empty() {
+            println!("grown {name}: held");
         }
-        Ok(faults) => {
-            for fault in faults {
-                eprintln!("RED grown placed: {fault}");
-            }
-            false
+        placing &= faults.is_empty();
+        for fault in faults {
+            eprintln!("RED grown {name}: {fault}");
         }
-        Err(error) => {
-            eprintln!("RED grown placed: {error}");
-            false
-        }
-    };
+    }
     std::fs::remove_dir_all(&dir).ok();
-    if settled && continuous && late && paged && shown && placed {
+    if settled && continuous && late && paged && shown && placing {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
