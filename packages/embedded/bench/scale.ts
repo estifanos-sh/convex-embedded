@@ -2201,6 +2201,37 @@ const pageRanges = async (size: number): Promise<void> => {
 };
 
 /**
+ * The most index ranges a page read of pages:list spends beyond its handler's run as plain Convex
+ * runs it, in one transaction (docs/spec/sync/pages.yaml, Priced): the 4 of the crossing's first
+ * component call, the modules its entry reaches past itself, its one read of the stamp's row, and
+ * the read's own modules (Reduced). An import that grows either graph is red here.
+ */
+const PRICED = 36;
+
+/** pages:list's page read of `space` beside its handler as plain Convex runs it, each in one
+ * transaction, red past {@link PRICED}. */
+const readRanges = async (size: number, space: string): Promise<void> => {
+  const args = { space, paginationOpts: { numItems: PAGE, cursor: null } };
+  const spent = async (via: string): Promise<number> => {
+    const answered = record(await hosted.query("ranges:spent", { name: "pages:list", args, via }));
+    return typeof answered?.ranges === "number" ? answered.ranges : Number.NaN;
+  };
+  const handler = await spent("handler");
+  const page = await spent("pull");
+  report({
+    axis: "spaces",
+    size,
+    operation: "deployment: pages:list page read beside its handler",
+    counted: { pageRanges: page, handlerRanges: handler, readRanges: page - handler },
+    ...(page - handler <= PRICED
+      ? {}
+      : {
+          red: `the read spends ${page - handler} index ranges beyond its handler, past ${PRICED}`,
+        }),
+  });
+};
+
+/**
  * `space`'s top level scrolled to its end on `held`, as each client's tree scrolls it: each page key is answered once while nothing changes (queries/watches.yaml, Holds), so a
  * key answered again is red.
  */
@@ -2278,6 +2309,7 @@ const spacesAxis = async (size: number): Promise<void> => {
   });
   await owner.ask("release");
   await pageRanges(size);
+  await readRanges(size, ids[0] ?? "");
   const cold = device();
   const start = await cold.start();
   await linked(cold);

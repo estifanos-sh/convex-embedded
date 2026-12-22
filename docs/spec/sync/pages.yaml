@@ -659,6 +659,25 @@ Cost:
     deployment, so a page that never changes costs only its read.
   from: [Stateless, Watch, principles.Cost, principles.Events, Applied]
 
+Priced:
+  rule: >-
+    A page's read costs the index ranges its handler's own run costs, and beside them what Convex
+    charges its crossing (Reduced): the `_modules` read of every module the crossed component
+    entry's static imports reach, itself among them, and the three its initialization reads
+    (runtime/bundler.yaml, Counted), so 4 for an entry importing nothing, then the entry's one read
+    of the stamp's row, which answers both the stamp it refuses another contract by and the keys
+    it hands (Sealed). The crossed entry imports only what it reads, so an import that grows its
+    graph is a cost the read shows, and the scale bench holds a page's read to its handler's run
+    beside that price.
+  from: [Reduced, Sealed, runtime/bundler.Counted, principles.Cost]
+  source:
+    - name: Convex module loading
+      what: >-
+        a call's first use of a module in a transaction reads the `_modules` row of each module it
+        loads, and its initialization reads three more, each an index range of the transaction
+        (backend-probed: an entry importing nothing costs 4 on its first call and 0 after)
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/isolate/src/environment/udf/mod.rs
+
 Chunked:
   rule: >-
     A read's answer crosses as its Convex JSON text, never as a Convex value, so its depth and its
