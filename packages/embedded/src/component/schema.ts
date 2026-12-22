@@ -240,6 +240,18 @@ export default defineSchema({
     logged: v.optional(v.number()),
     /** {@link Sealed} */
     sealed: v.optional(v.literal(true)),
+    /** docs/spec/sync/peers.yaml, Ranked */
+    signer: v.optional(
+      v.object({
+        room: v.string(),
+        anchor: v.number(),
+        log: v.string(),
+        account: v.number(),
+        device: v.number(),
+        key: v.bytes(),
+        era: v.object({ successions: v.number(), removals: v.number() }),
+      }),
+    ),
   }).index("by_writer", ["writer", "readyThrough"]),
   /** {@link Resend}, docs/spec/mutations/admission.yaml, Retired */
   receipts: defineTable(

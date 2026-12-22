@@ -42,7 +42,12 @@ import { closedRow, logBorn, logPast, logPrior, ORIGIN as ROOT, pastOrder } from
 import { Outcome } from "./outcome";
 import { Meter } from "./meter";
 import { Spent } from "./spent";
-import { Admissions, type Settled as SettledRow, type Viewed } from "./sequenced/admissions";
+import {
+  Admissions,
+  type Settled as SettledRow,
+  type Signer,
+  type Viewed,
+} from "./sequenced/admissions";
 import { Replicas } from "./sequenced/replicas";
 import { Room as Rooms } from "./room";
 import { Stamp } from "./stamp";
@@ -126,7 +131,11 @@ interface Framed {
 }
 
 /** {@link Ranked}, {@link SupersededLaw}, {@link Audience} */
-const framing = async (room: Rooms, record: Pushed): Promise<Framed> => {
+const framing = async (
+  room: Rooms,
+  record: Pushed,
+  signer: Signer | undefined,
+): Promise<Framed> => {
   const pushed = record.room;
   if (pushed === undefined) return { frames: [], at: () => undefined, arrives: () => false };
   await room.moved(pushed.sealed ?? []);
@@ -134,6 +143,7 @@ const framing = async (room: Rooms, record: Pushed): Promise<Framed> => {
     new Writer(new Uint8Array(record.writer)).hex,
     record.envelope.mutationId,
     pushed.frames ?? [],
+    signer,
   );
   const rooms = new Map<string, string>();
   for (const { table, rowId, room: named } of pushed.units ?? [])
@@ -789,7 +799,7 @@ export class Cross {
         [...handed].map(([field, tail]) => ({ field, tail: tail.wire })),
       );
       const replicas = await admissions.next(record);
-      const framed = await framing(this.#room, record);
+      const framed = await framing(this.#room, record, admissions.signer);
       answered = await logged(
         ctx,
         record,
@@ -798,6 +808,8 @@ export class Cross {
         this.#spent,
         framed.at,
       );
+      const { signer } = this.#room;
+      if (signer !== undefined) admissions.settle({ signer });
       await roomed(this.#room, record, framed);
       // docs/spec/sync/keys.yaml, Borne
       if (record.roots !== undefined) {

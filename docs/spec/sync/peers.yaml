@@ -1430,7 +1430,10 @@ Ranked:
     refused as one past a log it holds whole, and the deployment admits a pushed frame only where
     it is the era its audience log states at the anchor, the successions its `Succeeds` states,
     admitted only one past its predecessor's, and the log's ordered `Remove`s before the anchor,
-    so no member's forged era raises a synthesized source's. Eras compare by successions, then removals, so a frame anchored past a
+    so no member's forged era raises a synthesized source's. The signing key and era a header's
+    room, anchor, log digest, account and device name are fixed by the logs that digest chains
+    (Room), so the deployment keeps on its writer's admission row the ones its last frame verified
+    and reads the keyrings again only for a header naming others (principles.Cost). Eras compare by successions, then removals, so a frame anchored past a
     succession stands above every frame before it, whatever count the old log reached, and an era's
     place among the eras its room passed through keeps that order (`place_mono`), the count every
     theorem below reads. Its depth is one past the greatest depth its references carry in its own

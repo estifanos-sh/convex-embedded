@@ -12,6 +12,7 @@ import { type Author, type Era, Rank } from "../sequence/room/rank";
 import { Reference } from "../sequence/room/reference";
 import { decodeNamed, decodeScope, encodeScope, type Scope } from "../sequence/room/scope";
 import { Replicas } from "./sequenced/replicas";
+import type { Signer } from "./sequenced/admissions";
 import { type Framed, Frames } from "./frames";
 import { REFERENCE, UnitRow } from "./unitrow";
 import type { Taken } from "./chunked/fold";
@@ -110,6 +111,8 @@ const SIGNATURE = 64;
 /** {@link Ranked}, {@link SupersededLaw}, {@link RoomLaw} */
 export class Room {
   readonly #keys = new Map<string, { key: CryptoKey; era: Era } | null>();
+  /** {@link Ranked} */
+  #signer: { readonly known: Signer | undefined; readonly found?: Signer } = { known: undefined };
   readonly #frames: Frames;
   /** {@link Ranked} */
   readonly #units = new Map<string, Written>();
@@ -151,7 +154,18 @@ export class Room {
   }
 
   /** {@link Ranked} */
-  async admit(writer: string, counter: number, frames: readonly RoomFrame[]): Promise<Verified[]> {
+  get signer(): Signer | undefined {
+    return this.#signer.found;
+  }
+
+  /** {@link Ranked} */
+  async admit(
+    writer: string,
+    counter: number,
+    frames: readonly RoomFrame[],
+    signer: Signer | undefined,
+  ): Promise<Verified[]> {
+    this.#signer = { known: signer };
     const out: Verified[] = [];
     const known = new Map<string, Framed>();
     for (const frame of frames) {
@@ -486,7 +500,18 @@ export class Room {
     const name = `${room}\u0000${anchor}\u0000${Hex.encode(log)}\u0000${author.account}\u0000${author.device}`;
     const cached = this.#keys.get(name);
     if (cached !== undefined) return cached;
-    const found = await this.#device(room, author, anchor, Hex.encode(log));
+    const named = { room, anchor, log: Hex.encode(log), ...author };
+    const { known } = this.#signer;
+    const held = known !== undefined && Room.#names(known, named) ? known : undefined;
+    const found =
+      held === undefined
+        ? await this.#device(room, author, anchor, named.log)
+        : { key: new Uint8Array(held.key), era: held.era };
+    if (held === undefined && found !== undefined)
+      this.#signer = {
+        known,
+        found: { ...named, key: found.key.slice().buffer, era: found.era },
+      };
     let signer: { key: CryptoKey; era: Era } | null = null;
     if (found !== undefined)
       try {
@@ -504,6 +529,21 @@ export class Room {
       }
     this.#keys.set(name, signer);
     return signer;
+  }
+
+  /** {@link Ranked} */
+  static #names(
+    this: void,
+    signer: Signer,
+    named: Pick<Signer, "room" | "anchor" | "log" | "account" | "device">,
+  ): boolean {
+    return (
+      signer.room === named.room &&
+      signer.anchor === named.anchor &&
+      signer.log === named.log &&
+      signer.account === named.account &&
+      signer.device === named.device
+    );
   }
 
   /** {@link RoomLaw}; docs/spec/sync/keys.yaml, Slot */

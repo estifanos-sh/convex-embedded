@@ -23,6 +23,9 @@ import type { Hold, Snapshot as SnapshotLaw } from "../../../../../docs/spec/fie
 /** {@link Held} */
 export type Settled = Omit<NonNullable<Admission>, "_id">;
 
+/** docs/spec/sync/peers.yaml, Ranked */
+export type Signer = NonNullable<Doc<"admissions">["signer"]>;
+
 /** {@link SnapshotLaw} */
 export interface Viewed {
   readonly admission: Doc<"admissions"> | null;
@@ -137,6 +140,13 @@ export class Admissions implements Admitted<Logged> {
   found(doc: Doc<"admissions">): void {
     const { _id, _creationTime: _, ...row } = doc;
     this.#row = { kind: "whole", id: _id, row, owed: {} };
+  }
+
+  /** docs/spec/sync/peers.yaml, Ranked */
+  get signer(): Signer | undefined {
+    const row = this.#row;
+    if (row === undefined || row.kind === "handed") return undefined;
+    return row.kind === "new" ? row.row.signer : (row.owed.signer ?? row.row.signer);
   }
 
   /** {@link Held} */
