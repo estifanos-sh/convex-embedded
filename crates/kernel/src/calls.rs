@@ -440,19 +440,13 @@ impl Calls {
                 waiters.extend(waiting.waiter);
             }
         }
-        let landed = std::mem::take(&mut self.landed);
-        let arrived = if landed && !self.loading.is_empty() {
+        if std::mem::take(&mut self.landed) && !self.loading.is_empty() {
             self.unload();
-            let arrived = self.ready.drain();
             for waiting in std::mem::take(&mut self.loading) {
                 self.arrive(waiting, (store, &mut *broken), outbox);
             }
-            arrived
-        } else {
-            Vec::new()
-        };
-        let mut ready = self.ready.drain();
-        ready.extend(arrived);
+        }
+        let ready = self.ready.drain();
         #[cfg(feature = "counters")]
         {
             self.unordered += unordered(&ready);
