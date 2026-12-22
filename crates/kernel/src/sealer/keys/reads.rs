@@ -735,7 +735,10 @@ impl Keys {
                 let moved = audience.found != found;
                 audience.found = found;
                 // docs/spec/sync/sealer.yaml, Needed
-                if matches!(found, Found::Unrooted | Found::Refused) && audience.needed() {
+                if matches!(found, Found::Unrooted | Found::Refused)
+                    && audience.ring.log.is_none()
+                    && audience.needed()
+                {
                     audience.need = Need::Read;
                 }
                 if found == Found::Unrooted {

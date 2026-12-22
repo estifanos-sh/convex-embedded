@@ -580,7 +580,7 @@ impl Keys {
         let unfiled = |table: &str, row: &str| {
             value::Minted::decode(row).is_some() && resolve(table, row).is_none()
         };
-        self.owed.values().any(|owed| {
+        self.owed.about(name).any(|owed| {
             #[cfg(feature = "counters")]
             self.carrying.set(self.carrying.get() + 1);
             self.joins(owed, name, resolve)

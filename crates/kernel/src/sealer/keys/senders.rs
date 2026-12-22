@@ -117,7 +117,8 @@ impl Keys {
         !owed.removed
             && owed.user == self.user
             && owed.table == name.0
-            && resolve(&owed.table, &owed.row).is_some_and(|row| row == name.1)
+            && (owed.row == name.1
+                || resolve(&owed.table, &owed.row).is_some_and(|row| row == name.1))
     }
 
     /// docs/spec/sync/keys.yaml, Trusted
