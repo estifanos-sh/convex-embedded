@@ -15,6 +15,7 @@ import { ConvexError, convexToJson, type Value } from "convex/values";
 import { Addressed } from "../../src/component/chunked/addressed";
 import { Field, PENDING, type Row as Opened } from "../../src/component/chunked/field";
 import { ConvexReads } from "../../src/component/chunked/reads";
+import type { Frame } from "../../src/component/viewed";
 import { writerTie } from "../../src/component/chunked/records";
 import { digest } from "../../src/component/chunked/version";
 import { Meter } from "../../src/component/meter";
@@ -170,6 +171,7 @@ interface Sent {
     | "twin"
     | "jot"
     | "strict"
+    | "filing"
     | "span"
     | "twain"
     | "press"
@@ -215,6 +217,8 @@ interface Sent {
   readonly asked?: true;
   /** The foreign room records' cells it claims (`z`, sync/peers.yaml, Superseded). */
   readonly claims?: readonly RoomClaim[];
+  /** The files its run stored, by the hosted id each upload bound (`f`). */
+  readonly files?: readonly { ordinal: number; storageId: string; frame: Frame }[];
 }
 
 interface LoggedSent {
@@ -4207,6 +4211,23 @@ export class Replay {
             asked: true as const,
           };
           await this.#push([strict]);
+          // docs/spec/files/storage.yaml, Replayed: a file a nested call stored, which no upload
+          // of its replica bound, is held to that upload as a file its own run stored is.
+          const storageId = await this.#store.write(
+            async (ctx) => await ctx.db.insert("_storage", { sha256: "", size: 0 }),
+          );
+          const filing = {
+            ...this.#sent("filing", {}, 0, this.#key(), false, [], undefined, () => {}),
+            asked: true as const,
+            files: [{ ordinal: 0, storageId, frame: [{ function: "notes:filed", index: 0 }] }],
+          };
+          await this.#push([filing], "e5".repeat(16));
+          const filedAnswer = this.#answers.get(filing.counter) ?? "none";
+          if (filedAnswer !== "stale")
+            this.#fail(
+              "refused",
+              `filing, whose nested call stored a file no upload of its replica bound, answered ${filedAnswer}, where its own run's store of it answers stale`,
+            );
           const answered = this.#answers.get(strict.counter) ?? "none";
           if (answered !== "stale")
             this.#fail(
@@ -4753,6 +4774,7 @@ export class Replay {
           : {}),
         ...(record.logged === undefined ? {} : { w: Paged.encode([...record.logged]) }),
         ...(record.claims === undefined ? {} : { z: record.claims }),
+        ...(record.files === undefined ? {} : { f: record.files }),
         ...this.#read(record),
       },
     };

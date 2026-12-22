@@ -325,6 +325,8 @@ const NAMES = [
   "edit",
   "write",
   "nested",
+  "filed",
+  "filing",
   "stamp",
   "peek",
   "glance",
@@ -566,6 +568,7 @@ const write = makeFunctionReference<"mutation", { key: string; field: string; va
   "notes:write",
 );
 const forged = makeFunctionReference<"mutation", Record<string, never>, null>("notes:forge");
+const filed = makeFunctionReference<"mutation", Record<string, never>, null>("notes:filed");
 const tallied = makeFunctionReference<
   "mutation",
   { id: string; probes?: number; lazy?: Lazy },
@@ -2455,6 +2458,21 @@ const notes = {
     },
     handler: async (ctx, { id, ...values }) => {
       await ctx.db.patch("notes", id, values);
+      return null;
+    },
+  }),
+  /** docs/spec/files/storage.yaml, Replayed: a file a nested call stores. */
+  filed: replicated.mutation({
+    args: {},
+    handler: async (ctx) => {
+      await ctx.storage.store(new Blob(["oracle"]));
+      return null;
+    },
+  }),
+  filing: replicated.mutation({
+    args: {},
+    handler: async (ctx) => {
+      await ctx.runMutation(filed, {});
       return null;
     },
   }),
