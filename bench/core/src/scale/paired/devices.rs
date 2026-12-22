@@ -14,6 +14,11 @@
 //! tombstone (Members).
 //! Rehomed: a device's first row is refused, its refusal arriving after an answer that names the
 //! deployment's moved relay; the device writes its row at that relay (sync/remote.yaml, Listed).
+//! Paged: a device joins past one Convex array of its principal's rows and lists itself; Tombstoned:
+//! devices past one Convex array of pending tombstones write their rows at a moved home relay;
+//! Sized: a device joins past Convex's read and return bytes of rows under one array and lists
+//! itself; each sync reads in pages within one array and Convex's read and return limits (Members). Exact: an open's directory reads are its
+//! predecessors' rows and the one row each device's watch is told, none past them (Members; Cost).
 //! Succeeded: as Rehomed, but the row lands at the first relay and its success arrives late; the
 //! device writes its row again at the moved relay (Listed).
 
@@ -21,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use bench_driver::scale::driver::{base64, unbase64};
 use bench_trace::gate;
 use binding::{CallKind, CoreInput};
 
@@ -158,6 +164,106 @@ fn rehomed(pack: &str, program: &str, dir: &Path, refused: bool) -> Result<bool,
     Ok(rows.len() == 3 && rows.iter().all(|row| row["relay"] == MOVED))
 }
 
+/// Rows under Convex's array limit whose 2,100-byte relays pass its 16 MiB read and return limits.
+const SIZED: u64 = 8_000;
+
+/// One past Convex's array limit (convex-backend `value/src/array.rs`, `MAX_ARRAY_LEN`).
+const PAST: u64 = 8_193;
+
+/// A Convex JSON int64 as its eight little-endian bytes in base64.
+fn integer(value: u64) -> serde_json::Value {
+    serde_json::json!({ "$integer": base64(&value.to_le_bytes()) })
+}
+
+/// The highest change Alice's directory holds, and her principal, as her rows and tombstones
+/// name them.
+fn reached(world: &mut World) -> Result<(String, u64), String> {
+    let mut principal = None;
+    let mut highest = 0;
+    for table in ["directory", "directoryGone"] {
+        for row in world.socket.rows(table)? {
+            principal = principal.or_else(|| row["principal"].as_str().map(str::to_owned));
+            let bytes = unbase64(row["changed"]["$integer"].as_str().unwrap_or_default());
+            let changed = u64::from_le_bytes(bytes.try_into().unwrap_or_default());
+            highest = highest.max(changed);
+        }
+    }
+    Ok((
+        principal.ok_or("no directory row names a principal")?,
+        highest,
+    ))
+}
+
+/// Seeds `count` of Alice's directory rows, each at `relay` where it names one, or her tombstones
+/// where `gone`, each past every change she holds, as one commit.
+fn seeded(world: &mut World, gone: bool, count: u64, relay: Option<&str>) -> Result<(), String> {
+    let (principal, highest) = reached(world)?;
+    let docs: Vec<serde_json::Value> = (1..=count)
+        .map(|at| {
+            let key = format!("{at:064x}");
+            if gone {
+                serde_json::json!({ "key": key, "principal": principal, "changed": integer(highest + at) })
+            } else {
+                let mut row = serde_json::json!({
+                    "key": key,
+                    "principal": principal,
+                    "index": integer(1_000 + at),
+                    "writer": "seeded",
+                    "changed": integer(highest + at),
+                });
+                if let Some(relay) = relay {
+                    row["relay"] = relay.into();
+                }
+                row
+            }
+        })
+        .collect();
+    world
+        .socket
+        .insert(if gone { "directoryGone" } else { "directory" }, &docs)?;
+    world.settle()
+}
+
+/// Whether a device of Alice's that joins past `count` of her rows, each at `relay` where it names
+/// one, lists itself, its first sync read in pages each within Convex's array, read and return
+/// limits (docs/spec/sync/peers.yaml, Members).
+fn paged(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    count: u64,
+    relay: Option<&str>,
+) -> Result<bool, String> {
+    let mut world = world(program)?;
+    let dir = dir.join(if relay.is_some() { "sized" } else { "paged" });
+    join(&mut world, pack, &dir, 0)?;
+    seeded(&mut world, false, count, relay)?;
+    join(&mut world, pack, &dir, 1)?;
+    let listed = world
+        .socket
+        .rows("directory")?
+        .iter()
+        .filter(|row| row["writer"] != "seeded")
+        .count();
+    Ok(listed == 2)
+}
+
+/// Whether Alice's devices past [`PAST`] of her pending tombstones each write their row at the
+/// home relay the deployment then moves to, every later answer read in pages each within one
+/// Convex array (docs/spec/sync/peers.yaml, Members; docs/spec/sync/remote.yaml, Listed).
+fn tombstoned(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    const MOVED: &str = "https://moved.oracle.test/";
+    let mut world = world(program)?;
+    let dir = dir.join("tombstoned");
+    join(&mut world, pack, &dir, 0)?;
+    join(&mut world, pack, &dir, 1)?;
+    seeded(&mut world, true, PAST, None)?;
+    world.socket.relay(MOVED)?;
+    join(&mut world, pack, &dir, 2)?;
+    let rows = world.socket.rows("directory")?;
+    Ok(rows.len() == 3 && rows.iter().all(|row| row["relay"] == MOVED))
+}
+
 fn counted(socket: &mut Socket) -> Result<BTreeMap<String, (u64, u64)>, String> {
     let count = |counts: &serde_json::Value, key: &str| counts[key].as_u64().unwrap_or(0);
     Ok(socket
@@ -169,37 +275,9 @@ fn counted(socket: &mut Socket) -> Result<BTreeMap<String, (u64, u64)>, String> 
         .collect())
 }
 
-pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
-    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: bench-core scale devices <notes pack> <socket.mjs> [dir]");
-        return ExitCode::FAILURE;
-    };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness/devices"),
-        PathBuf::from,
-    );
-    let planted = match (
-        retired(pack, program, &dir),
-        rehomed(pack, program, &dir, true),
-        rehomed(pack, program, &dir, false),
-    ) {
-        (Ok(retired), Ok(rehomed), Ok(succeeded)) => (retired, rehomed, succeeded),
-        (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
-            eprintln!("devices: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let (small, large) = match (
-        opened(pack, program, &dir, DEVICES),
-        opened(pack, program, &dir, 10 * DEVICES),
-    ) {
-        (Ok(small), Ok(large)) => (small, large),
-        (Err(error), _) | (_, Err(error)) => {
-            eprintln!("devices: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    for (devices, kinds) in [(DEVICES, &small), (10 * DEVICES, &large)] {
+/// Prints each kind's runs and reads over an open and the open's gates: whether they pass.
+fn opens(small: &BTreeMap<String, (u64, u64)>, large: &BTreeMap<String, (u64, u64)>) -> bool {
+    for (devices, kinds) in [(DEVICES, small), (10 * DEVICES, large)] {
         let each: Vec<String> = kinds
             .iter()
             .filter(|(_, (runs, _))| *runs > 0)
@@ -216,46 +294,131 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         name,
         "subscription runs an open",
         DEVICES,
-        total(&small, |(runs, _)| *runs),
-        total(&large, |(runs, _)| *runs),
+        total(small, |(runs, _)| *runs),
+        total(large, |(runs, _)| *runs),
     );
     let read = bench_trace::linear(
         "P7",
         name,
         "documents read an open",
         DEVICES,
-        total(&small, |(_, read)| *read),
-        total(&large, |(_, read)| *read),
+        total(small, |(_, read)| *read),
+        total(large, |(_, read)| *read),
     );
-    let retired = gate(
-        "P5",
-        "devices: a retired device's tombstone takes a change past its row's, the newest",
-        "tombstones past the row",
-        (1, 1),
-        (u64::from(planted.0), 1),
-        "= 1",
-        planted.0,
+    // docs/spec/sync/peers.yaml, Members: the open reads its `n` predecessors' rows, then each of
+    // the `n + 1` devices' watches reads the one row it wrote, and their replacements read none.
+    let exact = |devices: u64, kinds: &BTreeMap<String, (u64, u64)>| {
+        let read = kinds.get("directory").map_or(0, |(_, read)| *read);
+        (read, 2 * devices + 1)
+    };
+    let (small_read, small_want) = exact(DEVICES, small);
+    let (large_read, large_want) = exact(10 * DEVICES, large);
+    let reads = small_read == small_want && large_read == large_want;
+    let exactly = gate(
+        "P7",
+        "devices: an open's directory reads are its predecessors' rows and the one row each watch is told",
+        "directory documents read an open",
+        (DEVICES, 10 * DEVICES),
+        (small_read, large_read),
+        &format!("= {small_want}, {large_want}"),
+        reads,
     );
-    let rehomed = gate(
-        "P5",
-        "devices: a row refused at the old home relay is written at the home relay an answer moved it to",
-        "rows at the moved relay",
-        (1, 1),
-        (u64::from(planted.1), 1),
-        "= 1",
-        planted.1,
+    println!("{exactly}");
+    runs && read && reads
+}
+
+pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
+    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: bench-core scale devices <notes pack> <socket.mjs> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = args.get(2).map_or_else(
+        || std::env::temp_dir().join("device-harness/devices"),
+        PathBuf::from,
     );
-    let succeeded = gate(
-        "P5",
-        "devices: a row whose success lands after an answer moved its home relay is written there again",
-        "rows at the moved relay",
-        (1, 1),
-        (u64::from(planted.2), 1),
-        "= 1",
-        planted.2,
-    );
-    println!("{retired}\n{rehomed}\n{succeeded}");
-    if runs && read && planted.0 && planted.1 && planted.2 {
+    let planted = match (
+        retired(pack, program, &dir),
+        rehomed(pack, program, &dir, true),
+        rehomed(pack, program, &dir, false),
+        paged(pack, program, &dir, PAST, None),
+        tombstoned(pack, program, &dir),
+        paged(
+            pack,
+            program,
+            &dir,
+            SIZED,
+            Some(&format!("https://{}.test/", "r".repeat(2_080))),
+        ),
+    ) {
+        (Ok(retired), Ok(rehomed), Ok(succeeded), Ok(paged), Ok(tombstoned), Ok(sized)) => {
+            (retired, rehomed, succeeded, paged, tombstoned, sized)
+        }
+        (Err(error), ..)
+        | (_, Err(error), ..)
+        | (_, _, Err(error), ..)
+        | (_, _, _, Err(error), ..)
+        | (.., Err(error), _)
+        | (.., Err(error)) => {
+            eprintln!("devices: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (small, large) = match (
+        opened(pack, program, &dir, DEVICES),
+        opened(pack, program, &dir, 10 * DEVICES),
+    ) {
+        (Ok(small), Ok(large)) => (small, large),
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("devices: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let opens = opens(&small, &large);
+    let rows = [
+        (
+            "P5",
+            "devices: a retired device's tombstone takes a change past its row's, the newest",
+            "tombstones past the row",
+            planted.0,
+        ),
+        (
+            "P5",
+            "devices: a row refused at the old home relay is written at the home relay an answer moved it to",
+            "rows at the moved relay",
+            planted.1,
+        ),
+        (
+            "P5",
+            "devices: a row whose success lands after an answer moved its home relay is written there again",
+            "rows at the moved relay",
+            planted.2,
+        ),
+        (
+            "P1",
+            "devices: a device joining past one Convex array of its principal's rows lists itself",
+            "devices listed",
+            planted.3,
+        ),
+        (
+            "P1",
+            "devices: devices past one Convex array of tombstones write their rows at the moved home relay",
+            "rows at the moved relay",
+            planted.4,
+        ),
+        (
+            "P1",
+            "devices: a device joining past Convex's read and return bytes of its principal's rows lists itself",
+            "devices listed",
+            planted.5,
+        ),
+    ];
+    for (item, name, unit, pass) in rows {
+        println!(
+            "{}",
+            gate(item, name, unit, (1, 1), (u64::from(pass), 1), "= 1", pass)
+        );
+    }
+    if opens && rows.iter().all(|(.., pass)| *pass) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

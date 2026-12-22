@@ -62,6 +62,8 @@
  * answered it, `handed` the bytes of the values each seated session was handed);
  * `{"rows": table}` the documents the table holds (`{"frames": [], "rows": [doc]}`);
  * `{"relays": text}` the deployment's `CONVEX_EMBEDDED_RELAYS` from then on (`{"frames": []}`);
+ * `{"insert": {table, docs}}` the Convex JSON documents inserted into the table as one commit past
+ * the write limits, as a deployment seeded over many commits holds them;
  * `{"written": true}` the bytes every
  * committed mutation wrote so far, by table (`{"frames": [], "written": {table: bytes}}`);
  * `{"documents": table}` how many documents the table holds (`{"frames": [], "documents": n}`); a held
@@ -94,6 +96,7 @@ import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { EntropyStream } from "../../src/lib/entropy";
 import { EmbeddedInvariantError } from "../../src/lib/error";
+import { record } from "../../src/lib/record";
 import * as attachments from "../linear/convex/attachments";
 import * as borns from "../linear/convex/borns";
 import * as ceilings from "../linear/convex/ceilings";
@@ -1189,6 +1192,21 @@ class Socket {
     return [await this.#transition()];
   }
 
+  /** `docs` inserted into `table` as one commit past the write limits, as a deployment seeded over
+   * many commits holds them: the core's session handed its transition. */
+  async insert(table: string, docs: readonly Record<string, unknown>[]): Promise<string[]> {
+    const scoped = this.#store.scoped(table);
+    this.#store.unlimited = true;
+    try {
+      await this.#store.write(async (ctx) => {
+        for (const doc of docs) await ctx.db.insert(scoped, { ...doc });
+      });
+    } finally {
+      this.#store.unlimited = false;
+    }
+    return [await this.#transition()];
+  }
+
   /** `table`'s row `id`'s held text `name` wedged (docs/spec/fields/log.yaml, Wedged): its row's
    * control holding a failure, which no settle folds past. */
   async wedge(table: string, id: string, name: string): Promise<string[]> {
@@ -1377,6 +1395,23 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "snapshot") === true) {
     process.stdout.write(`${JSON.stringify({ frames: socket.snapshot() })}\n`);
+    continue;
+  }
+  const inserted: unknown = Reflect.get(Object(asked), "insert");
+  if (inserted !== undefined) {
+    const docs: unknown = Reflect.get(Object(inserted), "docs");
+    const rows = (Array.isArray(docs) ? docs : []).map((doc: JSONValue) => jsonToConvex(doc));
+    process.stdout.write(
+      `${JSON.stringify({
+        frames: await socket.insert(
+          text(inserted, "table"),
+          rows.flatMap((row) => {
+            const doc = record(row);
+            return doc === undefined ? [] : [doc];
+          }),
+        ),
+      })}\n`,
+    );
     continue;
   }
   if (Reflect.get(Object(asked), "restore") === true) {
