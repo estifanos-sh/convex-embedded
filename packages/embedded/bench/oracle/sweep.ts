@@ -52,7 +52,8 @@ if (kind === "stamped") {
   kind === "echoed" ||
   kind === "argued" ||
   kind === "spanned" ||
-  kind === "disclosed"
+  kind === "disclosed" ||
+  kind === "tallied"
 ) {
   const run =
     kind === "labels"
@@ -79,9 +80,11 @@ if (kind === "stamped") {
                           ? Growth.spanned
                           : kind === "disclosed"
                             ? Growth.disclosed
-                            : axis === "judged"
-                              ? Growth.judged
-                              : Growth.answered;
+                            : kind === "tallied"
+                              ? Growth.tallied
+                              : axis === "judged"
+                                ? Growth.judged
+                                : Growth.answered;
   const { failed } = await run(found, say);
   process.exitCode = red + failed === 0 ? 0 : 1;
 } else {

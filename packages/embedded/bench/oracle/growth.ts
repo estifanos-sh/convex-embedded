@@ -249,6 +249,16 @@ interface Scaled {
   readonly owner: string;
 }
 
+/** A deployment check's bound listed in `reds.json` (`Replay`'s bounded checks read it): a call
+ * plain Convex answers that Embedded refuses typed. Not a growth row. */
+interface Bounded {
+  readonly side: string;
+  readonly check: string;
+  readonly bound: string;
+  readonly owner: string;
+  readonly cause: string;
+}
+
 /** A scale race red listed in `reds.json` (`runner/scale.ts` reads it): not a growth row. */
 interface Harnessed {
   readonly side: string;
@@ -266,9 +276,14 @@ class Baseline {
   readonly #seen = new Set<Listed>();
 
   constructor(side: string) {
-    const rows: readonly (Listed | Classed | Replayed | Scaled | Harnessed)[] = reds;
+    const rows: readonly (Listed | Classed | Replayed | Scaled | Harnessed | Bounded)[] = reds;
     this.#listed = rows.flatMap((row) =>
-      "class" in row || "step" in row || "item" in row || "harness" in row || row.side !== side
+      "class" in row ||
+      "step" in row ||
+      "item" in row ||
+      "harness" in row ||
+      "check" in row ||
+      row.side !== side
         ? []
         : [row],
     );
@@ -1491,6 +1506,21 @@ export class Growth {
     return { pairs: 0, failed: 1 };
   }
 
+  /** docs/spec/sync/peers.yaml, Superseded: a claimed write derived from a nested mutation's read
+   * hands the component that read ({@link Replay.tallied}). */
+  static async tallied(
+    this: void,
+    _found: (red: Red) => void,
+    print: (line: string) => void,
+  ): Promise<{ pairs: number; failed: number }> {
+    const failure = await new Replay(SEED).tallied();
+    if (failure === undefined) return { pairs: 0, failed: 0 };
+    print(
+      `growth: RED deployment tallied: ${failure.check}: ${failure.message}; replay: sweep tallied`,
+    );
+    return { pairs: 0, failed: 1 };
+  }
+
   /** docs/spec/queries/pagination.yaml, Asked: an open whose `endCursor` ends past its
    * `numItems` answered every row to that cursor, as Convex answers it; and
    * docs/spec/runtime/limits/transactions.yaml, Query: a page read after its handler's own index
@@ -1765,6 +1795,8 @@ export class Growth {
       reds += disclosed.failed;
       const stamped = await Growth.stamped(print);
       reds += stamped.failed;
+      const tallied = await Growth.tallied(report, print);
+      reds += tallied.failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const units = await Growth.units(report);

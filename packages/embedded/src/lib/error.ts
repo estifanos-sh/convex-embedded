@@ -1,4 +1,4 @@
-import { ConvexError, type Value } from "convex/values";
+import { ConvexError, convexToJson, jsonToConvex, type Value } from "convex/values";
 
 import {
   ADMISSION_CODES,
@@ -45,6 +45,105 @@ import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 /** {@link Recorded} */
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** {@link Forged} */
+const CONVEX = Symbol.for("ConvexError");
+
+/** {@link Forged} */
+export function serialized(thrown: unknown): unknown {
+  if (typeof thrown !== "object" || thrown === null || !(CONVEX in thrown)) return thrown;
+  const held: unknown = Reflect.get(thrown, "data");
+  const json: unknown = Reflect.apply(convexToJson, undefined, [
+    held === undefined ? null : Reflect.get(thrown, "data"),
+  ]);
+  Object.assign(thrown, { data: JSON.stringify(json) });
+  Object.assign(thrown, { ConvexErrorSymbol: CONVEX });
+  return thrown;
+}
+
+/** {@link Forged} */
+export function extracted(
+  thrown: unknown,
+): { name: string; message: string; stack: string; frames?: unknown; data?: Value } | undefined {
+  if (!erroneous(thrown)) return undefined;
+  const got = (key: PropertyKey): { value: unknown } | undefined => {
+    try {
+      return { value: Reflect.get(thrown, key) };
+    } catch {
+      return undefined;
+    }
+  };
+  const text = (read: { value: unknown } | undefined, absent: string): string => {
+    if (read === undefined || read.value === undefined) return absent;
+    try {
+      return typeof read.value === "symbol" ? absent : String(read.value);
+    } catch {
+      return absent;
+    }
+  };
+  const name = text(got("name"), "Error");
+  const message = text(got("message"), "");
+  const stack = got("stack")?.value;
+  if (typeof stack !== "string") return undefined;
+  const frames = got("__frameData")?.value;
+  if (frames !== undefined && typeof frames !== "string") return undefined;
+  const read = { name, message, stack, ...(frames === undefined ? {} : { frames }) };
+  const symbol = got("ConvexErrorSymbol");
+  const key =
+    symbol === undefined
+      ? undefined
+      : typeof symbol.value === "symbol" ||
+          typeof symbol.value === "string" ||
+          typeof symbol.value === "number"
+        ? symbol.value
+        : String(symbol.value);
+  if (key === undefined || got(key)?.value !== true) return read;
+  const data = got("data")?.value;
+  if (typeof data !== "string") return undefined;
+  try {
+    return { ...read, data: jsonToConvex(JSON.parse(data)) };
+  } catch {
+    return undefined;
+  }
+}
+
+/** {@link Forged} */
+function erroneous(value: unknown): value is object {
+  if (!native(value)) return false;
+  for (let at = Reflect.getPrototypeOf(value); at !== null; at = Reflect.getPrototypeOf(at))
+    if (at === Error.prototype) return true;
+  return false;
+}
+
+/** {@link Forged} */
+export function thrownText(value: unknown): string {
+  for (const read of RECEIVERS)
+    try {
+      Reflect.apply(read, value, []);
+    } catch (error) {
+      const message = error instanceof TypeError ? error.message : "";
+      const at = message.indexOf(RECEIVER);
+      return at < 0 ? message : message.slice(at + RECEIVER.length);
+    }
+  return "";
+}
+
+/** {@link Forged} */
+const RECEIVER = "incompatible receiver ";
+
+/** {@link Forged} */
+const RECEIVERS = [
+  Reflect.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength")?.get,
+  Reflect.getOwnPropertyDescriptor(Map.prototype, "size")?.get,
+].filter((read) => read !== undefined);
+
+/** {@link Forged} */
+const IS_ERROR: unknown = Reflect.get(Error, "isError");
+
+/** {@link Forged} */
+export function native(value: unknown): value is Error {
+  return typeof IS_ERROR === "function" && Reflect.apply(IS_ERROR, Error, [value]) === true;
 }
 
 /** {@link Typed} */
@@ -149,7 +248,9 @@ export function vouched<E>(error: E): E {
 
 /** {@link Forged} */
 export function builtData(error: unknown): unknown {
-  return error instanceof ConvexError && Reflect.has(error, BUILT) ? error.data : undefined;
+  return native(error) && error instanceof ConvexError && Reflect.has(error, BUILT)
+    ? error.data
+    : undefined;
 }
 
 /** {@link Recorded} {@link Convex} */

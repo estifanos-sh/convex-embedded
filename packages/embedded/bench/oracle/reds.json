@@ -6578,5 +6578,40 @@
     "entropy": 39,
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "plant: a run's commit lands after the keys hand the session the root calls its run signed (docs/spec/sync/keys.yaml, Borne): after a refused marker write's reopen, supervise stepped the driver before the turn's keys handoff and spaces:create's push went with no carried root, so the space was filed rootless and its page refused"
+  },
+  {
+    "side": "replay",
+    "check": "ended handing hosted",
+    "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+    "cause": "a nested query's arguments cross beside its call's unforgeable token, so arguments within Convex's argument limit by less than the token's bytes are refused typed limitExceeded (docs/spec/sync/pages.yaml, Nested)",
+    "bound": "67 bytes within Convex's 16,777,216-byte argument limit"
+  },
+  {
+    "side": "replay",
+    "check": "ended handing open",
+    "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+    "cause": "a page's nested query's arguments cross beside its call's token, seed, chunk and transport, beside what its caller's metrics counted as it called, and a run again's beside the counts its first run's metrics answered, so arguments within Convex's argument limit by less than those bytes are refused typed limitExceeded (docs/spec/sync/pages.yaml, Nested)",
+    "bound": "532 bytes within Convex's 16,777,216-byte argument limit"
+  },
+  {
+    "side": "replay",
+    "check": "ended drawers replay",
+    "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+    "cause": "a framed nested call whose answer needs a second return runs again, and each call beneath it then crosses beside the readings its first run's metrics answered, so one whose rerun would carry a call beneath it past Convex's argument limit is refused typed limitExceeded before it starts (docs/spec/sync/pages.yaml, Nested)",
+    "bound": "a rerun whose nested call's arguments and readings pass Convex's 16,777,216-byte argument limit"
+  },
+  {
+    "side": "replay",
+    "check": "ended polled",
+    "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+    "cause": "a framed nested call answers the readings its metrics answered beside its chunk 0, so one whose readings pass Convex's return limit is refused typed limitExceeded, writing nothing (docs/spec/sync/pages.yaml, Nested)",
+    "bound": "about 1,860,000 unchanged readings, one number each, past Convex's 16,777,216-byte return limit"
+  },
+  {
+    "side": "replay",
+    "check": "ended weighs",
+    "owner": "audit (T-01a29208-74ac-72f1-adfb-35f6109292d6)",
+    "cause": "a framed nested call whose answer needs a second return reruns its query, and Convex charges the rerun's reads again, so one whose transaction has no room for a second run is refused typed limitExceeded before it (docs/spec/sync/pages.yaml, Nested)",
+    "bound": "a framed answer past one return whose first run spent more than half the room its transaction had"
   }
 ]

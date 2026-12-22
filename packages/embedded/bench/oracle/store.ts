@@ -693,6 +693,28 @@ class Txn {
     if (this.used.bytesRead > this.room("bytesRead")) throw new Error(Limit.text("bytesRead"));
   }
 
+  /** `body` as a nested query, whose `paginate` runs on a journal of its own that joins the
+   * caller's only where it returns, a second page refused as it joins: convex-backend merges a
+   * nested call's journal into its caller's only on success
+   * (`isolate/src/environment/udf/async_syscall.rs`), as the pinned convex-local-backend answers. */
+  async journaled<T>(body: () => Promise<T>): Promise<T> {
+    const paginated = this.paginated;
+    this.paginated = false;
+    let answered: T;
+    try {
+      answered = await body();
+    } catch (error) {
+      this.paginated = paginated;
+      throw error;
+    }
+    if (paginated && this.paginated)
+      throw new Error(
+        "This query function ran multiple paginated queries. Convex only supports a single paginated query in each query function.",
+      );
+    this.paginated ||= paginated;
+    return answered;
+  }
+
   /** One index range or point read, as Convex records an interval: past `indexRanges`, or the cap
    * of a nested call it runs in, the read fails with Convex's text, and so does every later one,
    * since the count never falls. A read of an interval the transaction read before, `key` (a range
@@ -981,6 +1003,8 @@ export interface Ctx {
   readonly load: (context: number) => void;
   /** {@link Txn.bound} */
   readonly bound: <T>(handed: Handed, body: () => Promise<T>) => Promise<T>;
+  /** {@link Txn.journaled} */
+  readonly journaled: <T>(body: () => Promise<T>) => Promise<T>;
   /** What the transaction spent so far. */
   readonly used: Used;
 }
@@ -1224,6 +1248,7 @@ export class Versions implements HostedIds {
       mark: () => txn.mark(),
       load: (context) => txn.load(context),
       bound: async (handed, body) => await txn.bound(handed, body),
+      journaled: async (body) => await txn.journaled(body),
       used: txn.used,
     };
   }

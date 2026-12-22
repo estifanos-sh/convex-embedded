@@ -1,4 +1,5 @@
 import { refuse } from "../clone";
+import { data } from "../../../lib/record";
 import type { Located } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 /** {@link Located} */
@@ -79,13 +80,4 @@ export class Builtins {
       `Method ${method} called on incompatible receiver ${Builtins.receiver(value)}`,
     );
   }
-}
-
-/** {@link Located} */
-function data(target: object, key: PropertyKey): unknown {
-  for (let at: object | null = target; at !== null; at = Reflect.getPrototypeOf(at)) {
-    const descriptor = Reflect.getOwnPropertyDescriptor(at, key);
-    if (descriptor !== undefined) return "value" in descriptor ? descriptor.value : undefined;
-  }
-  return undefined;
 }

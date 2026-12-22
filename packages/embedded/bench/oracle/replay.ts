@@ -75,7 +75,9 @@ import {
   typed,
   TASKS,
 } from "./app";
+import type { RoomClaim } from "../../src/component/room";
 import { Registry } from "./registry";
+import reds from "./reds.json";
 import type { Applies } from "./applies";
 import { type Ctx, type Doc, Versions } from "./store";
 import { Costs } from "./costs";
@@ -175,7 +177,11 @@ interface Sent {
     | "echo"
     | "restore"
     | "keep"
-    | "heavy";
+    | "heavy"
+    | "tally"
+    | "thenned"
+    | "told"
+    | "retally";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -193,6 +199,8 @@ interface Sent {
   readonly apply: (rows: Map<string, Row>) => void;
   /** Its answer is its shape's to judge: recorded, never failed on. */
   readonly asked?: true;
+  /** The foreign room records' cells it claims (`z`, sync/peers.yaml, Superseded). */
+  readonly claims?: readonly RoomClaim[];
 }
 
 interface LoggedSent {
@@ -228,6 +236,9 @@ interface Viewed {
   readonly rowId: string;
   readonly writer: string;
 }
+
+/** The claimed calls of `tallied`'s check. */
+type Claimed = "tally" | "thenned" | "told" | "retally" | "recount";
 
 class Stop {
   constructor(readonly failure: Failure) {}
@@ -317,6 +328,7 @@ export class Replay {
       [App.PARENTS, App.PARENTS_NUMBER],
       [App.ROOMS, App.ROOMS_NUMBER],
       [App.SEATS, App.SEATS_NUMBER],
+      [App.TALLIES, App.TALLIES_NUMBER],
     ]),
     this.#app.indexes,
   );
@@ -2044,12 +2056,259 @@ export class Replay {
         [Transport.READ]: { kind: "open" },
         [Transport.ARGS]: args,
       });
-      if (!valueText(valueField(caught, "refused") ?? "").includes("multiple paginated queries"))
+      if (valueField(caught, "refused") !== undefined)
         this.#red(
           "refused",
-          `caught's page after catching a nested query's throw past its read page answered ${JSON.stringify(caught, int64s).slice(0, 300)}, not multiple paginated queries`,
+          `caught's page after catching a nested query's throw past its read page answered ${JSON.stringify(caught, int64s).slice(0, 300)}, refused where Convex drops a throwing call's journal`,
         );
     });
+  }
+
+  /** docs/spec/sync/peers.yaml, Superseded: `tally`, claiming a foreign room record's `n` it
+   * writes one past what its nested `tallied` read, and `thenned`, claiming the `then` it writes
+   * one past what it read, hand the component those reads, so neither claim reads as blind;
+   * `told`, overwriting `then` without reading it, hands none, though a promise resolving its rows
+   * probes their `then`; `retally`, claiming the `n` it writes past the throw of the nested call
+   * that read it and threw on it, an `Error`, a `ConvexError` or a string, hands the component
+   * that read and catches what plain Convex's caller catches; and each hands every read past
+   * {@link LIMITS.arrayItems} cells. */
+  async tallied(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          const room = await this.#store.write(
+            async (ctx) => await ctx.app.insert(App.ROOMS, { kind: "shared" }),
+          );
+          const id = await this.#store.write(
+            async (ctx) => await ctx.app.insert(App.TALLIES, { room, n: 1, then: 1 }),
+          );
+          const probes = LIMITS.arrayItems + 1;
+          const checks: [Claimed, Record<string, Value>, string, boolean][] = [
+            ["tally", { id }, "n", true],
+            ["tally", { id, probes }, "n", true],
+            ["tally", { id, lazy: "getter" }, "n", true],
+            ["tally", { id, lazy: "symbol" }, "n", false],
+            ["tally", { id, lazy: "sliced" }, "n", false],
+            ["recount", { id }, "n", true],
+            ["recount", { id, thrown: true }, "n", true],
+            ["recount", { id, lazy: "getter" }, "n", true],
+            ["recount", { id, lazy: "symbol" }, "n", false],
+            ["recount", { id, lazy: "sliced" }, "n", false],
+            ["recount", { id, none: true }, "n", true],
+            ["recount", { id, brim: LIMITS.functionResultBytes }, "n", true],
+            [
+              "recount",
+              { id, brim: LIMITS.functionResultBytes - 2, heavy: await this.#heavy() },
+              "n",
+              true,
+            ],
+            [
+              "recount",
+              {
+                id,
+                brim: LIMITS.functionResultBytes - 2,
+                padding: LIMITS.functionArgumentBytes - 4000,
+                polls: 1000,
+              },
+              "n",
+              true,
+            ],
+            ["thenned", { id }, "then", true],
+            ["told", { id }, "then", false],
+          ];
+          for (const [thrown, probed] of [
+            ["error", undefined],
+            ["convex", undefined],
+            ["string", undefined],
+            ["convex", probes],
+          ] as const) {
+            const expect = valueText(
+              Registry.value(await this.#registry.mutation(`${App.PLAIN}:retally`, { thrown })),
+            );
+            checks.push([
+              "retally",
+              { id, thrown, expect, ...(probed === undefined ? {} : { probes: probed }) },
+              "n",
+              true,
+            ]);
+          }
+          // V8's `NoSideEffectsToString` (src/objects/objects.cc): an array's own `toString` is no
+          // `Object.prototype.toString`, so `[object Array]`; an accessor `constructor` is no data
+          // property, unread, so `[object Object]`.
+          // A `Date`'s and a `RegExp`'s own `toString` likewise, so their `class_name`. A proxy V8
+          // spells by its target, its traps convex-js's `serializeConvexErrorData` calls: its one
+          // `in` test, and for a tagged one its data read twice and its data and symbol set. A
+          // tagged object whose data getter throws throws that; an untagged `Error`'s data is
+          // dropped; an `Error` of no prototype is no `Error` to convex-backend; an empty tag
+          // spells empty. Each as the pinned convex-local-backend answers.
+          for (const [thrown, spelling] of [
+            ["array", "[object Array]"],
+            ["getter", "[object Object]"],
+            ["date", "[object Date]"],
+            ["regexp", "[object RegExp]"],
+            ["proxy", "[object trapped has]"],
+            [
+              "tagged",
+              "[object trapped has,get,get,set,getOwnPropertyDescriptor,defineProperty,set,getOwnPropertyDescriptor,defineProperty]",
+            ],
+            ["unread", "Error: getter"],
+            ["untagged", "Error: m"],
+            ["protoless", "m"],
+            ["blank", "[object ]"],
+            ["read", "TypeError: Cannot set property data of #<Object> which has only a getter"],
+            ["keyless", "Error: m"],
+          ] as const)
+            checks.push([
+              "retally",
+              { id, thrown, expect: `Error Uncaught ${spelling}` },
+              "n",
+              true,
+            ]);
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          for (const thrown of ["error", "convex", "string"] as const) {
+            const expect = valueText(
+              Registry.value(await this.#registry.query(`${App.PLAIN}:spelt`, { thrown })),
+            );
+            const hosted = valueText(
+              Registry.value(await this.#registry.query("notes:spelt", { thrown })),
+            );
+            const paged = valueText(
+              valueField(
+                await this.#landed(`${Transport.READS}/notes:spelt`, {
+                  [Transport.READ]: { kind: "open" },
+                  [Transport.ARGS]: { thrown },
+                }),
+                "result",
+              ),
+            );
+            if (hosted !== expect || paged !== expect)
+              this.#fail(
+                "refused",
+                `spelt caught ${hosted} hosted and ${paged} in a page of its nested ${thrown} throw, where plain Convex catches ${expect}`,
+              );
+          }
+          for (const [kind, args, cell, reads] of checks) {
+            const read = await this.#claimed(kind, args, id, room, cell);
+            const named = [
+              `${App.TALLIES}\u0000${id}\u0000${cell}`,
+              `${App.TALLIES}\u0000${id}\u0000`,
+            ];
+            const said = `${kind} ${JSON.stringify(args).slice(0, 200)}`;
+            if (read === undefined)
+              this.#fail("threw", `${said}'s run answered the component no room naming its claim`);
+            else if (read.some((each) => named.includes(each)) !== reads)
+              this.#fail(
+                "refused",
+                `${said}'s claimed write of ${id}'s ${cell}, ${reads ? "derived from a read of it" : "written blind"}, answered the component a read of ${JSON.stringify(read.slice(0, 8))}`,
+              );
+          }
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
+  /** `count` rows of `notes`, each with a 900 KiB label of `fill`. */
+  async #heavy(count = 10, fill = "x"): Promise<string[]> {
+    const ids: string[] = [];
+    for (let at = 0; at < count; at += 1) {
+      const key = this.#key();
+      await this.#registry.mutation("notes:insert", { key });
+      const heavy = this.#store
+        .docs(this.#store.scoped(App.TABLE))
+        .find((doc) => doc.key === key)?._id;
+      if (typeof heavy !== "string")
+        throw new EmbeddedInvariantError("oracle: the insert left no row");
+      await this.#registry.mutation("notes:label", { id: heavy, label: fill.repeat(900 * 1024) });
+      ids.push(heavy);
+    }
+    await this.#registry.mutation(App.PUSH, {
+      request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+    });
+    return ids;
+  }
+
+  /** docs/spec/sync/pages.yaml, Nested: `check`'s call answered as plain Convex's does, or refused
+   * typed at a bound `reds.json` lists for it (side `replay`). */
+  #bounded(check: string, answered: unknown, said: string): void {
+    const rows: readonly object[] = reds;
+    const listed = rows.some(
+      (row) => Reflect.get(row, "side") === "replay" && Reflect.get(row, "check") === check,
+    );
+    if (answered === "answered") {
+      if (listed)
+        this.#red(
+          "refused",
+          `${said} answered as plain Convex's: delete its row ${check} in bench/oracle/reds.json`,
+        );
+      return;
+    }
+    if (!listed || answered !== "limitExceeded")
+      this.#red(
+        "refused",
+        `${said} answered ${JSON.stringify(answered)}, where plain Convex answers`,
+      );
+  }
+
+  /** The read cells a push of `kind` claiming `cell` of tally `id` answers the component, or
+   * `undefined` where its answer names no room with a claim. */
+  async #claimed(
+    kind: Claimed,
+    args: Record<string, Value>,
+    id: string,
+    room: string,
+    cell: string,
+  ): Promise<string[] | undefined> {
+    const handed: unknown[] = [];
+    this.#registry.handing = (called, answered) => {
+      if (called === App.RUN) handed.push(answered);
+    };
+    this.#counter += 1;
+    try {
+      await this.#push([
+        {
+          ...this.#sent(kind, args, this.#counter, this.#key(), false, [], undefined, () => {}),
+          asked: true,
+          claims: [
+            {
+              writer: "e3".repeat(16),
+              counter: 1,
+              frame: { room, header: new ArrayBuffer(0), signature: new ArrayBuffer(0) },
+              cells: [{ table: App.TALLIES, rowId: id, cell }],
+            },
+          ],
+        },
+      ]);
+    } finally {
+      this.#registry.handing = undefined;
+    }
+    const rooms = handed.flatMap((args) => {
+      const found: Value[] = [];
+      const walk = (value: Value): void => {
+        if (valueField(value, "claims") !== undefined && valueField(value, "read") !== undefined)
+          found.push(value);
+        for (const each of Array.isArray(value)
+          ? value
+          : typeof value === "object" && value !== null && !(value instanceof ArrayBuffer)
+            ? Object.values(value)
+            : [])
+          walk(each);
+      };
+      walk(Registry.value(args));
+      return found;
+    });
+    if (rooms.length === 0) return undefined;
+    return rooms
+      .flatMap((each) => valueItems(valueField(each, "read") ?? []))
+      .flatMap((each) => (Array.isArray(each) ? each : [each]))
+      .map((each) =>
+        ["table", "id", "cell"].map((key) => valueText(valueField(each, key) ?? "")).join("\u0000"),
+      );
   }
 
   /** docs/spec/queries/pagination.yaml, Journal: a query no subscription runs carries no journal,
@@ -2197,10 +2456,16 @@ export class Replay {
           `widened's nested value of 8,193 items under v.any() answered ${JSON.stringify(widened, int64s).slice(0, 300)}, not limitExceeded`,
         );
       const siblings = await opened("siblings");
-      if (valueField(siblings, "refused") !== undefined)
+      if (valueField(siblings, "result") !== "answered")
         this.#red(
           "refused",
-          `siblings' nested query reading nothing within one index range beside one reading three answered ${JSON.stringify(siblings, int64s).slice(0, 300)}, refused`,
+          `siblings' nested query reading nothing under one index range answered ${JSON.stringify(siblings, int64s).slice(0, 300)}, where plain Convex answers it`,
+        );
+      const budgeted = Registry.value(await this.#registry.mutation("notes:budgeted", {}));
+      if (budgeted !== "answered")
+        this.#red(
+          "refused",
+          `budgeted's nested mutation reading nothing under one index range answered ${JSON.stringify(budgeted, int64s)}, where plain Convex answers it`,
         );
       const overran = await opened("overran");
       if (
@@ -2239,6 +2504,74 @@ export class Replay {
           "refused",
           `outlived, returning while its nested query still reads a row it does not return, answered ${JSON.stringify(unasked, int64s).slice(0, 300)} unasked and ${JSON.stringify(asked, int64s).slice(0, 300)} asked ${withheld}, not 1 withholding the row its run read unless asked its digest`,
         );
+      const brim = LIMITS.functionResultBytes - DocumentSize.value("");
+      for (const [size, expect, drawn] of [
+        [brim, "answered", undefined],
+        [brim, "answered", "own"],
+        [brim, "answered", "nested"],
+        [brim + 1, "limitExceeded", undefined],
+      ] as const) {
+        const args = { id, size, ...(drawn === undefined ? {} : { drawn }) };
+        const hosted = Registry.value(await this.#registry.query("notes:brims", args));
+        const brims = await this.#landed(`${Transport.READS}/notes:brims`, {
+          [Transport.READ]: { kind: "open" },
+          [Transport.ARGS]: args,
+        });
+        if (hosted !== expect || valueField(brims, "result") !== expect)
+          this.#red(
+            "refused",
+            `brims, catching a nested value of ${size === brim ? "exactly" : "one byte past"} Convex's return limit beside the row its run read${drawn === undefined ? "" : `, a Math.random draw of ${drawn === "own" ? "its own" : "its nested query's"} among it`}, answered ${JSON.stringify(hosted)} hosted and ${JSON.stringify(brims, int64s).slice(0, 300)} as an open, not ${expect} as plain Convex's`,
+          );
+      }
+      const zeroed = await opened("zeroed");
+      if (valueField(zeroed, "result") !== "limitExceeded")
+        this.#red(
+          "refused",
+          `zeroed, catching a nested value past Convex's return limit whose JSON text is within it, answered ${JSON.stringify(zeroed, int64s).slice(0, 300)}, not limitExceeded`,
+        );
+      const value = LIMITS.functionResultBytes - DocumentSize.value("");
+      const convex = LIMITS.functionArgumentBytes - DocumentSize.value([{ s: "", size: value }]);
+      for (const open of [false, true]) {
+        const path = open ? "open" : "hosted";
+        const handed = async (pad: number) =>
+          open
+            ? valueField(
+                await this.#landed(`${Transport.READS}/notes:handing`, {
+                  [Transport.READ]: { kind: "open" },
+                  [Transport.ARGS]: { pad, size: value },
+                }),
+                "result",
+              )
+            : Registry.value(await this.#registry.query("notes:handing", { pad, size: value }));
+        this.#bounded(
+          `ended handing ${path}`,
+          await handed(convex),
+          `handing, ${path}, catching a nested query of a value at Convex's return limit handed arguments at Convex's argument limit`,
+        );
+        const past = await handed(convex + 1);
+        if (past !== "limitExceeded")
+          this.#red(
+            "refused",
+            `handing, ${path}, catching a nested query handed arguments one byte past Convex's argument limit, answered ${JSON.stringify(past)}, not a typed limitExceeded`,
+          );
+        let [low, high] = [convex - 4096, convex];
+        if ((await handed(low)) !== "answered")
+          return this.#red(
+            "refused",
+            `handing, ${path}, refused arguments 4 KiB within Convex's argument limit`,
+          );
+        while (high - low > 1) {
+          const mid = Math.floor((low + high) / 2);
+          if ((await handed(mid)) === "answered") low = mid;
+          else high = mid;
+        }
+        const beyond = await handed(low + 1);
+        if (beyond !== "limitExceeded")
+          this.#red(
+            "refused",
+            `handing, ${path}, catching a nested query of a value whose answer needs more than one return, handed arguments one byte past the most it answers (${convex - low} bytes within Convex's argument limit), answered ${JSON.stringify(beyond)}, not a typed limitExceeded on every call`,
+          );
+      }
       const systemed = await opened("systemed");
       if (valueField(systemed, "result") !== true)
         this.#red(
@@ -2258,6 +2591,74 @@ export class Replay {
           "refused",
           `repeated's 20 copies of a 900 KiB row answered ${JSON.stringify(answer, int64s).slice(0, 300)}, not limitExceeded`,
         );
+      const ids = await this.#heavy();
+      const weighs = await this.#landed(`${Transport.READS}/notes:weighs`, {
+        [Transport.READ]: { kind: "open" },
+        [Transport.ARGS]: { ids, size: LIMITS.functionResultBytes - 2 },
+      });
+      this.#bounded(
+        "ended weighs",
+        valueField(weighs, "result"),
+        `weighs, catching a nested value at Convex's return limit whose run read ten 900 KiB rows, answered ${JSON.stringify(weighs, int64s).slice(0, 300)}`,
+      );
+      const escaped = await this.#landed(`${Transport.READS}/notes:weighs`, {
+        [Transport.READ]: { kind: "open" },
+        [Transport.ARGS]: { ids: await this.#heavy(4, "\u0001"), size: 1 },
+      });
+      if (valueField(escaped, "result") !== "answered")
+        this.#red(
+          "refused",
+          `weighs, catching a one-character nested value whose run read four 900 KiB rows its JSON spells six times larger, answered ${JSON.stringify(escaped, int64s).slice(0, 300)}, not as plain Convex's`,
+        );
+      for (const given of [
+        {},
+        { read: 1 },
+        { read: 2 },
+        ...["used", "left", "queries"].flatMap((metered) => [
+          { metered },
+          { metered, read: 2 },
+          { metered, other: ids[0] },
+        ]),
+      ]) {
+        const drawers = await this.#landed(`${Transport.READS}/notes:drawers`, {
+          [Transport.READ]: { kind: "open" },
+          [Transport.ARGS]: { id, size: LIMITS.functionResultBytes - 200, ...given },
+        });
+        if (valueField(drawers, "result") !== "answered")
+          this.#red(
+            "refused",
+            `drawers ${JSON.stringify(given)}, catching a nested value of two chunks with a Math.random getter, answered ${JSON.stringify(drawers, int64s).slice(0, 300)}, not as plain Convex's`,
+          );
+      }
+      for (const [check, polls, padded] of [
+        ["ended drawers spent", 15, LIMITS.functionArgumentBytes - 2000],
+        ["ended drawers replay", 1000, LIMITS.functionArgumentBytes - 4000],
+      ] as const) {
+        const drawers = await this.#landed(`${Transport.READS}/notes:drawers`, {
+          [Transport.READ]: { kind: "open" },
+          [Transport.ARGS]: {
+            id,
+            size: LIMITS.functionResultBytes - 200,
+            metered: "queries",
+            padded,
+            polls,
+          },
+        });
+        this.#bounded(
+          check,
+          valueField(drawers, "result"),
+          `drawers, catching a nested value of two chunks whose nested spent, handed arguments ${LIMITS.functionArgumentBytes - padded} bytes within Convex's argument limit, read its metrics ${polls} times more`,
+        );
+      }
+      const polled = await this.#landed(`${Transport.READS}/notes:polled`, {
+        [Transport.READ]: { kind: "open" },
+        [Transport.ARGS]: { times: 1_900_000 },
+      });
+      this.#bounded(
+        "ended polled",
+        valueField(polled, "result"),
+        "polled, catching a nested query that read its metrics 1,900,000 times",
+      );
     });
   }
 
@@ -2982,6 +3383,7 @@ export class Replay {
             }
           : {}),
         ...(record.logged === undefined ? {} : { w: Paged.encode([...record.logged]) }),
+        ...(record.claims === undefined ? {} : { z: record.claims }),
         ...this.#read(record),
       },
     };

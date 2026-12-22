@@ -85,6 +85,7 @@ import { Transport } from "../../src/server/transport";
 import { Transports } from "../../src/server/transports";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { LIMITS } from "../../src/lib/limits";
+import { record } from "../../src/lib/record";
 import type { Kind } from "../../src/sequence/schema";
 import type { Registry } from "./registry";
 
@@ -232,6 +233,12 @@ const schema = defineEmbeddedSchema({
   }),
   /** docs/spec/sync/keys.yaml, Borne: a membership of a room, naming its member. */
   seats: replicatedTable({ room: v.id("rooms"), user: e.readers("room") }),
+  /** docs/spec/sync/peers.yaml, Superseded: a plain count in a room's audience. */
+  tallies: replicatedTable({
+    room: e.audience(v.id("rooms")),
+    n: v.number(),
+    then: v.optional(v.number()),
+  }),
 });
 
 const MODULE = "notes";
@@ -255,6 +262,20 @@ const NAMES = [
   "overran",
   "metered",
   "outlived",
+  "brimmed",
+  "draw",
+  "brims",
+  "zeros",
+  "zeroed",
+  "taken",
+  "handing",
+  "weighed",
+  "weighs",
+  "spent",
+  "polling",
+  "polled",
+  "drawer",
+  "drawers",
   "systemed",
   "retried",
   "thrown",
@@ -262,6 +283,8 @@ const NAMES = [
   "repeated",
   "skimmed",
   "branched",
+  "idle",
+  "budgeted",
   "count",
   "echoed",
   "omitted",
@@ -318,8 +341,23 @@ const NAMES = [
   "restore",
   "keep",
   "seat",
+  "tallied",
+  "tally",
+  "thenned",
+  "told",
+  "untallied",
+  "retally",
+  "counted",
+  "noted",
+  "recount",
+  "unspelt",
+  "spelt",
 ] as const;
 const QUERIES: ReadonlySet<string> = new Set([
+  "counted",
+  "noted",
+  "unspelt",
+  "spelt",
   "listed",
   "padded",
   "wrapped",
@@ -339,6 +377,20 @@ const QUERIES: ReadonlySet<string> = new Set([
   "overran",
   "metered",
   "outlived",
+  "brimmed",
+  "draw",
+  "brims",
+  "zeros",
+  "zeroed",
+  "taken",
+  "handing",
+  "weighed",
+  "weighs",
+  "spent",
+  "polling",
+  "polled",
+  "drawer",
+  "drawers",
   "systemed",
   "retried",
   "thrown",
@@ -364,18 +416,228 @@ const plainEchoed = makeFunctionReference<"query", Record<string, unknown>, unkn
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const padded = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:padded");
 const bulky = makeFunctionReference<"query", Record<string, Value>, { pad: string }>("notes:bulky");
+const brimmed = makeFunctionReference<"query", Record<string, Value>, string>("notes:brimmed");
+const zeros = makeFunctionReference<"query", Record<string, never>, unknown>("notes:zeros");
+const taken = makeFunctionReference<"query", { s: string; size?: number }, unknown>("notes:taken");
+const draw = makeFunctionReference<"query", Record<string, never>, string>("notes:draw");
+const weighed = makeFunctionReference<"query", Record<string, Value>, string>("notes:weighed");
+const drawer = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:drawer");
+const spent = makeFunctionReference<"query", Record<string, Value>, number>("notes:spent");
+const polling = makeFunctionReference<"query", Record<string, Value>, number>("notes:polling");
 const shadowed = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:shadowed");
 const deep = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:deep");
 const fallen = makeFunctionReference<"query", Record<string, never>, null>("notes:fallen");
 const wide = makeFunctionReference<"query", Record<string, never>, unknown>("notes:wide");
 const nothing = makeFunctionReference<"query", Record<string, never>, number>("notes:nothing");
 const several = makeFunctionReference<"query", Record<string, never>, number>("notes:several");
+const idle = makeFunctionReference<"mutation", Record<string, never>, number>("notes:idle");
 const thrown = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:thrown");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
 const write = makeFunctionReference<"mutation", { key: string; field: string; value: Value }, null>(
   "notes:write",
 );
 const forged = makeFunctionReference<"mutation", Record<string, never>, null>("notes:forge");
+const tallied = makeFunctionReference<
+  "mutation",
+  { id: string; probes?: number; lazy?: Lazy },
+  unknown
+>("notes:tallied");
+const counted = makeFunctionReference<
+  "query",
+  { id: string; thrown?: boolean; lazy?: Lazy; brim?: number; heavy?: string[] },
+  unknown
+>("notes:counted");
+const noted = makeFunctionReference<"query", { id: string }, null>("notes:noted");
+
+/** docs/spec/sync/peers.yaml, Superseded: how a nested call hands back the count it read: a
+ * getter Convex's serialization runs, one under a symbol key it skips, or an `ArrayBuffer` whose
+ * own `slice` it never calls. */
+type Lazy = "getter" | "symbol" | "sliced";
+const lazyValidator = v.optional(
+  v.union(v.literal("getter"), v.literal("symbol"), v.literal("sliced")),
+);
+
+/** docs/spec/sync/pages.yaml, Nested: whose `Math.random` draw `brimmed` returns. */
+const drawnValidator = v.union(v.literal("own"), v.literal("nested"));
+/** docs/spec/sync/pages.yaml, Nested: a metric's count `spent` and `drawer` observe. */
+const observedValidator = v.union(v.literal("used"), v.literal("left"), v.literal("queries"));
+
+/** docs/spec/sync/pages.yaml, Nested: what a transaction's metrics count of an observation. */
+class Observed {
+  static of(
+    this: void,
+    metrics: {
+      documentsRead: { used: number; remaining: number };
+      databaseQueries: { used: number };
+    },
+    observed: "used" | "left" | "queries",
+  ): number {
+    return observed === "used"
+      ? metrics.documentsRead.used
+      : observed === "left"
+        ? metrics.documentsRead.remaining
+        : metrics.databaseQueries.used;
+  }
+}
+
+/** docs/spec/sync/peers.yaml, Superseded */
+function handedCount(lazy: Lazy | undefined, read: () => number): unknown {
+  if (lazy === undefined) return read();
+  if (lazy === "getter")
+    return {
+      get n(): number {
+        return read();
+      },
+    };
+  if (lazy === "symbol")
+    return {
+      get [Symbol.for("n")](): number {
+        return read();
+      },
+    };
+  const bytes = new ArrayBuffer(1);
+  Object.defineProperty(bytes, "slice", { value: () => new ArrayBuffer(read() + 1) });
+  return bytes;
+}
+
+/** docs/spec/sync/peers.yaml, Superseded: the count a nested call handed back, or 7 where its
+ * value carries none Convex serializes. */
+function handedOne(got: unknown): number {
+  if (typeof got === "number") return got + 1;
+  const n: unknown = typeof got === "object" && got !== null ? Reflect.get(got, "n") : undefined;
+  return typeof n === "number" ? n + 1 : 7;
+}
+const untallied = makeFunctionReference<
+  "mutation",
+  { id: string; thrown: Thrown; probes?: number },
+  null
+>("notes:untallied");
+const plainUnspelt = makeFunctionReference<"query", { thrown: Thrown }, null>("plain:unspelt");
+const unspelt = makeFunctionReference<"query", { thrown: Thrown }, null>("notes:unspelt");
+const plainUntallied = makeFunctionReference<"mutation", { thrown: Thrown }, null>(
+  "plain:untallied",
+);
+const thrownValidator = v.union(
+  v.literal("error"),
+  v.literal("convex"),
+  v.literal("string"),
+  v.literal("array"),
+  v.literal("getter"),
+  v.literal("date"),
+  v.literal("regexp"),
+  v.literal("proxy"),
+  v.literal("tagged"),
+  v.literal("unread"),
+  v.literal("untagged"),
+  v.literal("protoless"),
+  v.literal("blank"),
+  v.literal("read"),
+  v.literal("keyless"),
+);
+type Thrown =
+  | "error"
+  | "convex"
+  | "string"
+  | "array"
+  | "getter"
+  | "date"
+  | "regexp"
+  | "proxy"
+  | "tagged"
+  | "unread"
+  | "untagged"
+  | "protoless"
+  | "blank"
+  | "read"
+  | "keyless";
+/** docs/spec/errors/codes.yaml, Forged: a proxy over `target` each of whose traps names itself in
+ * its target's tag, which V8 spells it by: `[object trapped has,get,...]`. Its `getPrototypeOf`
+ * throws. */
+const trapped = (target: object): object =>
+  new Proxy(
+    target,
+    new Proxy(
+      {},
+      {
+        get:
+          (_handler, trap) =>
+          (...args: unknown[]): unknown => {
+            const held: unknown = Reflect.getOwnPropertyDescriptor(
+              target,
+              Symbol.toStringTag,
+            )?.value;
+            Object.defineProperties(target, {
+              constructor: { value: 0, configurable: true },
+              [Symbol.toStringTag]: {
+                value: `${typeof held === "string" ? `${held},` : "trapped "}${String(trap)}`,
+                configurable: true,
+              },
+            });
+            if (trap === "getPrototypeOf") throw new Error("trap");
+            const reflected: unknown = Reflect.get(Reflect, trap);
+            return typeof reflected === "function"
+              ? Reflect.apply(reflected, Reflect, args)
+              : undefined;
+          },
+      },
+    ),
+  );
+/** docs/spec/errors/codes.yaml, Forged: the throw `untallied` makes, plain Convex's and Embedded's
+ * alike. */
+const throwing = (thrown: Thrown): Promise<never> => {
+  const getter: unknown = Object.create({
+    get constructor(): never {
+      throw new Error("secondary");
+    },
+  });
+  return Promise.reject(
+    thrown === "error"
+      ? new Error("untallied over")
+      : thrown === "convex"
+        ? new ConvexError({ over: "untallied" })
+        : thrown === "array"
+          ? []
+          : thrown === "getter"
+            ? getter
+            : thrown === "date"
+              ? new Date(0)
+              : thrown === "regexp"
+                ? /abc/
+                : thrown === "proxy"
+                  ? trapped({})
+                  : thrown === "tagged"
+                    ? trapped({ [Symbol.for("ConvexError")]: true, data: { over: "tagged" } })
+                    : thrown === "unread"
+                      ? {
+                          [Symbol.for("ConvexError")]: true,
+                          get data(): never {
+                            throw new Error("getter");
+                          },
+                        }
+                      : thrown === "untagged"
+                        ? Object.assign(new Error("m"), { data: { over: "untagged" } })
+                        : thrown === "protoless"
+                          ? Object.setPrototypeOf(new Error("m"), null)
+                          : thrown === "blank"
+                            ? { toString: 0, [Symbol.toStringTag]: "" }
+                            : thrown === "keyless"
+                              ? Object.assign(new Error("m"), {
+                                  ConvexErrorSymbol: {
+                                    toString(): never {
+                                      throw new Error("key");
+                                    },
+                                  },
+                                })
+                              : "untallied over",
+  );
+};
+/** What a caller caught of a nested call's throw, spelled whole. */
+const spelled = (caught: unknown): string =>
+  caught instanceof ConvexError
+    ? `ConvexError ${caught.message} ${JSON.stringify(caught.data)}`
+    : caught instanceof Error
+      ? `${caught.name} ${caught.message}`
+      : `${typeof caught} ${String(caught)}`;
 const labelled = makeFunctionReference<"mutation", { id: string; label: string }, null>(
   "notes:label",
 );
@@ -464,7 +726,8 @@ export const column = (field: string): Column => {
 };
 
 /** Plain Convex's `echoed` and `echo`, declaring no arguments as `notes:echoed` and `notes:echo`
- * do, and its `omitted`, `carried` and `paged` as the `notes` ones of those names. */
+ * do, its `omitted`, `carried` and `paged` as the `notes` ones of those names, and `retally`,
+ * what a caller catches of its nested `untallied`'s throw. */
 const plain = {
   echoed: queryGeneric({
     handler: async (_ctx, args: Record<string, unknown>) => await Promise.resolve(args),
@@ -486,6 +749,34 @@ const plain = {
   }),
   echo: mutationGeneric({
     handler: async (_ctx, args: Record<string, unknown>) => await Promise.resolve(args),
+  }),
+  untallied: mutationGeneric({
+    args: { thrown: thrownValidator },
+    handler: async (_ctx, { thrown }) => await throwing(thrown),
+  }),
+  unspelt: queryGeneric({
+    args: { thrown: thrownValidator },
+    handler: async (_ctx, { thrown }) => await throwing(thrown),
+  }),
+  spelt: queryGeneric({
+    args: { thrown: thrownValidator },
+    handler: async (ctx, { thrown }) =>
+      spelled(
+        await ctx.runQuery(plainUnspelt, { thrown }).then(
+          () => undefined,
+          (error: unknown) => error,
+        ),
+      ),
+  }),
+  retally: mutationGeneric({
+    args: { thrown: thrownValidator },
+    handler: async (ctx, { thrown }) =>
+      spelled(
+        await ctx.runMutation(plainUntallied, { thrown }).then(
+          () => undefined,
+          (error: unknown) => error,
+        ),
+      ),
   }),
 };
 
@@ -605,16 +896,34 @@ const notes = {
       return found;
     },
   }),
-  /** docs/spec/mutations/nested.yaml, Serial: `nothing` under one index range beside `several`. */
+  /** docs/spec/runtime/meta.yaml, Nested: `nothing` under one index range, which its module's
+   * context reads never spend, beside `several`. */
   siblings: replicated.query({
     args: {},
     handler: async (ctx) => {
-      const [none, some] = await Promise.all([
-        ctx.runQuery(nothing, {}, { transactionLimits: { databaseQueries: 1 } }),
+      const [none] = await Promise.all([
+        ctx.runQuery(nothing, {}, { transactionLimits: { databaseQueries: 1 } }).then(
+          () => "answered",
+          (error: unknown) =>
+            error instanceof ConvexError ? String(record(error.data)?.refusal) : "untyped",
+        ),
         ctx.runQuery(several, {}),
       ]);
-      return none + some;
+      return none;
     },
+  }),
+  /** docs/spec/runtime/meta.yaml, Nested: writes and reads nothing. */
+  idle: replicated.mutation({ args: {}, handler: async () => await Promise.resolve(0) }),
+  /** docs/spec/runtime/meta.yaml, Nested: `idle` under one index range, which its module's
+   * context reads never spend. */
+  budgeted: replicated.mutation({
+    args: {},
+    handler: async (ctx) =>
+      await ctx.runMutation(idle, {}, { transactionLimits: { databaseQueries: 1 } }).then(
+        () => "answered",
+        (error: unknown) =>
+          error instanceof ConvexError ? String(record(error.data)?.refusal) : "untyped",
+      ),
   }),
   /** docs/spec/runtime/meta.yaml, Nested: `several` under one index range. */
   overran: replicated.query({
@@ -641,6 +950,189 @@ const notes = {
       return 1;
     },
   }),
+  /** docs/spec/sync/pages.yaml, Nested: a `Math.random` draw. */
+  draw: replicated.query({
+    args: {},
+    handler: async () => await Promise.resolve(Math.random().toFixed(16)),
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: a row read, and `size` characters, a `Math.random` draw
+   * among them where `drawn`, its own or its nested `draw`'s. */
+  brimmed: replicated.query({
+    args: { id: v.id("notes"), size: v.number(), drawn: v.optional(drawnValidator) },
+    handler: async (ctx, { id, size, drawn }) => {
+      await ctx.db.get(id);
+      const drew =
+        drawn === "own"
+          ? Math.random().toFixed(16)
+          : drawn === "nested"
+            ? await ctx.runQuery(draw, {})
+            : "";
+      return `${drew}${"x".repeat(size - drew.length)}`;
+    },
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: what `brimmed` answers or refuses, caught. */
+  brims: replicated.query({
+    args: { id: v.id("notes"), size: v.number(), drawn: v.optional(drawnValidator) },
+    handler: async (ctx, args) =>
+      await ctx.runQuery(brimmed, args).then(
+        (got) => (got.length === args.size ? "answered" : `answered ${got.length}`),
+        (error: unknown) =>
+          error instanceof ConvexError ? String(record(error.data)?.refusal) : "untyped",
+      ),
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: 256 arrays of 8,192 zeros, past Convex's return limit
+   * though its JSON text is a quarter of it. */
+  zeros: replicated.query({
+    args: {},
+    handler: async () =>
+      await Promise.resolve(
+        Array.from({ length: 256 }, () => Array.from({ length: 8192 }, () => 0)),
+      ),
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: what `zeros` refuses, caught. */
+  zeroed: replicated.query({
+    args: {},
+    handler: async (ctx) =>
+      await ctx.runQuery(zeros, {}).then(
+        () => "answered",
+        (error: unknown) =>
+          error instanceof ConvexError ? String(record(error.data)?.refusal) : "untyped",
+      ),
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: each of `ids` read, and `size` characters. */
+  weighed: replicated.query({
+    args: { ids: v.array(v.id("notes")), size: v.number() },
+    handler: async (ctx, { ids, size }) => {
+      for (const id of ids) await ctx.db.get(id);
+      return "x".repeat(size);
+    },
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: what `weighed` answers or refuses, caught. */
+  weighs: replicated.query({
+    args: { ids: v.array(v.id("notes")), size: v.number() },
+    handler: async (ctx, args) =>
+      await ctx.runQuery(weighed, args).then(
+        () => "answered",
+        (error: unknown) =>
+          error instanceof ConvexError ? String(record(error.data)?.refusal) : "untyped",
+      ),
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: what its transaction's metrics count of `observed`, past a
+   * read of `other` where named and `polls` readings more, beside `pad`. */
+  spent: replicated.query({
+    args: {
+      observed: observedValidator,
+      other: v.optional(v.id("notes")),
+      pad: v.optional(v.string()),
+      polls: v.optional(v.number()),
+    },
+    handler: async (ctx, { observed, other, polls }) => {
+      if (other !== undefined) await ctx.db.get(other);
+      for (let at = 0; at < (polls ?? 0); at += 1) await ctx.meta.getTransactionMetrics();
+      return Observed.of(await ctx.meta.getTransactionMetrics(), observed);
+    },
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: `times` readings of its transaction's metrics. */
+  polling: replicated.query({
+    args: { times: v.number() },
+    handler: async (ctx, { times }) => {
+      for (let at = 0; at < times; at += 1) await ctx.meta.getTransactionMetrics();
+      return times;
+    },
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: what `polling` answers or refuses, caught. */
+  polled: replicated.query({
+    args: { times: v.number() },
+    handler: async (ctx, args) =>
+      await ctx.runQuery(polling, args).then(
+        () => "answered",
+        (error: unknown) =>
+          error instanceof ConvexError ? String(record(error.data)?.refusal) : "untyped",
+      ),
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: a row read, and `size` characters beside a getter drawing
+   * `Math.random`, and where `metered` what its transaction's metrics and its nested `spent`'s,
+   * past its read of `other`, count of it. */
+  drawer: replicated.query({
+    args: {
+      id: v.id("notes"),
+      size: v.number(),
+      metered: v.optional(observedValidator),
+      other: v.optional(v.id("notes")),
+      padded: v.optional(v.number()),
+      polls: v.optional(v.number()),
+    },
+    handler: async (ctx, { id, size, metered, other, padded, polls }) => {
+      await ctx.db.get(id);
+      const used =
+        metered === undefined
+          ? []
+          : [
+              Observed.of(await ctx.meta.getTransactionMetrics(), metered),
+              await ctx
+                .runQuery(spent, {
+                  observed: metered,
+                  ...(other === undefined ? {} : { other }),
+                  ...(padded === undefined ? {} : { pad: "x".repeat(padded) }),
+                  ...(polls === undefined ? {} : { polls }),
+                })
+                .catch(() => -1),
+            ];
+      return {
+        get drew() {
+          return Math.random().toFixed(16);
+        },
+        used,
+        pad: "x".repeat(size),
+      };
+    },
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: what `drawer` answers or refuses, caught, under `read`
+   * documents' `transactionLimits` where named. */
+  drawers: replicated.query({
+    args: {
+      id: v.id("notes"),
+      size: v.number(),
+      metered: v.optional(observedValidator),
+      other: v.optional(v.id("notes")),
+      padded: v.optional(v.number()),
+      polls: v.optional(v.number()),
+      read: v.optional(v.number()),
+    },
+    handler: async (ctx, { read, ...args }) =>
+      await ctx
+        .runQuery(
+          drawer,
+          args,
+          read === undefined ? undefined : { transactionLimits: { documentsRead: read } },
+        )
+        .then(
+          () => "answered",
+          (error: unknown) =>
+            error instanceof ConvexError
+              ? String(record(error.data)?.refusal ?? record(error.data)?.code)
+              : "untyped",
+        ),
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: its argument's length, or `size` characters. */
+  taken: replicated.query({
+    args: { s: v.string(), size: v.optional(v.number()) },
+    handler: async (_ctx, { s, size }) =>
+      await Promise.resolve(size === undefined ? s.length : "x".repeat(size)),
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: what `taken` answers or refuses of `pad` characters,
+   * caught. */
+  handing: replicated.query({
+    args: { pad: v.number(), size: v.optional(v.number()) },
+    handler: async (ctx, { pad, size }) =>
+      await ctx
+        .runQuery(taken, { s: "x".repeat(pad), ...(size === undefined ? {} : { size }) })
+        .then(
+          () => "answered",
+          (error: unknown) =>
+            error instanceof ConvexError ? String(record(error.data)?.refusal) : "untyped",
+        ),
+  }),
   /** docs/spec/mutations/nested.yaml, Serial: whether `several` had answered when a system read
    * started after it answered. */
   systemed: replicated.query({
@@ -664,7 +1156,8 @@ const notes = {
       throw new ConvexError("thrown after its page");
     },
   }),
-  /** docs/spec/queries/pagination.yaml, Single: `thrown` called and its throw caught, then a page. */
+  /** docs/spec/queries/pagination.yaml, Single: `thrown` called and its throw caught, then a page,
+   * which Convex runs since a throwing call's journal never joins its caller's. */
   caught: replicated.query({
     args: { paginationOpts: paginationOptsValidator },
     handler: async (ctx, args) => {
@@ -1208,6 +1701,171 @@ const notes = {
     args: { room: v.id("rooms"), user: v.string() },
     handler: async (ctx, { room, user }) => await ctx.db.insert("seats", { room, user }),
   }),
+  /** docs/spec/sync/peers.yaml, Superseded: a tally's count, read by the call `tally` nests, past
+   * `probes` of its absent fields. */
+  tallied: replicated.mutation({
+    args: { id: v.id("tallies"), probes: v.optional(v.number()), lazy: lazyValidator },
+    handler: async (ctx, { id, probes, lazy }) => {
+      const tally = await ctx.db.get("tallies", id);
+      for (let at = 0; at < (probes ?? 0); at += 1) Reflect.get(tally ?? {}, `p${at}`);
+      return handedCount(lazy, () => tally?.n ?? 0);
+    },
+  }),
+  /** docs/spec/sync/peers.yaml, Superseded: a tally's count written one past what `tallied` read. */
+  tally: replicated.mutation({
+    args: { id: v.id("tallies"), probes: v.optional(v.number()), lazy: lazyValidator },
+    handler: async (ctx, { id, probes, lazy }) => {
+      const got = await ctx.runMutation(tallied, {
+        id,
+        ...(probes === undefined ? {} : { probes }),
+        ...(lazy === undefined ? {} : { lazy }),
+      });
+      await ctx.db.patch("tallies", id, { n: handedOne(got) });
+      return null;
+    },
+  }),
+  /** docs/spec/sync/peers.yaml, Superseded: a tally's count, read by the call `retally` nests
+   * past `probes` of its absent fields, and thrown on. */
+  untallied: replicated.mutation({
+    args: { id: v.id("tallies"), thrown: thrownValidator, probes: v.optional(v.number()) },
+    handler: async (ctx, { id, thrown, probes }) => {
+      const tally = await ctx.db.get("tallies", id);
+      for (let at = 0; at < (probes ?? 0); at += 1) Reflect.get(tally ?? {}, `p${at}`);
+      if (thrown === "read")
+        return await Promise.reject({
+          [Symbol.for("ConvexError")]: true,
+          get data(): { n: number } {
+            return { n: tally?.n ?? 0 };
+          },
+        });
+      return (tally?.n ?? 0) > 0 ? throwing(thrown) : null;
+    },
+  }),
+  /** docs/spec/sync/peers.yaml, Superseded: a tally's count written past the throw of the call
+   * that read it, which `retally` catches as plain Convex's caller does (`expect`). */
+  retally: replicated.mutation({
+    args: {
+      id: v.id("tallies"),
+      thrown: thrownValidator,
+      probes: v.optional(v.number()),
+      expect: v.string(),
+    },
+    handler: async (ctx, { id, thrown, probes, expect }) => {
+      const caught = spelled(
+        await ctx
+          .runMutation(untallied, probes === undefined ? { id, thrown } : { id, thrown, probes })
+          .then(
+            () => undefined,
+            (error: unknown) => error,
+          ),
+      );
+      if (caught !== expect)
+        throw new ConvexError(`retally caught ${caught} where plain Convex catches ${expect}`);
+      await ctx.db.patch("tallies", id, { n: 7 });
+      return null;
+    },
+  }),
+  /** docs/spec/errors/codes.yaml, Forged: a throw, nested by `spelt`. */
+  unspelt: replicated.query({
+    args: { thrown: thrownValidator },
+    handler: async (_ctx, { thrown }) => await throwing(thrown),
+  }),
+  /** docs/spec/errors/codes.yaml, Forged: what a query catches of its nested `unspelt`'s throw,
+   * as plain Convex's `spelt` catches it. */
+  spelt: replicated.query({
+    args: { thrown: thrownValidator },
+    handler: async (ctx, { thrown }) =>
+      spelled(
+        await ctx.runQuery(unspelt, { thrown }).then(
+          () => undefined,
+          (error: unknown) => error,
+        ),
+      ),
+  }),
+  /** docs/spec/sync/peers.yaml, Superseded: a tally's count, read by the query `recount` nests,
+   * answered or thrown on. */
+  counted: replicated.query({
+    args: {
+      id: v.id("tallies"),
+      thrown: v.optional(v.boolean()),
+      lazy: lazyValidator,
+      brim: v.optional(v.number()),
+      heavy: v.optional(v.array(v.id("notes"))),
+      pad: v.optional(v.string()),
+      polls: v.optional(v.number()),
+    },
+    handler: async (ctx, { id, thrown, lazy, brim, heavy, polls }) => {
+      const tally = await ctx.db.get("tallies", id);
+      for (const row of heavy ?? []) await ctx.db.get(row);
+      for (let at = 0; at < (polls ?? 0); at += 1) await ctx.meta.getTransactionMetrics();
+      if (thrown === true && (tally?.n ?? 0) >= 0) throw new ConvexError("counted over");
+      if (brim !== undefined && (tally?.n ?? 0) >= 0) return "x".repeat(brim);
+      return handedCount(lazy, () => tally?.n ?? 0);
+    },
+  }),
+  /** docs/spec/sync/peers.yaml, Superseded: a tally's count read and nothing returned, as its
+   * `returns: v.null()` declares. */
+  noted: replicated.query({
+    args: { id: v.id("tallies") },
+    returns: v.null(),
+    handler: async (ctx, { id }) => {
+      Reflect.get((await ctx.db.get("tallies", id)) ?? {}, "n");
+    },
+  }),
+  /** docs/spec/sync/peers.yaml, Superseded: a tally's count written one past what the query it
+   * nests read, answered, thrown or refused past the return limit (`brim`), and caught. */
+  recount: replicated.mutation({
+    args: {
+      id: v.id("tallies"),
+      thrown: v.optional(v.boolean()),
+      lazy: lazyValidator,
+      none: v.optional(v.boolean()),
+      brim: v.optional(v.number()),
+      heavy: v.optional(v.array(v.id("notes"))),
+      padding: v.optional(v.number()),
+      polls: v.optional(v.number()),
+    },
+    handler: async (ctx, { id, thrown, lazy, none, brim, heavy, padding, polls }) => {
+      const got =
+        none === true
+          ? await ctx.runQuery(noted, { id })
+          : thrown === true || brim !== undefined
+            ? await ctx
+                .runQuery(counted, {
+                  id,
+                  ...(brim === undefined ? { thrown } : { brim }),
+                  ...(heavy === undefined ? {} : { heavy }),
+                  ...(padding === undefined ? {} : { pad: "x".repeat(padding) }),
+                  ...(polls === undefined ? {} : { polls }),
+                })
+                .catch(() => 0)
+            : await ctx.runQuery(counted, { id, ...(lazy === undefined ? {} : { lazy }) });
+      await ctx.db.patch("tallies", id, { n: handedOne(got) });
+      return null;
+    },
+  }),
+  /** docs/spec/sync/peers.yaml, Superseded: a tally's `then` written one past what it read. */
+  thenned: replicated.mutation({
+    args: { id: v.id("tallies") },
+    handler: async (ctx, { id }) => {
+      const tally = await ctx.db.get("tallies", id);
+      const then = tally !== null && "then" in tally ? (tally.then ?? 0) : 0;
+      await ctx.db.patch("tallies", id, { then: then + 1 });
+      return null;
+    },
+  }),
+  /** docs/spec/sync/peers.yaml, Superseded: a tally's `then` overwritten blind. */
+  told: replicated.mutation({
+    args: { id: v.id("tallies") },
+    handler: async (ctx, { id }) => {
+      const first = await ctx.db.query("tallies").first();
+      let iterated = 0;
+      for await (const tally of ctx.db.query("tallies")) if (tally._id === id) iterated += 1;
+      if ((await ctx.db.get("tallies", id)) !== null && first !== null && iterated === 1)
+        await ctx.db.patch("tallies", id, { then: 7 });
+      return null;
+    },
+  }),
   rank: replicated.mutation({
     args: { key: v.string(), n: v.number() },
     handler: async (ctx, { key, n }) => {
@@ -1391,6 +2049,9 @@ export class App {
   static readonly ROOMS_NUMBER = 10_104;
   static readonly SEATS = "seats";
   static readonly SEATS_NUMBER = 10_105;
+  /** The table of the `tally` shape, a plain count in a room's audience. */
+  static readonly TALLIES = "tallies";
+  static readonly TALLIES_NUMBER = 10_106;
   static readonly PUSH = "embedded:push";
   /** The module of plain Convex's controls of `notes:echoed` and `notes:echo`. */
   static readonly PLAIN = "plain";

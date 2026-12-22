@@ -13,7 +13,7 @@
  * due: the deployment's clock moves only at {@link Registry.elapse}.
  */
 import type { GenericDocument, UserIdentity } from "convex/server";
-import { convexToJson, jsonToConvex, type Value } from "convex/values";
+import { ConvexError, convexToJson, jsonToConvex, type Value } from "convex/values";
 
 import * as chunks from "../../src/component/chunks";
 import * as contracts from "../../src/component/contracts";
@@ -25,7 +25,13 @@ import * as replicas from "../../src/component/replicas";
 import * as rev from "../../src/component/rev";
 import * as rows from "../../src/component/rows";
 import * as steps from "../../src/component/steps";
-import { ApplicationError, EmbeddedInvariantError } from "../../src/lib/error";
+import {
+  ApplicationError,
+  EmbeddedInvariantError,
+  extracted,
+  serialized,
+  thrownText,
+} from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
 import { DocumentSize } from "../../src/lib/size";
@@ -141,6 +147,8 @@ export class Registry {
   /** Where set, each function call's arguments and result as Convex's JSON carries them, by
    * name: what crosses between functions (`large`). */
   crossings: Map<string, { calls: number; args: number; result: number }> | undefined;
+  /** Each mutation a run calls and what it answered, where a check reads them. */
+  handing: ((called: string, answered: unknown) => void) | undefined;
   /** What the last {@link mutation} spent. */
   used: Used | undefined;
   /** Every root operation committed since {@link costs} last took them, its application's calls
@@ -352,6 +360,8 @@ export class Registry {
         this.calls += 1;
         this.called.set(called, (this.called.get(called) ?? 0) + 1);
         const given = crossed(args ?? {});
+        const sized = DocumentSize.value([Registry.value(given)]);
+        if (sized > LIMITS.functionArgumentBytes) throw new Error(Limit.arguments(called, sized));
         const stale = options?.useStaleSnapshot === true;
         const limits = options?.transactionLimits;
         // docs/spec/runtime/meta.yaml, Stale
@@ -368,18 +378,26 @@ export class Registry {
         // limits apply to (convex-backend `run_udf`, `clone_for_snapshot_query`;
         // docs/spec/runtime/meta.yaml, Nested, Uncharged).
         const reading = ctx.used.documentsRead;
-        const answered = stale
-          ? await this.store.read(ctx.version, async (read) => {
-              const body = async (): Promise<unknown> => {
-                this.#start(read, called);
-                return crossed(await run(this.ctx(read, called, false, job), given));
-              };
-              return limits === undefined ? await body() : await read.bound(limits, body);
-            })
-          : limits === undefined
-            ? await nested()
-            : await ctx.bound(limits, nested);
-        this.#read(called, ctx.used.documentsRead - reading);
+        let answered: unknown;
+        try {
+          answered = stale
+            ? await this.store.read(ctx.version, async (read) => {
+                const body = async (): Promise<unknown> => {
+                  this.#start(read, called);
+                  return crossed(await run(this.ctx(read, called, false, job), given));
+                };
+                return limits === undefined ? await body() : await read.bound(limits, body);
+              })
+            : await ctx.journaled(async () =>
+                limits === undefined ? await nested() : await ctx.bound(limits, nested),
+              );
+        } catch (error) {
+          throw Registry.#failed(error);
+        } finally {
+          this.#read(called, ctx.used.documentsRead - reading);
+        }
+        const size = DocumentSize.value(Registry.value(answered));
+        if (size > LIMITS.functionResultBytes) throw new Error(Limit.result(called, size));
         this.#cross(
           options?.useStaleSnapshot === true ? `${called} (stale)` : called,
           given,
@@ -417,6 +435,7 @@ export class Registry {
         const writing = ctx.used.documentsWritten;
         try {
           const answered = limits === undefined ? await nested() : await ctx.bound(limits, nested);
+          this.handing?.(called, answered);
           const size = DocumentSize.value([Registry.value(answered)]);
           if (size > LIMITS.functionResultBytes) throw new Error(Limit.result(called, size));
           this.#cross(called, given, answered);
@@ -439,12 +458,44 @@ export class Registry {
           return answered;
         } catch (error) {
           restore();
-          throw error;
+          throw Registry.#failed(error);
         } finally {
           this.#read(called, ctx.used.documentsRead - reading);
         }
       },
     };
+  }
+
+  /** A nested query's or mutation's throw as its caller catches it: convex-backend formats the thrown value
+   * (`format_uncaught_error`, or V8's message of a value no `Error` is) and convex-js rethrows a
+   * `ConvexError` of that message and its data, or an `Error` of it (`performAsyncSyscall`). */
+  static #failed(this: void, error: unknown): Error {
+    const { name, message, data } = Registry.#thrown(error);
+    const formatted =
+      name !== "" && message.startsWith(`Uncaught ${name}: `)
+        ? message
+        : `Uncaught${name === "" ? "" : ` ${name}`}${name !== "" && message !== "" ? ":" : ""}${message === "" ? "" : ` ${message}`}`;
+    if (data === undefined) return new ApplicationError(formatted);
+    const rethrown = new ConvexError(data);
+    rethrown.message = formatted;
+    return rethrown;
+  }
+
+  /** convex-js serializes a thrown `ConvexError`'s data (`serializeConvexErrorData`), its own throw
+   * thrown instead; convex-backend reads an `Error`'s name, message, stack and data
+   * (`extract_source_mapped_error`), and otherwise formats V8's message of the value
+   * (`format_traceback`). */
+  static #thrown(this: void, error: unknown): { name: string; message: string; data?: Value } {
+    let thrown: unknown;
+    try {
+      thrown = serialized(error);
+    } catch (inner) {
+      thrown = inner;
+    }
+    const read = extracted(thrown);
+    if (read === undefined) return { name: "", message: thrownText(thrown) };
+    const { name, message, data } = read;
+    return { name, message, ...(data === undefined ? {} : { data: Registry.value(data) }) };
   }
 
   #read(name: string, documents: number): void {
