@@ -2,8 +2,8 @@
 
 use super::{
     Account, Anchor, BTreeMap, BTreeSet, Digest, Draft, Entropy, Entry, Generation, KEY_ID, Key,
-    KeyringRecipient, KeyringWrap, Keys, Kind, Log, Member, Name, Op, Owed, Proposed, Public,
-    Recipient, Ringed, Value, Wrap, encoded, keyed, kind_byte, marked, ordinal, unvouched,
+    KeyringRecipient, Keys, Kind, Log, Member, Name, Op, Owed, Proposed, Public, Recipient, Ringed,
+    Value, keyed, kind_byte, marked, ordinal, unvouched,
 };
 
 impl Keys {
@@ -455,13 +455,13 @@ impl Keys {
             let wrap = seal::wrap(entropy, &root, &public, &staging.key)?;
             self.counted.wrapped += 1;
             if member == own {
-                staging.own = Some(KeyringWrap {
+                staging.own = Some(Self::keyring_wrap(
                     root,
-                    key: id,
-                    member: own,
-                    recipient: recipient.recipient,
-                    bytes: encoded(&wrap, Wrap::encode),
-                });
+                    id,
+                    own,
+                    recipient.recipient,
+                    &wrap,
+                ));
             }
             let row = Self::wrap_row(&id, Kind::Account, &member, &recipient.recipient, &wrap);
             let row = if marks.contains(&member) {
@@ -707,13 +707,13 @@ impl Keys {
             let wrap = seal::wrap(entropy, &root, public, &key)?;
             self.counted.wrapped += 1;
             if recipient.member.key == own {
-                own_wrap = Some(KeyringWrap {
+                own_wrap = Some(Self::keyring_wrap(
                     root,
-                    key: *key.id(),
-                    member: own,
-                    recipient: recipient.recipient,
-                    bytes: encoded(&wrap, Wrap::encode),
-                });
+                    *key.id(),
+                    own,
+                    recipient.recipient,
+                    &wrap,
+                ));
             }
             wraps.push(Self::wrap_row(
                 key.id(),

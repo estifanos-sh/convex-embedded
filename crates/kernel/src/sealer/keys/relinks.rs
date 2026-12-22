@@ -2,9 +2,8 @@
 
 use super::{
     Account, BTreeMap, BTreeSet, Code, Digest, Entropy, Entry, Generation, Grantee, Hex, Key,
-    KeyringEntry, KeyringRecipient, KeyringWrap, Keys, Kind, Log, Member, Name, Object, Op, Owed,
-    Recipient, Ringed, Rooted, STAGED, Successor, Value, Wrap, audience_name, encoded, kind_byte,
-    marked, text,
+    KeyringEntry, KeyringRecipient, Keys, Kind, Log, Member, Name, Object, Op, Owed, Recipient,
+    Ringed, Rooted, STAGED, Successor, Value, audience_name, kind_byte, marked, text,
 };
 
 /// docs/spec/sync/keys.yaml, Linked
@@ -350,13 +349,13 @@ impl Keys {
             let wrap = seal::wrap(entropy, &root, &public, &key)?;
             self.counted.wrapped += 1;
             if recipient.member.key == own {
-                own_wrap = Some(KeyringWrap {
+                own_wrap = Some(Self::keyring_wrap(
                     root,
-                    key: *key.id(),
-                    member: own,
-                    recipient: recipient.recipient,
-                    bytes: encoded(&wrap, Wrap::encode),
-                });
+                    *key.id(),
+                    own,
+                    recipient.recipient,
+                    &wrap,
+                ));
             }
             wraps.push((
                 recipient.member.key,

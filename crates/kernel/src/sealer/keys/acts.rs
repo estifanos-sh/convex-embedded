@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use binding::Failure;
 use seal::layout::{Entry, Kind, Member, Op, Public, Wrap};
 use seal::{Code, Device, Entropy, Fingerprint, Invitation, Key, Log, Recipient, Request};
-use storage::{KeyringRecipient, KeyringWrap};
+use storage::KeyringRecipient;
 use value::{Digest, Hex};
 
 use super::invites::{Join, Joins, Minted, Owe};
@@ -1180,13 +1180,7 @@ impl Keys {
             Self::wrap_row(key.id(), Kind::Device, &device, &recipient, &own),
             link_wrap,
         ];
-        let wrap = KeyringWrap {
-            root: *root,
-            key: *key.id(),
-            member: device,
-            recipient,
-            bytes: encoded(&own, Wrap::encode),
-        };
+        let wrap = Self::keyring_wrap(*root, *key.id(), device, recipient, &own);
         self.proposed(
             Ringed::Account(*root),
             (&entries, bytes),
@@ -1257,10 +1251,6 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Recovery
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one reset record: the recovery member's two entries, this device's four, and three wraps"
-    )]
     fn reset_account(
         &mut self,
         entropy: &mut Entropy,
@@ -1352,13 +1342,7 @@ impl Keys {
                 recipient: each.recipient,
             })
             .collect();
-        let wrap = KeyringWrap {
-            root: *root,
-            key: *key.id(),
-            member: device,
-            recipient,
-            bytes: encoded(&own, Wrap::encode),
-        };
+        let wrap = Self::keyring_wrap(*root, *key.id(), device, recipient, &own);
         self.proposed(
             Ringed::Account(*root),
             (&entries, bytes),

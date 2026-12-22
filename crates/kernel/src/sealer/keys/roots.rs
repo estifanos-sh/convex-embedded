@@ -72,6 +72,22 @@ impl Keys {
             .all(|unsent| self.borne.contains_key(&unsent.root))
     }
 
+    pub(super) fn keyring_wrap(
+        root: Digest,
+        key: [u8; KEY_ID],
+        member: [u8; 32],
+        recipient: [u8; 32],
+        wrap: &Wrap,
+    ) -> KeyringWrap {
+        KeyringWrap {
+            root,
+            key,
+            member,
+            recipient,
+            bytes: encoded(wrap, Wrap::encode),
+        }
+    }
+
     pub(super) fn wrap_row(
         id: &[u8; KEY_ID],
         kind: Kind,
@@ -259,13 +275,7 @@ impl Keys {
             })
             .collect();
         let stored = keyed(&bytes, Some((2, &recipients)));
-        let own = KeyringWrap {
-            root,
-            key: *key.id(),
-            member: device,
-            recipient,
-            bytes: encoded(&wrap, Wrap::encode),
-        };
+        let own = Self::keyring_wrap(root, *key.id(), device, recipient, &wrap);
         let wraps = vec![
             Self::wrap_row(key.id(), Kind::Device, &device, &recipient, &wrap),
             Self::wrap_row(

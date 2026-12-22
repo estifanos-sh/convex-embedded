@@ -509,14 +509,7 @@ impl Keys {
                 })
             })
             .collect();
-        let Some(name) = self.roots.get(&root) else {
-            return false;
-        };
-        let Some(audience) = self
-            .audiences
-            .get_mut(name)
-            .and_then(|audience| audience.chained(&root))
-        else {
+        let Some(audience) = self.audience(&root) else {
             return false;
         };
         let moved = audience.ring.recipients(id, page, done);
@@ -565,15 +558,7 @@ impl Keys {
                 .entry(root)
                 .or_insert(Wraps::Asked(Vec::new()));
             wraps.answer();
-            let wrap = (|| {
-                Some(KeyringWrap {
-                    root,
-                    key: fixed::<KEY_ID>(value.get("key")?.as_str()?)?,
-                    member: device,
-                    recipient: value.get("recipient").and_then(bytes_of)?.try_into().ok()?,
-                    bytes: value.get("bytes").and_then(bytes_of)?.to_vec(),
-                })
-            })();
+            let wrap = answered_wrap(root, device, value);
             if let Some(wrap) = wrap {
                 wraps.push(wrap);
             }
@@ -586,15 +571,7 @@ impl Keys {
         let Some(audience) = self.audience(&root) else {
             return false;
         };
-        let wrap = (|| {
-            Some(KeyringWrap {
-                root,
-                key: fixed::<KEY_ID>(value.get("key")?.as_str()?)?,
-                member: account,
-                recipient: value.get("recipient").and_then(bytes_of)?.try_into().ok()?,
-                bytes: value.get("bytes").and_then(bytes_of)?.to_vec(),
-            })
-        })();
+        let wrap = answered_wrap(root, account, value);
         let moved = wrap.is_some() && audience.wrap.held() != wrap.as_ref();
         if moved {
             audience.wrap = Wrapped::Answered(wrap);
@@ -784,4 +761,15 @@ impl Keys {
         self.keep(store)?;
         Ok(moved)
     }
+}
+
+/// docs/spec/sync/keys.yaml, Rooted
+fn answered_wrap(root: Digest, member: [u8; 32], value: &Value) -> Option<KeyringWrap> {
+    Some(KeyringWrap {
+        root,
+        key: fixed::<KEY_ID>(value.get("key")?.as_str()?)?,
+        member,
+        recipient: value.get("recipient").and_then(bytes_of)?.try_into().ok()?,
+        bytes: value.get("bytes").and_then(bytes_of)?.to_vec(),
+    })
 }
