@@ -3,7 +3,7 @@ import {
   paginationResultValidator,
   type DocumentByName,
 } from "convex/server";
-import { ConvexError, type GenericId, v } from "convex/values";
+import { ConvexError, type GenericId, type ObjectType, v } from "convex/values";
 
 import { replicated, type DataModel, type MutationCtx } from "./_embedded/blocks";
 import { edited, member } from "./lib/access";
@@ -44,6 +44,17 @@ type SpaceId = GenericId<"spaces">;
 // to `space` (Call).
 
 const kindValidator = { type: v.string(), props: sealedProps };
+
+/** Where a new block goes and what it is: under `parent` after `after`, each null at an end. */
+const madeValidator = {
+  space: v.id("spaces"),
+  page: v.id("pages"),
+  parent: v.union(v.string(), v.null()),
+  after: v.union(v.string(), v.null()),
+  key: v.string(),
+  ...kindValidator,
+};
+type Made = ObjectType<typeof madeValidator>;
 
 /** The blocks under a parent of a page (the top level when absent), in their order. */
 const LEVEL = "by_page_and_parent_and_order";
@@ -179,15 +190,29 @@ async function placed(
  */
 async function made(
   ctx: MutationCtx,
-  space: SpaceId,
-  page: PageId,
-  above: string | null,
-  before: string | null,
-): Promise<{ edited: Edited; parent: Block | undefined; order: string }> {
+  { space, page, parent: above, after: before, key, type, props }: Made,
+  content: () => Promise<Block["content"]>,
+): Promise<BlockId> {
   const edited = await live(ctx, space, page);
   const parent = await under(ctx, above, page);
   const after = await following(ctx, before, page, parent);
-  return { edited, parent, order: await placed(ctx, page, parent?._id, after) };
+  const order = await placed(ctx, page, parent?._id, after);
+  const rich = await content();
+  const id = await ctx.db.insert("blocks", {
+    space,
+    page,
+    ...(parent === undefined ? {} : { parent: parent._id }),
+    order,
+    key,
+    type,
+    props,
+    content: rich,
+    text: plainRich(rich)?.text ?? "",
+    seen: {},
+    ...edited,
+  });
+  await adopted(ctx, parent);
+  return id;
 }
 
 /** `parent` gains a child. */
@@ -435,34 +460,12 @@ export const convert = replicated.mutation({
  */
 export const insert = replicated.mutation({
   args: {
-    space: v.id("spaces"),
-    page: v.id("pages"),
-    parent: v.union(v.string(), v.null()),
-    after: v.union(v.string(), v.null()),
-    key: v.string(),
-    ...kindValidator,
+    ...madeValidator,
     text: sealedText,
   },
   returns: v.id("blocks"),
-  handler: async (ctx, { space, page, parent: above, after: before, key, type, props, text }) => {
-    const { edited, parent, order } = await made(ctx, space, page, above, before);
-    const content = await ctx.open([text], ([typed]) => ({ text: typed, marks: [] }));
-    const id = await ctx.db.insert("blocks", {
-      space,
-      page,
-      ...(parent === undefined ? {} : { parent: parent._id }),
-      order,
-      key,
-      type,
-      props,
-      content,
-      text: plainRich(content)?.text ?? "",
-      seen: {},
-      ...edited,
-    });
-    await adopted(ctx, parent);
-    return id;
-  },
+  handler: async (ctx, { text, ...args }) =>
+    await made(ctx, args, () => ctx.open([text], ([typed]) => ({ text: typed, marks: [] }))),
 });
 
 /**
@@ -474,39 +477,17 @@ export const insert = replicated.mutation({
  */
 export const image = replicated.mutation({
   args: {
-    space: v.id("spaces"),
-    page: v.id("pages"),
-    parent: v.union(v.string(), v.null()),
-    after: v.union(v.string(), v.null()),
-    key: v.string(),
+    ...madeValidator,
+    type: v.union(v.literal("image"), v.literal("file")),
     token: v.string(),
     file: sealedFile,
-    type: v.union(v.literal("image"), v.literal("file")),
-    props: sealedProps,
   },
   returns: v.id("blocks"),
-  handler: async (
-    ctx,
-    { space, page, parent: above, after: before, key, token, file, type, props },
-  ) => {
-    const { edited, parent, order } = await made(ctx, space, page, above, before);
-    await attach(ctx, { space, page, token, file });
-    const id = await ctx.db.insert("blocks", {
-      space,
-      page,
-      ...(parent === undefined ? {} : { parent: parent._id }),
-      order,
-      key,
-      type,
-      props,
-      content: await ctx.open([props], () => ({ text: "", marks: [] })),
-      text: "",
-      seen: {},
-      ...edited,
-    });
-    await adopted(ctx, parent);
-    return id;
-  },
+  handler: async (ctx, { token, file, ...args }) =>
+    await made(ctx, args, async () => {
+      await attach(ctx, { space: args.space, page: args.page, token, file });
+      return await ctx.open([args.props], () => ({ text: "", marks: [] }));
+    }),
 });
 
 /**

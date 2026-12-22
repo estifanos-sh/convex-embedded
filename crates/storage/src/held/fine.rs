@@ -9,7 +9,7 @@ use sequence::chunk::items::ItemId;
 use sequence::chunk::key::{Author, Minter, Who};
 
 use super::containers::Rank;
-use super::readers::{FIRST_DOT, FIRST_RANK, place, placed};
+use super::readers::{FIRST_DOT, FIRST_RANK, Filed};
 use super::record::{Dot, Place};
 
 type Readers = BTreeSet<(Rank, Dot)>;
@@ -159,53 +159,19 @@ impl Lookup {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Wrote {
-    key: u64,
-    item: i64,
-    stamp: u64,
-    author: u32,
-    tie: u64,
-    rank: i64,
-    place: u32,
-    counter: i64,
-}
-
-const _: () = assert!(size_of::<Wrote>() == 56);
 const _: () = assert!(value::Limits::DOCUMENT_BYTES < 1 << (u64::BITS - WRITER_BITS));
 
-impl Wrote {
-    fn new(at: usize, (who, item): ItemKey, (stamp, author, tie, rank): Rank, dot: Dot) -> Self {
-        Self {
-            key: (u64::try_from(at).unwrap_or(u64::MAX) << WRITER_BITS) | who,
-            item,
-            stamp,
-            author,
-            tie,
-            rank,
-            place: placed(dot.place),
-            counter: dot.counter,
-        }
-    }
+fn wrote(at: usize, (who, item): ItemKey, rank: Rank, dot: Dot) -> Filed {
+    let key = (u64::try_from(at).unwrap_or(u64::MAX) << WRITER_BITS) | who;
+    Filed::new((key, item), rank, dot)
+}
 
-    fn at(&self) -> usize {
-        usize::try_from(self.key >> WRITER_BITS).unwrap_or_default()
-    }
-
-    const fn item(&self) -> ItemKey {
-        (self.key & ((1 << WRITER_BITS) - 1), self.item)
-    }
-
-    const fn rank(&self) -> Rank {
-        (self.stamp, self.author, self.tie, self.rank)
-    }
-
-    const fn dot(&self) -> Dot {
-        Dot {
-            place: place(self.place),
-            counter: self.counter,
-        }
-    }
+fn written(wrote: &Filed) -> (usize, ItemKey) {
+    let (key, item) = wrote.key();
+    (
+        usize::try_from(key >> WRITER_BITS).unwrap_or_default(),
+        (key & ((1 << WRITER_BITS) - 1), item),
+    )
 }
 
 #[derive(Default)]
@@ -213,7 +179,7 @@ pub(super) struct Fine {
     names: Numbered,
     touches: BTreeSet<(NameKey, Rank, Dot)>,
     scans: FxHashMap<usize, Readers>,
-    items: BTreeSet<Wrote>,
+    items: BTreeSet<Filed>,
     all: FxHashMap<usize, Readers>,
 }
 
@@ -236,7 +202,7 @@ impl Fine {
         let mut last = None;
         let mut moved = Vec::new();
         for wrote in &self.items {
-            let (at, item) = (wrote.at(), wrote.item());
+            let (at, item) = written(wrote);
             if last != Some((at, item)) {
                 walked += 1;
                 last = Some((at, item));
@@ -248,7 +214,7 @@ impl Fine {
         for (was, now) in moved {
             self.items.remove(&was);
             self.items
-                .insert(Wrote::new(was.at(), now, was.rank(), was.dot()));
+                .insert(wrote(written(&was).0, now, was.rank(), was.dot()));
         }
         walked
     }
@@ -265,7 +231,7 @@ impl Fine {
                 self.scans.entry(at).or_default().insert((rank, dot));
             }
             Lookup::Item(id) => {
-                self.items.insert(Wrote::new(at, item_key(id), rank, dot));
+                self.items.insert(wrote(at, item_key(id), rank, dot));
                 return;
             }
         }
@@ -287,7 +253,7 @@ impl Fine {
                 }
             }
             Lookup::Item(id) => {
-                self.items.remove(&Wrote::new(at, item_key(id), rank, dot));
+                self.items.remove(&wrote(at, item_key(id), rank, dot));
                 return;
             }
         }
@@ -296,11 +262,10 @@ impl Fine {
         }
     }
 
-    fn entries(&self, at: usize, id: &ItemId) -> std::collections::btree_set::Range<'_, Wrote> {
+    fn entries(&self, at: usize, id: &ItemId) -> std::collections::btree_set::Range<'_, Filed> {
         let item = item_key(id);
-        self.items.range(
-            Wrote::new(at, item, FIRST_RANK, FIRST_DOT)..=Wrote::new(at, item, LAST_RANK, LAST_DOT),
-        )
+        self.items
+            .range(wrote(at, item, FIRST_RANK, FIRST_DOT)..=wrote(at, item, LAST_RANK, LAST_DOT))
     }
 
     pub(super) fn writers(&self, at: usize, id: &ItemId) -> impl Iterator<Item = (Rank, Dot)> + '_ {
@@ -309,8 +274,7 @@ impl Fine {
     }
 
     pub(super) fn wrote_entry(&self, at: usize, id: &ItemId, (rank, dot): (Rank, Dot)) -> bool {
-        self.items
-            .contains(&Wrote::new(at, item_key(id), rank, dot))
+        self.items.contains(&wrote(at, item_key(id), rank, dot))
     }
 
     pub(super) fn written_above(&self, at: usize, id: &ItemId, rank: Rank) -> bool {

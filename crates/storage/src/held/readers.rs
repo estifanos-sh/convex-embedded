@@ -86,7 +86,7 @@ pub(super) const fn place(placed: u32) -> Place {
 const _: () = assert!(super::session::TOP < u32::MAX - 1);
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Filed {
+pub(super) struct Filed {
     key: u64,
     item: i64,
     stamp: u64,
@@ -100,7 +100,7 @@ struct Filed {
 const _: () = assert!(size_of::<Filed>() == 56);
 
 impl Filed {
-    const fn new((key, item): Key, (stamp, author, tie, rank): Rank, dot: Dot) -> Self {
+    pub(super) const fn new((key, item): Key, (stamp, author, tie, rank): Rank, dot: Dot) -> Self {
         Self {
             key,
             item,
@@ -113,15 +113,15 @@ impl Filed {
         }
     }
 
-    const fn key(&self) -> Key {
+    pub(super) const fn key(&self) -> Key {
         (self.key, self.item)
     }
 
-    const fn rank(&self) -> Rank {
+    pub(super) const fn rank(&self) -> Rank {
         (self.stamp, self.author, self.tie, self.rank)
     }
 
-    const fn dot(&self) -> Dot {
+    pub(super) const fn dot(&self) -> Dot {
         Dot {
             place: place(self.place),
             counter: self.counter,

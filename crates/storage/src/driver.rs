@@ -320,10 +320,28 @@ pub enum Open {
     },
 }
 
+type Begun<'a> = (
+    &'a mut lsm::Transaction,
+    &'a mut crate::keyspace::vector::Unstaged,
+    &'a mut Vec<Frame>,
+    &'a mut i64,
+);
+
 impl Open {
     pub fn txn(&mut self) -> Option<&mut lsm::Transaction> {
+        self.begun().map(|(txn, ..)| txn)
+    }
+
+    /// docs/spec/storage/durability.md, Savepoint
+    fn begun(&mut self) -> Option<Begun<'_>> {
         match self {
-            Self::Begun { txn, .. } => Some(txn),
+            Self::Begun {
+                txn,
+                chunks,
+                frames,
+                queued,
+                ..
+            } => Some((txn, chunks, frames, queued)),
             Self::Idle { .. } => None,
         }
     }
@@ -1245,14 +1263,7 @@ impl Driver {
     pub(crate) fn savepoint(&self) -> Result<Savepoint, StorageError> {
         self.live()?;
         let mut open = self.open.lock();
-        let Open::Begun {
-            txn,
-            chunks,
-            frames,
-            queued,
-            ..
-        } = &mut *open
-        else {
+        let Some((txn, chunks, frames, queued)) = open.begun() else {
             return Err(unopened());
         };
         chunks.stage(txn);
@@ -1269,14 +1280,7 @@ impl Driver {
     pub(crate) fn rollback_to(&self, savepoint: &Savepoint) -> Result<(), StorageError> {
         self.live()?;
         let mut open = self.open.lock();
-        let Open::Begun {
-            txn,
-            chunks,
-            frames,
-            queued,
-            ..
-        } = &mut *open
-        else {
+        let Some((txn, chunks, frames, queued)) = open.begun() else {
             return Err(unopened());
         };
         chunks.clear();
