@@ -29,6 +29,10 @@
 //! (docs/spec/storage/outbox.md, Append).
 //!
 //! The renders a keystroke into a collaborative title takes are counted with three readers open.
+//!
+//! The deployment's page reruns are counted over a write to the first row of each page in turn,
+//! every page watched and each write pushed and answered: a write reruns the one page whose range
+//! holds its row, at every size.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -103,10 +107,6 @@ enum Venue {
 
 /// `count` rows, every page of their list watched unless `venue` is [`Venue::Unwatched`], then
 /// `keystrokes` keystrokes into the first after one that warms its page.
-#[expect(
-    clippy::too_many_lines,
-    reason = "a harness: one run from open to its counts"
-)]
 fn typed(
     pack: &str,
     program: &str,
@@ -149,35 +149,8 @@ fn typed(
         )?;
     }
     driven.published = Some(Vec::new());
-    let mut cursor = Value::Null;
-    for page in 1.. {
-        if !watched {
-            break;
-        }
-        let args = object(vec![
-            ("run", Value::String(RUN.to_owned())),
-            (
-                "paginationOpts",
-                object(vec![("numItems", Value::Float64(PAGE)), ("cursor", cursor)]),
-            ),
-        ]);
-        driven.drive(vec![CoreInput::Watch {
-            watch: page,
-            provider: 0,
-            request: request(CallKind::Query, "watch:paged", &args),
-            hosted: true,
-        }])?;
-        if let Some(socket) = deployment.as_mut() {
-            socket.answer(&mut driven)?;
-        }
-        let answer = answered(&driven, page).ok_or("a page answered nothing")?;
-        if answer.get("isDone") == Some(&Value::Boolean(true)) {
-            break;
-        }
-        cursor = answer
-            .get("continueCursor")
-            .cloned()
-            .ok_or("a page has no continueCursor")?;
+    if watched {
+        paged(&mut driven, deployment.as_mut())?;
     }
     if venue == Venue::Offline {
         driven.drive(vec![CoreInput::Network { online: false }])?;
@@ -234,6 +207,87 @@ fn typed(
         micros,
         spared: driven.core.store_spared(),
     })
+}
+
+/// Watches every page of the list, each from the cursor the one before it continued at, the
+/// deployment answering each where there is one; the pages watched.
+fn paged(driven: &mut Driven, mut deployment: Option<&mut Socket>) -> Result<u32, String> {
+    let mut cursor = Value::Null;
+    for page in 1.. {
+        let args = object(vec![
+            ("run", Value::String(RUN.to_owned())),
+            (
+                "paginationOpts",
+                object(vec![("numItems", Value::Float64(PAGE)), ("cursor", cursor)]),
+            ),
+        ]);
+        driven.drive(vec![CoreInput::Watch {
+            watch: page,
+            provider: 0,
+            request: request(CallKind::Query, "watch:paged", &args),
+            hosted: true,
+        }])?;
+        if let Some(socket) = deployment.as_deref_mut() {
+            socket.answer(driven)?;
+        }
+        let answer = answered(driven, page).ok_or("a page answered nothing")?;
+        if answer.get("isDone") == Some(&Value::Boolean(true)) {
+            return Ok(page);
+        }
+        cursor = answer
+            .get("continueCursor")
+            .cloned()
+            .ok_or("a page has no continueCursor")?;
+    }
+    Err("the list never ended".to_owned())
+}
+
+/// The deployment's reruns of the list's pages once `count` rows are seeded and every page is
+/// watched, over one write to the first row of each page in turn, sent and answered: a write
+/// reruns the one page whose range holds its row, never a page that ends before it or starts past
+/// it (convex-backend `reads.rs`, `writes_overlap_by_index`). The pages written and the writes
+/// that reran other than exactly one page.
+fn reran(pack: &str, program: &str, dir: &Path, count: u32) -> Result<[u64; 2], String> {
+    let mut driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    for from in (0..count).step_by(SEEDED) {
+        socket.write(
+            SEED,
+            &serde_json::json!({
+                "run": RUN,
+                "count": SEEDED.min(usize::try_from(count - from).unwrap_or(SEEDED)),
+                "bytes": 64,
+                "from": from,
+            }),
+        )?;
+    }
+    socket.answer(&mut driven)?;
+    driven.published = Some(Vec::new());
+    let pages = paged(&mut driven, Some(&mut socket))?;
+    let (mut edits, mut strays) = (0, 0);
+    for page in 0..pages {
+        let first = f64::from(page) * PAGE;
+        if first >= f64::from(count) {
+            break;
+        }
+        edits += 1;
+        let before = socket.pulled("open")?[0];
+        driven.call(
+            CallKind::Mutation,
+            "watch:bump",
+            &object(vec![
+                ("run", Value::String(RUN.to_owned())),
+                ("n", Value::Float64(first)),
+                ("body", Value::String(format!("{first}: edited"))),
+            ]),
+        )?;
+        socket.answer(&mut driven)?;
+        if socket.pulled("open")?[0] - before != 1 {
+            strays += 1;
+        }
+    }
+    socket.close();
+    Ok([edits, strays])
 }
 
 /// The reads, writes and scans of `keystrokes` more keystrokes, by the keyspace each lies in.
@@ -779,6 +833,21 @@ fn gates(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     );
     pass &= renders(pack, dir)?;
     let (n, keystrokes) = (200, 20);
+    let [at_n, at_m] =
+        [n, 10 * n].map(|count| reran(pack, program, &dir.join(format!("reran-{count}")), count));
+    let ([edits, strays], [edits_m, strays_m]) = (at_n?, at_m?);
+    println!(
+        "typing page edits, {n} and {} rows: {edits} and {edits_m} pages edited, {strays} and {strays_m} rerunning other than one page",
+        10 * n
+    );
+    pass &= super::none(
+        "Typing",
+        "writes to one page rerunning other than exactly that page, every page watched",
+        "writes",
+        u64::from(n),
+        strays,
+        strays_m,
+    );
     let mut unwatched = Vec::new();
     for size in [n, 10 * n] {
         let typed = typed(

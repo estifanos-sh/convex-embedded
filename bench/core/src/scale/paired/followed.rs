@@ -786,6 +786,24 @@ fn offline(pack: &str, program: &str, dir: &Path, n: usize) -> Result<[u64; 2], 
     peer.driven
         .drive(vec![CoreInput::Network { online: true }])?;
     world.settle_within(DRAIN)?;
+    let Value::String(offline) = &space else {
+        return Err("a space id is a string".to_owned());
+    };
+    let titles: std::collections::BTreeSet<String> = world
+        .socket
+        .rows("pages")?
+        .iter()
+        .filter(|row| row["space"].as_str() == Some(offline))
+        .filter_map(|row| row["title"].as_str().map(str::to_owned))
+        .collect();
+    let retitled: std::collections::BTreeSet<String> =
+        (0..n).map(|at| format!("Note {at} edited")).collect();
+    if titles != retitled {
+        return Err(format!(
+            "offline {n}: the space's {} distinct titles are not its {n} retitles",
+            titles.len()
+        ));
+    }
     let follow = world.socket.pulls("follow")?;
     let count = |key: &str| follow[key].as_u64().unwrap_or(0);
     if count("failed") > 0 {
@@ -925,7 +943,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     }
     let reconnected = drained.first().is_some_and(|(few, [runs, _])| {
         drained.iter().all(|(many, [more, failed])| {
-            *failed == 0 && *more * *few as u64 <= 2 * runs * *many as u64
+            *failed == 0 && *more > 0 && *more * *few as u64 <= 2 * runs * *many as u64
         })
     });
     let pass = steady
