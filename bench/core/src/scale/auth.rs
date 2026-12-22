@@ -10,6 +10,9 @@
 //! the event names: a token arriving for it and a provider retiring each judge again only the
 //! calls waiting on it, never the others.
 //!
+//! `A4`: one turn admits `n` providers each holding one waiting call, made in the reverse of the
+//! providers' order: the calls judged grow with `n`, and the calls run in the order they arrived.
+//!
 //! `A2`: `n` and `10n` replicating clients attach in turn, each arriving and setting its source
 //! in its own inputs: the providers the core examines judging the session's holder and admitting
 //! them, and the allocations, grow with `n`, never with `n` per attach.
@@ -216,6 +219,86 @@ fn recheck(pack: &str, dir: &Path, total: u32) -> Result<(Rejudged, Rejudged), S
     Ok((token, retired))
 }
 
+/// What one turn admitting many providers cost the core.
+struct Admitted {
+    visits: u64,
+    unordered: u64,
+}
+
+/// `total` providers with unanswered tokens, one call waiting on each, made in the reverse of the
+/// order the providers arrived; then every token reads null twice in one turn, so the turn admits
+/// each provider signed out (docs/spec/runtime/kernel.yaml, Admitted, Gated).
+fn admits(pack: &str, dir: &Path, total: u32) -> Result<Admitted, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("admits-{total}")))?;
+    let mut providers = Vec::new();
+    let mut sets = Vec::new();
+    for _ in 0..total {
+        let (provider, _) = arrive(&mut driven, false)?;
+        providers.push(provider);
+        let call = driven.next_call();
+        sets.push(CoreInput::Auth {
+            call,
+            provider,
+            source: true,
+            fresh: true,
+        });
+    }
+    let ops = held(&mut driven, sets)?;
+    let mut calls = Vec::new();
+    for provider in providers.iter().rev() {
+        let call = driven.next_call();
+        let mut asked = request(
+            CallKind::Query,
+            "watch:window",
+            &watch_args("a", &[("lo", 0.0), ("hi", 20.0)]),
+        );
+        asked.stand = Stand::Provider {
+            provider: *provider,
+        };
+        calls.push(CoreInput::Call {
+            call,
+            request: asked,
+        });
+    }
+    held(&mut driven, calls)?;
+    let nulls = |ops: Vec<(u32, u32)>| {
+        ops.into_iter()
+            .map(|(op, _)| CoreInput::Token {
+                op,
+                token: None,
+                failure: None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let refreshed = held(&mut driven, nulls(ops))?;
+    let (visits, unordered) = (driven.core.call_visits(), driven.core.unordered());
+    run(&mut driven, nulls(refreshed))?;
+    Ok(Admitted {
+        visits: driven.core.call_visits() - visits,
+        unordered: driven.core.unordered() - unordered,
+    })
+}
+
+fn admissions(pack: &str, dir: &Path) -> Result<bool, String> {
+    let n = 100;
+    let (small, large) = (admits(pack, dir, n)?, admits(pack, dir, 10 * n)?);
+    Ok(super::linear(
+        "A4",
+        "admits calls judged",
+        "calls judged as one turn admits n providers",
+        u64::from(n),
+        small.visits,
+        large.visits,
+    ) & super::none(
+        "A4",
+        "admits unordered",
+        "calls served behind a later arrival",
+        u64::from(n),
+        small.unordered,
+        large.unordered,
+    ))
+}
+
 /// Hands the core `inputs` and runs it until it idles, answering no token read: the reads' ops,
 /// by the provider they read for.
 fn held(driven: &mut Driven, mut inputs: Vec<CoreInput>) -> Result<Vec<(u32, u32)>, String> {
@@ -284,7 +367,7 @@ fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
         blocks,
         blocks_m,
     );
-    Ok(attached & rechecks(pack, dir)?)
+    Ok(attached & rechecks(pack, dir)? & admissions(pack, dir)?)
 }
 
 /// `auth <pack> [dir]`: the auth switch counts alone.

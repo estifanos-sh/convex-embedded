@@ -248,6 +248,9 @@ pub(crate) struct Calls {
     /// docs/spec/runtime/kernel.yaml, Gauged, Gated
     #[cfg(feature = "counters")]
     ungranted: u64,
+    /// docs/spec/runtime/kernel.yaml, Gauged, Gated
+    #[cfg(feature = "counters")]
+    unordered: u64,
 }
 
 impl Calls {
@@ -276,6 +279,8 @@ impl Calls {
             recalls: 0,
             #[cfg(feature = "counters")]
             ungranted: 0,
+            #[cfg(feature = "counters")]
+            unordered: 0,
         }
     }
 
@@ -346,24 +351,32 @@ impl Calls {
             }
         }
         let landed = std::mem::take(&mut self.landed);
-        if landed && !self.loading.is_empty() {
+        let arrived = if landed && !self.loading.is_empty() {
             self.unload();
             let arrived = std::mem::take(&mut self.ready);
             for waiting in std::mem::take(&mut self.loading) {
                 self.arrive(waiting, (store, &mut *broken), outbox);
             }
-            self.ready.extend(arrived);
-        }
+            arrived
+        } else {
+            Vec::new()
+        };
+        let mut ready = std::mem::take(&mut self.ready);
         #[cfg(feature = "counters")]
         {
-            let ungranted = self.ready.iter().filter(|ready| {
+            self.unordered += unordered(&ready) + unordered(&arrived);
+        }
+        ready.extend(arrived);
+        #[cfg(feature = "counters")]
+        {
+            let ungranted = ready.iter().filter(|ready| {
                 ready.partition != self.stands.key
                     || ready.identity != self.stands.identity
                     || !matches!(self.verdict(&ready.request.stand), Verdict::Serve)
             });
             self.ungranted += u64::try_from(ungranted.count()).unwrap_or(u64::MAX);
         }
-        (std::mem::take(&mut self.ready), waiters)
+        (ready, waiters)
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited, Loaded; docs/spec/storage/outbox.md, Parked
@@ -1027,6 +1040,10 @@ impl Calls {
 
     /// docs/spec/runtime/kernel.yaml, Gated
     fn unready(&mut self, provider: Option<u32>) -> Vec<Ticket> {
+        #[cfg(feature = "counters")]
+        {
+            self.visits += u64::try_from(self.ready.len()).unwrap_or(u64::MAX);
+        }
         let (ended, kept): (Vec<Ready>, Vec<Ready>) = std::mem::take(&mut self.ready)
             .into_iter()
             .partition(|ready| {
@@ -1146,6 +1163,11 @@ impl Calls {
     #[cfg(feature = "counters")]
     pub(crate) const fn ungranted(&self) -> u64 {
         self.ungranted
+    }
+
+    #[cfg(feature = "counters")]
+    pub(crate) const fn unordered(&self) -> u64 {
+        self.unordered
     }
 
     #[cfg(feature = "counters")]
@@ -1269,6 +1291,15 @@ impl Untaken {
             landed: None,
         }
     }
+}
+
+/// docs/spec/runtime/kernel.yaml, Gauged, Gated
+#[cfg(feature = "counters")]
+fn unordered(ready: &[Ready]) -> u64 {
+    let behind = ready
+        .windows(2)
+        .filter(|pair| matches!(pair, [first, second] if second.arrival < first.arrival));
+    u64::try_from(behind.count()).unwrap_or(u64::MAX)
 }
 
 /// docs/spec/runtime/kernel.yaml, Gated

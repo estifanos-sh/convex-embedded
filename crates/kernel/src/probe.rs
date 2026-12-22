@@ -205,6 +205,13 @@ impl Core {
         self.calls.ungranted()
     }
 
+    /// docs/spec/runtime/kernel.yaml, Gauged, Gated
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub const fn unordered(&self) -> u64 {
+        self.calls.unordered()
+    }
+
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     #[must_use]
