@@ -716,6 +716,51 @@ export class Replay {
             if (over.length > 0)
               this.#fail("crossed", `edit ${at} read past what it writes: ${over.join(", ")}`);
           }
+          const tallies = await this.#store.write(async (ctx) => {
+            const ids: string[] = [];
+            for (let at = 0; at < HOSTED; at += 1) {
+              const room = await ctx.app.insert(App.ROOMS, { kind: "shared" });
+              ids.push(await ctx.app.insert(App.TALLIES, { room, n: 0 }));
+              await ctx.db.insert("keyrings", {
+                root: `keyless-${at}`,
+                table: App.ROOMS,
+                row: room,
+                head: `keyless-${at}`,
+                length: 1,
+                generations: 0,
+                status: { kind: "keyless" },
+              });
+            }
+            return ids;
+          });
+          this.#registry.costs();
+          await this.#registry.mutation("notes:planted", { tallies });
+          const [op] = this.#registry.costs();
+          const contracts = op?.tabled.read["contracts"] ?? 0;
+          counted.push(
+            `nested roots ${tallies.length}: crossed ${op?.crossed.join(", ")}; read contracts ${contracts}`,
+          );
+          if (contracts > 1)
+            this.#fail(
+              "crossed",
+              `a nested run rooting ${tallies.length} rooms read the contract ${contracts} times, past once`,
+            );
+          const unrooted = await this.#store.write(async (ctx) => {
+            const room = await ctx.app.insert(App.ROOMS, { kind: "shared" });
+            return await ctx.app.insert(App.TALLIES, { room, n: 0 });
+          });
+          const thrown = await this.#registry
+            .mutation("notes:planted", { tallies: [unrooted], thrown: true })
+            .then(
+              () => undefined,
+              (error: unknown) =>
+                error instanceof ConvexError ? record(error.data)?.code : String(error),
+            );
+          if (thrown !== "EMBEDDED_INVALID_ARGUMENT")
+            this.#fail(
+              "refused",
+              `a run thrown after its nested call wrote plain in an unrooted room answered ${String(thrown)}, not EMBEDDED_INVALID_ARGUMENT`,
+            );
         });
         return { counted };
       } catch (error) {

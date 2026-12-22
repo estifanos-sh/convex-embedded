@@ -237,6 +237,8 @@ const schema = defineEmbeddedSchema({
   /** docs/spec/sync/peers.yaml, Superseded: a plain count in a room's audience. */
   tallies: replicatedTable({
     room: e.audience(v.id("rooms")),
+    /** docs/spec/fields/sealed.yaml, Rooted: plain only while its room is keyless. */
+    memo: v.optional(e.sealed(v.string(), "room")),
     n: v.number(),
     // oxlint-disable-next-line unicorn/no-thenable -- docs/spec/sync/peers.yaml, Superseded: a field named `then` reads as any other
     then: v.optional(v.number()),
@@ -346,6 +348,8 @@ const NAMES = [
   "seat",
   "tallied",
   "tally",
+  "memoed",
+  "planted",
   "thenned",
   "told",
   "untallied",
@@ -407,6 +411,7 @@ const QUERIES: ReadonlySet<string> = new Set([
   "paged",
   "skimmed",
 ]);
+const memoed = makeFunctionReference<"mutation", { tallies: string[] }, null>("notes:memoed");
 const childed = makeFunctionReference<"mutation", { parent: string; key: string }, null>(
   "notes:child",
 );
@@ -1731,6 +1736,26 @@ const notes = {
   seat: replicated.mutation({
     args: { room: v.id("rooms"), user: v.string() },
     handler: async (ctx, { room, user }) => await ctx.db.insert("seats", { room, user }),
+  }),
+  /** docs/spec/fields/sealed.yaml, Rooted: a plain memo on each of `tallies`, so the run roots
+   * each tally's room. */
+  memoed: replicated.mutation({
+    args: { tallies: v.array(v.id("tallies")) },
+    handler: async (ctx, { tallies }) => {
+      for (const id of tallies)
+        await ctx.db.patch("tallies", id, { memo: await ctx.open([], () => "plain") });
+      return null;
+    },
+  }),
+  /** docs/spec/fields/sealed.yaml, Rooted: `memoed` nested, so its roots go with this run's,
+   * then thrown on where `thrown`. */
+  planted: replicated.mutation({
+    args: { tallies: v.array(v.id("tallies")), thrown: v.optional(v.boolean()) },
+    handler: async (ctx, { tallies, thrown }) => {
+      await ctx.runMutation(memoed, { tallies });
+      if (thrown === true) throw new ConvexError("planted");
+      return null;
+    },
   }),
   /** docs/spec/sync/peers.yaml, Superseded: a tally's count, read by the call `tally` nests, past
    * `probes` of its absent fields. */
