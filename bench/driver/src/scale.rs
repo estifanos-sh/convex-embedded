@@ -1,6 +1,6 @@
 //! The replication driver's gates, each counted at `n` and `10n` and printed as the `gate` lines
 //! `packages/embedded/bench/run.ts --race scale` reads: the driver's sessions, scopes and owners
-//! (`driver.rs`), the sync edge's crossings (`edge.rs`), the counter's limit (`counter.rs`) and
+//! (`driver.rs`), the sync edge's crossings (`edge.rs`), the counter's limit (`counter.rs`), a field's tail reads (`tails.rs`) and
 //! the Convex limits a record's reads and inserts meet (`read.rs`, `written.rs`).
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -10,6 +10,8 @@ pub mod driver;
 pub mod edge;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod read;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod tails;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod written;
 

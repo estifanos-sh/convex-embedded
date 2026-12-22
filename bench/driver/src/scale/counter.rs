@@ -39,7 +39,7 @@ fn list() -> Value {
 }
 
 /// The harness's one table with a list field, whose first write mints its items' ids.
-fn schema() -> StoreSchema {
+pub(super) fn schema() -> StoreSchema {
     StoreSchema {
         hash: "0".repeat(64),
         tables: vec![Arc::new(TableDef {

@@ -6,7 +6,7 @@
 use std::process::ExitCode;
 
 use bench_driver::outcome;
-use bench_driver::scale::{counter, driver, edge, read, written};
+use bench_driver::scale::{counter, driver, edge, read, tails, written};
 use bench_trace::{stores, verdict};
 
 fn main() -> ExitCode {
@@ -16,7 +16,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "outcome" => outcome::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-driver scale driver | resident | edge | counter | wire | read | written | bench-driver outcome <oracle> <trace.json> [plain]"
+                "usage: bench-driver scale driver | resident | edge | counter | tails | wire | read | written | bench-driver outcome <oracle> <trace.json> [plain]"
             );
             ExitCode::FAILURE
         }
@@ -29,6 +29,7 @@ fn scale(args: &[String]) -> ExitCode {
         Some("edge") => edge::run(),
         Some("counter") => counter::run(&args[1..]),
         Some("resident") => driver::resident(),
+        Some("tails") => tails::run(&args[1..]),
         Some("read") => stores(args, &|dir| {
             verdict(
                 read::run(dir).map_err(storage::StorageError::Invariant),
@@ -43,7 +44,7 @@ fn scale(args: &[String]) -> ExitCode {
         }),
         _ => {
             eprintln!(
-                "usage: bench-driver scale driver | resident | edge | counter | wire | read | written | bench-driver outcome <oracle> <trace.json> [plain]"
+                "usage: bench-driver scale driver | resident | edge | counter | tails | wire | read | written | bench-driver outcome <oracle> <trace.json> [plain]"
             );
             ExitCode::FAILURE
         }

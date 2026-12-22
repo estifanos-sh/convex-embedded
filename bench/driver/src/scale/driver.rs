@@ -725,6 +725,8 @@ pub struct Deployment {
     pub logged: Vec<(remote::Route, remote::sync::Logged)>,
     /// The refusals the driver reported, begun or ended.
     pub refusals: usize,
+    /// Each diagnostic the driver's ticks reported, in order.
+    pub causes: Vec<remote::RemoteMutationCause>,
     /// The `rejected` revisions the driver's ticks reported kept.
     pub revisions: usize,
     /// Each revision the driver's ticks reported, by its archived id.
@@ -833,6 +835,7 @@ impl Deployment {
             printed: 0,
             logged: Vec::new(),
             refusals: 0,
+            causes: Vec::new(),
             revisions: 0,
             revised: Vec::new(),
             rendered: 0,
@@ -1217,6 +1220,7 @@ impl Deployment {
             match effect {
                 Effect::Send { frame, .. } => frames.push(frame),
                 Effect::Tick(tick) if tick.pending.is_some() => {
+                    self.caused(&tick);
                     self.refusals += Self::refusals(&tick);
                     self.revisions += Self::revisions(&tick);
                     self.revised(&tick);
@@ -1231,6 +1235,7 @@ impl Deployment {
                 Effect::Ended(_) => self.ended += 1,
                 Effect::Download { op, .. } => self.downloads.push(op),
                 Effect::Tick(tick) => {
+                    self.caused(&tick);
                     self.refusals += Self::refusals(&tick);
                     self.revisions += Self::revisions(&tick);
                     self.revised(&tick);
@@ -1241,6 +1246,14 @@ impl Deployment {
             }
         }
         frames
+    }
+
+    fn caused(&mut self, tick: &remote::RemoteTick) {
+        self.causes
+            .extend(tick.events.iter().filter_map(|event| match event {
+                remote::TickEvent::Diagnostic(cause) => Some(cause.clone()),
+                _ => None,
+            }));
     }
 
     fn revised(&mut self, tick: &remote::RemoteTick) {
@@ -1377,7 +1390,7 @@ impl Deployment {
     }
 
     /// The queries `failed` failed, in one transition after the current version.
-    fn failed(&mut self, failed: &[u64]) {
+    pub(super) fn failed(&mut self, failed: &[u64]) {
         if failed.is_empty() {
             return;
         }
