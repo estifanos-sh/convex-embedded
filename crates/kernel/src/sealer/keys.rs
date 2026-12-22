@@ -1129,7 +1129,7 @@ pub(crate) struct Keys {
     admitted: BTreeSet<Digest>,
     /// docs/spec/sync/keys.yaml, Held
     unanchored: BTreeSet<Digest>,
-    owed: BTreeMap<Debt, Owed>,
+    owed: owed::Owing,
     /// docs/spec/sync/keys.yaml, Ordered
     settled: BTreeMap<Settled, Owed>,
     /// docs/spec/sync/sealer.yaml, Holdings
@@ -1552,7 +1552,7 @@ impl Keys {
             vouched: BTreeSet::new(),
             admitted: BTreeSet::new(),
             unanchored: BTreeSet::new(),
-            owed: BTreeMap::new(),
+            owed: owed::Owing::default(),
             settled: BTreeMap::new(),
             roots: BTreeMap::new(),
             waiting: BTreeMap::new(),

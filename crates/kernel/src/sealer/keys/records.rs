@@ -199,6 +199,7 @@ impl Keys {
         queued: u64,
     ) {
         self.unrow(table, row, user, member);
+        self.wake_row(table, row);
         self.pruning.insert((table.to_owned(), row.to_owned()));
         let at = self
             .audiences
@@ -253,6 +254,7 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Added
     pub(crate) fn delivered(&mut self, table: &str, row: &str, user: &str, member: &str) {
+        self.wake_row(table, row);
         let key = (table.to_owned(), row.to_owned(), user.to_owned());
         self.rows
             .entry(key.clone())

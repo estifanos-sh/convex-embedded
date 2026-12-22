@@ -406,7 +406,7 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
     #[expect(
         clippy::too_many_lines,
-        reason = "one pass over every owed membership, each the root, removal, pending or add it owes"
+        reason = "one pass over every woken membership, each the root, removal, pending or add it owes"
     )]
     pub(super) fn add(
         &mut self,
@@ -416,10 +416,22 @@ impl Keys {
         let Some(account) = self.account.as_ref().map(|account| account.root) else {
             return Ok(false);
         };
-        let owed: Vec<Owed> = self.owed.values().cloned().collect();
+        let under = self
+            .holdings
+            .accounts
+            .get(&account)
+            .map(|log| (account, log.length()));
+        self.under(under);
+        let mut owed = self.owed_woken();
+        // docs/spec/sync/keys.yaml, Trusted: removals, then the device's own adds, which vouching
+        // for the rest waits on.
+        let user = self.user.clone();
+        owed.sort_by_key(|each| (!each.removed, each.user != user));
         let mut hosts: BTreeMap<(String, String), String> = BTreeMap::new();
         for each in &owed {
-            if let Some(row) = crate::sealer::named(store, &each.table, &each.row)? {
+            let named = crate::sealer::named(store, &each.table, &each.row)?;
+            self.host(each, named.clone());
+            if let Some(row) = named {
                 hosts.insert((each.table.clone(), each.row.clone()), row);
             }
         }
@@ -470,8 +482,12 @@ impl Keys {
             let Some(member) = self.member(&each.user, sealer) else {
                 continue;
             };
-            let resolve =
-                |table: &str, row: &str| hosts.get(&(table.to_owned(), row.to_owned())).cloned();
+            let resolve = |table: &str, row: &str| {
+                hosts
+                    .get(&(table.to_owned(), row.to_owned()))
+                    .cloned()
+                    .or_else(|| self.hosted(table, row))
+            };
             let Some(audience) = self.audiences.get(&name) else {
                 continue;
             };
@@ -489,10 +505,13 @@ impl Keys {
                     }
                 }
                 (_, Some(log)) => {
-                    if !audience.ring.settled(log.length())
-                        || (log.rooted(&audience_name(&name), &account).is_ok()
-                            && !self.vouched(&name, log, &account, &resolve))
+                    if !audience.ring.settled(log.length()) {
+                        continue;
+                    }
+                    if log.rooted(&audience_name(&name), &account).is_ok()
+                        && !self.vouched(&name, log, &account, &resolve)
                     {
+                        self.owed.trust(&name);
                         continue;
                     }
                     let named = audience.ring.name().cloned();
@@ -538,6 +557,7 @@ impl Keys {
                             .and_then(|named| self.fitting(log, named, &member.0))
                     };
                     let Some(via) = via else {
+                        self.owed.trust(&name);
                         continue;
                     };
                     moved |= self

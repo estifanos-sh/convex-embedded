@@ -60,11 +60,13 @@ impl Queue {
     }
 
     /// docs/spec/sync/keys.yaml, Borne; docs/spec/sync/push.yaml, Settles
-    pub(crate) fn settled(&mut self, seq: i64) {
-        for row in self.pushes.remove(&seq).into_iter().flatten() {
-            self.rows.remove(&row);
+    pub(crate) fn settled(&mut self, seq: i64) -> Vec<Carrier> {
+        let rows = self.pushes.remove(&seq).unwrap_or_default();
+        for row in &rows {
+            self.rows.remove(row);
         }
         self.unrooted.remove(&seq);
+        rows
     }
 
     /// docs/spec/sync/keys.yaml, Borne

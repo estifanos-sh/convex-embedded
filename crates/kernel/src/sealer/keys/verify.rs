@@ -134,6 +134,7 @@ impl Keys {
                     && (!vouched || self.vouched.contains(root))
                 {
                     self.pins.insert(user.clone(), *root);
+                    self.owed.wake_user(user);
                     self.unkept.pins.push(KeyringPin {
                         user: user.clone(),
                         root: *root,
@@ -470,6 +471,7 @@ impl Keys {
             });
             if let Some(root) = first {
                 self.pins.insert(user.clone(), *root);
+                self.owed.wake_user(user);
                 self.named.insert(user.clone());
                 self.unkept.pins.push(KeyringPin {
                     user: user.clone(),
@@ -636,6 +638,7 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Succeeded, Anchored
     pub(super) fn verify_audience(&mut self, name: &(String, String)) -> bool {
         self.pruning.insert(name.clone());
+        self.owed.wake_row(name);
         let awaits = self.verify_ring(name, false);
         self.verify_ring(name, true);
         // docs/spec/sync/keys.yaml, Ordered
@@ -881,8 +884,9 @@ impl Keys {
                 };
                 if let Some((by, _)) = log.admitted(&member) {
                     self.admitted.insert(member);
-                    if Some(*by) == own {
-                        self.vouched.insert(member);
+                    // docs/spec/sync/keys.yaml, Trusted: a vouch any audience's add may wait on
+                    if Some(*by) == own && self.vouched.insert(member) {
+                        self.owed.wake_all();
                     }
                     // docs/spec/sync/keys.yaml, Trusted
                     if Some(member) == own

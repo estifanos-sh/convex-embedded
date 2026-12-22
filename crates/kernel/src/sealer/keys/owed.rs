@@ -1,8 +1,8 @@
 //! docs/spec/sync/keys.yaml, Ordered
 
 use super::{
-    APPEND, BTreeSet, Debt, Digest, Entry, Filed, Generation, Held, Hex, Holder, KEY_ID, Key,
-    KeyringOwed, KeyringProposed, KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed,
+    APPEND, BTreeMap, BTreeSet, Debt, Digest, Entry, Filed, Generation, Held, Hex, Holder, KEY_ID,
+    Key, KeyringOwed, KeyringProposed, KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed,
     Resolve, Rooted, STAGED, Sent, Settled, Signed, Unopened, Value, Wraps, bytes_of, fixed, owing,
     settled, staging, text, wrap_of,
 };
@@ -146,11 +146,100 @@ impl Keys {
 
     pub(super) fn lodge(&mut self, owed: Owed) {
         self.need(&(owed.table.clone(), owed.row.clone()));
-        self.owed.insert(owing(&owed), owed);
+        self.owed.insert(owed);
     }
 
     pub(super) fn lift(&mut self, key: &Debt) -> Option<Owed> {
-        self.owed.remove(key)
+        let (owed, hosted) = self.owed.remove(key)?;
+        // docs/spec/sync/keys.yaml, Trusted: the device's own pending add withholds vouching for the
+        // audience's other members, so its end wakes them.
+        if !owed.removed && owed.user == self.user {
+            self.owed.wake_row(&(owed.table.clone(), owed.row.clone()));
+            if let Some(hosted) = hosted {
+                self.owed.wake_row(&(owed.table.clone(), hosted));
+            }
+        }
+        Some(owed)
+    }
+
+    /// docs/spec/sync/keys.yaml, Added: an event about the row `table` `row` wakes the debts that
+    /// read it.
+    pub(crate) fn wake_row(&mut self, table: &str, row: &str) {
+        self.owed.wake_row(&(table.to_owned(), row.to_owned()));
+    }
+
+    /// docs/spec/sync/keys.yaml, Added: what each answer is about, read before taking them moves
+    /// the appends they answer.
+    pub(super) fn concerns(&self, answers: &[remote::KeyringAnswer]) -> Vec<Concern> {
+        let rooted = |id: u64| {
+            self.sent_call(id)
+                .and_then(|call| call.args.get("root")?.as_str().and_then(fixed::<32>))
+                .map(Concern::Root)
+        };
+        answers
+            .iter()
+            .filter_map(|answer| match answer {
+                remote::KeyringAnswer::Read { key, .. } => {
+                    let (kind, rest) = key.split_once(':')?;
+                    match kind {
+                        "find" => rest
+                            .split_once(':')
+                            .map(|(table, row)| Concern::Row((table.to_owned(), row.to_owned()))),
+                        "user" => Some(Concern::User(rest.to_owned())),
+                        "entries" | "wrap" | "senders" | "recipients" | "link" | "rescue" => rest
+                            .split(':')
+                            .next()
+                            .and_then(fixed::<32>)
+                            .map(Concern::Root),
+                        _ => None,
+                    }
+                }
+                remote::KeyringAnswer::Appended { id, .. }
+                | remote::KeyringAnswer::Unanswered { id } => rooted(*id),
+                remote::KeyringAnswer::Restarted => Some(Concern::Every),
+            })
+            .collect()
+    }
+
+    /// docs/spec/sync/keys.yaml, Added: the debts an answer's audience or member account reads.
+    pub(super) fn concerned(&mut self, concerns: Vec<Concern>) {
+        for concern in concerns {
+            match concern {
+                Concern::Row(name) => self.owed.wake_row(&name),
+                Concern::User(user) => self.owed.wake_user(&user),
+                Concern::Root(root) => {
+                    if let Some(name) = self.roots.get(&root) {
+                        self.owed.wake_row(name);
+                    }
+                    if let Some(Name::Account { user }) =
+                        self.rings.get(&root).and_then(|ring| ring.name())
+                    {
+                        self.owed.wake_user(user);
+                    }
+                }
+                Concern::Every => self.owed.wake_all(),
+            }
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Added
+    pub(super) fn under(&mut self, under: Option<(Digest, u64)>) {
+        self.owed.under(under);
+    }
+
+    /// docs/spec/sync/keys.yaml, Added
+    pub(super) fn owed_woken(&mut self) -> Vec<Owed> {
+        self.owed.take()
+    }
+
+    /// docs/spec/storage/ids.md, Settled
+    pub(super) fn host(&mut self, owed: &Owed, hosted: Option<String>) {
+        self.owed.host(&owing(owed), hosted);
+    }
+
+    /// docs/spec/storage/ids.md, Settled
+    pub(super) fn hosted(&self, table: &str, row: &str) -> Option<String> {
+        self.owed.hosted(table, row)
     }
 
     /// docs/spec/sync/keys.yaml, Ordered; docs/spec/sync/sealer.yaml, Owes
@@ -600,4 +689,202 @@ pub(crate) fn kept_calls(staged: &[Vec<u8>], append: &[u8]) -> Option<Vec<Object
             _ => None,
         })
         .collect()
+}
+
+/// docs/spec/sync/keys.yaml, Added: what one keyring answer is about.
+pub(super) enum Concern {
+    Row((String, String)),
+    Root(Digest),
+    User(String),
+    Every,
+}
+
+/// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes: what the device owes, each
+/// debt indexed by the rows and the user whose events can end its wait, and the debts those events
+/// woke since `add` last visited them (Principle 7).
+#[derive(Default)]
+pub(super) struct Owing {
+    debts: BTreeMap<Debt, Lodged>,
+    rows: BTreeMap<(String, String), BTreeSet<Debt>>,
+    users: BTreeMap<String, BTreeSet<Debt>>,
+    woken: BTreeSet<Debt>,
+    /// docs/spec/sync/keys.yaml, Trusted: audiences whose debts wait on another audience's log or
+    /// another member's account, which any audience's or account's event can end.
+    trusting: BTreeSet<(String, String)>,
+    /// The own account's root and verified length the debts were last visited under.
+    under: Option<(Digest, u64)>,
+}
+
+struct Lodged {
+    owed: Owed,
+    /// docs/spec/storage/ids.md, Settled: the audience row as the store named it when `add` last
+    /// visited the debt.
+    hosted: Option<String>,
+}
+
+fn indexed(owed: &Owed, hosted: Option<&str>) -> Vec<(String, String)> {
+    let mut rows = vec![(owed.table.clone(), owed.row.clone())];
+    if !owed.members.is_empty() {
+        rows.push((owed.members.clone(), owed.member.clone()));
+    }
+    if let Some(hosted) = hosted.filter(|hosted| *hosted != owed.row) {
+        rows.push((owed.table.clone(), hosted.to_owned()));
+    }
+    rows
+}
+
+fn unindex<K: Ord>(index: &mut BTreeMap<K, BTreeSet<Debt>>, at: &K, key: &Debt) {
+    if let Some(debts) = index.get_mut(at) {
+        debts.remove(key);
+        if debts.is_empty() {
+            index.remove(at);
+        }
+    }
+}
+
+impl Owing {
+    /// A debt lodged wakes itself and the membership row's other debts, a removal's add among
+    /// them.
+    fn insert(&mut self, owed: Owed) {
+        let key = owing(&owed);
+        self.remove(&key);
+        for row in indexed(&owed, None) {
+            self.rows.entry(row).or_default().insert(key.clone());
+        }
+        self.users
+            .entry(owed.user.clone())
+            .or_default()
+            .insert(key.clone());
+        if let Some(debts) = self.rows.get(&(owed.members.clone(), owed.member.clone())) {
+            self.woken.extend(debts.iter().cloned());
+        }
+        self.woken.insert(key.clone());
+        self.debts.insert(key, Lodged { owed, hosted: None });
+    }
+
+    fn remove(&mut self, key: &Debt) -> Option<(Owed, Option<String>)> {
+        let Lodged { owed, hosted } = self.debts.remove(key)?;
+        for row in indexed(&owed, hosted.as_deref()) {
+            unindex(&mut self.rows, &row, key);
+        }
+        unindex(&mut self.users, &owed.user, key);
+        self.woken.remove(key);
+        Some((owed, hosted))
+    }
+
+    /// docs/spec/storage/ids.md, Settled
+    fn host(&mut self, key: &Debt, hosted: Option<String>) {
+        let Some(lodged) = self.debts.get_mut(key) else {
+            return;
+        };
+        if lodged.hosted == hosted {
+            return;
+        }
+        let (table, row) = (&lodged.owed.table, &lodged.owed.row);
+        if let Some(old) = lodged.hosted.as_ref().filter(|old| *old != row) {
+            unindex(&mut self.rows, &(table.clone(), old.clone()), key);
+        }
+        if let Some(new) = hosted.as_ref().filter(|new| *new != row) {
+            self.rows
+                .entry((table.clone(), new.clone()))
+                .or_default()
+                .insert(key.clone());
+        }
+        lodged.hosted = hosted;
+    }
+
+    /// docs/spec/storage/ids.md, Settled
+    fn hosted(&self, table: &str, row: &str) -> Option<String> {
+        let at = (table.to_owned(), row.to_owned());
+        self.rows
+            .get(&at)?
+            .iter()
+            .filter_map(|key| self.debts.get(key))
+            .find(|lodged| lodged.owed.table == table && lodged.owed.row == row)?
+            .hosted
+            .clone()
+    }
+
+    fn reopen(&mut self) {
+        for name in std::mem::take(&mut self.trusting) {
+            if let Some(debts) = self.rows.get(&name) {
+                self.woken.extend(debts.iter().cloned());
+            }
+        }
+    }
+
+    pub(super) fn wake_row(&mut self, row: &(String, String)) {
+        if let Some(debts) = self.rows.get(row) {
+            self.woken.extend(debts.iter().cloned());
+        }
+        self.reopen();
+    }
+
+    pub(super) fn wake_user(&mut self, user: &str) {
+        if let Some(debts) = self.users.get(user) {
+            self.woken.extend(debts.iter().cloned());
+        }
+        self.reopen();
+    }
+
+    pub(super) fn wake_all(&mut self) {
+        self.woken.extend(self.debts.keys().cloned());
+    }
+
+    /// docs/spec/sync/keys.yaml, Added: an own account other than the one the debts were last
+    /// visited under wakes them all.
+    fn under(&mut self, under: Option<(Digest, u64)>) {
+        if self.under != under {
+            self.under = under;
+            self.wake_all();
+        }
+    }
+
+    fn take(&mut self) -> Vec<Owed> {
+        std::mem::take(&mut self.woken)
+            .iter()
+            .filter_map(|key| self.debts.get(key))
+            .map(|lodged| lodged.owed.clone())
+            .collect()
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
+    pub(super) fn trust(&mut self, name: &(String, String)) {
+        self.trusting.insert(name.clone());
+    }
+
+    pub(super) fn woke(&self) -> bool {
+        !self.woken.is_empty()
+    }
+
+    pub(super) fn values(&self) -> impl Iterator<Item = &Owed> {
+        self.debts.values().map(|lodged| &lodged.owed)
+    }
+
+    pub(super) fn contains_key(&self, key: &Debt) -> bool {
+        self.debts.contains_key(key)
+    }
+
+    pub(super) fn range(
+        &self,
+        from: std::ops::RangeFrom<Debt>,
+    ) -> impl Iterator<Item = (&Debt, &Owed)> {
+        self.debts
+            .range(from)
+            .map(|(key, lodged)| (key, &lodged.owed))
+    }
+
+    /// docs/spec/sync/keys.yaml, Added: what may change in place is no key and no index.
+    pub(super) fn range_mut(
+        &mut self,
+        from: std::ops::RangeFrom<Debt>,
+    ) -> impl Iterator<Item = (&Debt, &mut Owed)> {
+        self.debts
+            .range_mut(from)
+            .map(|(key, lodged)| (key, &mut lodged.owed))
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.debts.len()
+    }
 }

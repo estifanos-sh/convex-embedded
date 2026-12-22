@@ -121,6 +121,7 @@ impl Keys {
 
     /// docs/spec/sync/peers.yaml, Keyrings
     pub(crate) fn met(&mut self, table: &str, row: &str) -> bool {
+        self.wake_row(table, row);
         let name = (table.to_owned(), row.to_owned());
         let met = !self.audiences.contains_key(&name);
         self.need(&name) || met
@@ -410,6 +411,7 @@ impl Keys {
     ) -> bool {
         let mut moved = false;
         let mut answering = false;
+        let concerns = self.concerns(&answers);
         let earlier: BTreeSet<Digest> = self
             .account_wraps
             .iter()
@@ -508,6 +510,7 @@ impl Keys {
             self.anchor();
             self.restate();
         }
+        self.concerned(concerns);
         moved
     }
 
