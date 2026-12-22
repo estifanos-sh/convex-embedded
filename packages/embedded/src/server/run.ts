@@ -31,7 +31,8 @@ import {
   type Step,
 } from "./batch";
 import { Crossed } from "./crossed";
-import { Capture, memberKey } from "./capture";
+import { memberKey } from "./capture";
+import { Recorder } from "./recorder";
 import { Inserts } from "./inserts";
 import { Views } from "./views";
 import { applicationName, componentPath, installedPath } from "./hosted";
@@ -63,12 +64,12 @@ type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unkn
 export interface Replayed {
   readonly replay: Step;
   readonly files: readonly Filed[];
-  readonly source: (capture: () => Capture) => Bases;
+  readonly source: (capture: () => Recorder) => Bases;
 }
 
 /** {@link RunLaw} */
 export class Run {
-  readonly capture: Capture;
+  readonly capture: Recorder;
   readonly source: Bases | undefined;
   readonly schedules: Allocations;
   readonly uploads: Allocations;
@@ -117,13 +118,11 @@ export class Run {
     this.#before = joining?.unmetered ?? Meter.UNREAD;
     const replay = replayed?.replay;
     this.source = replayed?.source(() => this.capture);
-    this.capture = new Capture(
+    this.capture = new Recorder(
       ctx,
       installation,
       this.source,
       ctx.db,
-      false,
-      undefined,
       replayed === undefined && joining === undefined ? new Views(installation) : undefined,
     );
     if (this.source !== undefined)

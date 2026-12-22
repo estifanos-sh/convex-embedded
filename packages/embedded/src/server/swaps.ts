@@ -3,7 +3,8 @@ import { ConvexError } from "convex/values";
 import { Hasher } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import type { SealedImage } from "./batch";
-import { type Capture, memberOf } from "./capture";
+import { memberOf } from "./capture";
+import type { Recorder } from "./recorder";
 import type { Opens } from "./opens";
 import type { Audience, Image, Opened } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Superseded } from "../../../../docs/spec/mutations/admission.yaml";
@@ -11,7 +12,7 @@ import type { Departed } from "../../../../docs/spec/sync/peers.yaml";
 
 /** {@link Image}, {@link Superseded}, {@link Departed}, {@link Audience}, {@link Opened} */
 export class Swaps {
-  constructor(private readonly capture: Capture) {}
+  constructor(private readonly capture: Recorder) {}
 
   async apply(images: readonly SealedImage[], opens: Opens): Promise<void> {
     await this.#swap(images, opens);

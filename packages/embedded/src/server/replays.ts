@@ -49,7 +49,8 @@ import { type Expected, Matched } from "./matched";
 import { Lineage } from "../component/sequenced/lineage";
 import { Missed } from "./missed";
 import { Bases } from "./bases";
-import { type Capture, memberKey, memberOf, type Render } from "./capture";
+import { memberKey, memberOf } from "./capture";
+import type { Recorder, Render } from "./recorder";
 import type { Installation } from "./installation";
 import { Principal } from "./principal";
 import { Digests } from "./digests";
@@ -184,7 +185,7 @@ export class Replays {
    */
   async #admits(
     ctx: Ctx,
-    capture: Capture,
+    capture: Recorder,
   ): Promise<Array<{ principal: string; table: string; row: string }>> {
     const { memberships } = this.mutation.installation;
     const admits: Array<{ principal: string; table: string; row: string }> = [];
@@ -213,7 +214,7 @@ export class Replays {
   /** {@link Borne} */
   async #roots(
     ctx: Ctx,
-    capture: Capture,
+    capture: Recorder,
     roots: NonNullable<Pushed["roots"]>,
     taken: readonly { table: string; id: string }[],
   ): Promise<{ roots: Append[]; stood: Stood[] }> {
@@ -694,7 +695,7 @@ export class Replays {
 
   /** {@link Rendered} */
   async #rendered(
-    capture: Capture,
+    capture: Recorder,
     verdicts: readonly Verdict[],
     merged: ReadonlyMap<string, Merged>,
   ): Promise<void> {
@@ -717,7 +718,7 @@ export class Replays {
    * Answers the rows the hosted writes logged (docs/spec/fields/merge.yaml, Cut). */
   async #folds(
     ctx: Ctx,
-    capture: Capture,
+    capture: Recorder,
     unheld: readonly Entry[] = [],
     carried: readonly { table: string; rowId: string; name: string }[] = [],
   ): Promise<HostedRow[]> {
@@ -731,7 +732,7 @@ export class Replays {
   /** {@link Carried}, {@link Respelled}, {@link Removed}: what the handler left of a held field it
    * names, as `fields:push` judges it: its value only where its digests match none expected. */
   async #left(
-    capture: Capture,
+    capture: Recorder,
     place: { table: string; rowId: string; name: string },
     emptied: true | undefined,
     head: Expected | undefined,
@@ -774,7 +775,7 @@ export class Replays {
   static #room(
     this: void,
     installation: Installation,
-    capture: Capture,
+    capture: Recorder,
     pushed: Pick<Pushed, "frames" | "claims">,
     verdicts: readonly Pick<Entry, "table" | "rowId">[],
     { plain }: { plain: boolean },
@@ -845,7 +846,7 @@ export class Replays {
 
   /** {@link Needed}: a handler that read a row outside those it was handed ends its replay, with
    * every such row, whatever it did with the reads, for they read as the row holds it. */
-  static #unmissed(this: void, capture: Capture, opened: Opened): void {
+  static #unmissed(this: void, capture: Recorder, opened: Opened): void {
     const rows = capture.missed;
     if (rows.length > 0) throw Missed.encode(rows, opened.count);
   }
@@ -882,7 +883,7 @@ export class Replays {
 
   /** {@link Hold}: what the record did beyond its collaborative fields that its push's effects
    * do not carry, which the component's check of a deferred record reads; none where it did none. */
-  static #beyond(this: void, capture: Capture, run: Run): Beyond | undefined {
+  static #beyond(this: void, capture: Recorder, run: Run): Beyond | undefined {
     let plain = 0;
     let deleted = 0;
     for (const touched of capture.ledger.rows()) {
@@ -897,7 +898,7 @@ export class Replays {
    * joins no nested call, and names no collaborative row, or one row's whose collaborative fields
    * are its whole effect and which its transaction does not hold. */
   #rendering(
-    capture: Capture,
+    capture: Recorder,
     verdicts: readonly Verdict[],
     heads: readonly { table: string; rowId: string }[],
     run: Run,
@@ -932,7 +933,7 @@ export class Replays {
 
   /** {@link Rendered}, {@link Calls} */
   async #held(
-    capture: Capture,
+    capture: Recorder,
     source: Bases | undefined,
     verdict: Verdict,
     cuts: readonly Cut[] | undefined,

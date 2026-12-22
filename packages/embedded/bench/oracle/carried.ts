@@ -26,7 +26,7 @@ import { decodeValue } from "../../src/runtime/context/values";
 import { Embedded } from "../../src/schema/embedded";
 import { emptyValue } from "../../src/sequence/schema";
 import { equalValues } from "../../src/sequence/values";
-import { Capture, type Owed } from "../../src/server/capture";
+import { type Owed, Recorder } from "../../src/server/recorder";
 import { Folds } from "../../src/server/folds";
 import { HeldKind } from "../../src/server/held";
 import { Paged, pagedValidator } from "../../src/server/paged";
@@ -194,7 +194,7 @@ export class Carried {
   }
 
   get unwritten(): Partial<Usage> {
-    return Capture.unwritten(this.#owed.values());
+    return Recorder.unwritten(this.#owed.values());
   }
 
   async flush(): Promise<void> {

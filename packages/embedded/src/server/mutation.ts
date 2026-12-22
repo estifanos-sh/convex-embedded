@@ -21,7 +21,7 @@ import { sealedAudiences } from "../schema/meta";
 import type { Handles } from "../component/handles";
 import type { HostedRow } from "./batch";
 import type { HostedField } from "../component/chunks";
-import type { Capture, Render } from "./capture";
+import type { Render, Recorder } from "./recorder";
 import type { Installation } from "./installation";
 import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
@@ -114,7 +114,7 @@ export class Mutation {
   async run(
     ctx: Ctx,
     authored: Record<string, unknown>,
-  ): Promise<{ result: unknown; capture: Capture }> {
+  ): Promise<{ result: unknown; capture: Recorder }> {
     const { component } = this.installation;
     const run = new Run(ctx, this.installation, undefined);
     run.capture.deferRoots();
@@ -216,7 +216,7 @@ export class Mutation {
   /** {@link Write}, {@link Atomicity}, {@link Hosted}, {@link Removed}, {@link HostedReset}, {@link Minted} */
   async hold(
     ctx: Ctx,
-    capture: Capture,
+    capture: Recorder,
     writes: readonly Entry[],
     handles?: Handles,
   ): Promise<{ renders: Render[]; hosted: HostedRow[] }> {
@@ -231,7 +231,7 @@ export class Mutation {
   }
 
   /** {@link Hold} */
-  async asking(capture: Capture, writes: readonly Entry[]) {
+  async asking(capture: Recorder, writes: readonly Entry[]) {
     const held = [];
     for (const { table, rowId, field, ref, value, inserted, kind: declared } of writes) {
       const kind = HeldKind.decode(declared);
@@ -258,7 +258,7 @@ export class Mutation {
 
   /** {@link Hold} */
   async held(
-    capture: Capture,
+    capture: Recorder,
     { held, asked }: Awaited<ReturnType<Mutation["asking"]>>,
     answers: "reset" | { reminting: number } | HostedField[],
   ): Promise<{ renders: Render[]; hosted: HostedRow[] }> {
@@ -314,7 +314,7 @@ export class Mutation {
 
   /** {@link Ranked} */
   private async units(
-    capture: Capture,
+    capture: Recorder,
     renders: Render[],
     written: readonly Rendered[],
   ): Promise<void> {
@@ -347,7 +347,7 @@ export class Mutation {
   }
 
   async rendered(
-    capture: Capture,
+    capture: Recorder,
     row: GenericDocument,
     table: string,
     field: string,

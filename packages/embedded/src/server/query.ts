@@ -235,7 +235,6 @@ export class QueryRun {
       ctx,
       installation,
       undefined,
-      undefined,
       transport !== undefined,
       transport?.keys,
     );
