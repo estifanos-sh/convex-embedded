@@ -4,7 +4,7 @@ use super::super::heard::Inbox;
 use super::super::retained::Hold;
 use super::super::scope::Watch;
 use super::super::{Watches, unrange};
-use crate::handlers::cursor::Cursor;
+use crate::handlers::cursor::{Cursor, Place};
 use crate::handlers::{Done, Ends, Reads, key_of, stood};
 use crate::outbox::Outbox;
 use remote::RemoteCursor;
@@ -221,7 +221,7 @@ impl Watches {
         if let Some(sealed) = &cursor.sealed {
             return Ok(Boundary::Sealed(sealed.clone()));
         }
-        let Some(position) = &cursor.position else {
+        let Place::At(position) = &cursor.position else {
             return Ok(Boundary::End);
         };
         let Some((_, ColValue::Text(row))) = position.last() else {

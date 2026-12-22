@@ -77,7 +77,7 @@ impl Watches {
             ) else {
                 continue;
             };
-            if end.is_start() {
+            if end.is_start() || end.is_unplaced() {
                 unread.push(at);
                 continue;
             }

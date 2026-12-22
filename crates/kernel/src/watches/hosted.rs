@@ -9,7 +9,7 @@ use storage::{ColValue, ResultEntry, ResultParts, StorageError};
 use value::{Digest, Object, Value};
 
 use crate::client::Client;
-use crate::handlers::cursor::{self, Answer, Cursor};
+use crate::handlers::cursor::{self, Answer, Cursor, Place};
 use crate::handlers::registry::Registry;
 use crate::handlers::tracker::{Copied, Paged};
 use crate::handlers::{Done, ReadSet, Reads};
@@ -734,13 +734,7 @@ impl Watches {
             |budgets| &mut budgets.landed,
             |watches, step| {
                 for (key, watch) in &landed {
-                    if let Some(entry) = watches.watched.get_mut(watch)
-                        && entry
-                            .view
-                            .retained
-                            .as_ref()
-                            .is_none_or(|kept| kept.held.key() == *key)
-                    {
+                    if let Some(entry) = watches.watched.get_mut(watch) {
                         let split = |view: &View| {
                             view.retained.as_ref().and_then(|kept| kept.split.clone())
                         };
@@ -853,7 +847,10 @@ fn ends_at(fields: &Spliced<'_>, read: &Paged, end: &Cursor) -> bool {
 
 /// docs/spec/runtime/dispatch.yaml, Pinned
 fn ran(read: &Paged) -> Option<cursor::Position> {
-    Cursor::decode(&read.continue_cursor)?.position
+    match Cursor::decode(&read.continue_cursor)?.position {
+        Place::At(position) => Some(position),
+        Place::Start | Place::Unplaced => None,
+    }
 }
 
 /// docs/spec/runtime/dispatch.yaml, Pinned
@@ -883,13 +880,13 @@ fn same(left: &Cursor, right: &Cursor, ignored: &str) -> bool {
         return left == right;
     }
     match (&left.position, &right.position) {
-        (Some(a), Some(b)) => {
+        (Place::At(a), Place::At(b)) => {
             a.len() == b.len()
                 && a.iter().zip(b).all(|((field, value), (other, held))| {
                     field == other && (field == ignored || value.compare(held).is_eq())
                 })
         }
-        (None, None) => left.pin == right.pin,
+        (Place::Start, Place::Start) => left.pin == right.pin,
         _ => false,
     }
 }

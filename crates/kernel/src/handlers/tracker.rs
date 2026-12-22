@@ -8,7 +8,7 @@ use binding::Scalar;
 use storage::{Bound, ColValue};
 use value::Value;
 
-use super::cursor::{Cursor, Position};
+use super::cursor::{Cursor, Place, Position};
 
 use super::meter::{End, Interval};
 
@@ -262,13 +262,13 @@ impl Paged {
     /// docs/spec/runtime/dispatch.yaml, Pinned; docs/spec/sync/pages.yaml, Stand
     pub(crate) fn ended_at(&self, ended: &str, run: Option<Position>) -> Option<Cursor> {
         let (sealed, key) = opened(ended)?;
-        if key.is_some() {
+        if let Some(key) = key {
             return self.stood(key, sealed);
         }
         let start = self.key.split_once('\0').map_or_default(|(_, start)| start);
         let position = match run {
-            Some(run) => Some(run),
-            None if start.is_empty() => None,
+            Some(run) => Place::At(run),
+            None if start.is_empty() => Place::Start,
             None => Cursor::decode(start)?.position,
         };
         Some(Cursor::sealed(&self.scope, position, sealed))
@@ -276,14 +276,13 @@ impl Paged {
 
     /// docs/spec/sync/pages.yaml, Stand
     pub(crate) fn split_at(&self, split: &str) -> Option<Cursor> {
-        let (sealed, key) = opened(split)?;
-        self.stood(key, sealed)
+        match opened(split)? {
+            (sealed, Some(key)) => self.stood(key, sealed),
+            (sealed, None) => Some(Cursor::sealed(&self.scope, Place::Unplaced, sealed)),
+        }
     }
 
-    fn stood(&self, key: Option<&storage::json::Raw>, sealed: String) -> Option<Cursor> {
-        let Some(key) = key else {
-            return Some(Cursor::sealed(&self.scope, None, sealed));
-        };
+    fn stood(&self, key: &storage::json::Raw, sealed: String) -> Option<Cursor> {
         let key = storage::json::array(key.get()).ok()?;
         if self.equal.len() + key.len() != self.fields.len() {
             return None;
@@ -297,7 +296,7 @@ impl Paged {
             });
         }
         let position = self.fields.iter().cloned().zip(values).collect();
-        Some(Cursor::sealed(&self.scope, Some(position), sealed))
+        Some(Cursor::sealed(&self.scope, Place::At(position), sealed))
     }
 }
 

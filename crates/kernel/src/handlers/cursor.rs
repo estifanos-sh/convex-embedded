@@ -7,12 +7,22 @@ use value::{Domain, Hasher, Hex, Limits, Value};
 /// docs/spec/runtime/dispatch.yaml, Cursored
 pub(crate) type Position = Vec<(String, ColValue)>;
 
+/// docs/spec/runtime/dispatch.yaml, Cursored; docs/spec/sync/pages.yaml, Stand
+#[derive(Clone, PartialEq)]
+pub(crate) enum Place {
+    /// docs/spec/runtime/dispatch.yaml, Cursored
+    Start,
+    At(Position),
+    /// docs/spec/sync/pages.yaml, Stand
+    Unplaced,
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) struct Cursor {
     /// docs/spec/runtime/dispatch.yaml, Copied
     pub(crate) scope: Option<String>,
     /// docs/spec/runtime/dispatch.yaml, Cursored
-    pub(crate) position: Option<Position>,
+    pub(crate) position: Place,
     /// docs/spec/runtime/dispatch.yaml, Cursored, Pinned
     pub(crate) pin: Option<String>,
     /// docs/spec/sync/pages.yaml, Stand
@@ -43,7 +53,7 @@ impl Cursor {
     pub(crate) fn at(scope: &str, position: Position) -> Self {
         Self {
             scope: Some(scope.to_owned()),
-            position: Some(position),
+            position: Place::At(position),
             pin: None,
             sealed: None,
             past: Vec::new(),
@@ -51,7 +61,7 @@ impl Cursor {
         }
     }
 
-    pub(crate) fn sealed(scope: &str, position: Option<Position>, sealed: String) -> Self {
+    pub(crate) fn sealed(scope: &str, position: Place, sealed: String) -> Self {
         Self {
             scope: Some(scope.to_owned()),
             position,
@@ -66,7 +76,7 @@ impl Cursor {
     pub(crate) const fn copied(sealed: String, past: Vec<String>, stand: Vec<ColValue>) -> Self {
         Self {
             scope: None,
-            position: None,
+            position: Place::Start,
             pin: None,
             sealed: Some(sealed),
             past,
@@ -83,7 +93,7 @@ impl Cursor {
         let stand = std::mem::take(&mut self.stand);
         if !stand.is_empty() && equal.len() + stand.len() == fields.len() {
             let values = equal.iter().cloned().chain(stand);
-            self.position = Some(fields.iter().cloned().zip(values).collect());
+            self.position = Place::At(fields.iter().cloned().zip(values).collect());
         }
         self
     }
@@ -92,7 +102,7 @@ impl Cursor {
     pub(crate) fn end(scope: &str, pin: Option<String>) -> Self {
         Self {
             scope: Some(scope.to_owned()),
-            position: None,
+            position: Place::Start,
             pin,
             sealed: None,
             past: Vec::new(),
@@ -101,18 +111,24 @@ impl Cursor {
     }
 
     pub(crate) const fn is_end(&self) -> bool {
-        self.position.is_none() && self.sealed.is_none()
+        matches!(self.position, Place::Start) && self.sealed.is_none()
     }
 
     pub(crate) const fn is_start(&self) -> bool {
-        self.position.is_none() && self.sealed.is_some()
+        matches!(self.position, Place::Start) && self.sealed.is_some()
+    }
+
+    /// docs/spec/sync/pages.yaml, Stand
+    pub(crate) const fn is_unplaced(&self) -> bool {
+        matches!(self.position, Place::Unplaced)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Cursored
     pub(crate) fn key(&self) -> Option<Vec<ColValue>> {
-        self.position
-            .as_ref()
-            .map(|position| position.iter().map(|(_, col)| col.clone()).collect())
+        match &self.position {
+            Place::At(position) => Some(position.iter().map(|(_, col)| col.clone()).collect()),
+            Place::Start | Place::Unplaced => None,
+        }
     }
 
     pub(crate) fn encode(&self) -> String {
@@ -121,7 +137,14 @@ impl Cursor {
             body.push_str("\"s\":");
             storage::json::write_text(scope, &mut body);
         }
-        if let Some(position) = &self.position {
+        if self.is_unplaced() {
+            body.push_str(if self.scope.is_some() {
+                ",\"k\":null"
+            } else {
+                "\"k\":null"
+            });
+        }
+        if let Place::At(position) = &self.position {
             body.push_str(if self.scope.is_some() { "," } else { "" });
             body.push_str("\"k\":[");
             for (at, (field, col)) in position.iter().enumerate() {
@@ -220,7 +243,7 @@ impl Cursor {
         let Some(entries) = body.get("k") else {
             return Some(Self {
                 scope,
-                position: None,
+                position: Place::Start,
                 pin,
                 sealed,
                 past,
@@ -229,6 +252,17 @@ impl Cursor {
         };
         if pin.is_some() {
             return None;
+        }
+        // docs/spec/sync/pages.yaml, Stand
+        if entries.get() == "null" {
+            return Some(Self {
+                scope: Some(scope?),
+                position: Place::Unplaced,
+                pin: None,
+                sealed: Some(sealed?),
+                past,
+                stand,
+            });
         }
         let mut position = Vec::new();
         for entry in storage::json::array(entries.get()).ok()? {
@@ -245,7 +279,7 @@ impl Cursor {
         }
         Some(Self {
             scope,
-            position: Some(position),
+            position: Place::At(position),
             pin: None,
             sealed,
             past,

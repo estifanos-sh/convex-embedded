@@ -1029,9 +1029,11 @@ impl Session<'_, '_> {
             ));
         }
         // docs/spec/sync/pages.yaml, Stand
-        let unplaced = answer.end.as_ref().is_some_and(|end| {
-            end.is_start() || answer.start.as_ref().is_some_and(Cursor::is_start)
-        });
+        let unplaced = answer.start.as_ref().is_some_and(Cursor::is_unplaced)
+            || answer
+                .end
+                .as_ref()
+                .is_some_and(|end| end.is_start() || end.is_unplaced());
         if let Some(continue_cursor) = answer.end_cursor.as_ref().filter(|_| unplaced) {
             paged(self, continue_cursor, false, None);
             return Ok(page_answer(
