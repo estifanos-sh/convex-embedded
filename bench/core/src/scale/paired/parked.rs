@@ -16,14 +16,16 @@
 //! docs/spec/runtime/kernel.yaml, Gated). Where his admitted call of `vaults:repay` waits on his
 //! keys and Carol's token replaces his provider's before he relaunches, the call runs as no one
 //! but Bob: it waits while Carol stands and runs once his own token stands again
-//! (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked).
+//! (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked). Where `n` writes he
+//! calls as his provider wait behind the pay and a second provider's token names him too, that
+//! token visits none of them, at `n` and `10n` alike (docs/spec/runtime/kernel.yaml, Gated, Loaded).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use bench_trace::gate;
-use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
+use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Stand};
 use value::Value;
 
 use super::{Driven, Peer, Socket, World, object, request, token};
@@ -561,6 +563,98 @@ fn passes(
     ]
 }
 
+/// As `kept`, with `total` writes Bob then calls as his provider, waiting behind the pay; then a
+/// second provider arrives and its token names Bob too: the waiting calls his core visited in
+/// that token's turn, while the provider they stand as stays live (docs/spec/runtime/kernel.yaml,
+/// Gated, Loaded).
+fn accounted(pack: &str, program: &str, dir: &Path, total: u32) -> Result<u64, String> {
+    let mut world = booted(pack, program, dir)?;
+    let ran = (|| -> Result<u64, String> {
+        let created = world.call(
+            1,
+            CallKind::Mutation,
+            "vaults:create",
+            &object(&[("run", text(RUN)), ("pay", pay())]),
+        )?;
+        let field = |name: &str| {
+            created
+                .get(name)
+                .cloned()
+                .ok_or_else(|| format!("vaults:create answered no {name}"))
+        };
+        let (vault, secret) = (field("vault")?, field("secret")?);
+        world.settle()?;
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        peer.driven.drive(vec![
+            CoreInput::Network { online: false },
+            CoreInput::Network { online: true },
+        ])?;
+        drive(
+            &mut world,
+            CallKind::Action,
+            "local/spreads:repay",
+            &object(&[
+                ("secret", secret),
+                ("vault", vault),
+                ("run", text(RUN)),
+                ("salary", Value::Float64(SALARY)),
+            ]),
+        )?;
+        let peer = world.peers.get_mut(1).ok_or("no bob")?;
+        let stand = Stand::Provider {
+            provider: peer.provider,
+        };
+        let mut calls = Vec::new();
+        for at in 0..total {
+            let call = peer.driven.next_call();
+            calls.push(CoreInput::Call {
+                call,
+                request: CallRequest {
+                    stand: stand.clone(),
+                    ..request(
+                        CallKind::Mutation,
+                        "spreads:seed",
+                        &object(&[("run", text(LATER)), ("n", Value::Float64(f64::from(at)))]),
+                    )
+                },
+            });
+        }
+        peer.driven.drive(calls)?;
+        let arrive = peer.driven.next_call();
+        peer.driven.drive(vec![CoreInput::Arrive {
+            call: arrive,
+            hosted: true,
+        }])?;
+        let Some(CoreAnswer::Provider { provider }) = peer.driven.settled(arrive) else {
+            return Err("arrive numbered no provider".to_owned());
+        };
+        peer.driven.heard = Some(Vec::new());
+        let auth = peer.driven.next_call();
+        peer.driven.drive(vec![CoreInput::Auth {
+            call: auth,
+            provider,
+            source: true,
+            fresh: true,
+        }])?;
+        let heard = peer.driven.heard.replace(Vec::new()).unwrap_or_default();
+        let op = heard
+            .into_iter()
+            .find_map(|effect| match effect {
+                CoreEffect::Auth {
+                    op, provider: of, ..
+                } if of == provider => Some(op),
+                _ => None,
+            })
+            .ok_or("the second provider's token was never read")?;
+        let tokens = vec![peer.answer(op, provider, None)];
+        let visits = peer.driven.core.call_visits();
+        peer.driven.drive(tokens)?;
+        Ok(peer.driven.core.call_visits() - visits)
+    })();
+    world.socket.close();
+    ran
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale parked <pack> <socket> [dir]");
@@ -622,7 +716,25 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         );
         pass
     });
-    if passes.into_iter().all(|pass| pass) {
+    let n = 100;
+    let visited = [n, 10 * n].map(|total| {
+        let at = dir.join(format!("accounted-{total}"));
+        let visited = accounted(pack, program, &at, total);
+        std::fs::remove_dir_all(&at).ok();
+        visited.inspect_err(|error| eprintln!("parked: {error}"))
+    });
+    let accounted = match visited {
+        [Ok(small), Ok(large)] => bench_trace::flat(
+            "core parked action",
+            "same-account token calls visited",
+            "waiting calls visited, all bound to its account and standing as a live provider",
+            u64::from(n),
+            small,
+            large,
+        ),
+        _ => false,
+    };
+    if passes.into_iter().all(|pass| pass) && accounted {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

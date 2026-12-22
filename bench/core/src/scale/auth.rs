@@ -22,6 +22,10 @@
 //! Bob's: the live providers the core examines rehoming, ending or unbinding those calls grow with
 //! `n`, never with `n` per call.
 //!
+//! `A7`: `n` calls waiting for a provider naming Alice and `n` waiting for the device slot: a
+//! token naming Carol for another provider, and that provider retiring, each visit only the calls
+//! waiting on it or its account, never the others.
+//!
 //! `A2`: `n` and `10n` replicating clients attach in turn, each arriving and setting its source
 //! in its own inputs: the providers the core examines judging the session's holder and admitting
 //! them, and the allocations, grow with `n`, never with `n` per attach.
@@ -470,6 +474,100 @@ fn rehomes(pack: &str, dir: &Path, total: u32, cleared: bool) -> Result<u64, Str
     Ok(driven.core.providers_examined() - before)
 }
 
+/// `total` mutations made as a provider whose token names Alice, its token then naming Bob so they
+/// wait for a provider naming Alice, beside `total` mutations waiting for the device slot its
+/// store has not read; then another provider's token names Carol, and that provider retires: the
+/// waiting calls the core visited in each event (docs/spec/runtime/kernel.yaml, Gated, Loaded).
+fn untouched(pack: &str, dir: &Path, total: u32) -> Result<(Rejudged, Rejudged), String> {
+    let mut driven = Driven::unslotted(pack, &dir.join(format!("untouched-{total}")))?;
+    let (alice, _) = arrive(&mut driven, true)?;
+    let (carol, _) = arrive(&mut driven, true)?;
+    let mut sets = Vec::new();
+    for provider in [alice, carol] {
+        let call = driven.next_call();
+        sets.push(CoreInput::Auth {
+            call,
+            provider,
+            source: true,
+            fresh: true,
+        });
+    }
+    let reads = held(&mut driven, sets)?;
+    let named = |op: u32, user: &str| CoreInput::Token {
+        op,
+        token: Some(super::paired::token(user)),
+        failure: None,
+    };
+    let read = |provider: u32| {
+        reads
+            .iter()
+            .find_map(|(op, of)| (*of == provider).then_some(*op))
+            .ok_or("a provider's token was never read")
+    };
+    let carols = read(carol)?;
+    held(&mut driven, vec![named(read(alice)?, "alice")])?;
+    let mut calls = Vec::new();
+    for at in 0..2 * total {
+        let call = driven.next_call();
+        let mut asked = request(
+            CallKind::Mutation,
+            "notes:create",
+            &value::Value::Object(value::Object::new()),
+        );
+        if at < total {
+            asked.stand = Stand::Provider { provider: alice };
+        }
+        calls.push(CoreInput::Call {
+            call,
+            request: asked,
+        });
+    }
+    held(&mut driven, calls)?;
+    let call = driven.next_call();
+    let reads = held(
+        &mut driven,
+        vec![CoreInput::Auth {
+            call,
+            provider: alice,
+            source: true,
+            fresh: true,
+        }],
+    )?;
+    held(
+        &mut driven,
+        reads.into_iter().map(|(op, _)| named(op, "bob")).collect(),
+    )?;
+    let event = |driven: &mut Driven, input: CoreInput<'static>| {
+        let visits = driven.core.call_visits();
+        held(driven, vec![input]).map(|_| Rejudged {
+            visits: driven.core.call_visits() - visits,
+        })
+    };
+    let token = event(&mut driven, named(carols, "carol"))?;
+    let retired = event(&mut driven, CoreInput::Retire { provider: carol })?;
+    Ok((token, retired))
+}
+
+fn untouching(pack: &str, dir: &Path) -> Result<bool, String> {
+    let n = 100;
+    let (small, large) = (untouched(pack, dir, n)?, untouched(pack, dir, 10 * n)?);
+    let mut passed = true;
+    for (event, at, at_m) in [
+        ("token arrives", &small.0, &large.0),
+        ("provider retires", &small.1, &large.1),
+    ] {
+        passed &= super::flat(
+            "A7",
+            &format!("untouched {event} calls visited"),
+            "waiting calls visited, none waiting on the provider or its account",
+            u64::from(n),
+            at.visits,
+            at_m.visits,
+        );
+    }
+    Ok(passed)
+}
+
 fn rehoming(pack: &str, dir: &Path) -> Result<bool, String> {
     let n = 100;
     let mut held = true;
@@ -562,7 +660,8 @@ fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
         & rechecks(pack, dir)?
         & admissions(pack, dir)?
         & orders(pack, dir)?
-        & rehoming(pack, dir)?)
+        & rehoming(pack, dir)?
+        & untouching(pack, dir)?)
 }
 
 /// `auth <pack> [dir]`: the auth switch counts alone.

@@ -790,6 +790,10 @@ impl Calls {
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
+        #[cfg(feature = "counters")]
+        {
+            self.visits += u64::try_from(2 * self.loading.len()).unwrap_or(u64::MAX);
+        }
         let naming = self.naming(live, Some(provider));
         if let Some(subject) = named {
             for waiting in self
@@ -863,6 +867,10 @@ impl Calls {
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
+        #[cfg(feature = "counters")]
+        {
+            self.visits += u64::try_from(self.loading.len()).unwrap_or(u64::MAX);
+        }
         let mut ended = Vec::new();
         for mut waiting in std::mem::take(&mut self.loading) {
             if crate::provider_of(&waiting.request.stand) == Some(provider)
@@ -888,6 +896,10 @@ impl Calls {
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
+        #[cfg(feature = "counters")]
+        {
+            self.visits += u64::try_from(self.loading.len()).unwrap_or(u64::MAX);
+        }
         let unread = |waiting: &Ticket| matches!(waiting.account, Some(Account::Unread { provider: of, .. }) if of == provider);
         let mut ended = self.blocked.take_if(provider, &unread);
         let (loading, kept): (VecDeque<Ticket>, VecDeque<Ticket>) =
@@ -909,6 +921,10 @@ impl Calls {
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
+        #[cfg(feature = "counters")]
+        {
+            self.visits += u64::try_from(self.unbound.len()).unwrap_or(u64::MAX);
+        }
         let (bound, unbound): (Vec<Ticket>, Vec<Ticket>) = std::mem::take(&mut self.unbound)
             .into_iter()
             .partition(|waiting| matches!(&waiting.account, Some(Account::Named(of)) if names(of)));
@@ -1178,6 +1194,10 @@ impl Calls {
     ) {
         self.end_unread(provider, (store, &mut *broken), outbox);
         let naming = self.naming(live, Some(provider));
+        #[cfg(feature = "counters")]
+        {
+            self.visits += u64::try_from(self.loading.len()).unwrap_or(u64::MAX);
+        }
         for waiting in &mut self.loading {
             if crate::provider_of(&waiting.request.stand) == Some(provider)
                 && let Some(Account::Named(subject)) = &waiting.account
