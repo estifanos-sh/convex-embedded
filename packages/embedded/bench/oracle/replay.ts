@@ -739,6 +739,10 @@ export class Replay {
             request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
           });
           await this.#registry.drain(JOBS);
+          const isolated = this.#key();
+          await this.#registry.mutation("notes:fill", { key: isolated, count: 1 });
+          await this.#registry.mutation("notes:isolated", { key: isolated });
+          await this.#registry.drain(JOBS);
           for (const rows of sizes) {
             const key = this.#key();
             for (let at = 0; at < rows; at += ABSORBED)

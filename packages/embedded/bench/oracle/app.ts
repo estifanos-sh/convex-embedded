@@ -157,6 +157,7 @@ const schema = defineEmbeddedSchema({
   notes: replicatedTable({
     key: v.string(),
     n: v.number(),
+    detail: v.optional(v.object({ n: v.number() })),
     body: e.text(),
     rich: e.rich(),
     items: e.list(v.object({ k: v.string() })),
@@ -337,6 +338,7 @@ const NAMES = [
   "spend",
   "fill",
   "absorb",
+  "isolated",
   "save",
   "restore",
   "keep",
@@ -1386,6 +1388,34 @@ const notes = {
     args: { key: v.string(), count: v.number() },
     handler: async (ctx, { key, count }) => {
       for (let at = 0; at < count; at += 1) await ctx.db.insert("notes", { key, ...FIRST });
+      return null;
+    },
+  }),
+  /** docs/spec/mutations/replay.yaml, Owned: a replaced row reads back as Convex stores it, with
+   * no symbol key and no object the handler can still change. */
+  isolated: replicated.mutation({
+    args: { key: v.string() },
+    handler: async (ctx, { key }) => {
+      const row = await ctx.db
+        .query("notes")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .unique();
+      if (row === null) throw new ConvexError("oracle: no note");
+      const { _id, _creationTime, ...fields } = row;
+      const detail = { n: 1 };
+      Reflect.set(detail, Symbol("oracle"), { n: 1 });
+      const next = { ...fields, detail };
+      Reflect.set(next, Symbol("oracle"), { n: 1 });
+      await ctx.db.replace("notes", _id, next);
+      detail.n = 2;
+      const read = await ctx.db.get("notes", _id);
+      const symbols = [read, read?.detail].flatMap((held) =>
+        held === null || held === undefined ? [] : Object.getOwnPropertySymbols(held),
+      );
+      if (read?.detail?.n !== 1 || symbols.length > 0)
+        throw new ConvexError(
+          `oracle: a replaced row read back detail ${JSON.stringify(read?.detail)} and ${symbols.length} symbol keys`,
+        );
       return null;
     },
   }),
