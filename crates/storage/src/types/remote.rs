@@ -469,6 +469,35 @@ pub enum Membership {
     },
 }
 
+impl Membership {
+    /// docs/spec/sync/pages.yaml, Unchanged
+    pub(crate) fn left<'a>(
+        &'a self,
+        entered: &'a [RemoteMember],
+        exited: &'a [RemoteMember],
+    ) -> FxHashSet<(&'a str, &'a str)> {
+        let mut members = match self {
+            Self::Whole(members) => members
+                .iter()
+                .map(|member| (member.table.as_str(), member.server_document_id.as_str()))
+                .collect::<FxHashSet<_>>(),
+            Self::Changed { members, .. } => members
+                .iter()
+                .map(|print| (&*print.table, &*print.id))
+                .collect(),
+        };
+        members.extend(
+            entered
+                .iter()
+                .map(|member| (member.table.as_str(), member.server_document_id.as_str())),
+        );
+        for member in exited {
+            members.remove(&(member.table.as_str(), member.server_document_id.as_str()));
+        }
+        members
+    }
+}
+
 /// docs/spec/fields/feeds.yaml, Durable
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageRow {

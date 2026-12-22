@@ -47,9 +47,10 @@ impl Txn<'_> {
         &self,
         entry: &ResultEntry,
         landed: Option<i64>,
+        members: Option<&(&str, FxHashSet<(&str, &str)>)>,
     ) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
-        let holds = self.result_held(entry)?;
+        let holds = self.result_held(entry, members)?;
         let record = entry.record(Record::default(), &holds).into_bytes();
         let digest = value::Domain::RESULT.hash(&record);
         let held = self
@@ -126,10 +127,22 @@ impl Txn<'_> {
         })
     }
 
-    fn result_held(&self, entry: &ResultEntry) -> Result<Vec<bool>, StorageError> {
+    /// docs/spec/sync/pages.yaml, Unchanged
+    fn result_held(
+        &self,
+        entry: &ResultEntry,
+        members: Option<&(&str, FxHashSet<(&str, &str)>)>,
+    ) -> Result<Vec<bool>, StorageError> {
         let Some(page) = &entry.page else {
             return Ok(Vec::new());
         };
+        if let Some((_, members)) = members.filter(|(written, _)| written == page) {
+            return Ok(entry
+                .rows
+                .iter()
+                .map(|row| members.contains(&(row.table.as_str(), row.row_id.as_str())))
+                .collect());
+        }
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             let Some(held) = keys.membership_page(&identity, page)? else {

@@ -1725,6 +1725,37 @@ fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
     })
 }
 
+/// The store keys the turn touches that takes up a watched page of `n` rows answered again
+/// whole, as a held read's open answers every rerun (docs/spec/sync/pages.yaml, Watch): every row
+/// in its changes and its result, one row's title changed (docs/spec/sync/pages.yaml, Unchanged).
+fn rewhole(dir: &Path, n: usize) -> Result<u64, String> {
+    let mut deployment = watching(dir, &format!("whole-{n}"), 1, None)?;
+    let (query, id) = deployment
+        .watching
+        .first()
+        .cloned()
+        .ok_or("no page is watched")?;
+    let query_set = deployment.version.0;
+    deployment.transition(query_set, &[(query, watch_answer(&id, n, n, "g", true))]);
+    deployment.drain()?;
+    let again = watch_answer(&id, n, n, "g", true).replacen(r#""title":"g""#, r#""title":"k""#, 1);
+    let query = deployment
+        .watch(&id)
+        .ok_or("the page is not watched again")?;
+    lsm::counted::TOUCHED.record();
+    deployment.transition(query_set, &[(query, again)]);
+    deployment.drain()?;
+    let touched = lsm::counted::TOUCHED.take();
+    let count = |touch| touched.iter().filter(|(at, _)| *at == touch).count();
+    println!(
+        "answer: a whole page of {n} rows, one changed: {} keys read, {} written, {} scans",
+        count(lsm::counted::Touch::Read),
+        count(lsm::counted::Touch::Write),
+        count(lsm::counted::Touch::Scan)
+    );
+    Ok(touched.len() as u64)
+}
+
 /// docs/spec/fields/log.yaml, Unlanded
 fn capped(dir: &Path, n: usize) -> Result<usize, String> {
     let (store, entropy) = store(dir, &format!("capped-{n}"))?;
@@ -3264,6 +3295,14 @@ fn watched(dir: &Path) -> Result<bool, String> {
         100,
         small.written,
         large.written,
+    );
+    held &= super::flat(
+        "L2",
+        "answer: a whole page answered again, one row changed",
+        "store keys touched",
+        100,
+        rewhole(dir, 100)?,
+        rewhole(dir, 1_000)?,
     );
     let limit = value::Limits::ARRAY_ITEMS;
     let opened = capped(dir, limit + 8)?;

@@ -1579,8 +1579,8 @@
     "side": "scale",
     "harness": "enterprise scale",
     "gate": "web grow: the held list's pulls beside plain Convex's list",
-    "owner": "held-split (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
-    "cause": "at --web 10000 --bulk the held pages:list's first half never re-splits while the fill writes every 0.64 s: its second-generation halves never answer, so the hook's split never completes and the half grows to the whole space (146-182 pulls, 101,297-101,427 documents, the most one pull read 8,068-8,532, 2 pulls past the 1 s limit, where plain Convex's list ran 338 times over 48,794-49,827 documents, at most 420 a run); after 9.5 s no query the hook holds receives a new value though the pulls of their ranges answer (docs/spec/queries/pagination.yaml, Halves)"
+    "owner": "held-reads (T-01a29bd5-e7d9-759a-905c-4bb10e3855cd)",
+    "cause": "at --web 10000 --bulk the hook's split of the held pages:list lags the fill because the device worker is saturated (busy 18 s of 24 s, landing tasks of 2-2.7 s), so a held half reruns on each fill over rows it should already have split off: 214 pulls over 128,052 documents, the most one pull read 6,879, 6 pulls past the 1 s limit and redacted, 10 of 40 fills reading a held page past twice plain's, where plain Convex's list ran 359 times over 66,639 documents, at most 681 a run; the worker's time goes to the kernel rerunning held queries (8.3 s), the driver landing page answers (5.4 s) and rooms landing them (2.8 s) (docs/spec/queries/pagination.yaml, Halves)"
   },
   {
     "side": "planted",

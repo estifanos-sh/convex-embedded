@@ -280,6 +280,7 @@ dependencies = [
  "bench-store",
  "bench-trace",
  "heap",
+ "lsm",
  "remote",
  "sequence",
  "serde_json",

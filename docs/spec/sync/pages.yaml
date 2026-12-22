@@ -321,7 +321,8 @@ Unchanged:
     the answer no longer lists, for the membership is the page's truth and its fingerprints only
     say which unchanged rows are skipped; and it skips a part whose stored digest matches the
     answer's and whose rows' held state the write leaves as it was, so it neither replaces nor
-    releases a row. So a watch whose one row changed writes that row, whatever its page holds.
+    releases a row, a row's held state being its stored part's unless the write's membership moves
+    it. So a watch whose one row changed reads and writes that row, whatever its page holds.
   from: [Watch, principles.Cost]
 
 Untaken:
