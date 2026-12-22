@@ -269,10 +269,11 @@ impl Builder {
         self.restarts.clear();
         self.entries = 0;
         self.packer.pack(&self.block, &mut self.packed)?;
+        let size = self.packed.len() + HEADER + TAG;
+        self.fit(size)?;
         let packed = &self.packed;
         let at = self.at + self.out.len() as u64;
         let nonce = Cipher::at(self.salt, self.count as u64);
-        let size = packed.len() + HEADER + TAG;
         self.blocks.push(
             &self.first,
             Ended {
@@ -306,7 +307,7 @@ impl Builder {
         std::mem::swap(&mut self.block, &mut self.last_block);
         self.block.clear();
         if Part::encoded(&self.blocks) + Filter::bytes(self.hashes.len()) >= PART {
-            self.close_part();
+            self.close_part()?;
         }
         if self.out.len() >= WRITE {
             self.file.write(self.at, &self.out[..WRITE])?;
@@ -318,9 +319,9 @@ impl Builder {
     }
 
     /// docs/spec/storage/lsm.yaml, Built
-    fn close_part(&mut self) {
+    fn close_part(&mut self) -> Result<(), Error> {
         let Some(last) = self.blocks.len().checked_sub(1) else {
-            return;
+            return Ok(());
         };
         let number = self.count - self.blocks.len();
         let part = self.parts.len() as u64;
@@ -330,11 +331,14 @@ impl Builder {
             &self.blocks,
             &mut self.unit,
         );
+        self.fit(self.unit.len() + TAG)?;
         let at = self.at + self.out.len() as u64;
         let size = self.seal_unit(Kind::Part, PARTS + part, at);
         self.unit.clear();
         Filter::build(&self.hashes, &mut self.bits, &mut self.unit);
-        let filter = self.seal_unit(Kind::Filter, FILTERS + part, at + size as u64);
+        self.fit(self.unit.len() + TAG)?;
+        let filtered = self.at + self.out.len() as u64;
+        let filter = self.seal_unit(Kind::Filter, FILTERS + part, filtered);
         self.parts.push(
             self.blocks.first(0),
             Placed {
@@ -344,10 +348,19 @@ impl Builder {
                 number: length(number),
             },
         );
-        self.start = at + (size + filter) as u64;
+        self.start = filtered + filter as u64;
         self.before = self.blocks.place(last).work;
         self.blocks.clear();
         self.hashes.clear();
+        Ok(())
+    }
+
+    /// docs/spec/storage/lsm.yaml, Built
+    fn fit(&mut self, size: usize) -> Result<(), Error> {
+        if !self.out.is_empty() && self.out.len() + size > self.out.capacity() {
+            self.flush()?;
+        }
+        Ok(())
     }
 
     /// docs/spec/storage/lsm.yaml, Built
@@ -424,7 +437,7 @@ impl Builder {
         then: &mut dyn FnMut(&mut Self) -> Result<(), Error>,
     ) -> Result<(Sealed, usize), Error> {
         self.close_block()?;
-        self.close_part();
+        self.close_part()?;
         self.flush()?;
         let deleted: usize = ranges
             .iter()
@@ -508,6 +521,11 @@ impl Sealed {
         #[cfg(feature = "counters")]
         crate::counted::RETAINED.fetch_max(
             (scratch.blocks.held() + scratch.parts.held()) as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        #[cfg(feature = "counters")]
+        crate::counted::WRITTEN.fetch_max(
+            scratch.out.capacity() as u64,
             std::sync::atomic::Ordering::Relaxed,
         );
         (segment, scratch)

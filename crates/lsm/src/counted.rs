@@ -423,6 +423,9 @@ pub(crate) fn outgrown(held: usize, now: usize) {
 /// docs/spec/storage/lsm.yaml, Built
 pub static RETAINED: AtomicU64 = AtomicU64::new(0);
 
+/// docs/spec/storage/lsm.yaml, Built
+pub static WRITTEN: AtomicU64 = AtomicU64::new(0);
+
 /// docs/spec/storage/lsm.yaml, Counted
 pub static SPANS: Spans = Spans::new(&SLOTS_HELD);
 
