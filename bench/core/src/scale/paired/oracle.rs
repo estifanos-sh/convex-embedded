@@ -1892,6 +1892,12 @@ impl Rooms {
                 if at != by.by && (self.unslotted(at) || self.unslotted(by.by)) {
                     continue;
                 }
+                // A room's members are the devices its member accounts' verified logs name, so a
+                // device signed in to an account whose log does not name it holds no room and no
+                // link brings it a co-member's frame (docs/spec/sync/peers.yaml, Room).
+                if at != by.by && (self.lock(at) != Lock::Open || self.lock(by.by) != Lock::Open) {
+                    continue;
+                }
                 if self.shows(at, made.page) && self.listed(at, block).is_some() != lists {
                     // A device no link can reach, its host's endpoint closed, is one defect; a
                     // frame lost between two that can link is another.
