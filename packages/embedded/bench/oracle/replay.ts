@@ -1758,6 +1758,20 @@ export class Replay {
               `padded's search of two rows within the return limit, their answer past it, answered ${JSON.stringify(searched, int64s).slice(0, 300)}, then ${JSON.stringify(within ?? null, int64s).slice(0, 200)}, not SplitRequired with its two rows, its probe within`,
             );
           const placed = await answered({});
+          const past = Registry.value(
+            await this.#registry.query(`${Transport.READS}/notes:wrapped`, {
+              [Transport.READ]: { kind: "open" },
+              [Transport.ARGS]: {
+                pad: Math.floor((LIMITS.functionResultBytes + 1024 - bare) / 2),
+                paginationOpts,
+              },
+            }),
+          );
+          if (valueField(past, "refused") === undefined)
+            this.#fail(
+              "refused",
+              `wrapped's nested page whose own value is past Convex's return limit, which Convex refuses, answered ${JSON.stringify(past, int64s).slice(0, 300)}, not refused`,
+            );
           const nested = Registry.value(
             await this.#registry.query(`${Transport.READS}/notes:wrapped`, {
               [Transport.READ]: { kind: "open" },
@@ -1907,6 +1921,50 @@ export class Replay {
             }),
           );
           const id = valueText(valueField(valueItems(valueField(page, "page"))[0] ?? null, "_id"));
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          const bulk = DocumentSize.value(
+            Registry.value(await this.#registry.query("notes:bulky", { id, pad: 0 })),
+          );
+          const near = LIMITS.functionResultBytes - bulk - 8;
+          const hosted = Registry.value(await this.#registry.query("notes:bulked", { id, pad: near }));
+          const bulked = Registry.value(
+            await this.#registry.query(`${Transport.READS}/notes:bulked`, {
+              [Transport.READ]: { kind: "open" },
+              [Transport.ARGS]: { id, pad: near },
+            }),
+          );
+          if (hosted !== near || valueField(bulked, "refused") !== undefined)
+            this.#fail(
+              "refused",
+              `bulked's nested value 8 bytes within Convex's return limit answered ${JSON.stringify(hosted)} hosted, ${JSON.stringify(bulked, int64s).slice(0, 300)} as an open, not ${near} both`,
+            );
+          const shadows = Registry.value(
+            await this.#registry.query(`${Transport.READS}/notes:shadows`, {
+              [Transport.READ]: { kind: "open" },
+              [Transport.ARGS]: { id },
+            }),
+          );
+          const stored = valueItems(valueField(shadows, "changes") ?? [])
+            .flatMap((changes) => (Array.isArray(changes) ? changes : [changes]))
+            .find((change) => valueField(change, "rowId") === id);
+          if (valueField(valueField(stored ?? null, "fields") ?? null, "key") === "edited")
+            this.#fail(
+              "refused",
+              `shadows' nested [edited row, row] stored the edited copy as its row: ${JSON.stringify(stored, int64s).slice(0, 300)}`,
+            );
+          const deeper = Registry.value(
+            await this.#registry.query(`${Transport.READS}/notes:deeper`, {
+              [Transport.READ]: { kind: "open" },
+              [Transport.ARGS]: { depth: LIMITS.valueNesting },
+            }),
+          );
+          if (valueField(deeper, "refused") !== undefined)
+            this.#fail(
+              "refused",
+              `deeper's nested value ${LIMITS.valueNesting} deep, which Convex carries, answered ${JSON.stringify(deeper, int64s).slice(0, 300)}`,
+            );
           await this.#registry.mutation("notes:label", { id, label: "x".repeat(900 * 1024) });
           await this.#registry.mutation(App.PUSH, {
             request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },

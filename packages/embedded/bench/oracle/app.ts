@@ -235,6 +235,12 @@ const NAMES = [
   "listed",
   "padded",
   "wrapped",
+  "bulky",
+  "bulked",
+  "shadowed",
+  "shadows",
+  "deep",
+  "deeper",
   "retried",
   "thrown",
   "caught",
@@ -298,6 +304,12 @@ const QUERIES: ReadonlySet<string> = new Set([
   "listed",
   "padded",
   "wrapped",
+  "bulky",
+  "bulked",
+  "shadowed",
+  "shadows",
+  "deep",
+  "deeper",
   "retried",
   "thrown",
   "caught",
@@ -317,6 +329,11 @@ const plainEchoed = makeFunctionReference<"query", Record<string, unknown>, unkn
 );
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const padded = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:padded");
+const bulky = makeFunctionReference<"query", Record<string, Value>, { pad: string }>(
+  "notes:bulky",
+);
+const shadowed = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:shadowed");
+const deep = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:deep");
 const thrown = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:thrown");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
 const write = makeFunctionReference<"mutation", { key: string; field: string; value: Value }, null>(
@@ -465,6 +482,46 @@ const notes = {
         // docs/spec/queries/pagination.yaml, Single
       }
       return await ctx.db.query("notes").paginate(paginationOpts);
+    },
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: one row and `pad` characters beside it, no page. */
+  bulky: replicated.query({
+    args: { id: v.id("notes"), pad: v.number() },
+    handler: async (ctx, { id, pad }) => ({ row: await ctx.db.get(id), pad: "x".repeat(pad) }),
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: `bulky`'s value read, its length returned. */
+  bulked: replicated.query({
+    args: { id: v.id("notes"), pad: v.number() },
+    handler: async (ctx, args) => (await ctx.runQuery(bulky, args)).pad.length,
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: a row edited, then the row whole. */
+  shadowed: replicated.query({
+    args: { id: v.id("notes") },
+    handler: async (ctx, { id }) => {
+      const row = await ctx.db.get(id);
+      return row === null ? [] : [{ ...row, key: "edited" }, row];
+    },
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: `shadowed`'s value, returned. */
+  shadows: replicated.query({
+    args: { id: v.id("notes") },
+    handler: async (ctx, args) => await ctx.runQuery(shadowed, args),
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: a value `depth` arrays deep. */
+  deep: replicated.query({
+    args: { depth: v.number() },
+    handler: async (_ctx, { depth }) => {
+      let held: Value = 0;
+      for (let at = 0; at < depth; at += 1) held = [held];
+      return await Promise.resolve(held);
+    },
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: `deep`'s value read, 1 returned. */
+  deeper: replicated.query({
+    args: { depth: v.number() },
+    handler: async (ctx, args) => {
+      await ctx.runQuery(deep, args);
+      return 1;
     },
   }),
   /** docs/spec/queries/pagination.yaml, Single: a page read, then a throw. */
