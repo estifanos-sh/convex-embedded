@@ -16,6 +16,10 @@
 //!   page's capability `A`; the store is granted `B` at the same `upTo`, then the open is refused.
 //!   Gated: `B` stays held, the refusal is reported, and the field's waiting write is pushed once
 //!   its tail answers under `B`.
+//! - `reversed`: a row with no pending write whose field a co-member's frame placed; a page hands
+//!   `A` and the field opens under it, a page hands `B` at the same `upTo` and `B`'s empty final
+//!   tail answers while that open is out, then the open is refused. Gated: the refusal itself
+//!   opens the field under `B`, no tail answered after it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -339,6 +343,19 @@ fn sent(deployment: &Deployment, kind: &str, carry: &str) -> usize {
         .count()
 }
 
+/// A tail of `follow` that reads nothing and ends at `upTo` 1.
+fn unread(follow: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "field": follow["field"],
+        "rows": [],
+        "prefix": 0,
+        "cursor": { "ts": 10, "seq": 0 },
+        "more": false,
+        "named": [],
+        "upTo": 1,
+    })
+}
+
 /// The driver woken for a commit its store made beside it.
 fn woken(deployment: &mut Deployment, call: u64) -> Result<(), String> {
     deployment.input(remote::Input::Call {
@@ -368,17 +385,6 @@ fn raced(dir: &Path) -> Result<(bool, usize, usize), String> {
         .ok_or("the page changed no row")?;
     patched(&store, &row).map_err(failed)?;
     woken(&mut deployment, 9)?;
-    let unread = |follow: &serde_json::Value| {
-        serde_json::json!({
-            "field": follow["field"],
-            "rows": [],
-            "prefix": 0,
-            "cursor": { "ts": 10, "seq": 0 },
-            "more": false,
-            "named": [],
-            "upTo": 1,
-        })
-    };
     answer(&mut deployment, &unread)?;
     if sent(&deployment, "open", "fields") != 1 {
         return Err("the field was not opened under A".to_owned());
@@ -409,6 +415,119 @@ fn raced(dir: &Path) -> Result<(bool, usize, usize), String> {
         reported,
         sent(&deployment, "push", "record"),
     ))
+}
+
+/// The page `at` handed again under `cap`, as its read reruns.
+fn handed(deployment: &mut Deployment, at: usize, cap: &str) -> Result<(), String> {
+    let query = watched(deployment, at)?;
+    let again = page(at, cap, cap);
+    deployment.hold_page(at, &again);
+    let set = deployment.version.0;
+    deployment.transition(set, &[(query, again)]);
+    deployment.drain()
+}
+
+/// The opens the driver sent under `cap`.
+fn opens(deployment: &Deployment, cap: &str) -> usize {
+    deployment
+        .requests
+        .iter()
+        .filter(|request| request["kind"] == "open" && request["fields"][0]["cap"] == cap)
+        .count()
+}
+
+/// A co-member's frame placing one row of its own into `row`'s `items`
+/// (docs/spec/sync/peers.yaml, Placed): the field followed from the placement, with no write of
+/// the device's own (docs/spec/fields/log.yaml, Followed).
+fn placed(store: &EmbeddedStore, row: &str) -> Result<(), String> {
+    let kind = sequence::Kind::List(Box::new(sequence::Kind::Map(vec![(
+        "title".to_owned(),
+        sequence::Kind::List(Box::new(sequence::Kind::Value)),
+    )])));
+    let writer = sequence::Writer([2; sequence::WRITER]);
+    let mut fold = sequence::fold::Fold::new(kind, sequence::fold::Fold::TOP);
+    let frontier = fold.frontier();
+    let mut item = Object::new();
+    item.insert("title", Value::Array(vec![Value::String("m".to_owned())]));
+    let ops = fold
+        .write(
+            None,
+            (&writer, 1),
+            (&writer, 1),
+            &Value::Array(vec![Value::Object(item)]),
+        )
+        .map_err(failed)?;
+    let logged = sequence::fold::Row {
+        writer,
+        counter: 1,
+        stamp: 1,
+        frontier,
+        ops,
+    }
+    .encode();
+    let render = storage::room::Render {
+        table: TABLE.to_owned(),
+        row: row.to_owned(),
+        id: row.to_owned(),
+        cells: vec![(
+            FIELD.to_owned(),
+            storage::room::Shown::Logged {
+                rows: vec![logged],
+                taken: Vec::new(),
+            },
+        )],
+    };
+    let me = sequence::room::Author {
+        account: 1,
+        device: 1,
+    };
+    let scope = sequence::room::Scope::Audience {
+        audience: "room".to_owned(),
+    };
+    let handle = store.rooms().seat(storage::room::Room::new(me, scope));
+    let rendered = store
+        .rooms()
+        .event(|event| {
+            event.order((handle, "room"), |order| {
+                order.facts.render(std::slice::from_ref(&render)).is_some()
+            })
+        })
+        .map_err(failed)?;
+    store.rooms().close(handle);
+    rendered
+        .then_some(())
+        .ok_or_else(|| "the placement did not render".to_owned())
+}
+
+/// A row with no pending write whose field a co-member's frame placed: a page hands `A` and the
+/// field opens under it; a page hands `B` and `B`'s empty final tail answers while that open is on
+/// the wire; then the open is refused. The opens under `A`, and those under `B` the refusal
+/// sent, no tail answered after it.
+fn reversed(dir: &Path) -> Result<(usize, usize), String> {
+    let (store, entropy) = store(dir, "reversed")?;
+    prepare(&store, &super::counter::schema()).map_err(failed)?;
+    let mut deployment = carrying(Arc::clone(&store), entropy, 1, Operations::default())?;
+    deployment.hold_page(0, &page(0, "first", "h"));
+    deployment.drain()?;
+    let row = deployment
+        .rows
+        .first()
+        .cloned()
+        .ok_or("the page changed no row")?;
+    placed(&store, &row)?;
+    woken(&mut deployment, 9)?;
+    handed(&mut deployment, 0, "A")?;
+    answer(&mut deployment, &unread)?;
+    let first = opens(&deployment, "A");
+    let open = *deployment.pushes.last().ok_or("no open on the wire")?;
+    handed(&mut deployment, 0, "B")?;
+    answer(&mut deployment, &unread)?;
+    let before = opens(&deployment, "B");
+    deployment.feed(&format!(
+        r#"{{"type":"MutationResponse","requestId":{open},"success":false,"result":"refused","logLines":[],"errorData":{{"code":"EMBEDDED_INVALID_ARGUMENT","refusal":"capabilityForeign"}}}}"#
+    ));
+    deployment.drain()?;
+    Ok((first, opens(&deployment, "B") - before))
 }
 
 /// One record the device runs, patching `row`'s `items` to one other item.
@@ -460,6 +579,7 @@ fn gates(dir: &Path) -> Result<bool, String> {
     let reports = failing(dir)?;
     let [judged, starts] = rotated(dir)?;
     let (stood, opened, pushed) = raced(dir)?;
+    let (first, reopened) = reversed(dir)?;
     let verdicts = [
         (
             "a tail read's refused entries: refusals reported, capabilities kept, reads standing on them, reads under the capability handed next",
@@ -477,6 +597,11 @@ fn gates(dir: &Path) -> Result<bool, String> {
             "an open refused under the capability it sent after the store was granted another: the other held, refusals reported, the waiting write pushed",
             format!("{stood}, {opened} reported, {pushed} pushed"),
             stood && opened == 1 && pushed > 0,
+        ),
+        (
+            "an open refused after a tail under the capability handed since answered: opens under the first, then under the other with no tail answered after",
+            format!("{first} under the first, {reopened} under the other"),
+            first == 1 && reopened == 1,
         ),
         (
             "successive tail reads of a page over the same fields alike: pairs starting at the same field",
