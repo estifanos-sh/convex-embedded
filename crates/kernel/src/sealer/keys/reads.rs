@@ -731,6 +731,10 @@ impl Keys {
                 };
                 let moved = audience.found != found;
                 audience.found = found;
+                if found == Found::Unrooted {
+                    self.unrooted_rows
+                        .insert((table.to_owned(), row.to_owned()));
+                }
                 if let Found::Rooted(root) = found {
                     self.roots.insert(root, (table.to_owned(), row.to_owned()));
                 }

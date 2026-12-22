@@ -450,6 +450,7 @@ impl Keys {
             // docs/spec/sync/keys.yaml, Rooted; docs/spec/fields/sealed.yaml, Unkeyed
             if audience.found == Found::Asked && unfiled {
                 audience.found = Found::Unrooted;
+                self.unrooted_rows.insert(name.clone());
             }
             if each.removed {
                 let gone = !each.members.is_empty() && gone(store, &each.members, &each.member)?;
@@ -639,22 +640,29 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Hosted; docs/spec/sync/sealer.yaml, Asked
     pub(super) fn unmint(&mut self, store: &storage::Step<'_>) -> Result<(), StorageError> {
         let mut retired = Vec::new();
-        self.counted.unminting += u64::try_from(self.audiences.len()).unwrap_or(u64::MAX);
-        for (name, audience) in &self.audiences {
+        self.counted.unminting += u64::try_from(self.unrooted_rows.len()).unwrap_or(u64::MAX);
+        let mut standing = std::collections::BTreeSet::new();
+        for name in std::mem::take(&mut self.unrooted_rows) {
+            let Some(audience) = self.audiences.get(&name) else {
+                continue;
+            };
             if audience.root().is_some()
                 || audience.found != Found::Unrooted
-                || !audience.ring.entries.is_empty()
-                || audience.ring.proposed.is_some()
-                || audience.staging.is_some()
-                || self.rooting(name)
                 || value::Minted::decode(&name.1).is_none()
             {
                 continue;
             }
-            if store.doc().image(&name.0, &name.1)?.is_none() {
-                retired.push(name.clone());
+            let held = !audience.ring.entries.is_empty()
+                || audience.ring.proposed.is_some()
+                || audience.staging.is_some()
+                || self.rooting(&name);
+            if !held && store.doc().image(&name.0, &name.1)?.is_none() {
+                retired.push(name);
+            } else {
+                standing.insert(name);
             }
         }
+        self.unrooted_rows = standing;
         for name in &retired {
             self.audiences.remove(name);
             self.behind.remove(name);
