@@ -10,13 +10,28 @@ Paginated:
 
 Journal:
   rule: >-
-    A page's read is one Convex `paginate`, so Convex's query journal pins its end: the first run
-    records where its page ended and every rerun of that subscription answers the same span, as
-    Convex's runs of a client's page do. The device keeps each watch's journal with its page's copy,
-    from its answers, and sends it with the query whenever it subscribes again (a reconnect, a
-    reopened store), as Convex's client does, so the deployment reruns the span the device holds.
-    The journal is Convex's value, opaque to the device; the deployment keeps nothing of it.
-  from: [principles.Convex, principles.Deterministic]
+    A page's read is one Convex `paginate`, so Convex's query journal pins its end: each run of a
+    subscription reads the journal its subscription holds, and its result, a failure too, replaces
+    that journal with the end its `paginate` reached, or with none where the run reached no
+    `paginate`, as Convex's runs of a client's page do. So a rerun answers its subscription's last
+    span while its runs paginate, and the run after one that failed before its `paginate` opens
+    unpinned. The read cannot recompute that end itself: its open's arguments were fixed before its
+    first run, the rows past the end change between runs, and the deployment keeps nothing of a
+    page (sync/pages.yaml, Stateless). The journal is Convex's value, opaque to the device, which
+    keeps two of it. A query's live journal is the one its latest result carried, replaced by
+    every result and never by the device, and subscribes its later chunks (sync/pages.yaml,
+    Chunked) and its reconnect, as Convex's client resubscribes with it. A page's copy keeps the
+    journal of the answer it landed, written as an answer lands and never before, so an end pins
+    online only at landing (runtime/dispatch.yaml, Pinned), and subscribes the watch of a reopened
+    store. The device never sends an end of its own: so the deployment reruns the span the journal
+    it sent pins, never a new first page while that journal names one, and answers it whole
+    (sync/pages.yaml, Watch), while the store writes only the rows that changed (sync/pages.yaml,
+    Unchanged). A page with no copy, or a copy with no journal, opens as Convex's reloaded client
+    does, unpinned, its first answer's journal pinning it (Pin). An `endCursor` the application's
+    `paginationOpts` name wins over the journal, as Convex reads the journal's end only where the
+    call names none (convex-backend `async_syscall.rs` `query_page`). A later page is the open of
+    the cursor its page ended at, pinned alike.
+  from: [sync/pages.Stateless, principles.Convex, principles.Deterministic, principles.Explicit]
 
 Experimental:
   rule: "`usePaginatedQuery_experimental` is refused `EMBEDDED_UNSUPPORTED`."
@@ -56,10 +71,10 @@ Complete:
     and its end are that copy's, even where the store's own run returns the same rows, so the page
     pins at the copy's cursor and the page chained from it starts where the copy's did; online,
     before that copy lands this session, the page loads (queries/watches.yaml, Online) and pins
-    where its run of the store ends, the copy's end while the store holds the copy's rows, and its
-    subscription carries the copy's journal (Sent), so its watch reruns the span the copy holds and a page that
-    did not change while the store was closed costs no body (sync/pages.yaml, Unchanged); the
-    deployment's copy runs to that end, so a reloaded list shows the rows Convex's reloaded client
+    nothing (runtime/dispatch.yaml, Pinned), and its subscription carries the copy's journal
+    (Journal), so its watch reruns the span the copy holds, answered whole, and a page that did not
+    change while the store was closed writes nothing (sync/pages.yaml, Unchanged); the
+    deployment's copy runs to the copy's end, so a reloaded list shows the rows Convex's reloaded client
     shows, in order and gapless, its pages ending where the store's did rather than at
     `numItems`, as Convex's would only by a journal. Offline, a page with no copy of its own reads, of the copies the store retains
     of its query and arguments from the same start, whatever `endCursor`, `numItems` or `id` its
@@ -91,7 +106,7 @@ Complete:
     are no fresher than the store: a row only an older copy discloses, deleted since by the
     deployment, stands there until a page holding it is answered again, as every offline read of the
     store answers it.
-  from: [Pin, Sent, queries/watches.Online, sync/pages.Stand]
+  from: [Pin, Journal, queries/watches.Online, runtime/dispatch.Pinned, sync/pages.Stand]
 
 Taken:
   rule: >-
@@ -109,12 +124,6 @@ Unpinned:
     reads this device's own write: the store holds only the rows the pages before it landed, so its
     answer would end the list, done, at the device's last row.
   from: [Complete, queries/watches.OwnWrites, principles.Deterministic]
-
-Sent:
-  rule: >-
-    A page's subscription carries the journal its watch last answered, never an end of the
-    device's own, and the deployment's page ends where that journal pins it (Journal).
-  from: [Journal]
 
 Pass:
   rule: >-
@@ -134,14 +143,6 @@ Unnamed:
     answers an ordinary value, and its copy is that value as the deployment returned it.
   from: [Scoped, principles.Deterministic, principles.Convex, sync/pages.Stand]
 
-Reloaded:
-  rule: >-
-    A watch whose page the store retains a copy of subscribes again with that copy's journal
-    (Journal), so the deployment reruns the span the copy holds, never a new first page; a page
-    with no copy, or a copy with no journal, opens as Convex's reloaded client does, unpinned, its
-    first answer's journal pinning it (Pin).
-  from: [Journal, Complete, principles.Convex]
-
 Short:
   rule: >-
     A run that returns no row of a page, or the rows of the copy row for row, its unpinned read done
@@ -154,7 +155,7 @@ Short:
     deleted answers without it (queries/watches.yaml, Overlay), not done, as the rows past it stand.
   from:
     [
-      Reloaded,
+      Journal,
       Complete,
       queries/watches.OwnWrites,
       queries/watches.Overlay,
@@ -214,7 +215,7 @@ Split:
     carries its `endCursor` as the pinned end, so the deployment's copy runs to it as the device's
     run does, and a half answers as any page does, once its own copy lands (queries/watches.yaml,
     Online).
-  from: [Grown, Sent, queries/watches.Online, principles.Convex, principles.Events]
+  from: [Grown, Journal, queries/watches.Online, principles.Convex, principles.Events]
 
 Grown:
   rule: >-
@@ -230,8 +231,9 @@ Asked:
   rule: >-
     No run asks for more rows than the device's count has left, every run of a pinned page asks
     for the whole count, and every run passes the `endCursor` the application's `paginationOpts`
-    name, where its journal pins no end (Journal), so a page opened with an `endCursor` answers every row up to it and ends at it, its `continueCursor`
-    that `endCursor` whichever rows before it were deleted or moved, as Convex answers it.
+    name, which wins over the end its journal pins (Journal), so a page opened with an `endCursor`
+    answers every row up to it and ends at it, its `continueCursor` that `endCursor` whichever rows
+    before it were deleted or moved, as Convex answers it.
   from: [Journal, principles.Convex]
 
 Answered:

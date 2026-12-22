@@ -193,7 +193,7 @@ impl Watches {
 
     /// docs/spec/runtime/dispatch.yaml, Pinned
     pub(super) fn pin(&mut self, watch: Watch, reads: &Reads, served: &Run, outbox: &mut Outbox) {
-        // docs/spec/queries/pagination.yaml, Reloaded
+        // docs/spec/queries/pagination.yaml, Journal
         let emptied = served
             .cache
             .as_ref()

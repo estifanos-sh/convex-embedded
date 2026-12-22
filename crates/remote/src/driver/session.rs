@@ -1162,7 +1162,7 @@ impl Session {
     }
 
     /// docs/spec/sync/pages.yaml, Transport
-    /// docs/spec/queries/pagination.yaml, Journal, Reloaded
+    /// docs/spec/queries/pagination.yaml, Journal
     pub(crate) fn page_read(
         &mut self,
         path: RemoteFunction,

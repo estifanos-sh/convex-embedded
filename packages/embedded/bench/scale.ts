@@ -2431,7 +2431,7 @@ const devicesAxis = async (size: number): Promise<void> => {
   }
   await owner.ask("drop", { tag: "pages" });
   writeFileSync(join(OUT, `devices-${size}-spans.json`), JSON.stringify(spans, null, 2));
-  // docs/spec/sync/pages.yaml, Pinned: a device whose socket drops subscribes its page again with the
+  // docs/spec/queries/pagination.yaml, Journal: a device whose socket drops subscribes its page again with the
   // journal Convex handed it, so a page edited past its end meanwhile moves in above and the end
   // stays, as Convex's own client's page does.
   const [one] = devices;

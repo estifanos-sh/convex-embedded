@@ -185,7 +185,7 @@ impl SyncClient {
     }
 
     /// docs/spec/sync/link.yaml, Results
-    /// docs/spec/queries/pagination.yaml, Journal, Reloaded
+    /// docs/spec/queries/pagination.yaml, Journal
     pub(crate) fn read_serialized(
         &mut self,
         path: UdfPath,

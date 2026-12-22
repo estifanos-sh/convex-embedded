@@ -295,8 +295,7 @@ Line:
     refusal's settling cost (Replay), so a call passes the line only when its record needs more, as
     that mutation's own Convex run would, and a limit it crosses refuses that record on its receipt
     (sync/push.yaml, Refused). Work the deployment splits across transactions of its own holds each
-    below the line: an open's read holds each open after its first below it, an open it leaves going
-    in the replica's next read. A page's read runs its query in its own transaction
+    below the line. A page's read runs its query in its own transaction
     (sync/pages.yaml, Reduced), one Convex `paginate` whose own limits split a page past one
     transaction (queries/pagination.yaml, Grown, Split), and a run
     whose handler crosses a limit by its own work fails the read as Convex fails that query

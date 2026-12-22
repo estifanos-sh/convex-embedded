@@ -3241,7 +3241,7 @@ impl RowsLane {
         })
     }
 
-    /// docs/spec/queries/pagination.yaml, Reloaded
+    /// docs/spec/queries/pagination.yaml, Journal
     fn done(&self, key: &Key) -> bool {
         self.entry_pages(key)
             .filter_map(|(_, page_id)| self.pages.get(&**page_id))

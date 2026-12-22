@@ -422,9 +422,9 @@ Pinned:
     only what the device holds: a done one would pull the whole table, and a cursor it handed would
     name a row no deployment page ends at, which a later page's open waits for (sync/pages.yaml,
     Order). The deployment's page ends where its journal pins it, never at an end of the device's
-    own (queries/pagination.yaml, Sent): a copy that ends elsewhere than the read's pin, done or
+    own (queries/pagination.yaml, Journal): a copy that ends elsewhere than the read's pin, done or
     not, as a page with no copy or journal answers on a reopened or emptied store
-    (queries/pagination.yaml, Reloaded), answers at the copy's end, a done one at its provisional
+    (queries/pagination.yaml, Journal), answers at the copy's end, a done one at its provisional
     end, and that end pins the read; only an `endCursor` the read asked keeps its own (Scoped);
     offline, where no subscription forms, a pin
     a run's unpinned read moved runs the watch again over the store to that end, so a page over a
@@ -434,14 +434,7 @@ Pinned:
     or pinned end of a done page, or the device's position where the deployment's cursor ends it,
     which holds once its rows were deleted (sync/pages.yaml, Stand; queries/pagination.yaml,
     Scoped).
-  from:
-    [
-      queries/pagination.Journal,
-      queries/pagination.Pin,
-      queries/pagination.Unnamed,
-      queries/pagination.Sent,
-      Formed,
-    ]
+  from: [queries/pagination.Journal, queries/pagination.Pin, queries/pagination.Unnamed, Formed]
 
 Copied:
   rule: >-
