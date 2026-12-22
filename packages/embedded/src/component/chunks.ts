@@ -510,9 +510,9 @@ export const hostedFields = async (
 ): Promise<HostedField[]> => {
   if (fields.length === 0) return [];
   const out: HostedField[] = [];
+  const store = new ConvexStore(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId])));
   for (const { rest, ...args } of fields) {
     const hosted = { ...args, kind: ensureKind(args.kind) };
-    const store = new ConvexStore(ctx);
     const read = await store.head(args.field);
     const written = await new Host(store).write(hosted, read);
     if (typeof written === "string") {
@@ -520,7 +520,7 @@ export const hostedFields = async (
       continue;
     }
     const { field, table, rowId, name, value, entry } = args;
-    const folding = new Folder(new ConvexStore(ctx, new Map([[field, rowId]])));
+    const folding = new Folder(store);
     const folded = await folding.run(
       {
         field,
