@@ -28,6 +28,67 @@ fn record_decode(
 
 const RECORD_BYTES: u8 = 0xFF;
 
+/// docs/spec/storage/outbox.md, Base
+#[derive(Debug)]
+pub(crate) struct Stood {
+    key: Vec<u8>,
+    bytes: Option<Vec<u8>>,
+}
+
+/// docs/spec/storage/outbox.md, Base; docs/spec/storage/lsm.yaml, Versioned
+#[derive(Debug, Default)]
+pub(crate) struct Recorded {
+    committed: Option<(u64, Stood)>,
+    base: Option<Stood>,
+}
+
+impl Recorded {
+    fn held(&self, version: u64, key: &[u8]) -> Option<lsm::Staged<'_>> {
+        let committed = self
+            .committed
+            .as_ref()
+            .filter(|(at, _)| *at == version)
+            .map(|(_, record)| record);
+        self.base
+            .as_ref()
+            .or(committed)
+            .filter(|record| record.key == key)
+            .map(|record| match &record.bytes {
+                Some(bytes) => lsm::Staged::Value(bytes),
+                None => lsm::Staged::Deleted,
+            })
+    }
+
+    /// docs/spec/storage/lsm.yaml, Transacted
+    pub(crate) fn staged(&mut self, txn: &lsm::Transaction, version: Option<u64>) -> Option<Stood> {
+        let committed = self
+            .committed
+            .take()
+            .filter(|(at, _)| Some(*at) == version)
+            .map(|(_, record)| record);
+        let record = self.base.take().or(committed)?;
+        Some(match txn.overlaid(&record.key) {
+            Some(lsm::Staged::Value(bytes)) => Stood {
+                key: record.key,
+                bytes: Some(bytes.to_vec()),
+            },
+            Some(lsm::Staged::Deleted) => Stood {
+                key: record.key,
+                bytes: None,
+            },
+            None => record,
+        })
+    }
+
+    pub(crate) fn commit(&mut self, version: Option<u64>, record: Option<Stood>) {
+        self.committed = version.zip(record);
+    }
+
+    pub(crate) fn rollback(&mut self) {
+        self.base = None;
+    }
+}
+
 fn record_key(fields: &mut Fields<'_>) -> Result<Vec<u8>, StorageError> {
     if fields.rest().first() == Some(&RECORD_BYTES) {
         fields.tag()?;
@@ -194,18 +255,41 @@ impl Keys<'_> {
         failed.map_or(Ok(()), Err)
     }
 
-    pub(crate) fn origin_decoded<T>(
+    /// docs/spec/storage/outbox.md, Base
+    pub(crate) fn origin_held<T>(
         &mut self,
         generation: i64,
         (identity, kind, record_key): (&str, i64, &[u8]),
         decode: &mut dyn FnMut(&[u8]) -> Result<T, StorageError>,
     ) -> Result<Option<T>, StorageError> {
         let key = self.origin_key(generation, identity, kind, record_key)?;
-        self.decoded(key, |bytes| {
+        let payload = |bytes: &[u8], decode: &mut dyn FnMut(&[u8]) -> Result<T, StorageError>| {
             let mut values = Values::new(bytes);
             values.int()?;
             decode(values.bytes()?)
-        })
+        };
+        if self.txn.overlaid(key.as_bytes()).is_some() {
+            return self.decoded(key, |bytes| payload(bytes, decode));
+        }
+        let version = self.driver.commits()?;
+        let recorded = self.driver.recorded();
+        match recorded.lock().held(version, key.as_bytes()) {
+            Some(lsm::Staged::Value(bytes)) => return payload(bytes, decode).map(Some),
+            Some(lsm::Staged::Deleted) => return Ok(None),
+            None => {}
+        }
+        let mut read = None;
+        let spelled = key.as_bytes().to_vec();
+        self.read_with(key, &mut |bytes| read = Some(bytes.to_vec()))?;
+        let decoded = read
+            .as_deref()
+            .map(|bytes| payload(bytes, decode))
+            .transpose();
+        recorded.lock().base = Some(Stood {
+            key: spelled,
+            bytes: read,
+        });
+        decoded
     }
 
     pub(crate) fn origin_bytes_read(

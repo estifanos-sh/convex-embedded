@@ -798,7 +798,7 @@ impl Txn<'_> {
             },
         );
         let held = self.driver.keys(&mut |keys| {
-            keys.origin_decoded(
+            keys.origin_held(
                 generation,
                 (&identity, OriginKind::QueuedRuntimes as i64, &[]),
                 &mut |payload| runtime_at(payload, &runtime),

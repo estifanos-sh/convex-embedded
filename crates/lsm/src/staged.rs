@@ -292,7 +292,7 @@ enum Opened {
 }
 
 /// docs/spec/storage/durability.md, Savepoint
-pub(crate) enum Staged<'a> {
+pub enum Staged<'a> {
     Value(&'a [u8]),
     Deleted,
 }

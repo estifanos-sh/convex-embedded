@@ -200,6 +200,8 @@ pub struct Driver {
     stepped: RefCell<Stepped>,
     names: Guarded<Names>,
     kept: Guarded<crate::keyspace::kept::Kept>,
+    /// docs/spec/storage/outbox.md, Base
+    recorded: Guarded<crate::keyspace::origin::Recorded>,
     /// docs/spec/search/vector.yaml, Resident
     vectors: Guarded<crate::keyspace::vector::Residents>,
     spare: Guarded<Spare>,
@@ -558,6 +560,7 @@ impl Driver {
             stepped: RefCell::new(Stepped::Idle),
             names: Guarded::new(Names::default()),
             kept: Guarded::new(crate::keyspace::kept::Kept::default()),
+            recorded: Guarded::default(),
             vectors: Guarded::default(),
             spare: Guarded::new(Spare::default()),
             generation: AtomicI64::new(0),
@@ -598,7 +601,7 @@ impl Driver {
             .map_err(|error| self.failed(error))
     }
 
-    #[cfg(feature = "counters")]
+    /// docs/spec/storage/lsm.yaml, Versioned
     pub(crate) fn commits(&self) -> Result<u64, StorageError> {
         self.engine.version().map_err(|error| self.failed(error))
     }
@@ -1151,6 +1154,10 @@ impl Driver {
         self.outbox.lock().carry(frames);
         #[cfg(feature = "counters")]
         crate::STAGED.fetch_add(staged.staged_bytes() as u64, Ordering::Relaxed);
+        let recorded = self
+            .recorded
+            .lock()
+            .staged(&staged, self.engine.version().ok());
         let mut vectors = self.vectors.lock();
         vectors.committing(&staged);
         let committed = staged.commit(self.durable());
@@ -1170,6 +1177,9 @@ impl Driver {
             return Err(error);
         }
         self.committed();
+        self.recorded
+            .lock()
+            .commit(self.engine.version().ok(), recorded);
         drop(vectors);
         self.set_up(true);
         #[cfg(feature = "counters")]
@@ -1190,6 +1200,7 @@ impl Driver {
     fn rolled_back(&self) {
         self.names.lock().rollback();
         self.kept.lock().rollback();
+        self.recorded.lock().rollback();
     }
 
     pub(crate) fn rollback(&self) -> Result<(), StorageError> {
@@ -1522,6 +1533,11 @@ impl Driver {
             self.rolled_back();
         }
         committed.map_err(|error| self.found(error))
+    }
+
+    /// docs/spec/storage/outbox.md, Base
+    pub(crate) const fn recorded(&self) -> &Guarded<crate::keyspace::origin::Recorded> {
+        &self.recorded
     }
 
     /// docs/spec/search/vector.yaml, Resident
