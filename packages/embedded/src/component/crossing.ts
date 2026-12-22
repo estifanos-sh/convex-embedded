@@ -5,6 +5,7 @@ import { decodeValue } from "../runtime/context/values";
 import { Domain } from "../lib/domain";
 import { hostedError } from "../lib/error";
 import { internal } from "./_generated/api";
+import type { FunctionReturnType } from "convex/server";
 import { hashValue } from "../lib/hash";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { record as recordOf } from "../lib/record";
@@ -143,6 +144,8 @@ interface Framed {
   readonly at: (table: string, rowId: string) => ArrayBuffer | undefined;
   readonly arrives: (table: string, rowId: string) => boolean;
 }
+
+type Snapped = FunctionReturnType<typeof internal.fields.snapshot>;
 
 /** {@link Ranked}, {@link SupersededLaw}, {@link Audience} */
 const framing = async (
@@ -770,25 +773,35 @@ export class Cross {
     const { ctx, args } = this;
     const mints = pushed === undefined ? [] : this.#insertions.asked(pushed.inserts);
     const audiences = args.audiences.map(({ table, row }) => ({ table, row }));
-    const read =
-      audiences.length === 0 && mints.length === 0
-        ? undefined
-        : await ctx.runQuery(
-            internal.fields.snapshot,
-            { audiences, signers: [], mints },
-            { useStaleSnapshot: true },
-          );
-    const stale = read !== undefined && read.at < ctx.meta.getSnapshotTs() ? undefined : read;
+    const rooted: Snapped["roots"] = [];
+    const pages: Snapped["mints"] = [];
+    let older = false;
+    while (!older && (rooted.length < audiences.length || pages.length < mints.length)) {
+      const read = await ctx.runQuery(
+        internal.fields.snapshot,
+        {
+          audiences: audiences.slice(rooted.length),
+          signers: [],
+          mints: mints.slice(pages.length),
+        },
+        { useStaleSnapshot: true },
+      );
+      older = read.at < ctx.meta.getSnapshotTs();
+      if (!older && read.roots.length + read.mints.length === 0)
+        throw hostedError("EMBEDDED_INVARIANT", "a push's snapshot answered nothing it asked");
+      rooted.push(...read.roots);
+      pages.push(...read.mints);
+    }
     const keyrings = new Keyrings(ctx);
     const roots: Root[] = [];
     for (const [at, { table, row, read: was }] of args.audiences.entries()) {
-      const rooted = stale === undefined ? await keyrings.rooted(table, row) : stale.roots[at];
-      if (rooted === undefined)
+      const root = older ? await keyrings.rooted(table, row) : rooted[at];
+      if (root === undefined)
         throw hostedError("EMBEDDED_INVARIANT", "a push's snapshot answered no root of a row");
-      roots.push({ table, row, rooted, ...(was === undefined ? {} : { read: was }) });
+      roots.push({ table, row, rooted: root, ...(was === undefined ? {} : { read: was }) });
     }
     this.#roots = roots;
-    if (stale !== undefined) this.#insertions.know(mints, stale.mints);
+    if (!older) this.#insertions.know(mints, pages);
   }
 
   /** {@link Hold}, {@link RunsLaw}, {@link Budget} */

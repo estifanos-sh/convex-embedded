@@ -27,6 +27,8 @@ import { heldFields, writtenValidator } from "../schema/embedded";
 import { Stamp } from "./stamp";
 import { Keyrings } from "./keyring";
 import { Signers } from "./signers";
+import type { Era } from "../sequence/room/rank";
+import type { Usage } from "../lib/limit";
 import { hostedFields, hostedFieldValidator, hostingFieldValidator } from "./chunks";
 import { cursorValidator, tailsValidator } from "./sequenced/answers";
 import { Capabilities } from "./sequenced/capabilities";
@@ -794,19 +796,39 @@ export const snapshot = internalQuery({
   },
   handler: async (ctx, { audiences, signers, mints }) => {
     const keyrings = new Keyrings(ctx);
-    const roots: Infer<ReturnType<typeof rootedValidator>>[] = [];
-    for (const { table, row } of audiences) roots.push(await keyrings.rooted(table, row));
     const found = new Signers(ctx.db);
-    const keys = [];
-    for (const named of signers) {
-      const signer = await found.find(named);
-      keys.push(signer === undefined ? null : { key: signer.key.slice().buffer, era: signer.era });
+    const meter = new Meter(ctx);
+    const roots: Infer<ReturnType<typeof rootedValidator>>[] = [];
+    const keys: ({ key: ArrayBuffer; era: Era } | null)[] = [];
+    const pages: Pick<Doc<"mints">, "_id" | "page" | "rows">[][] = [];
+    const items = [
+      ...audiences.map((audience) => ({ kind: "audience" as const, audience })),
+      ...signers.map((named) => ({ kind: "signer" as const, named })),
+      ...mints.map((span) => ({ kind: "mints" as const, span })),
+    ];
+    // docs/spec/runtime/meta.yaml, Uncharged
+    let costliest: Partial<Usage> = {};
+    for (const item of items) {
+      const metrics = await meter.metrics();
+      const answered = roots.length + keys.length + pages.length;
+      if (answered > 0 && Meter.short(metrics, costliest) !== undefined) break;
+      if (item.kind === "audience")
+        roots.push(await keyrings.rooted(item.audience.table, item.audience.row));
+      else if (item.kind === "signer") {
+        const signer = await found.find(item.named);
+        keys.push(
+          signer === undefined ? null : { key: signer.key.slice().buffer, era: signer.era },
+        );
+      } else
+        pages.push(
+          (await Lineage.pages(ctx.db, item.span)).map(({ _id, page, rows }) => ({
+            _id,
+            page,
+            rows,
+          })),
+        );
+      costliest = Meter.most(costliest, Meter.usage(metrics), await meter.used());
     }
-    const pages = [];
-    for (const range of mints)
-      pages.push(
-        (await Lineage.pages(ctx.db, range)).map(({ _id, page, rows }) => ({ _id, page, rows })),
-      );
     return { roots, signers: keys, mints: pages, at: ctx.meta.getSnapshotTs() };
   },
 });
