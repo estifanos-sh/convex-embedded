@@ -236,6 +236,8 @@ const NAMES = [
   "padded",
   "wrapped",
   "retried",
+  "thrown",
+  "caught",
   "repeated",
   "skimmed",
   "count",
@@ -296,6 +298,8 @@ const QUERIES: ReadonlySet<string> = new Set([
   "padded",
   "wrapped",
   "retried",
+  "thrown",
+  "caught",
   "repeated",
   "count",
   "echoed",
@@ -312,6 +316,7 @@ const plainEchoed = makeFunctionReference<"query", Record<string, unknown>, unkn
 );
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const padded = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:padded");
+const thrown = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:thrown");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
 const write = makeFunctionReference<"mutation", { key: string; field: string; value: Value }, null>(
   "notes:write",
@@ -459,6 +464,26 @@ const notes = {
         // docs/spec/queries/pagination.yaml, Single
       }
       return await ctx.db.query("notes").paginate(paginationOpts);
+    },
+  }),
+  /** docs/spec/queries/pagination.yaml, Single: a page read, then a throw. */
+  thrown: replicated.query({
+    args: { paginationOpts: paginationOptsValidator },
+    handler: async (ctx, { paginationOpts }) => {
+      await ctx.db.query("notes").paginate(paginationOpts);
+      throw new ConvexError("thrown after its page");
+    },
+  }),
+  /** docs/spec/queries/pagination.yaml, Single: `thrown` called and its throw caught, then a page. */
+  caught: replicated.query({
+    args: { paginationOpts: paginationOptsValidator },
+    handler: async (ctx, args) => {
+      try {
+        await ctx.runQuery(thrown, args);
+      } catch {
+        // docs/spec/queries/pagination.yaml, Single
+      }
+      return await ctx.db.query("notes").paginate(args.paginationOpts);
     },
   }),
   /** docs/spec/queries/pagination.yaml, Single: `padded`'s page, read by a nested query. */
