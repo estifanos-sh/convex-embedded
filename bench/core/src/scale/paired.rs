@@ -23,6 +23,7 @@ pub(super) mod audiences;
 pub(super) mod closed;
 pub(super) mod copied;
 pub(super) mod created;
+pub(super) mod devices;
 pub(super) mod dormant;
 pub(super) mod downed;
 pub(super) mod followed;
