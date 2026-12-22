@@ -11,6 +11,7 @@ one more (`system_seek`, `system_beyond`, `crates/kernel/src/handlers/query.rs`)
 ## Counts
 
 The engine and core count reads as integers (`Read::Counts`): engine lookups and scans, entries
-stepped, segment blocks cached and decoded, and the reads, pages and page bytes answered; reported,
-never gated. The engine also counts the entries its scans and merges parse from blocks, which a
+stepped, segment blocks cached and decoded, and the reads, pages and page bytes answered. Size is
+reported and never gated, while growth is gated (`docs/spec/principles.yaml`, Typed). The engine
+also counts the entries its scans and merges parse from blocks, which a
 scan rebuilds only as it reaches them, and the deletions its folds and merges write.

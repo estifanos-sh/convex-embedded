@@ -191,8 +191,8 @@ first-class cost.
   `path_buf_push_overwrite`.
 - Stream, do not collect: an intermediate `Vec` of a whole table or field is a bug when an iterator
   or a bounded chunk serves.
-- One counting allocator, `bench/heap`, linked only into measured artifacts (`--heap`); memory is
-  reported by the bench, never gated.
+- One counting allocator, `bench/heap`, linked only into measured artifacts (`--heap`); memory size
+  is reported and never gated, while its growth is gated.
 - Cost is what is touched: no path multiplies two sizes that can both grow (Principle 7).
 
 ## 8. Time, profiles, dependencies

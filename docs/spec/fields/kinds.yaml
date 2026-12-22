@@ -28,9 +28,10 @@ Diff:
       `Delete` of the base's scalars then an `Insert` of the value's, at its left neighbour's
       rank. Two far edits are two windows, and the characters between them keep their identity,
       so a concurrent write among them stands. One suffix automaton of the base's middle and one
-      ordered chain over the runs find the windows in O(n log n). The diff holds the base's middle
-      once, since its earliest-occurrence runs are a search over that middle: what it touches
-      (principles.Cost), never the field's unchanged prefix and suffix.
+      ordered chain over the runs find the windows in O(n log n). The search is over the middles
+      alone, holding the base's once, since its earliest-occurrence runs are a search over that
+      middle; finding where the middles begin and end reads the base and the value whole
+      (principles.Cost).
     - `text` with marks (`{ text, marks: { from, to, key, value }[] }`): the text diff, then per key
       each maximal run whose written mark differs from what renders after it (the base's marks on
       kept characters, none on inserted ones): a `Mark` of the value, or none (retracting), over a

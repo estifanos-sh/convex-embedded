@@ -8,8 +8,9 @@ Convex:
     file storage and errors behave as Convex's do; Convex here is its application API and
     semantics, not its SDK's transport internals, and it does not govern the durability of a write
     the device accepted (NoLoss). Where the device must differ (offline) it differs in the one way
-    a rule states, never by a mode or option. The application's arguments reach its handler as it
-    passed them; the system narrows only what a spec rule names. Every model of Convex or a host (the oracle's
+    a rule states, never by a mode or option. The application's arguments reach its handler as
+    Convex serializes them; the system narrows only what a spec rule names. Every model of Convex or
+    a host (the oracle's
     deployment, sockets and hosts) behaves as Convex's client and server and the platform do; a red
     its own model causes is the model's bug.
   from: []
@@ -24,8 +25,10 @@ OnePath:
     only where something outside imposes it (a Convex limit, or a named format or protocol bound
     the spec declares, never a heuristic or algorithm-switching threshold), and crossing it is a
     typed refusal (`EMBEDDED_INADMISSIBLE` `limitExceeded`) that writes nothing, but only for the
-    application's own work: the protocol's own overhead or backlog never refuses an application
-    call and is split into bounded steps. A row has one name in a device's storage, its lineage; the
+    application's own work, which includes what must commit atomically with its writes
+    (runtime/limits/transactions.yaml, Overhead): the protocol's backlog never refuses an
+    application call and is split into bounded steps. A row has one name in a device's storage, its
+    lineage; the
     deployment and the wire name it by its hosted id, translated at the one boundary that receives
     it, and no store files, keys or compares by it; frozen sealed data (NoCompat) is read at that boundary. Code no product path
     reaches is deleted.
@@ -63,7 +66,8 @@ Deterministic:
     change, and every commit that changes them reruns it through the one commit path. A read of a field held only as a manifest is waited for online and refused
     `EMBEDDED_UNHELD` offline. Every replicated answer is the deployment's at a version or the handler's own
     run over that version and the device's pending writes: the device runs a query exactly when it
-    holds every row the run reads (an automatic optimistic update), and otherwise the query
+    can prove its store covers the run, every row it reads known and current (an automatic
+    optimistic update), and otherwise the query
     keeps the deployment's last answer until its next one lands, online or offline
     (queries/watches.yaml, Holds, Unreturned). A run is covered by the rows it reads, returned or
     not; a read alone never holds a row, though another current disclosure of it does (queries/watches.yaml, Upgraded). A device-authored or peer-placed image never
@@ -74,15 +78,17 @@ NoLoss:
   rule: >-
     A mutation the device accepted, laid in the outbox (storage/outbox.md, Parked) or committed
     durably (storage/durability.md, Commit), is, while the host keeps that storage and its key,
-    applied exactly once, or refused with a typed code and kept on its device as a `rejected`
-    revision; never vanished, applied twice, silently partial, or retried forever. Two disk faults
+    applied exactly once, or refused with a typed code, which a caller still waiting on it hears or,
+    with none waiting, its device keeps as a `rejected` revision (mutations/revisions.yaml, Called);
+    never vanished, applied twice, silently partial, or retried forever. Two disk faults
     alone take a record and what it held: a write the disk dropped before a sync covered it
     (storage/durability.md, Commit), and a frame that rots (storage/outbox.md, Rot); a flush or
     commit whose records one of them may have taken answers what the reopened store read
     (storage/end.md, Sync). NoLoss governs the durability
     of the writes the device accepted, where Convex governs the application's API and semantics:
-    where Convex's transport would drop an accepted write, as a closed socket drops what the
-    deployment had not finished, the write is kept (runtime/tabs.yaml, Stranded). Every deferred effect is
+    where Convex holds an accepted write only in its client, which resends it over a new socket and
+    loses it when the client itself is lost, the write is kept past its client (runtime/tabs.yaml,
+    Stranded). Every deferred effect is
     transactional: a refusal or rollback undoes only its own unit's delta and never drops deferred
     work queued before or beside it. Its exceptions are the two the spec states where they apply: a
     kept item that does not read is passed by and every other restores (storage/outbox.md,

@@ -35,10 +35,9 @@ Silent:
 Lineage:
   rule: >-
     A minted id is a Convex id the application may hold anywhere for good, in its own rows,
-    arguments and values, and Convex keeps a deleted row's id one that reads `null`; so the `mints`
-    page that maps it to its hosted row and the lineage `insertions` row that maps back
-    (fields/lineage.yaml, Filed) stay for the deployment's life, a few
-    bytes an insert packed into pages, and a delete removes none of them.
+    arguments and values, and Convex keeps a deleted row's id one that reads `null`; so every
+    mapping filed for it (fields/lineage.yaml, Filed) stays for the deployment's life, and a delete
+    removes none of them.
   from: [fields/lineage.Filed, principles.Convex]
 
 Logged:

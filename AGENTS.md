@@ -91,7 +91,8 @@ service or credential, or shared infrastructure goes to the owner.
    here is its application API and semantics, not its SDK's transport internals, and it does not
    govern the durability of a write the device accepted (principle 5). Where the device must
    differ (offline) it differs in the one way its spec rule states, never by a mode or option.
-   The application's arguments reach its handler as it passed them; the system narrows only what a
+   The application's arguments reach its handler as Convex serializes them; the system narrows only
+   what a
    spec rule names. Every model of Convex or a host (the oracle's deployment, sockets and hosts) behaves as
    Convex's client and server and the platform do; a red its own model causes is the model's bug.
 2. **One clean path.** One implementation and one rule per behaviour: no arbitrary number, no
@@ -102,9 +103,11 @@ service or credential, or shared infrastructure goes to the owner.
    A bound exists only where something outside imposes it (a Convex limit, or a named format or
    protocol bound the spec declares, never a heuristic or algorithm-switching threshold), and
    crossing it is a typed refusal
-   (`EMBEDDED_INADMISSIBLE` `limitExceeded`) that writes nothing, but only for the application's
-   own work: the protocol's own overhead or backlog never refuses an application call and is split
-   into bounded steps. A row has one name in a device's storage, its lineage; the deployment and the
+   (`EMBEDDED_INADMISSIBLE` `limitExceeded`) that writes nothing, but only for the application's own
+   work, which includes what must commit atomically with its writes
+   (`docs/spec/runtime/limits/transactions.yaml`, Overhead): the protocol's backlog never refuses an
+   application call and is split into bounded steps. A row has one name in a device's storage, its
+   lineage; the deployment and the
    wire name it by its hosted id, translated at the one boundary that receives it, and no store
    files, keys or compares by it; frozen sealed data (principle 9) is read at that boundary. Code no product path reaches is deleted.
 3. **Events, never elapsed time.** An outcome is decided by causal facts, counts or explicit
@@ -131,21 +134,25 @@ service or credential, or shared infrastructure goes to the owner.
    read of a field held only as a manifest is waited for online and refused `EMBEDDED_UNHELD`
    offline. Every replicated answer is the deployment's at a version or
    the handler's own run over that version and the device's pending writes: the device runs a query
-   exactly when it holds every row the run reads (an automatic optimistic update), and
-   otherwise the query keeps the deployment's last answer until its next one lands, online or
+   exactly when it can prove its store covers the run, every row it reads known and current (an
+   automatic optimistic update), and otherwise the query keeps the deployment's last answer until
+   its next one lands, online or
    offline (`docs/spec/queries/watches.yaml`, Holds, Unreturned). A run is covered by the rows it
    reads, returned or not; a read alone never holds a row, though another current disclosure of it does
    (`docs/spec/queries/watches.yaml`, Upgraded). A device-authored or peer-placed
    image never satisfies a deployment settlement, release or authoritative-read barrier.
 5. **No write is lost.** A mutation the device accepted, laid in the outbox
    (`docs/spec/storage/outbox.md`, Parked) or committed durably
-   (`docs/spec/storage/durability.md`, Commit), is,
-   while the host keeps that storage and its key, applied exactly once, or refused with a typed code
-   and kept on its device as a `rejected` revision; never vanished, applied twice, silently
+   (`docs/spec/storage/durability.md`, Commit), is, while the host keeps that storage and its key,
+   applied exactly once, or refused with a typed code, which a caller still waiting on it hears or,
+   with none waiting, its device keeps as a `rejected` revision
+   (`docs/spec/mutations/revisions.yaml`,
+   Called); never vanished, applied twice, silently
    partial, or retried forever.
    This governs the durability of the writes the device accepted, where principle 1 governs the
-   application's API and semantics: where Convex's transport would drop an accepted write, as a
-   closed socket does, the write is kept (`docs/spec/runtime/tabs.yaml`, Stranded). Every deferred
+   application's API and semantics: where Convex holds an accepted write only in its client, which
+   resends it over a new socket and loses it when the client itself is lost, the write is kept past
+   its client (`docs/spec/runtime/tabs.yaml`, Stranded). Every deferred
    effect is transactional: a refusal or rollback undoes only its own unit's delta and never drops
    deferred work queued before or beside it.
 6. **Authorization is the application's code.** A mutation checks access again. Outside an

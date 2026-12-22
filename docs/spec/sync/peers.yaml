@@ -1472,18 +1472,21 @@ Ranked:
     and one depth above the source it replaced in that era, 1 where it replaced none of it, which a
     namer copies as any source, which convicts no one and which moves no mark
     (`honest_unconvicted`, `synth_unconvicted`): the render that writes a unit names it, the push
-    of a record with no frame of the row's room, the deployment's own mutation in the write of a
-    cell that holds no source, or of every cell it writes where it moves the row to another room,
-    which writes the row anyway, and for a row it inserted in one write once its id is known, and
-    the fold of a field-log or held field whose last record no frame made, so every cell of a room
+    of a record with no frame of the row's room, the deployment's own mutation, and the fold of a
+    field-log or held field whose last record no frame made, so every cell of a room
     row has a source; an answer carries a row's distinct sources once, each cell naming its own by
-    index. A cell that holds a source keeps it through the deployment's own write there, so that
-    write ranks as the write it replaced: a frame above that one stands above it, one at or below
+    index. The deployment's own mutation judges a row by the room its run leaves it in against the
+    room it found it in, never by those between, and then each cell it writes by the source that
+    cell
+    held: in another room every written cell takes the synthesized one, which writes the row anyway,
+    and in the same room only a written cell that held none does (a row it inserted in one write
+    takes them once its id is known). A source so kept ranks that write as the write it replaced: a
+    frame above that one stands above it, one at or below
     stands only as an undecided whole record does over any landed source (`whole_under_source`),
-    and an end that lands it shows it at that floor alike; a run that moves a row and moves it back
-    leaves the plain unit it found; so the deployment's own write of
-    standing plain cells in the room they are in writes what plain Convex writes and no unit
-    (principles.Cost). Each fold unit of a room row, its plain fields, which the push
+    and an end that lands it shows it at that floor alike; so a run that writes only sourced cells
+    of standing plain fields and leaves their row in the room it found it in writes what plain
+    Convex writes and leaves the unit it found (principles.Cost). Each fold unit of a room row, its
+    plain fields, which the push
     that writes them renders, and each collaborative field, which its fold renders
     (fields/sequencer.yaml, Lag; fields/merge.yaml, Holds), lives in the row's reserved field
     (runtime/schema.yaml, Versioned), so an answer reads a row's units from the row it returns and
