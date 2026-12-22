@@ -6565,27 +6565,6 @@
     "cause": "a settled row's leaving ends its page's follow query and the core re-asks every sibling in a new one (crates/remote/src/driver/held.rs, close), so a page of n rows written in one turn names n(n-1)/2 rows over its n settles: 14, 49, 149 rows a settle at 30, 100, 300 rows, 10.31x; a leaving row changes its own read alone (docs/spec/sync/driver.yaml, Follow; docs/spec/principles.yaml, Cost)"
   },
   {
-    "side": "scale",
-    "harness": "core audience rows",
-    "gate": "core audience rows calls whose reads grew on the deployment past what the read limit leaves the row they write, that the deployment refuses typed as plain Convex refuses them",
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
-    "cause": "red since birth (dcdaa1c4, 3c645291): the deployment lands the call with no limitExceeded"
-  },
-  {
-    "side": "scale",
-    "harness": "core audience rows",
-    "gate": "core audience rows calls whose push writes a second vault's plain run after its handler, landing where one read of that vault fits and refused typed where the deployment grew a read past it, as plain Convex reads it once",
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
-    "cause": "red since birth (dcdaa1c4, 3c645291): the deployment lands the call with no limitExceeded"
-  },
-  {
-    "side": "scale",
-    "harness": "core audience rows",
-    "gate": "core audience rows calls whose push writes a row its handler inserted and patched after its handler, landing where one read of that row fits and refused typed where the deployment grew a read past it, as plain Convex reads it once",
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
-    "cause": "red since birth (dcdaa1c4, 3c645291): the deployment lands the call with no limitExceeded"
-  },
-  {
     "side": "planted",
     "class": "written | device # pages:create: EMBEDDED_UNHELD this device holds no verified keyring of audience spaces.#",
     "steps": [
