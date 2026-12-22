@@ -5,6 +5,7 @@ import { Loaded } from "../component/loaded";
 import { Meter, type Opened } from "../component/meter";
 import type { Refused } from "../component/sequenced/answers";
 import { Unpushed } from "../component/chunked/unpushed";
+import { Unfiled } from "../component/unfiled";
 import { WIRE_REASON_CHARS } from "../contract/generated";
 import { builtData, hostedError, redacted } from "../lib/error";
 import { record as recordOf } from "../lib/record";
@@ -17,6 +18,11 @@ import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yam
 import type { Hold } from "../../../../docs/spec/fields/log.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
+
+/** {@link Hold}, docs/spec/fields/sealed.yaml, Rooted */
+export type Running =
+  | { readonly kind: "prepare" }
+  | { readonly kind: "ran"; readonly ran: Stepped };
 
 /** {@link RunsLaw}, {@link Hold} */
 export class Runs {
@@ -57,23 +63,36 @@ export class Runs {
   }
 
   /** {@link Hold} */
-  async run(step: Step): Promise<Stepped> {
+  async run(step: Step): Promise<Running> {
+    const { ctx } = this;
     const target = this.replaying.get(step.functionName);
     if (target === undefined)
       throw hostedError("EMBEDDED_INVARIANT", `a push's step names ${step.functionName} unrun`);
+    // docs/spec/fields/sealed.yaml, Rooted
+    if (step.prepared === undefined && target.invalid(ctx, step.args)) return { kind: "prepare" };
     const opened: Opened = { count: 1, state: { kind: "open" } };
     const guarded = Transport.ctx(
       Meter.guard(
-        this.ctx,
-        new Loaded(this.ctx.meta, target.installation.loads, { kind: "handed", mask: "" }),
+        ctx,
+        new Loaded(ctx.meta, target.installation.loads, { kind: "handed", mask: "" }),
         opened,
         [],
       ),
       "public",
       new Transport(step.functionName).spelled,
     );
-    const authored = recordOf(step.args) ?? {};
-    return await target.replay(guarded, step.functionName, authored, step, opened);
+    // docs/spec/mutations/replay.yaml, Budget
+    try {
+      const authored = recordOf(step.args) ?? {};
+      return {
+        kind: "ran",
+        ran: await target.replay(guarded, step.functionName, authored, step, opened),
+      };
+    } catch (error) {
+      if (Unfiled.decode(error) !== undefined || Runs.passes(error)) throw error;
+      const limit = await Runs.limit(new Meter(ctx), error);
+      throw Unfiled.encode({ kind: "refused", error: await Runs.refusal(ctx, error, limit) });
+    }
   }
 
   /** {@link RunsLaw} */

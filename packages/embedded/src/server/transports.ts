@@ -14,8 +14,9 @@ import { EmbeddedDefinitionError, hostedError, inadmissible } from "../lib/error
 import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
-import { carriedRunCrossing, crossAnswerCrossing, steppedCrossing } from "./batch";
-import { Unfiled } from "../component/unfiled";
+import { routedAnswerCrossing, routedCrossing } from "./batch";
+import { Call } from "./call";
+import { wireContractId } from "../contract/wire";
 import { Evaluation } from "./evaluation";
 import { Meter } from "../component/meter";
 import { validateJson } from "../client/validate";
@@ -158,36 +159,17 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
         return { [Transport.FIELD]: v.any() };
       },
       handler: async (ctx: Ctx, { [Transport.FIELD]: carried }: Record<string, unknown>) => {
-        const { crossing, prepared } = carriedRunCrossing.decode(carried);
-        const step = Runs.step(crossing, prepared);
-        const target = replaying.get(step.functionName);
+        const { push, contractId } = routedCrossing.decode(carried);
+        const named = push.record?.functionName;
+        const target = named === undefined ? undefined : replaying.get(named);
         if (target === undefined)
-          throw hostedError("EMBEDDED_INVARIANT", `a push's step names ${step.functionName} unrun`);
-        // docs/spec/fields/sealed.yaml, Rooted
-        if (step.prepared === undefined && target.invalid(ctx, step.args))
-          throw Unfiled.encode({ kind: "prepare" });
-        let ran;
-        // docs/spec/mutations/replay.yaml, Budget
-        try {
-          ran = await new Runs(ctx, replaying).run(step);
-        } catch (error) {
-          if (Unfiled.decode(error) !== undefined || Runs.passes(error)) throw error;
-          const limit = await Runs.limit(new Meter(ctx), error);
-          throw Unfiled.encode({ kind: "refused", error: await Runs.refusal(ctx, error, limit) });
-        }
-        const request = {
-          ...crossing,
-          run: { kind: "ran" as const, ran: steppedCrossing.encode(ran) },
-        };
-        const size = DocumentSize.value([{ request }]);
-        if (size > LIMITS.functionArgumentBytes)
-          throw Unfiled.encode({
-            kind: "refused",
-            error: Runs.limited(Limit.arguments(step.functionName, size)),
-          });
-        return crossAnswerCrossing.encode(
-          await ctx.runMutation(target.installation.component.fields.push, { request }),
-        );
+          throw hostedError("EMBEDDED_INVARIANT", `a push routed ${named ?? "no record"} unrun`);
+        const call = new Call(ctx, push, target.installation, wireContractId(contractId));
+        const answer = await call.run({ kind: "run", runs: new Runs(ctx, replaying) });
+        return routedAnswerCrossing.encode({
+          answer,
+          ...(call.root === undefined ? {} : { root: call.root }),
+        });
       },
     });
   }

@@ -535,7 +535,11 @@ Hold:
     (Prepared), checks the audiences of its sealed writes (fields/sealed.yaml, Rooted), files its admission, receipt, log rows and
     wake, and settles a mixed record's rows inline; the component never calls back into the
     application, and the push reads the caller's session once, which the handler's own read of it
-    answers. Where the record waits behind the settle, the crossing throws the row's control
+    answers. That nested call is handed the push as its device sent it and hands back the push's
+    answer, never a row or field state the crossing reads or renders: the push's reads of the
+    application's rows, its crossing and its writes of what the crossing rendered run inside it, as
+    plain Convex's mutation reads and writes its own rows once; where the nested call throws, the
+    push runs the same body outside it, crossing directly with what the nested call threw. Where the record waits behind the settle, the crossing throws the row's control
     version; where an argument it prepares is not the one the run was handed, it throws `stale`,
     carrying no value it prepared; either way the
     nested call rolls back, and the push files nothing and answers the record so. A record answered

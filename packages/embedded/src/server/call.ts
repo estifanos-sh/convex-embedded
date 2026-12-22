@@ -39,13 +39,16 @@ import {
   type Granted,
   type HandedRow,
   type Push,
-  crossAnswerCrossing,
   preparedCrossing,
+  routedAnswerCrossing,
+  type Routed,
   type PushAnswer,
   type Pushed,
   type RecordAnswer,
   type Step,
-  carriedRunCrossing,
+  type Stepped,
+  routedCrossing,
+  steppedCrossing,
 } from "./batch";
 import { type Unfile, Unfiled } from "../component/unfiled";
 import { Digests } from "./digests";
@@ -56,7 +59,7 @@ import type { Installation } from "./installation";
 import { Lineages } from "./lineage";
 import { Paged } from "./paged";
 import { Principal } from "./principal";
-import { ensureReplicated } from "./query";
+import { ensureReplicated, unplaced } from "./query";
 import { Cells } from "../lib/cells";
 import { Rows } from "../lib/rows";
 import { Runs } from "./runs";
@@ -89,6 +92,10 @@ import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 const PUSH = "embedded:push";
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Crossed = NonNullable<CrossingArgs["record"]>;
+/** {@link Hold} */
+export type Ran =
+  | { readonly kind: "run"; readonly runs: Runs }
+  | { readonly kind: "rolled"; readonly unfiled: Unfile };
 
 /** {@link Run}, {@link Hold}, {@link BatchLaw}, {@link Prepared} */
 export class Call {
@@ -123,7 +130,39 @@ export class Call {
     return this.#bound.kind === "filed" ? this.#bound.root : undefined;
   }
 
-  async run(): Promise<PushAnswer> {
+  /** {@link Hold} */
+  static async push(
+    ctx: Ctx,
+    request: Push,
+    installation: Installation,
+    contractId: WireContractId,
+  ): Promise<Routed> {
+    const call = new Call(ctx, request, installation, contractId);
+    const pushed = request.record;
+    if (
+      pushed === undefined ||
+      unplaced(installation.manifest, pushed.functionName, "mutation") !== undefined
+    )
+      return { answer: await call.run(), root: call.root };
+    const transport = new Transport(new Transport(pushed.functionName).module).run;
+    const carried = { [Transport.FIELD]: routedCrossing.encode({ push: request, contractId }) };
+    const size = DocumentSize.value([carried]);
+    if (size > LIMITS.functionArgumentBytes)
+      throw inadmissible("limitExceeded", Limit.arguments(getFunctionName(transport), size));
+    try {
+      return routedAnswerCrossing.decode(
+        await ctx.runMutation(transport, carried, {
+          transactionLimits: await new Meter(ctx).residual(Meter.SETTLE),
+        }),
+      );
+    } catch (error) {
+      const unfiled = Unfiled.decode(error);
+      if (unfiled === undefined) throw error;
+      return { answer: await call.run({ kind: "rolled", unfiled }), root: call.root };
+    }
+  }
+
+  async run(ran?: Ran): Promise<PushAnswer> {
     const { ctx, request } = this;
     const principal = await Principal.open(ctx);
     this.#identity = principal?.key;
@@ -150,7 +189,7 @@ export class Call {
     const crossed =
       record === undefined || record.unrun !== undefined
         ? await this.#cross(crossing)
-        : await this.#ran(crossing, record);
+        : await this.#ran(crossing, record, ran);
     this.#bound = crossed.bound;
     await this.#enter(crossed.final);
     await new Settles(ctx.scheduler).rows(Paged.decode(crossed.final.woken));
@@ -167,78 +206,70 @@ export class Call {
   }
 
   /** {@link Hold}, {@link ResentLaw} */
-  async #ran(crossing: CrossingArgs, record: Crossed): Promise<CrossAnswer> {
-    let prepared: Step["prepared"];
-    let unfiled: Unfile | { readonly kind: "crossed"; readonly crossed: CrossAnswer } = {
-      kind: "prepare",
-    };
-    if (record.pushed.prepared !== true)
-      unfiled = await this.#transport(crossing, record, undefined);
-    if (unfiled.kind === "prepare") {
-      try {
-        return await this.#cross({ ...crossing, run: { kind: "prepare" } });
-      } catch (error) {
-        const first = Unfiled.decode(error);
-        if (first?.kind !== "prepared") throw error;
-        prepared = preparedCrossing.decode(first.step);
+  async #ran(crossing: CrossingArgs, record: Crossed, ran: Ran | undefined): Promise<CrossAnswer> {
+    switch (ran?.kind) {
+      case "run": {
+        let prepared: Step["prepared"];
+        if (record.pushed.prepared !== true) {
+          const first = await ran.runs.run(Runs.step(crossing, undefined));
+          if (first.kind === "ran") return await this.#filed(crossing, record, first.ran);
+        }
+        try {
+          return await this.#cross({ ...crossing, run: { kind: "prepare" } });
+        } catch (error) {
+          const first = Unfiled.decode(error);
+          if (first?.kind !== "prepared") throw error;
+          prepared = preparedCrossing.decode(first.step);
+        }
+        const second = await ran.runs.run(Runs.step(crossing, prepared));
+        if (second.kind === "prepare")
+          throw hostedError("EMBEDDED_INVARIANT", "a prepared record's run asked to be prepared");
+        return await this.#filed(crossing, record, second.ran);
       }
-      unfiled = await this.#transport(crossing, record, prepared);
-    }
-    switch (unfiled.kind) {
-      case "crossed":
-        return unfiled.crossed;
-      case "stale":
-        return await this.#cross({ ...crossing, run: { kind: "stale" } });
-      case "again":
-        return await this.#cross(crossing);
-      case "refused":
-        return await this.#cross({
-          ...crossing,
-          record: {
-            ...record,
-            unrun: {
-              error: unfiled.error,
-              gone: [],
-              audiences: [...(unfiled.audiences ?? [])],
-              ...(unfiled.argued === undefined ? {} : { argued: [...unfiled.argued] }),
-              ...(unfiled.files === undefined ? {} : { files: [...unfiled.files] }),
-            },
-          },
-        });
-      case "prepare":
-      case "prepared":
-        throw hostedError("EMBEDDED_INVARIANT", "a prepared record's run asked to be prepared");
+      case "rolled": {
+        const { unfiled } = ran;
+        switch (unfiled.kind) {
+          case "stale":
+            return await this.#cross({ ...crossing, run: { kind: "stale" } });
+          case "again":
+            return await this.#cross(crossing);
+          case "refused":
+            return await this.#cross({
+              ...crossing,
+              record: {
+                ...record,
+                unrun: {
+                  error: unfiled.error,
+                  gone: [],
+                  audiences: [...(unfiled.audiences ?? [])],
+                  ...(unfiled.argued === undefined ? {} : { argued: [...unfiled.argued] }),
+                  ...(unfiled.files === undefined ? {} : { files: [...unfiled.files] }),
+                },
+              },
+            });
+          case "prepare":
+          case "prepared":
+            throw hostedError("EMBEDDED_INVARIANT", "a record's transport rolled back unprepared");
+        }
+      }
+      case undefined:
+        throw hostedError(
+          "EMBEDDED_INVARIANT",
+          `a push ran ${record.pushed.functionName} unrouted`,
+        );
     }
   }
 
   /** {@link Hold} */
-  async #transport(
-    crossing: CrossingArgs,
-    { pushed }: Crossed,
-    prepared: Step["prepared"],
-  ): Promise<Unfile | { readonly kind: "crossed"; readonly crossed: CrossAnswer }> {
-    const { ctx } = this;
-    const { module } = new Transport(pushed.functionName);
-    const transport = new Transport(module).run;
-    const carried = {
-      [Transport.FIELD]: carriedRunCrossing.encode({
-        crossing,
-        ...(prepared === undefined ? {} : { prepared }),
-      }),
-    };
-    const size = DocumentSize.value([carried]);
+  async #filed(crossing: CrossingArgs, { pushed }: Crossed, ran: Stepped): Promise<CrossAnswer> {
+    const filing = { ...crossing, run: { kind: "ran" as const, ran: steppedCrossing.encode(ran) } };
+    const size = DocumentSize.value([{ request: filing }]);
     if (size > LIMITS.functionArgumentBytes)
-      throw inadmissible("limitExceeded", Limit.arguments(getFunctionName(transport), size));
-    try {
-      const crossed: unknown = await ctx.runMutation(transport, carried, {
-        transactionLimits: await new Meter(ctx).residual(Meter.SETTLE),
+      throw Unfiled.encode({
+        kind: "refused",
+        error: Runs.limited(Limit.arguments(pushed.functionName, size)),
       });
-      return { kind: "crossed", crossed: crossAnswerCrossing.decode(crossed) };
-    } catch (error) {
-      const unfiled = Unfiled.decode(error);
-      if (unfiled === undefined) throw error;
-      return unfiled;
-    }
+    return await this.#cross(filing);
   }
 
   /** {@link RefusedLaw}, {@link Untyped} */

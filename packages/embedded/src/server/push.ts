@@ -194,11 +194,10 @@ export class Push {
       throw replicaRefused();
     if (request.carried === true) Push.#carried(request);
     const { asks, ...pushed } = request;
-    const call = new Call(ctx, pushed, this.installation, contractId);
-    const answer = await call.run();
+    const { answer, root } = await Call.push(ctx, pushed, this.installation, contractId);
     if (asks === undefined) return answer;
     const identity = Principal.token(await ctx.auth.getUserIdentity());
-    return { ...answer, asks: await this.#asked(ctx, call.root, identity, asks) };
+    return { ...answer, asks: await this.#asked(ctx, root, identity, asks) };
   }
 
   /** {@link Unreturned} */

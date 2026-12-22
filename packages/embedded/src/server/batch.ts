@@ -600,6 +600,16 @@ export const pushAnswerValidator = () =>
     }),
   });
 export type PushAnswer = Infer<ReturnType<typeof pushAnswerValidator>>;
+/** {@link Hold}, docs/spec/sync/pages.yaml, Unreturned */
+const routedAnswerValidator = () =>
+  v.object({ answer: pushAnswerValidator(), root: v.optional(v.string()) });
+export type Routed = Infer<ReturnType<typeof routedAnswerValidator>>;
+/** {@link Hold} */
+export const routedAnswerCrossing = new Crossed(routedAnswerValidator);
+/** {@link Hold} */
+export const routedCrossing = new Crossed(() =>
+  v.object({ push: pushValidator(), contractId: v.string() }),
+);
 
 /**
  * What a device's record of a replicated mutation carries to the mutation's transport, the key of
@@ -804,12 +814,6 @@ export const crossingValidator = () =>
   });
 export type CrossingArgs = Infer<ReturnType<typeof crossingValidator>>;
 
-/** {@link Hold}: what a record's transport is handed, its step derived from its crossing. */
-export const carriedRunValidator = () =>
-  v.object({ crossing: crossingValidator(), prepared: v.optional(preparedValidator()) });
-/** {@link Hold} */
-export const carriedRunCrossing = new Crossed(carriedRunValidator);
-
 /** {@link Hold} */
 export const finalValidator = () =>
   v.object({
@@ -845,8 +849,6 @@ export const crossAnswerValidator = () =>
     ),
   });
 export type CrossAnswer = Infer<ReturnType<typeof crossAnswerValidator>>;
-/** {@link Unbound} */
-export const crossAnswerCrossing = new Crossed(crossAnswerValidator);
 
 /**
  * How far a joined run has gone: the order its rows and values were first written in, and how many
