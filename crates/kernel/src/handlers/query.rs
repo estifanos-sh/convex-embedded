@@ -43,7 +43,7 @@ fn order_fields(fields: &[String]) -> Vec<String> {
     out
 }
 
-pub(crate) fn key_of(document: &Object, fields: &[String]) -> Vec<ColValue> {
+fn key_of(document: &Object, fields: &[String]) -> Vec<ColValue> {
     fields
         .iter()
         .map(|field| ColValue::of(at(document, field)))
@@ -52,6 +52,16 @@ pub(crate) fn key_of(document: &Object, fields: &[String]) -> Vec<ColValue> {
 
 /// docs/spec/runtime/dispatch.yaml, Cursored
 type Current<'a, E> = dyn FnMut(&str) -> Result<Option<Vec<ColValue>>, E> + 'a;
+
+/// docs/spec/sync/pages.yaml, Stand
+pub(crate) fn stored_key(
+    row: Option<(Vec<u8>, usize)>,
+    fields: &[String],
+) -> Result<Option<Vec<ColValue>>, storage::StorageError> {
+    row.map(|(row, _)| key_in(&row, fields))
+        .transpose()
+        .map_err(|refusal| storage::StorageError::corrupt("a stored row", refusal.to_string()))
+}
 
 /// docs/spec/sync/pages.yaml, Stand
 pub(crate) fn stood<E>(
@@ -65,14 +75,26 @@ pub(crate) fn stood<E>(
     let Some(current) = current(row_id)? else {
         return Ok(key);
     };
+    let (mut left, mut right) = (Vec::new(), Vec::new());
     let stands = fields.iter().enumerate().all(|(at, field)| {
         field == "_creationTime"
-            || current.get(at).map(ColValue::encode_key) == key.get(at).map(ColValue::encode_key)
+            || match (current.get(at), key.get(at)) {
+                (None, None) => true,
+                (Some(now), Some(then)) => {
+                    left.clear();
+                    right.clear();
+                    now.write_key(&mut left);
+                    then.write_key(&mut right);
+                    left == right
+                }
+                _ => false,
+            }
     });
     Ok(if stands { current } else { key })
 }
 
-fn key_in(row: &[u8], fields: &[String]) -> Result<Vec<ColValue>, value::Refusal> {
+/// docs/spec/runtime/dispatch.yaml, Cursored
+pub(crate) fn key_in(row: &[u8], fields: &[String]) -> Result<Vec<ColValue>, value::Refusal> {
     if row.first() != Some(&Tag::OBJECT) {
         return Err(value::Reader::new(row).refusal_at(0, "a document"));
     }

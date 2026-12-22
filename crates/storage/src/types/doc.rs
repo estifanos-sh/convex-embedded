@@ -90,7 +90,8 @@ impl ColValue {
         out
     }
 
-    pub(crate) fn write_key(&self, out: &mut Vec<u8>) {
+    /// docs/spec/storage/layout.md, Tagged
+    pub fn write_key(&self, out: &mut Vec<u8>) {
         self.write_key_in(out, None);
     }
 

@@ -7,7 +7,7 @@ use crate::client::Client;
 use crate::handlers::Pins;
 use crate::handlers::cursor::Cursor;
 use crate::handlers::tracker::{Paged, ReadEnd};
-use crate::handlers::{Done, Ends, ReadSet, key_of, stood};
+use crate::handlers::{Done, Ends, ReadSet, stood, stored_key};
 use crate::outbox::Outbox;
 use binding::Scalar;
 use std::sync::Arc;
@@ -95,17 +95,14 @@ impl Watches {
             let budget = &mut self.budgets.bound;
             // docs/spec/queries/watches.yaml, Unreturned
             let key = stood(key, &named, &mut |id| {
-                let image = crate::broken::Broken::held(broken.own(
+                let row = crate::broken::Broken::held(broken.own(
                     &store,
                     crate::broken::Asked::Somebody,
                     budget,
-                    |step| step.doc().image(&table, id),
+                    |step| step.doc().row(&table, id),
                 ))
                 .map_err(|error| error.unwrap_or(StorageError::Ended))?;
-                Ok::<_, StorageError>(image.and_then(|row| match row {
-                    Value::Object(row) => Some(key_of(&row, &named)),
-                    _ => None,
-                }))
+                stored_key(row, &named)
             })?;
             let Some(window) = set.windows.get_mut(at) else {
                 continue;

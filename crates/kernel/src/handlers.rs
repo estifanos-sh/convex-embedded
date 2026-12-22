@@ -57,7 +57,7 @@ use crate::calls::CallId;
 use crate::files::Urls;
 
 use self::ids::Ids;
-pub(crate) use self::query::{key_of, stood};
+pub(crate) use self::query::{stood, stored_key};
 use self::registry::{Declared, Function, Placement, Registry, canonical};
 pub(crate) use self::registry::{SealedArg, Veil};
 use self::session::{Env, Fault, Requested, Session, authored, fault, thrown_name};

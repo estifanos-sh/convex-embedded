@@ -5,7 +5,7 @@ use super::super::retained::Hold;
 use super::super::scope::Watch;
 use super::super::{Watches, unrange};
 use crate::handlers::cursor::{Cursor, Place};
-use crate::handlers::{Done, Ends, Reads, key_of, stood};
+use crate::handlers::{Done, Ends, Reads, stood, stored_key};
 use crate::outbox::Outbox;
 use remote::RemoteCursor;
 use std::collections::BTreeSet;
@@ -235,10 +235,7 @@ impl Watches {
         // docs/spec/runtime/dispatch.yaml, Formed
         let key = match named.and_then(value::RowId::table) {
             Some(table) => stood(key, &fields, &mut |id| {
-                Ok::<_, StorageError>(step.doc().image(table, id)?.and_then(|row| match row {
-                    Value::Object(row) => Some(key_of(&row, &fields)),
-                    _ => None,
-                }))
+                stored_key(step.doc().row(table, id)?, &fields)
             })?,
             None => key,
         };
