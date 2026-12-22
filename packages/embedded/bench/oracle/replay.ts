@@ -809,6 +809,30 @@ export class Replay {
               "refused",
               `a run that caught a failed replace naming a keyless room it inserted, then deleted the room, was refused: ${phantom}`,
             );
+          const misnamed = await this.#store.write(async (ctx) => {
+            const room = await ctx.app.insert(App.ROOMS, { kind: "shared" });
+            return await ctx.app.insert(App.TALLIES, { room, n: 0 });
+          });
+          for (const [kind, expected] of [
+            ["long", "limitExceeded"],
+            ["dollar", "EMBEDDED_INVALID_ARGUMENT"],
+            ["ascii", "EMBEDDED_INVALID_ARGUMENT"],
+          ] as const) {
+            const answered = await this.#registry
+              .mutation("notes:misnamed", { tally: misnamed, kind })
+              .then(
+                () => "applied",
+                (error: unknown) => {
+                  const data = error instanceof ConvexError ? record(error.data) : undefined;
+                  return String(data?.["refusal"] ?? data?.["code"] ?? error);
+                },
+              );
+            if (answered !== expected)
+              this.#fail(
+                "refused",
+                `a patch naming a ${kind} field answered ${answered.slice(0, 200)}, not ${expected}`,
+              );
+          }
           for (const nested of [false, true]) {
             const caught = await this.#store.write(async (ctx) => {
               const room = await ctx.app.insert(App.ROOMS, { kind: "shared" });

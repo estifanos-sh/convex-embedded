@@ -385,6 +385,7 @@ const NAMES = [
   "replanted",
   "recaught",
   "phantom",
+  "misnamed",
   "refailed",
   "outer",
   "inner",
@@ -2891,6 +2892,19 @@ const notes = {
       );
       if (taken) throw new ConvexError({ code: "replaced" });
       await ctx.db.delete("rooms", room);
+      return null;
+    },
+  }),
+  /** docs/spec/runtime/limits/documents.yaml, Document: a patch of `tally` naming a field past
+   * Convex's field name rules, which the run answers typed. */
+  misnamed: replicated.mutation({
+    args: {
+      tally: v.id("tallies"),
+      kind: v.union(v.literal("long"), v.literal("dollar"), v.literal("ascii")),
+    },
+    handler: async (ctx, { tally, kind }) => {
+      const name = { long: "k".repeat(1025), dollar: "$bad", ascii: "\u00e9" }[kind];
+      await ctx.db.patch("tallies", tally, { [name]: 1 });
       return null;
     },
   }),
