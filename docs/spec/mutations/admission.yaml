@@ -111,6 +111,19 @@ Counter:
     later one is answered `out-of-order` with `readyThrough`, writing and settling nothing, and resent from there (sync/push.yaml, Behind).
   from: [Verdict]
 
+Gap:
+  rule: >-
+    A push's record of a retired writer (Resend), with no record asked before it, is the first its
+    store holds unsettled of that writer (storage/outbox.md, Reconcile), every earlier counter of
+    it answered there or lost to rot (storage/outbox.md, Rot). Where the writer's admission stands
+    below the counter before it, as a restore or an edit moved it back (sync/drift.yaml, Diverged)
+    or as a counter rot took before it was sent left it,
+    the record is admitted at its own counter, bound as every record is (Bound): it runs once and
+    files its receipt, as Convex runs a client's unapplied mutation over a state an import moved
+    back. Any other record past `readyThrough + 1` is out of order (Counter), and the store's own
+    writer's meets that as another epoch (sync/reset.md, Forgotten).
+  from: [Counter, Resend, Bound, principles.Convex, principles.NoLoss]
+
 Clock:
   rule: >-
     A record whose clock, the first id it mints, is below its replica's clock is answered `clock`

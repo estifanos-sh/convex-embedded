@@ -34,6 +34,7 @@ import type {
   Asked,
   Clock,
   Counter,
+  Gap,
   Reminted,
   Resend,
   Retired,
@@ -67,6 +68,8 @@ export interface Claimed {
   readonly keyed?: Keyed | undefined;
   /** {@link Resend} */
   readonly replayed?: true | undefined;
+  /** {@link Gap} */
+  readonly first?: true | undefined;
 }
 
 /** {@link Retired} */
@@ -275,17 +278,17 @@ export class Replicas {
     return { outcome: Outcome.told({ kind: "unbound" }), readyThrough: -1 };
   }
 
-  /** {@link Counter} {@link Resend} {@link Clock} {@link Taken} {@link Sealed} */
+  /** {@link Counter} {@link Gap} {@link Resend} {@link Clock} {@link Taken} {@link Sealed} */
   static #admit(
     this: void,
     counter: number,
     readyThrough: number,
     receipt: Receipt | null | undefined,
     held: (receipt: Receipt) => "receipted" | "other" | "taken",
-    { behind = false, sealed = false } = {},
+    { behind = false, sealed = false, settled = false } = {},
   ): Admit<Receipt> {
     if (counter > readyThrough && sealed) return { kind: "sealed" };
-    if (counter > readyThrough + 1) return { kind: "past" };
+    if (counter > readyThrough + 1 && !settled) return { kind: "past" };
     if (counter > readyThrough) return { kind: behind ? "behind" : "next" };
     if (receipt === null || receipt === undefined) return { kind: "retired" };
     const kind = held(receipt);
@@ -383,7 +386,7 @@ export class Replicas {
   answer(): Answered | undefined {
     if (this.unbound) return Replicas.unbound();
     const readyThrough = this.row?.readyThrough ?? -1;
-    const { envelope, clock, rows, replayed } = this.claimed;
+    const { envelope, clock, rows, replayed, first } = this.claimed;
     const held = this.row?.clock ?? 0;
     const admit = Replicas.#admit(
       envelope.mutationId,
@@ -398,6 +401,7 @@ export class Replicas {
       {
         behind: clock < held,
         sealed: this.row?.sealed === true,
+        settled: replayed === true && first === true,
       },
     );
     return Replicas.#answered(

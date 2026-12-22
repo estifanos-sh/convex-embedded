@@ -153,8 +153,8 @@ device, never vanished (principles.NoLoss).
 
 It clears every table a contract shaped: the fields' control documents, rendered digests,
 roots, list and key indexes, seeds and their marks, id ranges, nodes, pages and logs; each chunked
-field's heads, bodies, maps, names, rows, markers, hosted counters, adoption logs and applied states; each writer's admission, receipts, renders of each field it
-wrote and ancestry; uploads; and every pass's marker. Rows of the application stand with the values
+field's heads, bodies, maps, names, rows, markers, hosted counters, adoption logs and applied states; each writer's renders of each field it
+wrote; uploads; and every pass's marker. Rows of the application stand with the values
 rendered in them (fields/log.yaml, Rendered).
 
 ## Kept
@@ -163,7 +163,13 @@ It keeps each row's lineage, every keyring's log, which it files again (a row's 
 root's lineage and its one `Named` noted on its head, sync/keys.yaml, Hosted; a reaped head, whose
 log the reaper took, as it stands) before the next contract reads it, the revisions, the `contracts` row, whose epoch
 its end moves (Epoch) and which keeps the deployment's secret and the application's step (Minted), the index the latest reset
-minted under (Ids), each field's kept clock (Ids), the writes it denied (Denied) and the driver's row. A field holds nothing after the reset: the row's rendered value is what
+minted under (Ids), each field's kept clock (Ids), the writes it denied (Denied) and the driver's row. It keeps what the deployment ran: each
+writer's admission, its counters, clock, identity and root, and its ancestry (mutations/admission.yaml,
+Counter, Bound), and each receipt's answers (mutations/admission.yaml, Resend), taking from them only
+what names state it clears, an admission's log and deployed positions and a receipt entry's field
+verdicts. So a record the device replays from its emptied store under its claim (storage/outbox.md,
+Reconcile) is answered from its receipt where the deployment ran it, its answer lost, and runs at
+its counter where it did not, never met as Forgotten. A field holds nothing after the reset: the row's rendered value is what
 it reads, and the field's next read at a push or a settle compiles a row from the empty value to it
 (fields/log.yaml, Adopted).
 
@@ -260,7 +266,8 @@ whole). So a slice's cost is what it reads and deletes, and a reset's is the sta
 log read once more beside each field's control (Folded) and one settle scheduled at each row it waits on, and the rows of each table holding a list
 or tree whose items name `_id`s, each read once and written where it names one (Minted), the rows
 of a creation time a step stopped in read once more by the next, and one write of a field's kept
-clock (Ids) beside the root it deletes. A hosted write while a reset runs reads its slice and job
+clock (Ids) beside the root it deletes, and each admission and receipt read once and written where
+it names cleared state (Kept). A hosted write while a reset runs reads its slice and job
 besides, and a dictionary giving a writer its index reads the `minted` row once (Ids).
 
 ## Job
@@ -336,13 +343,16 @@ whose pushes would meet counters it never admitted; the outbox carries every uns
 
 ## Forgotten
 
-A push answered as if the deployment admitted none of the records it answered before (the first
-counter the store holds unsettled past the next it admits) meets state that is not the one the store
-replicated, of no epoch the store can tell apart (Adopted): it is met as another epoch, never as a
-failure the session connects again for, since every connection would send the same push and read
-the same answer. The store it empties replays its outbox under a fresh replica whose first counter
-(0) is the next any deployment admits, so it meets this once; an answer admitting through less than
--1 is none a deployment gives, a protocol error (sync/replication.yaml, Terminal).
+No reset moves an admission back (Kept), so a push of the store's own writer answered as if the
+deployment admitted none of the records it answered before (the first counter the store holds
+unsettled past the next it admits) meets state that is not the one the store replicated, moved
+back by a restore or an edit, of no epoch the store can tell apart (Adopted): it is met as another
+epoch, never as a failure the session connects again for, since every connection would send the
+same push and read the same answer. The store it empties replays its outbox under the claims it
+kept (storage/outbox.md, Reconcile), each record of a retired writer at its own counter, which the
+deployment admits across the gap its writer's settled counters leave (mutations/admission.yaml,
+Gap), so it meets this once; an answer admitting through less than -1 is none a deployment gives,
+a protocol error (sync/replication.yaml, Terminal).
 
 ## Adopted
 

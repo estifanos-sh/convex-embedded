@@ -70,12 +70,12 @@ export const CLEARED = [
   "chunkRows",
   "chunkMarkers",
   "chunkHosted",
-  "admissions",
-  "receipts",
-  "ancestry",
   "uploads",
   "passes",
 ] as const;
+
+/** {@link Kept} */
+export const SCRUBBED = ["admissions", "receipts"] as const;
 
 /** {@link StampLaw} */
 export type Stance = "current" | "reset" | "stale";

@@ -7,7 +7,7 @@ import { ORIGIN, type Past, logPast } from "./sequenced/log";
 import { View } from "./sequenced/view";
 import { Writer } from "../sequence/writer";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
-import { CLEARED, Stamp, type Waited } from "./stamp";
+import { CLEARED, SCRUBBED, Stamp, type Waited } from "./stamp";
 import type { Parked } from "./stamped";
 import type {
   Cleared,
@@ -115,18 +115,20 @@ export class Reset {
     }
     const cleared = resume?.kind === "clear" ? resume : undefined;
     // {@link Slices}
+    const walked = [...CLEARED, ...SCRUBBED];
     const from = Math.max(
       0,
-      CLEARED.findIndex((table) => table === cleared?.table),
+      walked.findIndex((table) => table === cleared?.table),
     );
-    for (const table of CLEARED.slice(from)) {
+    for (const table of walked.slice(from)) {
       const after = table === cleared?.table ? cleared.after : 0;
       for await (const doc of ctx.db
         .query(table)
         .withIndex("by_creation_time", (q) => q.gte("_creationTime", after))) {
         if ("writers" in doc) index = Math.max(index, doc.writers);
         if ("clocks" in doc) await Reset.#clock(ctx, doc.field, doc.clocks);
-        await ctx.db.delete(doc._id);
+        if (table === "admissions" || table === "receipts") await Reset.#scrub(ctx, doc);
+        else await ctx.db.delete(doc._id);
         if ((await meter.shortfall(line)) !== undefined) {
           await Stamp.start(ctx, { kind: "clear", table, after: doc._creationTime, ...kept() });
           return;
@@ -143,6 +145,26 @@ export class Reset {
       after: 0,
       ...(minted === 0 ? {} : { index: minted }),
     });
+  }
+
+  /** {@link Kept} */
+  static async #scrub(
+    this: void,
+    ctx: MutationCtx,
+    doc: Doc<(typeof CLEARED)[number] | (typeof SCRUBBED)[number]>,
+  ): Promise<void> {
+    if ("readyThrough" in doc) {
+      if (doc.logged !== undefined || doc.deployed !== undefined)
+        await ctx.db.patch("admissions", doc._id, { logged: undefined, deployed: undefined });
+      return;
+    }
+    if (!("through" in doc && "entries" in doc)) return;
+    if (!doc.entries.some((entry) => "held" in entry || "bare" in entry || "keyed" in entry))
+      return;
+    const entries = doc.entries.map(
+      ({ held: _held, bare: _bare, keyed: _keyed, ...entry }) => entry,
+    );
+    await ctx.db.patch("receipts", doc._id, { entries });
   }
 
   /** {@link Ids} */

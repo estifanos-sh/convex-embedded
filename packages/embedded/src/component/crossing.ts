@@ -92,6 +92,7 @@ import type {
 import type {
   Bound,
   Claim as ClaimLaw,
+  Gap,
   Resend,
 } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Lost } from "../../../../docs/spec/sync/push.yaml";
@@ -812,7 +813,7 @@ export class Cross {
         ctx.meta.getSnapshotTs(),
         [...handed].map(([field, tail]) => ({ field, tail: tail.wire })),
       );
-      const replicas = await admissions.next(record);
+      const replicas = await admissions.next({ ...record, ...this.#gap });
       const framed = await framing(this.#room, record, admissions.signer);
       answered = await logged(
         ctx,
@@ -954,7 +955,14 @@ export class Cross {
       acked: args.acked,
       epoch: args.epoch,
       ...(args.replayed === undefined ? {} : { replayed: args.replayed }),
+      ...this.#gap,
     };
+  }
+
+  /** {@link Gap} */
+  get #gap(): { replayed?: true; first?: true } {
+    const { replayed, asked = [] } = this.args;
+    return replayed === true && asked.length === 0 ? { replayed, first: true } : {};
   }
 
   /** {@link Resend}, {@link Born} */
