@@ -88,6 +88,9 @@ pub static VECTORED: [std::sync::atomic::AtomicU64; 2] = [
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
 ];
+/// docs/spec/mutations/revisions.yaml, Archive
+#[cfg(feature = "counters")]
+pub static DECODED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "counters")]
 pub static COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// docs/spec/search/cost.yaml, Write

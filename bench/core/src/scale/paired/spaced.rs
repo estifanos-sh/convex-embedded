@@ -167,6 +167,9 @@ const LANDED: &str = "every keystroke of both members lands at depths 1, 19 and 
 const ARGUED: &str = "S1: an insert carrying a sealed argument (comments:create, its body sealed to the space its space argument names) makes exactly one component call a push: the push names that audience's root by lineage, so the run asks none (fields/sealed.yaml, Rooted; mutations/replay.yaml, Admitted)";
 const COMMENTED: &str = "C1: a member's reaction to a comment, a write through the comments package, makes exactly one component call a push and a settle, as the same write inline does, and the deployment counts every member's; a draft kept offline through the package's device half survives a relaunch, pushes nothing, and its send pushes once with one component call and leaves none (storage/component/tables.md, Crossed; runtime/local.yaml, Device)";
 const NESTED: &str = "R1: a member's writes to a block a removal the deployment ran dropped with its parent, after that removal ran on the device and left the block, are refused and each kept as a rejected revision of the block in its page, the last carrying the text it wrote, no earlier settlement taking the block's held field from a later write (mutations/revisions.yaml, Archive, Scope; fields/log.yaml, Collected; principles.NoLoss)";
+const ARCHIVED: &str = "R2: one refused write over n room rows, a removal of n blocks whose page a co-member locked while its member was away, decodes its written images within 20x of n at 10x the rows, never once a row (mutations/revisions.yaml, Archive; principles.Cost)";
+/// The blocks R2's removal names, at `n` and `10n`.
+const REMOVED: (usize, usize) = (10, 100);
 const PLACED: &str = "P1: a member's write to a co-member's block waits for the block's held field, never pushed keyed on a seed while no answer reached it, and lands merged once one does (storage/ids.md, Settled; fields/log.yaml, Unlanded)";
 
 /// One depth's pushes and settles, summed.
@@ -1113,6 +1116,80 @@ fn nested(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     ran
 }
 
+/// R2, in a fresh world of `n` blocks Alice inserted: Bob goes offline and removes them all in one
+/// call while Alice locks their page on the deployment, so once he returns the deployment refuses
+/// the removal and his device archives each block it named. What the archives decoded of the
+/// write's record: whether the deployment kept every block, and the images decoded.
+fn archived(pack: &str, program: &str, dir: &Path, n: usize) -> Result<(bool, u64), String> {
+    let dir = dir.join(format!("archived-{n}"));
+    let (mut world, space, _) = space(pack, program, &dir, 0)?;
+    let ran = (|| -> Result<(bool, u64), String> {
+        let page = within(&mut world.socket, "pages", "space", &space)?;
+        let keys: Vec<Value> = (0..n)
+            .map(|at| Value::String(format!("removed-{at}")))
+            .collect();
+        for key in &keys {
+            world.call(
+                0,
+                CallKind::Mutation,
+                "blocks:insert",
+                &object(&[
+                    ("space", space.clone()),
+                    ("page", page.clone()),
+                    ("parent", Value::Null),
+                    ("after", Value::Null),
+                    ("key", key.clone()),
+                    ("type", Value::String("paragraph".to_owned())),
+                    ("props", object(&[])),
+                    ("text", Value::String(String::new())),
+                ]),
+            )?;
+        }
+        world.settle()?;
+        let bob = world.peers.get(1).ok_or("no bob")?.session;
+        world.network(1, false)?;
+        world.socket.stalled.insert(bob);
+        let alice = world.renewed(&world.peers.first().ok_or("no alice")?.token);
+        let locked = serde_json::json!({
+            "type": "Mutation",
+            "requestId": 0,
+            "udfPath": "pages:lock",
+            "args": [{ "id": json(&page).ok_or("no page id")?, "locked": true }],
+        });
+        world.socket.read_as(Some(&alice), &locked.to_string())?;
+        world.loaded(
+            1,
+            CallKind::Mutation,
+            "blocks:remove",
+            &object(&[("blocks", Value::Array(keys))]),
+        )?;
+        let before = storage::DECODED.load(std::sync::atomic::Ordering::Relaxed);
+        world.socket.stalled.remove(&bob);
+        world.network(1, true)?;
+        world.settle()?;
+        let decoded = storage::DECODED.load(std::sync::atomic::Ordering::Relaxed) - before;
+        let kept = world
+            .socket
+            .rows("blocks")?
+            .iter()
+            .filter(|row| {
+                row["key"]
+                    .as_str()
+                    .is_some_and(|key| key.starts_with("removed-"))
+            })
+            .count();
+        let refused = kept == n;
+        println!(
+            "archived {}",
+            serde_json::json!({ "blocks": n, "images decoded": decoded, "blocks the deployment kept": kept })
+        );
+        Ok((refused, decoded))
+    })();
+    world.socket.close();
+    std::fs::remove_dir_all(&dir).ok();
+    ran
+}
+
 /// C1, in a fresh world: Alice comments on the room's page (`comments:create`, the package
 /// `demos/notes/comments` mounted), both members watch its comments as the demo's page view does
 /// (`comments:list`), go offline, each reacts to it (`comments:react`)
@@ -1741,6 +1818,26 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let archived = match (
+        archived(pack, program, &dir, REMOVED.0),
+        archived(pack, program, &dir, REMOVED.1),
+    ) {
+        (Ok((small_refused, small)), Ok((large_refused, large))) => {
+            let linear = bench_trace::linear(
+                "R2",
+                ARCHIVED,
+                "images decoded",
+                REMOVED.0 as u64,
+                small,
+                large,
+            );
+            linear && small_refused && large_refused
+        }
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("archived: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let placed = match placed(pack, program, &dir) {
         Ok(placed) => placed,
         Err(error) => {
@@ -1831,6 +1928,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         && stood
         && placed
         && nested
+        && archived
         && commented
         && argued
     {

@@ -610,7 +610,14 @@ impl Txn<'_> {
         mutation_id: &str,
     ) -> Result<Option<crate::types::Writes>, StorageError> {
         match self.queued_origin(OriginKind::PushWritten, mutation_id)? {
-            Some(crate::types::Origin::PushWritten(written)) => Ok(Some(written)),
+            Some(crate::types::Origin::PushWritten(written)) => {
+                #[cfg(feature = "counters")]
+                crate::DECODED.fetch_add(
+                    u64::try_from(written.images.len()).unwrap_or(u64::MAX),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                Ok(Some(written))
+            }
             _ => Ok(None),
         }
     }
