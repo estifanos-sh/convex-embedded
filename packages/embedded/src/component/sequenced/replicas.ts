@@ -78,6 +78,8 @@ export interface Claimed {
 const RETIRE = Reference.encode<typeof internal.steps.retire>("steps:retire");
 
 /** {@link AdmissionLaw}, {@link WriterLaw} */
+type Filed = Pick<Doc<"admissions">, "root" | "identity" | "readyThrough" | "ended">;
+
 export class Replicas {
   private constructor(
     private readonly db: MutationCtx["db"],
@@ -149,9 +151,8 @@ export class Replicas {
     root: string,
     identity: string | undefined,
   ): Promise<boolean> {
-    // docs/spec/sync/retention.yaml, Retired
-    if (row !== null && !(row.ended === "retired" && row.root === undefined))
-      return row.identity === identity && row.root === root;
+    const held = Replicas.#bound(row, root, identity);
+    if (held !== undefined) return held;
     const last = await db
       .query("ancestry")
       .withIndex("by_root", (q) => q.eq("root", root))
@@ -277,14 +278,29 @@ export class Replicas {
   /** docs/spec/sync/pages.yaml, Unreturned */
   static filed(
     this: void,
-    row: Pick<Doc<"admissions">, "root" | "readyThrough" | "ended"> | null | undefined,
+    row: Filed | null | undefined,
+    root: string,
+    identity: string | undefined,
   ): string | undefined {
     return row === null ||
       row === undefined ||
       row.ended === "retired" ||
-      row.readyThrough === undefined
+      row.readyThrough === undefined ||
+      Replicas.#bound(row, root, identity) !== true
       ? undefined
       : row.root;
+  }
+
+  /** {@link Bound} */
+  static #bound(
+    this: void,
+    row: Filed | null,
+    root: string,
+    identity: string | undefined,
+  ): boolean | undefined {
+    // docs/spec/sync/retention.yaml, Retired
+    if (row === null || (row.ended === "retired" && row.root === undefined)) return undefined;
+    return row.identity === identity && row.root === root;
   }
 
   /** {@link Held} */

@@ -485,7 +485,7 @@ export class Cross {
   /** {@link Rooted} */
   #roots: Root[] = [];
   /** docs/spec/sync/pages.yaml, Unreturned */
-  #named: Pick<Doc<"admissions">, "root" | "readyThrough" | "ended"> | null | undefined;
+  #named: Doc<"admissions"> | null | undefined;
 
   constructor(
     private readonly ctx: MutationCtx,
@@ -622,6 +622,8 @@ export class Cross {
   get #filed(): CrossAnswer["bound"] {
     const root = Replicas.filed(
       this.#admitted.kind === "unread" ? this.#named : this.#admitted.admissions.admission,
+      this.args.replicaRoot,
+      this.args.identity,
     );
     return root === undefined ? { kind: "unfiled" } : { kind: "filed", root };
   }
