@@ -18,7 +18,8 @@ export interface Noted {
 /** {@link Owned}, {@link Hosted} */
 export class Lent implements ProxyHandler<GenericDocument> {
   readonly #own = new Set<string>();
-  readonly #written = new Set<string>();
+  readonly #getters = new Map<string, () => unknown>();
+  readonly #target: GenericDocument;
 
   /** {@link Owned} */
   readonly row: GenericDocument;
@@ -39,6 +40,7 @@ export class Lent implements ProxyHandler<GenericDocument> {
         if (!Object.hasOwn(copy, name)) Value.put(copy, name, undefined);
     if (noted !== undefined)
       for (const top of noted.tops) if (Object.hasOwn(copy, top)) this.#noting(copy, top, noted);
+    this.#target = copy;
     this.row = new Proxy(copy, this);
   }
 
@@ -66,25 +68,22 @@ export class Lent implements ProxyHandler<GenericDocument> {
   ): boolean {
     if (typeof key === "string") this.#take(target, key);
     const defined = Reflect.defineProperty(target, key, descriptor);
-    if (defined && typeof key === "string") {
-      this.#own.add(key);
-      if ("value" in descriptor || "get" in descriptor || "set" in descriptor)
-        this.#written.add(key);
-    }
+    if (defined && typeof key === "string") this.#own.add(key);
     return defined;
   }
 
   /** {@link Unreturned} */
   handed(field: string): boolean {
-    return !this.#written.has(field);
+    const get = this.#getters.get(field);
+    return get !== undefined && Reflect.getOwnPropertyDescriptor(this.#target, field)?.get === get;
   }
 
   /** {@link Unreturned} */
   #noting(copy: GenericDocument, top: string, noted: Noted): void {
     const held: unknown = copy[top];
     let copied: { readonly value: unknown } | undefined;
-    Object.defineProperty(copy, top, {
-      get() {
+    const accessors = {
+      get(): unknown {
         noted.note(top);
         copied ??= { value: Value.clone(held) };
         return copied.value;
@@ -97,9 +96,9 @@ export class Lent implements ProxyHandler<GenericDocument> {
           configurable: true,
         });
       },
-      enumerable: true,
-      configurable: true,
-    });
+    };
+    this.#getters.set(top, accessors.get);
+    Object.defineProperty(copy, top, { ...accessors, enumerable: true, configurable: true });
     this.#own.add(top);
   }
 
