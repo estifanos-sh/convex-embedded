@@ -254,6 +254,8 @@ pub struct Core {
     landings: VecDeque<dispatch::Tail>,
     /// docs/spec/storage/end.md, Sync
     unread: Option<Unread>,
+    /// docs/spec/storage/end.md, Watches
+    recovered: Vec<Recovered>,
     /// docs/spec/runtime/kernel.yaml, Fenced
     receipts: receipts::Receipts,
     asked: Asked,
@@ -308,10 +310,17 @@ struct Unread {
     unsure: storage::Unsure,
 }
 
+/// docs/spec/storage/end.md, Watches
+struct Recovered {
+    call: calls::CallId,
+    value: Vec<u8>,
+    pushed: Option<String>,
+}
+
 /// docs/spec/storage/end.md, Sync
 enum Unsettled {
     Flush(u32),
-    Run(calls::CallId, Vec<u8>),
+    Run(calls::CallId, Vec<u8>, Option<String>),
 }
 
 /// docs/spec/runtime/kernel.yaml, Stored
@@ -569,6 +578,7 @@ impl Core {
             reloaded: Vec::new(),
             deferred: Vec::new(),
             unrouted: Vec::new(),
+            recovered: Vec::new(),
             peers: Peers::default(),
             reports: report::Reports::default(),
             slot: Slot::new(selector_key),

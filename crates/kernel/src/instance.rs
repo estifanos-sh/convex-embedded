@@ -180,6 +180,7 @@ impl Core {
         }
         fresh.hosted.carry(&mut self.hosted);
         fresh.unread = self.unread.take();
+        fresh.recovered = std::mem::take(&mut self.recovered);
         let owed = self.owed_install();
         #[cfg(unix)]
         if let Some(op) = self.install.unplace().and_then(|served| served.op()) {
@@ -265,6 +266,34 @@ impl Core {
         }
     }
 
+    /// docs/spec/storage/end.md, Watches; docs/spec/queries/watches.yaml, Landed
+    pub(super) fn recover(&mut self) {
+        if self.recovered.is_empty() || self.phase == Phase::Open && self.routing() {
+            return;
+        }
+        let open = self.phase == Phase::Open;
+        let at = if open {
+            self.watches.owe_watched(&mut self.outbox)
+        } else {
+            0
+        };
+        for crate::Recovered {
+            call,
+            value,
+            pushed,
+        } in std::mem::take(&mut self.recovered)
+        {
+            let answer = binding::CoreAnswer::Returned { value };
+            let store = (&*self.store, &mut self.broken);
+            if open {
+                let on = crate::outbox::On::Device(pushed);
+                self.outbox.settle_at(store, call, answer, at, on);
+            } else {
+                self.outbox.settle(store, call, answer);
+            }
+        }
+    }
+
     /// docs/spec/storage/end.md, Sync
     fn settle_held(&mut self, held: crate::Unsettled, read: &Result<(), StorageError>) {
         match (held, read) {
@@ -272,12 +301,15 @@ impl Core {
                 let answer = read.clone().map_err(Failure::from);
                 self.outbox.stored(call, crate::done(answer));
             }
-            (crate::Unsettled::Run(call, value), Ok(())) => {
-                let answer = binding::CoreAnswer::Returned { value };
-                self.outbox
-                    .settle((&self.store, &mut self.broken), call, answer);
+            (crate::Unsettled::Run(call, value, pushed), Ok(())) => {
+                self.recovered.push(crate::Recovered {
+                    call,
+                    value,
+                    pushed,
+                });
+                self.recover();
             }
-            (crate::Unsettled::Run(call, _), Err(error)) => {
+            (crate::Unsettled::Run(call, ..), Err(error)) => {
                 let answer = failed(&error.clone().into());
                 self.outbox
                     .settle((&self.store, &mut self.broken), call, answer);

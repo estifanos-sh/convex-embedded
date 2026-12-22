@@ -67,7 +67,7 @@ pub(crate) fn answer_of(done: Done) -> CoreAnswer {
         Done::Refused(reason) => CoreAnswer::Failed {
             failure: reason.error().into(),
         },
-        Done::Unsettled(_) => crate::failed(&crate::indeterminate().into()),
+        Done::Unsettled(..) => crate::failed(&crate::indeterminate().into()),
     }
 }
 
@@ -85,7 +85,7 @@ fn uncaught(done: &Done) -> String {
                 binding::Failure::from(error.clone()).message
             )
         }
-        Done::Unsettled(_) => format!(
+        Done::Unsettled(..) => format!(
             "Uncaught Error: {}",
             binding::Failure::from(crate::indeterminate()).message
         ),
@@ -225,7 +225,7 @@ impl Core {
                         failure.code.as_deref().unwrap_or("threw")
                     }
                     Done::Unread(_) => "unread",
-                    Done::Unsettled(_) => "unsettled",
+                    Done::Unsettled(..) => "unsettled",
                     Done::Refused(_) => "refused",
                     Done::Returned(_) => "returned",
                 };
@@ -317,7 +317,7 @@ impl Core {
                     None | Some("EMBEDDED_INVALID_ARGUMENT") | UNHELD
                 ),
                 Done::Failed(failure) => failure.code.as_deref() == UNHELD,
-                Done::Unread(_) | Done::Refused(_) | Done::Returned(_) | Done::Unsettled(_) => {
+                Done::Unread(_) | Done::Refused(_) | Done::Returned(_) | Done::Unsettled(..) => {
                     false
                 }
             };
@@ -731,6 +731,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/end.md, Watches; docs/spec/storage/close.md, Drained
     pub(crate) fn release_landings(&mut self, lost: bool) {
+        self.recover();
         while let Some(Tail { settles, commit }) = self.landings.pop_front() {
             let commit = commit.into_input();
             let at = self
@@ -823,9 +824,9 @@ impl Core {
         };
         let Ran { done, commit, .. } = ran;
         // docs/spec/storage/end.md, Sync
-        if let Done::Unsettled(value) = done {
+        if let Done::Unsettled(value, pushed) = done {
             self.authoring.remove(&call);
-            return self.unsettle(crate::Unsettled::Run(call, value));
+            return self.unsettle(crate::Unsettled::Run(call, value, pushed));
         }
         if let Some((mutation, provider)) = self.authoring.remove(&call)
             && commit.is_some()

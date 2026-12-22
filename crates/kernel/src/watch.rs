@@ -170,6 +170,7 @@ impl Core {
             }
             self.open_watch(input);
         }
+        self.recover();
     }
 
     /// docs/spec/runtime/kernel.yaml, Admitted

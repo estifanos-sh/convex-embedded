@@ -906,6 +906,12 @@ impl Watches {
         self.owe(hit, outbox)
     }
 
+    /// docs/spec/storage/end.md, Watches
+    pub(crate) fn owe_watched(&mut self, outbox: &mut Outbox) -> u64 {
+        let hit = self.watched.keys().copied().collect();
+        self.owe(hit, outbox)
+    }
+
     fn owe(&mut self, hit: BTreeSet<Reader>, outbox: &mut Outbox) -> u64 {
         self.version += 1;
         let at = self.version;
