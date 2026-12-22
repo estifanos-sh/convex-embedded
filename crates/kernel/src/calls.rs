@@ -990,14 +990,47 @@ impl Calls {
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated
-    pub(crate) fn stood(&mut self, stands: Tenure) -> bool {
+    pub(crate) fn stood(
+        &mut self,
+        stands: Tenure,
+        (store, broken): (&EmbeddedStore, &mut Broken),
+        outbox: &mut Outbox,
+    ) -> bool {
         let moved = self.stands.key != stands.key;
         if moved {
             self.moves = self.moves.wrapping_add(1);
         }
+        let named = self.stands.identity != stands.identity;
         self.changes = self.changes.wrapping_add(1);
         self.stands = stands;
+        if moved || named {
+            for waiting in self.unready(None) {
+                self.arrive(waiting, (store, &mut *broken), outbox);
+            }
+        }
         moved
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated
+    fn unready(&mut self, provider: Option<u32>) -> Vec<Ticket> {
+        let (ended, kept): (Vec<Ready>, Vec<Ready>) = std::mem::take(&mut self.ready)
+            .into_iter()
+            .partition(|ready| {
+                provider.is_none_or(|provider| {
+                    crate::provider_of(&ready.request.stand) == Some(provider)
+                })
+            });
+        self.ready = kept;
+        ended
+            .into_iter()
+            .map(|ready| Ticket {
+                call: ready.call,
+                request: ready.request,
+                arrival: ready.arrival,
+                waiter: ready.waiter,
+                account: ready.account,
+            })
+            .collect()
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated
@@ -1010,6 +1043,9 @@ impl Calls {
     ) {
         self.gates.insert(provider, gate);
         self.changes = self.changes.wrapping_add(1);
+        for waiting in self.unready(Some(provider)) {
+            self.arrive(waiting, (store, &mut *broken), outbox);
+        }
         if gate == Gate::Awaited {
             return;
         }
@@ -1049,7 +1085,8 @@ impl Calls {
         }
         self.gates.remove(&provider);
         self.changes = self.changes.wrapping_add(1);
-        for waiting in self.blocked.take(provider) {
+        let ended = self.unready(Some(provider));
+        for waiting in self.blocked.take(provider).into_iter().chain(ended) {
             match &waiting.account {
                 Some(Account::Named(subject)) => {
                     let to = naming.get(subject).copied();

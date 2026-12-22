@@ -493,10 +493,14 @@ impl Identity {
         }
         // docs/spec/storage/lifecycle.yaml, Stepped
         let (key, identity) = step.identity().read()?;
-        let moved = stage.calls.stood(Tenure {
-            key: key.clone(),
-            identity,
-        });
+        let moved = stage.calls.stood(
+            Tenure {
+                key: key.clone(),
+                identity,
+            },
+            (stage.store, &mut *stage.broken),
+            stage.outbox,
+        );
         if moved {
             stage.outbox.effect(&CoreEffect::Moved { key });
             self.verify(stage);
