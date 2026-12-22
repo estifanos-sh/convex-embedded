@@ -942,6 +942,11 @@ impl Bench {
     }
 
     /// docs/spec/sync/keys.yaml, Linked; docs/spec/sync/sealer.yaml, Counted
+    pub fn move_holdings(&mut self) {
+        let _ = &mut *self.keys.holdings;
+    }
+
+    /// docs/spec/sync/keys.yaml, Linked; docs/spec/sync/sealer.yaml, Counted
     #[must_use]
     pub fn opens(&self) -> u64 {
         self.keys.opens.get()
