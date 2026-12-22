@@ -3,7 +3,7 @@
  * axis, or over the one named, each failure printed with the line that replays it. `sweep
  * list:fields` and `sweep tree:fields` are the items axis of a list and a tree whose items declare
  * a collaborative kind; `sweep answered`, `sweep list judged`, `sweep labels`, `sweep forged`, `sweep kept`, `sweep rooted`, `sweep hosted`, `sweep bundled`, `sweep ended`, `sweep chunked`, `sweep echoed`, `sweep argued`, `sweep spanned` and `sweep disclosed` the calls of the
- * whole push path ({@link Replay}), `sweep sourced` a unit's render over many sources, `sweep viewed` a hosted run's view of a field not started, `sweep owed` a push's reserve over a row's held fields, and `sweep stamped` a revision's first read of a row its run inserted; each covers what the sweep's one line a row would hide.
+ * whole push path ({@link Replay}), `sweep sourced` a unit's render over many sources, `sweep viewed` a hosted run's view of a field not started, `sweep absorbed` the copies a hosted merge makes of the rows it reads, `sweep owed` a push's reserve over a row's held fields, and `sweep stamped` a revision's first read of a row its run inserted; each covers what the sweep's one line a row would hide.
  */
 import { AXES, Growth, KINDS, type Red } from "./growth";
 import { FIELDED } from "./fielded";
@@ -28,6 +28,8 @@ if (kind === "stamped") {
   process.exitCode = red === 0 ? 0 : 1;
 } else if (kind === "viewed") {
   process.exitCode = Growth.viewed(found, say).failed === 0 ? 0 : 1;
+} else if (kind === "absorbed") {
+  process.exitCode = (await Growth.absorbed(found, say)).failed === 0 ? 0 : 1;
 } else if (kind === "moved") {
   process.exitCode = Growth.moved(found, say).failed === 0 ? 0 : 1;
 } else if (kind === "sourced") {

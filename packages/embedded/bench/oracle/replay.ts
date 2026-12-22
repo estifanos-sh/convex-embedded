@@ -102,6 +102,8 @@ const ENDED = 6;
 const JOBS = 400;
 /** {@link Replay.hosted}'s keystrokes. */
 const HOSTED = 4;
+/** The rows one `fill` call of {@link Replay.absorbed} inserts. */
+const ABSORBED = 500;
 
 type Row = Record<string, Value>;
 /** A keyring call a record carries (docs/spec/sync/keys.yaml, Borne). */
@@ -689,6 +691,50 @@ export class Replay {
             });
             if (over.length > 0)
               this.#fail("crossed", `edit ${at} read past what it writes: ${over.join(", ")}`);
+          }
+        });
+        return { counted };
+      } catch (error) {
+        if (error instanceof Stop) return { failure: error.failure, counted };
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/mutations/replay.yaml, Owned: the values a hosted merge copies a row it reads, at
+   * each of `sizes` rows, its handler reading each row's `_id` and `n` and patching `n`. */
+  async absorbed(
+    sizes: readonly number[],
+  ): Promise<{ failure?: Failure; counted: { rows: number; clones: number }[] }> {
+    return await this.#quiet(async () => {
+      const counted: { rows: number; clones: number }[] = [];
+      const clone = Reflect.get(Values, "clone");
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          await this.#registry.drain(JOBS);
+          for (const rows of sizes) {
+            const key = this.#key();
+            for (let at = 0; at < rows; at += ABSORBED)
+              await this.#registry.mutation("notes:fill", {
+                key,
+                count: Math.min(ABSORBED, rows - at),
+              });
+            await this.#registry.drain(JOBS);
+            let clones = 0;
+            Reflect.set(Values, "clone", (value: unknown): unknown => {
+              clones += 1;
+              return Reflect.apply(clone, Values, [value]);
+            });
+            try {
+              await this.#registry.mutation("notes:absorb", { key });
+            } finally {
+              Reflect.set(Values, "clone", clone);
+            }
+            await this.#registry.drain(JOBS);
+            counted.push({ rows, clones });
           }
         });
         return { counted };

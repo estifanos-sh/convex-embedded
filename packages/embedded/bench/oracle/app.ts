@@ -312,6 +312,8 @@ const NAMES = [
   "opened",
   "heavy",
   "spend",
+  "fill",
+  "absorb",
   "save",
   "restore",
   "keep",
@@ -884,6 +886,22 @@ const notes = {
       if (row === null) throw new ConvexError("oracle: no note");
       await ctx.runQuery(count, {}, { useStaleSnapshot: true });
       await ctx.db.patch("notes", row._id, { n: row.n + 7 });
+      return null;
+    },
+  }),
+  fill: replicated.mutation({
+    args: { key: v.string(), count: v.number() },
+    handler: async (ctx, { key, count }) => {
+      for (let at = 0; at < count; at += 1) await ctx.db.insert("notes", { key, ...FIRST });
+      return null;
+    },
+  }),
+  /** docs/spec/mutations/replay.yaml, Owned: the notes demo's merge, one patch a row read. */
+  absorb: replicated.mutation({
+    args: { key: v.string() },
+    handler: async (ctx, { key }) => {
+      for await (const row of ctx.db.query("notes").withIndex("by_key", (q) => q.eq("key", key)))
+        await ctx.db.patch("notes", row._id, { n: row.n + 1 });
       return null;
     },
   }),

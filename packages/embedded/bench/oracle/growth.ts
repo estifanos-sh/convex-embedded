@@ -920,6 +920,31 @@ export class Growth {
     return { pairs: 0, failed: 1 };
   }
 
+  /** docs/spec/mutations/replay.yaml, Owned ({@link Replay.absorbed}): a merge reading each row's
+   * `_id` and a number copies none of its fields. */
+  static async absorbed(
+    this: void,
+    _found: (red: Red) => void,
+    print: (line: string) => void,
+  ): Promise<{ pairs: number; failed: number }> {
+    const { failure, counted } = await new Replay(SEED).absorbed([3000, 4000]);
+    let failed = failure === undefined ? 0 : 1;
+    if (failure !== undefined)
+      print(
+        `growth: RED deployment absorbed: ${failure.check}: ${failure.message}; replay: sweep absorbed`,
+      );
+    const [small, big] = counted;
+    if (small !== undefined && big !== undefined) {
+      const each = (big.clones - small.clones) / (big.rows - small.rows);
+      const red = each > 0;
+      if (red) failed += 1;
+      print(
+        `growth: ${red ? "RED " : ""}deployment absorbed ${small.rows} -> ${big.rows} rows: copies ${small.clones} -> ${big.clones}, ${each.toFixed(2)} a row of fields its handler never reads${red ? "; replay: sweep absorbed" : ""}`,
+      );
+    }
+    return { pairs: 0, failed };
+  }
+
   /** {@link Bundled}: the bytes each hosted function's module loads, reported. */
   static async bundled(
     this: void,
