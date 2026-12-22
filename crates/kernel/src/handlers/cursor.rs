@@ -2,7 +2,7 @@
 
 use base64::Engine as _;
 use storage::ColValue;
-use value::{Domain, Hasher, Hex, Limits, Value};
+use value::{Digest, Domain, Hasher, Hex, Limits, Value};
 
 /// docs/spec/runtime/dispatch.yaml, Cursored
 pub(crate) type Position = Vec<(String, ColValue)>;
@@ -43,10 +43,10 @@ pub(crate) fn scope(kind: &str, read: &str) -> String {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Cursored, Pinned
-pub(crate) fn pin(key: &str) -> String {
+pub(crate) fn digest(key: &str) -> Digest {
     let mut hash = Hasher::new(Domain::QUERY_KEY);
     hash.bytes(key.as_bytes());
-    Hex::encode(&hash.finish())
+    hash.finish()
 }
 
 impl Cursor {
@@ -406,7 +406,7 @@ impl Answer {
 
     /// docs/spec/runtime/dispatch.yaml, Cursored, Pinned
     pub(crate) fn provisional(scope: &str, key: &str) -> String {
-        Cursor::end(scope, Some(pin(key))).encode()
+        Cursor::end(scope, Some(Hex::encode(&digest(key)))).encode()
     }
 
     /// docs/spec/runtime/dispatch.yaml, Cursored

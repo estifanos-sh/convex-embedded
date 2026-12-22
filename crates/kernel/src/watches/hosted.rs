@@ -1,5 +1,7 @@
 //! docs/spec/runtime/dispatch.yaml, Scoped, Formed, Served; docs/spec/queries/watches.yaml, Online
 
+use std::borrow::Borrow;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -9,10 +11,11 @@ use storage::{ColValue, ResultEntry, ResultParts, StorageError};
 use value::{Digest, Object, Value};
 
 use crate::client::Client;
+use crate::few::Few;
 use crate::handlers::cursor::{self, Answer, Cursor, Place};
 use crate::handlers::registry::Registry;
 use crate::handlers::tracker::{Copied, Paged};
-use crate::handlers::{Done, ReadSet, Reads};
+use crate::handlers::{Done, End, ReadSet, Reads};
 use crate::outbox::Outbox;
 
 use super::Watches;
@@ -157,9 +160,9 @@ pub(super) struct View {
     ran: Ran,
     /// docs/spec/runtime/dispatch.yaml, Pinned
     pub(super) ends: crate::handlers::Ends,
-    seam: Option<String>,
+    seam: Option<Digest>,
     /// docs/spec/queries/pagination.yaml, Split
-    half: Option<(String, String)>,
+    half: Option<(Digest, Arc<str>)>,
     id: String,
     /// docs/spec/runtime/dispatch.yaml, Formed
     filed: BTreeSet<(String, String)>,
@@ -235,7 +238,7 @@ impl View {
         let half = end.as_ref().map(|((_, end), text)| {
             (
                 self::seam(end.scope.as_deref(), text, Some(end), &id),
-                text.clone(),
+                Arc::from(text.as_str()),
             )
         });
         Self {
@@ -344,7 +347,7 @@ pub(super) struct Hosts {
     pending: BTreeSet<Watch>,
     /// docs/spec/runtime/dispatch.yaml, Formed
     moving: BTreeMap<String, Roster>,
-    seams: BTreeMap<String, Seam>,
+    seams: BTreeMap<Digest, Seam>,
     /// docs/spec/runtime/dispatch.yaml, Served
     refusals: BTreeMap<String, QueryRefusal>,
     /// docs/spec/runtime/dispatch.yaml, Formed
@@ -394,7 +397,7 @@ impl Uploaded {
 }
 
 impl Hosts {
-    fn pinned(&self, seam: Option<&String>) -> Option<&String> {
+    fn pinned(&self, seam: Option<&Digest>) -> Option<&Arc<str>> {
         self.seams.get(seam?)?.pinned.as_ref()
     }
 }
@@ -402,10 +405,50 @@ impl Hosts {
 /// docs/spec/sync/pages.yaml, Stand
 #[derive(Default)]
 struct Seam {
-    before: BTreeMap<Watch, bool>,
-    after: BTreeSet<Watch>,
+    before: Few<Before>,
+    after: Few<Watch>,
     /// docs/spec/queries/pagination.yaml, Provisional
-    pinned: Option<String>,
+    pinned: Option<Arc<str>>,
+}
+
+/// docs/spec/sync/pages.yaml, Stand
+struct Before {
+    watch: Watch,
+    withheld: bool,
+}
+
+impl PartialEq for Before {
+    fn eq(&self, other: &Self) -> bool {
+        self.watch == other.watch
+    }
+}
+
+impl Eq for Before {}
+
+impl PartialOrd for Before {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Before {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.watch.cmp(&other.watch)
+    }
+}
+
+impl Borrow<Watch> for Before {
+    fn borrow(&self) -> &Watch {
+        &self.watch
+    }
+}
+
+impl Seam {
+    /// docs/spec/sync/pages.yaml, Stand
+    fn precede(&mut self, watch: Watch, withheld: bool) {
+        self.before.remove(&watch);
+        self.before.insert(Before { watch, withheld });
+    }
 }
 
 /// docs/spec/sync/pages.yaml, Stand
@@ -415,35 +458,31 @@ fn withheld(end: Option<&Cursor>) -> bool {
 
 /// docs/spec/queries/pagination.yaml, Provisional
 /// docs/spec/runtime/dispatch.yaml, Copied
-fn seam(scope: Option<&str>, text: &str, decoded: Option<&Cursor>, id: &str) -> String {
+fn seam(scope: Option<&str>, text: &str, decoded: Option<&Cursor>, id: &str) -> Digest {
     if let Some(decoded) = decoded {
         if let (None, Some(sealed)) = (&decoded.pin, &decoded.sealed) {
-            return cursor::pin(&format!("sealed\0{sealed}"));
+            return cursor::digest(&format!("sealed\0{sealed}"));
         }
         let id = if decoded.pin.is_some() { id } else { "" };
         let scope = scope.unwrap_or_default();
-        return cursor::pin(&format!("{scope}\0{text}\0{id}"));
+        return cursor::digest(&format!("{scope}\0{text}\0{id}"));
     }
     let scope = scope.unwrap_or_default();
-    cursor::pin(&format!("{scope}\0{text}\0"))
+    cursor::digest(&format!("{scope}\0{text}\0"))
 }
 
-fn provisional(read: &str, id: &str) -> String {
-    let scope = read.split_once('\0').map_or(read, |(scope, _)| scope);
-    let text = Answer::provisional(scope, read);
-    cursor::pin(&format!("{scope}\0{text}\0{id}"))
-}
-
-fn at(read: &str, end: &str, decoded: Option<&Cursor>, id: &str) -> String {
-    let scope = read.split_once('\0').map_or(read, |(scope, _)| scope);
-    seam(Some(scope), end, decoded, id)
-}
-
-fn following(read: &str, end: &str, id: &str) -> [String; 2] {
-    [
-        at(read, end, Cursor::decode(end).as_ref(), id),
-        provisional(read, id),
-    ]
+impl End {
+    /// docs/spec/runtime/dispatch.yaml, Pinned; docs/spec/queries/pagination.yaml, Provisional
+    fn new(read: &str, text: Arc<str>, id: &str) -> Self {
+        let scope = read.split_once('\0').map_or(read, |(scope, _)| scope);
+        let provisional = Answer::provisional(scope, read);
+        Self {
+            read: cursor::digest(read),
+            seam: seam(Some(scope), &text, Cursor::decode(&text).as_ref(), id),
+            provisional: cursor::digest(&format!("{scope}\0{provisional}\0{id}")),
+            text,
+        }
+    }
 }
 
 /// docs/spec/runtime/dispatch.yaml, Formed

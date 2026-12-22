@@ -7,9 +7,9 @@ use super::super::scope::Watch;
 use crate::handlers::Ends;
 use crate::handlers::cursor::Cursor;
 use crate::outbox::Outbox;
-use value::Domain;
+use value::{Digest, Domain};
 
-use super::{Last, Shown, following, withheld};
+use super::{Last, Shown, withheld};
 
 /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/queries/watches.yaml, Holds
 #[derive(Default)]
@@ -17,34 +17,30 @@ pub(crate) struct Answered(BTreeMap<Watch, Last>);
 
 impl Watches {
     /// docs/spec/sync/pages.yaml, Stand
-    pub(super) fn bounded(&mut self, seam: &str, moved: Watch) {
+    pub(super) fn bounded(&mut self, seam: &Digest, moved: Watch) {
         let Some(held) = self.hosts.seams.get(seam) else {
             return;
         };
         let mut behind: Vec<Watch> = held
             .before
             .iter()
-            .filter(|(_, withheld)| **withheld)
-            .map(|(watch, _)| *watch)
+            .filter(|before| before.withheld)
+            .map(|before| before.watch)
             .collect();
         let mut starts = vec![held];
-        for watch in held.before.keys() {
-            let Some(view) = self.watched.get(watch).map(|entry| &entry.view) else {
+        for before in &held.before {
+            let Some(view) = self.watched.get(&before.watch).map(|entry| &entry.view) else {
                 continue;
             };
             let Ends::Named(ends) = &view.ends else {
                 continue;
             };
-            for (read, end) in ends.iter() {
-                let [at, chained] = following(read, end, &view.id);
-                if at != seam {
-                    continue;
-                }
+            for end in ends.iter().filter(|end| end.seam == *seam) {
                 starts.extend(
                     self.hosts
                         .seams
-                        .get(&chained)
-                        .filter(|chained| chained.pinned.as_ref() == Some(end)),
+                        .get(&end.provisional)
+                        .filter(|chained| chained.pinned.as_ref() == Some(&end.text)),
                 );
             }
         }
@@ -87,16 +83,16 @@ impl Watches {
         let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
             return;
         };
-        let (start, half) = (view.seam.clone(), view.half.clone());
+        let (start, half) = (view.seam, view.half.as_ref().map(|(seam, _)| *seam));
         let is_withheld = withheld(view.end.as_deref().map(|(_, end)| end));
-        if let Some((seam, _)) = &half {
-            let seam = self.hosts.seams.entry(seam.clone()).or_default();
-            seam.before.insert(watch, is_withheld);
+        if let Some(seam) = half {
+            let seam = self.hosts.seams.entry(seam).or_default();
+            seam.precede(watch, is_withheld);
         }
         if let Some(seam) = start {
             self.hosts
                 .seams
-                .entry(seam.clone())
+                .entry(seam)
                 .or_default()
                 .after
                 .insert(watch);
@@ -113,7 +109,8 @@ impl Watches {
             return;
         };
         let (ends, id) = (entry.view.ends.clone(), entry.view.id.clone());
-        let (start, half) = (entry.view.seam.clone(), entry.view.half.clone());
+        let half = entry.view.half.as_ref().map(|(seam, _)| *seam);
+        let start = entry.view.seam;
         let key = entry
             .view
             .described
@@ -124,13 +121,13 @@ impl Watches {
         for seam in Self::end_seams(&ends, &id).keys() {
             self.depart(watch, seam);
         }
-        for (chained, (read, _)) in Self::end_provisionals(&ends, &id) {
-            if let Some(end) = self.holding(&chained, read) {
-                self.repin(&chained, Some(end), outbox);
+        for end in Self::end_provisionals(&ends).values() {
+            if let Some(held) = self.holding(end) {
+                self.repin(&end.provisional, Some(held), outbox);
             }
         }
-        if let Some((seam, _)) = &half {
-            self.depart(watch, seam);
+        if let Some(seam) = half {
+            self.depart(watch, &seam);
         }
         if let Some(seam) = start {
             if let Some(held) = self.hosts.seams.get_mut(&seam) {

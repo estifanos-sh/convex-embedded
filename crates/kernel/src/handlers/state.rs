@@ -10,7 +10,7 @@ use storage::push::{Call, Checkpoint, File};
 use storage::{
     Bound, ColValue, FileMetadata, JobCompletion, Order, RunPushed, ScheduledJob, TableDef,
 };
-use value::{Tag, Value, Writer};
+use value::{Digest, Tag, Value, Writer};
 
 use super::meter::{Mark, Meter};
 use super::registry::{Placement, Scope, scope_of};
@@ -326,41 +326,46 @@ pub(crate) enum Finished {
 pub(crate) enum Ends {
     #[default]
     Unpinned,
-    Copied(String),
+    Copied(Arc<str>),
     Named(Named),
 }
 
 /// docs/spec/runtime/dispatch.yaml, Pinned
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct Named(Box<[(String, String)]>);
+pub(crate) struct End {
+    /// docs/spec/runtime/dispatch.yaml, Pinned
+    pub(crate) read: Digest,
+    pub(crate) text: Arc<str>,
+    /// docs/spec/runtime/dispatch.yaml, Pinned
+    pub(crate) seam: Digest,
+    /// docs/spec/queries/pagination.yaml, Provisional
+    pub(crate) provisional: Digest,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Pinned
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Named(Box<[End]>);
 
 impl Named {
-    pub(crate) fn get(&self, read: &str) -> Option<&String> {
-        let at = self
-            .0
-            .binary_search_by(|(named, _)| named.as_str().cmp(read))
-            .ok()?;
-        self.0.get(at).map(|(_, end)| end)
+    pub(crate) fn get(&self, read: &Digest) -> Option<&End> {
+        let at = self.0.binary_search_by(|end| end.read.cmp(read)).ok()?;
+        self.0.get(at)
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&String, &String)> {
-        self.0.iter().map(|(read, end)| (read, end))
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &End> {
+        self.0.iter()
     }
 
-    pub(crate) fn values(&self) -> impl Iterator<Item = &String> {
-        self.0.iter().map(|(_, end)| end)
-    }
-
-    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&String, &String) -> bool) {
+    pub(crate) fn retain(&mut self, keep: impl FnMut(&End) -> bool) {
         let mut ends = std::mem::take(&mut self.0).into_vec();
-        ends.retain(|(read, end)| keep(read, end));
+        ends.retain(keep);
         self.0 = ends.into_boxed_slice();
     }
 }
 
 impl Ends {
-    pub(crate) fn named(ends: BTreeMap<String, String>) -> Self {
-        Self::kept(Named(ends.into_iter().collect()))
+    pub(crate) fn named(ends: BTreeMap<Digest, End>) -> Self {
+        Self::kept(Named(ends.into_values().collect()))
     }
 
     pub(crate) fn kept(ends: Named) -> Self {
@@ -385,7 +390,7 @@ impl Ends {
                 }
             }
             Self::Named(ends) => {
-                ends.retain(|_, end| open(end));
+                ends.retain(|end| open(&end.text));
                 if ends.0.is_empty() {
                     *self = Self::Unpinned;
                 }
@@ -398,10 +403,10 @@ impl Ends {
 #[derive(Default, Clone)]
 pub(crate) struct Pins {
     pub(crate) ends: Ends,
-    pub(crate) starts: BTreeMap<String, String>,
+    pub(crate) starts: BTreeMap<String, Arc<str>>,
     /// docs/spec/sync/pages.yaml, Stand
-    pub(crate) from: Vec<String>,
-    pub(crate) bounds: Vec<String>,
+    pub(crate) from: Vec<Arc<str>>,
+    pub(crate) bounds: Vec<Arc<str>>,
     /// docs/spec/sync/pages.yaml, Sealed
     pub(crate) split: Option<String>,
 }

@@ -5,7 +5,7 @@ use super::super::scope::Watch;
 use crate::client::Client;
 #[cfg(feature = "counters")]
 use crate::handlers::Pins;
-use crate::handlers::cursor::Cursor;
+use crate::handlers::cursor::{self, Cursor};
 use crate::handlers::tracker::{Paged, ReadEnd};
 use crate::handlers::{Done, Ends, ReadSet, stood, stored_key};
 use crate::outbox::Outbox;
@@ -67,12 +67,12 @@ impl Watches {
         let mut unread = Vec::new();
         for read in pages.iter().filter(|read| !read.pinned) {
             let named_end = match &view.ends {
-                Ends::Named(ends) => ends.get(&read.key),
+                Ends::Named(ends) => ends.get(&cursor::digest(&read.key)),
                 Ends::Unpinned | Ends::Copied(_) => None,
             };
             let Some(((at, descending), end)) = read.window.zip(
                 named_end
-                    .and_then(|end| Cursor::decode(end))
+                    .and_then(|end| Cursor::decode(&end.text))
                     .filter(|end| end.pin.is_none() && end.past.is_empty()),
             ) else {
                 continue;

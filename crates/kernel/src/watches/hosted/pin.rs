@@ -6,15 +6,14 @@ use super::super::scope::Watch;
 use crate::handlers::cursor::{self, Cursor, Place};
 use crate::handlers::registry::{self};
 use crate::handlers::tracker::Paged;
-use crate::handlers::{Ends, Opened, Pins, Reads};
+use crate::handlers::{End, Ends, Opened, Pins, Reads};
 use crate::outbox::Outbox;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use storage::StorageError;
-use value::Value;
+use value::{Digest, Value};
 
-use super::{
-    Cover, Kept, Lens, Run, at, ends_at, keyed, last, past, provisional, ran, same, seam, withheld,
-};
+use super::{Cover, Kept, Lens, Run, View, ends_at, keyed, last, past, ran, same, seam, withheld};
 
 impl Watches {
     /// docs/spec/runtime/dispatch.yaml, Localized
@@ -206,10 +205,10 @@ impl Watches {
             .as_ref()
             .and_then(|cache| Some((!cache.open, cache.continued.clone()?)));
         let ends = if reads.pages.is_empty() {
-            let Some(current) = self
+            let Some((current, id)) = self
                 .watched
                 .get(&watch)
-                .map(|entry| entry.view.ends.clone())
+                .map(|entry| (entry.view.ends.clone(), &entry.view.id))
             else {
                 return;
             };
@@ -217,12 +216,12 @@ impl Watches {
             match current {
                 Ends::Unpinned => match answered {
                     Some((false, continued)) if served.complete || served.pins => {
-                        Ends::Copied(continued)
+                        Ends::Copied(Arc::from(continued))
                     }
                     _ => Ends::Unpinned,
                 },
                 Ends::Copied(end) => {
-                    if emptied && !self.followed_at(watch, None, &end) {
+                    if emptied && !self.followed_at(watch, &ended(&end, id)) {
                         Ends::Unpinned
                     } else {
                         Ends::Copied(end)
@@ -230,7 +229,7 @@ impl Watches {
                 }
                 Ends::Named(mut map) => {
                     if emptied {
-                        map.retain(|read, end| self.followed_at(watch, Some(read), end));
+                        map.retain(|end| self.followed_at(watch, &end.seam));
                     }
                     Ends::kept(map)
                 }
@@ -242,12 +241,8 @@ impl Watches {
                     .iter()
                     .filter(|read| read.pinned)
                     .filter(|read| {
-                        let pinned = match &entry.view.ends {
-                            Ends::Unpinned => None,
-                            Ends::Copied(end) => Some(end.as_str()),
-                            Ends::Named(ends) => ends.get(&read.key).map(String::as_str),
-                        };
-                        pinned.is_some_and(|end| !self.followed_at(watch, Some(&read.key), end))
+                        prior(&entry.view, read)
+                            .is_some_and(|end| !self.followed_at(watch, &end.seam))
                     })
                     .map(|read| &read.key)
                     .collect(),
@@ -261,8 +256,8 @@ impl Watches {
                 if unpinned.contains(&read.key) {
                     continue;
                 }
-                if let Some(end) = kept(&entry.view.ends, read, answered.as_ref()) {
-                    map.insert(read.key.clone(), end.clone());
+                if let Some(end) = kept(&entry.view, read, answered.as_ref()) {
+                    map.insert(end.read, end);
                     continue;
                 }
                 if read.pinned {
@@ -272,7 +267,8 @@ impl Watches {
                     .clone()
                     .unwrap_or_else(|| (read.is_done, read.continue_cursor.clone()));
                 if served.complete || (!done && served.pins) {
-                    map.insert(read.key.clone(), continued);
+                    let end = End::new(&read.key, Arc::from(continued), &entry.view.id);
+                    map.insert(end.read, end);
                 }
             }
             Ends::named(map)
@@ -295,37 +291,24 @@ impl Watches {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Pinned
-    pub(super) fn followed_at(&self, watch: Watch, read: Option<&str>, end: &str) -> bool {
-        let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
-            return false;
-        };
-        let decoded = Cursor::decode(end);
-        let key = match read {
-            Some(read) => at(read, end, decoded.as_ref(), &view.id),
-            None => seam(None, end, decoded.as_ref(), &view.id),
-        };
+    pub(super) fn followed_at(&self, watch: Watch, seam: &Digest) -> bool {
         self.hosts
             .seams
-            .get(&key)
+            .get(seam)
             .is_some_and(|seam| seam.after.iter().any(|other| *other != watch))
     }
 
-    pub(super) fn end_seams(ends: &Ends, id: &str) -> BTreeMap<String, bool> {
+    pub(super) fn end_seams(ends: &Ends, id: &str) -> BTreeMap<Digest, bool> {
         let mut seams = BTreeMap::new();
         match ends {
             Ends::Unpinned => {}
             Ends::Copied(end) => {
-                let decoded = Cursor::decode(end);
-                seams.insert(
-                    seam(None, end, decoded.as_ref(), id),
-                    withheld(decoded.as_ref()),
-                );
+                seams.insert(ended(end, id), withheld(Cursor::decode(end).as_ref()));
             }
             Ends::Named(ends) => {
-                for (read, end) in ends.iter() {
-                    let decoded = Cursor::decode(end);
-                    let is_withheld = withheld(decoded.as_ref());
-                    for key in [at(read, end, decoded.as_ref(), id), provisional(read, id)] {
+                for end in ends.iter() {
+                    let is_withheld = withheld(Cursor::decode(&end.text).as_ref());
+                    for key in [end.seam, end.provisional] {
                         *seams.entry(key).or_default() |= is_withheld;
                     }
                 }
@@ -334,17 +317,11 @@ impl Watches {
         seams
     }
 
-    pub(super) fn end_provisionals<'a>(
-        ends: &'a Ends,
-        id: &str,
-    ) -> BTreeMap<String, (&'a str, &'a str)> {
-        let mut out = BTreeMap::new();
-        if let Ends::Named(ends) = ends {
-            for (read, end) in ends.iter() {
-                out.insert(provisional(read, id), (read.as_str(), end.as_str()));
-            }
+    pub(super) fn end_provisionals(ends: &Ends) -> BTreeMap<Digest, &End> {
+        match ends {
+            Ends::Unpinned | Ends::Copied(_) => BTreeMap::new(),
+            Ends::Named(ends) => ends.iter().map(|end| (end.provisional, end)).collect(),
         }
-        out
     }
 
     pub(in super::super) fn pins(&self, watch: Watch) -> Option<Pins> {
@@ -359,7 +336,7 @@ impl Watches {
         let cursor = view.cursor.as_ref().ok().and_then(Option::as_deref);
         let start = view.chained().zip(self.hosts.pinned(view.seam.as_ref()));
         if let Some((pin, start)) = start {
-            pins.starts.insert(pin.to_owned(), start.clone());
+            pins.starts.insert(pin.to_owned(), Arc::clone(start));
         }
         if let Some(((_, cursor), seam)) = cursor.zip(view.seam.as_ref())
             && (!cursor.past.is_empty() || start.is_some())
@@ -403,17 +380,19 @@ impl Watches {
             .clone()
     }
 
-    pub(super) fn closed(&self, seam: &str, out: &mut Vec<String>) {
+    pub(super) fn closed(&self, seam: &Digest, out: &mut Vec<Arc<str>>) {
         let Some(seam) = self.hosts.seams.get(seam) else {
             return;
         };
         for watch in &seam.after {
             if let Some(view) = self.watched.get(watch).map(|entry| &entry.view) {
-                out.extend(view.half.iter().map(|(_, end)| end.clone()));
+                out.extend(view.half.iter().map(|(_, end)| Arc::clone(end)));
                 match &view.ends {
                     Ends::Unpinned => {}
-                    Ends::Copied(end) => out.push(end.clone()),
-                    Ends::Named(ends) => out.extend(ends.values().cloned()),
+                    Ends::Copied(end) => out.push(Arc::clone(end)),
+                    Ends::Named(ends) => {
+                        out.extend(ends.iter().map(|end| Arc::clone(&end.text)));
+                    }
                 }
             }
         }
@@ -423,8 +402,8 @@ impl Watches {
         let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
             return;
         };
-        let (ends, id, start) = (view.ends.clone(), view.id.clone(), view.seam.clone());
-        let half = view.half.as_ref().map(|(seam, _)| seam.clone());
+        let (ends, id, start) = (view.ends.clone(), view.id.clone(), view.seam);
+        let half = view.half.as_ref().map(|(seam, _)| *seam);
         let old_seams = Self::end_seams(before, &id);
         let new_seams = Self::end_seams(&ends, &id);
         for seam in old_seams.keys() {
@@ -435,22 +414,21 @@ impl Watches {
         for (seam, is_withheld) in &new_seams {
             self.hosts
                 .seams
-                .entry(seam.clone())
+                .entry(*seam)
                 .or_default()
-                .before
-                .insert(watch, *is_withheld);
+                .precede(watch, *is_withheld);
         }
-        let old_prov = Self::end_provisionals(before, &id);
-        let new_prov = Self::end_provisionals(&ends, &id);
-        for (chained, (read, _)) in &old_prov {
-            if !new_prov.contains_key(chained) {
-                let pinned = self.holding(chained, read);
+        let old_provisionals = Self::end_provisionals(before);
+        let new_provisionals = Self::end_provisionals(&ends);
+        for (chained, end) in &old_provisionals {
+            if !new_provisionals.contains_key(chained) {
+                let pinned = self.holding(end);
                 self.repin(chained, pinned, outbox);
             }
         }
-        for (chained, (_, end)) in &new_prov {
-            if old_prov.get(chained).map(|(_, old)| *old) != Some(*end) {
-                self.repin(chained, Some((*end).to_owned()), outbox);
+        for (chained, end) in &new_provisionals {
+            if old_provisionals.get(chained).map(|old| &old.text) != Some(&end.text) {
+                self.repin(chained, Some(Arc::clone(&end.text)), outbox);
             }
         }
         if let Some(start) = start.filter(|_| before != &ends) {
@@ -458,17 +436,18 @@ impl Watches {
         }
     }
 
-    pub(super) fn holding(&self, seam: &str, read: &str) -> Option<String> {
-        self.hosts.seams.get(seam)?.before.keys().find_map(|held| {
-            match &self.watched.get(held)?.view.ends {
+    pub(super) fn holding(&self, end: &End) -> Option<Arc<str>> {
+        let seam = self.hosts.seams.get(&end.provisional)?;
+        seam.before
+            .iter()
+            .find_map(|before| match &self.watched.get(&before.watch)?.view.ends {
                 Ends::Unpinned | Ends::Copied(_) => None,
-                Ends::Named(ends) => ends.get(read).cloned(),
-            }
-        })
+                Ends::Named(ends) => ends.get(&end.read).map(|end| Arc::clone(&end.text)),
+            })
     }
 
     /// docs/spec/queries/pagination.yaml, Repin
-    pub(super) fn repin(&mut self, seam: &str, pinned: Option<String>, outbox: &mut Outbox) {
+    pub(super) fn repin(&mut self, seam: &Digest, pinned: Option<Arc<str>>, outbox: &mut Outbox) {
         let Some(held) = self.hosts.seams.get_mut(seam) else {
             return;
         };
@@ -485,7 +464,7 @@ impl Watches {
         }
     }
 
-    pub(super) fn depart(&mut self, watch: Watch, seam: &str) {
+    pub(super) fn depart(&mut self, watch: Watch, seam: &Digest) {
         if let Some(held) = self.hosts.seams.get_mut(seam) {
             held.before.remove(&watch);
             if held.before.is_empty() && held.after.is_empty() {
@@ -495,22 +474,39 @@ impl Watches {
     }
 }
 
+/// docs/spec/runtime/dispatch.yaml, Copied
+fn ended(end: &str, id: &str) -> Digest {
+    seam(None, end, Cursor::decode(end).as_ref(), id)
+}
+
 /// docs/spec/runtime/dispatch.yaml, Pinned
-fn kept<'a>(
-    ends: &'a Ends,
-    read: &'a Paged,
-    answered: Option<&'a (bool, String)>,
-) -> Option<&'a String> {
-    let prior = match ends {
-        Ends::Named(prev) => prev.get(&read.key),
-        Ends::Copied(_) => read.pinned.then_some(&read.continue_cursor),
+fn prior(view: &View, read: &Paged) -> Option<End> {
+    match &view.ends {
         Ends::Unpinned => None,
-    }?;
-    Some(
-        answered
-            .filter(|_| read.pinned)
-            .map_or(prior, |(_, end)| end),
-    )
+        Ends::Copied(end) => Some(End::new(&read.key, Arc::clone(end), &view.id)),
+        Ends::Named(ends) => ends.get(&cursor::digest(&read.key)).cloned(),
+    }
+}
+
+/// docs/spec/runtime/dispatch.yaml, Pinned
+fn kept(view: &View, read: &Paged, answered: Option<&(bool, String)>) -> Option<End> {
+    let text = match &view.ends {
+        Ends::Unpinned => return None,
+        Ends::Copied(_) if !read.pinned => return None,
+        Ends::Copied(_) => read.continue_cursor.as_str(),
+        Ends::Named(ends) => {
+            let prior = ends.get(&cursor::digest(&read.key))?;
+            let moved = answered.filter(|(_, end)| read.pinned && **end != *prior.text);
+            if moved.is_none() {
+                return Some(prior.clone());
+            }
+            &prior.text
+        }
+    };
+    let text = answered
+        .filter(|_| read.pinned)
+        .map_or(text, |(_, end)| end);
+    Some(End::new(&read.key, Arc::from(text), &view.id))
 }
 
 /// docs/spec/runtime/dispatch.yaml, Copied

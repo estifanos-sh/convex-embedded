@@ -55,14 +55,14 @@ impl Watches {
         };
         let pinned = match &view.ends {
             Ends::Unpinned => None,
-            Ends::Copied(end) => Some(end.as_str()),
+            Ends::Copied(end) => Some(&**end),
             Ends::Named(ends) => {
-                let mut values = ends.values();
-                let (first, second) = (values.next(), values.next());
+                let mut ends = ends.iter();
+                let (first, second) = (ends.next(), ends.next());
                 if second.is_some() {
                     return Ok(None);
                 }
-                first.map(String::as_str)
+                first.map(|end| &*end.text)
             }
         };
         // docs/spec/queries/pagination.yaml, Split

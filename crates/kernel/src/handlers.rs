@@ -65,7 +65,7 @@ use self::sleepers::Sleepers;
 use self::state::{Finished, Grant, Replay, State};
 pub(crate) use self::tracker::{Paged, ReadSet};
 
-pub(crate) use self::state::{Ends, Pins};
+pub(crate) use self::state::{End, Ends, Pins};
 
 /// docs/spec/runtime/kernel.yaml, Validated
 #[cold]

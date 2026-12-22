@@ -305,7 +305,7 @@ fn signature(stream: &Stream) -> String {
 }
 
 /// docs/spec/sync/pages.yaml, Stand
-fn nearest(stream: &Stream, ends: &[String]) -> Option<Vec<ColValue>> {
+fn nearest(stream: &Stream, ends: &[Arc<str>]) -> Option<Vec<ColValue>> {
     ends.iter()
         .filter_map(|end| Cursor::decode(end)?.key())
         .min_by(|a, b| compare_keys(a, b, stream.order))
@@ -323,13 +323,15 @@ impl Journal for Pinned<'_> {
     fn pinned(&self, key: &str) -> Option<String> {
         match &self.pins.ends {
             super::state::Ends::Unpinned => None,
-            super::state::Ends::Copied(end) => Some(end.clone()),
-            super::state::Ends::Named(ends) => ends.get(key).cloned(),
+            super::state::Ends::Copied(end) => Some((**end).to_owned()),
+            super::state::Ends::Named(ends) => {
+                Some((*ends.get(&super::cursor::digest(key))?.text).to_owned())
+            }
         }
     }
 
     fn anchor(&self, pin: &str) -> Option<String> {
-        self.pins.starts.get(pin).cloned()
+        self.pins.starts.get(pin).map(|start| (**start).to_owned())
     }
 }
 
