@@ -42,6 +42,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       retry: "mutation",
       second: "mutation",
       spoilPages: "internal mutation",
+      stamps: "mutation",
       stat: "mutation",
       unlink: "mutation",
     },

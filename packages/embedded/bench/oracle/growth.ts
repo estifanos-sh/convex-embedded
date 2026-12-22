@@ -625,6 +625,29 @@ export class Growth {
     }
   }
 
+  /** {@link Inserted}: a revision's read of a row the run inserted, the first read of it, reads
+   * the row once for the `_creationTime` Convex stamped, as plain Convex's read of it does. */
+  static async stamped(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
+    const schema = defineEmbeddedSchema({ notes: replicatedTable({ n: v.number() }) });
+    const installation = new Installation({ component, schema: new Computed(schema) });
+    const store = new Versions();
+    let read = 0;
+    let stamp: unknown;
+    await store.write(async (ctx) => {
+      const run: Run = Reflect.construct(Run, [ctx, installation, undefined]);
+      const id = await run.capture.insert("notes", { n: 0 });
+      const before = ctx.used.documentsRead;
+      stamp = (await run.capture.visible("notes", id))?._creationTime;
+      read = ctx.used.documentsRead - before;
+    });
+    const failed = read === 1 && typeof stamp === "number" && stamp > 0 ? 0 : 1;
+    print(
+      `growth: ${failed === 0 ? "deployment" : "RED deployment"} a revision's first read of a row its run inserted: ${read} document(s) read, stamp ${String(stamp)}`,
+    );
+    return { failed };
+  }
+
   /** {@link Respelled}, {@link Runs}: {@link ANSWERED} records, one a call, each inserting a block
    * and placing it in a held order after the block the record before it inserted, by that block's
    * id (the live `inserts` check's `papers:insert`), over an order of `s` and `10s` blocks.
@@ -1452,6 +1475,8 @@ export class Growth {
       reds += argued.failed;
       const disclosed = await Growth.disclosed(report, print);
       reds += disclosed.failed;
+      const stamped = await Growth.stamped(print);
+      reds += stamped.failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const units = await Growth.units(report);

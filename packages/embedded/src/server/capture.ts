@@ -92,6 +92,11 @@ interface Deferred {
   readonly message: string;
 }
 
+/** {@link Inserted} */
+type Stamp =
+  | { readonly kind: "unstamped" }
+  | { readonly kind: "asked"; readonly read: Promise<GenericDocument | null> };
+
 export class Capture implements HostedReader {
   protected readonly real: HostedReader;
   /** {@link Stated} */
@@ -175,7 +180,7 @@ export class Capture implements HostedReader {
   /** {@link Snapshot} */
   readonly #snapshot = new Set<string>();
   /** {@link Inserted} */
-  readonly #unstamped = new Set<string>();
+  readonly #unstamped = new Map<string, Stamp>();
   readonly lineages: Lineages;
   readonly reads: Reads | undefined;
   bounds: Bounds;
@@ -741,8 +746,11 @@ export class Capture implements HostedReader {
   }
 
   async visible(table: string, id: string): Promise<GenericDocument | null> {
-    await this.#stamp(table, id);
-    return await this.#held(table, await this.known(table, id));
+    const row = await this.known(table, id);
+    return await this.#held(
+      table,
+      (await this.#stamp(table, id)) ? (this.#rows.get(memberKey(table, id)) ?? null) : row,
+    );
   }
 
   /** {@link Owned} */
@@ -754,7 +762,7 @@ export class Capture implements HostedReader {
     if (written !== undefined) {
       // docs/spec/fields/log.yaml, Inserted
       const current: GenericDocument = { ...written, _id: id, _creationTime: 0 };
-      this.#unstamped.add(key);
+      this.#unstamped.set(key, { kind: "unstamped" });
       this.#transaction.add(key);
       this.#rows.set(key, current);
       this.lineages.learn(table, id);
@@ -771,14 +779,34 @@ export class Capture implements HostedReader {
   /** {@link Inserted} */
   async #stamp(table: string, id: string): Promise<boolean> {
     const key = memberKey(table, id);
-    if (!this.#unstamped.has(key)) return false;
-    this.#unstamped.delete(key);
+    const stamp = this.#unstamped.get(key);
+    if (stamp === undefined) return false;
     const found = this.real.normalizeId(table, id);
-    const stored = found === null ? null : await this.real.get(table, found);
+    const read =
+      stamp.kind === "asked"
+        ? stamp.read
+        : found === null
+          ? Promise.resolve(null)
+          : this.real.get(table, found);
+    if (stamp.kind === "unstamped") this.#unstamped.set(key, { kind: "asked", read });
+    let stored: GenericDocument | null;
+    try {
+      stored = await read;
+    } catch (error) {
+      if (this.#pending(key, read)) this.#unstamped.set(key, { kind: "unstamped" });
+      throw error;
+    }
+    if (!this.#pending(key, read)) return true;
+    this.#unstamped.delete(key);
     const cached = this.#rows.get(key);
     if (stored !== null && cached !== undefined && cached !== null)
       this.#rows.set(key, { ...cached, _creationTime: stored._creationTime });
     return true;
+  }
+
+  #pending(key: string, read: Promise<GenericDocument | null>): boolean {
+    const stamp = this.#unstamped.get(key);
+    return stamp?.kind === "asked" && stamp.read === read;
   }
 
   /** {@link Hold} */

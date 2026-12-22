@@ -205,6 +205,24 @@ export const born = replicated.mutation({
   },
 });
 
+/**
+ * A row of `run` inserted and patched, then read by two gets at once and by a query: each answers
+ * the `_creationTime` Convex stamped (fields/log.yaml, Inserted).
+ */
+export const stamps = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const row = await ctx.db.insert("owned", { owner: "stamps", run, n: 0 });
+    await ctx.db.patch("owned", row, { n: 1 });
+    const [first, second] = await Promise.all([ctx.db.get("owned", row), ctx.db.get("owned", row)]);
+    const queried = await ctx.db
+      .query("owned")
+      .withIndex("by_owner", (q) => q.eq("owner", "stamps").eq("run", run))
+      .first();
+    return [first, second, queried].map((each) => each?._creationTime ?? null);
+  },
+});
+
 /** Whether the reader's store holds `n` in `vault`'s `marks` or `pages`: a call's write. */
 export const holds = replicated.query({
   args: { vault: v.id("vaults"), n: v.number() },

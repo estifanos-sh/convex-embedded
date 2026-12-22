@@ -523,6 +523,45 @@ fn edged(at: (&str, &str, &Path)) -> Result<[bool; 5], String> {
     }))
 }
 
+/// What a row the deployment's run inserted and patched answers of its `_creationTime` to two
+/// gets at once and a query (`vaults:stamps`), gated (docs/spec/fields/log.yaml, Inserted).
+fn stamped((pack, program, dir): (&str, &str, &Path)) -> bool {
+    let stamps = opened(pack, program, &dir.join("stamped"))
+        .and_then(|(mut world, _)| {
+            let stamps = world
+                .socket
+                .write("vaults:stamps", &serde_json::json!({ "run": "stamped" }));
+            world.socket.close();
+            stamps
+        })
+        .unwrap_or_else(|error| {
+            eprintln!("audiences: {error}");
+            serde_json::Value::Null
+        });
+    println!("audiences stamped {stamps}");
+    let stamped = stamps.as_array().is_some_and(|each| {
+        each.len() == 3
+            && each
+                .iter()
+                .all(|stamp| stamp.as_f64().is_some_and(|at| at > 0.0))
+            && each.windows(2).all(|pair| pair.first() == pair.get(1))
+    });
+    let count = u64::from(stamped);
+    println!(
+        "{}",
+        gate(
+            ITEM,
+            "reads of a row the call inserted and patched, two at once and a query, that answer the creation time Convex stamped",
+            "calls",
+            (1, 1),
+            (count, count),
+            "= 1",
+            stamped
+        )
+    );
+    stamped
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale audiences <pack> <socket> [dir]");
@@ -542,6 +581,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let large = nine(at, "vaults:nine", BYTES);
     let both = nine(at, "vaults:both", BYTES);
     let edged = edges(at);
+    let stamped = stamped(at);
     std::fs::remove_dir_all(&dir).ok();
     let ((n, answered, ended), small, large, both) = match (padded, small, large, both) {
         (Ok(padded), Ok(small), Ok(large), Ok(both)) => (padded, small, large, both),
@@ -601,6 +641,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     })
     .to_vec();
     passes.extend(edged);
+    passes.push(stamped);
     passes.push(one(
         item,
         "reads of each vault the nine-vault call writes, by the bytes its push reads over theirs",

@@ -22,6 +22,7 @@ const $transports = new Transports($app, "vaults").register([
   "retry",
   "second",
   "spoilPages",
+  "stamps",
   "stat",
   "unlink",
 ]);
@@ -41,6 +42,7 @@ export const {
   retry,
   second,
   spoilPages,
+  stamps,
   stat,
   unlink,
 } = $transports;

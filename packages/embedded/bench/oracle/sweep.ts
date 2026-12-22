@@ -3,7 +3,7 @@
  * axis, or over the one named, each failure printed with the line that replays it. `sweep
  * list:fields` and `sweep tree:fields` are the items axis of a list and a tree whose items declare
  * a collaborative kind; `sweep answered`, `sweep list judged`, `sweep labels`, `sweep forged`, `sweep kept`, `sweep rooted`, `sweep hosted`, `sweep bundled`, `sweep ended`, `sweep chunked`, `sweep echoed`, `sweep argued`, `sweep spanned` and `sweep disclosed` the calls of the
- * whole push path ({@link Replay}), `sweep sourced` a unit's render over many sources, `sweep viewed` a hosted run's view of a field not started, and `sweep owed` a push's reserve over a row's held fields; each covers what the sweep's one line a row would hide.
+ * whole push path ({@link Replay}), `sweep sourced` a unit's render over many sources, `sweep viewed` a hosted run's view of a field not started, `sweep owed` a push's reserve over a row's held fields, and `sweep stamped` a revision's first read of a row its run inserted; each covers what the sweep's one line a row would hide.
  */
 import { AXES, Growth, KINDS, type Red } from "./growth";
 import { FIELDED } from "./fielded";
@@ -18,7 +18,9 @@ const found = (each: Red): void => {
   say(Growth.line(each));
 };
 
-if (kind === "owed") {
+if (kind === "stamped") {
+  process.exitCode = (await Growth.stamped(say)).failed === 0 ? 0 : 1;
+} else if (kind === "owed") {
   const owed = await Growth.owed(found);
   say(
     `growth: deployment held fields a row (push owe): sized ${owed.small} -> ${owed.big} B, ${owed.growth.toFixed(2)}x a field`,
