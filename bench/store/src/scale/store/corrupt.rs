@@ -772,6 +772,37 @@ pub fn undecodable(dir: &Path) -> Result<Option<&'static str>, StorageError> {
     Ok(stream.effects().find_map(|out| out.refusal()))
 }
 
+/// The blocks a close holds once its own write met a replica record its codec refuses, read from a
+/// segment over `n` rows at rest, and ended and freed the instance; `None` when the close did not
+/// end it.
+pub fn close_held(dir: &Path, n: usize) -> Result<Option<usize>, StorageError> {
+    let written = fresh(dir, &format!("scale-corrupt-close-held-{n}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&written)?;
+    let mut entropy = value::Entropy::new(inputs.entropy);
+    let store = keyed(&written, &mut entropy, inputs.now)?;
+    store.migration().prepare(&notes())?;
+    store.replica().arm()?;
+    for at in 0..n {
+        let mutation = format!("done{at}");
+        let seq = put(&store, &mutation, at)?;
+        applied(&store, &mutation, seq)?;
+    }
+    for at in 0..80 {
+        inserted(
+            &store,
+            (&format!("fill{at}"), n + at),
+            "body",
+            storage::Value::Bytes(vec![7; 64 * 1024]),
+        )?;
+    }
+    store.unreplicated()?;
+    while store.maintenance().idle()? {}
+    drop(store);
+    let store = keyed(&written, &mut entropy, inputs.now)?;
+    store.close_step().ok();
+    Ok(store.ended().then(|| store.maintenance().close_held()))
+}
+
 /// The core's close and reopen of an ended instance, played with the instance still held.
 pub fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, StorageError> {
     let label = flaw.label();

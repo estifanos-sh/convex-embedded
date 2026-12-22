@@ -883,6 +883,10 @@ impl Driver {
     fn moved(&self, event: Event) {
         let mut life = self.life.lock();
         *life = life.moved(event);
+        // docs/spec/storage/segments.md, Admission
+        if matches!(*life, Life::Closed | Life::Ended(_) | Life::Freed(_)) {
+            self.engine.release_close();
+        }
     }
 
     /// docs/spec/storage/end.md, Corrupt
@@ -920,6 +924,12 @@ impl Driver {
     /// docs/spec/storage/segments.md, Admission
     pub fn hold_close(&self) {
         self.engine.hold_close();
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    #[cfg(feature = "counters")]
+    pub(crate) fn close_held(&self) -> usize {
+        self.engine.close_held()
     }
 
     pub fn close_step(&self, durable: bool) -> Result<bool, StorageError> {

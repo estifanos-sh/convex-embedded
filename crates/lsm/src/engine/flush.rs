@@ -370,6 +370,18 @@ impl Engine {
         self.cache.closing();
     }
 
+    /// docs/spec/storage/segments.md, Admission
+    pub fn release_close(&self) {
+        self.cache.closed();
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn close_held(&self) -> usize {
+        self.cache.close_held()
+    }
+
     /// docs/spec/storage/maintenance.md, Machine
     #[must_use]
     pub fn maintenance(&self) -> Maintenance<'_> {

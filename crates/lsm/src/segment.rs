@@ -1955,6 +1955,7 @@ impl Segment {
         if let Some(block) = self.cache.read(self.id, number, touch) {
             #[cfg(feature = "counters")]
             crate::counted::SPANS.reach(self.cache.reach, self.id, number as u64);
+            self.cache.hit(self.id, number, admit, &block);
             return Ok(Run::new(number, vec![block]));
         }
         let pass = admit == Admit::Pass;
@@ -2024,6 +2025,7 @@ impl Segment {
         crate::counted::SPANS.reach(self.cache.reach, self.id, number as u64);
         let touch = admit == Admit::Cache;
         if let Some(block) = self.cache.read(self.id, number, touch) {
+            self.cache.hit(self.id, number, admit, &block);
             return Ok(block);
         }
         let pass = admit == Admit::Pass;
@@ -2193,6 +2195,7 @@ impl Blocks<'_> {
         let segment = self.segment;
         let touch = self.admit == Admit::Cache;
         if let Some(block) = segment.cache.read(segment.id, number, touch) {
+            segment.cache.hit(segment.id, number, self.admit, &block);
             return Ok(block);
         }
         let pass = self.admit == Admit::Pass;

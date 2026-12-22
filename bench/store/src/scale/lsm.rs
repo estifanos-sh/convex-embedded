@@ -990,6 +990,47 @@ fn closed(commits: u32) -> Result<Closed, Error> {
     })
 }
 
+/// The segment bytes a fold's read of one block fetches after a close's write read that block,
+/// found `cached` or missed, and the cache evicted what it holds before the fold, over `n` rows at
+/// rest.
+fn rehit(n: u32, cached: bool) -> Result<u64, Error> {
+    let counts: &'static Counts = Box::leak(Box::default());
+    let io: Arc<dyn Io> = Arc::new(Counted::new(Arc::new(MemoryIo::new()), counts));
+    let options = Options {
+        backlog: BACKLOG,
+        cache: 16 * 1024,
+        ..Options::default()
+    };
+    let engine = Arc::new(Engine::spooled(io, "rehit", options)?);
+    for start in (0..n).step_by(BATCH as usize) {
+        let mut txn = engine.transaction();
+        for at in start..(start + BATCH).min(n) {
+            txn.write(key(at), vec![(at % 251) as u8; VALUE]);
+        }
+        txn.commit(false)?;
+        host(&engine, Wake::Commit)?;
+    }
+    host(&engine, Wake::Idle)?;
+    let read = |at: u32, admit: lsm::Admit| {
+        engine
+            .transaction()
+            .read_as(&key(at), admit, &mut |_| {})
+            .map(drop)
+    };
+    if cached {
+        read(0, lsm::Admit::Cache)?;
+    }
+    engine.hold_close();
+    read(0, lsm::Admit::Index)?;
+    for at in 1..n {
+        read(at, lsm::Admit::Cache)?;
+    }
+    let fetched = || counts.read()[Class::Segment as usize].fetched;
+    let before = fetched();
+    read(0, lsm::Admit::Pass)?;
+    Ok(fetched() - before)
+}
+
 enum Taped {
     Write {
         file: String,
@@ -1665,7 +1706,7 @@ fn tried(n: u32, small: &CutTally, large: &CutTally) -> bool {
     held
 }
 
-fn closing(n: u32) -> Result<bool, Error> {
+pub fn closing(n: u32) -> Result<bool, Error> {
     let (small, large) = (closed(n)?, closed(10 * n)?);
     let total = |closed: &Closed| closed.syncs + closed.orders;
     let bound = total(&small) <= 3 && total(&large) <= 3;
@@ -1682,6 +1723,14 @@ fn closing(n: u32) -> Result<bool, Error> {
         )
     );
     let mut pass = bound;
+    pass &= super::none(
+        "close",
+        "close: segment bytes a fold reads past a miss's of a block the close's write found cached",
+        "bytes",
+        u64::from(25 * n),
+        rehit(25 * n, true)?.saturating_sub(rehit(25 * n, false)?),
+        rehit(250 * n, true)?.saturating_sub(rehit(250 * n, false)?),
+    );
     pass &= super::none(
         "close",
         "close: bytes the next open reads of the log",
@@ -1818,6 +1867,7 @@ pub fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    flat &= closing(40).unwrap_or_else(|error| (eprintln!("scale: {error}"), false).1);
     match (walked(20_000), walked(200_000)) {
         (Ok(small), Ok(large)) => {
             let most = 64 + (lsm::STEP / VALUE) as u64;
@@ -1865,13 +1915,6 @@ pub fn run() -> ExitCode {
         }
     }
     match unsorted(2_000) {
-        Ok(pass) => flat &= pass,
-        Err(error) => {
-            eprintln!("scale: {error}");
-            return ExitCode::FAILURE;
-        }
-    }
-    match closing(40) {
         Ok(pass) => flat &= pass,
         Err(error) => {
             eprintln!("scale: {error}");

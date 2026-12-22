@@ -23,7 +23,7 @@ use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Seg, Span, Text};
 use storage::held::Chars;
 
-use super::store::{Flaw, Recovery, corrupt as probe, undecodable};
+use super::store::{Flaw, Recovery, close_held, corrupt as probe, undecodable};
 
 fn equal(
     item: &str,
@@ -527,6 +527,19 @@ pub fn run(dir: &Path) -> Result<bool, String> {
         "door contract: a member's frame no room message decodes refused its link",
         undecodable(dir).map_err(|error| error.to_string())?,
         "contract",
+    );
+    let held = |n: usize| match close_held(dir, n) {
+        Ok(Some(held)) => Ok(held as u64),
+        Ok(None) => Err("corrupt close: the close's write did not end the instance".to_owned()),
+        Err(error) => Err(format!("corrupt close: {error}")),
+    };
+    pass &= super::none(
+        "D5",
+        "corrupt close: blocks the close holds after its instance ended and was freed",
+        "blocks",
+        100,
+        held(100)?,
+        held(1_000)?,
     );
     for (n, flaw, name, answered, opens, replayed, refused) in CASES {
         let run = |n: usize| -> Result<Recovery, String> {

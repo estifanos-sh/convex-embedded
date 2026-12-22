@@ -3,6 +3,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::engine::Admit;
 use crate::filter::Filter;
 use crate::index::Part;
 use crate::segment::Block;
@@ -19,7 +20,7 @@ pub(crate) struct Cache {
     /// docs/spec/storage/segments.md, Admission
     step: Mutex<Option<Step>>,
     /// docs/spec/storage/segments.md, Admission
-    closing: Mutex<Option<Closing>>,
+    closing: Mutex<Option<CloseHold>>,
     hits: AtomicU64,
     misses: AtomicU64,
     /// docs/spec/storage/reads.md, Counts
@@ -37,7 +38,7 @@ struct Step {
 }
 
 /// docs/spec/storage/segments.md, Admission
-type Closing = HashMap<(u64, usize), Arc<Block>>;
+type CloseHold = HashMap<(u64, usize), Arc<Block>>;
 
 /// docs/spec/storage/segments.md, Admission
 pub(crate) struct Hold<'c>(&'c Cache);
@@ -500,7 +501,7 @@ impl Cache {
                 .is_some_and(|held| held.contains_key(&(segment, block)))
     }
 
-    fn close(&self) -> std::sync::MutexGuard<'_, Option<Closing>> {
+    fn close(&self) -> std::sync::MutexGuard<'_, Option<CloseHold>> {
         self.closing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -512,6 +513,25 @@ impl Cache {
     /// docs/spec/storage/segments.md, Admission
     pub(crate) fn closed(&self) {
         *self.close() = None;
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    #[cfg(feature = "counters")]
+    pub(crate) fn close_held(&self) -> usize {
+        self.close().as_ref().map_or_default(HashMap::len)
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    pub(crate) fn hit(&self, segment: u64, block: usize, admit: Admit, decoded: &Arc<Block>) {
+        match admit {
+            Admit::Index => self.keep_closing(segment, block, decoded),
+            Admit::Pass => {
+                if let Some(held) = self.close().as_mut() {
+                    held.remove(&(segment, block));
+                }
+            }
+            Admit::Cache => {}
+        }
     }
 
     /// docs/spec/storage/segments.md, Admission
