@@ -277,7 +277,9 @@ pub(super) struct Edits {
     /// docs/spec/runtime/dispatch.yaml, Readback
     partition: Option<String>,
     /// docs/spec/runtime/dispatch.yaml, Readback, Readers
-    rows: FxHashMap<u32, Edit>,
+    rows: Vec<(u32, Edit)>,
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    fresh: FxHashMap<u32, Edit>,
     pass: u32,
 }
 
@@ -306,12 +308,33 @@ impl Edits {
 
     #[cfg(feature = "counters")]
     pub(super) fn len(&self) -> usize {
-        self.rows.len()
+        self.rows.len() + self.fresh.len()
     }
 
     /// docs/spec/queries/watches.yaml, Unreturned
     pub(super) fn heard(&self) -> impl Iterator<Item = u32> + use<'_> {
-        self.rows.keys().copied()
+        self.rows().map(|(number, _)| number)
+    }
+
+    fn rows(&self) -> impl Iterator<Item = (u32, &Edit)> {
+        self.rows
+            .iter()
+            .map(|(number, edit)| (*number, edit))
+            .chain(self.fresh.iter().map(|(number, edit)| (*number, edit)))
+    }
+
+    fn get(&self, number: u32) -> Option<&Edit> {
+        match self.rows.binary_search_by_key(&number, |(held, _)| *held) {
+            Ok(at) => self.rows.get(at).map(|(_, edit)| edit),
+            Err(_) => self.fresh.get(&number),
+        }
+    }
+
+    fn get_mut(&mut self, number: u32) -> Option<&mut Edit> {
+        match self.rows.binary_search_by_key(&number, |(held, _)| *held) {
+            Ok(at) => self.rows.get_mut(at).map(|(_, edit)| edit),
+            Err(_) => self.fresh.get_mut(&number),
+        }
     }
 }
 
@@ -325,14 +348,17 @@ impl Heard<'_> {
         } = self;
         if edits.partition.as_deref() != Some(partition) {
             edits.partition = Some(partition.to_owned());
-            for (number, _) in edits.rows.drain() {
+            for (number, _) in std::mem::take(&mut edits.rows)
+                .into_iter()
+                .chain(std::mem::take(&mut edits.fresh))
+            {
                 records.unhear(number, *watch);
             }
         }
         for row in moved {
             if let Some(edit) = records
                 .number(&row.document_id)
-                .and_then(|number| edits.rows.get_mut(&number))
+                .and_then(|number| edits.get_mut(number))
             {
                 edit.hold = None;
             }
@@ -349,7 +375,7 @@ impl Heard<'_> {
     ) -> Result<Hold, StorageError> {
         let pass = self.edits.pass;
         let known = self.records.number(id).and_then(|number| {
-            let edit = self.edits.rows.get_mut(&number)?;
+            let edit = self.edits.get_mut(number)?;
             if edit.pass != pass {
                 edit.pass = pass;
                 edit.output = false;
@@ -365,15 +391,18 @@ impl Heard<'_> {
             Some((number, _)) => number,
             None => self.records.hear(id, shared, self.watch),
         };
-        self.edits
-            .rows
-            .entry(number)
-            .and_modify(|edit| edit.hold = Some(hold))
-            .or_insert(Edit {
-                hold: Some(hold),
-                pass,
-                output,
-            });
+        if let Some(edit) = self.edits.get_mut(number) {
+            edit.hold = Some(hold);
+        } else {
+            self.edits.fresh.insert(
+                number,
+                Edit {
+                    hold: Some(hold),
+                    pass,
+                    output,
+                },
+            );
+        }
         Ok(hold)
     }
 
@@ -414,7 +443,7 @@ impl Heard<'_> {
     fn output(&self, id: &str) -> bool {
         self.records
             .number(id)
-            .and_then(|number| self.edits.rows.get(&number))
+            .and_then(|number| self.edits.get(number))
             .is_some_and(|edit| edit.pass == self.edits.pass && edit.output)
     }
 
@@ -448,11 +477,11 @@ impl Heard<'_> {
     /// docs/spec/runtime/dispatch.yaml, Readback
     fn every_returned(&self, outside: impl Fn(&str) -> bool) -> bool {
         let pass = self.edits.pass;
-        self.edits.rows.iter().all(|(number, edit)| {
+        self.edits.rows().all(|(number, edit)| {
             edit.pass != pass
                 || !edit.output
                 || edit.hold != Some(Hold::Free)
-                || !self.records.id(*number).is_some_and(&outside)
+                || !self.records.id(number).is_some_and(&outside)
         })
     }
 
@@ -464,13 +493,34 @@ impl Heard<'_> {
             watch,
         } = self;
         let pass = edits.pass;
-        edits.rows.retain(|number, edit| {
+        let mut keep = |(number, edit): &(u32, Edit)| {
             let keep = edit.pass == pass;
             if !keep {
                 records.unhear(*number, *watch);
             }
             keep
-        });
+        };
+        edits.rows.retain(&mut keep);
+        let mut fresh: Vec<(u32, Edit)> = std::mem::take(&mut edits.fresh)
+            .into_iter()
+            .filter(&mut keep)
+            .collect();
+        if fresh.is_empty() {
+            edits.rows.shrink_to_fit();
+            return;
+        }
+        fresh.sort_unstable_by_key(|(number, _)| *number);
+        let held = std::mem::take(&mut edits.rows);
+        let mut rows = Vec::with_capacity(held.len() + fresh.len());
+        let (mut held, mut fresh) = (held.into_iter().peekable(), fresh.into_iter().peekable());
+        while let Some(next) = match (held.peek(), fresh.peek()) {
+            (Some(left), Some(right)) if left.0 < right.0 => held.next(),
+            (Some(_), Some(_)) | (None, _) => fresh.next(),
+            (Some(_), None) => held.next(),
+        } {
+            rows.push(next);
+        }
+        edits.rows = rows;
     }
 }
 

@@ -349,7 +349,9 @@ Readers:
     asked of the store. A watch holding a row is one entry of its record naming every role it holds
     the row in, and of each field it holds. A run's read set and a copy's readback name a held row
     by the record's own id, a read set's scan names its equality value by the record's own key, and
-    a copy's shown rows of one table and field set are held once beside their ids. A rerun files and unfiles only what differs from its last read set, and a copy's shown rows stay
+    a copy's shown rows of one table and field set are held once beside their ids. A watch's edit
+    holds are one list sorted by the record's number, the rows a pass first heard merged into it
+    once when the pass ends. A rerun files and unfiles only what differs from its last read set, and a copy's shown rows stay
     filed until the next copy.
   from: [Tracked, Ends, queries/watches.Unreturned, principles.Cost]
 

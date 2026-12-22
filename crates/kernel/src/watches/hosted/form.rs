@@ -294,6 +294,28 @@ impl Watches {
         Ok(Boundary::Row(Value::Object(row)))
     }
 
+    /// docs/spec/runtime/dispatch.yaml, Readback; docs/spec/queries/watches.yaml, Unreturned
+    fn formed<T>(
+        &mut self,
+        broken: &mut crate::broken::Broken,
+        watch: Watch,
+        run: impl FnOnce(&mut Self, &storage::Step<'_>) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        let mut outcome = Err(StorageError::Ended);
+        let job = self.stepped(
+            broken,
+            crate::broken::Asked::Somebody,
+            |budgets| &mut budgets.formed,
+            |watches, step| {
+                outcome = run(watches, step);
+                watches.prune(watch);
+                Ok(())
+            },
+        );
+        job.map_err(|error| error.unwrap_or(StorageError::Ended))
+            .and(outcome)
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Served
     pub(in super::super) fn evaluated(
         &mut self,
@@ -317,29 +339,10 @@ impl Watches {
 
         match done {
             Done::Returned(bytes) => {
-                let mut outcome = Err(StorageError::Ended);
-                let job = self.stepped(
-                    broken,
-                    crate::broken::Asked::Somebody,
-                    |budgets| &mut budgets.formed,
-                    |watches, step| {
-                        outcome = watches.hosted(
-                            step,
-                            watch,
-                            (&bytes, value.as_ref()),
-                            reads,
-                            scoped,
-                            lens,
-                        );
-                        watches.prune(watch);
-                        Ok(())
-                    },
-                );
-                let job = match job {
-                    Ok(()) => Ok(()),
-                    Err(error) => Err(error.unwrap_or(StorageError::Ended)),
-                };
-                match job.and(outcome) {
+                let outcome = self.formed(broken, watch, |watches, step| {
+                    watches.hosted(step, watch, (&bytes, value.as_ref()), reads, scoped, lens)
+                });
+                match outcome {
                     Ok(Ok(served)) => self.shown(watch, bytes, reads, served, outbox),
                     Ok(Err(refused)) => self.failed(watch, reads, refused, true),
                     Err(error) => self.failed(watch, reads, failed(error), true),
@@ -354,21 +357,10 @@ impl Watches {
                 self.failed(watch, reads, answer_of(done), true)
             }
             done => {
-                let mut outcome = Err(StorageError::Ended);
-                let job = self.stepped(
-                    broken,
-                    crate::broken::Asked::Somebody,
-                    |budgets| &mut budgets.formed,
-                    |watches, step| {
-                        outcome = watches.landed(step, watch, reads, scoped, lens);
-                        Ok(())
-                    },
-                );
-                let job = match job {
-                    Ok(()) => Ok(()),
-                    Err(error) => Err(error.unwrap_or(StorageError::Ended)),
-                };
-                match job.and(outcome) {
+                let outcome = self.formed(broken, watch, |watches, step| {
+                    watches.landed(step, watch, reads, scoped, lens)
+                });
+                match outcome {
                     Ok(Ok(Landed::Copy(cache))) => self.shown(
                         watch,
                         Vec::new(),
