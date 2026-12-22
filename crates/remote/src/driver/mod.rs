@@ -1690,7 +1690,9 @@ impl RemoteDriver {
     ) -> RemoteResult<(UdfPath, ConvexArgs)> {
         let session = &self.session;
         let replica = session.store.step(Partition, |store| {
-            Ok(store.replica().keyed(forwarding.replica)?)
+            Ok(store
+                .outbox()
+                .reforward(&forwarding.mutation, forwarding.replica)?)
         })?;
         let replica = crate::push::ReplicaId::held(replica)?;
         let args = crate::push::Forward {

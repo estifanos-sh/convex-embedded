@@ -210,6 +210,16 @@ impl Outbox<'_> {
         })
     }
 
+    /// docs/spec/storage/outbox.md, Named, Twice
+    pub fn reforward(
+        &self,
+        mutation_id: &str,
+        replica: [u8; 16],
+    ) -> Result<crate::Replica, StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.forward_named(mutation_id, replica)))
+    }
+
     /// docs/spec/storage/outbox.md, Forwarded
     pub fn placed(&self, mutation_id: &str, forwarded: Forwarded) -> Result<(), StorageError> {
         self.store.read(|txn| {

@@ -13,6 +13,16 @@
 //! - `core lost forward`: a call the deployment decides (`reads:claim` of a row the device holds
 //!   and the deployment no longer does, so the device's run refuses it), forwarded again: the
 //!   deployment refuses none of it.
+//! - `core lost relaunched`: a call its device ran offline under a writer the deployment never
+//!   admitted, its store emptied before it was sent and the app relaunched again once the
+//!   deployment failed the pull that names it: the device opening into its signed-in partition with no holder yet asks the
+//!   name again, and the row stands once.
+//! - `core lost renamed`: a call its device ran offline under a writer the deployment never
+//!   admitted, replayed under the device's own writer, whose answer is lost and whose store empties
+//!   again: the second replay claims the writer the first ran under, and the row stands once.
+//! - `core lost reforwarded`: the same of a call the deployment decides, forwarded offline over
+//!   a row the deployment removed before it ran: the second forward names the writer the first ran
+//!   under, and the deployment refuses none of it.
 //! - `core lost unnamed`: a call its device ran, whose replay asks the name its replica was
 //!   admitted under of a deployment that fails every such pull: the device's replication ends
 //!   `EMBEDDED_REPLICATION`, and nothing replays under a name the deployment never gave.
@@ -25,7 +35,7 @@ use bench_trace::gate;
 use binding::{CallKind, CallRequest, CoreInput, Stand};
 use value::Value;
 
-use super::{Driven, Peer, Socket, World, object, request};
+use super::{Cut, Driven, Peer, Severs, Socket, World, object, request};
 
 const RUN: &str = "lost";
 
@@ -81,7 +91,7 @@ fn severed_failing(
         },
     }])?;
     world.socket.seat(peer.session);
-    if !world.socket.severed(&mut peer.driven)? {
+    if !world.socket.severed(&mut peer.driven, Severs::Carried)? {
         return Err(format!("{name}: its push was never sent"));
     }
     let before = world.socket.pushes()?.len();
@@ -192,6 +202,162 @@ fn forward(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
     ])
 }
 
+/// The app relaunches online over a store its layout cannot read.
+fn emptied(world: &mut World) -> Result<(), String> {
+    world.relaunched(0, true, &mut |mut driven| {
+        driven.unlaid()?;
+        driven.relaunch_between(true, &|_| Ok(()))?;
+        Ok(driven)
+    })
+}
+
+/// Alice's device runs each of `calls` offline, the app relaunches online over an emptied store
+/// and the deployment runs the first push `severs` names, once `first` committed, while the device
+/// hears nothing of it; then the store empties again and settles. The pushes the deployment ran since the first
+/// relaunch.
+fn renaming(
+    world: &mut World,
+    calls: &[(&str, Value)],
+    (severs, first): (Severs, Option<(&'static str, serde_json::Value)>),
+) -> Result<Vec<serde_json::Value>, String> {
+    world.network(0, false)?;
+    for (name, args) in calls {
+        let peer = world.peers.first_mut().ok_or("no device")?;
+        let call = peer.driven.next_call();
+        let stand = Stand::Provider {
+            provider: peer.provider,
+        };
+        peer.driven.drive(vec![CoreInput::Call {
+            call,
+            request: CallRequest {
+                stand,
+                ..request(CallKind::Mutation, name, args)
+            },
+        }])?;
+    }
+    let before = world.socket.pushes()?.len();
+    world.socket.cut = Cut::Armed { severs, first };
+    emptied(world)?;
+    world.settle()?;
+    let cut = world.socket.cut == Cut::Died;
+    world.socket.cut = Cut::Whole;
+    if !cut {
+        return Err("the emptied store's replay was never sent".to_owned());
+    }
+    emptied(world)?;
+    world.settle()?;
+    let pushes = world.socket.pushes()?;
+    Ok(pushes.get(before..).unwrap_or_default().to_vec())
+}
+
+/// `core lost relaunched`
+fn relaunched(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
+    let mut world = world(program)?;
+    alice(&mut world, pack, dir)?;
+    world.network(0, false)?;
+    world.call(
+        0,
+        CallKind::Mutation,
+        "attachments:attach",
+        &object(&[
+            ("run", Value::String(RUN.to_owned())),
+            ("n", Value::Float64(0.0)),
+        ]),
+    )?;
+    world.socket.fail(Some("admitted"))?;
+    emptied(&mut world)?;
+    world.settle()?;
+    world.socket.fail(None)?;
+    world.restart_between(0, true, &|_| Ok(()))?;
+    let rows = world
+        .socket
+        .rows("attachments")?
+        .iter()
+        .filter(|row| row["run"] == RUN)
+        .count() as u64;
+    world.socket.close();
+    Ok(vec![("rows the call stands as", "rows", rows, 1)])
+}
+
+/// `core lost renamed`
+fn renamed(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
+    let mut world = world(program)?;
+    alice(&mut world, pack, dir)?;
+    let attach = object(&[
+        ("run", Value::String(RUN.to_owned())),
+        ("n", Value::Float64(0.0)),
+    ]);
+    let replayed = renaming(
+        &mut world,
+        &[("attachments:attach", attach)],
+        (Severs::Carried, None),
+    )?;
+    let rows = world
+        .socket
+        .rows("attachments")?
+        .iter()
+        .filter(|row| row["run"] == RUN)
+        .count() as u64;
+    world.socket.close();
+    Ok(vec![
+        (
+            "receipts the deployment filed for one call",
+            "receipts",
+            replayed
+                .iter()
+                .filter_map(|push| push["tabled"]["written"]["receipts"].as_u64())
+                .sum(),
+            1,
+        ),
+        ("rows the call stands as", "rows", rows, 1),
+    ])
+}
+
+/// `core lost reforwarded`
+fn reforwarded(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
+    let mut world = world(program)?;
+    alice(&mut world, pack, dir)?;
+    renaming(
+        &mut world,
+        &[
+            ("reads:claim", claim("first", false)),
+            ("reads:claim", claim("second", true)),
+        ],
+        (
+            Severs::Forward,
+            Some(("reads:remove", serde_json::json!({ "run": RUN, "n": 0.0 }))),
+        ),
+    )?;
+    let refused = world
+        .socket
+        .refused()?
+        .iter()
+        .filter(|forward| forward["path"] == "reads:claim")
+        .count() as u64;
+    let bodies: Vec<String> = world
+        .socket
+        .rows("reads")?
+        .iter()
+        .filter(|row| row["run"] == RUN)
+        .filter_map(|row| row["body"].as_str().map(str::to_owned))
+        .collect();
+    world.socket.close();
+    Ok(vec![
+        (
+            "forwards the deployment refused of a call it applied",
+            "calls",
+            refused,
+            0,
+        ),
+        (
+            "rows the forwarded call stands as",
+            "rows",
+            u64::from(bodies == ["second"]),
+            1,
+        ),
+    ])
+}
+
 /// `core lost unnamed`
 fn unnamed(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
     let mut world = world(program)?;
@@ -240,9 +406,12 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness").join("lost"),
         PathBuf::from,
     );
-    let cases: [Case; 3] = [
+    let cases: [Case; 6] = [
         ("core lost answer", answer),
         ("core lost forward", forward),
+        ("core lost relaunched", relaunched),
+        ("core lost renamed", renamed),
+        ("core lost reforwarded", reforwarded),
         ("core lost unnamed", unnamed),
     ];
     let mut pass = true;

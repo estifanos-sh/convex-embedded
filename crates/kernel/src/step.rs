@@ -181,12 +181,13 @@ impl Core {
         self.then(|core| {
             core.decide(|owing| &mut owing.admit, Self::admit);
         });
+        // docs/spec/storage/outbox.md, Named
+        self.then(Self::hold);
         self.then(Self::reconcile);
         if self.reconciling() {
             return;
         }
         self.then(Self::stand_keys);
-        self.then(Self::hold);
         self.then(|core| core.serve_calls(now));
         self.then(|core| core.run_watches(now));
         self.then(|core| core.wake_actions(now));

@@ -66,6 +66,24 @@ pub(super) struct Socket {
     /// sends none while it retries a query update that fell out of retention, still answering
     /// every mutation and ping; until that session's socket reopens.
     pub(super) stalled: std::collections::BTreeSet<u32>,
+    /// Where the socket dies once the deployment runs a push that carries a call.
+    pub(super) cut: Cut,
+}
+
+/// A socket that dies once the deployment runs a push carrying a call, as one that died once the
+/// call it carried committed (docs/spec/storage/outbox.md, Twice).
+#[derive(Clone, PartialEq)]
+pub(super) enum Cut {
+    /// It carries every frame.
+    Whole,
+    /// It dies after the first push `severs` names, which the deployment runs once another
+    /// client's mutation `first` names, if any, committed.
+    Armed {
+        severs: Severs,
+        first: Option<(&'static str, serde_json::Value)>,
+    },
+    /// It died: the core hears nothing from it on.
+    Died,
 }
 
 impl Socket {
@@ -107,6 +125,7 @@ impl Socket {
             breaks: false,
             tampered: 0,
             stalled: std::collections::BTreeSet::new(),
+            cut: Cut::Whole,
         })
     }
 
@@ -333,6 +352,9 @@ impl Socket {
     /// hands each session another client's commit that moved one of its queries: nothing else
     /// answered.
     pub(super) fn moved(&mut self, driven: &mut Driven) -> Result<(), String> {
+        if self.cut == Cut::Died {
+            return Ok(());
+        }
         let socket = self.current;
         let mut frames = self.exchange(r#"{"moved":true}"#)?;
         self.unstalled(&mut frames);
@@ -437,35 +459,29 @@ impl Socket {
         self.exchange(r#"{"elapse":true}"#).map(drop)
     }
 
-    /// Answers as [`Self::answer`] does until the core sends a push carrying a record or a forward,
-    /// which the deployment runs; the core hears nothing from it on, as a socket that died once the
-    /// call it carried committed (docs/spec/storage/outbox.md, Twice). Whether such a push was sent.
-    pub(super) fn severed(&mut self, driven: &mut Driven) -> Result<bool, String> {
-        for _ in 0..ROUNDS {
-            let mut replies = Vec::new();
-            for effect in std::mem::take(&mut driven.wire) {
-                let carries = matches!(&effect, CoreEffect::Send { socket, message }
-                if *socket == self.current
-                    && serde_json::from_str::<serde_json::Value>(message).is_ok_and(|frame| {
-                        pushed_kind(&frame) == Some("forward")
-                            || (pushed_kind(&frame).is_some()
-                                && frame["args"][0]["request"].get("record").is_some())
-                    }));
-                if carries {
-                    self.reply(effect, &|_| false, None, &mut Vec::new())?;
-                    return Ok(true);
-                }
-                self.reply(effect, &|_| false, None, &mut replies)?;
-            }
-            if replies.is_empty() {
-                return Ok(false);
-            }
-            driven.drive(replies)?;
-        }
-        Err(format!(
-            "the core and the deployment never quieted in {ROUNDS} rounds ({:?})",
-            self.sent
-        ))
+    /// Answers as [`Self::answer`] does until the core sends a push `severs` names, which the
+    /// deployment runs; the core hears nothing from it on. Whether such a push was sent.
+    pub(super) fn severed(&mut self, driven: &mut Driven, severs: Severs) -> Result<bool, String> {
+        self.cut = Cut::Armed {
+            severs,
+            first: None,
+        };
+        self.answer(driven)?;
+        let cut = self.cut == Cut::Died;
+        self.cut = Cut::Whole;
+        Ok(cut)
+    }
+
+    /// Whether `effect` sends the push `severs` names on the current socket.
+    fn severs(&self, effect: &CoreEffect, severs: Severs) -> bool {
+        matches!(effect, CoreEffect::Send { socket, message }
+        if *socket == self.current
+            && serde_json::from_str::<serde_json::Value>(message).is_ok_and(|frame| {
+                pushed_kind(&frame) == Some("forward")
+                    || (severs == Severs::Carried
+                        && pushed_kind(&frame).is_some()
+                        && frame["args"][0]["request"].get("record").is_some())
+            }))
     }
 
     /// Answers every socket and frame the core asks for until it asks for none; the rounds it took.
@@ -551,12 +567,29 @@ impl Socket {
         withheld: &dyn Fn(&str) -> bool,
         mut late: Option<Late<'_>>,
     ) -> Result<usize, String> {
+        if self.cut == Cut::Died {
+            driven.wire.clear();
+            return Ok(0);
+        }
         if !self.queued.is_empty() {
             driven.drive(self.queued.drain(..).collect())?;
         }
         for round in 0..ROUNDS {
             let mut replies = Vec::new();
             for effect in std::mem::take(&mut driven.wire) {
+                if let Cut::Armed { severs, .. } = &self.cut
+                    && self.severs(&effect, *severs)
+                {
+                    if let Cut::Armed {
+                        first: Some((path, args)),
+                        ..
+                    } = std::mem::replace(&mut self.cut, Cut::Died)
+                    {
+                        self.write(path, &args)?;
+                    }
+                    self.reply(effect, &|_| false, None, &mut Vec::new())?;
+                    return Ok(round);
+                }
                 let late = late.as_mut().map(|(late, kept)| (*late, &mut **kept));
                 self.reply(effect, withheld, late, &mut replies)?;
             }
@@ -736,6 +769,15 @@ fn doubled(value: &mut serde_json::Value) -> bool {
 }
 
 /// The request kind of an `embedded:push` frame, none for any other frame.
+/// The pushes [`Socket::severed`] cuts the socket after.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Severs {
+    /// The first carrying a record or a forward.
+    Carried,
+    /// The first carrying a forward.
+    Forward,
+}
+
 fn pushed_kind(frame: &serde_json::Value) -> Option<&str> {
     if frame["type"] != "Mutation" {
         return None;
