@@ -367,6 +367,7 @@ class Scan implements AsyncIterable<Doc> {
         this.txn.used.documentsRead += 1;
         this.txn.charge("read", this.table);
         this.txn.used.bytesRead += DocumentSize.value(doc);
+        this.txn.limited();
         yield { ...doc };
       }
       done = true;
@@ -610,6 +611,16 @@ class Txn {
     }
   }
 
+  /** A document read past `documentsRead` or `bytesRead` fails with Convex's text, and so does
+   * every later one, since the counts never fall (convex-backend `database/src/transaction.rs`,
+   * `TransactionReadSize`; docs/spec/runtime/dispatch.yaml, Metered). */
+  limited(): void {
+    if (this.versions.unlimited) return;
+    if (this.used.documentsRead > LIMITS.documentsRead)
+      throw new Error(Limit.text("documentsRead"));
+    if (this.used.bytesRead > LIMITS.bytesRead) throw new Error(Limit.text("bytesRead"));
+  }
+
   /** One index range or point read, as Convex records an interval: past `indexRanges`, or the cap
    * of a nested call it runs in, the read fails with Convex's text, and so does every later one,
    * since the count never falls. A read of an interval the transaction read before, `key` (a range
@@ -736,6 +747,7 @@ class Txn {
         this.used.documentsRead += 1;
         this.charge("read", name);
         this.used.bytesRead += DocumentSize.value(found);
+        this.limited();
       }
       return found ?? null;
     },
@@ -862,6 +874,7 @@ class Txn {
     this.used.documentsRead += 1;
     this.charge("read", table);
     this.used.bytesRead += DocumentSize.value(held);
+    this.limited();
   }
 
   /** A `patch` or `replace`'s arguments, with the table named or not, as Convex takes them. */
@@ -1101,9 +1114,12 @@ export class Versions implements HostedIds {
   }
 
   /** The limit `getTransactionMetrics` counts `metric`'s remaining from: Convex's own for its
-   * index ranges, less where a nested call caps them, and for the documents and bytes it writes. */
+   * index ranges, less where a nested call caps them, and for the documents and bytes it reads
+   * and writes. */
   static #limit(this: void, metric: string, room: number): number {
     if (metric === "databaseQueries") return room;
+    if (metric === "documentsRead") return LIMITS.documentsRead;
+    if (metric === "bytesRead") return LIMITS.bytesRead;
     if (metric === "documentsWritten") return LIMITS.documentsWritten;
     if (metric === "bytesWritten") return LIMITS.bytesWritten;
     return Number.MAX_SAFE_INTEGER;

@@ -293,8 +293,24 @@ export class Run {
   async owe(): Promise<void> {
     Meter.held(
       await this.ctx.meta.getTransactionMetrics(),
-      Meter.plus(this.#owing(), this.capture.unwritten),
+      Meter.plus(Meter.plus(this.#owing(), this.capture.unwritten), await this.#rewritten()),
     );
+  }
+
+  /** {@link Hold}, {@link Snapshot} */
+  async #rewritten(): Promise<Partial<Usage>> {
+    const stood = new Map<string, number>();
+    for (const { table, rowId } of this.#holds) {
+      const row = await this.capture.base(table, rowId);
+      if (row !== null) stood.set(memberKey(table, rowId), DocumentSize.value(row));
+    }
+    for (const { table, id, stood: bytes } of this.capture.owing)
+      stood.set(memberKey(table, id), bytes);
+    for (const { table, id, inserted, deleted } of this.capture.ledger.rows())
+      if (inserted || deleted) stood.delete(memberKey(table, id));
+    let bytesRead = 0;
+    for (const bytes of stood.values()) bytesRead += bytes;
+    return { documentsRead: stood.size, bytesRead };
   }
 
   /** {@link Guarded}, {@link Nested} */

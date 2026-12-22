@@ -138,21 +138,27 @@ export const both = replicated.mutation({
 });
 
 /**
- * Each of `reads` and `after` read, then `vault`'s `marks`, a collaborative field placed in no
- * hold, written: a write of only collaborative fields reads no row, so the run stores it after
- * reads that leave less of Convex's `bytesRead` than `vault` holds
- * (runtime/limits/transactions.yaml, Replay; principles.NoLoss).
+ * Each of `reads` and `after` read, then `vault`'s `field` written: `marks`, placed in no hold,
+ * which a write of only collaborative fields reads no row of, so it lands after reads that leave
+ * less of Convex's `bytesRead` than `vault` holds, or `pages`, held as chunks, whose push reads
+ * the row as it writes it after the handler (runtime/limits/transactions.yaml, Replay;
+ * fields/log.yaml, Hold; principles.NoLoss).
  */
 export const heavy = replicated.mutation({
   args: {
     reads: v.array(v.id("vaults")),
     after: v.array(v.id("vaults")),
     vault: v.id("vaults"),
+    field: v.union(v.literal("marks"), v.literal("pages")),
     n: v.number(),
   },
-  handler: async (ctx, { reads, after, vault, n }) => {
+  handler: async (ctx, { reads, after, vault, field, n }) => {
     for (const read of [...reads, ...after]) await ctx.db.get("vaults", read);
-    await ctx.db.patch("vaults", vault, { marks: [{ sub: [n] }] });
+    await ctx.db.patch(
+      "vaults",
+      vault,
+      field === "marks" ? { marks: [{ sub: [n] }] } : { pages: [{ n }] },
+    );
     return null;
   },
 });

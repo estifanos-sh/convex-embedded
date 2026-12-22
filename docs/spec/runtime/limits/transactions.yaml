@@ -138,6 +138,10 @@ Replay:
     record's handler runs as one nested call whose `transactionLimits` leave what a refusal's
     settling costs, so a record crossing a limit, its handler's throw, the user timeout or memory
     exhausted settles refused, archived `rejected`, never retried (mutations/replay.yaml, Run). The
+    handler's call holds back the one read of each row the push writes after it, its held rows'
+    and the rows whose plain writes it carried, whole as the row stood, as plain Convex's patch of
+    the row reads it (fields/log.yaml, Hold), so a record whose reads leave that read no room
+    settles refused typed (`limitExceeded`) and the push never throws past its handler. The
     settling cost is counted, not bounded: the rows the refusal's settle reads and, for the rows the
     record's fields name, one stale read of them, which reads none of them in its transaction
     (fields/log.yaml, Collected), so a record's fields of many rows cost it what plain Convex's run

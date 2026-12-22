@@ -355,12 +355,15 @@ type Counted = {
   tabled: Tabled;
   sent: number;
   answered: number;
+  /** Each record the push refused, by its refusal where typed and its code otherwise
+   * (docs/spec/sync/push.yaml, Refused). */
+  refusals: string[];
   /** The segments the answer's `trace` timed (docs/spec/sync/status.yaml, Hosted). */
   segments: Record<string, number>;
 };
 
 /** What a scheduled job's transaction spent: by name, its calls and documents. */
-type Ran = Omit<Counted, "sent" | "answered" | "segments" | "stepped" | "bytes"> & {
+type Ran = Omit<Counted, "sent" | "answered" | "refusals" | "segments" | "stepped" | "bytes"> & {
   name: string;
 };
 
@@ -746,6 +749,7 @@ class Socket {
             bytes: spent?.bytesRead ?? 0,
             written: spent?.documentsWritten ?? 0,
             tabled: this.#store.tabled,
+            refusals: Socket.#refusals(value),
             segments: Object.fromEntries(
               (Array.isArray(segments) ? segments : []).map((segment: unknown) => [
                 String(Reflect.get(Object(segment), "name")),
@@ -840,6 +844,20 @@ class Socket {
         .filter(([name, read]) => read > (before.get(name) ?? 0))
         .map(([name, read]) => [name, read - (before.get(name) ?? 0)]),
     );
+  }
+
+  /** {@link Counted.refusals} of the push answer `value`. */
+  static #refusals(this: void, value: unknown): string[] {
+    const answers: unknown = Reflect.get(Object(value), "answers");
+    return (Array.isArray(answers) ? answers : []).flatMap((answer: unknown) => {
+      if (Reflect.get(Object(answer), "outcome") !== "rejected") return [];
+      const error: unknown = Reflect.get(Object(answer), "error");
+      const refusal: unknown =
+        Reflect.get(Object(Reflect.get(Object(error), "data")), "refusal") ??
+        Reflect.get(Object(error), "refusal") ??
+        Reflect.get(Object(error), "code");
+      return [String(refusal)];
+    });
   }
 
   /** Keeps the push that just committed, with the commits since its device's push before it,

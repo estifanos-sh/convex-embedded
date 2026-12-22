@@ -11,7 +11,10 @@
 //! vault: one writes a vault's `marks`, which reads no row, so her run stores it and it lands
 //! (`vaults:heavy`; runtime/limits/transactions.yaml, Replay); one writes a vault's `pages` beside
 //! another's plain `run`, with and without a nested write of the same `pages` it caught, and ends
-//! alike either way (`vaults:retry`; runtime/dispatch.yaml, Foreseen).
+//! alike either way (`vaults:retry`; runtime/dispatch.yaml, Foreseen). Where a vault it reads
+//! grows on the deployment while she is offline, past what the read limit leaves the row her
+//! write reads after its handler, the deployment refuses `pages` and `vaults:retry` typed, as
+//! plain Convex refuses them (runtime/limits/transactions.yaml, Replay).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -33,6 +36,11 @@ const GETS: usize = 16;
 const WITHIN: usize = 4096;
 /// Added to [`WITHIN`]: the read limit leaves room for the field's own reads, not for its row.
 const PAST: usize = 480 * 1024;
+/// The vault a call reads beside them that leaves the read limit room for the row it writes by
+/// less than [`GROWN`].
+const GROWING: usize = 192 * 1024;
+/// What the deployment adds to the [`GROWING`] vault while the device is offline.
+const GROWN: usize = 64 * 1024;
 /// The vault's `run`: 950 KiB, too large to cross beside the pad.
 const BYTES: usize = 950 * 1024;
 /// The call's plain argument: within Convex's 16 MiB argument limit by more than the call's own
@@ -180,19 +188,51 @@ struct Budget {
     landed: bool,
     sent: bool,
     local: bool,
+    refusals: Vec<String>,
 }
 
-/// `function` (`vaults:heavy` or `vaults:retry`) over `gets` vaults it reads and one whose field
-/// it writes again, a field an earlier call wrote, so the write moves no field's presence.
+/// The write a [`budget`] call makes after its reads.
+#[derive(Clone, Copy)]
+enum Write {
+    /// `vaults:heavy` writing `marks`, placed in no hold.
+    Marks,
+    /// `vaults:heavy` writing `pages`, held as chunks.
+    Pages,
+    /// `vaults:retry`, with the nested write it catches where `spoil`.
+    Retry { spoil: bool },
+}
+
+impl Write {
+    const fn function(self) -> &'static str {
+        match self {
+            Self::Marks | Self::Pages => "vaults:heavy",
+            Self::Retry { .. } => "vaults:retry",
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Marks => "marks",
+            Self::Pages => "pages",
+            Self::Retry { spoil: true } => "spoiled",
+            Self::Retry { spoil: false } => "retry",
+        }
+    }
+}
+
+/// `write` over `gets` vaults it reads, then a vault of `pad` grown by `grown` on the deployment
+/// while the device is offline, and one whose field it writes again, a field an earlier call
+/// wrote, so the write moves no field's presence.
 fn budget(
     (pack, program, dir): (&str, &str, &Path),
-    (function, spoil): (&str, bool),
-    (gets, pad): (usize, usize),
+    write: Write,
+    (gets, pad, grown): (usize, usize, usize),
 ) -> Result<Budget, String> {
+    let function = write.function();
     let (mut world, pay) = opened(
         pack,
         program,
-        &dir.join(format!("{function}-{spoil}-{gets}-{pad}")),
+        &dir.join(format!("{}-{gets}-{pad}-{grown}", write.name())),
     )?;
     let mut named = vaults(&mut world, &pay, (gets + 1, BYTES), "budget")?;
     let vault = named.pop().ok_or("the deployment holds no vault")?;
@@ -206,12 +246,17 @@ fn budget(
             ("vault", Value::String(vault.clone())),
             ("n", Value::Float64(n)),
         ];
-        if function == "vaults:retry" {
-            fields.extend(
-                flag.first()
-                    .map(|flag| ("flag", Value::String(flag.clone()))),
-            );
-            fields.push(("spoil", Value::Boolean(spoil && n > 1.0)));
+        match write {
+            Write::Marks | Write::Pages => {
+                fields.push(("field", Value::String(write.name().to_owned())));
+            }
+            Write::Retry { spoil } => {
+                fields.extend(
+                    flag.first()
+                        .map(|flag| ("flag", Value::String(flag.clone()))),
+                );
+                fields.push(("spoil", Value::Boolean(spoil)));
+            }
         }
         object(&fields)
     };
@@ -219,6 +264,12 @@ fn budget(
     world.settle()?;
     let before = world.socket.pushes()?.len();
     world.network(0, false)?;
+    if grown > 0 {
+        world.socket.write(
+            "raw:vault",
+            &serde_json::json!({ "id": after.first(), "bytes": grown }),
+        )?;
+    }
     let answered = match world.call(0, CallKind::Mutation, function, &call(&named, &after, 2.0)) {
         Ok(_) => "returned".to_owned(),
         Err(refused) => refused,
@@ -255,12 +306,22 @@ fn budget(
         .iter()
         .skip(before)
         .any(|push| push["sent"].as_u64().is_some_and(|sent| sent > 0));
+    let refusals = world
+        .socket
+        .pushes()?
+        .iter()
+        .skip(before)
+        .filter_map(|push| push["refusals"].as_array())
+        .flatten()
+        .filter_map(|refusal| refusal.as_str().map(str::to_owned))
+        .collect();
     world.socket.close();
     Ok(Budget {
         answered,
         landed,
         sent,
         local,
+        refusals,
     })
 }
 
@@ -330,36 +391,51 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<(i64, String, Vec<S
 }
 
 /// `vaults:heavy` and `vaults:retry` after reads of [`GETS`] vaults and one of [`WITHIN`], then of
-/// [`WITHIN`] and [`PAST`], each gated: whether each `vaults:heavy` landed and the device held it,
-/// and whether each `vaults:retry` ended as it does without the nested write it caught.
-fn edges(at: (&str, &str, &Path)) -> [bool; 2] {
+/// [`WITHIN`] and [`PAST`], and of [`GROWING`] grown by [`GROWN`] on the deployment, each gated:
+/// whether each `vaults:heavy` of `marks` landed and the device held it, whether each
+/// `vaults:retry` ended as it does without the nested write it caught, and whether the deployment
+/// refused each call its grown reads brought past the read limit.
+fn edges(at: (&str, &str, &Path)) -> [bool; 3] {
     edged(at).unwrap_or_else(|error| {
         eprintln!("audiences: {error}");
-        [false; 2]
+        [false; 3]
     })
 }
 
-fn edged(at: (&str, &str, &Path)) -> Result<[bool; 2], String> {
+fn edged(at: (&str, &str, &Path)) -> Result<[bool; 3], String> {
     let rooms = [WITHIN, WITHIN + PAST];
     let heavy = rooms
         .iter()
-        .map(|&pad| budget(at, ("vaults:heavy", false), (GETS, pad)))
+        .map(|&pad| budget(at, Write::Marks, (GETS, pad, 0)))
         .collect::<Result<Vec<Budget>, String>>()?;
     let retried = rooms
         .iter()
         .map(|&pad| {
             Ok((
-                budget(at, ("vaults:retry", true), (GETS, pad))?,
-                budget(at, ("vaults:retry", false), (GETS, pad))?,
+                budget(at, Write::Retry { spoil: true }, (GETS, pad, 0))?,
+                budget(at, Write::Retry { spoil: false }, (GETS, pad, 0))?,
             ))
         })
         .collect::<Result<Vec<(Budget, Budget)>, String>>()?;
-    let ended = |call: &Budget| (call.answered.clone(), call.landed, call.sent, call.local);
+    let grown = [Write::Pages, Write::Retry { spoil: false }]
+        .into_iter()
+        .map(|write| budget(at, write, (GETS, GROWING, GROWN)))
+        .collect::<Result<Vec<Budget>, String>>()?;
+    let ended = |call: &Budget| {
+        (
+            call.answered.clone(),
+            call.landed,
+            call.sent,
+            call.local,
+            call.refusals.clone(),
+        )
+    };
     println!(
         "audiences edges {}",
         serde_json::json!({
             "heavy": heavy.iter().map(ended).collect::<Vec<_>>(),
             "retried": retried.iter().map(|(spoiled, plain)| (ended(spoiled), ended(plain))).collect::<Vec<_>>(),
+            "grown": grown.iter().map(ended).collect::<Vec<_>>(),
         })
     );
     let held = heavy
@@ -373,6 +449,12 @@ fn edged(at: (&str, &str, &Path)) -> Result<[bool; 2], String> {
             ended(spoiled) == ended(plain) && (*pad > WITHIN || spoiled.landed && spoiled.local)
         })
         .count() as u64;
+    let refused = grown
+        .iter()
+        .filter(|call| {
+            call.answered == "returned" && !call.landed && call.refusals == ["limitExceeded"]
+        })
+        .count() as u64;
     Ok([
         (
             "calls writing a collaborative field placed in no hold after reads of 16 vaults of 950 KiB, leaving the read limit more and less than its row, that the device holds and the deployment lands",
@@ -381,6 +463,10 @@ fn edged(at: (&str, &str, &Path)) -> Result<[bool; 2], String> {
         (
             "calls after reads of 16 vaults of 950 KiB, within and past the read limit, that end as they do without a nested write they caught",
             alike,
+        ),
+        (
+            "calls whose reads grew on the deployment past what the read limit leaves the row they write, that the deployment refuses typed as plain Convex refuses them",
+            refused,
         ),
     ]
     .map(|(name, count)| {

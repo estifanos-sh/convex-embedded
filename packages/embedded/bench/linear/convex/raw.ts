@@ -33,6 +33,18 @@ export const patch = internalMutationGeneric({
   },
 });
 
+/** `vaults` row `id`'s plain `run` grown by `bytes`, written beside the devices that hold it
+ * ({@link Raw}). */
+export const vault = internalMutationGeneric({
+  args: { id: v.id("vaults"), bytes: v.number() },
+  handler: async (ctx, { id, bytes }) => {
+    const row = await ctx.db.get(id);
+    if (row === null) return null;
+    await ctx.db.patch(id, { run: `${String(row.run)}${"g".repeat(bytes)}` });
+    return null;
+  },
+});
+
 /** The column of `adoptions` row `id` that `shape` names, written plainly with its value past half a
  * document (`Large`), which the field adopts whole ({@link Raw}). */
 export const large = internalMutationGeneric({

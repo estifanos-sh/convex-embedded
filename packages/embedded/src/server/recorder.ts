@@ -55,6 +55,8 @@ export interface Owed {
   readonly id: GenericId<string>;
   readonly plain: PatchValue<GenericDocument>;
   readonly bytes: number;
+  /** {@link Snapshot} */
+  readonly stood: number;
 }
 
 export interface Compared {
@@ -276,7 +278,7 @@ export class Recorder extends Capture implements HostedWriter {
       );
     }
     this.move(table, current, patched);
-    await this.#write(table, id, plain, patched);
+    await this.#write(table, id, plain, { current, patched });
     this.wrote(table, id, current === null ? undefined : patched);
   }
 
@@ -491,12 +493,10 @@ export class Recorder extends Capture implements HostedWriter {
         tops.add(EMBEDDED);
       }
       if (this.#owed !== undefined) bounded(stored, id.length);
-      await this.#write(
-        table,
-        id,
-        Object.fromEntries([...tops].map((top) => [top, stored[top]])),
-        stored,
-      );
+      await this.#write(table, id, Object.fromEntries([...tops].map((top) => [top, stored[top]])), {
+        current,
+        patched: stored,
+      });
       this.wrote(table, id, stored);
       put++;
     }
@@ -596,6 +596,11 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   /** {@link Seated} */
+  get owing(): readonly Owed[] {
+    return [...(this.#owed?.values() ?? [])];
+  }
+
+  /** {@link Seated} */
   get unwritten(): Partial<Usage> {
     return Recorder.unwritten(this.#owed?.values() ?? []);
   }
@@ -620,7 +625,7 @@ export class Recorder extends Capture implements HostedWriter {
     table: string,
     id: GenericId<string>,
     plain: PatchValue<GenericDocument>,
-    patched: GenericDocument,
+    { current, patched }: { current: GenericDocument | null; patched: GenericDocument },
   ): Promise<void> {
     if (this.#owed === undefined)
       return await this.writes.patch(id, plain).catch((error: unknown) => {
@@ -633,6 +638,7 @@ export class Recorder extends Capture implements HostedWriter {
       id,
       plain: { ...held?.plain, ...plain },
       bytes: DocumentSize.value(patched),
+      stood: held?.stood ?? (current === null ? 0 : DocumentSize.value(current)),
     });
   }
 
