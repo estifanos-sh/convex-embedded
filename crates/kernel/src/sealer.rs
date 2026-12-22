@@ -241,6 +241,8 @@ pub(crate) struct Sealer {
     file_waited: bool,
     /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Noted
     members: BTreeMap<(String, String), (String, String)>,
+    /// docs/spec/sync/sealer.yaml, Needed, Walked
+    unmet: BTreeSet<(String, String)>,
     /// docs/spec/sync/sealer.yaml, Noted
     remembered: Vec<KeyringMember>,
     unmembered: Vec<KeyringMember>,
@@ -517,6 +519,7 @@ impl Sealer {
             self.held = Held::Unloaded;
             self.restated = true;
             self.queue = queue::Queue::default();
+            self.unmet.clear();
             self.stood = Some(partition.clone());
         }
         if self
@@ -597,6 +600,10 @@ impl Sealer {
             );
             keys.label(&self.label);
             keys.sealers.clone_from(&self.sealers);
+            // docs/spec/sync/sealer.yaml, Needed
+            for (table, row) in std::mem::take(&mut self.unmet) {
+                self.keyed |= keys.met(&table, &row);
+            }
             for ((table, id), (audience, user)) in &self.members {
                 if let Some(readers) = self.readers.get(table) {
                     match named(store, &readers.table, audience) {
@@ -1309,9 +1316,13 @@ impl Sealer {
                 if let Some(audience) = table.as_ref().and_then(|table| self.audiences.get(table))
                     && let Some(row) = object.get(&audience.field).and_then(Value::as_str)
                     && let Some(held) = room(store, &audience.table, row)?
-                    && let Some(keys) = self.held.keys_mut()
                 {
-                    self.keyed |= keys.met(&audience.table, &held);
+                    match self.held.keys_mut() {
+                        Some(keys) => self.keyed |= keys.met(&audience.table, &held),
+                        None => {
+                            self.unmet.insert((audience.table.clone(), held));
+                        }
+                    }
                 }
                 if let Some(table) = table
                     && self.fields.contains_key(&table)
