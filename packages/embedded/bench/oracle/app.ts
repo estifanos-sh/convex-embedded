@@ -367,6 +367,8 @@ const NAMES = [
   "tally",
   "memoed",
   "planted",
+  "unmemoed",
+  "replanted",
   "thenned",
   "told",
   "untallied",
@@ -438,6 +440,7 @@ const QUERIES: ReadonlySet<string> = new Set([
   "skimmed",
 ]);
 const memoed = makeFunctionReference<"mutation", { tallies: string[] }, null>("notes:memoed");
+const unmemoed = makeFunctionReference<"mutation", { tallies: string[] }, null>("notes:unmemoed");
 const childed = makeFunctionReference<"mutation", { parent: string; key: string }, null>(
   "notes:child",
 );
@@ -2249,6 +2252,25 @@ const notes = {
     handler: async (ctx, { tallies, thrown }) => {
       await ctx.runMutation(memoed, { tallies });
       if (thrown === true) throw new ConvexError("planted");
+      return null;
+    },
+  }),
+  /** docs/spec/fields/sealed.yaml, Rooted: each of `tallies`'s memo cleared. */
+  unmemoed: replicated.mutation({
+    args: { tallies: v.array(v.id("tallies")) },
+    handler: async (ctx, { tallies }) => {
+      for (const id of tallies) await ctx.db.patch("tallies", id, { memo: undefined });
+      return null;
+    },
+  }),
+  /** docs/spec/fields/sealed.yaml, Rooted: a plain memo on each of `tallies`, then `unmemoed`
+   * nested, so the run commits no plain memo and roots no room. */
+  replanted: replicated.mutation({
+    args: { tallies: v.array(v.id("tallies")) },
+    handler: async (ctx, { tallies }) => {
+      for (const id of tallies)
+        await ctx.db.patch("tallies", id, { memo: await ctx.open([], () => "plain") });
+      await ctx.runMutation(unmemoed, { tallies });
       return null;
     },
   }),

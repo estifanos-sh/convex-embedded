@@ -779,6 +779,22 @@ export class Replay {
               "refused",
               `a run thrown after its nested call wrote plain in an unrooted room answered ${String(thrown)}, not EMBEDDED_INVALID_ARGUMENT`,
             );
+          const cleared = await this.#store.write(async (ctx) => {
+            const room = await ctx.app.insert(App.ROOMS, { kind: "shared" });
+            return await ctx.app.insert(App.TALLIES, { room, n: 0 });
+          });
+          const replanted = await this.#registry
+            .mutation("notes:replanted", { tallies: [cleared] })
+            .then(
+              () => undefined,
+              (error: unknown) =>
+                error instanceof ConvexError ? JSON.stringify(error.data) : String(error),
+            );
+          if (replanted !== undefined)
+            this.#fail(
+              "refused",
+              `a run whose nested call cleared the plain memo it wrote in an unrooted room was refused: ${replanted}`,
+            );
         });
         return { counted };
       } catch (error) {
