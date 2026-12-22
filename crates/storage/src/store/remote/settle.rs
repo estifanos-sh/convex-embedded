@@ -514,6 +514,23 @@ impl Txn<'_> {
         let envelope = settling.envelope.ok_or_else(|| {
             StorageError::Invariant("settled push envelope is missing".to_owned())
         })?;
+        let named: FxHashSet<(&str, &str)> = envelope
+            .fields
+            .iter()
+            .map(|field| (field.table, field.row_id.as_str()))
+            .chain(
+                envelope
+                    .held
+                    .iter()
+                    .map(|held| (held.table, held.row_id.as_str())),
+            )
+            .collect();
+        let unset: FxHashSet<u32> = envelope.unset.iter().map(|unset| unset.image).collect();
+        let inserts: FxHashSet<(&str, &str)> = envelope
+            .inserts
+            .iter()
+            .map(|insert| (insert.table, insert.local_id.as_str()))
+            .collect();
         let mut retained = Vec::new();
         for (at, image) in envelope.after_images.iter().enumerate() {
             if let crate::push::ImageView::Value {
@@ -530,21 +547,9 @@ impl Txn<'_> {
                     crate::COMPARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     same
                 };
-                let named = envelope
-                    .fields
-                    .iter()
-                    .any(|field| compared(field.table == table && field.row_id == row_id))
-                    || envelope
-                        .held
-                        .iter()
-                        .any(|held| compared(held.table == table && held.row_id == row_id))
-                    || envelope.unset.iter().any(|unset| {
-                        compared(usize::try_from(unset.image).is_ok_and(|image| image == at))
-                    });
-                let inserted = envelope
-                    .inserts
-                    .iter()
-                    .any(|insert| compared(insert.table == table && insert.local_id == row_id));
+                let named = compared(named.contains(&(table, row_id)))
+                    || compared(u32::try_from(at).is_ok_and(|at| unset.contains(&at)));
+                let inserted = compared(inserts.contains(&(table, row_id)));
                 if inserted && !named {
                     continue;
                 }
