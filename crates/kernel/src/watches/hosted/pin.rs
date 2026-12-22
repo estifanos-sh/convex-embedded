@@ -3,10 +3,8 @@
 use super::super::Watches;
 use super::super::retained::{Cache, Readback, Retained, Spliced};
 use super::super::scope::Watch;
-use crate::client::Client;
 use crate::handlers::cursor::{self, Cursor};
 use crate::handlers::registry::{self};
-use crate::handlers::tracker::Paged;
 use crate::handlers::{Ends, Pins, Reads};
 use crate::outbox::Outbox;
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,13 +60,7 @@ impl Watches {
             Ok(Some(mut spliced)) => {
                 entry.view.unresolved = None;
                 entry.view.copied = retained.copied;
-                let ended = self.end(
-                    watch,
-                    reads,
-                    &mut spliced,
-                    (kept.turn.is_some(), lens.client),
-                    past,
-                );
+                let ended = self.end(watch, reads, &mut spliced, kept.turn.is_some(), past);
                 Ok(ended.map(|()| spliced.cache()))
             }
             // docs/spec/runtime/dispatch.yaml, Served
@@ -94,7 +86,7 @@ impl Watches {
         watch: Watch,
         reads: &Reads,
         fields: &mut Spliced<'_>,
-        (taken, client): (bool, Option<&Client>),
+        taken: bool,
         past: Vec<String>,
     ) -> Option<()> {
         if !matches!(fields.field("continueCursor"), Some(Value::String(_))) {
@@ -177,39 +169,17 @@ impl Watches {
             return Some(());
         }
         let pinned = Cursor::decode(&read.continue_cursor)?;
-        if !same(&at, &pinned, "_creationTime") && !self.sent(watch, read, client) {
-            return None;
+        // docs/spec/queries/pagination.yaml, Sent, Reloaded
+        if !same(&at, &pinned, "_creationTime") {
+            at.past = past;
+            fields.set("continueCursor", Value::String(at.encode()));
+            return Some(());
         }
         fields.set(
             "continueCursor",
             Value::String(read.continue_cursor.clone()),
         );
         Some(())
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Pinned; docs/spec/queries/pagination.yaml, Sent
-    fn sent(&self, watch: Watch, read: &Paged, client: Option<&Client>) -> bool {
-        let Some((entry, client)) = self.watched.get(&watch).zip(client) else {
-            return false;
-        };
-        let view = &entry.view;
-        let matches_end = match &view.ends {
-            Ends::Unpinned => false,
-            Ends::Copied(_) => true,
-            Ends::Named(ends) => {
-                ends.len() == 1 && ends.get(&read.key) == Some(&read.continue_cursor)
-            }
-        };
-        view.end.is_none()
-            && matches_end
-            && view
-                .described
-                .as_ref()
-                .filter(|described| described.whole)
-                .and_then(|described| described.held.as_ref())
-                .is_some_and(|held| {
-                    held.subscription().end.is_some() && client.sent(held.subscription())
-                })
     }
 
     /// docs/spec/runtime/dispatch.yaml, Pinned
@@ -282,7 +252,9 @@ impl Watches {
                 if let Ends::Named(prev) = &entry.view.ends
                     && let Some(pinned) = prev.get(&read.key)
                 {
-                    map.insert(read.key.clone(), pinned.clone());
+                    // docs/spec/queries/pagination.yaml, Sent, Reloaded
+                    let end = answered.as_ref().filter(|(done, _)| !done && read.pinned);
+                    map.insert(read.key.clone(), end.map_or(pinned, |(_, end)| end).clone());
                     continue;
                 }
                 if read.pinned {

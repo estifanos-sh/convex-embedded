@@ -421,8 +421,10 @@ Pinned:
     online before the deployment's copy reached the device pins nothing, done or not, for it says
     only what the device holds: a done one would pull the whole table, and a cursor it handed would
     name a row no deployment page ends at, which a later page's open waits for (sync/pages.yaml,
-    Order). A moved pin forms the subscription again, so
-    the deployment's page ends where the device's does; offline, where no subscription forms, a pin
+    Order). The deployment's page ends where its journal pins it, never at an end of the device's
+    own (queries/pagination.yaml, Sent): a copy not done that ends elsewhere than the read's pin, as
+    a page with no copy or journal answers on a reopened or emptied store (queries/pagination.yaml,
+    Reloaded), answers at the copy's end, which pins the read; offline, where no subscription forms, a pin
     a run's unpinned read moved runs the watch again over the store to that end, so a page over a
     retained copy shows the device's pending writes up to the copy's end, never the copy alone
     (principles.Deterministic). A served page carries the device's cursor,

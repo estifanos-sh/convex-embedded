@@ -321,10 +321,6 @@ impl Client {
         self.driver.awake(key)
     }
 
-    pub(crate) fn sent(&self, subscription: &remote::RemoteSubscription) -> bool {
-        self.driver.sent(subscription)
-    }
-
     pub(crate) fn ended(&self) -> bool {
         matches!(self.state, State::Ended { .. } | State::Stopped { .. })
     }

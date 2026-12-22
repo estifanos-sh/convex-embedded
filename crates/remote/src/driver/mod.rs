@@ -860,12 +860,6 @@ impl RemoteDriver {
         self.rows.awake(key)
     }
 
-    /// docs/spec/queries/pagination.yaml, Sent
-    #[must_use]
-    pub fn sent(&self, subscription: &RemoteSubscription) -> bool {
-        self.rows.sent(subscription)
-    }
-
     /// docs/spec/sync/remote.yaml, Turn; docs/spec/sync/frames.yaml, Credit
     #[must_use]
     pub fn credit(&self, socket: u32) -> bool {

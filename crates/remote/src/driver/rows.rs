@@ -1461,12 +1461,6 @@ impl RowsLane {
         })
     }
 
-    /// docs/spec/queries/pagination.yaml, Sent
-    pub(crate) fn sent(&self, subscription: &RemoteSubscription) -> bool {
-        let key = Key::of(subscription);
-        !self.asked.contains(&key) && self.pins.get(&key) == Some(&Self::pin(subscription))
-    }
-
     /// docs/spec/sync/remote.yaml, Opened
     fn mark(&mut self, key: &Key, mark: Mark, on: bool) -> bool {
         let Some(standing) = self.standings.get_mut(key) else {
