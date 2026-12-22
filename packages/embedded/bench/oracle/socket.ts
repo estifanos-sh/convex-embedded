@@ -44,9 +44,10 @@
  * ran that conflicted, by name (`{"frames": [], "ran": {name: runs}, "jobs": {runs, read, written,
  * conflicted: {name: runs}, spent: {name: {read, written}}}}`); `{"pushes": true}` each
  * `embedded:push` a device core ran, its nested calls, documents read, bytes read and documents
- * written, records sent and answered and the conflicts it would meet, each `table.index[fields]`
- * (`{"frames": [], "pushes": [{calls, components, reads, read, bytes, written, tabled, sent,
- * answered, segments, push, settle}]}`, {@link Socket.pushes}); `{"settles": true}` each scheduled job run, its calls and
+ * written, records sent and answered, the replica it named and the conflicts it would meet, each
+ * `table.index[fields]` (`{"frames": [], "pushes": [{calls, components, reads, read, bytes,
+ * written, tabled, sent, answered, segments, replica, push, settle}]}`, {@link Socket.pushes});
+ * `{"settles": true}` each scheduled job run, its calls and
  * documents (`{"frames": [], "settles": [{name, calls, components, reads, read, written,
  * tabled}]}`); `{"chains": true}` each writer a retire step ran for while another of its writer
  * waited (`{"frames": [], "chains": [writer]}`); `{"refused": true}` each forward the deployment
@@ -880,7 +881,7 @@ class Socket {
   }
 
   /** Each push counted, its conflicts found only when asked, outside every answer. */
-  get pushes(): (Counted & { push: string[]; settle: string[] })[] {
+  get pushes(): (Counted & { replica: string; push: string[]; settle: string[] })[] {
     return this.#pushes.map(({ device, at, since, ...counted }) => {
       const footprint = this.#commits[at]?.footprint ?? { reads: [], writes: [] };
       const beside = since === undefined ? [] : this.#commits.slice(since + 1, at);
@@ -903,7 +904,7 @@ class Socket {
             ),
         ),
       ];
-      return { ...counted, push: conflicts(false), settle: conflicts(true) };
+      return { ...counted, replica: device, push: conflicts(false), settle: conflicts(true) };
     });
   }
 

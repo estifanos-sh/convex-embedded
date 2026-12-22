@@ -154,6 +154,37 @@ pub fn overtaken(dir: &Path, n: usize) -> Result<u64, StorageError> {
     Ok(misplaced(&replays, n, "parked"))
 }
 
+/// docs/spec/storage/outbox.md, Parked: `n` calls laid waiting for an admission, then the first
+/// laid again still waiting, as a regate lays it; the store reopened. The places its carry
+/// differs from the calls in the order they were made.
+pub fn regated(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let (path, store, _) = unanswered(dir, &format!("scale-regated-{n}"), 0)?;
+    let args = Value::Object(Object::new());
+    let gated = storage::Outcome::Gated {
+        receipt: None,
+        account: None,
+    };
+    for at in 0..n {
+        store
+            .outbox()
+            .wait(&format!("held{at}"), ("notes:put", &args), &gated)?;
+    }
+    store
+        .outbox()
+        .regate("held0", ("notes:put", &args), &gated)?;
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, false)?;
+    store.migration().prepare(&notes())?;
+    let loading = store.outbox().carry(&[])?.loading;
+    store.close()?;
+    Ok((0..n.max(loading.len()))
+        .filter(|&at| {
+            loading.get(at).map(|call| call.id.as_str()) != Some(format!("held{at}").as_str())
+        })
+        .count() as u64)
+}
+
 /// docs/spec/storage/outbox.md, Named: `n` queued mutations, then one the
 /// deployment decides waiting at its barrier behind them, then a rotation to a fresh writer; the
 /// store emptied. The places its replay differs from the queued calls, then the waiting one.

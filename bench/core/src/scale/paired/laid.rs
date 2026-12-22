@@ -306,14 +306,18 @@ fn measured(pack: &str, program: &str, dir: &Path, run: Run) -> Result<Laid, Str
         if run == Run::Forged {
             return forge(&mut world, &args);
         }
-        let tab = (run == Run::Renamed).then_some("carol");
+        let tab = if run == Run::Renamed {
+            super::parked::Tab::Signed("carol")
+        } else {
+            super::parked::Tab::Host
+        };
         if run == Run::Renamed {
             let peer = world.peers.get_mut(1).ok_or("no bob")?;
             peer.online = false;
             peer.driven
                 .drive(vec![CoreInput::Network { online: false }])?;
         }
-        let call = gated(&mut world, tab, ANY, &args)?;
+        let call = gated(&mut world, (1, tab), ANY, &args)?;
         let refused = match world.peers.get_mut(1).ok_or("no bob")?.driven.settled(call) {
             Some(CoreAnswer::Failed { failure }) => Some(failure.code.unwrap_or_default()),
             _ => None,

@@ -213,16 +213,24 @@ pub(super) fn pay() -> Value {
     object(&[("owner", text("bob")), ("salary", Value::Float64(SALARY))])
 }
 
-/// Bob's call of `name` with `args`, made as a provider whose sign-in his host has not answered,
+/// How the host answers a gated call's provider: as its own source does, as a second tab signed
+/// in to an account does, or never.
+pub(super) enum Tab<'a> {
+    Host,
+    Signed(&'a str),
+    Unsigned,
+}
+
+/// Device `at`'s call of `name` with `args`, made as a provider whose sign-in its host has not answered,
 /// so it waits for that admission; its host answers it with `tab`'s token where named, as a
 /// second tab signed in to another account does: its call.
 pub(super) fn gated(
     world: &mut World,
-    tab: Option<&str>,
+    (at, tab): (usize, Tab<'_>),
     name: &str,
     args: &Value,
 ) -> Result<u32, String> {
-    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    let peer = world.peers.get_mut(at).ok_or("no device")?;
     let arrive = peer.driven.next_call();
     peer.driven.drive(vec![CoreInput::Arrive {
         call: arrive,
@@ -231,8 +239,10 @@ pub(super) fn gated(
     let Some(CoreAnswer::Provider { provider }) = peer.driven.settled(arrive) else {
         return Err("arrive numbered no provider".to_owned());
     };
-    if let Some(account) = tab {
-        peer.tab = Some((provider, token(account)));
+    match tab {
+        Tab::Signed(account) => peer.tab = Some((provider, token(account))),
+        Tab::Unsigned => peer.unsigned = Some(provider),
+        Tab::Host => {}
     }
     let auth = peer.driven.next_call();
     let call = peer.driven.next_call();
@@ -323,7 +333,7 @@ fn measured(pack: &str, program: &str, dir: &Path, close: Close) -> Result<Pushe
                 ("run", text(RUN)),
                 ("pay", pay()),
             ]);
-            let call = gated(&mut world, None, REPAID, &args)?;
+            let call = gated(&mut world, (1, Tab::Host), REPAID, &args)?;
             let (_, plain) = closed(&mut world, close, call)?;
             return Ok(Pushed {
                 order: Vec::new(),

@@ -9468,7 +9468,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
 
 /// The store at `path` and its outbox copied to their backup beside them, or, `restore`, put back
 /// from it over theirs: every file the store's name begins.
-fn backup(path: &Path, restore: bool) -> Result<(), String> {
+pub(super) fn backup(path: &Path, restore: bool) -> Result<(), String> {
     let (Some(dir), Some(name)) = (
         path.parent(),
         path.file_name().and_then(|name| name.to_str()),

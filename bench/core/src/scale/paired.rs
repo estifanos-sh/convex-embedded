@@ -205,6 +205,9 @@ struct Peer {
     /// The slot reads the host holds unanswered, each `(op, name, count)`, while it holds any: a
     /// host whose keystore answers late, as Android's does.
     unanswered: Option<Vec<(u32, String, Option<u32>)>>,
+    /// The token provider whose sign-in the host never answers (docs/spec/runtime/kernel.yaml,
+    /// Gated).
+    unsigned: Option<u32>,
     /// The rooms' members the `peers` report last named (docs/spec/sync/peers.yaml, Observed).
     seats: Vec<binding::PeersRoom>,
     /// The vault's newest log as the device verified it: its length and member accounts.
@@ -282,6 +285,7 @@ impl Peer {
             answered: Vec::new(),
             rooms: 0,
             unanswered: None,
+            unsigned: None,
             seats: Vec::new(),
             vault: None,
             posting: None,
@@ -736,6 +740,9 @@ impl World {
                     provider,
                     force_refresh_token,
                 } => {
+                    if peer.unsigned == Some(provider) {
+                        continue;
+                    }
                     // A forced fetch renews a token past its lifetime, as a provider's refresh does.
                     inputs.push(peer.answer(
                         op,
