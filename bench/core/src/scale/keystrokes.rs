@@ -290,6 +290,63 @@ fn reran(pack: &str, program: &str, dir: &Path, count: u32) -> Result<[u64; 2], 
     Ok([edits, strays])
 }
 
+/// The store steps a point watch's open costs once `count` rows are seeded and watched as one
+/// page: `count` point watches, each reading one row of that live page, opened and answered in
+/// turn. A device run asks whether a row it read is held only by a page asleep
+/// (docs/spec/sync/pages.yaml, Unreturned), which costs that row's memberships, never the page's
+/// other rows. The steps per open.
+fn narrow(pack: &str, program: &str, dir: &Path, count: u32) -> Result<u64, String> {
+    let mut driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    for from in (0..count).step_by(SEEDED) {
+        socket.write(
+            SEED,
+            &serde_json::json!({
+                "run": RUN,
+                "count": SEEDED.min(usize::try_from(count - from).unwrap_or(SEEDED)),
+                "bytes": 64,
+                "from": from,
+            }),
+        )?;
+    }
+    socket.answer(&mut driven)?;
+    driven.published = Some(Vec::new());
+    let args = object(vec![
+        ("run", Value::String(RUN.to_owned())),
+        (
+            "paginationOpts",
+            object(vec![
+                ("numItems", Value::Float64(f64::from(count))),
+                ("cursor", Value::Null),
+            ]),
+        ),
+    ]);
+    driven.drive(vec![CoreInput::Watch {
+        watch: 1,
+        provider: 0,
+        request: request(CallKind::Query, "watch:paged", &args),
+        hosted: true,
+    }])?;
+    socket.answer(&mut driven)?;
+    let steps = driven.core.store_steps();
+    for at in 0..count {
+        let args = object(vec![
+            ("run", Value::String(RUN.to_owned())),
+            ("n", Value::Float64(f64::from(at))),
+        ]);
+        driven.drive(vec![CoreInput::Watch {
+            watch: at + 2,
+            provider: 0,
+            request: request(CallKind::Query, "watch:body", &args),
+            hosted: true,
+        }])?;
+        socket.answer(&mut driven)?;
+    }
+    let steps = driven.core.store_steps() - steps;
+    socket.close();
+    Ok(per(steps, count))
+}
+
 /// The reads, writes and scans of `keystrokes` more keystrokes, by the keyspace each lies in.
 fn keystroked(
     driven: &mut Driven,
@@ -847,6 +904,22 @@ fn gates(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         u64::from(n),
         strays,
         strays_m,
+    );
+    let points = 100;
+    let [narrow_n, narrow_m] = [points, 10 * points]
+        .map(|count| narrow(pack, program, &dir.join(format!("narrow-{count}")), count));
+    let (narrow_n, narrow_m) = (narrow_n?, narrow_m?);
+    println!(
+        "typing narrow watches, {points} and {} points of one live page: {narrow_n} and {narrow_m} store steps an open",
+        10 * points
+    );
+    pass &= super::flat(
+        "Typing",
+        "store steps a point watch's open costs over one live page",
+        "steps",
+        u64::from(points),
+        narrow_n,
+        narrow_m,
     );
     let mut unwatched = Vec::new();
     for size in [n, 10 * n] {
