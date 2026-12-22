@@ -67,7 +67,7 @@ Watch:
     (Owed), and a field's tail is its own read under the field's capability, never a page's
     (fields/feeds.yaml, Tail). Each answer is the run's
     whole result at its snapshot, as a Convex query's is (Stateless): every row in page order,
-    whole as an open's (Lean), its withheld rows named by no more than its result's verdict
+    whole as an open's (Lean), its withheld rows named by no more than its result's digest
     (Unreturned). The device names each
     row's fingerprint and lands the answer against its store, writing only the rows whose
     fingerprints differ (Unchanged). An answer lands once its transition is past the device's own pushes' fence: Convex
@@ -233,14 +233,16 @@ Unreturned:
     object whose `_id` is the row's and that holds every key of the row, system fields included, at
     the row's value, other keys allowed; a revision is returned the same way by its `revId` and
     what the run was handed. No value or text is matched and no object's identity used: a projection, a
-    derived value, a redacted stub and a row with a key deleted are not returned, and a row one of
-    whose fields the result does not hold is not whole. The test runs once, over the top-level
-    run's joined rows. Every other row is withheld: the answer carries nothing of it, neither its
+    derived value, a redacted stub and a row with a key deleted are not returned, a row one of
+    whose fields the result does not hold is not whole, and neither is one holding a collaborative
+    field the run never read (fields/disclosure.yaml, Lazy, Returned), whatever value the result
+    holds in its place. The test runs once, over the top-level run's joined rows, and is one
+    function the deployment and the device both run. Every other row is withheld: the answer carries nothing of it, neither its
     table nor its id, no change, fingerprint, member, body, lineage, manifest, capability or file,
-    and its result's part says only that the run read a row it did not return (`withheld`). The
-    deployment keeps what the run read in Convex's subscription of the read, which runs it again
-    when such a row changes, so a boolean or a count discloses its value and nothing of the rows
-    behind it.
+    and its result's part carries only the digest, under the domain `remote/unreturned`, of the
+    sorted set of their `table|id` texts (`withheld`), absent when there are none. The deployment
+    keeps what the run read in Convex's subscription of the read, which runs it again when such a
+    row changes.
   from: [Fingerprint, principles.Authorization, principles.Convex]
   source:
     - name: Convex sync protocol

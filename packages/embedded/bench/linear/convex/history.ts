@@ -78,6 +78,13 @@ export const list = replicated.query({
   },
 });
 
+/** The note's newest `numItems` revisions, one page of `history.list` as it hands them. */
+export const page = replicated.query({
+  args: { id: v.id("notes"), numItems: v.number() },
+  handler: async (ctx, { id, numItems }) =>
+    (await history.list(ctx, id, { numItems, cursor: null })).page,
+});
+
 /**
  * Every revision of the note, newest first, each whole as `history.list` hands it. It reaches the
  * note first, as an application's access check reads the row whose revisions it lists without

@@ -97,6 +97,7 @@ pub(crate) mod op {
     pub(crate) const FILE_CHUNK: u32 = 39;
     pub(crate) const HANDLE: u32 = 40;
     pub(crate) const AUDIT: u32 = 41;
+    pub(crate) const RETURNED: u32 = 42;
 }
 
 /// docs/spec/runtime/dispatch.yaml, Unpacked
@@ -520,6 +521,7 @@ impl<'a, 'e> Session<'a, 'e> {
             op::BUILT => self.built(argument)?,
             op::DISCLOSE => self.disclose(argument),
             op::REVISION => self.revision(argument)?,
+            op::RETURNED => self.returned(argument),
             op::FILE_STORE => self.file_store(argument)?,
             op::FILE_GET => self.file_get(argument)?,
             op::FILE_CHUNK => self.file_chunk(argument)?,
@@ -760,6 +762,21 @@ impl<'a, 'e> Session<'a, 'e> {
             .doc()
             .unstored(table, id)
             .map_err(authored)
+    }
+
+    /// docs/spec/sync/pages.yaml, Unreturned
+    fn returned(&mut self, argument: &Value) -> Value {
+        let ids = argument
+            .get("ids")
+            .and_then(Value::as_array)
+            .map_or_default(|ids| {
+                ids.iter()
+                    .filter_map(Value::as_str)
+                    .map(Box::from)
+                    .collect()
+            });
+        self.state.tracker.returned = Some(ids);
+        Value::Null
     }
 
     /// docs/spec/runtime/dispatch.yaml, Located; docs/spec/queries/watches.yaml, Named; docs/spec/fields/disclosure.yaml, Withheld; docs/spec/mutations/online.yaml, Unheld

@@ -53,8 +53,11 @@ impl Watches {
             _ => None,
         };
         let withheld = match kept {
-            Some(kept) => unreturned || kept.entry.withheld,
-            None => unreturned,
+            Some(kept) if !kept.entry.withheld.is_empty() => {
+                let own = digest(step, reads)?;
+                unreturned || !kept.entry.withheld.iter().all(|part| Some(*part) == own)
+            }
+            Some(_) | None => unreturned,
         };
         let copied = kept.is_some();
         if withheld {
@@ -398,4 +401,21 @@ impl Watches {
             },
         )
     }
+}
+
+/// docs/spec/queries/watches.yaml, Unreturned; docs/spec/sync/pages.yaml, Unreturned
+fn digest(step: &storage::Step<'_>, reads: &Reads) -> Result<Option<value::Digest>, StorageError> {
+    let read: Vec<(&str, &str)> = reads
+        .set
+        .docs
+        .iter()
+        .flat_map(|(table, ids)| ids.iter().map(move |id| (table.as_str(), &**id)))
+        .filter(|(_, id)| {
+            reads
+                .returned
+                .as_ref()
+                .is_none_or(|returned| !returned.contains(*id))
+        })
+        .collect();
+    step.result().unreturned(&read)
 }

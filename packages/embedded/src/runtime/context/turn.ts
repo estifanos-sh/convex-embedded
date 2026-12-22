@@ -1,6 +1,8 @@
+import type { Handouts } from "./handouts";
 import type { Port } from "./port";
 import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Asked } from "../../../../../docs/spec/runtime/shim.yaml";
+import type { Unreturned } from "../../../../../docs/spec/sync/pages.yaml";
 
 /** {@link Asked} {@link Serial}  */
 export class Turn implements Port {
@@ -10,7 +12,13 @@ export class Turn implements Port {
   constructor(
     private readonly port: Port,
     readonly depth: number,
+    readonly handouts: Handouts | undefined,
   ) {}
+
+  /** {@link Unreturned} */
+  hand(answer: unknown, key: "row" | "rows" | "page"): void {
+    this.handouts?.hand(answer, key, this.depth);
+  }
 
   queue<T>(begin: () => Promise<T>): Promise<T> {
     this.queued += 1;

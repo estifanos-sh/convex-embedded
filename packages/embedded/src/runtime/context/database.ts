@@ -2,6 +2,7 @@ import { record } from "../../lib/record";
 import { required } from "./expression";
 import { checked } from "./values";
 import { Op, type Port } from "./port";
+import type { Turn } from "./turn";
 import { QueryInitializer } from "./query";
 import type { Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
 
@@ -12,7 +13,7 @@ export class Database {
 
   /** {@link Surfaced} */
   constructor(
-    protected readonly port: Port,
+    protected readonly port: Turn,
     protected readonly isSystem = false,
   ) {
     this.system = isSystem ? undefined : new Database(port, true);
@@ -63,7 +64,7 @@ export class Database {
 }
 
 /** {@link Surfaced} */
-async function read(port: Port, system: boolean, table: unknown, id: unknown): Promise<unknown> {
+async function read(port: Turn, system: boolean, table: unknown, id: unknown): Promise<unknown> {
   required(id, 1, "get", "id");
   if (typeof id !== "string") {
     throw new Error(
@@ -71,6 +72,7 @@ async function read(port: Port, system: boolean, table: unknown, id: unknown): P
     );
   }
   const answer = record(await port.read(Op.get, { id, table, system }));
+  port.hand(answer, "row");
   return answer?.row ?? null;
 }
 
@@ -78,7 +80,7 @@ async function read(port: Port, system: boolean, table: unknown, id: unknown): P
 export class Writer extends Database {
   readonly vars: { commitTs: unknown };
 
-  constructor(port: Port, commitTs: unknown) {
+  constructor(port: Turn, commitTs: unknown) {
     super(port, false);
     this.vars = { commitTs };
   }
@@ -137,7 +139,7 @@ export class Writer extends Database {
 /** {@link Surfaced} */
 export class Table {
   constructor(
-    protected readonly port: Port,
+    protected readonly port: Turn,
     protected readonly tableName: string,
     protected readonly isSystem: boolean,
   ) {}

@@ -182,6 +182,8 @@ pub(crate) struct Reads {
     pub(crate) unreached: bool,
     /// docs/spec/queries/watches.yaml, Unreturned
     pub(crate) unreturned: bool,
+    /// docs/spec/sync/pages.yaml, Unreturned
+    pub(crate) returned: Option<rustc_hash::FxHashSet<Box<str>>>,
     /// docs/spec/fields/sealed.yaml, Served
     pub(crate) opened: Opened,
     pub(crate) foreign: bool,
@@ -227,6 +229,7 @@ impl Reads {
             waiting: false,
             unreached: false,
             unreturned: false,
+            returned: None,
             opened: Opened::Unopened,
             foreign: false,
             misses: Vec::new(),
@@ -801,7 +804,8 @@ fn sized(size: usize) -> String {
 }
 
 fn reads_of(state: &mut State, unreached: bool) -> Reads {
-    let tracker = std::mem::take(&mut state.tracker);
+    let mut tracker = std::mem::take(&mut state.tracker);
+    let returned = tracker.returned.take();
     let (waiting, foreign, unreturned) = (tracker.waiting, tracker.foreign, tracker.unreturned);
     let opened = tracker.opened.clone();
     let (set, pages, misses) = tracker.wire();
@@ -811,6 +815,7 @@ fn reads_of(state: &mut State, unreached: bool) -> Reads {
         waiting,
         unreached,
         unreturned,
+        returned,
         opened,
         foreign,
         misses,
@@ -1005,6 +1010,14 @@ impl Handlers {
     #[cfg(feature = "counters")]
     pub(crate) fn held(&self) -> value::region::Held {
         self.script.engine().map_or_default(runtime::Engine::held)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gauged
+    #[cfg(feature = "counters")]
+    pub(crate) fn allocated(&self) -> u64 {
+        self.script
+            .engine()
+            .map_or_default(runtime::Engine::allocated)
     }
 
     /// docs/spec/runtime/kernel.yaml, Gauged

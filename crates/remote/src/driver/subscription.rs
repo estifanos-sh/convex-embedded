@@ -236,7 +236,7 @@ impl PullLane {
         payload: pull::PullResult,
         page: Option<String>,
     ) -> storage::ResultEntry {
-        let withheld = payload.withheld;
+        let withheld = payload.withheld.into_iter().collect();
         let rows = payload
             .rows
             .into_iter()

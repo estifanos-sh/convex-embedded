@@ -157,7 +157,7 @@ export class Queried {
     if (ran.kind === "returned" && transport.ask !== undefined) {
       try {
         const rows = ran.capture.read(ran.value);
-        const returned = Answer.disclosed(ran.value, rows);
+        const returned = ran.capture.returned(ran.value, rows);
         answered = await new Answer(ctx, installation).read(
           ran.value,
           rows,

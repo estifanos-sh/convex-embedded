@@ -324,6 +324,264 @@ export const first = replicated.query({
       .first(),
 });
 
+/** Note `id` with its plain text redacted: every field read, one collaborative value not its own. */
+export const redacted = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const note = await ctx.db.get(id);
+    return note === null ? null : { ...note, plain: "redacted" };
+  },
+});
+
+/**
+ * Note `id` whole but for its plain text, an empty literal it never reads: equal to the held one
+ * while that is empty.
+ */
+export const literal = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const note = await ctx.db.get(id);
+    if (note === null) return null;
+    const { _id, _creationTime, body, doc, run, at } = note;
+    return {
+      _id,
+      _creationTime,
+      body,
+      doc,
+      ...(run === undefined ? {} : { run }),
+      ...(at === undefined ? {} : { at }),
+      plain: "",
+    };
+  },
+});
+
+/**
+ * Note `id` whole but for its plain text, an own getter answering an empty text that never reads
+ * the note's: Convex writes the getter's value.
+ */
+export const getter = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const note = await ctx.db.get(id);
+    if (note === null) return null;
+    const { _id, _creationTime, body, doc, run, at } = note;
+    return {
+      _id,
+      _creationTime,
+      body,
+      doc,
+      ...(run === undefined ? {} : { run }),
+      ...(at === undefined ? {} : { at }),
+      get plain() {
+        return "";
+      },
+    };
+  },
+});
+
+/** Note `id` itself, its plain text's accessor replaced by a getter answering an empty text. */
+export const replaced = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const note = await ctx.db.get(id);
+    if (note === null) return null;
+    Object.defineProperty(note, "plain", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        return "";
+      },
+    });
+    return note;
+  },
+});
+
+/** Note `id` itself, its plain text's own accessor made non-enumerable: Convex omits the field. */
+export const unlisted = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const note = await ctx.db.get(id);
+    if (note === null) return null;
+    Object.defineProperty(note, "plain", { enumerable: false });
+    return note;
+  },
+});
+
+/** Note `id` whole under `note`, read twice, its second copy's plain text a getter that throws. */
+export const twice = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const note = await ctx.db.get(id);
+    const copy = await ctx.db.get(id);
+    if (copy !== null)
+      Object.defineProperty(copy, "plain", {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new ConvexError({ refused: "copy" });
+        },
+      });
+    return { note };
+  },
+});
+
+/** A number beside a non-enumerable `_id` whose getter throws, over a read of note `id`. */
+export const unnamed = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    await ctx.db.get(id);
+    const answer = { answer: 42 };
+    Object.defineProperty(answer, "_id", {
+      enumerable: false,
+      get() {
+        throw new ConvexError({ refused: "id" });
+      },
+    });
+    return answer;
+  },
+});
+
+/**
+ * Note `id` under `note`, its run a getter answering the stored run on its first read and
+ * `redacted` after, beside `reads`, the count of its reads when `reads` is read.
+ */
+export const flipped = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const note = await ctx.db.get(id);
+    let reads = 0;
+    if (note !== null) {
+      const { run } = note;
+      Object.defineProperty(note, "run", {
+        enumerable: true,
+        configurable: true,
+        get() {
+          reads += 1;
+          return reads === 1 ? run : "redacted";
+        },
+      });
+    }
+    return {
+      note,
+      get reads() {
+        return reads;
+      },
+    };
+  },
+});
+
+/** A copy of note `id` under `note`, beside a getter `redact` that deletes the copy's body. */
+export const pruned = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const note = await ctx.db.get(id);
+    const copy = note === null ? null : { ...note };
+    return {
+      note: copy,
+      get redact() {
+        if (copy !== null) Reflect.deleteProperty(copy, "body");
+        return true;
+      },
+    };
+  },
+});
+
+/** Note `id` under `second`, after a getter `first` that deletes `second`. */
+export const sibling = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const note = await ctx.db.get(id);
+    return {
+      get first() {
+        Reflect.deleteProperty(this, "second");
+        return true;
+      },
+      second: note,
+    };
+  },
+});
+
+/** A proxy answering 2 for `answer` over a data property of 1, over a read of note `id`. */
+export const proxied = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    await ctx.db.get(id);
+    return new Proxy(
+      { answer: 1 },
+      {
+        get: (target, key, receiver) => (key === "answer" ? 2 : Reflect.get(target, key, receiver)),
+      },
+    );
+  },
+});
+
+/** Bytes `[1]` under `a`, beside `b`, whose getter `c` rewrites them to `[2]`, over note `id`. */
+export const bytes = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    await ctx.db.get(id);
+    const held = new Uint8Array([1]);
+    return {
+      a: held.buffer,
+      b: {
+        get c() {
+          held[0] = 2;
+          return true;
+        },
+      },
+    };
+  },
+});
+
+/** An application's bytes whose own `slice` answers none. */
+class Unsliced extends ArrayBuffer {
+  override slice(): ArrayBuffer {
+    return new ArrayBuffer(0);
+  }
+}
+
+/** Two zero bytes of an `ArrayBuffer` subclass under `a`, over note `id`. */
+export const subclassed = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    await ctx.db.get(id);
+    return { a: new Unsliced(2) };
+  },
+});
+
+/** Note `id` whole, under `note`. */
+export const boxed = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => ({ note: await ctx.db.get(id) }),
+});
+
+/** Note `id` whole under `note`, beside an undefined `extra` that Convex omits. */
+export const wrapped = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => ({ note: await ctx.db.get(id), extra: undefined }),
+});
+
+/** Note `id` whole, its plain text assigned an empty literal it never read. */
+export const assigned = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const note = await ctx.db.get(id);
+    if (note !== null) note.plain = "";
+    return note;
+  },
+});
+
+/** Note `id` with its plain text read and then deleted from the row. */
+export const dropped = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const note = await ctx.db.get(id);
+    if (note === null || note.plain === undefined) return note;
+    Reflect.deleteProperty(note, "plain");
+    return note;
+  },
+});
+
 /** Note `id` whole, what a device's store holds of it. */
 export const whole = replicated.query({
   args: { id: v.id("notes") },

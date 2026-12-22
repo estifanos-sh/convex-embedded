@@ -74,6 +74,6 @@ const $modules = {
   watch: $31,
 };
 
-const $reads = new Transports($app, "history", $modules).reads(["get", "list", "whole"]);
+const $reads = new Transports($app, "history", $modules).reads(["get", "list", "page", "whole"]);
 
-export const { get, list, whole } = $reads;
+export const { get, list, page, whole } = $reads;

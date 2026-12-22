@@ -73,7 +73,7 @@ pub struct ResultEntry {
     pub page: Option<String>,
     pub skeleton_hash: Digest,
     /// docs/spec/sync/pages.yaml, Unreturned
-    pub withheld: bool,
+    pub withheld: Vec<Digest>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -115,7 +115,7 @@ impl ResultEntry {
             rows,
             page,
             skeleton_hash,
-            withheld: false,
+            withheld: Vec::new(),
         }
     }
 
@@ -159,9 +159,12 @@ impl ResultEntry {
     }
 
     pub(crate) fn record(&self, mut record: Record, held: &[bool]) -> Record {
-        record = record.flag(self.page.is_some()).flag(self.withheld);
-        if self.withheld {
+        record = record.flag(self.page.is_some()).count(self.withheld.len());
+        if !self.withheld.is_empty() {
             record = record.text(self.page.as_deref().unwrap_or_default());
+        }
+        for digest in &self.withheld {
+            record = record.bytes(digest);
         }
         record = record.value(&self.skeleton).count(self.rows.len());
         let (mut path, mut table) = ("", "");
@@ -183,11 +186,16 @@ impl ResultEntry {
     /// docs/spec/sync/pages.yaml, Unchanged
     pub(crate) fn same(&self, bytes: &[u8]) -> Result<bool, StorageError> {
         let mut values = Values::new(bytes);
-        if values.flag()? != self.page.is_some() || values.flag()? != self.withheld {
+        if values.flag()? != self.page.is_some() || values.count()? != self.withheld.len() {
             return Ok(false);
         }
-        if self.withheld && values.text()? != self.page.as_deref().unwrap_or_default() {
+        if !self.withheld.is_empty() && values.text()? != self.page.as_deref().unwrap_or_default() {
             return Ok(false);
+        }
+        for digest in &self.withheld {
+            if values.bytes()? != digest.as_slice() {
+                return Ok(false);
+            }
         }
         Ok(bytes.ends_with(&self.skeleton_hash))
     }
@@ -242,7 +250,7 @@ impl ResultEntry {
         let mut last: Option<value::Value> = None;
         for mut part in parts {
             hash.fixed(&part.skeleton_hash);
-            first.withheld |= part.withheld;
+            first.withheld.append(&mut part.withheld);
             let Some(value::Value::Array(more)) = part.skeleton.get_mut("page") else {
                 return None;
             };
@@ -300,9 +308,14 @@ impl ResultEntry {
         values: &mut Values<'_>,
     ) -> Result<StoredPart, StorageError> {
         values.flag()?;
-        let withheld = values.flag()?;
-        if withheld {
+        let count = values.count()?;
+        if count > 0 {
             values.text()?;
+        }
+        let width = || StorageError::corrupt("an unreturned digest", "another width".to_owned());
+        let mut withheld = Vec::with_capacity(count);
+        for _ in 0..count {
+            withheld.push(values.bytes()?.try_into().map_err(|_| width())?);
         }
         let skeleton = values.value()?;
         let mut unheld = FxHashSet::default();

@@ -8,7 +8,7 @@ import type {
 
 import { Value } from "../client/value";
 import { unbase64 } from "../lib/base64";
-import { Hex } from "../lib/digest";
+import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { inadmissible } from "../lib/error";
 import { Limit } from "../lib/limit";
@@ -97,10 +97,10 @@ export const resultPartValidator = () =>
     ),
     /** {@link Lean} */
     resultKeys: v.optional(v.array(v.string())),
+    /** {@link Unreturned} */
+    withheld: v.optional(v.string()),
     /** {@link Lean} */
     resultItems: v.optional(v.number()),
-    /** {@link Unreturned} */
-    withheld: v.optional(v.literal(true)),
     resultHash: v.string(),
   });
 
@@ -145,34 +145,6 @@ export class Answer {
   ) {}
 
   /** {@link Unreturned} */
-  static disclosed(this: void, value: unknown, rows: readonly QueryRow[]): ReadonlySet<QueryRow> {
-    let named: Map<string, QueryRow> | undefined;
-    const byName = () => {
-      if (named !== undefined) return named;
-      named = new Map();
-      for (const row of rows) {
-        const handed = record(row.handed);
-        named.set(typeof handed?.revId === "string" ? handed.revId : row.rowId, row);
-      }
-      return named;
-    };
-    const returned = new Set<QueryRow>();
-    objects(value, (held) => {
-      const name = held._id ?? held.revId;
-      const row = typeof name === "string" ? byName().get(name) : undefined;
-      const fields = record(row?.handed ?? row?.fields);
-      if (
-        row !== undefined &&
-        fields !== undefined &&
-        row.lazy === undefined &&
-        whole(held, fields)
-      )
-        returned.add(row);
-    });
-    return returned;
-  }
-
-  /** {@link Unreturned} */
   async read(
     value: unknown,
     ran: readonly QueryRow[],
@@ -192,7 +164,7 @@ export class Answer {
     const stored = new Map<string, StoredFile | null>();
     const sent: Sent[] = [];
     const scoped = new Set((ask.scoped ?? []).map(({ table, rowId }) => memberKey(table, rowId)));
-    const part = resultPart(value, rows, rows.length !== ran.length, minted);
+    const part = resultPart(value, rows, unreturned(ran, returned), minted);
     for (const row of rows)
       sent.push({ row, files: await this.#stored(row, stored), units: this.#units(row, scoped) });
     return {
@@ -326,28 +298,22 @@ type Part = ReturnType<typeof resultPart>;
 
 type Sent = { row: QueryRow; files: string[]; units?: ArrayBuffer };
 
-function objects(value: unknown, visit: (held: Record<string, unknown>) => void): void {
-  if (Array.isArray(value)) {
-    for (const child of value) objects(child, visit);
-    return;
-  }
-  const fields = record(value);
-  if (fields === undefined || value instanceof ArrayBuffer) return;
-  visit(fields);
-  for (const child of Object.values(fields)) objects(child, visit);
-}
-
-function whole(held: Record<string, unknown>, row: Record<string, unknown>): boolean {
-  return Object.entries(row).every(
-    ([key, child]) => Object.hasOwn(held, key) && Value.equal(held[key], child),
-  );
+/** {@link Unreturned} */
+function unreturned(ran: readonly QueryRow[], returned: ReadonlySet<QueryRow>): string | undefined {
+  const texts = [
+    ...new Set(ran.filter((row) => !returned.has(row)).map((row) => `${row.table}|${row.rowId}`)),
+  ].sort();
+  if (texts.length === 0) return undefined;
+  const hasher = new Hasher(Domain.UNRETURNED);
+  for (const text of texts) hasher.text(text);
+  return Hex.encode(hasher.finish());
 }
 
 /** {@link Unreturned} */
 function resultPart(
   authored: unknown,
   held: readonly QueryRow[],
-  withheld: boolean,
+  withheld: string | undefined,
   minted: readonly Minted[],
 ) {
   const matched = matchResult(authored, held);
@@ -355,7 +321,7 @@ function resultPart(
     ...(minted.length === 0
       ? matched
       : { ...matched, result: stood(matched.result, held, minted) }),
-    ...(withheld ? { withheld: true as const } : {}),
+    ...(withheld === undefined ? {} : { withheld }),
   };
   return { ...part, resultHash: hashValue(Domain.SKELETON, part) };
 }

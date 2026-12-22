@@ -3,6 +3,7 @@ import type { NativeRandom } from "../engine";
 import type { Kind, Registered, Registry } from "../registry";
 import { Database, Writer } from "./database";
 import { required, VectorFilterBuilder } from "./expression";
+import type { Handouts } from "./handouts";
 import { Effect, Op, type Port } from "./port";
 import { address, argsOf, Scheduler } from "./scheduler";
 import { ActionStorage, Storage, StorageWriter } from "./storage";
@@ -13,6 +14,7 @@ import type { Principal } from "../../../../../docs/spec/sync/auth/partitions.ya
 import type { Nested, Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
 import type { Opened } from "../../../../../docs/spec/fields/sealed.yaml";
 import type { Rethrown } from "../../../../../docs/spec/errors/codes.yaml";
+import type { Unreturned } from "../../../../../docs/spec/sync/pages.yaml";
 
 type Visibility = "public" | "internal";
 
@@ -91,7 +93,8 @@ export class Context {
     };
   }
 
-  for(registered: Registered, depth = 0): object {
+  /** {@link Unreturned} */
+  for(registered: Registered, depth = 0, handouts?: Handouts): object {
     const { kind, internal } = registered;
     const parts = this.parts;
     const visibility = internal ? "internal" : "public";
@@ -108,7 +111,7 @@ export class Context {
         vectorSearch: parts.vectorSearch,
       };
     }
-    const turn = new Turn(this.port, depth);
+    const turn = new Turn(this.port, depth, handouts);
     const runQuery: Call = (reference, args, options) =>
       this.nested(turn, "query", reference, args, options);
     if (kind === "query") {
@@ -160,7 +163,9 @@ export class Context {
     const seed =
       "name" in where ? new DataView(this.random.bytes(4)).getUint32(0, true) : undefined;
     const depth = turn.depth + 1;
-    return turn.queue(async () => await this.begun(kind, where, checked, options, seed, depth));
+    return turn.queue(
+      async () => await this.begun(kind, where, checked, options, seed, depth, turn.handouts),
+    );
   }
 
   /** {@link Random} */
@@ -171,11 +176,12 @@ export class Context {
     options: NestedOptions | undefined,
     seed: number | undefined,
     depth: number,
+    handouts: Handouts | undefined,
   ): Promise<unknown> {
-    if (seed === undefined) return this.call(kind, where, args, options, depth);
+    if (seed === undefined) return this.call(kind, where, args, options, depth, handouts);
     const caller = this.random.enter(seed);
     try {
-      return this.call(kind, where, args, options, depth);
+      return this.call(kind, where, args, options, depth, handouts);
     } finally {
       this.random.leave(caller);
     }
@@ -187,6 +193,7 @@ export class Context {
     args: unknown,
     options: NestedOptions | undefined,
     depth: number,
+    handouts: Handouts | undefined,
   ): Promise<unknown> {
     const started = this.port.sync(Op.nest, {
       kind,
@@ -206,8 +213,10 @@ export class Context {
     try {
       const registered = this.registry.resolve(name);
       const restoring = Reflect.get(fields, "restore") === true;
-      if (restoring) await this.displace(checked, depth + 1);
-      result = await registered.handler(this.for(registered, depth), checked);
+      if (restoring) await this.displace(checked, depth + 1, handouts);
+      const from = handouts?.length ?? 0;
+      result = await registered.handler(this.for(registered, depth, handouts), checked);
+      handouts?.revised(name, result, from);
       if (restoring && Reflect.get(Object(result), "origin") === "rejected")
         result = this.port.sync(Op.revision, { step: "refused", revision: result });
     } catch (error) {
@@ -218,19 +227,31 @@ export class Context {
   }
 
   /** {@link Nested} */
-  private async displace(restore: unknown, depth: number): Promise<void> {
+  private async displace(
+    restore: unknown,
+    depth: number,
+    handouts: Handouts | undefined,
+  ): Promise<void> {
     const held = await this.call(
       "query",
       { reference: `${EMBEDDED}/get` },
       restore,
       undefined,
       depth,
+      handouts,
     );
     const table: unknown = Reflect.get(Object(restore), "table");
     const rowId: unknown = Reflect.get(Object(restore), "rowId");
     const retain = this.port.sync(Op.revision, { step: "held", table, rowId, held });
     if (retain !== null)
-      await this.call("mutation", { reference: `${EMBEDDED}/retain` }, retain, undefined, depth);
+      await this.call(
+        "mutation",
+        { reference: `${EMBEDDED}/retain` },
+        retain,
+        undefined,
+        depth,
+        handouts,
+      );
   }
 }
 

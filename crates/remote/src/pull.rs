@@ -307,7 +307,7 @@ pub struct PullResult {
     /// docs/spec/sync/pages.yaml, Lean
     pub hash: Option<String>,
     /// docs/spec/sync/pages.yaml, Unreturned
-    pub withheld: bool,
+    pub withheld: Option<value::Digest>,
 }
 
 /// docs/spec/sync/pages.yaml, Projected
@@ -538,7 +538,12 @@ impl PullPage {
             skeleton,
             rows,
             hash: Some(fields.string("resultHash")?),
-            withheld: fields.optional_boolean("withheld")? == Some(true),
+            withheld: match fields.optional_string("withheld")? {
+                Some(digest) => Some(
+                    Hex::array(&digest).ok_or_else(|| fields.invalid("withheld", "a digest"))?,
+                ),
+                None => None,
+            },
         };
         Ok(Self {
             members,

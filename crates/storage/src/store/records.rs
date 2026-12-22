@@ -276,11 +276,11 @@ fn head(full: bool) -> RowHead {
     }
 }
 
-fn result() -> ResultEntry {
+fn result(full: bool) -> ResultEntry {
     ResultEntry {
-        withheld: false,
+        withheld: if full { vec![[4; 32]] } else { Vec::new() },
         key: "result".to_owned(),
-        position: "0001".to_owned(),
+        position: if full { "0002" } else { "0001" }.to_owned(),
         skeleton: value(),
         rows: vec![ResultRow {
             path: "0".to_owned(),
@@ -946,21 +946,23 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             }
         }
         Table::Results => {
-            let entry = result();
-            keys.result_write(
-                IDENTITY,
-                &entry,
-                (
-                    entry
-                        .record(crate::keyspace::record::Record::default(), &[false])
-                        .into_bytes(),
-                    &[5; 32],
-                ),
-                (
-                    crate::keyspace::results::Stamp::default(),
-                    crate::keyspace::results::Stamp::new(Some(7), true),
-                ),
-            )?;
+            for full in BRANCHES {
+                let entry = result(full);
+                keys.result_write(
+                    IDENTITY,
+                    &entry,
+                    (
+                        entry
+                            .record(crate::keyspace::record::Record::default(), &[false])
+                            .into_bytes(),
+                        &[5; 32],
+                    ),
+                    (
+                        crate::keyspace::results::Stamp::default(),
+                        crate::keyspace::results::Stamp::new(Some(7), true),
+                    ),
+                )?;
+            }
         }
         Table::ResultsLeft => keys.result_left_write(IDENTITY, "result", "0001")?,
         Table::ResultsKept => {

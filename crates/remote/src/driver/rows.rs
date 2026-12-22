@@ -4381,7 +4381,7 @@ impl RowsLane {
             skeleton: Value::Null,
             rows: Vec::new(),
             hash: None,
-            withheld: false,
+            withheld: None,
         }
     }
 

@@ -9,7 +9,8 @@ import {
   type SearchFilter,
 } from "./expression";
 import { record } from "../../lib/record";
-import { Op, type Port } from "./port";
+import { Op } from "./port";
+import type { Turn } from "./turn";
 import type { Ahead, Built } from "../../../../../docs/spec/runtime/shim.yaml";
 
 /** {@link Built} {@link Ahead} */
@@ -53,7 +54,7 @@ type QueryState =
 /** {@link Built} */
 export class QueryInitializer {
   constructor(
-    private readonly port: Port,
+    private readonly port: Turn,
     private readonly table: string,
   ) {}
 
@@ -139,7 +140,7 @@ export class Query implements AsyncIterableIterator<unknown> {
   private readonly table: string;
 
   constructor(
-    private readonly port: Port,
+    private readonly port: Turn,
     query: Serialized,
   ) {
     this.state = { kind: "planned", query };
@@ -230,6 +231,7 @@ export class Query implements AsyncIterableIterator<unknown> {
       maximumRowsRead: fields.maximumRowsRead ?? null,
       maximumBytesRead: fields.maximumBytesRead,
     });
+    this.port.hand(page, "page");
     return page;
   }
 
@@ -271,6 +273,7 @@ export class Query implements AsyncIterableIterator<unknown> {
   /** {@link Ahead} */
   private async read(executing: Streamed, all: boolean): Promise<void> {
     const answer = record(await this.port.read(Op.next, { stream: executing.stream, all }));
+    this.port.hand(answer, "rows");
     executing.rows = Array.isArray(answer?.rows) ? answer.rows : [];
     executing.at = 0;
     executing.ended = answer?.done === true;

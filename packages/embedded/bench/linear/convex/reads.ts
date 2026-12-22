@@ -188,6 +188,19 @@ export const exists = replicated.query({
       .first()) !== null,
 });
 
+/** Row `n` of `run` whole, or only its `_id` and body once that body is `short`. */
+export const shaped = replicated.query({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    const row = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .unique();
+    if (row === null || row.body !== "short") return row;
+    return { _id: row._id, body: row.body };
+  },
+});
+
 /** How many of the first `count` rows of `run` exist. */
 export const heavy = replicated.query({
   args: { run: v.string(), count: v.number() },

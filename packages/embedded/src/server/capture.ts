@@ -32,6 +32,8 @@ import { Meter } from "../component/meter";
 import { UnitRow } from "../component/unitrow";
 import { compare } from "../lib/compare";
 import { LIMITS } from "../lib/limits";
+import { record } from "../lib/record";
+import { Returned } from "../lib/returned";
 import { Value } from "../client/value";
 import { type Kind } from "../sequence/schema";
 import { HeldKind } from "./held";
@@ -51,12 +53,8 @@ import type {
   Rendered,
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
-import type {
-  Absent,
-  Accessors,
-  Capability,
-  Returned,
-} from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Absent, Accessors, Capability } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
 import type { Rooted, Stated } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
@@ -154,7 +152,12 @@ export class Capture implements HostedReader {
   /** {@link Added} */
   #moved = false;
   /** {@link Accessors} */
-  readonly #touched = new Map<string, Set<string>>();
+  readonly #returned = new Returned();
+  /** {@link Unreturned} */
+  readonly #objects = new WeakMap<
+    object,
+    { readonly key: string; readonly accessors: Map<string, unknown> }
+  >();
   #sealed = false;
   readonly #rows = new Map<string, GenericDocument | null>();
   /** {@link Answered} */
@@ -1118,18 +1121,27 @@ export class Capture implements HostedReader {
     row: GenericDocument,
   ): GenericDocument {
     if (declared === undefined || this.#sealed) return row;
+    const accessors = new Map<string, unknown>();
+    this.#objects.set(row, { key, accessors });
     for (const top of new Set([...declared.keys()].map(root))) {
       if (!Object.hasOwn(row, top)) continue;
-      let held = row[top];
+      const held = row[top];
+      const get = () => {
+        this.#note(key, top);
+        return held;
+      };
+      accessors.set(top, get);
       Object.defineProperty(row, top, {
         enumerable: true,
         configurable: true,
-        get: () => {
-          this.#note(key, top);
-          return held;
-        },
+        get,
         set: (value: GenericDocument[string]) => {
-          held = value;
+          Object.defineProperty(row, top, {
+            value,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          });
         },
       });
     }
@@ -1137,26 +1149,30 @@ export class Capture implements HostedReader {
   }
 
   #note(key: string, top: string): void {
-    if (this.#sealed) return;
-    const held = this.#touched.get(key);
-    if (held === undefined) this.#touched.set(key, new Set([top]));
-    else held.add(top);
+    if (!this.#sealed) this.#returned.read(key, top);
+  }
+
+  /** {@link Wrote} */
+  answer(result: unknown): unknown {
+    this.#sealed = true;
+    return this.#returned.wrote(result, (row, top) => {
+      const tracked = this.#objects.get(row);
+      return tracked && { name: tracked.key, get: tracked.accessors.get(top) };
+    });
   }
 
   /** {@link Accessors}, {@link Capability} */
   read(result?: unknown): QueryRow[] {
     this.#sealed = true;
     this.#watched?.seal();
-    if (result !== undefined) this.#returned(result);
     const out: QueryRow[] = [];
     for (const [key, row] of this.#members) {
       if (result === undefined || row.merged.length === 0 || this.nested.get(key) === row) {
         out.push(row);
         continue;
       }
-      const touched = this.#touched.get(key);
       const lazy = row.merged.flatMap(({ field }) =>
-        touched?.has(root(field)) !== true && fieldValue(row.fields, field) !== undefined
+        !this.#returned.has(key, root(field)) && fieldValue(row.fields, field) !== undefined
           ? [field]
           : [],
       );
@@ -1177,27 +1193,19 @@ export class Capture implements HostedReader {
     return out;
   }
 
-  /** {@link Returned} */
-  #returned(value: unknown): void {
-    const stack = [value];
-    for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
-      if (Array.isArray(next)) {
-        const items: readonly unknown[] = next;
-        stack.push(...items);
-        continue;
-      }
-      if (typeof next !== "object" || next === null || next instanceof ArrayBuffer) continue;
-      const descriptors = Object.getOwnPropertyDescriptors(next);
-      const id: unknown = descriptors._id?.get?.call(next) ?? descriptors._id?.value;
-      const key = typeof id === "string" && this.#members.has(id) ? id : undefined;
-      for (const [name, descriptor] of Object.entries(descriptors))
-        if (descriptor.get === undefined) stack.push(descriptor.value);
-        else if (key !== undefined) {
-          const touched = this.#touched.get(key);
-          if (touched === undefined) this.#touched.set(key, new Set([name]));
-          else touched.add(name);
-        }
-    }
+  /** {@link Unreturned} */
+  returned(result: unknown, rows: readonly QueryRow[]): ReadonlySet<QueryRow> {
+    const handed = rows.map((row) => {
+      const fields = record(row.handed ?? row.fields);
+      const revId = record(row.handed)?.revId;
+      return {
+        name: typeof revId === "string" ? revId : row.rowId,
+        fields,
+        merged: [...row.merged.map(({ field }) => field), ...(row.lazy ?? [])].map(root),
+        row,
+      };
+    });
+    return new Set([...this.#returned.returned(result, handed)].map(({ row }) => row));
   }
 
   /** {@link Seated} */

@@ -11,6 +11,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"chunk", 1, chunk),
     entry(c"held", 1, held),
     entry(c"lazy", 3, lazy),
+    entry(c"read", 2, read),
 ];
 
 /// docs/spec/runtime/engine.yaml, Chunks
@@ -72,6 +73,12 @@ fn held(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .map_or(JSValue::UNDEFINED, |(_, namespace)| unsafe {
             sys::JS_DupValue(ctx, *namespace)
         }))
+}
+
+/// docs/spec/sync/pages.yaml, Unreturned
+fn read(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+    let root = call.text(1)?;
+    Ok(crate::disclosure::read(call.ctx, call.arg(0), root.str()))
 }
 
 /// docs/spec/runtime/engine.yaml, Chunks

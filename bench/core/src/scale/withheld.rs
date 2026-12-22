@@ -4,7 +4,32 @@
 //! device may learn the boolean alone: no frame the deployment sends names the row's id, its table
 //! beside it, or its body (docs/spec/sync/pages.yaml, Unreturned; principles.Authorization). The
 //! answer is `true` once and, the row's body rewritten so Convex's subscription of the read runs it
-//! again, `true` again: the control that the read reached the row.
+//! again, `true` again: the control that the read reached the row. `reads:shaped` returns a row
+//! whole until an offline write of this device makes it return the row's `_id` and body alone: the
+//! write shows at once, for a copy with no withheld member asks no digest of the device's run
+//! (docs/spec/queries/watches.yaml, Unreturned, `OwnWrites`). `notes:redacted` returns a note held
+//! whole elsewhere with its collaborative plain text replaced, so the deployment withholds it; the
+//! device's run withholds it too, its collaborative value compared as built, and the device's own
+//! write to the note shows at once. `notes:literal`, `notes:assigned` and `notes:dropped` return
+//! the note without returning it (an equal literal it never reads, an equal value it assigns
+//! unread, a field it reads and deletes), as do `notes:getter`, whose own getter answers an
+//! equal text, `notes:replaced`, which replaces the row's own accessor with such a getter, and
+//! `notes:unlisted`, which makes the row's own accessor non-enumerable so Convex omits it: the
+//! device's own write of the note's run shows too. `notes:boxed`, `notes:wrapped` and
+//! `notes:twice` return the note whole under `note`, the second beside an undefined key Convex
+//! omits, the third beside a second copy of it whose getter throws: each answers `{note}`, as
+//! plain Convex does, grants its plain text's capability and shows the device's own offline write
+//! of its run. `notes:unnamed` answers `{answer: 42}` beside a non-enumerable `_id` whose getter
+//! throws: Convex never reads it, so neither end does, online or over the device's offline write.
+//! `notes:flipped` returns the note with a run getter that answers the stored run once and
+//! `redacted` after, beside `reads`, its read count: each end reads the result once, as Convex
+//! does, a level's values before their children, so the answer is the stored run and `reads` the
+//! 0 it counted before the note was walked, online and over the device's offline write. `notes:pruned`,
+//! `notes:sibling` and `notes:proxied` answer what Convex's own walk reads: a copy of the note
+//! without the body a later getter deletes from it, `{first: true}` once `first` deletes the
+//! later `second`, and a proxy's 2 over its data property's 1. `notes:bytes` answers its bytes as
+//! they were when Convex's walk reached them, `[1]`, though a later getter rewrites them to `[2]`,
+//! and `notes:subclassed` the two bytes of an `ArrayBuffer` subclass whose own `slice` answers none.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -23,7 +48,32 @@ const REWRITTEN: &str = "withheld-rewritten";
 struct Withheld {
     /// The frames the deployment sent naming the row's id, or its table and id, or a body of it.
     named: Option<usize>,
+    /// Whether the projection's watch showed the device's own offline write.
+    shown: bool,
+    /// Whether the redacted note's watch showed the device's own offline write.
+    redacted: bool,
+    /// The notes returned without being returned.
+    moved: Moved,
+    /// The notes returned whole under a key.
+    boxed: Boxed,
+    /// Whether results Convex reads once were read once by both ends ([`once`]), by query.
+    once: Once,
 }
+
+/// Whether the answer of a result with getters held what Convex reads of it, online and over the
+/// device's own offline write ([`once`]), by query.
+type Once = Vec<(&'static str, bool)>;
+
+/// Whether the watch of a note held whole elsewhere, returned without being returned (an equal
+/// literal its handler never read, a value it assigned unread, a field it read and deleted, an own
+/// getter answering an equal text, on a projection or in place of the row's accessor), granted no capability for its plain text and showed the
+/// device's own offline write ([`moved`]), by query.
+type Moved = Vec<(&'static str, bool)>;
+
+/// Whether the watch of a note returned whole under `note`, alone or beside an undefined key
+/// Convex omits, answered `{note}` and was granted its plain text's capability ([`boxed`]), by
+/// query.
+type Boxed = Vec<(&'static str, bool)>;
 
 fn object(entries: &[(&str, Value)]) -> Value {
     let mut object = Object::new();
@@ -33,8 +83,8 @@ fn object(entries: &[(&str, Value)]) -> Value {
     Value::Object(object)
 }
 
-/// Whether the last answer the core published for `watch` is `true`.
-fn answered_true(driven: &Driven, watch: u32) -> bool {
+/// The last value the core published for `watch`.
+fn last(driven: &Driven, watch: u32) -> Option<Value> {
     let last = driven
         .published
         .iter()
@@ -42,13 +92,323 @@ fn answered_true(driven: &Driven, watch: u32) -> bool {
         .rev()
         .find(|publication| publication.watch == watch)
         .and_then(|publication| publication.answer.as_ref());
-    matches!(last, Some(CoreAnswer::Returned { value })
-        if Value::decode(value).is_ok_and(|value| value == Value::Boolean(true)))
+    match last {
+        Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
+        _ => None,
+    }
+}
+
+/// Whether the last answer the core published for `watch` is `true`.
+fn answered_true(driven: &Driven, watch: u32) -> bool {
+    last(driven, watch) == Some(Value::Boolean(true))
+}
+
+/// docs/spec/queries/watches.yaml, Unreturned: a whole row's watch shows the device's own offline
+/// write that turns its answer into a projection.
+fn projected(driven: &mut Driven, socket: &mut Socket) -> Result<bool, String> {
+    socket.write(
+        "reads:insert",
+        &serde_json::json!({ "run": RUN, "n": 1, "body": "long" }),
+    )?;
+    let watch = 2;
+    driven.drive(vec![CoreInput::Watch {
+        watch,
+        provider: 0,
+        request: request(
+            CallKind::Query,
+            "reads:shaped",
+            &object(&[
+                ("run", Value::String(RUN.to_owned())),
+                ("n", Value::Float64(1.0)),
+            ]),
+        ),
+        hosted: true,
+    }])?;
+    socket.answer(driven)?;
+    let whole = last(driven, watch)
+        .is_some_and(|value| value.get("body") == Some(&Value::String("long".to_owned())));
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    socket.answer(driven)?;
+    driven.call(
+        CallKind::Mutation,
+        "reads:bump",
+        &object(&[
+            ("run", Value::String(RUN.to_owned())),
+            ("n", Value::Float64(1.0)),
+            ("body", Value::String("short".to_owned())),
+        ]),
+    )?;
+    let shown = last(driven, watch).is_some_and(|value| {
+        value.get("body") == Some(&Value::String("short".to_owned())) && value.get("run").is_none()
+    });
+    driven.drive(vec![CoreInput::Network { online: true }])?;
+    socket.answer(driven)?;
+    Ok(whole && shown)
+}
+
+/// docs/spec/sync/pages.yaml, Unreturned: a collaborative value the result replaced returns no row.
+fn redacted(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let mut driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    let id = super::answered::held(&mut driven, &mut socket)?;
+    let watch = 2;
+    driven.published = Some(Vec::new());
+    driven.drive(vec![CoreInput::Watch {
+        watch,
+        provider: 0,
+        request: request(
+            CallKind::Query,
+            "notes:redacted",
+            &object(&[("id", Value::String(id.clone()))]),
+        ),
+        hosted: true,
+    }])?;
+    socket.answer(&mut driven)?;
+    let answered = last(&driven, watch)
+        .is_some_and(|value| value.get("plain") == Some(&Value::String("redacted".to_owned())));
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    socket.answer(&mut driven)?;
+    driven.call(
+        CallKind::Mutation,
+        "notes:setRun",
+        &object(&[
+            ("id", Value::String(id)),
+            ("plain", Value::String("typed".to_owned())),
+            ("run", Value::String("edited".to_owned())),
+        ]),
+    )?;
+    let shown = last(&driven, watch).is_some_and(|value| {
+        value.get("run") == Some(&Value::String("edited".to_owned()))
+            && value.get("plain") == Some(&Value::String("redacted".to_owned()))
+    });
+    socket.close();
+    Ok(answered && shown)
+}
+
+/// docs/spec/sync/pages.yaml, Unreturned: a note held whole elsewhere that `query` returns without
+/// returning it (a literal it never read, a value it assigned, a field it deleted) is granted no
+/// capability for its plain text and shows the device's own offline write of its run, both ends
+/// withholding it alike.
+fn moved(pack: &str, program: &str, dir: &Path, query: &str) -> Result<bool, String> {
+    let mut driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    let id = super::answered::held(&mut driven, &mut socket)?;
+    let watch = 2;
+    driven.published = Some(Vec::new());
+    socket.heard = Some(Vec::new());
+    driven.drive(vec![CoreInput::Watch {
+        watch,
+        provider: 0,
+        request: request(
+            CallKind::Query,
+            query,
+            &object(&[("id", Value::String(id.clone()))]),
+        ),
+        hosted: true,
+    }])?;
+    socket.answer(&mut driven)?;
+    let granted = socket
+        .heard
+        .take()
+        .unwrap_or_default()
+        .iter()
+        .any(|frame| frame.contains(r#"\"field\":\"plain\""#));
+    let answered = last(&driven, watch).is_some_and(|value| value.get("_id").is_some());
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    socket.answer(&mut driven)?;
+    driven.call(
+        CallKind::Mutation,
+        "notes:move",
+        &object(&[
+            ("id", Value::String(id)),
+            ("run", Value::String("titled".to_owned())),
+        ]),
+    )?;
+    let shown = last(&driven, watch)
+        .is_some_and(|value| value.get("run") == Some(&Value::String("titled".to_owned())));
+    socket.close();
+    Ok(answered && shown && !granted)
+}
+
+/// docs/spec/sync/pages.yaml, Unreturned: a note returned whole under `note` answers what plain
+/// Convex returns, `{note}` and no other key, is granted its plain text's capability and shows
+/// the device's own offline write of its run.
+fn boxed(pack: &str, program: &str, dir: &Path, query: &str) -> Result<bool, String> {
+    let mut driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    let id = super::answered::held(&mut driven, &mut socket)?;
+    let watch = 2;
+    driven.published = Some(Vec::new());
+    socket.heard = Some(Vec::new());
+    driven.drive(vec![CoreInput::Watch {
+        watch,
+        provider: 0,
+        request: request(
+            CallKind::Query,
+            query,
+            &object(&[("id", Value::String(id.clone()))]),
+        ),
+        hosted: true,
+    }])?;
+    socket.answer(&mut driven)?;
+    let granted = socket
+        .heard
+        .take()
+        .unwrap_or_default()
+        .iter()
+        .any(|frame| frame.contains(r#"\"field\":\"plain\""#));
+    let answered = last(&driven, watch).is_some_and(|value| match value {
+        Value::Object(fields) => {
+            fields.len() == 1
+                && fields.get("note").and_then(|note| note.get("_id"))
+                    == Some(&Value::String(id.clone()))
+        }
+        _ => false,
+    });
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    socket.answer(&mut driven)?;
+    driven.call(
+        CallKind::Mutation,
+        "notes:move",
+        &object(&[
+            ("id", Value::String(id)),
+            ("run", Value::String("titled".to_owned())),
+        ]),
+    )?;
+    let shown = last(&driven, watch).is_some_and(|value| {
+        value.get("note").and_then(|note| note.get("run"))
+            == Some(&Value::String("titled".to_owned()))
+    });
+    socket.close();
+    Ok(answered && granted && shown)
+}
+
+/// docs/spec/fields/disclosure.yaml, Returned: a result is read as Convex serializes it, each own
+/// enumerable field once, by both ends: `check` holds of the answer online and, with `offline`
+/// set, over the device's own offline write.
+fn once(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    query: &str,
+    check: &dyn Fn(&Value, bool) -> bool,
+) -> Result<bool, String> {
+    let mut driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    let id = super::answered::held(&mut driven, &mut socket)?;
+    let watch = 2;
+    driven.published = Some(Vec::new());
+    driven.drive(vec![CoreInput::Watch {
+        watch,
+        provider: 0,
+        request: request(
+            CallKind::Query,
+            query,
+            &object(&[("id", Value::String(id.clone()))]),
+        ),
+        hosted: true,
+    }])?;
+    socket.answer(&mut driven)?;
+    let online = last(&driven, watch).is_some_and(|value| check(&value, false));
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    socket.answer(&mut driven)?;
+    driven.call(
+        CallKind::Mutation,
+        "notes:move",
+        &object(&[
+            ("id", Value::String(id)),
+            ("run", Value::String("titled".to_owned())),
+        ]),
+    )?;
+    let offline = last(&driven, watch).is_some_and(|value| check(&value, true));
+    socket.close();
+    Ok(online && offline)
+}
+
+/// docs/spec/fields/disclosure.yaml, Returned: the results with getters Convex reads once
+/// ([`once`]), by query.
+fn onced(pack: &str, program: &str, dir: &Path) -> Result<Once, String> {
+    let unnamed = once(
+        pack,
+        program,
+        &dir.join("unnamed"),
+        "notes:unnamed",
+        &|value, _| *value == object(&[("answer", Value::Float64(42.0))]),
+    )?;
+    let flipped = once(
+        pack,
+        program,
+        &dir.join("flipped"),
+        "notes:flipped",
+        &|value, offline| {
+            let run = value.get("note").and_then(|note| note.get("run"));
+            value.get("reads") == Some(&Value::Float64(0.0))
+                && run != Some(&Value::String("redacted".to_owned()))
+                && (!offline || run == Some(&Value::String("titled".to_owned())))
+        },
+    )?;
+    let pruned = once(
+        pack,
+        program,
+        &dir.join("pruned"),
+        "notes:pruned",
+        &|value, offline| {
+            let note = value.get("note");
+            value.get("redact") == Some(&Value::Boolean(true))
+                && note.is_some_and(|note| note.get("_id").is_some() && note.get("body").is_none())
+                && (!offline
+                    || note.and_then(|note| note.get("run"))
+                        == Some(&Value::String("titled".to_owned())))
+        },
+    )?;
+    let sibling = once(
+        pack,
+        program,
+        &dir.join("sibling"),
+        "notes:sibling",
+        &|value, _| *value == object(&[("first", Value::Boolean(true))]),
+    )?;
+    let proxied = once(
+        pack,
+        program,
+        &dir.join("proxied"),
+        "notes:proxied",
+        &|value, _| *value == object(&[("answer", Value::Float64(2.0))]),
+    )?;
+    let bytes = once(
+        pack,
+        program,
+        &dir.join("bytes"),
+        "notes:bytes",
+        &|value, _| {
+            *value
+                == object(&[
+                    ("a", Value::Bytes(vec![1])),
+                    ("b", object(&[("c", Value::Boolean(true))])),
+                ])
+        },
+    )?;
+    let subclassed = once(
+        pack,
+        program,
+        &dir.join("subclassed"),
+        "notes:subclassed",
+        &|value, _| *value == object(&[("a", Value::Bytes(vec![0, 0]))]),
+    )?;
+    Ok(vec![
+        ("unnamed", unnamed),
+        ("flipped", flipped),
+        ("pruned", pruned),
+        ("sibling", sibling),
+        ("proxied", proxied),
+        ("bytes", bytes),
+        ("subclassed", subclassed),
+    ])
 }
 
 fn measured(pack: &str, program: &str, dir: &Path) -> Result<Withheld, String> {
     let mut socket = Socket::open(program)?;
-    let mut driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
+    let mut driven = Driven::opened(pack, &dir.join("exists"), true, &|_| Ok(()))?;
     socket.answer(&mut driven)?;
     socket.write(
         "reads:insert",
@@ -85,8 +445,27 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Withheld, String> {
     socket.answer(&mut driven)?;
     let second = answered_true(&driven, watch);
     let heard = socket.heard.take().unwrap_or_default();
+    let shown = projected(&mut driven, &mut socket)?;
     socket.close();
+    let redacted = redacted(pack, program, &dir.join("redacted"))?;
+    let mut moved_by = Moved::new();
+    for query in [
+        "literal", "assigned", "dropped", "getter", "replaced", "unlisted",
+    ] {
+        let held = moved(pack, program, &dir.join(query), &format!("notes:{query}"))?;
+        moved_by.push((query, held));
+    }
+    let mut boxed_by = Boxed::new();
+    for query in ["boxed", "wrapped", "twice"] {
+        let held = boxed(pack, program, &dir.join(query), &format!("notes:{query}"))?;
+        boxed_by.push((query, held));
+    }
     Ok(Withheld {
+        once: onced(pack, program, dir)?,
+        shown,
+        redacted,
+        moved: moved_by,
+        boxed: boxed_by,
         named: (first && second).then(|| {
             heard
                 .iter()
@@ -116,13 +495,18 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let pass = withheld.named == Some(0);
+    let pass = withheld.named == Some(0)
+        && withheld.shown
+        && withheld.redacted
+        && withheld.moved.iter().all(|(_, held)| *held)
+        && withheld.boxed.iter().all(|(_, held)| *held)
+        && withheld.once.iter().all(|(_, held)| *held);
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": "a boolean over a row it never returns names the row in no frame (docs/spec/sync/pages.yaml, Unreturned)",
+            "gate": "a boolean over a row it never returns names the row in no frame, and a whole row's watch shows the device's own write that projects it, as a row with a replaced collaborative value's, or with an equal literal it never read, an assigned value or a deleted field, shows the device's own write (docs/spec/sync/pages.yaml, Unreturned; docs/spec/queries/watches.yaml, Unreturned)",
             "pass": pass,
-            "facts": { "named": withheld.named },
+            "facts": { "named": withheld.named, "shown": withheld.shown, "redacted": withheld.redacted, "moved": withheld.moved.iter().copied().collect::<std::collections::BTreeMap<_, _>>(), "boxed": withheld.boxed.iter().copied().collect::<std::collections::BTreeMap<_, _>>(), "once": withheld.once.iter().copied().collect::<std::collections::BTreeMap<_, _>>() },
         })
     );
     if pass {

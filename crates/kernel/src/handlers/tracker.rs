@@ -247,6 +247,8 @@ pub(crate) struct Tracker {
     /// docs/spec/runtime/dispatch.yaml, Tracked, Readback
     pub(crate) foreign: bool,
     pub(crate) unreturned: bool,
+    /// docs/spec/sync/pages.yaml, Unreturned
+    pub(crate) returned: Option<rustc_hash::FxHashSet<Box<str>>>,
     /// docs/spec/runtime/dispatch.yaml, Tracked; docs/spec/fields/sealed.yaml, Served
     pub(crate) opened: super::Opened,
     pub(crate) misses: BTreeSet<String>,

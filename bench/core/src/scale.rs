@@ -26,6 +26,8 @@
 //!   (`paired/dormant.rs`).
 //! - `withheld <pack> <socket> [dir]`: a boolean over a row its query never returns names the row
 //!   in no frame the deployment sends (`withheld.rs`).
+//! - `revised <pack> [dir]`: what a device's run of a page of 100 and 1,000 revisions allocates
+//!   in its engine a revision (`revised.rs`).
 //! - `pushed <pack> <socket> [dir]`: what one keystroke's push costs the deployment at queue depths
 //!   1, 19 and 1,000: its component calls, documents and write conflicts (`pushed.rs`).
 //! - `queried <pack> <socket> [dir]`: the query-set frames an online keystroke into a held note
@@ -62,6 +64,7 @@ mod landed;
 mod paired;
 mod pushed;
 mod queried;
+mod revised;
 mod sealer;
 mod searched;
 mod sign;
@@ -207,11 +210,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("sized") => sized::run(&args[1..]),
         Some("watched") => watched::run(&args[1..]),
         Some("withheld") => withheld::run(&args[1..]),
+        Some("revised") => revised::run(&args[1..]),
         Some("tick") => tick::run(),
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | layouts | rejoins | auth | sign | keystrokes | bounded | inserts | exhausted | spaced | created | followed | scrolled | oracle | answers | left | parked | keyed | lost | stored | laid | closed | dormant | reopened | audiences | looked | recovered | restored | pushed | queried | answered | searched | sized | watched | withheld | tick | host"
+                "usage: bench-core scale sealer | layouts | rejoins | auth | sign | keystrokes | bounded | inserts | exhausted | spaced | created | followed | scrolled | oracle | answers | left | parked | keyed | lost | stored | laid | closed | dormant | reopened | audiences | looked | recovered | restored | pushed | queried | answered | searched | sized | watched | withheld | revised | tick | host"
             );
             ExitCode::FAILURE
         }

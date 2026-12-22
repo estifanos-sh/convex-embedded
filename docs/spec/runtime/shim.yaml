@@ -72,8 +72,9 @@ Asked:
     action's `fetch`, timers, nested calls, scheduling and file bytes are effects the core performs
     and answers later, and its `vectorSearch` a read of the store as last committed
     (search/consistency.yaml, Committed). The port also carries what the device adds: a nested call's start, end and
-    rollback, a logged line, the collaborative fields each table declares and their disclosure, a
-    restore's steps and the device's keys.
+    rollback, a logged line, the collaborative fields each table declares and their disclosure, the
+    rows a query's result returns (sync/pages.yaml, Unreturned), a restore's steps and the device's
+    keys.
   from: [runtime/handlers.Owned, runtime/calls.Protocol, principles.Convex]
 
 Surfaced:

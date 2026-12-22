@@ -63,6 +63,12 @@ export const DIGEST_DECLARATION = {
     hash: "sha256",
     about: "A read's answer text, whole, which each of its chunks names.",
   },
+  unreturned: {
+    path: "remote/unreturned",
+    hash: "sha256",
+    about:
+      "The rows a query's run read and did not return, as the sorted set of their table and id.",
+  },
   skeletonJoin: {
     path: "remote/skeleton-join",
     hash: "sha256",

@@ -83,8 +83,10 @@ const $reads = new Transports($app, "reads", $modules).reads([
   "listed",
   "paged",
   "row",
+  "shaped",
   "under",
   "view",
 ]);
 
-export const { all, blocked, exists, gated, heavy, listed, paged, row, under, view } = $reads;
+export const { all, blocked, exists, gated, heavy, listed, paged, row, shaped, under, view } =
+  $reads;

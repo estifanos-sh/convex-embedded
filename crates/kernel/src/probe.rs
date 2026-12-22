@@ -45,6 +45,13 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     #[must_use]
+    pub fn script_allocated(&self) -> u64 {
+        self.handlers.as_ref().map_or_default(Handlers::allocated)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gauged
+    #[cfg(feature = "counters")]
+    #[must_use]
     pub fn script_held(&self) -> Option<value::region::Held> {
         self.handlers.as_ref().map(Handlers::held)
     }

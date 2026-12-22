@@ -6477,5 +6477,66 @@
     "entropy": 56,
     "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
     "cause": "a sign-out's clear settled an unread call signedOut and the oracle collected it before accounting for the clear, so its unread credit stayed and the identity check accepted any later subject for that path. The clear binds the tokens delivered before it and ends the rest before anything settles (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "local | device # does not show a block it made by blocks:split amid refused out of the deployment's reach",
+    "steps": [
+      {
+        "op": "break",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "entropy": 0,
+    "owner": "withheld-2 (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
+    "cause": "every notes query reads membership rows it does not return, so after 12ecb4cf every kept answer was withheld and the device never ran over its own offline write; the answer now carries the digest of the rows its run read and did not return, and the device runs locally exactly when the digest of its own run matches (docs/spec/sync/pages.yaml, Unreturned; docs/spec/queries/watches.yaml, Unreturned)"
+  },
+  {
+    "side": "planted",
+    "class": "local | device # shows a block it removed by blocks:remove amid refused out of the deployment's reach",
+    "steps": [
+      {
+        "op": "remove",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "entropy": 0,
+    "owner": "withheld-2 (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
+    "cause": "every notes query reads membership rows it does not return, so after 12ecb4cf every kept answer was withheld and the device never ran over its own offline write; the answer now carries the digest of the rows its run read and did not return, and the device runs locally exactly when the digest of its own run matches (docs/spec/sync/pages.yaml, Unreturned; docs/spec/queries/watches.yaml, Unreturned)"
+  },
+  {
+    "side": "planted",
+    "class": "landed | device # reaching the deployment lists a level of page # out of its order",
+    "steps": [
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "drag",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 182,
+    "owner": "withheld-3 (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
+    "cause": "after 12ecb4cf every kept answer was withheld, so a device that reached the deployment again never ran its own offline drag over the store and showed the level out of its order; the answer carries a salted digest of the rows its run read and did not return, and the device runs locally when its own run, a row returned by the same test, matches every part (docs/spec/sync/pages.yaml, Unreturned; docs/spec/queries/watches.yaml, Unreturned)"
   }
 ]

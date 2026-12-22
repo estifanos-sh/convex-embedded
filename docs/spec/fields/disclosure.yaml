@@ -3,7 +3,8 @@
 
 Accessors:
   rule: >-
-    A handler's row holds collaborative fields as accessors until first read, then data properties:
+    A handler's row holds collaborative fields as accessors until first read or assigned, then data
+    properties, an assigned value never a read:
     a property read, spread, `JSON.stringify`, `structuredClone` or the returned row reads what it
     touches, the first read recording the field; a page's run on the deployment leaves unread what its
     result alone would read (Returned). On a device the engine builds each handed row once, its
@@ -46,8 +47,10 @@ Unbuilt:
     A required collaborative field a row was handed without, its key standing as `null`, is read
     from the store at the handler's first read of it, on the calling thread, together with that key
     of every row of the same read not yet read: only the row the handler read refuses a field the
-    store lacks, and each other row it lacks is left pending, asked for again only when read. A
-    value the handler assigned to a key before reading it is its own. The engine asks the store
+    store lacks, and each other row it lacks is left pending, asked for again only when read. Each
+    other row keeps its accessor over the value read beside it until its own first read, so a read
+    is recorded of the rows the handler read alone. A value the handler assigned to a key before
+    reading it is its own. The engine asks the store
     for those values itself, in the same run, and records the read once a field, a run failing on a
     field the store lacks included, so its watch reruns when the field lands.
   from: [Accessors, Absent, principles.Deterministic]
@@ -63,9 +66,17 @@ Returned:
   rule: >-
     A page's run on the deployment whose result holds a row it was handed with a top-level field
     the handler never read (no property read, spread or copy; a value the handler assigned is its
-    own) discloses that field as a read one. A nested query's result is its caller's data, so its
-    run reads what it returns. What crosses peer to peer between a room's members is not a page's
-    disclosure: every member's devices receive the room's rows whole (sync/peers.yaml, Projected).
+    own) discloses that field as a read one. Only the row object itself, by the enumerable
+    accessor it was handed with, so discloses: an object that carries the row's `_id`, a getter
+    of the handler's own on any object, the row included, or a field the handler made
+    non-enumerable reads nothing of the row, another copy of the row the result does not hold is
+    never read by the test, and a result key Convex omits hides nothing beside it. Each end reads
+    the result once, by Convex's own serializing walk (each level's own enumerable string keys,
+    each read as it is reached, then its values in key order, undefined omitted, bytes copied as
+    they are reached), and that one copy is both what the test matches and what the answer
+    carries. A nested query's result is its caller's data, so its run reads what it returns. What
+    crosses peer to peer between a room's members is not a page's disclosure: every member's
+    devices receive the room's rows whole (sync/peers.yaml, Projected).
   from: [Accessors, Capability, sync/peers.Projected, principles.Cost, principles.Convex]
 
 Absent:

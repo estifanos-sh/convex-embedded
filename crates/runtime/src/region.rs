@@ -19,6 +19,9 @@ pub(crate) struct Heap {
     pub(crate) region: Region,
     held: AtomicUsize,
     refused: AtomicBool,
+    /// docs/spec/runtime/engine.yaml, Memory
+    #[cfg(feature = "counters")]
+    pub(crate) allocated: std::sync::atomic::AtomicU64,
 }
 
 impl Heap {
@@ -27,6 +30,8 @@ impl Heap {
             region: Region::new(),
             held: AtomicUsize::new(0),
             refused: AtomicBool::new(false),
+            #[cfg(feature = "counters")]
+            allocated: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -64,6 +69,8 @@ pub(crate) unsafe extern "C" fn malloc(opaque: *mut c_void, size: usize) -> *mut
     // SAFETY: docs/spec/storage/arenas.md, Regions
     let usable = unsafe { Region::usable(block) };
     heap.held.fetch_add(usable, Ordering::Relaxed);
+    #[cfg(feature = "counters")]
+    heap.allocated.fetch_add(usable as u64, Ordering::Relaxed);
     block.cast()
 }
 

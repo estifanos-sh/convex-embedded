@@ -2,10 +2,12 @@
 
 use std::ffi::c_int;
 
+use std::collections::BTreeSet;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use value::{Tag, Writer};
 
-use crate::engine::{asked, state};
+use crate::engine::{asked, copied, rebuilt, state};
 use crate::port::{Handed, Kind, Stands, asked as op};
 use crate::sys::{self, JSAtom, JSContext, JSValue};
 
@@ -30,6 +32,8 @@ struct Open {
     /// docs/spec/fields/disclosure.yaml, Accessors
     marked: Vec<(Box<str>, Box<str>)>,
     batches: Vec<Batch>,
+    /// docs/spec/sync/pages.yaml, Unreturned
+    handed: FxHashMap<usize, usize>,
 }
 
 /// docs/spec/fields/disclosure.yaml, Unbuilt
@@ -45,12 +49,15 @@ struct Batch {
 /// docs/spec/fields/disclosure.yaml, Unbuilt
 struct Unread {
     key: JSAtom,
+    root: Box<str>,
     names: Box<[Box<str>]>,
     getter: JSValue,
     setter: JSValue,
-    rows: Vec<u32>,
+    rows: BTreeSet<u32>,
     carried: FxHashMap<u32, JSValue>,
     assigned: FxHashSet<u32>,
+    /// docs/spec/sync/pages.yaml, Unreturned
+    read: FxHashMap<u32, Box<[u8]>>,
     asked: bool,
 }
 
@@ -68,6 +75,7 @@ impl Disclosure {
                 mutation: kind == Kind::Mutation,
                 marked: Vec::new(),
                 batches: Vec::new(),
+                handed: FxHashMap::default(),
             });
         }
         release(ctx, ended);
@@ -145,7 +153,7 @@ impl Disclosure {
                 let Some(unread) = unread.as_mut() else {
                     continue;
                 };
-                unread.rows.push(place);
+                unread.rows.insert(place);
                 // SAFETY: docs/spec/runtime/engine.yaml, Freed
                 unsafe {
                     if stands == Stands::Held {
@@ -179,7 +187,11 @@ impl Disclosure {
             unsafe { sys::JS_FreeValue(ctx, row) };
         }
         match &mut state(ctx).disclosure.run {
-            Run::Open(open) => open.batches.push(made),
+            Run::Open(open) => {
+                open.handed
+                    .extend(made.places.keys().map(|&row| (row, batch)));
+                open.batches.push(made);
+            }
             Run::Closed => free(ctx, made),
         }
         if failed { Err(()) } else { Ok(()) }
@@ -229,12 +241,14 @@ impl Unread {
             }
             Some(Self {
                 key,
+                root: root.key.as_str().into(),
                 names: root.names.iter().map(|name| name.as_str().into()).collect(),
                 getter,
                 setter,
-                rows: Vec::new(),
+                rows: BTreeSet::new(),
                 carried: FxHashMap::default(),
                 assigned: FxHashSet::default(),
+                read: FxHashMap::default(),
                 asked: false,
             })
         }
@@ -412,12 +426,15 @@ fn set(
 
 /// docs/spec/fields/disclosure.yaml, Accessors, Unbuilt
 fn take(ctx: *mut JSContext, this: JSValue, batch: usize, root: usize) -> Result<Option<Read>, ()> {
-    let place = match &state(ctx).disclosure.run {
-        Run::Open(open) => open
-            .batches
-            .get(batch)
-            .and_then(|batch| batch.places.get(&(this.ptr() as usize)).copied()),
-        Run::Closed => None,
+    let realm = state(ctx).realm(ctx);
+    let (place, realm) = match &state(ctx).disclosure.run {
+        Run::Open(open) => (
+            open.batches
+                .get(batch)
+                .and_then(|batch| batch.places.get(&(this.ptr() as usize)).copied()),
+            (!open.mutation).then_some(realm),
+        ),
+        Run::Closed => (None, None),
     };
     let own = if place.is_none() {
         identity(ctx, this).map(|(id, _)| id)
@@ -437,23 +454,21 @@ fn take(ctx: *mut JSContext, this: JSValue, batch: usize, root: usize) -> Result
     let names = unread.names.clone();
     let key = unread.key;
     let unmarked = unmarked(&mut open.marked, &table, &names);
+    if let Some(place) = place
+        && let Some(value) = unread.carried.remove(&place)
+    {
+        unread.rows.remove(&place);
+        unread.read.insert(place, copied(ctx, realm, value));
+        hand_over(ctx, &handed.rows, place, key, value);
+        for name in &unmarked {
+            disclose(ctx, &table, name)?;
+        }
+        return Ok(Some(Read::Batch(key)));
+    }
     let reader: Option<Box<str>> = place
         .and_then(|place| handed.ids.get(place as usize).cloned())
         .or(own);
-    let mut asking = Vec::new();
-    let mut unasked = FxHashSet::default();
-    for &at in &unread.rows {
-        if unread.assigned.contains(&at) || unread.carried.contains_key(&at) {
-            continue;
-        }
-        let id = handed.ids.get(at as usize).map_or_default(|id| &**id);
-        if unread.asked && Some(id) != reader.as_deref() {
-            unasked.insert(at);
-            continue;
-        }
-        asking.push(at);
-    }
-    unread.asked = true;
+    let (asking, unasked) = asking(unread, &handed.ids, reader.as_deref());
     let ids: Vec<Box<str>> = asking
         .iter()
         .map(|&at| handed.ids.get(at as usize).cloned().unwrap_or_default())
@@ -479,24 +494,27 @@ fn take(ctx: *mut JSContext, this: JSValue, batch: usize, root: usize) -> Result
         && let Some(handed) = open.batches.get_mut(batch)
         && let Some(Some(unread)) = handed.roots.get_mut(root)
     {
-        let mut left = Vec::new();
+        let mut left = BTreeSet::new();
         for at in std::mem::take(&mut unread.rows) {
             if unread.assigned.contains(&at) {
                 continue;
             }
             if pending.contains(&at) || unasked.contains(&at) {
-                left.push(at);
+                left.insert(at);
                 continue;
             }
             let value = read
                 .remove(&at)
                 .or_else(|| unread.carried.remove(&at))
                 .unwrap_or(JSValue::UNDEFINED);
-            if let Some(&row) = handed.rows.get(at as usize) {
-                give(ctx, row, key, value);
+            if place.is_some_and(|place| place != at) {
+                unread.carried.insert(at, value);
+                left.insert(at);
             } else {
-                // SAFETY: docs/spec/runtime/engine.yaml, Freed
-                unsafe { sys::JS_FreeValue(ctx, value) };
+                if place == Some(at) {
+                    unread.read.insert(at, copied(ctx, realm, value));
+                }
+                hand_over(ctx, &handed.rows, at, key, value);
             }
         }
         reading = Some(place.is_none_or(|place| !left.contains(&place)));
@@ -507,6 +525,67 @@ fn take(ctx: *mut JSContext, this: JSValue, batch: usize, root: usize) -> Result
         unsafe { sys::JS_FreeValue(ctx, value) };
     }
     Ok((reading == Some(true)).then_some(Read::Batch(key)))
+}
+
+/// docs/spec/fields/disclosure.yaml, Unbuilt
+fn asking(
+    unread: &mut Unread,
+    ids: &[Box<str>],
+    reader: Option<&str>,
+) -> (Vec<u32>, FxHashSet<u32>) {
+    let mut asking = Vec::new();
+    let mut unasked = FxHashSet::default();
+    for &at in &unread.rows {
+        if unread.assigned.contains(&at) || unread.carried.contains_key(&at) {
+            continue;
+        }
+        let id = ids.get(at as usize).map_or_default(|id| &**id);
+        if unread.asked && Some(id) != reader {
+            unasked.insert(at);
+            continue;
+        }
+        asking.push(at);
+    }
+    unread.asked = true;
+    (asking, unasked)
+}
+
+/// docs/spec/fields/disclosure.yaml, Accessors
+fn hand_over(ctx: *mut JSContext, rows: &[JSValue], at: u32, key: JSAtom, value: JSValue) {
+    if let Some(&row) = rows.get(at as usize) {
+        give(ctx, row, key, value);
+    } else {
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        unsafe { sys::JS_FreeValue(ctx, value) };
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Unreturned
+pub(crate) fn read(ctx: *mut JSContext, row: JSValue, root: &str) -> JSValue {
+    let original = match &state(ctx).disclosure.run {
+        Run::Open(open) => {
+            let at = row.ptr() as usize;
+            open.handed
+                .get(&at)
+                .and_then(|&batch| open.batches.get(batch))
+                .and_then(|batch| {
+                    let place = batch.places.get(&at)?;
+                    let unread = batch
+                        .roots
+                        .iter()
+                        .flatten()
+                        .find(|unread| &*unread.root == root)?;
+                    unread.read.get(place).cloned()
+                })
+        }
+        Run::Closed => None,
+    };
+    let Some(original) = original else {
+        return JSValue::NULL;
+    };
+    let mut value = rebuilt(ctx, &original);
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
+    unsafe { sys::JS_NewArrayFrom(ctx, 1, &raw mut value) }
 }
 
 fn unmarked(

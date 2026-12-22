@@ -168,6 +168,7 @@ pub fn operated(
     }
     Ok(out)
 }
+pub use store::REVISIONS;
 #[cfg(feature = "counters")]
 pub use store::Samples;
 #[cfg(feature = "counters")]

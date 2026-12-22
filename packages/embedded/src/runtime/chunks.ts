@@ -5,6 +5,7 @@ import type * as Streams from "./chunks/streams";
 
 import { globals } from "./installed";
 import type { Chunked } from "../../../../docs/spec/runtime/shim.yaml";
+import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 
 // docs/spec/runtime/shim.yaml, Installed
 const native = (): NativeShim => globals.engine.natives.shim;
@@ -32,4 +33,6 @@ export interface NativeShim {
   held(name: "streams"): typeof Streams | undefined;
   /** {@link Chunked} */
   lazy(object: object, chunk: "streams", names: readonly string[]): void;
+  /** {@link Unreturned} */
+  read(row: object, root: string): readonly [unknown] | null;
 }

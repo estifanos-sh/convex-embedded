@@ -69,7 +69,7 @@ pub use held::{LeftHeld, PlacedHeld, Rendered};
 pub use migration::target::Target;
 #[cfg(feature = "counters")]
 pub use records::Samples;
-pub(crate) use revision::REVISIONS;
+pub use revision::REVISIONS;
 #[cfg(feature = "counters")]
 pub use revision::archived_nested;
 pub(crate) use txn::Txn;

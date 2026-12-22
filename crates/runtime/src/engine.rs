@@ -819,6 +819,15 @@ impl Engine {
         self.heap.region.held()
     }
 
+    /// docs/spec/runtime/engine.yaml, Memory
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn allocated(&self) -> u64 {
+        self.heap
+            .allocated
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// docs/spec/runtime/engine.yaml, Declared
     #[cfg(feature = "counters")]
     #[must_use]
@@ -1581,6 +1590,33 @@ fn described(ctx: *mut JSContext, thrown: JSValue) -> String {
         text
     };
     format!("#<{}>", if name.is_empty() { "Object" } else { &name })
+}
+
+/// docs/spec/sync/pages.yaml, Unreturned
+pub(crate) fn copied(ctx: *mut JSContext, realm: Option<Realm>, value: JSValue) -> Box<[u8]> {
+    let Some(realm) = realm else {
+        return Box::default();
+    };
+    let mut encoder = Encoder::default();
+    match encoder.encode(realm, value) {
+        Ok(()) => encoder.out.into_boxed_slice(),
+        Err(unencodable) => {
+            if unencodable == Unencodable::Thrown {
+                // SAFETY: docs/spec/runtime/engine.yaml, Freed
+                unsafe { sys::JS_FreeValue(ctx, sys::JS_GetException(ctx)) };
+            }
+            Box::default()
+        }
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Unreturned
+pub(crate) fn rebuilt(ctx: *mut JSContext, bytes: &[u8]) -> JSValue {
+    let state = state(ctx);
+    state
+        .builder
+        .build(ctx, bytes, state.placeholder)
+        .unwrap_or(JSValue::UNDEFINED)
 }
 
 /// docs/spec/runtime/engine.yaml, Encoded

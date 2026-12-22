@@ -297,8 +297,12 @@ export class QueryRun {
     clones.open();
     syscalls.open();
     try {
-      const value = await this.handler(appCtx, await capture.lineages.bind(Value.clone(authored)));
+      const ran: unknown = await this.handler(
+        appCtx,
+        await capture.lineages.bind(Value.clone(authored)),
+      );
       await turn.settle();
+      const value = capture.answer(ran);
       if (from !== undefined) QueryRun.#held(from, await meter.used(), capture.paging?.usage ?? {});
       return { kind: "returned", value, capture };
     } catch (thrown) {

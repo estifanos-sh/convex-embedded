@@ -182,7 +182,7 @@ impl Watches {
             |step| {
                 whole = retained(step, view, &key)?
                     && view.retained.as_ref().is_some_and(|kept| {
-                        !kept.entry.withheld
+                        kept.entry.withheld.is_empty()
                             && kept
                                 .entry
                                 .skeleton

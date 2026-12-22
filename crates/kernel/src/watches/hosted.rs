@@ -771,8 +771,7 @@ fn ended_at(ended: &str, read: &Paged, run: Option<cursor::Position>) -> Option<
 
 /// docs/spec/sync/pages.yaml, Stand
 fn past(entry: &ResultEntry) -> Vec<String> {
-    let Some(page) = entry
-        .withheld
+    let Some(page) = (!entry.withheld.is_empty())
         .then(|| entry.skeleton.get("page").and_then(Value::as_array))
         .flatten()
     else {
