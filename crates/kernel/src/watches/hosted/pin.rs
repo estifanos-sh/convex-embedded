@@ -299,9 +299,10 @@ impl Watches {
         let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
             return false;
         };
+        let decoded = Cursor::decode(end);
         let key = match read {
-            Some(read) => at(read, end, &view.id),
-            None => seam(None, end, &view.id),
+            Some(read) => at(read, end, decoded.as_ref(), &view.id),
+            None => seam(None, end, decoded.as_ref(), &view.id),
         };
         self.hosts
             .seams
@@ -314,12 +315,17 @@ impl Watches {
         match ends {
             Ends::Unpinned => {}
             Ends::Copied(end) => {
-                seams.insert(seam(None, end, id), withheld(end));
+                let decoded = Cursor::decode(end);
+                seams.insert(
+                    seam(None, end, decoded.as_ref(), id),
+                    withheld(decoded.as_ref()),
+                );
             }
             Ends::Named(ends) => {
                 for (read, end) in ends {
-                    let is_withheld = withheld(end);
-                    for key in [at(read, end, id), provisional(read, id)] {
+                    let decoded = Cursor::decode(end);
+                    let is_withheld = withheld(decoded.as_ref());
+                    for key in [at(read, end, decoded.as_ref(), id), provisional(read, id)] {
                         *seams.entry(key).or_default() |= is_withheld;
                     }
                 }
@@ -361,7 +367,12 @@ impl Watches {
             self.closed(seam, &mut pins.from);
             if let Some((_, start)) = start {
                 self.closed(
-                    &self::seam(cursor.scope.as_deref(), start, &view.id),
+                    &self::seam(
+                        cursor.scope.as_deref(),
+                        start,
+                        Cursor::decode(start).as_ref(),
+                        &view.id,
+                    ),
                     &mut pins.from,
                 );
             }
@@ -371,7 +382,11 @@ impl Watches {
                 self.closed(&seam, &mut pins.bounds);
             }
         }
-        if let Some((seam, _)) = view.half.as_ref().filter(|(_, end)| withheld(end)) {
+        if let Some((seam, _)) = view
+            .half
+            .as_ref()
+            .filter(|_| withheld(view.end.as_deref().map(|(_, end)| end)))
+        {
             self.closed(seam, &mut pins.bounds);
         }
         Some(pins)

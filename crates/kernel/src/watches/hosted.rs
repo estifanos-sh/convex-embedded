@@ -224,17 +224,20 @@ impl View {
         let (cursor, seam) = match (cursors.len(), ends.len()) {
             (0 | 1, 0 | 1) => {
                 let cursor = cursors.pop();
-                let seam = cursor
-                    .as_ref()
-                    .map(|((_, cursor), text)| seam(cursor.scope.as_deref(), text, &id));
+                let seam = cursor.as_ref().map(|((_, cursor), text)| {
+                    seam(cursor.scope.as_deref(), text, Some(cursor), &id)
+                });
                 (Ok(cursor.map(|(cursor, _)| Box::new(cursor))), seam)
             }
             _ => (Err(()), None),
         };
         let end = ends.pop();
-        let half = end
-            .as_ref()
-            .map(|((_, end), text)| (self::seam(end.scope.as_deref(), text, &id), text.clone()));
+        let half = end.as_ref().map(|((_, end), text)| {
+            (
+                self::seam(end.scope.as_deref(), text, Some(end), &id),
+                text.clone(),
+            )
+        });
         Self {
             hosted,
             cursor,
@@ -398,14 +401,14 @@ struct Seam {
 }
 
 /// docs/spec/sync/pages.yaml, Stand
-fn withheld(end: &str) -> bool {
-    Cursor::decode(end).is_some_and(|end| !end.past.is_empty())
+fn withheld(end: Option<&Cursor>) -> bool {
+    end.is_some_and(|end| !end.past.is_empty())
 }
 
 /// docs/spec/queries/pagination.yaml, Provisional
 /// docs/spec/runtime/dispatch.yaml, Copied
-fn seam(scope: Option<&str>, text: &str, id: &str) -> String {
-    if let Some(decoded) = Cursor::decode(text) {
+fn seam(scope: Option<&str>, text: &str, decoded: Option<&Cursor>, id: &str) -> String {
+    if let Some(decoded) = decoded {
         if let (None, Some(sealed)) = (&decoded.pin, &decoded.sealed) {
             return cursor::pin(&format!("sealed\0{sealed}"));
         }
@@ -419,16 +422,20 @@ fn seam(scope: Option<&str>, text: &str, id: &str) -> String {
 
 fn provisional(read: &str, id: &str) -> String {
     let scope = read.split_once('\0').map_or(read, |(scope, _)| scope);
-    seam(Some(scope), &Answer::provisional(scope, read), id)
+    let text = Answer::provisional(scope, read);
+    cursor::pin(&format!("{scope}\0{text}\0{id}"))
 }
 
-fn at(read: &str, end: &str, id: &str) -> String {
+fn at(read: &str, end: &str, decoded: Option<&Cursor>, id: &str) -> String {
     let scope = read.split_once('\0').map_or(read, |(scope, _)| scope);
-    seam(Some(scope), end, id)
+    seam(Some(scope), end, decoded, id)
 }
 
 fn following(read: &str, end: &str, id: &str) -> [String; 2] {
-    [at(read, end, id), provisional(read, id)]
+    [
+        at(read, end, Cursor::decode(end).as_ref(), id),
+        provisional(read, id),
+    ]
 }
 
 /// docs/spec/runtime/dispatch.yaml, Formed

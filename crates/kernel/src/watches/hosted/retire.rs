@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use super::super::Watches;
 use super::super::scope::Watch;
 use crate::handlers::Ends;
+use crate::handlers::cursor::Cursor;
 use crate::outbox::Outbox;
 use value::Domain;
 
@@ -72,7 +73,7 @@ impl Watches {
             Some(_) => self
                 .hosts
                 .pinned(view.seam.as_ref())
-                .is_some_and(|start| withheld(start)),
+                .is_some_and(|start| withheld(Cursor::decode(start).as_ref())),
             None => view
                 .cursor
                 .as_ref()
@@ -87,9 +88,10 @@ impl Watches {
             return;
         };
         let (start, half) = (view.seam.clone(), view.half.clone());
-        if let Some((seam, end)) = &half {
+        let is_withheld = withheld(view.end.as_deref().map(|(_, end)| end));
+        if let Some((seam, _)) = &half {
             let seam = self.hosts.seams.entry(seam.clone()).or_default();
-            seam.before.insert(watch, withheld(end));
+            seam.before.insert(watch, is_withheld);
         }
         if let Some(seam) = start {
             self.hosts
