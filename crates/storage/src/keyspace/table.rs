@@ -97,6 +97,7 @@ pub(crate) enum Table {
     Sourced = 134,
     Restores = 135,
     RoomSwitched = 136,
+    RemoteHeldUnprinted = 137,
 }
 
 impl Table {
@@ -109,7 +110,7 @@ impl Table {
         Self::FileHolds,
     ];
 
-    pub(crate) const GENERATION: [Self; 64] = [
+    pub(crate) const GENERATION: [Self; 65] = [
         Self::Meta,
         Self::Mutations,
         Self::Revs,
@@ -136,6 +137,7 @@ impl Table {
         Self::RemoteHeldPages,
         Self::RemoteHeldPrints,
         Self::RemoteHeldPrintsByRow,
+        Self::RemoteHeldUnprinted,
         Self::Sourced,
         Self::ResultsByMember,
         Self::RemoteSettled,

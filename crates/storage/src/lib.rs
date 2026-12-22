@@ -219,6 +219,11 @@ pub fn touched(
         .filter(|(_, counts)| *counts != [0, 0])
         .collect())
 }
+/// docs/spec/storage/lsm.yaml, Counted
+#[cfg(feature = "counters")]
+pub fn label(key: &[u8]) -> Result<String, StorageError> {
+    keyspace::table::label(key)
+}
 #[cfg(feature = "counters")]
 pub fn operated(
     work: &mut dyn FnMut() -> Result<(), StorageError>,
@@ -233,6 +238,7 @@ pub fn operated(
             lsm::counted::Touch::Read => 0,
             lsm::counted::Touch::Write => 1,
             lsm::counted::Touch::Scan => 2,
+            lsm::counted::Touch::Visited => continue,
         };
         let label = keyspace::table::label(&key).unwrap_or_else(|_| "unbounded".to_owned());
         out.entry(label).or_default()[slot] += 1;

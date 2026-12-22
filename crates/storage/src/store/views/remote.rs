@@ -181,6 +181,16 @@ impl HeldPage<'_> {
         })
     }
 
+    /// docs/spec/storage/layout.md, Memberships
+    #[cfg(feature = "counters")]
+    pub fn members(&self, subscription: &str) -> Result<Vec<RemoteMember>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver
+                .keys(&mut |keys| keys.memberships(&identity, subscription))
+        })
+    }
+
     pub fn ordinal(&self, subscription: &str) -> Result<Option<u64>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
@@ -470,7 +480,12 @@ impl Txn<'_> {
                     Membership::Whole(_) => None,
                 };
                 self.driver.keys(&mut |keys| {
-                    keys.held_page_land(&identity, &held.record, &held.receipt.page_id, over)
+                    keys.held_page_land(
+                        &identity,
+                        &held.record,
+                        &held.receipt.page_id,
+                        (over, held.page.kept),
+                    )
                 })?;
                 written.push(result);
             }

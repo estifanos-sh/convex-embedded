@@ -1,7 +1,6 @@
 use super::super::{
     AuthoritativeApplyResult, FxHashSet, RemoteMember, ResultEntry, StorageError, Txn,
 };
-use crate::keyspace::table::Table;
 use crate::types::{Membership, PageRow};
 
 use super::{Membered, ResultDisclosure};
@@ -26,10 +25,10 @@ impl Txn<'_> {
         let mut held = Vec::new();
         match members {
             None => {}
-            Some((Membership::Changed { members, .. }, carried)) => {
+            Some((Membership::Changed { over, members }, carried)) => {
                 held.extend(carried);
                 (entered, exited) =
-                    self.membership_changed(&identity, subscription, carried, members)?;
+                    self.membership_changed(&identity, subscription, carried, (over, members))?;
             }
             Some((Membership::Whole(members), carried)) => {
                 let incoming = members.iter().collect::<FxHashSet<_>>();
@@ -43,9 +42,10 @@ impl Txn<'_> {
                         .iter()
                         .filter(|holding| incoming.contains(&holding.member)),
                 );
-                let stored = self
-                    .driver
-                    .keys(&mut |keys| keys.memberships(&identity, subscription))?;
+                let stored = self.driver.keys(&mut |keys| {
+                    keys.held_unprinted_drop(&identity, subscription)?;
+                    keys.memberships(&identity, subscription)
+                })?;
                 {
                     let held = stored.iter().collect::<FxHashSet<_>>();
                     entered.extend(
@@ -116,42 +116,47 @@ impl Txn<'_> {
         })
     }
 
+    /// docs/spec/sync/pages.yaml, Unchanged, Rewritten
     pub(super) fn membership_changed(
         &self,
         identity: &str,
         subscription: &str,
         carried: &[PageRow],
-        members: &[crate::types::RemotePrint],
+        (over, members): (&[crate::types::RemotePrint], &[crate::types::RemotePrint]),
     ) -> Result<(Vec<RemoteMember>, Vec<RemoteMember>), StorageError> {
         let (mut entered, mut exited) = (Vec::new(), Vec::new());
         self.driver.keys(&mut |keys| {
-            let Some(page) = keys.membership_page(identity, subscription)? else {
+            if keys.membership_page(identity, subscription)?.is_none() {
                 entered.extend(carried.iter().map(|holding| holding.member.clone()));
                 return Ok(());
-            };
-            for holding in carried {
-                let member = &holding.member;
-                if !keys.membership_holds(
-                    identity,
-                    page,
-                    &member.table,
-                    &member.server_document_id,
-                )? {
-                    entered.push(member.clone());
-                }
             }
-            // docs/spec/sync/pages.yaml, Unchanged
-            let removed = keys.members_left(identity, page, Table::Memberships, members)?;
-            for member in &removed {
-                if keys.membership_holds(
-                    identity,
-                    page,
-                    &member.table,
-                    &member.server_document_id,
-                )? {
-                    exited.push(member.clone());
-                }
+            let unprinted = keys.held_unprinted(identity, subscription)?;
+            keys.held_unprinted_drop(identity, subscription)?;
+            let mut held = over
+                .iter()
+                .map(|print| (&*print.table, &*print.id))
+                .collect::<FxHashSet<_>>();
+            held.extend(
+                unprinted
+                    .iter()
+                    .map(|row| (row.table.as_str(), row.server_document_id.as_str())),
+            );
+            entered.extend(
+                carried
+                    .iter()
+                    .map(|holding| &holding.member)
+                    .filter(|member| {
+                        !held.contains(&(member.table.as_str(), member.server_document_id.as_str()))
+                    })
+                    .cloned(),
+            );
+            for print in members {
+                held.remove(&(&*print.table, &*print.id));
             }
+            exited.extend(held.into_iter().map(|(table, id)| RemoteMember {
+                table: table.to_owned(),
+                server_document_id: id.to_owned(),
+            }));
             Ok(())
         })?;
         Ok((entered, exited))

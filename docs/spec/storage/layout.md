@@ -698,8 +698,14 @@ The remote replication state, per identity:
   packed, → the table and id of each row a held page holds (docs/spec/sync/pages.yaml,
   Fingerprint), so a change writes only the rows whose fingerprint it changes;
 - held prints by row: `[RemoteHeldPrintsByRow][identity][table][hosted id][subscription]` → the
-  fingerprint, one key for each held print and written and deleted with it, so a rewritten row
+  fingerprint, one key for each held print and written and deleted with it, a replaced print's
+  deleted before its replacement's is put, as both are one key, so a rewritten row
   finds the pages naming it and drops their prints of it (docs/spec/sync/pages.yaml, Rewritten);
+- held unprinted: `[RemoteHeldUnprinted][identity][subscription][table][hosted id]` → nothing:
+  a row a page's membership holds whose print a rewrite dropped or a kept write
+  (docs/spec/queries/watches.yaml, `StoreRefused`) let go, written as the print drops and
+  deleted when the page's next answer lists it or lets it go, so the page's membership is its
+  prints and these rows (docs/spec/sync/pages.yaml, Unchanged);
 - settled rows: `[RemoteSettled][identity][at][table][hosted id]` → nothing: a row an applied
   settlement wrote at the deployment's `at` (microseconds), until a held query lists it or
   every held page has answered at or after `at` without it;

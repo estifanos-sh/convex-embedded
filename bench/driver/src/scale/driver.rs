@@ -1728,7 +1728,7 @@ fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
 /// The store keys the turn touches that takes up a watched page of `n` rows answered again
 /// whole, as a held read's open answers every rerun (docs/spec/sync/pages.yaml, Watch): every row
 /// in its changes and its result, one row's title changed (docs/spec/sync/pages.yaml, Unchanged).
-fn rewhole(dir: &Path, n: usize) -> Result<u64, String> {
+fn rewhole(dir: &Path, n: usize) -> Result<(u64, u64), String> {
     let mut deployment = watching(dir, &format!("whole-{n}"), 1, None)?;
     let (query, id) = deployment
         .watching
@@ -1746,14 +1746,372 @@ fn rewhole(dir: &Path, n: usize) -> Result<u64, String> {
     deployment.transition(query_set, &[(query, again)]);
     deployment.drain()?;
     let touched = lsm::counted::TOUCHED.take();
-    let count = |touch| touched.iter().filter(|(at, _)| *at == touch).count();
+    let count = |touch| touched.iter().filter(|(at, _)| *at == touch).count() as u64;
+    let mut visited = std::collections::BTreeMap::<String, u64>::new();
+    for (_, key) in touched
+        .iter()
+        .filter(|(at, _)| *at == lsm::counted::Touch::Visited)
+    {
+        *visited
+            .entry(storage::label(key).unwrap_or_else(|_| "unbounded".to_owned()))
+            .or_default() += 1;
+    }
     println!(
-        "answer: a whole page of {n} rows, one changed: {} keys read, {} written, {} scans",
+        "answer: a whole page of {n} rows, one changed: {} keys read, {} written, {} scans, \
+         entries visited {}",
         count(lsm::counted::Touch::Read),
         count(lsm::counted::Touch::Write),
-        count(lsm::counted::Touch::Scan)
+        count(lsm::counted::Touch::Scan),
+        visited
+            .iter()
+            .map(|(table, count)| format!("{table} {count}"))
+            .collect::<Vec<_>>()
+            .join(", "),
     );
-    Ok(touched.len() as u64)
+    let visits = count(lsm::counted::Touch::Visited);
+    Ok((touched.len() as u64 - visits, visits))
+}
+
+/// A row leaves a page's membership when the page's answer removes it after another page's answer
+/// rewrote the row and so dropped this page's print of it (docs/spec/sync/pages.yaml, Rewritten,
+/// Unchanged): the row removed, and the rows the page holds afterwards.
+fn unprinted(dir: &Path) -> Result<(String, Vec<String>), String> {
+    let failed = |error: storage::StorageError| error.to_string();
+    let rows = |deployment: &Deployment, subscription: &str| -> Result<Vec<String>, String> {
+        let mut rows = deployment
+            .store
+            .remote()
+            .held()
+            .members(subscription)
+            .map_err(failed)?
+            .into_iter()
+            .map(|member| member.server_document_id)
+            .collect::<Vec<_>>();
+        rows.sort();
+        Ok(rows)
+    };
+    let mut deployment = watching(dir, "unprinted", 2, None)?;
+    let pages = deployment.watching.clone();
+    let [(first, first_id), (second, second_id)] = pages.as_slice() else {
+        return Err("two pages are not watched".to_owned());
+    };
+    let mut subscription = None;
+    for page in deployment.store.remote().held().list().map_err(failed)? {
+        if rows(&deployment, &page.subscription)? == ["r0"] {
+            subscription = Some(page.subscription);
+        }
+    }
+    let subscription = subscription.ok_or("no page holds r0 alone")?;
+    let query_set = deployment.version.0;
+    deployment.transition(
+        query_set,
+        &[(*first, watch_answer(first_id, 2, 2, "g", true))],
+    );
+    deployment.drain()?;
+    let query = deployment.watch(second_id).unwrap_or(*second);
+    deployment.transition(
+        query_set,
+        &[(query, watch_answer(second_id, 1, 1, "h", true))],
+    );
+    deployment.drain()?;
+    let printed = deployment
+        .store
+        .remote()
+        .held()
+        .prints(&subscription)
+        .map_err(failed)?
+        .iter()
+        .map(|print| print.id.to_string())
+        .collect::<Vec<_>>();
+    let gone = rows(&deployment, &subscription)?
+        .into_iter()
+        .find(|row| !printed.contains(row))
+        .ok_or("no other page's rewrite dropped a print of the first page")?;
+    let kept = if gone == "r0" { "r1" } else { "r0" };
+    let left = format!(
+        r#"{{"pageId":"{first_id}","removed":[{{"table":"notes","rowId":"{gone}"}}],"changes":[[]],"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"{kept}"}}],"resultHash":"{:064x}"}}"#,
+        7
+    );
+    let query = deployment
+        .watch(first_id)
+        .ok_or("the first page is not watched again")?;
+    deployment.transition(query_set, &[(query, left)]);
+    deployment.drain()?;
+    let held = rows(&deployment, &subscription)?;
+    println!(
+        "answer: a page that removes {gone}, whose print another page dropped, holds {}",
+        held.join(", ")
+    );
+    Ok((gone, held))
+}
+
+/// The membership rows: a page answered again moves only the members it changes, and a row
+/// another page rewrote, a kept write held or a lower print replaced still leaves when it should
+/// (docs/spec/sync/pages.yaml, Unchanged, Rewritten).
+fn membered(dir: &Path) -> Result<bool, String> {
+    let (small, large) = (rewhole(dir, 100)?, rewhole(dir, 1_000)?);
+    let mut held = super::flat(
+        "L2",
+        "answer: a whole page answered again, one row changed",
+        "store keys touched",
+        100,
+        small.0,
+        large.0,
+    );
+    held &= super::flat(
+        "L2",
+        "answer: a whole page answered again, one row changed: its scans",
+        "entries scanned",
+        100,
+        small.1,
+        large.1,
+    );
+    let (gone, kept) = unprinted(dir)?;
+    held &= report(
+        "answer: a row another page rewrote leaves a page that removes it",
+        "rows held",
+        2,
+        as_i64(kept.len()),
+        as_i64(kept.len()),
+        "one, not the removed row",
+        kept.len() == 1 && !kept.contains(&gone),
+    );
+    let unlisted = refused_kept(dir)?;
+    held &= report(
+        "answer: a row a kept write held leaves the page's next answer that omits it",
+        "rows held past the answer",
+        1,
+        as_i64(unlisted.len()),
+        as_i64(unlisted.len()),
+        "0",
+        unlisted.is_empty(),
+    );
+    let reprinted = reprinted(dir)?;
+    held &= report(
+        "answer: a row reprinted lower loses its print when another page rewrites it",
+        "prints kept",
+        1,
+        as_i64(reprinted),
+        as_i64(reprinted),
+        "0",
+        reprinted == 0,
+    );
+    Ok(held)
+}
+
+/// The receipts [`held_land`] gives its writes, one each.
+static RECEIPTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// One held write of page `subscription`, as the driver lands an answer: `members` its membership,
+/// `rows` the rows it carries, each with its plain hash, and `prints` the record's prints.
+fn held_land(
+    store: &EmbeddedStore,
+    subscription: &str,
+    (members, kept): (storage::Membership, bool),
+    rows: &[(&str, char)],
+    prints: &[([u8; 8], &str)],
+) -> Result<(), String> {
+    let print = |(print, id): &([u8; 8], &str)| storage::RemotePrint {
+        print: *print,
+        table: "notes".into(),
+        id: (*id).into(),
+    };
+    let member = |id: &str| storage::RemoteMember {
+        table: "notes".to_owned(),
+        server_document_id: id.to_owned(),
+    };
+    let page = storage::RemotePageWrite {
+        subscription: subscription.to_owned(),
+        members,
+        projections: rows
+            .iter()
+            .map(|(id, hash)| {
+                let mut row = Object::new();
+                row.insert("_creationTime", Value::Float64(1.0));
+                storage::AuthoritativeRow {
+                    table: "notes".to_owned(),
+                    local_document_id: None,
+                    server_document_id: (*id).to_owned(),
+                    plain_hash: hash.to_string().repeat(64),
+                    row: Some(value::Shared::from(&Value::Object(row))),
+                    logical_clock: Some(1),
+                    received_time: 1,
+                }
+            })
+            .collect(),
+        holdings: rows
+            .iter()
+            .map(|(id, _)| storage::PageRow {
+                member: member(id),
+                files: Vec::new(),
+                grants: Vec::new(),
+            })
+            .collect(),
+        files: Vec::new(),
+        received_time: 1,
+        results: Vec::new(),
+        kept,
+        stands: false,
+        observed: None,
+        read_at: None,
+        tails: Vec::new(),
+        landed: Vec::new(),
+    };
+    let record = storage::RemoteHeldPage {
+        subscription: subscription.to_owned(),
+        scope: "scope".to_owned(),
+        function: "notes:list".to_owned(),
+        args: Value::Null,
+        position: String::new(),
+        answered: true,
+        cursor: None,
+        last: None,
+        result_key: String::new(),
+        prints: prints.iter().map(print).collect(),
+        part: None,
+        owed: false,
+        seam: None,
+    };
+    let write = storage::RemoteHeldWrite {
+        page,
+        receipt: storage::RemotePageReceipt {
+            page_id: format!(
+                "{:064x}",
+                RECEIPTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ),
+        },
+        record,
+    };
+    match store
+        .remote()
+        .held()
+        .write(&[std::slice::from_ref(&write)])
+        .map_err(|error| error.to_string())?
+        .as_slice()
+    {
+        [storage::HeldWritten::Landed(_)] => Ok(()),
+        _ => Err(format!("the held write of {subscription} did not land")),
+    }
+}
+
+/// The rows a page holds after a refused write kept it (docs/spec/queries/watches.yaml,
+/// `StoreRefused`), its prints let go, and its next answer then omits a row it held before
+/// (docs/spec/sync/pages.yaml, Unchanged).
+fn refused_kept(dir: &Path) -> Result<Vec<String>, String> {
+    let (store, _) = store(dir, "refused-kept")?;
+    queued(&store, &schema(), (0, 0, 0))?;
+    let (one, two) = (super::store::convex_id(1), super::store::convex_id(2));
+    let changed = |over: &[([u8; 8], &str)], members: &[([u8; 8], &str)]| {
+        let spell = |prints: &[([u8; 8], &str)]| -> Arc<[storage::RemotePrint]> {
+            prints
+                .iter()
+                .map(|(print, id)| storage::RemotePrint {
+                    print: *print,
+                    table: "notes".into(),
+                    id: (*id).into(),
+                })
+                .collect()
+        };
+        storage::Membership::Changed {
+            over: spell(over),
+            members: spell(members),
+        }
+    };
+    let whole = |ids: &[&str]| {
+        storage::Membership::Whole(
+            ids.iter()
+                .map(|id| storage::RemoteMember {
+                    table: "notes".to_owned(),
+                    server_document_id: (*id).to_owned(),
+                })
+                .collect(),
+        )
+    };
+    let prints = [([1; 8], one.as_str()), ([2; 8], two.as_str())];
+    held_land(
+        &store,
+        "s",
+        (whole(&[&one, &two]), false),
+        &[(&one, '1'), (&two, '1')],
+        &prints,
+    )?;
+    held_land(&store, "s", (whole(&[]), true), &[], &[])?;
+    held_land(
+        &store,
+        "s",
+        (changed(&[], &prints[..1]), false),
+        &[],
+        &prints[..1],
+    )?;
+    let mut held = store
+        .remote()
+        .held()
+        .members("s")
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|member| member.server_document_id)
+        .collect::<Vec<_>>();
+    held.sort();
+    println!(
+        "answer: after a kept write, an answer omitting {two} leaves {} held",
+        held.join(", ")
+    );
+    Ok(held.into_iter().filter(|id| *id != one).collect())
+}
+
+/// The prints page `a` keeps of a row after its print was replaced by one that sorts lower and
+/// another page's answer then rewrote the row (docs/spec/sync/pages.yaml, Rewritten).
+fn reprinted(dir: &Path) -> Result<usize, String> {
+    let (store, _) = store(dir, "reprinted")?;
+    queued(&store, &schema(), (0, 0, 0))?;
+    let one = super::store::convex_id(1);
+    let whole = storage::Membership::Whole(vec![storage::RemoteMember {
+        table: "notes".to_owned(),
+        server_document_id: one.clone(),
+    }]);
+    let (high, low) = ([0x80; 8], [0x10; 8]);
+    held_land(
+        &store,
+        "a",
+        (whole.clone(), false),
+        &[(&one, '1')],
+        &[(high, &one)],
+    )?;
+    let spell = |print: [u8; 8]| -> Arc<[storage::RemotePrint]> {
+        Arc::from([storage::RemotePrint {
+            print,
+            table: "notes".into(),
+            id: one.as_str().into(),
+        }])
+    };
+    held_land(
+        &store,
+        "a",
+        (
+            storage::Membership::Changed {
+                over: spell(high),
+                members: spell(low),
+            },
+            false,
+        ),
+        &[(&one, '2')],
+        &[(low, &one)],
+    )?;
+    held_land(
+        &store,
+        "b",
+        (whole, false),
+        &[(&one, '3')],
+        &[([0x40; 8], &one)],
+    )?;
+    let kept = store
+        .remote()
+        .held()
+        .prints("a")
+        .map_err(|error| error.to_string())?
+        .len();
+    println!("answer: a row reprinted lower, then rewritten by another page, keeps {kept} prints");
+    Ok(kept)
 }
 
 /// docs/spec/fields/log.yaml, Unlanded
@@ -3296,14 +3654,7 @@ fn watched(dir: &Path) -> Result<bool, String> {
         small.written,
         large.written,
     );
-    held &= super::flat(
-        "L2",
-        "answer: a whole page answered again, one row changed",
-        "store keys touched",
-        100,
-        rewhole(dir, 100)?,
-        rewhole(dir, 1_000)?,
-    );
+    held &= membered(dir)?;
     let limit = value::Limits::ARRAY_ITEMS;
     let opened = capped(dir, limit + 8)?;
     held &= report(

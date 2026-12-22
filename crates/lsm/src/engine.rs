@@ -1022,6 +1022,13 @@ impl Transaction {
                 Bound::Unbounded => &[],
             },
         );
+        #[cfg(feature = "counters")]
+        let counted = &mut |key: &[u8], value: &[u8]| {
+            crate::counted::TOUCHED.touch(crate::counted::Touch::Visited, key);
+            visit(key, value)
+        };
+        #[cfg(feature = "counters")]
+        let visit: &mut Visit<'_> = counted;
         let version = self.version()?;
         let mut scratch = self.scratch.take().unwrap_or_default();
         let walk = version.visit_over(

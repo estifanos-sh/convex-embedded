@@ -131,19 +131,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    pub(crate) fn membership_holds(
-        &self,
-        identity: &str,
-        page: u64,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<bool, StorageError> {
-        let key = self
-            .membership_row(identity, page, table, server_document_id)?
-            .into_bytes();
-        self.read_with(&key, &mut |_| {})
-    }
-
     /// docs/spec/storage/layout.md, Parts
     pub(crate) fn memberships_hold(
         &self,
@@ -163,52 +150,6 @@ impl Keys<'_> {
                 self.read_with(&key, &mut |_| {})
             })
             .collect()
-    }
-
-    /// docs/spec/sync/pages.yaml, Unchanged
-    pub(crate) fn members_left(
-        &self,
-        identity: &str,
-        page: u64,
-        table: Table,
-        members: &[crate::types::RemotePrint],
-    ) -> Result<Vec<RemoteMember>, StorageError> {
-        let mut bytes = Vec::new();
-        let mut spans = Vec::with_capacity(members.len());
-        let mut key = Key::default();
-        for member in members {
-            key.truncate(0);
-            key = self
-                .table_named(std::mem::take(&mut key), &member.table)?
-                .packed(&member.id);
-            let start = bytes.len();
-            bytes.extend_from_slice(key.as_bytes());
-            spans.push(start..bytes.len());
-        }
-        spans.sort_unstable_by(|span, other| bytes[span.clone()].cmp(&bytes[other.clone()]));
-        let prefix = self.scoped(table, identity)?.ordinal(page);
-        let keys = self;
-        let mut left = Vec::new();
-        self.range(
-            prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, _| {
-                let rest = fields.rest();
-                if spans
-                    .binary_search_by(|span| bytes[span.clone()].cmp(rest))
-                    .is_err()
-                {
-                    left.push(RemoteMember {
-                        table: keys.table_of(&mut fields)?,
-                        server_document_id: fields.packed()?,
-                    });
-                }
-                Ok(true)
-            },
-        )?;
-        Ok(left)
     }
 
     pub(crate) fn memberships(

@@ -398,6 +398,7 @@ pub enum Touch {
     Read,
     Write,
     Scan,
+    Visited,
 }
 
 /// docs/spec/storage/lsm.yaml, Clock

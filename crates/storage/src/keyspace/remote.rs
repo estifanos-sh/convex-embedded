@@ -10,7 +10,7 @@ use super::marks::Mark;
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
-use crate::types::{Attempt, RemoteHeldPage, RemotePageAttempt, RemotePrint};
+use crate::types::{Attempt, RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePrint};
 
 /// docs/spec/sync/push.yaml, Queued
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -543,6 +543,59 @@ impl Keys<'_> {
             .packed(subscription))
     }
 
+    /// docs/spec/sync/pages.yaml, Rewritten
+    fn unprinted_key(
+        &self,
+        identity: &str,
+        subscription: &str,
+        (table, id): (&str, &str),
+    ) -> Result<Key, StorageError> {
+        let key = self
+            .scoped(Table::RemoteHeldUnprinted, identity)?
+            .packed(subscription);
+        Ok(self.table_named(key, table)?.packed(id))
+    }
+
+    /// docs/spec/sync/pages.yaml, Rewritten
+    pub(crate) fn held_unprinted(
+        &self,
+        identity: &str,
+        subscription: &str,
+    ) -> Result<Vec<RemoteMember>, StorageError> {
+        let prefix = self
+            .scoped(Table::RemoteHeldUnprinted, identity)?
+            .packed(subscription);
+        let mut rows = Vec::new();
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                rows.push(RemoteMember {
+                    table: self.table_of(&mut fields)?,
+                    server_document_id: fields.packed()?,
+                });
+                Ok(true)
+            },
+        )?;
+        Ok(rows)
+    }
+
+    /// docs/spec/sync/pages.yaml, Rewritten
+    pub(crate) fn held_unprinted_drop(
+        &mut self,
+        identity: &str,
+        subscription: &str,
+    ) -> Result<(), StorageError> {
+        let prefix = self
+            .scoped(Table::RemoteHeldUnprinted, identity)?
+            .packed(subscription);
+        let end = prefix.end();
+        self.delete_range(prefix.into_bytes(), end);
+        Ok(())
+    }
+
     fn page_record(
         &self,
         identity: &str,
@@ -708,7 +761,7 @@ impl Keys<'_> {
         identity: &str,
         page: &RemoteHeldPage,
         page_id: &str,
-        over: Option<&[RemotePrint]>,
+        (over, kept): (Option<&[RemotePrint]>, bool),
     ) -> Result<(), StorageError> {
         let sorted = |prints: &[RemotePrint]| {
             prints.is_sorted_by(|before, after| before.print < after.print)
@@ -732,7 +785,7 @@ impl Keys<'_> {
             held = self.held_prints(identity, &page.subscription)?;
             &held
         };
-        self.held_prints_write(identity, &page.subscription, before, &page.prints)?;
+        self.held_prints_write(identity, &page.subscription, (before, &page.prints), kept)?;
         self.done(self.prints_key(identity, &page.subscription)?.into());
         Ok(())
     }
@@ -773,6 +826,8 @@ impl Keys<'_> {
             key.extend_from_slice(&print);
             self.delete(key);
             self.delete(row.clone().packed(&subscription).into_bytes());
+            let unprinted = self.unprinted_key(identity, &subscription, (table, id))?;
+            self.write(unprinted.into_bytes(), Vec::new());
             dropped.push((subscription, print));
         }
         Ok(())
@@ -787,12 +842,13 @@ impl Keys<'_> {
     }
 
     /// docs/spec/sync/pages.yaml, Unchanged, Rewritten
+    /// docs/spec/sync/pages.yaml, Rewritten; docs/spec/queries/watches.yaml, `StoreRefused`
     fn held_prints_write(
         &mut self,
         identity: &str,
         subscription: &str,
-        before: &[RemotePrint],
-        after: &[RemotePrint],
+        (before, after): (&[RemotePrint], &[RemotePrint]),
+        kept: bool,
     ) -> Result<(), StorageError> {
         let prefix = self.prints_key(identity, subscription)?.into_bytes();
         let key = |print: &[u8; 8]| {
@@ -801,25 +857,25 @@ impl Keys<'_> {
             key.extend_from_slice(print);
             key
         };
-        let mut after = after.iter().peekable();
-        let put = |keys: &mut Self, print: &RemotePrint| -> Result<(), StorageError> {
-            keys.write(key(&print.print), Self::held_print(&print.table, &print.id));
-            let row = keys.print_row_key(identity, &print.table, &print.id)?;
-            keys.write(row.packed(subscription).into_bytes(), print.print.to_vec());
-            Ok(())
+        let held = |prints: &[RemotePrint], print: &RemotePrint| {
+            prints
+                .binary_search_by(|held| held.print.cmp(&print.print))
+                .is_ok()
         };
-        for held in before {
-            while let Some(print) = after.next_if(|print| print.print < held.print) {
-                put(self, print)?;
-            }
-            if after.next_if(|print| print.print == held.print).is_none() {
-                self.delete(key(&held.print));
-                let row = self.print_row_key(identity, &held.table, &held.id)?;
-                self.delete(row.packed(subscription).into_bytes());
+        for print in before.iter().filter(|print| !held(after, print)) {
+            self.delete(key(&print.print));
+            let row = self.print_row_key(identity, &print.table, &print.id)?;
+            self.delete(row.packed(subscription).into_bytes());
+            if kept {
+                let unprinted =
+                    self.unprinted_key(identity, subscription, (&print.table, &print.id))?;
+                self.write(unprinted.into_bytes(), Vec::new());
             }
         }
-        for print in after {
-            put(self, print)?;
+        for print in after.iter().filter(|print| !held(before, print)) {
+            self.write(key(&print.print), Self::held_print(&print.table, &print.id));
+            let row = self.print_row_key(identity, &print.table, &print.id)?;
+            self.write(row.packed(subscription).into_bytes(), print.print.to_vec());
         }
         Ok(())
     }
@@ -880,6 +936,7 @@ impl Keys<'_> {
     }
 
     fn prints_delete(&mut self, identity: &str, subscription: &str) -> Result<(), StorageError> {
+        self.held_unprinted_drop(identity, subscription)?;
         let held = self.held_prints(identity, subscription)?;
         if held.is_empty() {
             return Ok(());

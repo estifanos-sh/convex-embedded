@@ -342,11 +342,13 @@ Unchanged:
     fingerprint (a capability, fields/disclosure.yaml, Capability; room units landed at the read,
     sync/peers.yaml, Ranked); the store lets go of the members its page's membership holds that
     the answer no longer lists, for the membership is the page's truth and its fingerprints only
-    say which unchanged rows are skipped; and it skips a part whose stored digest matches the
+    say which unchanged rows are skipped, finding them as the page's previous prints and the rows
+    a rewrite unprinted (Rewritten) that the answer does not list, so an answer costs the members
+    it moves and never a walk of the membership; and it skips a part whose stored digest matches the
     answer's and whose rows' held state the write leaves as it was, so it neither replaces nor
     releases a row, a row's held state being its stored part's unless the write's membership moves
     it. So a watch whose one row changed reads and writes that row, whatever its page holds.
-  from: [Watch, principles.Cost]
+  from: [Watch, Rewritten, principles.Cost]
 
 Untaken:
   rule: >-
