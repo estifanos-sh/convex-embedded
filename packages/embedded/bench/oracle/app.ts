@@ -379,6 +379,8 @@ const NAMES = [
   "planted",
   "unmemoed",
   "replanted",
+  "recaught",
+  "refailed",
   "outer",
   "inner",
   "fit",
@@ -465,6 +467,20 @@ const QUERIES: ReadonlySet<string> = new Set([
 ]);
 const memoed = makeFunctionReference<"mutation", { tallies: string[] }, null>("notes:memoed");
 const unmemoed = makeFunctionReference<"mutation", { tallies: string[] }, null>("notes:unmemoed");
+/** docs/spec/fields/sealed.yaml, Rooted: a replace of `tally` with a plain memo in a room that
+ * names no row, which the deployment refuses, caught; one it took throws `replaced`. */
+const unroomed = async (ctx: { db: object }, tally: string): Promise<void> => {
+  const replace: unknown = Reflect.get(ctx.db, "replace");
+  if (typeof replace !== "function") throw new ConvexError({ code: "unreplaceable" });
+  const taken = await Promise.resolve(
+    Reflect.apply(replace, ctx.db, ["tallies", tally, { room: "unroomed", memo: "plain", n: 0 }]),
+  ).then(
+    () => true,
+    () => false,
+  );
+  if (taken) throw new ConvexError({ code: "replaced" });
+};
+const refailed = makeFunctionReference<"mutation", { tally: string }, null>("notes:refailed");
 const droppedRef = makeFunctionReference<"mutation", { id: string }, null>("notes:dropped");
 const adoptedRef = makeFunctionReference<"mutation", { parent: string; key: string }, null>(
   "notes:adopted",
@@ -2719,6 +2735,25 @@ const notes = {
       for (const id of tallies)
         await ctx.db.patch("tallies", id, { memo: await ctx.open([], () => "plain") });
       await ctx.runMutation(unmemoed, { tallies });
+      return null;
+    },
+  }),
+  /** docs/spec/fields/sealed.yaml, Rooted: a replace of `tally` its schema refuses, caught. */
+  refailed: replicated.mutation({
+    args: { tally: v.id("tallies") },
+    handler: async (ctx, { tally }) => {
+      await unroomed(ctx, tally);
+      return null;
+    },
+  }),
+  /** docs/spec/fields/sealed.yaml, Rooted: a plain memo on `tally`, then `refailed` run nested
+   * where `nested`, else in this run, so a check the failed replace never wrote still stands. */
+  recaught: replicated.mutation({
+    args: { tally: v.id("tallies"), nested: v.boolean() },
+    handler: async (ctx, { tally, nested }) => {
+      await ctx.db.patch("tallies", tally, { memo: await ctx.open([], () => "plain") });
+      if (nested) await ctx.runMutation(refailed, { tally });
+      else await unroomed(ctx, tally);
       return null;
     },
   }),
