@@ -357,7 +357,7 @@ impl Paged {
             let entry = storage::json::array(entry.get()).ok()?;
             values.push(match entry.first() {
                 None => ColValue::Undefined,
-                Some(value) => ColValue::of(Some(&storage::json::value(value.get()).ok()?)),
+                Some(value) => ColValue::from(Some(storage::json::value(value.get()).ok()?)),
             });
         }
         let position = self.fields.iter().cloned().zip(values).collect();

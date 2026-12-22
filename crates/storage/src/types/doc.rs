@@ -959,3 +959,21 @@ fn unparsed(error: &str) -> StorageError {
 fn unbatched(refusal: value::Refusal) -> StorageError {
     StorageError::undecoded("a batch's document", refusal.to_string())
 }
+
+impl From<Option<Value>> for ColValue {
+    /// docs/spec/storage/layout.md, Tagged
+    fn from(value: Option<Value>) -> Self {
+        match value {
+            None => Self::Undefined,
+            Some(Value::Null) => Self::Null,
+            Some(Value::String(text)) => Self::Text(text),
+            Some(Value::Float64(number)) => Self::Real(number),
+            Some(Value::Int64(number)) => Self::Integer(number),
+            Some(Value::Boolean(flag)) => Self::Bool(flag),
+            Some(Value::CommitTs) => Self::PendingCommitTs,
+            Some(compound @ (Value::Bytes(_) | Value::Array(_) | Value::Object(_))) => {
+                Self::Compound(compound)
+            }
+        }
+    }
+}

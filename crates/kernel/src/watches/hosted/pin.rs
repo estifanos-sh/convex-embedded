@@ -525,7 +525,7 @@ fn copied(ended: &str) -> Option<(String, Vec<storage::ColValue>)> {
             let entry = storage::json::array(entry.get()).ok()?;
             stand.push(match entry.first() {
                 None => storage::ColValue::Undefined,
-                Some(raw) => storage::ColValue::of(Some(&storage::json::value(raw.get()).ok()?)),
+                Some(raw) => storage::ColValue::from(Some(storage::json::value(raw.get()).ok()?)),
             });
         }
     }

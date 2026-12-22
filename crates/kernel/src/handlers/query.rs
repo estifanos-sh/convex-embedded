@@ -101,35 +101,35 @@ pub(crate) fn key_in(row: &[u8], fields: &[String]) -> Result<Vec<ColValue>, val
     let document = value::Entries::new(row)?;
     let mut key = Vec::with_capacity(fields.len());
     for field in fields {
-        let value = match FieldPath::decode(field) {
-            Ok(path) => encoded_at(document.clone(), path.segments())?
+        let value = match FieldPath::spelled(field) {
+            Ok(path) => encoded_at(document.clone(), path)?
                 .map(Value::decode)
                 .transpose()?,
             Err(_) => None,
         };
-        key.push(ColValue::of(value.as_ref()));
+        key.push(ColValue::from(value));
     }
     Ok(key)
 }
 
-fn encoded_at<'a>(
+fn encoded_at<'a, 'p>(
     mut fields: value::Entries<'a>,
-    path: &[String],
+    path: impl Iterator<Item = &'p str>,
 ) -> Result<Option<&'a [u8]>, value::Refusal> {
-    let Some((last, within)) = path.split_last() else {
-        return Ok(None);
-    };
-    for segment in within {
-        match fields.find(|(name, _)| name == segment) {
-            Some((_, value)) if value.first() == Some(&Tag::OBJECT) => {
-                fields = value::Entries::new(value)?;
-            }
-            _ => return Ok(None),
+    let mut path = path.peekable();
+    while let Some(segment) = path.next() {
+        let Some((_, value)) = fields.find(|(name, _)| *name == segment) else {
+            return Ok(None);
+        };
+        if path.peek().is_none() {
+            return Ok(Some(value));
         }
+        if value.first() != Some(&Tag::OBJECT) {
+            return Ok(None);
+        }
+        fields = value::Entries::new(value)?;
     }
-    Ok(fields
-        .find(|(name, _)| name == last)
-        .map(|(_, value)| value))
+    Ok(None)
 }
 
 fn compare_keys(a: &[ColValue], b: &[ColValue], order: Order) -> Ordering {

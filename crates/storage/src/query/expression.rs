@@ -111,19 +111,20 @@ pub struct FieldPath(Vec<String>);
 
 impl FieldPath {
     pub fn decode(path: &str) -> Result<Self, Refused> {
+        Ok(Self(Self::spelled(path)?.map(str::to_owned).collect()))
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Expressed
+    pub fn spelled(path: &str) -> Result<std::str::Split<'_, char>, Refused> {
         let trimmed = path.trim_matches('.');
         if trimmed.is_empty() {
             return Err(refused(format!("Empty path {path}")));
         }
-        trimmed
-            .split('.')
-            .map(|segment| {
-                field_name(segment)?;
-                identifier(segment)?;
-                Ok(segment.to_owned())
-            })
-            .collect::<Result<_, _>>()
-            .map(Self)
+        for segment in trimmed.split('.') {
+            field_name(segment)?;
+            identifier(segment)?;
+        }
+        Ok(trimmed.split('.'))
     }
 
     #[must_use]

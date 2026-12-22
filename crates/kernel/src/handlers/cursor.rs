@@ -203,7 +203,7 @@ impl Cursor {
         };
         let col = |raw: Option<&storage::json::Raw>| match raw {
             None => Some(ColValue::Undefined),
-            Some(raw) => Some(ColValue::of(Some(&storage::json::value(raw.get()).ok()?))),
+            Some(raw) => Some(ColValue::from(Some(storage::json::value(raw.get()).ok()?))),
         };
         let scope = match body.scope {
             None => None,
