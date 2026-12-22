@@ -745,6 +745,7 @@ export class Replay {
                 head: `keyless-${at}`,
                 length: 1,
                 generations: 0,
+                removals: 0,
                 status: { kind: "keyless" },
               });
             }
@@ -989,6 +990,7 @@ export class Replay {
                 head: `keyed-${at}`,
                 length: 1,
                 generations: 0,
+                removals: 0,
                 status: { kind: "keyed", key: `keyed-${at}` },
               });
           });
@@ -1411,6 +1413,48 @@ export class Replay {
               "refused",
               `a record seating its caller in keyed ${kept} did not root it: ${keptSeat}`,
             );
+          // docs/spec/fields/sealed.yaml, Rooted
+          const memos = await this.#store.write(async (ctx) => {
+            const ids: string[] = [];
+            for (let at = 0; at < HOSTED; at += 1) {
+              const room = await ctx.app.insert(App.ROOMS, { kind: "shared" });
+              ids.push(await ctx.app.insert(App.TALLIES, { room, n: 0 }));
+              await ctx.db.insert("keyrings", {
+                root: `memo-${at}`,
+                table: App.ROOMS,
+                row: room,
+                head: `memo-${at}`,
+                length: 1,
+                generations: 0,
+                removals: 0,
+                status: { kind: "keyless" },
+              });
+            }
+            return ids;
+          });
+          const pushed = async (c: number, tallies: string[]) => {
+            this.#registry.costs();
+            const answered = await send({ c, n: "memoed", a: { tallies } });
+            const ops = this.#registry.costs();
+            return {
+              answered,
+              rooted: ops.flatMap(({ crossed }) => crossed).filter((name) => name === "rows:rooted")
+                .length,
+              contracts: ops.reduce((sum, op) => sum + (op.tabled.read["contracts"] ?? 0), 0),
+            };
+          };
+          const bare = await pushed(7, []);
+          const memoed = await pushed(8, memos);
+          if (memoed.rooted > 1 || memoed.contracts > bare.contracts)
+            this.#fail(
+              "crossed",
+              `a replay writing plain in ${memos.length} uncarried keyless rooms crossed rows:rooted ${memoed.rooted} times and read the contract ${memoed.contracts} times, its push alone ${bare.contracts}: ${memoed.answered}`,
+            );
+          await this.#store.write(async (ctx) => {
+            for (const doc of this.#store.docs("keyrings"))
+              if (typeof doc.root === "string" && doc.root.startsWith("memo-"))
+                await ctx.db.delete("keyrings", doc._id);
+          });
           const rooted = {
             root: this.#store
               .docs("keyrings")
@@ -1451,6 +1495,7 @@ export class Replay {
                 head: stale,
                 length: 1,
                 generations: 0,
+                removals: 0,
                 status: { kind: "reaped" },
               }),
           );
@@ -1523,9 +1568,16 @@ export class Replay {
               head: "9".repeat(64),
               length: 1,
               generations: 0,
+              removals: 0,
               status: { kind: "keyless" },
             });
-            await ctx.db.insert("entries", { keyring, at: 0, bytes: entry, generations: 0 });
+            await ctx.db.insert("entries", {
+              keyring,
+              at: 0,
+              bytes: entry,
+              generations: 0,
+              removals: 0,
+            });
             await ctx.db.insert("keyrings", {
               root: "a".repeat(64),
               table: App.PARENTS,
@@ -1534,6 +1586,7 @@ export class Replay {
               head: "a".repeat(64),
               length: 1,
               generations: 0,
+              removals: 0,
               status: { kind: "reaped" },
             });
             const stamp = await ctx.db.query("contracts").first();
