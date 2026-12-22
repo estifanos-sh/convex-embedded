@@ -244,8 +244,10 @@ Unreturned:
     device's latest run that read such a row read and did not return (`withheld`), absent until one
     did, and asks again with each change of it; the part answers nothing when the run withheld no
     row, `withheld` when the digest of the set it withheld is not the one asked, and otherwise the
-    digest asked (`asked`). A change to the withheld rows reaches the device only where it flips that bit,
-    the one disclosure a withheld row makes. The deployment
+    digest asked (`asked`). That bit is the one disclosure a withheld row makes: it answers whether
+    the digest asked, which a device may guess, names exactly the set the run withheld, each guess
+    costing a subscription of the read, and a change to the withheld rows reaches the device only
+    where it flips the bit. The deployment
     keeps what the run read in Convex's subscription of the read, which runs it again when such a
     row changes.
   from: [Fingerprint, principles.Authorization, principles.Convex]
