@@ -10,6 +10,7 @@ use storage::{
 };
 use value::Value;
 
+use super::attacks::vault;
 use super::{MEMBERS, TABLE, blank};
 use kernel::Sealing;
 
@@ -70,8 +71,37 @@ fn imaged(dir: &Path, inserts: u64) -> Result<u64, String> {
     Ok(device.imaged() / inserts)
 }
 
+/// Whether a load asks the deployment for an audience whose log it keeps and only a kept frame
+/// names, its newest `Key`'s wrap kept or not (`wrapped`): unwrapped, the wrap is read, since
+/// nothing else would ask it; wrapped, it is seated from the kept log and asks nothing
+/// (docs/spec/sync/sealer.yaml, Needed, Asked).
+fn seated_read(wrapped: bool) -> Result<u64, String> {
+    let mut held = vault([93; 32], "vault", 1)?;
+    let root = held.deployment.root;
+    if !wrapped {
+        held.held.wraps.retain(|wrap| wrap.root != root);
+    }
+    let hex = value::Hex::encode(&root);
+    let mut device = Sealing::load(&held.owner.seed, "owner", held.held)?;
+    device.seat((TABLE, "vault"));
+    Ok(u64::from(
+        device.reads().keys().any(|key| key.contains(hex.as_str())),
+    ))
+}
+
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
+    let (unwrapped, wrapped) = (seated_read(false)?, seated_read(true)?);
+    let read = unwrapped == 1 && wrapped == 0;
+    lines.push(super::super::gate(
+        "sealer: a load seating a kept audience only its kept frames name",
+        "read",
+        "audiences asked",
+        (1, 1),
+        (unwrapped, wrapped),
+        "= 1 unwrapped, 0 wrapped",
+        read,
+    ));
     let counts = (imaged(&dir, INSERTS.0)?, imaged(&dir, INSERTS.1)?);
     let held = counts.1 <= 2 * counts.0.max(1);
     lines.push(super::super::gate(
@@ -83,5 +113,5 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         "<= 2x",
         held,
     ));
-    Ok(held)
+    Ok(held && read)
 }

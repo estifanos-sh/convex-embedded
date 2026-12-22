@@ -95,7 +95,7 @@ impl Keys {
     /// docs/spec/sync/sealer.yaml, Asked, Needed
     fn audience_reads(&self, reads: &mut BTreeMap<String, remote::KeyringRead>) {
         let needed = self.audiences.iter().filter(|(_, audience)| {
-            audience.needed()
+            audience.asked()
                 || audience
                     .root()
                     .is_some_and(|root| self.signing.contains_key(&root))
@@ -143,8 +143,29 @@ impl Keys {
     }
 
     /// docs/spec/sync/sealer.yaml, Needed
+    pub(crate) fn seat(&mut self, table: &str, row: &str) {
+        self.wake_row(table, row);
+        let name = (table.to_owned(), row.to_owned());
+        match self.audiences.get_mut(&name) {
+            Some(held)
+                if held.ring.log.is_some()
+                    && !held.unwrapped()
+                    && self.owed.about(&name).next().is_none() =>
+            {
+                if held.need == Need::Kept {
+                    held.need = Need::Seated;
+                    self.needs += 1;
+                }
+            }
+            _ => {
+                self.need(&name);
+            }
+        }
+    }
+
+    /// docs/spec/sync/sealer.yaml, Needed
     pub(super) fn need(&mut self, name: &(String, String)) -> bool {
-        if self.audiences.get(name).is_some_and(Tended::needed) {
+        if self.audiences.get(name).is_some_and(Tended::asked) {
             return false;
         }
         self.audiences
@@ -195,7 +216,7 @@ impl Keys {
             && self
                 .audiences
                 .get(name)
-                .is_some_and(|held| held.needed() && held.root() == Some(*root))
+                .is_some_and(|held| held.asked() && held.root() == Some(*root))
             && let Some(seated) = self.audiences.get_mut(name)
         {
             return std::mem::replace(&mut seated.need, Need::Read) != Need::Read;
@@ -851,7 +872,7 @@ impl Keys {
                 // docs/spec/sync/sealer.yaml, Needed
                 if matches!(found, Found::Unrooted | Found::Refused)
                     && audience.ring.log.is_none()
-                    && audience.needed()
+                    && audience.asked()
                 {
                     audience.need = Need::Read;
                 }

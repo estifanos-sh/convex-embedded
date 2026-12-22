@@ -731,6 +731,7 @@ type Grantee = (Digest, [u8; 32]);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Need {
     Kept,
+    Seated,
     Asked,
     Read,
 }
@@ -756,6 +757,11 @@ impl Tended {
     /// docs/spec/sync/sealer.yaml, Needed
     fn needed(&self) -> bool {
         self.need != Need::Kept
+    }
+
+    /// docs/spec/sync/sealer.yaml, Needed, Asked
+    fn asked(&self) -> bool {
+        matches!(self.need, Need::Asked | Need::Read)
     }
 }
 

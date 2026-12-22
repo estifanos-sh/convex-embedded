@@ -152,9 +152,11 @@ Needed:
     are frames of the rooms on its two sides); each read from the store at each load as Owes is,
     so its room stays seated until the transition's landing reaches it (sync/peers.yaml,
     Released, Departed); or an
-    invite or join of it (sync/keys.yaml, Invited). It stays needed until the keys load again. Only a needed audience is read (Asked) and
+    invite or join of it (sync/keys.yaml, Invited). It stays needed until the keys load again. Only a needed audience is
     seated as a room (sync/peers.yaml, Room), seated in the step it comes to be needed, whatever
-    the keys keep; the logs, wraps and sender records the store keeps of
+    the keys keep, and read (Asked), save one whose log the store keeps, with the wrap of its
+    newest `Key` and no debt owed it, that only a kept transition names: it is seated from that log and read once anything else names it, so a
+    reopen asks the deployment nothing for the rooms its kept frames and pushes hold; the logs, wraps and sender records the store keeps of
     every other stay kept, are verified at each load and open and seal offline as before
     (sync/keys.yaml, Held), and the load reads no audience's rows to find them, so an open costs the
     audiences its session's answers name, never every one the store holds (principles.Cost).

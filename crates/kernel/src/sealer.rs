@@ -3235,7 +3235,7 @@ fn placed(
     for room in store.rooms().framed()? {
         for table in &tables {
             if keys.length(table, Some(room.clone())) > 0 {
-                keys.met(table, &room);
+                keys.seat(table, &room);
             }
         }
     }
@@ -3285,7 +3285,7 @@ fn need(
     if let Some((table, row)) = named_by(tables, place, doc)
         && let Some(held) = room(store, table, row)?
     {
-        keys.met(table, &held);
+        keys.seat(table, &held);
     }
     Ok(())
 }

@@ -617,6 +617,11 @@ impl Bench {
         });
     }
 
+    /// docs/spec/sync/sealer.yaml, Needed: what a load does for a room a kept frame names.
+    pub fn seat(&mut self, audience: (&str, &str)) {
+        self.keys.seat(audience.0, audience.1);
+    }
+
     /// docs/spec/sync/sealer.yaml, Counted
     pub fn advance(&mut self, store: &EmbeddedStore) -> Result<bool, String> {
         let (keys, entropy) = (&mut self.keys, &mut self.entropy);
