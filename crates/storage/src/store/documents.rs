@@ -628,6 +628,36 @@ impl Txn<'_> {
         )
     }
 
+    /// docs/spec/mutations/scheduler.yaml, Unreplicated; docs/spec/fields/merge.yaml, Assigned
+    fn held_written(
+        &self,
+        batch: &mut WriteBatch<'_>,
+        held: Vec<crate::FieldWrite>,
+        push: Option<&crate::types::CommitPush>,
+        minted: super::fields::Minted,
+    ) -> Result<(Vec<crate::types::push::HeldRow>, super::fields::Minted), StorageError> {
+        if held.is_empty() {
+            return Ok((Vec::new(), minted));
+        }
+        let Some(push) = push else {
+            let held = self.held_commit(batch, held, None, None, &value::Value::Null, &[])?;
+            return Ok((held, minted));
+        };
+        let held = self.held_commit(
+            batch,
+            held,
+            Some(&crate::held::Mutation {
+                id: push.record.mutation_id.clone(),
+                time: push.record.mutation_time,
+                push: Some(minted.0.next),
+            }),
+            push.handed,
+            &push.record.args,
+            &push.declared,
+        )?;
+        Ok((held, self.fields_writer()?))
+    }
+
     pub(super) fn commit_batch(
         &self,
         batch: &mut WriteBatch,
@@ -635,7 +665,7 @@ impl Txn<'_> {
     ) -> Result<CommitResult, StorageError> {
         #[cfg(feature = "counters")]
         let _commit = crate::Phase::enter("commit");
-        self.fields_minted(batch)?;
+        let minted = self.fields_minted(batch)?;
         let requires_commit_ts = options.commit_ts
             || options.mutation_result_commit_ts
             || options
@@ -654,22 +684,7 @@ impl Txn<'_> {
         #[cfg(feature = "counters")]
         let held_phase = crate::Phase::enter("held");
         let (held, writes) = self.held_split(writes)?;
-        let held = match &options.push {
-            _ if held.is_empty() => Vec::new(),
-            Some(push) => self.held_commit(
-                batch,
-                held,
-                Some(&crate::held::Mutation {
-                    id: push.record.mutation_id.clone(),
-                    time: push.record.mutation_time,
-                    push: Some(self.fields_replica()?.next),
-                }),
-                push.handed,
-                &push.record.args,
-                &push.declared,
-            )?,
-            None => self.held_commit(batch, held, None, None, &value::Value::Null, &[])?,
-        };
+        let (held, minted) = self.held_written(batch, held, options.push.as_ref(), minted)?;
         #[cfg(feature = "counters")]
         drop(held_phase);
         #[cfg(feature = "counters")]
@@ -681,7 +696,7 @@ impl Txn<'_> {
             Some(push) => {
                 let base = Some((push.handed, &push.record.args));
                 let authored = self.fields_commit(
-                    &push.mutation_id,
+                    (&push.mutation_id, minted),
                     &fresh,
                     &absent,
                     &before,

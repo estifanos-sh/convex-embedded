@@ -258,6 +258,9 @@ struct Filed {
 
 type Page = Vec<(Row, bool)>;
 
+/// docs/spec/fields/ids.yaml, Prefix; docs/spec/fields/log.yaml, Dot
+pub(super) type Minted = (crate::fields::Replica, Writer);
+
 enum Debtor {
     Current(u64),
     Retired(Writer),
@@ -387,7 +390,7 @@ impl Txn<'_> {
         Ok(true)
     }
 
-    fn fields_writer(&self) -> Result<(crate::fields::Replica, Writer), StorageError> {
+    pub(super) fn fields_writer(&self) -> Result<Minted, StorageError> {
         let mut replica = self.fields_replica()?;
         if let Some(writer) = replica.writer {
             return Ok((replica, writer));
@@ -405,7 +408,7 @@ impl Txn<'_> {
     }
 
     /// docs/spec/fields/ids.yaml, Prefix
-    pub(crate) fn fields_minted(&self, batch: &WriteBatch<'_>) -> Result<(), StorageError> {
+    pub(crate) fn fields_minted(&self, batch: &WriteBatch<'_>) -> Result<Minted, StorageError> {
         let (mut replica, writer) = self.fields_writer()?;
         let prefix = writer.prefix();
         let mut rows = replica.rows;
@@ -425,11 +428,11 @@ impl Txn<'_> {
                 rows = rows.max(u64::from_be_bytes(counter).saturating_add(1));
             }
         }
-        if rows == replica.rows {
-            return Ok(());
+        if rows != replica.rows {
+            replica.rows = rows;
+            self.fields_replica_write(&replica)?;
         }
-        replica.rows = rows;
-        self.fields_replica_write(&replica)
+        Ok((replica, writer))
     }
 
     pub(crate) fn fields_kind(&self, table: &str, field: &str) -> Result<Kind, StorageError> {
@@ -656,7 +659,7 @@ impl Txn<'_> {
     )]
     pub(super) fn fields_commit(
         &self,
-        mutation_id: &str,
+        (mutation_id, (mut replica, own)): (&str, Minted),
         fresh: &[RowKey],
         absent: &[bool],
         held: &[Option<Value>],
@@ -664,7 +667,6 @@ impl Txn<'_> {
         (client, claim): (Option<(Option<u64>, &Value)>, Option<&crate::outbox::Claim>),
     ) -> Result<Authored, StorageError> {
         let identity = self.fields_identity();
-        let (mut replica, own) = self.fields_writer()?;
         // docs/spec/storage/outbox.md, Claim, Reconcile
         let (writer, counter, first) = match claim {
             Some(claim) => (

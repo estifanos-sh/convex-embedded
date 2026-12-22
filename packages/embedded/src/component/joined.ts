@@ -1,5 +1,5 @@
 import { Hex } from "../lib/digest";
-import { Changing } from "./changing";
+import { Changer } from "./changer";
 import { Partition } from "../lib/partition";
 import type { Doc, Id, MutationCtx } from "./server";
 import type { Admitted } from "../../../../docs/spec/sync/peers.yaml";
@@ -57,6 +57,6 @@ export class Joined {
       this.user !== undefined &&
       listed.principal === Partition.encode(this.user)
     )
-      await new Changing(this.ctx).drop(listed);
+      await new Changer(this.ctx).drop(listed);
   }
 }

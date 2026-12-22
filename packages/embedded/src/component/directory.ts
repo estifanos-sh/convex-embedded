@@ -6,7 +6,7 @@ import { ReplicaName } from "./replicaname";
 import { Replicas } from "./sequenced/replicas";
 import { Keyrings } from "./keyring";
 import { Changes } from "./changes";
-import { Changing } from "./changing";
+import { Changer } from "./changer";
 import { homeValidator, listedValidator } from "./listed";
 import { mutation, query } from "./server";
 import type { Admitted, Homes, Members } from "../../../../docs/spec/sync/peers.yaml";
@@ -59,7 +59,7 @@ export const write = mutation({
     const admission = await Replicas.row(ctx.db, writer);
     if (admission !== null && admission.identity !== principal)
       throw peerRefused("A directory row names a replica of another principal.");
-    const changing = new Changing(ctx);
+    const changing = new Changer(ctx);
     for (const earlier of await ctx.db
       .query("directory")
       .withIndex("by_writer", (q) => q.eq("writer", writer))

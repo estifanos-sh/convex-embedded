@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 
-import { Changing } from "./changing";
+import { Changer } from "./changer";
 import { ReplicaName } from "./replicaname";
 import { Reference } from "../lib/reference";
 import type { internal } from "./_generated/api";
@@ -28,7 +28,7 @@ export const retire = internalMutation({
       .query("directory")
       .withIndex("by_writer", (q) => q.eq("writer", writer))
       .collect();
-    const changing = new Changing(ctx);
+    const changing = new Changer(ctx);
     for (const row of listed) {
       await changing.drop(row);
       await ctx.db.insert("retired", { writer, key: row.key });

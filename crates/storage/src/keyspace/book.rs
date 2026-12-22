@@ -218,12 +218,7 @@ impl Keys<'_> {
                 let decoded = Fields::new(key, skip)
                     .fixed(32)
                     .and_then(|key| <[u8; 32]>::try_from(key).map_err(|_| truncated()))
-                    .and_then(|key| {
-                        let mut values = Values::new(bytes);
-                        let relay = values.opt_text()?;
-                        let index = u32::try_from(values.int()?).map_err(|_| truncated())?;
-                        Ok((key, Member { relay, index }))
-                    });
+                    .and_then(|key| Ok((key, member(bytes)?)));
                 match decoded {
                     Ok((key, member)) => {
                         members.insert(key, member);
@@ -288,12 +283,7 @@ impl Keys<'_> {
         principal: &str,
         key: &[u8; 32],
     ) -> Result<Option<Member>, StorageError> {
-        self.decoded(self.book_principal(principal).fixed(key), |bytes| {
-            let mut values = Values::new(bytes);
-            let relay = values.opt_text()?;
-            let index = u32::try_from(values.int()?).map_err(|_| truncated())?;
-            Ok(Member { relay, index })
-        })
+        self.decoded(self.book_principal(principal).fixed(key), member)
     }
 
     fn book_put(&mut self, principal: &str, key: &[u8; 32], member: &Member) {
@@ -311,4 +301,12 @@ impl Keys<'_> {
         let addresses = self.book_key(key).into_bytes();
         self.delete(addresses);
     }
+}
+
+/// docs/spec/sync/peers.yaml, Book
+fn member(bytes: &[u8]) -> Result<Member, StorageError> {
+    let mut values = Values::new(bytes);
+    let relay = values.opt_text()?;
+    let index = u32::try_from(values.int()?).map_err(|_| truncated())?;
+    Ok(Member { relay, index })
 }

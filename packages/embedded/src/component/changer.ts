@@ -3,7 +3,7 @@ import type { Doc, MutationCtx } from "./server";
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 
 /** {@link Members} */
-export class Changing {
+export class Changer {
   constructor(private readonly ctx: MutationCtx) {}
 
   async next(principal: string): Promise<bigint> {
