@@ -196,6 +196,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   folded?: number;
                   folds: Array<{
                     counter: number;
+                    entries: ArrayBuffer;
                     next: number;
                     nonce: string;
                     records: ArrayBuffer;

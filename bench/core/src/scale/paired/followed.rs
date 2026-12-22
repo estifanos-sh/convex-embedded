@@ -29,7 +29,9 @@
 //! query, in bounded steps, Convex's 4,096 index ranges a run, each run crossing into the
 //! component once. Gated: every row is held at the deployment's version, answered by a follow or
 //! landed by the answer of a push sent before the first, each follow letting its read go once its
-//! answer agrees with its page, the first follow runs, no run fails, each run crosses once, and the first follow's index
+//! answer agrees with its page, the first follow runs, no run fails, each run crosses once, the
+//! credit's controls hold (a push not applied and a follow row answered with no state credit
+//! nothing), and the first follow's index
 //! ranges and point reads a row at 1000 rows are within 2x of those at 300.
 //! The per-write part, at 300, 1000 and 3000 rows, writes 100 titles spread across the page, each
 //! changed, so each written row follows on its own, then retitles 20 of its rows, each landed
@@ -580,13 +582,15 @@ fn settles(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
 }
 
 /// The `follow` reads the core added over `heard`, the bytes of their requests, and the rows found
-/// held, each once: those a read's answer returned, matched to its request's rows in order, neither
-/// unreached nor refused, and those a push sent before the first read landed by its answer, which
-/// lets the row's follow go (sync/driver.yaml, Follow).
+/// held, each once: those a read's answer returned, matched to its request's rows in order, whose
+/// every field answered its state (`started`, `followed` or `unstarted`), and those a push sent
+/// before the first read applied (`merge`, `head` or `none`), its answers matched to its asked
+/// counters' receipts and then its records in order, whose answer lands the row and lets its
+/// follow go (sync/driver.yaml, Follow).
 fn asked(heard: &[String]) -> [u64; 3] {
     let (mut reads, mut bytes) = (0, 0);
-    let mut follows: BTreeMap<u64, Vec<String>> = BTreeMap::new();
-    let mut pushed: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+    let mut follows: BTreeMap<u64, Vec<Option<String>>> = BTreeMap::new();
+    let mut pushed: BTreeMap<u64, Vec<Option<String>>> = BTreeMap::new();
     let mut rows: BTreeSet<String> = BTreeSet::new();
     for text in heard {
         let Ok(frame) = serde_json::from_str::<serde_json::Value>(text) else {
@@ -598,11 +602,19 @@ fn asked(heard: &[String]) -> [u64; 3] {
             && request["kind"] == "push"
             && let Some(id) = frame["requestId"].as_u64()
         {
+            let records = match request["records"].as_array() {
+                Some(records) => records.iter().collect(),
+                None => vec![&request["record"]],
+            };
+            let asked = request["asked"].as_array().map_or(0, Vec::len);
             pushed.insert(
                 id,
-                std::iter::once(&request["record"])
-                    .chain(request["records"].as_array().into_iter().flatten())
-                    .filter_map(|record| Some(record["q"].as_str()?.split_once(',')?.1.to_owned()))
+                std::iter::repeat_n(None, asked)
+                    .chain(
+                        records.into_iter().map(|record| {
+                            Some(record["q"].as_str()?.split_once(',')?.1.to_owned())
+                        }),
+                    )
                     .collect(),
             );
         }
@@ -614,7 +626,9 @@ fn asked(heard: &[String]) -> [u64; 3] {
                 .iter()
                 .zip(frame["result"]["answers"].as_array().into_iter().flatten())
             {
-                if answer["outcome"] != "rejected" {
+                if let Some(row) = row
+                    && matches!(answer["outcome"].as_str(), Some("merge" | "head" | "none"))
+                {
                     rows.insert(row.clone());
                 }
             }
@@ -634,7 +648,7 @@ fn asked(heard: &[String]) -> [u64; 3] {
                             .as_array()
                             .into_iter()
                             .flatten()
-                            .filter_map(|row| row["rowId"].as_str().map(str::to_owned))
+                            .map(|row| row["rowId"].as_str().map(str::to_owned))
                             .collect(),
                     );
                 }
@@ -646,9 +660,17 @@ fn asked(heard: &[String]) -> [u64; 3] {
                         .iter()
                         .zip(change["value"]["follow"].as_array().into_iter().flatten())
                     {
-                        if answer.as_array().is_some_and(|fields| {
-                            fields.iter().all(|field| field["kind"] != "refused")
-                        }) {
+                        if let Some(row) = row
+                            && answer.as_array().is_some_and(|fields| {
+                                !fields.is_empty()
+                                    && fields.iter().all(|field| {
+                                        matches!(
+                                            field["kind"].as_str(),
+                                            Some("started" | "followed" | "unstarted")
+                                        )
+                                    })
+                            })
+                        {
                             rows.insert(row.clone());
                         }
                     }
@@ -658,6 +680,46 @@ fn asked(heard: &[String]) -> [u64; 3] {
         }
     }
     [reads, bytes, u64::try_from(rows.len()).unwrap_or(u64::MAX)]
+}
+
+/// The rows [`asked`] credits for each control: a push answered out of order, past the clock or
+/// reclaimed, a follow row answered `renew` alone, with no field or unreached, each crediting none,
+/// a record rejected after an asked counter's applied receipt, whose answer comes first, crediting
+/// none, and a push applied and a row answered `started`, each crediting one.
+fn controls() -> Vec<(&'static str, u64, u64)> {
+    let pushed = |outcome: &str| {
+        vec![
+            r#"{"type":"Mutation","requestId":1,"args":[{"request":{"kind":"push","record":{"q":"pages,p"}}}]}"#.to_owned(),
+            format!(r#"{{"type":"MutationResponse","requestId":1,"success":true,"result":{{"answers":[{{"outcome":"{outcome}"}}]}}}}"#),
+        ]
+    };
+    let followed = |answer: &str| {
+        vec![
+            r#"{"type":"ModifyQuerySet","modifications":[{"type":"Add","queryId":9,"args":[{"request":{"kind":"follow","rows":[{"rowId":"f"}]}}]}]}"#.to_owned(),
+            format!(r#"{{"type":"Transition","modifications":[{{"type":"QueryUpdated","queryId":9,"value":{{"follow":[{answer}]}}}}]}}"#),
+        ]
+    };
+    [
+        ("push out of order", pushed("out-of-order"), 0),
+        ("push past the clock", pushed("clock"), 0),
+        ("push reclaimed", pushed("reclaimed"), 0),
+        ("push merged", pushed("merge"), 1),
+        (
+            "asked merged before a rejected record",
+            vec![
+                r#"{"type":"Mutation","requestId":1,"args":[{"request":{"kind":"push","asked":[{"counter":1}],"record":{"q":"pages,p"}}}]}"#.to_owned(),
+                r#"{"type":"MutationResponse","requestId":1,"success":true,"result":{"answers":[{"outcome":"merge"},{"outcome":"rejected"}]}}"#.to_owned(),
+            ],
+            0,
+        ),
+        ("follow renewed alone", followed(r#"[{"kind":"renew"}]"#), 0),
+        ("follow with no field", followed("[]"), 0),
+        ("follow unreached", followed("null"), 0),
+        ("follow started", followed(r#"[{"kind":"started"}]"#), 1),
+    ]
+    .into_iter()
+    .map(|(name, heard, wanted)| (name, asked(&heard)[2], wanted))
+    .collect()
 }
 
 /// Bob's follow reads over his edits of a shared page's two blocks, typed in one turn and the
@@ -1074,10 +1136,30 @@ fn create(world: &mut World, space: &Value, title: &str) -> Result<(), String> {
     reason = "one gate: each part's counts, verdicts and the line that names them"
 )]
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
+    let checked = controls();
+    let controlled = checked
+        .iter()
+        .all(|(_, credited, wanted)| credited == wanted);
+    for (control, credited, wanted) in &checked {
+        println!(
+            "followed {}",
+            serde_json::json!({ "control": control, "rows credited": credited, "wanted": wanted })
+        );
+    }
+    if args.first().map(String::as_str) == Some("controls") {
+        return if controlled {
+            ExitCode::SUCCESS
+        } else {
+            eprintln!("RED followed controls: a row credited held without its answer applying it");
+            ExitCode::FAILURE
+        };
+    }
     let only = args.first().map(String::as_str) == Some("settled");
     let args = args.get(usize::from(only)..).unwrap_or_default();
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: bench-core scale followed [settled] <notes pack> <socket.mjs> [dir]");
+        eprintln!(
+            "usage: bench-core scale followed [settled] <notes pack> <socket.mjs> [dir] | controls"
+        );
         return ExitCode::FAILURE;
     };
     let dir = args.get(2).map_or_else(
@@ -1175,16 +1257,17 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     }
     let (wholes, writes): (Vec<&Stepped>, Vec<&Stepped>) =
         steps.iter().partition(|step| step.whole);
-    let whole = wholes.first().is_some_and(|few| {
-        wholes.iter().all(|many| {
-            many.failed == 0
-                && many.named == many.rows
-                && many.rows > 0
-                && many.runs > 0
-                && many.runs == many.crossings
-                && many.spent * few.rows <= 2 * few.spent * many.rows
-        })
-    });
+    let whole = controlled
+        && wholes.first().is_some_and(|few| {
+            wholes.iter().all(|many| {
+                many.failed == 0
+                    && many.named == many.rows
+                    && many.rows > 0
+                    && many.runs > 0
+                    && many.runs == many.crossings
+                    && many.spent * few.rows <= 2 * few.spent * many.rows
+            })
+        });
     let linear = writes.first().is_some_and(|few| {
         writes.iter().all(|many| {
             many.failed == 0
