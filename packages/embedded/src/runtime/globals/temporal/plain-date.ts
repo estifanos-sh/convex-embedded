@@ -7,8 +7,6 @@ import { PlainYearMonth } from "./plain-year-month";
 import { ZonedDateTime } from "./zoned-date-time";
 import type { Laid } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-const NAME = "Temporal.PlainDate";
-
 /** {@link Laid} */
 export class PlainDate {
   readonly #made: Made;
@@ -64,23 +62,11 @@ export class PlainDate {
   }
 
   with(fields: unknown, options?: unknown): PlainDate {
-    const self = PlainDate.brand.receive(this, "with");
-    const value = self.#made.with(
-      fields,
-      options,
-      { day: true, month: true, year: true },
-      `${NAME}.prototype.with`,
-    );
-    return PlainDate.brand.made(self.#made.core, value);
+    return PlainDate.brand.with(this, fields, options, { day: true, month: true, year: true });
   }
 
   withCalendar(calendar: unknown): PlainDate {
-    const self = PlainDate.brand.receive(this, "withCalendar");
-    const id = self.#made.core.calendar(calendar);
-    return PlainDate.brand.made(
-      self.#made.core,
-      self.#made.call("withCalendar", undefined, { calendar: id }),
-    );
+    return PlainDate.brand.recalendared(this, calendar);
   }
 
   toPlainDateTime(time?: unknown): PlainDateTime {

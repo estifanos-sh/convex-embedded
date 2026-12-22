@@ -17,15 +17,9 @@ export class Resumed {
     return held;
   }
 
-  bigint(name: string): bigint {
+  value(name: string): Value {
     const held = this.key[name];
-    if (typeof held !== "bigint") throw new EmbeddedInvariantError(`collect: no int64 ${name}`);
-    return held;
-  }
-
-  string(name: string): string {
-    const held = this.key[name];
-    if (typeof held !== "string") throw new EmbeddedInvariantError(`collect: no text ${name}`);
+    if (held === undefined) throw new EmbeddedInvariantError(`collect: no ${name}`);
     return held;
   }
 }

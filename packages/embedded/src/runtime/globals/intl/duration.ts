@@ -79,18 +79,9 @@ export class DurationFormat {
     const requested = icu.locales(locales);
     const read = Options.object(options, method);
     read.string("localeMatcher", ["best fit", "lookup"], "best fit");
-    const numbering = read.text("numberingSystem");
-    if (numbering !== undefined && !Options.alphanumeric(numbering)) {
-      throw new RangeError(`Invalid numberingSystem : ${numbering}`);
-    }
-    const resolved = icu.resolve(Service.Number, requested, ["nu"]);
-    const valid = numbering !== undefined && icu.natives.valid("nu", numbering, resolved.base);
-    const nu = resolved.keywords.get("nu");
-    if (valid && nu !== undefined && nu !== numbering) resolved.keywords.delete("nu");
-    this.#locale = Icu.format(resolved);
-    const data = new Map(resolved.keywords);
-    if (valid) data.set("nu", numbering);
-    this.#tag = Icu.format({ base: resolved.base, keywords: data });
+    const { locale, tag } = icu.numbered(read, Service.Number, requested);
+    this.#locale = locale;
+    this.#tag = tag;
     const probe = new NumberFormat(icu, this.#tag);
     this.#numberingSystem = String(probe.resolvedOptions().numberingSystem);
     this.#separator = icu.natives.timeSeparator(this.#tag);

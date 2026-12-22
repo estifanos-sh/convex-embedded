@@ -24,11 +24,7 @@ impl Failure {
     pub fn coded(code: &str, message: impl Into<String>) -> Self {
         Self {
             code: Some(code.to_owned()),
-            refusal: None,
-            message: message.into(),
-            name: None,
-            data: None,
-            path: None,
+            ..Self::plain(message)
         }
     }
 

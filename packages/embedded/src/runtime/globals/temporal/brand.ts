@@ -1,5 +1,5 @@
 import { Builtins } from "../intl/builtins";
-import type { Core } from "./core";
+import type { Core, Wanted } from "./core";
 import type { Duration } from "./duration";
 import type { TemporalKind, TemporalSlots } from "./fields";
 import type { Made } from "./made";
@@ -78,6 +78,29 @@ export class Brand<T extends object> {
         ? made.calendarDifference(op, target, options, method)
         : made.difference(op, target, options, method),
     );
+  }
+
+  /** {@link Laid} */
+  with(self: unknown, fields: unknown, options: unknown, wanted: Wanted): T {
+    const { made } = this.#slot(self, "with");
+    return this.made(made.core, made.with(fields, options, wanted, this.#method("with")));
+  }
+
+  /** {@link Laid} */
+  recalendared(self: unknown, calendar: unknown): T {
+    const { made } = this.#slot(self, "withCalendar");
+    const id = made.core.calendar(calendar);
+    return this.made(made.core, made.call("withCalendar", undefined, { calendar: id }));
+  }
+
+  /** {@link Laid} */
+  timed(self: unknown, time: unknown): T {
+    const { made } = this.#slot(self, "withPlainTime");
+    const held =
+      time === undefined
+        ? undefined
+        : made.core.time(time, undefined, this.#method("withPlainTime"));
+    return this.made(made.core, made.call("withPlainTime", held));
   }
 
   /** {@link Laid} */

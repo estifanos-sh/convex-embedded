@@ -13,7 +13,7 @@ import { Compile } from "./compile";
 import { type Cut, applyCuts } from "./cut";
 import { Field, type Owner } from "./field";
 import { Lineage, type Named as Pair, type Positions } from "./lineage";
-import { appendLog, logDots, logHas, logNamed } from "./log";
+import { appendLog, logDots, logDot, logNamed } from "./log";
 import { Render } from "./render";
 import { Tail, type Tailed } from "./tail";
 import { View } from "./view";
@@ -219,7 +219,7 @@ export class Author {
 
   /** {@link Hosted} */
   async #unlogged(ref: string, writer: string, counter: number): Promise<void> {
-    if (await logHas(this.db, ref, writer, counter))
+    if ((await logDot(this.db, ref, writer, counter)) !== null)
       throw hostedError("EMBEDDED_INVARIANT", "a deployment dot is logged twice");
   }
 

@@ -68,32 +68,20 @@ export class PlainDateTime {
   }
 
   with(fields: unknown, options?: unknown): PlainDateTime {
-    const self = PlainDateTime.brand.receive(this, "with");
-    const value = self.#made.with(
-      fields,
-      options,
-      { day: true, month: true, year: true, time: true },
-      `${NAME}.prototype.with`,
-    );
-    return PlainDateTime.brand.made(self.#made.core, value);
+    return PlainDateTime.brand.with(this, fields, options, {
+      day: true,
+      month: true,
+      year: true,
+      time: true,
+    });
   }
 
   withCalendar(calendar: unknown): PlainDateTime {
-    const self = PlainDateTime.brand.receive(this, "withCalendar");
-    const id = self.#made.core.calendar(calendar);
-    return PlainDateTime.brand.made(
-      self.#made.core,
-      self.#made.call("withCalendar", undefined, { calendar: id }),
-    );
+    return PlainDateTime.brand.recalendared(this, calendar);
   }
 
   withPlainTime(time?: unknown): PlainDateTime {
-    const self = PlainDateTime.brand.receive(this, "withPlainTime");
-    const held =
-      time === undefined
-        ? undefined
-        : self.#made.core.time(time, undefined, `${NAME}.prototype.withPlainTime`);
-    return PlainDateTime.brand.made(self.#made.core, self.#made.call("withPlainTime", held));
+    return PlainDateTime.brand.timed(this, time);
   }
 
   round(roundTo: unknown): PlainDateTime {

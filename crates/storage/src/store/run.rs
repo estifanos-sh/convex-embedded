@@ -720,12 +720,8 @@ impl Txn<'_> {
     fn run_reads(
         &self,
         read: &BTreeMap<String, std::collections::BTreeSet<Arc<str>>>,
-        inserts: &[crate::push::Insert],
+        inserted: &FxHashSet<(&str, &str)>,
     ) -> Result<Vec<(String, String)>, StorageError> {
-        let inserted: FxHashSet<(&str, &str)> = inserts
-            .iter()
-            .map(|insert| (insert.table.as_str(), insert.local_id.as_str()))
-            .collect();
         let mut out = Vec::new();
         for (table, ids) in read {
             let runtime = match self.store().runtime(table) {
@@ -1316,7 +1312,7 @@ impl Txn<'_> {
         let mut push = run.envelope(&mut effects, inserts, images, images_pending);
         let mut queued = None;
         if let Some(push) = push.as_mut() {
-            push.reads = self.run_reads(&effects.read, &push.record.inserts)?;
+            push.reads = self.run_reads(&effects.read, &push.record.inserted())?;
             if let Some(written) = written {
                 if rowed {
                     push.written = written.clone();

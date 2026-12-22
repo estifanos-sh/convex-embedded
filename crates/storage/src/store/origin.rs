@@ -1,7 +1,7 @@
-use super::{FxHashSet, ORIGIN_FLAGS_NONE, OriginKind, RowHead, StorageError, Txn, origin_key};
+use super::{ORIGIN_FLAGS_NONE, OriginKind, RowHead, StorageError, Txn, origin_key};
 use crate::keyspace::counts::Count;
 use crate::keyspace::record::Record;
-use crate::push::{Image, Push, Runtime, Unset};
+use crate::push::{Image, Insert, Push, Runtime, Unset};
 use crate::types::{Origin, OriginRecord, Residue, Units};
 use value::{Object, Value};
 
@@ -802,11 +802,7 @@ impl Txn<'_> {
             at
         };
         push.runtime_at = u32::try_from(at).map_err(|_| unheld())?;
-        let minted: FxHashSet<(&str, &str)> = push
-            .inserts
-            .iter()
-            .map(|insert| (insert.table.as_str(), insert.local_id.as_str()))
-            .collect();
+        let minted = Insert::minted(&push.inserts);
         let mut unset = Vec::new();
         let mut held = Vec::new();
         let mut scratch = Vec::new();
@@ -895,11 +891,7 @@ impl Txn<'_> {
         identity: &str,
         push: &mut Push,
     ) -> Result<(), StorageError> {
-        let minted: FxHashSet<(&str, &str)> = push
-            .inserts
-            .iter()
-            .map(|insert| (insert.table.as_str(), insert.local_id.as_str()))
-            .collect();
+        let minted = Insert::minted(&push.inserts);
         let mut unset = std::mem::take(&mut push.unset).into_iter().peekable();
         for (at, image) in push.after_images.iter_mut().enumerate() {
             let Image::Value {

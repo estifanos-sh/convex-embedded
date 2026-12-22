@@ -20,9 +20,7 @@ export const reserve = mutation({
     return v.union(v.string(), v.null());
   },
   handler: async (ctx, args) => {
-    const row = await Stamp.row(ctx.db);
-    Stamp.pushed(row, args.epoch);
-    await Stamp.admit(ctx, row);
+    await Stamp.admitted(ctx, args.epoch);
     return await new Uploads(ctx).reserve(args.request);
   },
 });
@@ -36,9 +34,7 @@ export const bind = mutation({
     return v.string();
   },
   handler: async (ctx, args) => {
-    const row = await Stamp.row(ctx.db);
-    Stamp.pushed(row, args.epoch);
-    await Stamp.admit(ctx, row);
+    await Stamp.admitted(ctx, args.epoch);
     return await new Uploads(ctx).bind(args.request);
   },
 });

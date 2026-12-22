@@ -86,6 +86,28 @@ export class Icu {
     return { base: DEFAULT_LOCALE, keywords: new Map() };
   }
 
+  /** {@link Located} */
+  numbered(
+    read: Options,
+    service: Service,
+    requested: string[],
+  ): { locale: string; tag: string; numbering: string | undefined } {
+    const asked = read.text("numberingSystem");
+    if (asked !== undefined && !Options.alphanumeric(asked)) {
+      throw new RangeError(`Invalid numberingSystem : ${asked}`);
+    }
+    const resolved = this.resolve(service, requested, ["nu"]);
+    const numbering =
+      asked !== undefined && this.natives.valid("nu", asked, resolved.base) ? asked : undefined;
+    const nu = resolved.keywords.get("nu");
+    if (numbering !== undefined && nu !== undefined && nu !== numbering)
+      resolved.keywords.delete("nu");
+    const locale = Icu.format(resolved);
+    const keywords = new Map(resolved.keywords);
+    if (numbering !== undefined) keywords.set("nu", numbering);
+    return { locale, tag: Icu.format({ base: resolved.base, keywords }), numbering };
+  }
+
   private keywords(base: string, extension: string, relevant: string[]): Map<string, string> {
     const out = new Map<string, string>();
     const subtags = extension === "" ? [] : extension.split("-");

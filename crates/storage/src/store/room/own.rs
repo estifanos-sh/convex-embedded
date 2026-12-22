@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use value::Value;
 
 use crate::StorageError;
-use crate::push::{Image, Push};
+use crate::push::{Image, Insert, Push};
 use crate::room::{Effect, Framed, Motion, Named};
 use crate::types::Writes;
 
@@ -17,8 +17,15 @@ pub type Ours<'a> = dyn Fn(&str, &str, Option<&Value>) -> Result<bool, StorageEr
 
 impl Push {
     #[must_use]
-    pub fn inserted(&self) -> BTreeSet<(&str, &str)> {
-        self.inserts
+    pub fn inserted(&self) -> rustc_hash::FxHashSet<(&str, &str)> {
+        Insert::minted(&self.inserts)
+    }
+}
+
+impl Insert {
+    #[must_use]
+    pub fn minted(inserts: &[Self]) -> rustc_hash::FxHashSet<(&str, &str)> {
+        inserts
             .iter()
             .map(|insert| (insert.table.as_str(), insert.local_id.as_str()))
             .collect()

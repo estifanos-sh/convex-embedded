@@ -76,16 +76,7 @@ export class NumberFormat {
     const requested = icu.locales(locales);
     const read = Options.coerce(options, method);
     read.string("localeMatcher", ["best fit", "lookup"], "best fit");
-    const numbering = read.text("numberingSystem");
-    if (numbering !== undefined && !Options.alphanumeric(numbering)) {
-      throw new RangeError(`Invalid numberingSystem : ${numbering}`);
-    }
-    const resolved = icu.resolve(Service.Number, requested, ["nu"]);
-    const valid = numbering !== undefined && icu.natives.valid("nu", numbering, resolved.base);
-    const nu = resolved.keywords.get("nu");
-    if (numbering !== undefined && nu !== undefined && nu !== numbering && valid)
-      resolved.keywords.delete("nu");
-    const locale = Icu.format(resolved);
+    const { locale, numbering } = icu.numbered(read, Service.Number, requested);
     const style = read.string("style", ["decimal", "percent", "currency", "unit"], "decimal");
     let currency = read.text("currency");
     if (currency !== undefined && !/^[a-zA-Z]{3}$/.test(currency)) {
@@ -133,7 +124,7 @@ export class NumberFormat {
       "auto",
     );
     const spec = [
-      `numberingSystem=${valid ? numbering : ""}`,
+      `numberingSystem=${numbering ?? ""}`,
       `style=${style}`,
       style === "currency"
         ? `currency=${currency ?? ""};currencyDisplay=${currencyDisplay};currencySign=${currencySign}`

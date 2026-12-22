@@ -293,49 +293,20 @@ export class Receipts {
         kept.push(item);
       }
       if (kept.length > 0) part.fields = kept;
-      const unstarted: Bare[] = [];
-      for (; answered < bare.length; answered += 1) {
-        const item = bare[answered] ?? Receipts.#unfit();
-        const bytes =
-          DocumentSize.value(item) +
-          (unstarted.length === 0
-            ? BARE_BYTES
-            : unstarted.length % LIMITS.arrayItems === 0
-              ? PAGE_BYTES
-              : 0);
-        if (bytes > left) break;
-        left -= bytes;
-        unstarted.push(item);
+      const unstarted = Receipts.#fit(bare, answered, BARE_BYTES, left);
+      [answered, left] = [unstarted.at, unstarted.left];
+      if (unstarted.taken.length > 0) part.bare = Paged.encode(unstarted.taken);
+      if (part.held !== undefined) {
+        const corrected = Receipts.#fit(corrections, correction, CORRECTIONS_BYTES, left);
+        [correction, left] = [corrected.at, corrected.left];
+        if (corrected.taken.length > 0) part.held.corrections = Paged.encode(corrected.taken);
       }
-      if (unstarted.length > 0) part.bare = Paged.encode(unstarted);
-      const corrected: { at: number; correction: ArrayBuffer }[] = [];
-      for (; part.held !== undefined && correction < corrections.length; correction += 1) {
-        const item = corrections[correction] ?? Receipts.#unfit();
-        const bytes =
-          DocumentSize.value(item) +
-          (corrected.length === 0
-            ? CORRECTIONS_BYTES
-            : corrected.length % LIMITS.arrayItems === 0
-              ? PAGE_BYTES
-              : 0);
-        if (bytes > left) break;
-        left -= bytes;
-        corrected.push(item);
-      }
-      if (part.held !== undefined && corrected.length > 0)
-        part.held.corrections = Paged.encode(corrected);
       const slices: (typeof keyed)[number][] = [];
       for (; row < keyed.length;) {
         const item = keyed[row] ?? Receipts.#unfit();
         const whole = { ...item, row: item.row.slice(sliced) };
         const { more: _, ...rest } = whole;
-        const bytes =
-          DocumentSize.value(rest) +
-          (slices.length === 0
-            ? KEYED_BYTES
-            : slices.length % LIMITS.arrayItems === 0
-              ? PAGE_BYTES
-              : 0);
+        const bytes = DocumentSize.value(rest) + Receipts.#added(slices.length, KEYED_BYTES);
         if (bytes <= left) {
           left -= bytes;
           slices.push(whole);
@@ -388,6 +359,29 @@ export class Receipts {
             },
           }),
     };
+  }
+
+  static #fit<T extends Value>(
+    this: void,
+    items: readonly T[],
+    from: number,
+    head: number,
+    room: number,
+  ): { taken: T[]; at: number; left: number } {
+    const taken: T[] = [];
+    let [at, left] = [from, room];
+    for (; at < items.length; at += 1) {
+      const item = items[at] ?? Receipts.#unfit();
+      const bytes = DocumentSize.value(item) + Receipts.#added(taken.length, head);
+      if (bytes > left) break;
+      left -= bytes;
+      taken.push(item);
+    }
+    return { taken, at, left };
+  }
+
+  static #added(this: void, count: number, head: number): number {
+    return count === 0 ? head : count % LIMITS.arrayItems === 0 ? PAGE_BYTES : 0;
   }
 
   static #unfit(this: void): never {

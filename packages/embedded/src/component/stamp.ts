@@ -153,6 +153,13 @@ export class Stamp {
     await Stamp.#stamp(ctx, false);
   }
 
+  /** {@link Pushed}, {@link Epoch} */
+  static async admitted(this: void, ctx: MutationCtx, epoch: string | null): Promise<void> {
+    const row = await Stamp.row(ctx.db);
+    Stamp.pushed(row, epoch);
+    await Stamp.admit(ctx, row);
+  }
+
   /** {@link Hosted}, {@link Minted}, {@link Folded} */
   static async stands(this: void, ctx: MutationCtx, handles?: Handles): Promise<boolean> {
     const row = await Stamp.row(ctx.db);

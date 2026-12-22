@@ -29,20 +29,10 @@ export class RelativeTimeFormat {
     const requested = icu.locales(locales);
     const read = Options.coerce(options, method);
     read.string("localeMatcher", ["best fit", "lookup"], "best fit");
-    const numbering = read.text("numberingSystem");
-    if (numbering !== undefined && !Options.alphanumeric(numbering)) {
-      throw new RangeError(`Invalid numberingSystem : ${numbering}`);
-    }
-    const resolved = icu.resolve(Service.Date, requested, ["nu"]);
-    const valid = numbering !== undefined && icu.natives.valid("nu", numbering, resolved.base);
-    const nu = resolved.keywords.get("nu");
-    if (valid && nu !== undefined && nu !== numbering) resolved.keywords.delete("nu");
-    this.#locale = Icu.format(resolved);
-    const data = new Map(resolved.keywords);
-    if (valid) data.set("nu", numbering);
+    const { locale, tag } = icu.numbered(read, Service.Date, requested);
+    this.#locale = locale;
     this.#style = read.string("style", STYLES, "long");
     this.#numeric = read.string("numeric", ["always", "auto"], "always");
-    const tag = Icu.format({ base: resolved.base, keywords: data });
     this.#index = icu.natives.relative(tag, STYLES.indexOf(this.#style));
     this.#numberingSystem = icu.natives.numbering(tag);
   }

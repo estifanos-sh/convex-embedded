@@ -26,7 +26,7 @@ import {
   logDots,
   logEarliest,
   logFlagged,
-  logHas,
+  logDot,
   logNamed,
   logPast,
   logRanged,
@@ -970,7 +970,7 @@ export class Field {
     const { shown } = this;
     for (const [named, counter] of after.held)
       if (named !== writer && counter > shown.get(named))
-        if (!(await logHas(this.db, this.ref, named, counter))) return true;
+        if ((await logDot(this.db, this.ref, named, counter)) === null) return true;
     return false;
   }
 

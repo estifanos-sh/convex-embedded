@@ -67,21 +67,11 @@ export class ZonedDateTime {
   }
 
   withCalendar(calendar: unknown): ZonedDateTime {
-    const self = ZonedDateTime.brand.receive(this, "withCalendar");
-    const id = self.#made.core.calendar(calendar);
-    return ZonedDateTime.brand.made(
-      self.#made.core,
-      self.#made.call("withCalendar", undefined, { calendar: id }),
-    );
+    return ZonedDateTime.brand.recalendared(this, calendar);
   }
 
   withPlainTime(time?: unknown): ZonedDateTime {
-    const self = ZonedDateTime.brand.receive(this, "withPlainTime");
-    const held =
-      time === undefined
-        ? undefined
-        : self.#made.core.time(time, undefined, `${NAME}.prototype.withPlainTime`);
-    return ZonedDateTime.brand.made(self.#made.core, self.#made.call("withPlainTime", held));
+    return ZonedDateTime.brand.timed(this, time);
   }
 
   withTimeZone(timeZone: unknown): ZonedDateTime {

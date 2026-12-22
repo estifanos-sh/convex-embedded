@@ -4,8 +4,6 @@ import { Made } from "./made";
 import { PlainDate } from "./plain-date";
 import type { Laid } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-const NAME = "Temporal.PlainYearMonth";
-
 /** {@link Laid} */
 export class PlainYearMonth {
   readonly #made: Made;
@@ -48,14 +46,7 @@ export class PlainYearMonth {
   }
 
   with(fields: unknown, options?: unknown): PlainYearMonth {
-    const self = PlainYearMonth.brand.receive(this, "with");
-    const value = self.#made.with(
-      fields,
-      options,
-      { month: true, year: true },
-      `${NAME}.prototype.with`,
-    );
-    return PlainYearMonth.brand.made(self.#made.core, value);
+    return PlainYearMonth.brand.with(this, fields, options, { month: true, year: true });
   }
 
   toPlainDate(item: unknown): PlainDate {

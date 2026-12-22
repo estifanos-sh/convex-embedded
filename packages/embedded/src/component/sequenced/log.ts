@@ -490,17 +490,16 @@ export async function logSeed(
 }
 
 /** {@link Stated} */
-export async function logHas(
+export async function logDot(
   db: QueryCtx["db"],
   field: string,
   writer: string,
   counter: number,
-): Promise<boolean> {
-  const held = await db
+): Promise<Doc<"fieldLog"> | null> {
+  return await db
     .query("fieldLog")
     .withIndex("by_dot", (q) => q.eq("field", field).eq("writer", writer).eq("counter", counter))
     .first();
-  return held !== null;
 }
 
 /** {@link Frontier} */

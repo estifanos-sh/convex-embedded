@@ -59,6 +59,7 @@ import {
   logFirst,
   logFull,
   logPast,
+  logDot,
   logPrior,
   logRanged,
   logSeed,
@@ -1958,12 +1959,7 @@ export const unlogged = query({
     for (const [at, { field, writer, counter }] of rows.entries()) {
       const replica = await Replicas.row(ctx.db, writer);
       if (replica === null || replica.identity !== identity) continue;
-      const doc = await ctx.db
-        .query("fieldLog")
-        .withIndex("by_dot", (q) =>
-          q.eq("field", field).eq("writer", writer).eq("counter", counter),
-        )
-        .first();
+      const doc = await logDot(ctx.db, field, writer, counter);
       if (doc === null && replica.readyThrough >= counter - 1) spent.push(at);
     }
     return spent;
@@ -2012,10 +2008,7 @@ export const owed = query({
         ours.set(hex, held);
       }
       if (!held) continue;
-      const doc = await ctx.db
-        .query("fieldLog")
-        .withIndex("by_dot", (q) => q.eq("field", field).eq("writer", hex).eq("counter", counter))
-        .first();
+      const doc = await logDot(ctx.db, field, hex, counter);
       if (doc === null) continue;
       const shows = showing.get(field) ?? new Display(ctx.db, field);
       showing.set(field, shows);

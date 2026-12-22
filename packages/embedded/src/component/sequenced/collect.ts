@@ -1,4 +1,12 @@
+import type {
+  GenericDatabaseWriter,
+  GenericDocument,
+  IndexRange,
+  IndexRangeBuilder,
+} from "convex/server";
 import { type Infer, type Value, v } from "convex/values";
+
+import { EmbeddedInvariantError } from "../../lib/error";
 
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
@@ -6,29 +14,12 @@ import { Meter } from "../meter";
 import type { Pass, Work } from "../pass";
 import { Controls } from "./controls";
 import { Resumed } from "./resumed";
-import type { Doc, MutationCtx } from "../server";
+import type { Id, MutationCtx } from "../server";
 import type { Collected } from "../../../../../docs/spec/fields/log.yaml";
 
 const STEP_DOCUMENTS = 2048;
 const STEP_BYTES = 2_097_152;
 
-type Held = Doc<
-  | "fieldLive"
-  | "fieldLog"
-  | "fieldPages"
-  | "fieldNodes"
-  | "fieldIds"
-  | "fieldMoves"
-  | "fieldKeys"
-  | "fieldLists"
-  | "fieldSeeds"
-  | "fieldSeeded"
-  | "fieldReached"
-  | "fieldRendered"
-  | "fieldRoots"
-  | "fieldClocks"
-  | "fieldControl"
->;
 type Created =
   | "fieldLive"
   | "fieldRendered"
@@ -37,7 +28,51 @@ type Created =
   | "fieldRoots"
   | "fieldClocks"
   | "fieldControl";
-type Keyed = AsyncGenerator<{ doc: Held; key: { [name: string]: Value } }>;
+type Indexed =
+  | "fieldLog"
+  | "fieldLists"
+  | "fieldSeeded"
+  | "fieldKeys"
+  | "fieldReached"
+  | "fieldIds"
+  | "fieldMoves"
+  | "fieldPages";
+type Range =
+  | { kind: "created"; table: Created }
+  | { kind: "indexed"; table: Indexed; index: string; columns: readonly string[] };
+type Keyed = AsyncGenerator<{
+  id: Id<Created | Indexed>;
+  doc: GenericDocument;
+  key: { [name: string]: Value };
+}>;
+type Fields = [
+  string,
+  string,
+  string,
+  string,
+  string,
+  string,
+  string,
+  string,
+  string,
+  string,
+  string,
+  string,
+  string,
+  string,
+  string,
+  string,
+];
+type Ladder = {
+  [table: string]: {
+    document: GenericDocument;
+    fieldPaths: string;
+    indexes: { [index: string]: Fields };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
+};
+type Rung = IndexRangeBuilder<GenericDocument, Fields, number>;
 
 export const droppedValidator = () =>
   v.object({
@@ -112,16 +147,18 @@ export class Collect {
         const field = fields[at];
         if (field === undefined) continue;
         const first = at === resumed?.field ? resumed.range : 0;
-        for (let range = first; range < Collect.#RANGES; range += 1) {
+        for (let range = first; range < Collect.#RANGES.length; range += 1) {
           const after =
             at === resumed?.field && range === resumed.range
               ? Resumed.decode(resumed.after)
               : undefined;
           if (after === undefined && (await this.#meter.spent()))
             return { ...work, resume: { row, field: at, range } };
-          for (const docs of this.#range(range, field, after))
-            for await (const { doc, key } of docs) {
-              await this.db.delete(doc._id);
+          const ranged = Collect.#RANGES[range];
+          if (ranged === undefined) continue;
+          for (const docs of this.#range(ranged, field, after))
+            for await (const { id, doc, key } of docs) {
+              await this.db.delete(id);
               documents += 1;
               bytes += DocumentSize.value(doc);
               if (spent()) return { ...work, resume: { row, field: at, range, after: key } };
@@ -134,339 +171,94 @@ export class Collect {
     return null;
   }
 
-  static readonly #RANGES = 15;
+  /** {@link Collected} */
+  static readonly #RANGES: readonly Range[] = [
+    { kind: "created", table: "fieldLive" },
+    { kind: "created", table: "fieldRendered" },
+    { kind: "indexed", table: "fieldLog", index: "by_cursor", columns: ["ts", "seq"] },
+    { kind: "indexed", table: "fieldLists", index: "by_cursor", columns: ["slot", "ts", "seq"] },
+    { kind: "indexed", table: "fieldSeeded", index: "by_slot", columns: ["slot", "ts", "seq"] },
+    { kind: "created", table: "fieldSeeds" },
+    {
+      kind: "indexed",
+      table: "fieldKeys",
+      index: "by_key",
+      columns: ["slot", "key", "stamp", "writer", "counter", "index"],
+    },
+    { kind: "indexed", table: "fieldReached", index: "by_slot", columns: ["slot", "writer"] },
+    { kind: "indexed", table: "fieldIds", index: "by_lo", columns: ["writer", "lo"] },
+    { kind: "indexed", table: "fieldMoves", index: "by_k", columns: ["k"] },
+    { kind: "indexed", table: "fieldPages", index: "by_key", columns: ["slot", "k"] },
+    { kind: "created", table: "fieldNodes" },
+    { kind: "created", table: "fieldRoots" },
+    { kind: "created", table: "fieldClocks" },
+    { kind: "created", table: "fieldControl" },
+  ];
 
   /** {@link Collected} */
-  #range(range: number, field: string, after: Resumed | undefined): Keyed[] {
-    const { db } = this;
-    switch (range) {
-      case 0:
-        return this.#created("fieldLive", field, after);
-      case 1:
-        return this.#created("fieldRendered", field, after);
-      case 2:
-        return after === undefined
-          ? [
-              Collect.#keyed(
-                db.query("fieldLog").withIndex("by_cursor", (q) => q.eq("field", field)),
-                ({ ts, seq }) => ({ ts, seq }),
-              ),
-            ]
-          : [
-              Collect.#keyed(
-                db
-                  .query("fieldLog")
-                  .withIndex("by_cursor", (q) =>
-                    q
-                      .eq("field", field)
-                      .eq("ts", after.bigint("ts"))
-                      .gte("seq", after.number("seq")),
-                  ),
-                ({ ts, seq }) => ({ ts, seq }),
-              ),
-              Collect.#keyed(
-                db
-                  .query("fieldLog")
-                  .withIndex("by_cursor", (q) => q.eq("field", field).gt("ts", after.bigint("ts"))),
-                ({ ts, seq }) => ({ ts, seq }),
-              ),
-            ];
-      case 3:
-        return after === undefined
-          ? [
-              Collect.#keyed(
-                db.query("fieldLists").withIndex("by_cursor", (q) => q.eq("field", field)),
-                ({ slot, ts, seq }) => ({ slot, ts, seq }),
-              ),
-            ]
-          : [
-              Collect.#keyed(
-                db
-                  .query("fieldLists")
-                  .withIndex("by_cursor", (q) =>
-                    q
-                      .eq("field", field)
-                      .eq("slot", after.string("slot"))
-                      .eq("ts", after.bigint("ts"))
-                      .gte("seq", after.number("seq")),
-                  ),
-                ({ slot, ts, seq }) => ({ slot, ts, seq }),
-              ),
-              Collect.#keyed(
-                db
-                  .query("fieldLists")
-                  .withIndex("by_cursor", (q) =>
-                    q
-                      .eq("field", field)
-                      .eq("slot", after.string("slot"))
-                      .gt("ts", after.bigint("ts")),
-                  ),
-                ({ slot, ts, seq }) => ({ slot, ts, seq }),
-              ),
-              Collect.#keyed(
-                db
-                  .query("fieldLists")
-                  .withIndex("by_cursor", (q) =>
-                    q.eq("field", field).gt("slot", after.string("slot")),
-                  ),
-                ({ slot, ts, seq }) => ({ slot, ts, seq }),
-              ),
-            ];
-      case 4:
-        return after === undefined
-          ? [
-              Collect.#keyed(
-                db.query("fieldSeeded").withIndex("by_slot", (q) => q.eq("field", field)),
-                ({ slot, ts, seq }) => ({ slot, ts, seq }),
-              ),
-            ]
-          : [
-              Collect.#keyed(
-                db
-                  .query("fieldSeeded")
-                  .withIndex("by_slot", (q) =>
-                    q
-                      .eq("field", field)
-                      .eq("slot", after.string("slot"))
-                      .eq("ts", after.bigint("ts"))
-                      .gte("seq", after.number("seq")),
-                  ),
-                ({ slot, ts, seq }) => ({ slot, ts, seq }),
-              ),
-              Collect.#keyed(
-                db
-                  .query("fieldSeeded")
-                  .withIndex("by_slot", (q) =>
-                    q
-                      .eq("field", field)
-                      .eq("slot", after.string("slot"))
-                      .gt("ts", after.bigint("ts")),
-                  ),
-                ({ slot, ts, seq }) => ({ slot, ts, seq }),
-              ),
-              Collect.#keyed(
-                db
-                  .query("fieldSeeded")
-                  .withIndex("by_slot", (q) =>
-                    q.eq("field", field).gt("slot", after.string("slot")),
-                  ),
-                ({ slot, ts, seq }) => ({ slot, ts, seq }),
-              ),
-            ];
-      case 5:
-        return this.#created("fieldSeeds", field, after);
-      case 6:
-        return after === undefined
-          ? [
-              Collect.#keyed(
-                db.query("fieldKeys").withIndex("by_key", (q) => q.eq("field", field)),
-                Collect.#key,
-              ),
-            ]
-          : [
-              Collect.#keyed(
-                db
-                  .query("fieldKeys")
-                  .withIndex("by_key", (q) =>
-                    q
-                      .eq("field", field)
-                      .eq("slot", after.string("slot"))
-                      .eq("key", after.string("key"))
-                      .eq("stamp", after.number("stamp"))
-                      .eq("writer", after.string("writer"))
-                      .eq("counter", after.number("counter"))
-                      .gte("index", after.number("index")),
-                  ),
-                Collect.#key,
-              ),
-              Collect.#keyed(
-                db
-                  .query("fieldKeys")
-                  .withIndex("by_key", (q) =>
-                    q
-                      .eq("field", field)
-                      .eq("slot", after.string("slot"))
-                      .eq("key", after.string("key"))
-                      .eq("stamp", after.number("stamp"))
-                      .eq("writer", after.string("writer"))
-                      .gt("counter", after.number("counter")),
-                  ),
-                Collect.#key,
-              ),
-              Collect.#keyed(
-                db
-                  .query("fieldKeys")
-                  .withIndex("by_key", (q) =>
-                    q
-                      .eq("field", field)
-                      .eq("slot", after.string("slot"))
-                      .eq("key", after.string("key"))
-                      .eq("stamp", after.number("stamp"))
-                      .gt("writer", after.string("writer")),
-                  ),
-                Collect.#key,
-              ),
-              Collect.#keyed(
-                db
-                  .query("fieldKeys")
-                  .withIndex("by_key", (q) =>
-                    q
-                      .eq("field", field)
-                      .eq("slot", after.string("slot"))
-                      .eq("key", after.string("key"))
-                      .gt("stamp", after.number("stamp")),
-                  ),
-                Collect.#key,
-              ),
-              Collect.#keyed(
-                db
-                  .query("fieldKeys")
-                  .withIndex("by_key", (q) =>
-                    q
-                      .eq("field", field)
-                      .eq("slot", after.string("slot"))
-                      .gt("key", after.string("key")),
-                  ),
-                Collect.#key,
-              ),
-              Collect.#keyed(
-                db
-                  .query("fieldKeys")
-                  .withIndex("by_key", (q) =>
-                    q.eq("field", field).gt("slot", after.string("slot")),
-                  ),
-                Collect.#key,
-              ),
-            ];
-      case 7:
-        return after === undefined
-          ? [
-              Collect.#keyed(
-                db.query("fieldReached").withIndex("by_slot", (q) => q.eq("field", field)),
-                ({ slot, writer }) => ({ slot, writer }),
-              ),
-            ]
-          : [
-              Collect.#keyed(
-                db
-                  .query("fieldReached")
-                  .withIndex("by_slot", (q) =>
-                    q
-                      .eq("field", field)
-                      .eq("slot", after.string("slot"))
-                      .gte("writer", after.string("writer")),
-                  ),
-                ({ slot, writer }) => ({ slot, writer }),
-              ),
-              Collect.#keyed(
-                db
-                  .query("fieldReached")
-                  .withIndex("by_slot", (q) =>
-                    q.eq("field", field).gt("slot", after.string("slot")),
-                  ),
-                ({ slot, writer }) => ({ slot, writer }),
-              ),
-            ];
-      case 8:
-        return after === undefined
-          ? [
-              Collect.#keyed(
-                db.query("fieldIds").withIndex("by_lo", (q) => q.eq("field", field)),
-                ({ writer, lo }) => ({ writer, lo }),
-              ),
-            ]
-          : [
-              Collect.#keyed(
-                db
-                  .query("fieldIds")
-                  .withIndex("by_lo", (q) =>
-                    q
-                      .eq("field", field)
-                      .eq("writer", after.string("writer"))
-                      .gte("lo", after.number("lo")),
-                  ),
-                ({ writer, lo }) => ({ writer, lo }),
-              ),
-              Collect.#keyed(
-                db
-                  .query("fieldIds")
-                  .withIndex("by_lo", (q) =>
-                    q.eq("field", field).gt("writer", after.string("writer")),
-                  ),
-                ({ writer, lo }) => ({ writer, lo }),
-              ),
-            ];
-      case 9:
-        return [
-          Collect.#keyed(
-            db.query("fieldMoves").withIndex("by_k", (q) => {
-              const own = q.eq("field", field);
-              return after === undefined ? own : own.gte("k", after.string("k"));
-            }),
-            ({ k }) => ({ k }),
-          ),
-        ];
-      case 10:
-        return after === undefined
-          ? [
-              Collect.#keyed(
-                db.query("fieldPages").withIndex("by_key", (q) => q.eq("field", field)),
-                ({ slot, k }) => ({ slot, k }),
-              ),
-            ]
-          : [
-              Collect.#keyed(
-                db
-                  .query("fieldPages")
-                  .withIndex("by_key", (q) =>
-                    q
-                      .eq("field", field)
-                      .eq("slot", after.string("slot"))
-                      .gte("k", after.string("k")),
-                  ),
-                ({ slot, k }) => ({ slot, k }),
-              ),
-              Collect.#keyed(
-                db
-                  .query("fieldPages")
-                  .withIndex("by_key", (q) =>
-                    q.eq("field", field).gt("slot", after.string("slot")),
-                  ),
-                ({ slot, k }) => ({ slot, k }),
-              ),
-            ];
-      case 11:
-        return this.#created("fieldNodes", field, after);
-      case 12:
-        return this.#created("fieldRoots", field, after);
-      case 13:
-        return this.#created("fieldClocks", field, after);
-      default:
-        return this.#created("fieldControl", field, after);
+  #range(range: Range, field: string, after: Resumed | undefined): Keyed[] {
+    return range.kind === "created"
+      ? [this.#created(range.table, field, after)]
+      : this.#indexed(range, field, after);
+  }
+
+  /** {@link Collected} */
+  async *#created(table: Created, field: string, after: Resumed | undefined): Keyed {
+    const docs = this.db.query(table).withIndex("by_field", (q) => {
+      const own = q.eq("field", field);
+      return after === undefined ? own : own.gte("_creationTime", after.number("time"));
+    });
+    for await (const doc of docs) yield { id: doc._id, doc, key: { time: doc._creationTime } };
+  }
+
+  /** {@link Collected} */
+  #indexed(
+    { table, index, columns }: Extract<Range, { kind: "indexed" }>,
+    field: string,
+    after: Resumed | undefined,
+  ): Keyed[] {
+    const db: GenericDatabaseWriter<Ladder> = this.db;
+    if (after === undefined)
+      return [
+        this.#keyed(
+          table,
+          columns,
+          db.query(table).withIndex(index, (q) => q.eq("field", field)),
+        ),
+      ];
+    const last = columns.length - 1;
+    return columns
+      .map((column, depth) =>
+        this.#keyed(
+          table,
+          columns,
+          db.query(table).withIndex(index, (q): IndexRange => {
+            let rung: Rung = q.eq("field", field);
+            for (const fixed of columns.slice(0, depth)) rung = rung.eq(fixed, after.value(fixed));
+            return depth === last
+              ? rung.gte(column, after.value(column))
+              : rung.gt(column, after.value(column));
+          }),
+        ),
+      )
+      .reverse();
+  }
+
+  async *#keyed(
+    table: Indexed,
+    columns: readonly string[],
+    docs: AsyncIterable<GenericDocument>,
+  ): Keyed {
+    for await (const doc of docs) {
+      const id = typeof doc._id === "string" ? this.db.normalizeId(table, doc._id) : null;
+      if (id === null) throw new EmbeddedInvariantError(`collect: no ${table} id`);
+      const key: { [name: string]: Value } = {};
+      for (const column of columns) {
+        const value = doc[column];
+        if (value === undefined) throw new EmbeddedInvariantError(`collect: no ${table} ${column}`);
+        key[column] = value;
+      }
+      yield { id, doc, key };
     }
-  }
-
-  /** {@link Collected} */
-  #created(table: Created, field: string, after: Resumed | undefined): Keyed[] {
-    return [
-      Collect.#keyed(
-        this.db.query(table).withIndex("by_field", (q) => {
-          const own = q.eq("field", field);
-          return after === undefined ? own : own.gte("_creationTime", after.number("time"));
-        }),
-        ({ _creationTime }) => ({ time: _creationTime }),
-      ),
-    ];
-  }
-
-  static #key(this: void, { slot, key, stamp, writer, counter, index }: Doc<"fieldKeys">) {
-    return { slot, key, stamp, writer, counter, index };
-  }
-
-  static async *#keyed<D extends Held>(
-    docs: AsyncIterable<D>,
-    key: (doc: D) => { [name: string]: Value },
-  ): AsyncGenerator<{ doc: D; key: { [name: string]: Value } }> {
-    for await (const doc of docs) yield { doc, key: key(doc) };
   }
 }

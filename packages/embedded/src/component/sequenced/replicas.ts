@@ -378,9 +378,7 @@ export class Replicas {
   /** {@link PushedLaw} */
   static async #stamped(ctx: MutationCtx, epoch: string | null, stood?: Stood): Promise<void> {
     if (stood !== undefined && Stamp.current(stood)) return Stamp.pushed(stood, epoch);
-    const row = await Stamp.row(ctx.db);
-    Stamp.pushed(row, epoch);
-    await Stamp.admit(ctx, row);
+    await Stamp.admitted(ctx, epoch);
   }
 
   /** {@link Resend} {@link Counter} {@link Clock} */
