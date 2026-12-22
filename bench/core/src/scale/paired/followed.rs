@@ -72,6 +72,8 @@ const STEPPED: [usize; 3] = [300, 1000, 3000];
 const SETTLED: [usize; 3] = [30, 100, 300];
 /// What the settled part holds: a row leaving its page's follow as its write settles changes only
 /// its own read, its siblings keeping theirs.
+const SETTLE_GATE: &str = "settled: the follow rows a settle names";
+/// The settled part's verdict text.
 const SETTLE_RED: &str = "a settle's follow reads and the rows they name within 2x from 30 to 300 rows, a settled row's leaving changing its own read alone";
 /// The rows of the held page written in one turn, spread across it, each title changed.
 const WRITTEN: usize = 100;
@@ -507,11 +509,49 @@ fn settles(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
             serde_json::json!({ "part": "settled", "page rows": n, "settles": n, "follow reads added": reads, "rows they named": rows, "rows named a settle": rows / n })
         );
     }
-    Ok(counted.first().is_some_and(|(few, [reads, rows])| {
+    let held = counted.first().is_some_and(|(few, [reads, rows])| {
         counted.iter().all(|(many, [more, named])| {
             *more * few <= 2 * reads * many && *named * few <= 2 * rows * many
         })
-    }))
+    });
+    let (Some((few, [_, small])), Some((many, [_, large]))) = (counted.first(), counted.last())
+    else {
+        return Ok(held);
+    };
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "rows a settle stay far below 2^52, where an f64 is exact"
+    )]
+    let growth = (*large * few) as f64 / (*small * many).max(1) as f64;
+    let listed = crate::scale::Listed::find("followed", SETTLE_GATE)?;
+    let pass = match &listed {
+        None => held,
+        Some(row) if held => {
+            println!(
+                "followed: settled {growth:.4}x is no longer red: delete its row (owner {}, listed at {}x) in bench/oracle/reds.json",
+                row.owner, row.growth
+            );
+            false
+        }
+        Some(row) => growth <= row.growth,
+    };
+    let owner = listed
+        .as_ref()
+        .map(|row| format!("owner {}, listed at {}x", row.owner, row.growth));
+    println!(
+        "{}",
+        bench_trace::listed(
+            "followed",
+            SETTLE_GATE,
+            "rows named a settle",
+            (*few, *many),
+            (small / few, large / many),
+            "<= 2x",
+            pass,
+            owner.as_deref(),
+        )
+    );
+    Ok(pass)
 }
 
 /// The `follow` reads the core added over `heard` and the bytes of their requests.
