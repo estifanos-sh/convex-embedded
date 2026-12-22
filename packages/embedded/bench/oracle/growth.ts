@@ -1268,7 +1268,8 @@ export class Growth {
    * refused typed where it cannot start ({@link Replay.spent}); and
    * docs/spec/sync/pages.yaml, Chunked: a page whose answer outgrows the return limit while its
    * handler's value fits lands whole from its chunks, one whose value does not refused; and
-   * docs/spec/queries/pagination.yaml, Journal: a query no subscription runs pins no end ({@link Replay.journaled}). */
+   * docs/spec/queries/pagination.yaml, Journal: a query no subscription runs pins no end ({@link Replay.journaled}); and
+   * docs/spec/runtime/client.yaml, Scanned: a page read to its last row at its row limit is done ({@link Replay.exhausted}). */
   static async ended(
     this: void,
     _found: (red: Red) => void,
@@ -1287,6 +1288,7 @@ export class Growth {
       (await new Replay(SEED).ended()) ??
       (await new Replay(SEED).skimmed()) ??
       (await new Replay(SEED).journaled()) ??
+      (await new Replay(SEED).exhausted()) ??
       (await new Replay(SEED).overflown()) ??
       (await new Replay(SEED).retried()) ??
       (await new Replay(SEED).repeated());

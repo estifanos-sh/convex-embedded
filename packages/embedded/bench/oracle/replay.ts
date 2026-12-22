@@ -1870,6 +1870,37 @@ export class Replay {
     });
   }
 
+  /** docs/spec/runtime/client.yaml, Scanned: a page that reads its last row as it reaches its
+   * `maximumRowsRead` is done, as Convex's index range finds no next row before it counts one. */
+  async exhausted(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          for (let row = 0; row < 4; row += 1)
+            await this.#registry.mutation("notes:insert", { key: this.#key() });
+          const page = Registry.value(
+            await this.#registry.query("notes:listed", {
+              paginationOpts: { numItems: 10, cursor: null, maximumRowsRead: 4 },
+              fail: false,
+            }),
+          );
+          const rows = valueItems(valueField(page, "page")).length;
+          const done = valueField(page, "isDone");
+          const status = valueField(page, "pageStatus");
+          if (rows !== 4 || done !== true || status !== "SplitRecommended")
+            this.#fail(
+              "refused",
+              `four rows read at maximumRowsRead 4 answered ${rows} rows, isDone ${JSON.stringify(done)} and ${JSON.stringify(status)}, not 4, true and SplitRecommended`,
+            );
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
   /** docs/spec/queries/pagination.yaml, Grown: an open of `repeated`, whose handler returns one
    * 900 KiB row 20 times, past Convex's return limit, refused `limitExceeded` though its answer
    * carries the row once. */
