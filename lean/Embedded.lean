@@ -49,3 +49,4 @@ import Embedded.Shelf
 import Embedded.Chunked
 import Embedded.Mints
 import Embedded.Rode
+import Embedded.Adopted

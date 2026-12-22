@@ -122,6 +122,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         | { kind: "idle" }
         | {
+            adopt?: {
+              digest: string;
+              entries: ArrayBuffer;
+              from?: { counter: number; nonce: string };
+              index: number;
+              next: number;
+              records: number;
+              row: {
+                digest: string;
+                version?: { counter: number; nonce: string };
+              };
+              through: number;
+              writer: string;
+            };
             entered: boolean;
             flipped: number;
             kind: "folded";
@@ -276,6 +290,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 folded:
                   | { kind: "idle" }
                   | {
+                      adopt?: {
+                        digest: string;
+                        entries: ArrayBuffer;
+                        from?: { counter: number; nonce: string };
+                        index: number;
+                        next: number;
+                        records: number;
+                        row: {
+                          digest: string;
+                          version?: { counter: number; nonce: string };
+                        };
+                        through: number;
+                        writer: string;
+                      };
                       entered: boolean;
                       flipped: number;
                       kind: "folded";
@@ -763,6 +791,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   folded:
                     | { kind: "idle" }
                     | {
+                        adopt?: {
+                          digest: string;
+                          entries: ArrayBuffer;
+                          from?: { counter: number; nonce: string };
+                          index: number;
+                          next: number;
+                          records: number;
+                          row: {
+                            digest: string;
+                            version?: { counter: number; nonce: string };
+                          };
+                          through: number;
+                          writer: string;
+                        };
                         entered: boolean;
                         flipped: number;
                         kind: "folded";
@@ -1360,6 +1402,24 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       seed: string;
                       seeded?: { counter: number; nonce: string };
                       status: null | { counter: number; through?: number };
+                    }
+                  | {
+                      adopt: {
+                        digest: string;
+                        entries: ArrayBuffer;
+                        from?: { counter: number; nonce: string };
+                        index: number;
+                        next: number;
+                        records: number;
+                        row: {
+                          digest: string;
+                          version?: { counter: number; nonce: string };
+                        };
+                        through: number;
+                        writer: string;
+                      };
+                      control: { counter: number; nonce: string };
+                      kind: "adopted";
                     };
                 field: string;
               }>

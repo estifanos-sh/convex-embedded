@@ -1,7 +1,9 @@
 //! `bench-store twin pending`: what the driver's held state reads per status, landing and naming
 //! as a field's tracked records and retired writers grow (docs/spec/principles.yaml, Cost).
 
-use remote::held::{Admission, Chunks, Delivery, Fields, Held, Status, Transition, Version};
+use remote::held::{
+    Admission, Adopt, Answer, Chunks, Delivery, Fields, Held, Status, Transition, Verdict, Version,
+};
 use sequence::Writer;
 use storage::held::Field;
 
@@ -54,6 +56,11 @@ pub(super) fn rows() -> bool {
             "pending folded",
             "status of the own writer folding one more of its tracked records, in one transition",
             folded,
+        ),
+        grows(
+            "pending adopted",
+            "answer adopting the one record it ran alone, n earlier own records waiting below it",
+            adopted,
         ),
     ]
     .into_iter()
@@ -327,6 +334,89 @@ fn rising(n: u64, answered: bool) -> Out<u64> {
     let read = visits() - before;
     if answered && driver.lags(NAME) {
         return Err("the statuses left a tracked record unfolded".to_owned());
+    }
+    Ok(read)
+}
+
+/// Visits as each of `n` own records is called and answered with an adoption of it alone while
+/// `n` earlier own records answered without one still wait below it: each answer reads what it
+/// names and one record past, never the waiting records, and refuses (docs/spec/sync/driver.yaml,
+/// Adopted; docs/spec/principles.yaml, Cost).
+fn adopted(n: u64) -> Out<u64> {
+    let current = Writer::replica("twin pending current");
+    let field = pushed(&[(current, 2 * n)])?;
+    let counters: Vec<i64> = field.recorded().map(|record| record.counter).collect();
+    let (waiting, adopting) = counters.split_at(counters.len() / 2);
+    let mut driver = Held::new(current);
+    driver.hold(NAME);
+    let mut fields = Fields::new();
+    fields.insert(NAME.to_owned(), field);
+    let control = Version {
+        counter: 1,
+        nonce: 1,
+    };
+    let started = Chunks::Started {
+        control,
+        seed: 1,
+        seeded: None,
+        page: PAGE,
+        writer: current,
+        own: Some(0),
+        members: Vec::new(),
+        status: None,
+        folded: None,
+        landing: Delivery::Folds(Vec::new()),
+    };
+    driver
+        .land(
+            &mut fields,
+            Transition {
+                ts: 1,
+                chunks: vec![(NAME.to_owned(), started)],
+                ..Transition::default()
+            },
+        )
+        .map_err(|error| format!("the started answer: {error}"))?;
+    answer_each(&mut driver, &mut fields, waiting)?;
+    let mut cursor = None;
+    let before = visits();
+    for counter in adopting {
+        driver
+            .minted(&mut fields, NAME, *counter, &mut cursor)
+            .map_err(|error| format!("the mint: {error}"))?;
+        driver
+            .fly(&mut fields, &[(NAME.to_owned(), *counter)], false)
+            .map_err(|error| format!("the call: {error}"))?;
+        let adopt = Adopt {
+            from: Some(control),
+            digest: 1,
+            writer: current,
+            index: 0,
+            through: *counter,
+            records: 1,
+            next: 0,
+            entries: Vec::new(),
+            row: PAGE,
+        };
+        let adopted = Version {
+            counter: 2,
+            nonce: 2,
+        };
+        driver
+            .answer(
+                &mut fields,
+                Answer::Ran {
+                    ts: 2,
+                    verdicts: vec![Verdict::Applied],
+                    chunks: Vec::new(),
+                    adopted: vec![(NAME.to_owned(), adopted, adopt)],
+                },
+            )
+            .map_err(|error| format!("the answer: {error}"))?;
+    }
+    let read = visits() - before;
+    if !driver.lags(NAME) {
+        return Err("an adoption naming one record took the records waiting below it".to_owned());
     }
     Ok(read)
 }

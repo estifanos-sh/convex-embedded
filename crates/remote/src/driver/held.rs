@@ -590,6 +590,9 @@ impl Watch {
             && let Ok(at) = followed.names.binary_search(&name)
         {
             followed.names.remove(at);
+            if followed.names.is_empty() {
+                self.reasked.insert(row);
+            }
         }
     }
 
@@ -789,12 +792,17 @@ impl Watch {
         &self,
         held: &Held,
         landed: &[(String, value::Shared)],
-    ) -> RemoteResult<Vec<(String, Chunks)>> {
+    ) -> RemoteResult<Arrived> {
         let mut out = Vec::with_capacity(landed.len());
+        let mut adopted = Vec::new();
         for (field, value) in landed {
             let Some(name) = self.wired.name(field) else {
                 continue;
             };
+            if let Some(adoption) = adoption(value.bytes())? {
+                adopted.push((name.owned(), adoption.0, adoption.1));
+                continue;
+            }
             let chunks = chunks(value.bytes(), held.writer)?;
             if matches!(chunks, Chunks::Started { .. }) {
                 return Err(RemoteError::protocol(
@@ -803,7 +811,7 @@ impl Watch {
             }
             out.push((name.owned(), chunks));
         }
-        Ok(out)
+        Ok((out, adopted))
     }
 
     /// docs/spec/storage/durability.md, Cached
@@ -1817,7 +1825,7 @@ impl Watch {
         self.unread(session, &row);
         if versions.is_empty() {
             // docs/spec/sync/driver.yaml, Follow
-            if self.undisclosed(session, &row, placements)? {
+            if self.names(&row).next().is_none() || self.undisclosed(session, &row, placements)? {
                 self.unfollow(paged, &row);
             } else if let Some(followed) = self.follows.get_mut(&row) {
                 followed.follow = Follow::Unasked;
@@ -2112,6 +2120,47 @@ fn version(value: &[u8]) -> RemoteResult<Version> {
         RemoteError::protocol("embedded:pull held version nonce is not 16 hex digits")
     })?;
     Ok(Version { counter, nonce })
+}
+
+/// docs/spec/sync/driver.yaml, Adopted
+pub(crate) type Arrived = (
+    Vec<(String, Chunks)>,
+    Vec<(String, Version, crate::held::Adopt)>,
+);
+
+/// docs/spec/sync/driver.yaml, Adopted
+fn adoption(value: &[u8]) -> RemoteResult<Option<(Version, crate::held::Adopt)>> {
+    let wire = Spans::open(value, "landed chunks")?;
+    if wire.word("kind")? != "adopted" {
+        return Ok(None);
+    }
+    wire.only(&["kind", "control", "adopt"])?;
+    let adopt = Spans::exact(
+        wire.required("adopt")?,
+        "held adoption",
+        &[
+            "from", "digest", "writer", "index", "through", "records", "next", "entries", "row",
+        ],
+    )?;
+    let writer = Hex::array(&adopt.string("writer")?)
+        .map(Writer)
+        .ok_or_else(|| RemoteError::protocol("embedded:push held adoption writer is not hex"))?;
+    Ok(Some((
+        version(wire.required("control")?)?,
+        crate::held::Adopt {
+            from: adopt.present("from").map(version).transpose()?,
+            digest: u128::from_str_radix(&adopt.string("digest")?, 16).map_err(|_| {
+                RemoteError::protocol("embedded:push held adoption digest is not hex")
+            })?,
+            writer,
+            index: u32::try_from(adopt.count("index")?).map_err(|_| undecoded("index"))?,
+            through: adopt.integer("through")?,
+            records: adopt.index("records")?,
+            next: u32::try_from(adopt.count("next")?).map_err(|_| undecoded("next"))?,
+            entries: entries(&adopt.bytes("entries")?).ok_or_else(|| undecoded("entries"))?,
+            row: page(adopt.required("row")?)?,
+        },
+    )))
 }
 
 fn page(value: &[u8]) -> RemoteResult<Page> {

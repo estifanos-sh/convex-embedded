@@ -8,7 +8,7 @@ import { Folder, type Roomed, type Taken } from "./fold";
 import { ensureKind, kindValidator } from "./kind";
 import { framedValidator, Patched } from "./patched";
 import type { Store } from "./store";
-import { pairValidator, versionValidator } from "./version";
+import { adoptValidator, pairValidator, versionValidator } from "./version";
 import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
 import type { Cut } from "../../../../../docs/spec/fields/merge.yaml";
 
@@ -62,6 +62,7 @@ export const heldValidator = <Optional extends OptionalProperty>(value: VAny<Val
       kind: v.literal("folded"),
       value,
       version: versionValidator(),
+      adopt: v.optional(adoptValidator()),
       shown: v.boolean(),
       entered: v.boolean(),
       records: v.number(),

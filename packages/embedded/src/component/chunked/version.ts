@@ -6,6 +6,7 @@ import type {
   Unlanded,
   Cursor as CursorLaw,
 } from "../../../../../docs/spec/fields/log.yaml";
+import type { Adopted } from "../../../../../docs/spec/sync/driver.yaml";
 import { Domain } from "../../lib/domain";
 import { ValueHasher, hashValue } from "../../lib/hash";
 
@@ -13,6 +14,21 @@ export const versionValidator = () => v.object({ counter: v.number(), nonce: v.s
 export type Version = Infer<ReturnType<typeof versionValidator>>;
 
 export const FIRST: Version = { counter: 0, nonce: "" };
+
+/** {@link Adopted} */
+export const adoptValidator = () =>
+  v.object({
+    from: v.optional(versionValidator()),
+    digest: v.string(),
+    writer: v.string(),
+    index: v.number(),
+    through: v.number(),
+    records: v.number(),
+    next: v.number(),
+    entries: v.bytes(),
+    row: v.object({ version: v.optional(versionValidator()), digest: v.string() }),
+  });
+export type Adopt = Infer<ReturnType<typeof adoptValidator>>;
 
 /** {@link Unlanded} */
 export const pairValidator = () =>

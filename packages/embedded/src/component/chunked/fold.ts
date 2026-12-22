@@ -17,7 +17,15 @@ import { type Logged, Records } from "./records";
 import { Bodies } from "./bodies";
 import { Folds, type Landed } from "./folds";
 import { type Fields, type Store, sameAddress, stored } from "./store";
-import { type Cursor, FIRST, type Pair, UNFOLDED, type Version, sameVersion } from "./version";
+import {
+  type Adopt,
+  type Cursor,
+  FIRST,
+  type Pair,
+  UNFOLDED,
+  type Version,
+  sameVersion,
+} from "./version";
 import type {
   Collected,
   Flipped,
@@ -34,6 +42,7 @@ import type {
 import type { Born, Floor, Last, Versioned, Cut } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Placed, Ranked } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Lag } from "../../../../../docs/spec/fields/sequencer.yaml";
+import type { Adopted } from "../../../../../docs/spec/sync/driver.yaml";
 import type { Composed } from "../../../../../docs/spec/fields/kinds.yaml";
 
 /** {@link Flipped} */
@@ -102,6 +111,8 @@ export type Answer =
       readonly kind: "folded";
       readonly value: Value;
       readonly version: Version;
+      /** {@link Adopted} */
+      readonly adopt?: Adopt;
       /** docs/spec/fields/merge.yaml, Versioned */
       readonly shown: boolean;
       /** docs/spec/fields/merge.yaml, Versioned */
@@ -188,6 +199,35 @@ export class Folder {
     return (
       this.#wrote !== undefined && this.#wrote.control.digest === (seated ?? this.#wrote.handed)
     );
+  }
+
+  /** {@link Adopted} */
+  #alone(
+    from: Version,
+    digest: string,
+    next: number,
+    [writers, given]: readonly [number, number],
+    [entries, row]: readonly [Uint8Array, Adopt["row"]],
+  ): Adopt | undefined {
+    const [first] = this.#landed;
+    if (first === undefined || this.#landed.length !== this.#taken.length) return undefined;
+    if (given !== writers && (first.index < writers || given !== first.index + 1)) return undefined;
+    let through = first.counter;
+    for (const landed of this.#landed) {
+      if (landed.writer !== first.writer || landed.rank !== undefined) return undefined;
+      through = Math.max(through, landed.counter);
+    }
+    return {
+      ...(sameVersion(from, FIRST) ? {} : { from }),
+      digest,
+      writer: first.writer,
+      index: first.index,
+      through,
+      records: this.#landed.length,
+      next,
+      entries: stored(entries),
+      row,
+    };
   }
 
   /** {@link Hold} */
@@ -554,7 +594,6 @@ export class Folder {
     const digested = field.digest(value);
     const named = !outside && digested === laid;
     const shown = outside || (digested !== handed && !named);
-    const entered = shown || stored !== null;
     const placed = field.state;
     await this.#write(field, folded, placed.head !== undefined, bodies, counter);
     await this.#fold(asked.field);
@@ -563,6 +602,31 @@ export class Folder {
     const folds = new Folds(this.store);
     const starting = sameVersion(control.version, FIRST);
     const followed = (starting || chain.length === 0) && !field.raw && field.next === control.next;
+    const went = starting ? field.digest(from) : control.digest;
+    const entries = Folds.entries(
+      field.kind.kind === "text"
+        ? (folded.find((each) => each.address.length === 0)?.folded.chunks ?? [])
+        : [],
+    );
+    const entered = shown || stored !== null;
+    const adopt =
+      followed && first === undefined && asked.moved !== true && chain.length === 0
+        ? this.#alone(
+            control.version,
+            went,
+            control.next,
+            [field.control.writers, given.n],
+            [
+              entries,
+              {
+                ...((entered ? version : control.row) === undefined
+                  ? {}
+                  : { version: entered ? version : control.row }),
+                digest: shown ? digested : handed,
+              },
+            ],
+          )
+        : undefined;
     const kept = followed
       ? await folds.write(
           asked.field,
@@ -570,12 +634,8 @@ export class Folder {
             from: control.version,
             version,
             next: control.next,
-            digest: starting ? field.digest(from) : control.digest,
-            entries: Folds.entries(
-              field.kind.kind === "text"
-                ? (folded.find((each) => each.address.length === 0)?.folded.chunks ?? [])
-                : [],
-            ),
+            digest: went,
+            entries,
           },
           this.#landed,
           { kept: control.kept ?? 0, weight },
@@ -618,6 +678,7 @@ export class Folder {
       kind: "folded",
       value,
       version,
+      ...(adopt === undefined ? {} : { adopt }),
       shown,
       entered,
       records: applied,

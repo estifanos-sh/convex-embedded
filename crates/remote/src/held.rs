@@ -12,7 +12,7 @@ use sequence::chunk::items::{Ids, Index};
 use sequence::chunk::key::{Inc, Run};
 use sequence::chunk::keyed::{Directory, Slots};
 use sequence::chunk::map::Map;
-use sequence::chunk::op::{Followed, Op};
+use sequence::chunk::op::{Followed, Landed, Op};
 use sequence::chunk::router::Router;
 use sequence::chunk::text::Span;
 use sequence::chunk::values::{Valued, Values};
@@ -38,6 +38,21 @@ fn broken(what: &str) -> RemoteError {
 pub struct Page {
     pub row: Option<Version>,
     pub digest: u128,
+}
+
+/// docs/spec/sync/driver.yaml, Adopted
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Adopt {
+    pub from: Option<Version>,
+    pub digest: u128,
+    pub writer: Writer,
+    pub index: u32,
+    pub through: i64,
+    pub records: usize,
+    pub next: Inc,
+    /// docs/spec/fields/log.yaml, Follow
+    pub entries: Vec<(Inc, u32)>,
+    pub row: Page,
 }
 
 /// docs/spec/sync/link.yaml, Folded
@@ -310,6 +325,8 @@ pub enum Answer {
         ts: u64,
         verdicts: Vec<Verdict>,
         chunks: Vec<(String, Chunks)>,
+        /// docs/spec/sync/driver.yaml, Adopted
+        adopted: Vec<(String, Version, Adopt)>,
     },
     /// docs/spec/sync/reclaim.yaml, Refused
     Reclaimed,
@@ -619,6 +636,28 @@ impl Awaited {
             self.staged.as_ref().map(|staged| &staged.hidden),
         ))
         .chain(self.staged.as_ref().map(|staged| (&staged.index, None)))
+    }
+
+    /// docs/spec/principles.yaml, Cost
+    fn own(&self, through: i64, most: usize) -> Vec<(Dot, Tracked)> {
+        let mut out = Vec::new();
+        for (index, hidden) in self.sources() {
+            out.extend(
+                index
+                    .tracked
+                    .range(LOWEST..=Dot::own(through))
+                    .rev()
+                    .filter(|(dot, _)| {
+                        crate::visit(1);
+                        hidden.is_none_or(|hidden| !hidden.contains(*dot))
+                    })
+                    .take(most)
+                    .map(|(dot, tracked)| (*dot, *tracked)),
+            );
+        }
+        out.sort_unstable_by_key(|(dot, _)| std::cmp::Reverse(*dot));
+        out.truncate(most);
+        out
     }
 
     /// docs/spec/sync/link.yaml, Folded
@@ -2042,6 +2081,7 @@ impl Held {
                 ts,
                 verdicts,
                 chunks,
+                adopted,
             } if self.flight.is_some() => {
                 if verdicts.len() != self.unverdicted().count() {
                     return Err(broken("a verdict a record"));
@@ -2051,6 +2091,7 @@ impl Held {
                     ts,
                     verdicts: Vec::new(),
                     chunks,
+                    adopted,
                 }
             }
             answer => answer,
@@ -2089,7 +2130,17 @@ impl Held {
                     field(fields, name)?.keep(*counter);
                 }
             }
-            Answer::Ran { ts, chunks, .. } => {
+            Answer::Ran {
+                ts,
+                mut chunks,
+                adopted,
+                ..
+            } => {
+                for (name, control, adopt) in adopted {
+                    if let Some(own) = self.adopted(fields, &name, (control, &adopt), ts) {
+                        chunks.push((name, own));
+                    }
+                }
                 settled.extend(self.answered(fields, ts, chunks, &mut done)?);
             }
         }
@@ -2706,6 +2757,77 @@ impl Held {
             self.leaving(source, fields, name, left)?;
         }
         Ok(settled)
+    }
+
+    /// docs/spec/sync/driver.yaml, Adopted
+    fn adopted(
+        &self,
+        fields: &Fields,
+        name: &str,
+        (version, adopt): (Version, &Adopt),
+        ts: u64,
+    ) -> Option<Chunks> {
+        let holding = self.fields.get(name)?;
+        let held = fields.get(name)?;
+        let based = match (holding.answered?.0, held.origin()) {
+            (Some(control), None) => {
+                Some(control) == adopt.from && held.own().is_none_or(|own| own == adopt.index)
+            }
+            (None, Some(origin)) => origin == adopt.digest && adopt.from.is_none(),
+            _ => false,
+        };
+        if !based
+            || adopt.writer != self.writer
+            || holding.seeded != Seeded::Landed
+            || self.deferred.contains_key(name)
+        {
+            return None;
+        }
+        let mut records = Vec::new();
+        // docs/spec/sync/driver.yaml, Adopted
+        for (dot, pending) in holding
+            .pending
+            .own(adopt.through, adopt.records.saturating_add(1))
+        {
+            let counter = dot.counter;
+            if pending.retracted || pending.writer != self.writer || !pending.judged(ts) {
+                return None;
+            }
+            records.push(Landed {
+                writer: self.writer,
+                index: adopt.index,
+                counter,
+                edits: held.rows(counter)?,
+                rank: None,
+            });
+        }
+        records.sort_by_key(|record| record.counter);
+        if records.len() != adopt.records
+            || records.last().map(|record| record.counter) != Some(adopt.through)
+        {
+            return None;
+        }
+        Some(Chunks::Started {
+            control: version,
+            seed: adopt.digest,
+            seeded: None,
+            page: adopt.row,
+            writer: self.writer,
+            own: Some(adopt.index),
+            members: Vec::new(),
+            status: Some(Status {
+                counter: adopt.through.checked_add(1)?,
+                through: None,
+            }),
+            folded: None,
+            landing: Delivery::Folds(vec![Kept {
+                counter: u32::try_from(version.counter).ok()?,
+                nonce: version.nonce,
+                next: adopt.next,
+                followed: Followed { records },
+                entries: adopt.entries.clone(),
+            }]),
+        })
     }
 
     fn row(&mut self, fields: &mut Fields, name: &str, digest: u128, value: Arc<Value>) -> Out<()> {
