@@ -28,6 +28,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       bump: "mutation",
       claim: "mutation",
       edit: "mutation",
+      exists: "query",
       gated: "query",
       heavy: "query",
       insert: "mutation",

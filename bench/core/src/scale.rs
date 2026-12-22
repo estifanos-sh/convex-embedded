@@ -24,6 +24,8 @@
 //! - `dormant <pack> <socket> [dir]`: a reopened query's answers while a row it reads is held only
 //!   by a dormant page or a page roused and not yet answered, and a page array's answer
 //!   (`paired/dormant.rs`).
+//! - `withheld <pack> <socket> [dir]`: a boolean over a row its query never returns names the row
+//!   in no frame the deployment sends (`withheld.rs`).
 //! - `pushed <pack> <socket> [dir]`: what one keystroke's push costs the deployment at queue depths
 //!   1, 19 and 1,000: its component calls, documents and write conflicts (`pushed.rs`).
 //! - `queried <pack> <socket> [dir]`: the query-set frames an online keystroke into a held note
@@ -69,6 +71,7 @@ mod sign;
 mod sized;
 mod tick;
 mod watched;
+mod withheld;
 
 use std::process::ExitCode;
 
@@ -249,11 +252,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("fielded") => fielded::run(),
         Some("held") => held::run(),
         Some("inserted") => inserted::run(),
+        Some("withheld") => withheld::run(&args[1..]),
         Some("tick") => tick::run(),
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | layouts | urls | rejoins | reloaded | auth | sign | keystrokes | bounded | exhausted | spaced | created | followed | oracle | answers | pushed | queried | answered | searched | watched | fielded | held | inserted | tick | host"
+                "usage: bench-core scale sealer | layouts | urls | rejoins | reloaded | auth | sign | keystrokes | bounded | exhausted | spaced | created | followed | oracle | answers | pushed | queried | answered | searched | watched | withheld | fielded | held | inserted | tick | host"
             );
             ExitCode::FAILURE
         }

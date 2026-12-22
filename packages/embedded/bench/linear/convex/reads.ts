@@ -175,6 +175,19 @@ export const blocked = replicated.query({
   },
 });
 
+/**
+ * Whether row `n` of `run` exists, the row itself never returned: the device holds no query that
+ * returns it, so its answer discloses the boolean alone (docs/spec/sync/pages.yaml, Unreturned).
+ */
+export const exists = replicated.query({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) =>
+    (await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .first()) !== null,
+});
+
 /** How many of the first `count` rows of `run` exist. */
 export const heavy = replicated.query({
   args: { run: v.string(), count: v.number() },

@@ -10,6 +10,7 @@ export const experimental_reuseContext = true;
 const $reads = new Transports($app, "reads").reads([
   "all",
   "blocked",
+  "exists",
   "gated",
   "heavy",
   "listed",
@@ -19,4 +20,4 @@ const $reads = new Transports($app, "reads").reads([
   "view",
 ]);
 
-export const { all, blocked, gated, heavy, listed, paged, row, under, view } = $reads;
+export const { all, blocked, exists, gated, heavy, listed, paged, row, under, view } = $reads;
