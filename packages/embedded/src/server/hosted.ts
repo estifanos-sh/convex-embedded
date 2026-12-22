@@ -152,14 +152,21 @@ export class ProjectedQuery implements HostedQuery {
       async () => await this.capture.paginated(() => this.target.inner.paginate(options)),
     );
     const fields = this.capture.reads?.fields(this.table, index, range);
+    const rows = page.page.flatMap(({ _id }) => (typeof _id === "string" ? [_id] : []));
+    const middle = Math.floor(rows.length / 2);
+    const unfiltered = this.source.predicates.length === 0;
     /** {@link Stand} */
-    if (fields !== undefined && (!page.isDone || (options.endCursor ?? null) !== null))
-      this.capture.minted.push({
-        cursor: page.continueCursor,
-        table: this.table,
-        fields,
-        rows: page.page.flatMap(({ _id }) => (typeof _id === "string" ? [_id] : [])),
-      });
+    if (fields !== undefined) {
+      if (!page.isDone || (options.endCursor ?? null) !== null)
+        this.capture.minted.push({ cursor: page.continueCursor, table: this.table, fields, rows });
+      if (typeof page.splitCursor === "string" && unfiltered)
+        this.capture.minted.push({
+          cursor: page.splitCursor,
+          table: this.table,
+          fields,
+          rows: rows.slice(0, middle + 1),
+        });
+    }
     return { ...page, page: await this.capture.projectRows(this.table, page.page, this.#met) };
   }
 
