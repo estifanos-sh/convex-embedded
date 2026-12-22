@@ -1796,6 +1796,17 @@ export class Replay {
             "refused",
             `padded's chunk 1 asked with ${what} answered ${answered}, not EMBEDDED_INVALID_ARGUMENT`,
           );
+      await this.#registry.mutation("notes:edit", {
+        key: keys[0] ?? "",
+        field: "body",
+        value: "edited",
+      });
+      const stale = await forged(minted, drawnArgs);
+      if (stale !== "EMBEDDED_INVALID_ARGUMENT")
+        this.#red(
+          "refused",
+          `padded's chunk 1 asked with its open's pair once its first row changed answered ${stale}, not EMBEDDED_INVALID_ARGUMENT: the newer rows ran at the old evaluation's clock`,
+        );
       const prefix = this.#key();
       for (const key of [`${prefix}a`, `${prefix}b`])
         await this.#registry.mutation("notes:insert", { key });

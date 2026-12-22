@@ -189,9 +189,13 @@ struct Deployment {
     counts: BTreeMap<usize, usize>,
     /// The last result sent for each query, which Convex sends again only once it changes.
     sent: BTreeMap<u64, String>,
-    /// The seed and clock each query asked, and those the open's runs minted.
+    /// The seed and clock each query asked, and those the open's runs minted, each with the digest
+    /// of the text its run answered.
     drawn: BTreeMap<u64, serde_json::Value>,
-    minted: Vec<serde_json::Value>,
+    minted: Vec<(serde_json::Value, String)>,
+    /// Whether a set's chunk asked with a pair its text's digest is not minted for is refused, as
+    /// the deployment's seal over the digest refuses it.
+    sealed: bool,
     /// Whether a set's chunks answer no seed and clock.
     undrawn: bool,
 }
@@ -222,6 +226,7 @@ impl Deployment {
             drawn: BTreeMap::new(),
             minted: Vec::new(),
             undrawn: false,
+            sealed: false,
         };
         deployment.drain()?;
         Ok(deployment)
@@ -246,7 +251,7 @@ impl Deployment {
                         None => return Err(format!("a chunk index spelled {chunk}")),
                     };
                     let drawn = &modification["args"][0]["embeddedRead"]["drawn"];
-                    if !chunk.is_null() && !self.minted.contains(drawn) {
+                    if !chunk.is_null() && !self.minted.iter().any(|(minted, _)| minted == drawn) {
                         return Err(format!(
                             "chunk {at} asked the seed and clock {drawn}, which no open of the read minted"
                         ));
@@ -268,7 +273,8 @@ impl Deployment {
     /// The text at `snapshot` in `count` chunks, at transition `ts`: every query the client holds
     /// rerun when the data `changed`, else only the queries not yet run, in descending index order
     /// when `reversed`; a rerun query is sent only when its result changed, as Convex's
-    /// `SyncState::complete_fetch` sends it.
+    /// `SyncState::complete_fetch` sends it. Once the data `changed`, the queries the client then
+    /// asks are answered at the same snapshot, as Convex answers every query it is newly asked.
     fn transition(
         &mut self,
         ts: u64,
@@ -277,9 +283,6 @@ impl Deployment {
         changed: bool,
         reversed: bool,
     ) -> Result<(), String> {
-        let text = self.text(snapshot);
-        let named = self.text(self.digest_of.unwrap_or(snapshot));
-        let digest = value::Hex::encode(&value::Domain::CHUNK.hash(named.as_bytes()));
         let mut run: Vec<(u64, usize)> = if changed {
             self.queries
                 .iter()
@@ -296,42 +299,18 @@ impl Deployment {
             run.reverse();
         }
         self.fresh.clear();
-        let piece = text.len().div_ceil(count);
         let mut modifications = Vec::new();
         for (query, at) in run {
-            let failing = self.failing.contains(&at) && query != u64::from(self.subscriber.query());
+            let mut failing =
+                self.failing.contains(&at) && query != u64::from(self.subscriber.query());
             let value = if failing {
                 r#""errorMessage":"failed""#.to_owned()
             } else if self.malformed == Some(at) {
                 format!(r#""value":{{"text":"","chunk":{at}}}"#)
             } else {
-                let from = (at * piece).min(text.len());
-                let digest = if self.disagree {
-                    format!("{at:0>64}")
-                } else {
-                    digest.clone()
-                };
-                let drawn = match self.drawn.get(&query) {
-                    Some(drawn) if !drawn.is_null() => drawn.clone(),
-                    _ => {
-                        let minted = serde_json::json!({ "seed": format!("{ts:032x}"), "clock": ts, "caller": false, "mac": format!("{:032x}", ts + 1) });
-                        self.minted.push(minted.clone());
-                        minted
-                    }
-                };
-                let mut chunk = serde_json::json!({
-                    "text": &text[from..((at + 1) * piece).min(text.len())],
-                    "chunk": at,
-                    "chunks": self.counts.get(&at).copied().unwrap_or(count),
-                    "digest": digest,
-                    "drawn": drawn,
-                });
-                if self.undrawn
-                    && let Some(chunk) = chunk.as_object_mut()
-                {
-                    chunk.remove("drawn");
-                }
-                format!(r#""value":{chunk}"#)
+                let (value, stale) = self.chunk(query, at, ts, snapshot, count);
+                failing = stale;
+                value
             };
             if self.sent.get(&query) == Some(&value) {
                 continue;
@@ -357,12 +336,80 @@ impl Deployment {
         let message = ServerMessage::decode(&frame).map_err(|error| error.to_string())?;
         self.client.receive_message(message)?;
         self.last = (self.set, ts);
-        self.drain()
+        self.drain()?;
+        if changed && !self.fresh.is_empty() {
+            return self.transition(ts, snapshot, count, false, reversed);
+        }
+        Ok(())
     }
 
-    fn text(&self, snapshot: u64) -> String {
+    /// Chunk `at`'s answer to `query` at transition `ts`, and whether the deployment refused it for
+    /// a seed and clock not minted for its text.
+    fn chunk(
+        &mut self,
+        query: u64,
+        at: usize,
+        ts: u64,
+        snapshot: u64,
+        count: usize,
+    ) -> (String, bool) {
+        let asked = self
+            .drawn
+            .get(&query)
+            .filter(|drawn| !drawn.is_null())
+            .cloned();
+        let clock = asked
+            .as_ref()
+            .and_then(|drawn| drawn["clock"].as_u64())
+            .unwrap_or(ts);
+        let text = self.text(snapshot, clock);
+        let named = self.text(self.digest_of.unwrap_or(snapshot), clock);
+        let digest = value::Hex::encode(&value::Domain::CHUNK.hash(named.as_bytes()));
+        let piece = text.len().div_ceil(count);
+        let from = (at * piece).min(text.len());
+        let stale = asked.as_ref().is_some_and(|asked| {
+            self.sealed
+                && !self
+                    .minted
+                    .iter()
+                    .any(|(minted, sealed)| minted == asked && *sealed == digest)
+        });
+        let digest = if self.disagree {
+            format!("{at:0>64}")
+        } else {
+            digest
+        };
+        let drawn = asked.unwrap_or_else(|| {
+            let minted = serde_json::json!({ "seed": format!("{ts:032x}"), "clock": ts, "caller": false, "mac": format!("{:032x}", ts + 1) });
+            self.minted.push((minted.clone(), digest.clone()));
+            minted
+        });
+        let mut chunk = serde_json::json!({
+            "text": &text[from..((at + 1) * piece).min(text.len())],
+            "chunk": at,
+            "chunks": self.counts.get(&at).copied().unwrap_or(count),
+            "digest": digest,
+            "drawn": drawn,
+        });
+        if self.undrawn
+            && let Some(chunk) = chunk.as_object_mut()
+        {
+            chunk.remove("drawn");
+        }
+        if stale {
+            (
+                r#""errorMessage":"A read's seed or clock is not its open's.""#.to_owned(),
+                true,
+            )
+        } else {
+            (format!(r#""value":{chunk}"#), false)
+        }
+    }
+
+    /// The text at `snapshot` of a run reading the clock `clock`.
+    fn text(&self, snapshot: u64, clock: u64) -> String {
         format!(
-            r#"{{"snapshot":{snapshot},"rows":"{}"}}"#,
+            r#"{{"snapshot":{snapshot},"clock":{clock},"rows":"{}"}}"#,
             "r".repeat(self.rows)
         )
     }
@@ -376,9 +423,21 @@ impl Deployment {
         )
     }
 
-    /// Whether the read's answer is the whole text at `snapshot`.
+    /// Whether the read's answer is the whole text at `snapshot`, read at the clock of the open's
+    /// newest evaluation.
     fn landed(&mut self, snapshot: u64) -> Result<bool, String> {
-        let expected = Returned::read(&self.text(snapshot)).map_err(|error| error.to_string())?;
+        let clock = self
+            .minted
+            .last()
+            .and_then(|(minted, _)| minted["clock"].as_u64())
+            .unwrap_or(0);
+        self.shows(snapshot, clock)
+    }
+
+    /// Whether the read's answer is the whole text at `snapshot` read at `clock`.
+    fn shows(&mut self, snapshot: u64, clock: u64) -> Result<bool, String> {
+        let expected =
+            Returned::read(&self.text(snapshot, clock)).map_err(|error| error.to_string())?;
         Ok(matches!(
             self.client.lift(self.subscriber),
             Some(FunctionResult::Value(value)) if value.bytes() == expected.bytes()
@@ -635,6 +694,30 @@ fn disordered() -> Result<(), String> {
     }
 }
 
+/// docs/spec/sync/pages.yaml, Chunked: a change the open answers anew is a new evaluation, whose
+/// seed and clock a fresh set runs at, the old set let go, whether the deployment answers the old
+/// set's chunks over the newer data or refuses them.
+fn frozen() -> Result<(), String> {
+    for sealed in [false, true] {
+        let mut set = Deployment::open()?;
+        set.sealed = sealed;
+        set.transition(1, 1, 2, false, false)?;
+        set.transition(2, 1, 2, false, false)?;
+        let first = set.landed(1)?;
+        set.transition(3, 3, 2, true, false)?;
+        let fresh = set.landed(3)?;
+        if !(first && fresh && set.queries.len() == 3) {
+            return Err(format!(
+                "a set {} at its old seed and clock once its open answered a change anew {}lands the change at the open's new clock, holding {} queries",
+                if sealed { "refused" } else { "answered" },
+                if fresh { "" } else { "never " },
+                set.queries.len()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// docs/spec/sync/pages.yaml, Chunked
 fn chunks() -> Result<(), String> {
     let red = [
@@ -650,6 +733,7 @@ fn chunks() -> Result<(), String> {
         respelled(),
         disordered(),
         undrawn(),
+        frozen(),
     ]
     .into_iter()
     .filter_map(Result::err)
@@ -658,7 +742,7 @@ fn chunks() -> Result<(), String> {
         return Err(red.join("; "));
     }
     println!(
-        "edge: a read's chunks land at one snapshot, shrink in any order, refuse the read EMBEDDED_INVARIANT past the bound, at two digests or two counts without a restart, are let go once joined, answer a failed chunk's failure and land its recovery, an unreadable sibling's and a failed shrink's, refuse a text changed under its digest and two counts beside a failure"
+        "edge: a read's chunks land at one snapshot, shrink in any order, refuse the read EMBEDDED_INVARIANT past the bound, at two digests or two counts without a restart, are let go once joined, answer a failed chunk's failure and land its recovery, an unreadable sibling's and a failed shrink's, refuse a text changed under its digest and two counts beside a failure, and run a change the open answers anew as a fresh set at its new seed and clock"
     );
     Ok(())
 }
