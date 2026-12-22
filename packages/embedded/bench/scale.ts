@@ -159,6 +159,24 @@ const gates = (measured: readonly Row[]): object[] => {
         `${row.operation} at ${row.size}: ${row.counted?.embeddedCallsPerRun} crossings and ${row.counted?.sessionsPerRun} session reads a run`,
     ),
   });
+  // docs/spec/sync/push.yaml, Batch: a push answers every record it carries, so a device resends
+  // none and pushes each create once.
+  const pushes = new Map<number, { push: number; create: number }>();
+  for (const row of measured.filter((each) => each.axis === "crossings")) {
+    const runs = row.counted?.runs ?? 0;
+    const held = pushes.get(row.size) ?? { push: 0, create: 0 };
+    if (row.operation === "embedded:push") held.push = runs;
+    if (row.operation === "pages:create") held.create = runs;
+    pushes.set(row.size, held);
+  }
+  const resent = [...pushes].filter(([, { push, create }]) => create > 0 && push > create);
+  lines.push({
+    gate: "each create pushed once",
+    pass: resent.length === 0,
+    above: resent.map(
+      ([size, { push, create }]) => `${push} pushes for ${create} creates at ${size}`,
+    ),
+  });
   // Each operation's red rows are one verdict gate, so `bench/oracle/reds.json` can list one alone.
   const red = new Map<string, Row[]>();
   for (const row of measured.filter((each) => each.red !== undefined)) {
