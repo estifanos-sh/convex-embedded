@@ -312,11 +312,14 @@ export class Recorder extends Capture implements HostedWriter {
           ),
       (path, id) => (new Pointer(path).read(current) === id ? (was.refs[path] ?? id) : undefined),
     );
+    const kept = Object.entries(was.refs).filter(([path]) => !touched(path));
+    if (was === embedded && kept.length === Object.keys(was.refs).length) {
+      let same = true;
+      for (const path in found) same &&= embedded.refs[path] === found[path];
+      if (same) return undefined;
+    }
     const refs = Object.fromEntries(
-      [
-        ...Object.entries(was.refs).filter(([path]) => !touched(path)),
-        ...Object.entries(found),
-      ].sort(([left], [right]) => left.localeCompare(right)),
+      [...kept, ...Object.entries(found)].sort(([left], [right]) => left.localeCompare(right)),
     );
     const held = Object.keys(embedded.refs);
     if (

@@ -795,9 +795,10 @@ export class Growth {
    * arrival that moved it into its room, kept across a write naming the same room, the next
    * arrival's where a write moves it, and none where a write names another room than its epoch's
    * with no arrival, as a move no frame made (a plain Convex write of its audience field); and a
-   * unit's stored bytes decode to the unit they were written from (runtime/schema.yaml, Versioned),
-   * and each of the deployment's own writes names a source apart from every earlier one, and apart
-   * from its write of the same cells in a row whose sources reach another era. */
+   * unit's stored bytes decode to the unit they were written from, and name the cells holding a
+   * source as that unit does (runtime/schema.yaml, Versioned),
+   * and each of the deployment's own renders names a source apart from every earlier one, and apart
+   * from its render of the same cells in a row whose sources reach another era. */
   static moved(
     this: void,
     _found: (red: Red) => void,
@@ -925,6 +926,9 @@ export class Growth {
               ].join(",")}`;
         if (spelled(stored) !== spelled(three.unit))
           failures.push(`a unit of three sources read back as ${spelled(stored)}`);
+        const sourced = [...Embedded.decode({ [EMBEDDED]: placed.value }).sourced].sort().join(",");
+        if (sourced !== "a,b,c")
+          failures.push(`a unit of three sources named its sourced cells ${sourced}`);
       }
     } catch (error) {
       failures.push(error instanceof Error ? error.message : String(error));

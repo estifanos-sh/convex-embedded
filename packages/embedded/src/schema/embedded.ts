@@ -98,6 +98,26 @@ export class Embedded {
     return this.#units;
   }
 
+  /** {@link Ranked} */
+  get sourced(): ReadonlySet<string> {
+    if (this.#units !== undefined || this.held === undefined)
+      return new Set(this.units.find(({ unit }) => unit === "")?.cells.map(({ cell }) => cell));
+    const input = new Reader(new Uint8Array(this.held));
+    for (let left = input.count(); left > 0; left -= 1) {
+      const unit = input.name();
+      input.bytes();
+      input.bytes();
+      const cells = Array.from({ length: input.count() }, () => {
+        const cell = input.name();
+        input.u32();
+        return cell;
+      });
+      if (input.bool()) input.take(REFERENCE);
+      if (unit === "") return new Set(cells);
+    }
+    return new Set();
+  }
+
   /** {@link Versioned} */
   get value(): Record<string, ConvexValue> | undefined {
     const value: Record<string, ConvexValue> = {};

@@ -969,6 +969,13 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Ranked} */
+  static #same(this: void, left: ArrayBuffer, right: ArrayBuffer | undefined): boolean {
+    if (right === undefined || left.byteLength !== right.byteLength) return false;
+    const [a, b] = [new Uint8Array(left), new Uint8Array(right)];
+    return a.every((byte, at) => byte === b[at]);
+  }
+
+  /** {@link Ranked} */
   static #spelled(this: void, bytes: ArrayBuffer | undefined): string {
     if (bytes === undefined) return "";
     const all = new Uint8Array(bytes);
@@ -995,26 +1002,25 @@ export class Capture implements HostedReader {
       return undefined;
     const room = this.installation.room(table, rowId, row);
     const { stored } = written;
+    let digest = typeof room === "string" ? this.#rooms.get(room) : undefined;
+    if (typeof room === "string" && digest === undefined)
+      this.#rooms.set(room, (digest = UnitRow.room(room)));
+    const moves = digest !== undefined && !Capture.#same(digest, stored.room);
+    const sourced = moves ? new Set<string>() : stored.sourced;
+    const cells = [...written.cells].filter((cell) => !sourced.has(cell)).sort(compare);
+    if (cells.length === 0) return undefined;
     const key = [
       Capture.#spelled(stored.held),
       Capture.#spelled(stored.room),
       typeof room === "string" ? room : "",
-      ...[...written.cells].sort(compare),
+      ...cells,
     ].join("\u0000");
     let placed = this.#placements.get(key);
     if (placed === undefined) {
-      let digest = typeof room === "string" ? this.#rooms.get(room) : undefined;
-      if (typeof room === "string" && digest === undefined)
-        this.#rooms.set(room, (digest = UnitRow.room(room)));
       const unit = new UnitRow({
         unit: "",
         ...(digest === undefined ? {} : { room: digest }),
-      }).unit(
-        stored.units.find(({ unit }) => unit === "") ?? null,
-        stored.room,
-        [{}],
-        [...written.cells],
-      );
+      }).unit(stored.units.find(({ unit }) => unit === "") ?? null, stored.room, [{}], cells);
       const units = stored.placing([unit]).held;
       if (units === undefined)
         throw hostedError("EMBEDDED_INVARIANT", "a placed unit encodes no units");
