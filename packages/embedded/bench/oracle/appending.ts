@@ -4,7 +4,7 @@ import type { Paged } from "../../../../docs/spec/sync/keys.yaml";
 /** {@link Paged}: an append's kind, by what its rows are. */
 export type Call = "root" | "add" | "wrap" | "key";
 /** {@link Paged}: the index ranges a call of each kind reads besides its rows, as the device
- * states them (`crates/kernel/src/handlers/meter.rs`, `Appending`): a call's log's head, the
+ * states them (`crates/kernel/src/handlers/meter.rs`, `Appended`): a call's log's head, the
  * caller's account and standing, the signer's seat and the anchor's log; a page of `Add`s the
  * head's rewrite and a successor's keyring and `Succeeds` entry; a staging's page its staging, the
  * device's live staging, the staging's rewrite and the generation's entry; a `Key`'s call the

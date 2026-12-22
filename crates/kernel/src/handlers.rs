@@ -14,7 +14,7 @@ pub(crate) mod ids;
 mod keys;
 mod meter;
 
-pub(crate) use meter::Appending;
+pub(crate) use meter::Appended;
 
 /// docs/spec/runtime/kernel.yaml, Gauged
 #[cfg(feature = "counters")]

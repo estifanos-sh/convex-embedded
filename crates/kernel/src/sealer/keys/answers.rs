@@ -54,7 +54,7 @@ impl Keys {
         // docs/spec/sync/keys.yaml, Borne
         let heads = rooting
             .heads()
-            .map_or(0, |heads| u64::try_from(heads).unwrap_or(u64::MAX));
+            .map_or_default(|heads| u64::try_from(heads).unwrap_or(u64::MAX));
         if held.is_some_and(|held| held >= heads) {
             self.borne.remove(&rooting.root);
         } else if unqueued && self.borne.remove(&rooting.root).is_some() {

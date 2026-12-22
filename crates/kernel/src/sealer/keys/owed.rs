@@ -1,6 +1,6 @@
 //! docs/spec/sync/keys.yaml, Ordered
 
-use crate::handlers::Appending;
+use crate::handlers::Appended;
 
 use super::{
     APPEND, BTreeMap, BTreeSet, Debt, Digest, Entry, Filed, Generation, Held, Hex, Holder, KEY_ID,
@@ -310,7 +310,7 @@ impl Keys {
         let mut adds = entries.split_off(heads.min(entries.len())).into_iter();
         let mut appended = self.append(None, entries, Vec::new(), Vec::new());
         loop {
-            let page: Vec<Vec<u8>> = adds.by_ref().take(Appending::Page.rows()).collect();
+            let page: Vec<Vec<u8>> = adds.by_ref().take(Appended::Page.rows()).collect();
             if page.is_empty() {
                 return appended;
             }
@@ -327,7 +327,7 @@ impl Keys {
         removes: usize,
         (wraps, tail): (Vec<(Digest, Value)>, usize),
     ) -> (u64, Vec<(u64, Filed)>) {
-        let (per, held) = (Appending::Staging.rows(), Appending::Key.rows());
+        let (per, held) = (Appended::Staged.rows(), Appended::Key.rows());
         let removes: Vec<Vec<u8>> = if root.is_some() && entries.len() + wraps.len() > held {
             entries.drain(..removes.min(entries.len())).collect()
         } else {

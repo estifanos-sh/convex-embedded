@@ -6638,5 +6638,33 @@
     "gate": "runtime:returnsLongDeep",
     "owner": "long-return (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
     "cause": "the value encoder (crates/runtime/src/walk.rs, object) refuses a value nested past Convex's 64 levels as it writes it, before the core names the function, so the refusal reads `a value nested deeper than Convex admits`, where Convex's reads `Function ... return value invalid: Value is too nested`"
+  },
+  {
+    "side": "compat",
+    "harness": "runtime gate",
+    "gate": "runtime:returnsArrayMapped",
+    "owner": "proxy-array (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
+    "cause": "the value encoder (crates/runtime/src/walk.rs, listed) reads an array that is no Proxy by its elements, so a `map` of its own or its subclass's never runs, where convex-js's convexToJson calls the array's `map` and Convex returns what that answers"
+  },
+  {
+    "side": "compat",
+    "harness": "runtime gate",
+    "gate": "runtime:returnsProxyArgument",
+    "owner": "proxy-array (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
+    "cause": "a nested call's arguments are copied by index (packages/embedded/src/runtime/context/values.ts, Capture.take), so a proxied list's `map` never runs, where convex-js's convexToJson calls it and Convex sends what it answers"
+  },
+  {
+    "side": "compat",
+    "harness": "runtime gate",
+    "gate": "runtime:returnsProxyMalformed",
+    "owner": "proxy-array (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
+    "cause": "what a proxied list's `map` answers is decoded by convex-js's jsonToConvex inside the runtime (packages/embedded/src/runtime/script.ts, #joined), whose base64 refusal the device reports, where Convex's backend reads the returned JSON and answers `Server Error` with no message"
+  },
+  {
+    "side": "compat",
+    "harness": "runtime gate",
+    "gate": "runtime:returnsProxyPrototypes",
+    "owner": "proxy-array (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
+    "cause": "the value encoder (crates/runtime/src/walk.rs, listed and object) asks a returned Proxy for its prototype three times for an array and twice for an object, where Convex asks twice and five times, so a `getPrototypeOf` trap that records its calls returns another list"
   }
 ]

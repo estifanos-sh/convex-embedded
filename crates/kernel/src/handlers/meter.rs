@@ -44,13 +44,13 @@ pub(crate) const METRICS: [Metric; COUNT] = [
 
 /// docs/spec/sync/keys.yaml, Paged
 #[derive(Clone, Copy)]
-pub(crate) enum Appending {
+pub(crate) enum Appended {
     Page,
-    Staging,
+    Staged,
     Key,
 }
 
-impl Appending {
+impl Appended {
     /// docs/spec/sync/keys.yaml, Paged
     const ROW: usize = 4;
     /// docs/spec/sync/keys.yaml, Paged
@@ -74,7 +74,7 @@ impl Appending {
     const fn own(self) -> usize {
         match self {
             Self::Page => Self::CALL + Self::REWRITE + Self::SUCCEEDS,
-            Self::Staging => Self::CALL + Self::STAGING + Self::GENERATION,
+            Self::Staged => Self::CALL + Self::STAGING + Self::GENERATION,
             Self::Key => {
                 Self::CALL
                     + Self::REWRITE

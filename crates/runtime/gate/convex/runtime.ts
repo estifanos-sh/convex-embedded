@@ -651,6 +651,50 @@ export const returnsProxyNamed = mutationGeneric({
   }),
 });
 
+export const returnsArrayMapped = mutationGeneric({
+  args: {},
+  handler: async () => {
+    class Listed extends Array<unknown> {
+      override map(): never[] {
+        return Object.assign([], ["its own"]);
+      }
+    }
+    return [Object.assign([1, 2], { map: () => ["another"] }), Listed.of(1, 2)];
+  },
+});
+
+export const returnsProxyArgumentTaken = mutationGeneric({
+  handler: async (_ctx, args: { list?: unknown }) => args.list ?? null,
+});
+
+export const returnsProxyArgument = mutationGeneric({
+  args: {},
+  handler: async (ctx) =>
+    await ctx.runMutation(makeFunctionReference<"mutation">("runtime:returnsProxyArgumentTaken"), {
+      list: answering(() => ["another"]),
+    }),
+});
+
+export const returnsProxyPrototypes = mutationGeneric({
+  args: {},
+  handler: async () => {
+    const read: string[] = [];
+    const logged = (name: string, held: object): unknown =>
+      new Proxy(held, {
+        getPrototypeOf: (target) => {
+          read.push(name);
+          return Reflect.getPrototypeOf(target);
+        },
+      });
+    return [logged("array", [1]), logged("object", { a: 1 }), read];
+  },
+});
+
+export const returnsProxyMalformed = mutationGeneric({
+  args: {},
+  handler: async () => ({ list: answering(() => ({ $integer: "malformed" })) }),
+});
+
 export const returnsProxyItemThrown = mutationGeneric({
   args: {},
   handler: async () => {
