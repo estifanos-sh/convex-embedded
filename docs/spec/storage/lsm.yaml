@@ -135,7 +135,8 @@ Filed:
     A directory's files are created at once, their names ordered by
     one barrier of the directory (storage/durability.md, Names), and a file that held no bytes is
     opened only by its first write. Files in memory, for a platform with no durable storage, keep
-    bytes in fixed 64 KiB pages that never move, zeros past the end.
+    bytes in 64 KiB pages that never move once whole, a file's first page holding the power of two
+    its bytes reach until it is, zeros past the end.
   from: [storage/durability.Names, storage/durability.Barrier, storage/durability.Fence]
 
 Pooled:
@@ -272,10 +273,12 @@ Built:
     open block, the open partition's block ends and key hashes, and its partitions' first keys and
     places in lists of fixed pages that never move, so a list grows by a bounded amount in any one
     step. It writes closed blocks 256 KiB at a time (an OPFS write costs about 4 µs a call, so 16
-    KiB writes move 3.5 GB/s in Chromium where 256 KiB move 12), holding room for no more of that
-    write than the entries it folds hold until what it appends outgrows that room, then room for
-    the whole write or for that append, whichever is larger, and syncs every 8 MiB of entries,
-    so the sync that finishes a large segment covers only its tail. Its seal writes the open block,
+    KiB writes move 3.5 GB/s in Chromium where 256 KiB move 12) and syncs every 8 MiB of entries,
+    so the sync that finishes a large segment covers only its tail. Its write, open block and packed
+    block each start with room for no more than the entries it folds hold, a write growing, once
+    what it appends outgrows that room, to the whole write or that append, whichever is larger, so
+    a fold allocates what it folds; the write, the page lists and the packer's table are kept from
+    one builder to the next. Its seal writes the open block,
     the open partition, the table whole and the footer, then syncs; the file is a segment only once
     that sync returns, and a builder's salt is drawn as it truncates its file, sealing no other.
   from: [Format, storage/segments.Partitions, storage/maintenance.Bounded, storage/cipher.Nonce]
@@ -384,7 +387,8 @@ Listed:
     most; a write searches from the finger its last write left, so a sorted commit's next key costs
     the distance from the last, and links a new node at each level after that level's last key
     below its own, never after a finger's that trails it, so every level stays in key order;
-    keys compare eight bytes at a time. Each node links back to its
+    keys compare eight bytes at a time. A chunk holds at least the words the memtable already holds,
+    up to 7 KiB, so a memtable allocates in proportion to what it holds. Each node links back to its
     predecessor at the bottom level, set before it is linked in and its successor's after, so a
     descending walk reaches every node an ascending one does.
   from: [storage/segments.Memtable, storage/segments.Lengths, principles.Cost]
@@ -397,7 +401,8 @@ Slabs:
   rule: >-
     A sorted run lays 4 KiB blocks, each as a segment's block lies unpacked, in slabs of one 64 KiB
     span less the 64-byte header the page allocator keeps (`value::region`), made when a block does
-    not fit the last slab's rest and no larger than what the sort may still lay, so a run is never twice resident while it is made and no share of
+    not fit the last slab's rest and no larger than what the sort may still lay, its open block
+    likewise no larger, so a run is never twice resident while it is made and no share of
     a sort reserves more than one span. Every restart is kept in key order beside the
     blocks, so a point read compares whole keys where they lie; a descending walk reads a restart
     run at a time and hands it out last first.

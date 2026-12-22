@@ -84,7 +84,7 @@ impl Writer {
     fn push(&mut self, key: &[u8], value: Option<&[u8]>) {
         // docs/spec/storage/segments.md, Sorted
         if self.block.capacity() == 0 {
-            self.block.reserve_exact(2 * BLOCK);
+            self.block.reserve_exact(self.left.min(2 * BLOCK));
         }
         let shared = if self.entries.is_multiple_of(RESTART) {
             self.restarts.push(length(self.block.len()));

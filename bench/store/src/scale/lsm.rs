@@ -34,9 +34,10 @@
 //!   bytes refused, never `Indeterminate`.
 //! - A builder's scratch (docs/spec/storage/lsm.yaml, Built): its write buffer and index pages are
 //!   reserved once a store, so at `n` and `10n` writes each folded into a segment alone, the scratch
-//!   reserved, and the bytes allocated a write, stay within twice; a value larger than its write,
-//!   folded alone, grows the write buffer only through a hold; after a fold of `n` rows of 1 KiB
-//!   keys into one segment of many partitions, the scratch keeps one index page a list.
+//!   reserved, the bytes allocated a write and the median one write allocates stay within twice; a
+//!   value larger than its write, folded alone, grows the write buffer only through a hold; after a
+//!   fold of `n` rows of 1 KiB keys into one segment of many partitions, the scratch keeps one index
+//!   page a list.
 //! - A close (docs/spec/storage/close.md, Steps): its syncs, time and every cut of it, and every
 //!   cut of a clear's fold and merge, each `Scripted` one, its commits in a spool the cuts
 //!   tear as they tear the outbox (docs/spec/storage/outbox.md, Tail).
@@ -187,28 +188,35 @@ fn churn(n: u32, deletes: Deletes) -> Result<Churned, Error> {
 }
 
 /// Writes `n` rows a commit each, a hide and an idle host running every step after each, so each write folds
-/// into a segment of its own, and answers the builder scratch reserved and the bytes allocated a
-/// write.
-fn stepped(n: u32) -> Result<(u64, u64), Error> {
+/// into a segment of its own, and answers the builder scratch reserved, the bytes allocated a
+/// write, and the median bytes one write and its steps allocate.
+fn stepped(n: u32) -> Result<(u64, u64, u64), Error> {
     let engine = Arc::new(Engine::spooled(
         Arc::new(MemoryIo::new()),
         "stepped",
         Options::default(),
     )?);
     let reserved = lsm::counted::RESERVED.load(Ordering::Relaxed);
-    let (usage, ran) = HEAP.measure(|| {
-        for at in 0..n {
+    let mut each = Vec::with_capacity(n as usize);
+    for at in 0..n {
+        let (usage, ran) = HEAP.measure(|| {
             let mut txn = engine.transaction();
             txn.write(key(at), vec![(at % 251) as u8; VALUE]);
             txn.commit(false)?;
             engine.maintenance().hidden()?;
-            host(&engine, Wake::Idle)?;
-        }
-        Ok::<_, Error>(())
-    });
-    ran?;
+            host(&engine, Wake::Idle)
+        });
+        ran?;
+        each.push(usage.allocated);
+    }
     let reserved = lsm::counted::RESERVED.load(Ordering::Relaxed) - reserved;
-    Ok((reserved, usage.allocated / u64::from(n.max(1))))
+    let mean = each.iter().sum::<u64>() / u64::from(n.max(1));
+    each.sort_unstable();
+    Ok((
+        reserved,
+        mean,
+        each.get(each.len() / 2).copied().unwrap_or_default(),
+    ))
 }
 
 /// Folds one incompressible value larger than the builder's write alone and answers the times
@@ -257,6 +265,14 @@ pub fn built(n: u32) -> Result<bool, Error> {
         small.1,
         large.1,
     );
+    let fold = super::flat(
+        "built",
+        "bytes one write, its commit, hide and fold, allocates (median)",
+        "bytes",
+        u64::from(n),
+        small.2,
+        large.2,
+    );
     let outgrown = lone()?;
     let held = outgrown == 0;
     println!(
@@ -285,7 +301,7 @@ pub fn built(n: u32) -> Result<bool, Error> {
             reusable,
         )
     );
-    Ok(reserved & allocated & held & reusable)
+    Ok(reserved & allocated & fold & held & reusable)
 }
 
 /// The page lists a builder's scratch keeps: each `Closed` list's places, its first keys' places

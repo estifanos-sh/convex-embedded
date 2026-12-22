@@ -46,6 +46,18 @@ impl Bytes {
 
     /// docs/spec/storage/lsm.yaml, Filed
     fn reach(&mut self, end: usize) {
+        let first = end.min(PAGE);
+        match self.pages.first_mut() {
+            Some(page) if page.len() < first => {
+                let mut grown = vec![0; first.next_power_of_two().min(PAGE)].into_boxed_slice();
+                grown[..page.len()].copy_from_slice(page);
+                *page = grown;
+            }
+            None if end > 0 => self
+                .pages
+                .push(vec![0; first.next_power_of_two().min(PAGE)].into_boxed_slice()),
+            _ => {}
+        }
         while self.pages.len() * PAGE < end {
             self.pages.push(vec![0; PAGE].into_boxed_slice());
         }

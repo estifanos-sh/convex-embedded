@@ -263,7 +263,7 @@ impl Memtable {
             cursor.used += words;
             return u32::try_from(address).unwrap_or(NIL);
         }
-        let room = words.max(least);
+        let room = words.max(least.min(cursor.words));
         let made = cursor.chunks;
         if let Some(slot) = self.chunks.take(made) {
             slot.get_or_init(|| (0..room).map(|_| AtomicU32::new(0)).collect());

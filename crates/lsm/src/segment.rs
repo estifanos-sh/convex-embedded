@@ -65,6 +65,7 @@ pub(crate) struct Scratch {
     out: Vec<u8>,
     blocks: Closed<Ended>,
     parts: Closed<Placed>,
+    packer: Option<block::Packer>,
 }
 
 /// docs/spec/storage/lsm.yaml, Built; docs/spec/storage/segments.md, Partitions
@@ -137,12 +138,11 @@ impl Builder {
             mut out,
             blocks,
             parts,
+            packer,
         } = scratch;
         out.clear();
-        Self::hold(
-            &mut out,
-            usize::try_from(writes).unwrap_or(WRITE).min(WRITE) + BLOCK + HEADER + TAG,
-        );
+        let writes = usize::try_from(writes).unwrap_or(usize::MAX);
+        Self::hold(&mut out, writes.min(WRITE) + BLOCK + HEADER + TAG);
         Ok(Self {
             id,
             file,
@@ -158,7 +158,7 @@ impl Builder {
             unit: Vec::new(),
             closed_first: Vec::new(),
             closed_last: Vec::new(),
-            block: Vec::with_capacity(BLOCK + 1024),
+            block: Vec::with_capacity(writes.min(BLOCK + 1024)),
             first: Vec::new(),
             last: Vec::new(),
             restarts: Vec::new(),
@@ -171,8 +171,8 @@ impl Builder {
             unsynced: 0,
             last_block: Vec::new(),
             fresh: false,
-            packed: Vec::with_capacity(BLOCK + 1024),
-            packer: block::Packer::default(),
+            packed: Vec::with_capacity(writes.min(BLOCK + 1024)),
+            packer: packer.unwrap_or_default(),
             salt: cipher.salt(),
             cipher: Arc::clone(cipher),
         })
@@ -503,6 +503,7 @@ impl Sealed {
             out: this.out,
             blocks,
             parts,
+            packer: Some(this.packer),
         };
         #[cfg(feature = "counters")]
         crate::counted::RETAINED.fetch_max(
