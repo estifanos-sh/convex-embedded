@@ -681,7 +681,7 @@ export class Cross {
         : await heads.judge(pushed, prepared, ran.held.held, ran.held.wrote, this.#hosted);
     if (heads !== undefined && ran.held?.hosted !== undefined)
       await heads.hosted(ran.held.hosted, pushed.counter, (id) => this.#minted.get(id));
-    if (heads !== undefined && ran.held !== undefined)
+    if (heads !== undefined && ran.held !== undefined && ran.push.rendering)
       for (const { field, table, rowId, name, left } of ran.held.held) {
         if (left.kind === "removed" || this.#bornRows.has(key({ table, rowId }))) continue;
         const value = await heads.shown(field, this.#hosted);
@@ -868,7 +868,15 @@ export class Cross {
       for (const { principal, table, row } of record.admits ?? [])
         await new Keyrings(ctx).admit(ctx, principal, table, row);
     }
-    const folded = this.#heads === undefined ? undefined : await this.#heads.log(admissions);
+    const folded =
+      this.#heads === undefined
+        ? undefined
+        : await this.#heads.log(
+            admissions,
+            pending === undefined || pending.ran.push.rendering
+              ? undefined
+              : (pending.ran.push.woken ?? []),
+          );
     await admissions.file();
     await admissions.close();
     this.#spent.add("log", logging);

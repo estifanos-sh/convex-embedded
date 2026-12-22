@@ -505,13 +505,28 @@ export class Replays {
     const viewed = await this.#viewed(rendering, verdicts, run);
     const fresh = new Map<string, string>();
     const rows = new Map<string, string>();
-    for (const { table, rowId, ref } of [...verdicts, ...(run.source?.adopted ?? [])]) {
-      if (fresh.has(ref)) continue;
+    const wake = async (table: string, rowId: string): Promise<string> => {
       const row = `${table}\u0000${rowId}`;
       const job = rows.get(row) ?? (await new Settles(ctx.scheduler).logged(table, rowId));
       rows.set(row, job);
-      fresh.set(ref, job);
+      return job;
+    };
+    for (const { table, rowId, ref } of [...verdicts, ...(run.source?.adopted ?? [])]) {
+      if (fresh.has(ref)) continue;
+      fresh.set(ref, await wake(table, rowId));
     }
+    // docs/spec/fields/log.yaml, Hold, Settled
+    const first = pushed.held?.[0];
+    const pure =
+      rendering || first === undefined
+        ? undefined
+        : [
+            {
+              table: first.table,
+              rowId: names(first.table, first.rowId),
+              job: await wake(first.table, names(first.table, first.rowId)),
+            },
+          ];
     const woken = (ref: string): string | undefined => fresh.get(ref);
     const args: LogEntry = {
       writer,
@@ -571,6 +586,7 @@ export class Replays {
         }),
       ),
       rendering,
+      ...(pure === undefined ? {} : { woken: pure }),
       ...(beyond === undefined ? {} : { beyond }),
       tails: Replays.#handed(run.source?.tails(names) ?? [], verdicts, step.replicaId),
       adopted: (run.source?.adopted ?? []).map(({ table, rowId, field, ref, kind, step }) => ({
@@ -606,7 +622,8 @@ export class Replays {
     let held: Ran["held"];
     const seated = new Set<string>();
     if (heldStep) {
-      await capture.seat();
+      // docs/spec/fields/log.yaml, Hold
+      if (rendering) await capture.seat();
       const lefts: HeldLeft[] = [];
       for (const entry of pushed.held ?? []) {
         const { name, emptied, field } = entry;
@@ -662,8 +679,25 @@ export class Replays {
       const hosted = await this.#folds(ctx, capture, unheld, carried);
       if (held !== undefined && hosted.length > 0) held = { ...held, hosted };
     }
+    const owing = capture.release().flatMap((each) => {
+      const row = `${each.table}\u0000${each.id}`;
+      // docs/spec/mutations/nested.yaml, Seated; docs/spec/fields/log.yaml, Inserted
+      const own = Object.entries(each.plain).filter(
+        ([name]) => bornNow.has(row) || !seated.has(`${row}\u0000${name}`),
+      );
+      return own.length === 0 ? [] : [{ each, own }];
+    });
+    const owed = owing.map(({ each: { table, id }, own }) => ({
+      table,
+      id,
+      set: Object.fromEntries(own.filter(([, value]) => value !== undefined)),
+      unset: own.flatMap(([name, value]) => (value === undefined ? [name] : [])),
+    }));
     await run.owe(
-      (pushed.held ?? []).map(({ table, rowId }) => ({ table, rowId: names(table, rowId) })),
+      owing.map(({ each }) => each),
+      rendering
+        ? (pushed.held ?? []).map(({ table, rowId }) => ({ table, rowId: names(table, rowId) }))
+        : [],
     );
     return {
       push: args,
@@ -683,23 +717,7 @@ export class Replays {
         );
         return [{ table, rowId: id, row }];
       }),
-      owed: capture.release().flatMap(({ table, id, plain }) => {
-        const row = `${table}\u0000${id}`;
-        // docs/spec/mutations/nested.yaml, Seated; docs/spec/fields/log.yaml, Inserted
-        const own = Object.entries(plain).filter(
-          ([name]) => bornNow.has(row) || !seated.has(`${row}\u0000${name}`),
-        );
-        return own.length === 0
-          ? []
-          : [
-              {
-                table,
-                id,
-                set: Object.fromEntries(own.filter(([, value]) => value !== undefined)),
-                unset: own.flatMap(([name, value]) => (value === undefined ? [name] : [])),
-              },
-            ];
-      }),
+      owed,
     };
   }
 

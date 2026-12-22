@@ -192,8 +192,11 @@ Foreseen:
     hold), the rows written since their last seat (mutations/nested.yaml, Seated), the minted pages
     and prefixes its inserts reached, the rows it inserted, whose held fields the push reads nothing
     of (fields/log.yaml, Born), the row and the held fields' unfolded logs a record that is not pure
-    has its push read in its transaction (fields/log.yaml, Snapshot), and
-    the held fields it writes, in order; what the device cannot see (a record before this one that
+    has its push read in its transaction (fields/log.yaml, Snapshot), predicted only once the
+    record turns mixed (it inserts, writes a plain field, deletes, writes a second row, calls a
+    nested function, schedules or stores a file), each row held before then as it turns and each
+    later one at its held write, so a pure record predicts no row read, and the held fields it
+    writes, in order; what the device cannot see (a record before this one that
     filed a prefix, a start the deployment collected, whether its call admitted) it holds back at
     the most either stand would spend. A call that threw rolls back its writes and keeps its reads,
     as Convex's rolled-back subtransaction keeps what it read counted

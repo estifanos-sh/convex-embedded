@@ -598,7 +598,10 @@ export class Growth {
       sized = 0;
       await store.write(async (ctx) => {
         const run: Run = Reflect.construct(Run, [ctx, installation, undefined]);
-        await run.owe(names.map(() => ({ table: "notes", rowId })));
+        await run.owe(
+          [],
+          names.map(() => ({ table: "notes", rowId })),
+        );
       });
       return sized;
     };

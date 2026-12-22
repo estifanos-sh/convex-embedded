@@ -8,13 +8,14 @@
 //! of 950 KiB alike (docs/spec/fields/log.yaml, Snapshot, Hold; principles.Convex). A third writes
 //! nine vaults' plain `run` and `pages` in one patch each (`vaults:both`), which plain Convex reads
 //! once a vault too. Two more read 16 vaults first, leaving the read limit more and less than a
-//! vault: one writes a vault's `marks`, which reads no row, so her run stores it and it lands
-//! (`vaults:heavy`; runtime/limits/transactions.yaml, Replay); one writes a vault's `pages` beside
+//! vault: one writes a vault's `marks`, its `pages`, both, or `pages` and `leaves` in one patch, which reads no row, so her run stores
+//! it and it lands (`vaults:heavy`; runtime/limits/transactions.yaml, Replay; fields/log.yaml,
+//! Hold); one writes a vault's `pages` beside
 //! another's plain `run`, with and without a nested write of the same `pages` it caught, whose
 //! read stays counted as plain Convex counts it, so the call reads the row twice
 //! (`vaults:retry`; runtime/dispatch.yaml, Foreseen). Where a vault it reads
 //! grows on the deployment while she is offline, past what the read limit leaves the row her
-//! write reads after its handler, the deployment refuses `pages` and `vaults:retry` typed, as
+//! write reads after its handler, the deployment refuses `vaults:retry` typed, as
 //! plain Convex refuses them (runtime/limits/transactions.yaml, Replay). Two more write `pages`
 //! beside a plain write their push carries after the handler, of a second vault's `run`
 //! (`vaults:second`) and of a row the handler inserted and patched (`vaults:born`): each lands
@@ -189,13 +190,71 @@ fn nine(
 
 /// What a call reading `gets` vaults of 950 KiB, then writing another's field through `function`
 /// offline, came to: its answer, whether the deployment holds its write, whether the device sent
-/// the record, and whether the device's store held its write once it answered.
+/// the record, whether the device's store held its write once it answered, the refusals its push
+/// met, the wakes of the vault its push scheduled (`_settle:run` naming no term, its settle's links
+/// apart), and the wake each log line it wrote of the vault names (fields/log.yaml, Settled).
 struct Budget {
     answered: String,
     landed: bool,
     sent: bool,
     local: bool,
     refusals: Vec<String>,
+    wakes: Vec<String>,
+    named: Vec<String>,
+}
+
+impl Budget {
+    fn ended(&self) -> serde_json::Value {
+        serde_json::json!([
+            self.answered,
+            self.landed,
+            self.sent,
+            self.local,
+            self.refusals,
+            self.wakes,
+            self.named
+        ])
+    }
+
+    /// Whether its push scheduled one wake of the vault, which each line it logged names.
+    fn woke(&self) -> bool {
+        matches!(self.wakes.as_slice(), [wake]
+            if !self.named.is_empty() && self.named.iter().all(|named| named == wake))
+    }
+}
+
+/// The ids of the `_settle:run` wakes of `vault` the deployment's scheduler holds, and of each log
+/// line of it, of placed and held fields alike, with the wake each names.
+fn woken(
+    world: &mut World,
+    vault: &str,
+) -> Result<(BTreeSet<String>, BTreeMap<String, String>), String> {
+    let id = |doc: &serde_json::Value| doc["_id"].as_str().unwrap_or_default().to_owned();
+    let wakes = world
+        .socket
+        .rows("_scheduled_functions")?
+        .iter()
+        .filter(|job| {
+            job["name"]
+                .as_str()
+                .is_some_and(|name| name.ends_with("_settle:run"))
+                && job["args"]["rowId"] == vault
+                && job["args"].get("term").is_none()
+        })
+        .map(id)
+        .collect();
+    let mut lines = BTreeMap::new();
+    for table in ["fieldLog", "chunkRows"] {
+        for line in world.socket.rows(table)? {
+            if line["rowId"] == vault {
+                lines.insert(
+                    id(&line),
+                    line["wake"].as_str().unwrap_or("none").to_owned(),
+                );
+            }
+        }
+    }
+    Ok((wakes, lines))
 }
 
 /// The write a [`budget`] call makes after its reads.
@@ -205,6 +264,10 @@ enum Write {
     Marks,
     /// `vaults:heavy` writing `pages`, held as chunks.
     Pages,
+    /// `vaults:heavy` writing `marks` and `pages` in one patch.
+    Both,
+    /// `vaults:heavy` writing `pages` and `leaves`, both held as chunks, in one patch.
+    Trees,
     /// `vaults:retry`, with the nested write it catches where `spoil`.
     Retry { spoil: bool },
     /// `vaults:second`, writing `pages` beside the plain `run` of the vault after its reads.
@@ -216,10 +279,31 @@ enum Write {
 impl Write {
     const fn function(self) -> &'static str {
         match self {
-            Self::Marks | Self::Pages => "vaults:heavy",
+            Self::Marks | Self::Pages | Self::Both | Self::Trees => "vaults:heavy",
             Self::Retry { .. } => "vaults:retry",
             Self::Second => "vaults:second",
             Self::Born => "vaults:born",
+        }
+    }
+
+    /// Whether `row` holds the second call's write: both fields where it wrote both.
+    fn landed(self, row: &serde_json::Value) -> bool {
+        let two = serde_json::json!(2);
+        let marks = row["marks"].as_array().is_some_and(|marks| {
+            marks
+                .iter()
+                .any(|mark| mark["sub"] == serde_json::json!([2]))
+        });
+        let tree = |name: &str| {
+            row[name]
+                .as_array()
+                .is_some_and(|nodes| nodes.iter().any(|node| node["n"] == two))
+        };
+        let pages = tree("pages");
+        match self {
+            Self::Both => marks && pages,
+            Self::Trees => pages && tree("leaves"),
+            _ => marks || pages,
         }
     }
 
@@ -227,6 +311,8 @@ impl Write {
         match self {
             Self::Marks => "marks",
             Self::Pages => "pages",
+            Self::Both => "both",
+            Self::Trees => "trees",
             Self::Retry { spoil: true } => "spoiled",
             Self::Retry { spoil: false } => "retry",
             Self::Second => "second",
@@ -265,7 +351,7 @@ fn budget(
             ("n", Value::Float64(n)),
         ];
         match write {
-            Write::Marks | Write::Pages => {
+            Write::Marks | Write::Pages | Write::Both | Write::Trees => {
                 fields.push(("field", Value::String(write.name().to_owned())));
             }
             Write::Retry { spoil } => {
@@ -283,6 +369,7 @@ fn budget(
     world.call(0, CallKind::Mutation, function, &call(&[], &[], 1.0))?;
     world.settle()?;
     let before = world.socket.pushes()?.len();
+    let (stood, logged) = woken(&mut world, &vault)?;
     world.network(0, false)?;
     if grown > 0 {
         world.socket.write(
@@ -303,32 +390,24 @@ fn budget(
             ("n", Value::Float64(2.0)),
         ]),
     )? == Value::Boolean(true);
+    world.socket.hold()?;
     world.network(0, true)?;
     world.settle()?;
-    let two = serde_json::json!(2);
+    let (scheduled, lines) = woken(&mut world, &vault)?;
+    world.socket.release()?;
+    world.settle()?;
     let landed = world
         .socket
         .rows("vaults")?
         .iter()
         .filter(|row| row["_id"] == vault.as_str())
-        .any(|row| {
-            row["marks"].as_array().is_some_and(|marks| {
-                marks
-                    .iter()
-                    .any(|mark| mark["sub"] == serde_json::json!([2]))
-            }) || row["pages"]
-                .as_array()
-                .is_some_and(|pages| pages.iter().any(|page| page["n"] == two))
-        });
-    let sent = world
-        .socket
-        .pushes()?
+        .any(|row| write.landed(row));
+    let pushes = world.socket.pushes()?;
+    let sent = pushes
         .iter()
         .skip(before)
         .any(|push| push["sent"].as_u64().is_some_and(|sent| sent > 0));
-    let refusals = world
-        .socket
-        .pushes()?
+    let refusals = pushes
         .iter()
         .skip(before)
         .filter_map(|push| push["refusals"].as_array())
@@ -342,6 +421,12 @@ fn budget(
         sent,
         local,
         refusals,
+        wakes: scheduled.difference(&stood).cloned().collect(),
+        named: lines
+            .into_iter()
+            .filter(|(id, _)| !logged.contains_key(id))
+            .map(|(_, wake)| wake)
+            .collect(),
     })
 }
 
@@ -416,18 +501,37 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<(i64, String, Vec<S
 /// kept its caught write's read counted (after one fewer read, of [`WITHIN`] and [`SHORT`]), and
 /// whether the deployment
 /// refused each call its grown reads brought past the read limit.
-fn edges(at: (&str, &str, &Path)) -> [bool; 5] {
+fn edges(at: (&str, &str, &Path)) -> [bool; 6] {
     edged(at).unwrap_or_else(|error| {
         eprintln!("audiences: {error}");
-        [false; 5]
+        [false; 6]
     })
 }
 
-fn edged(at: (&str, &str, &Path)) -> Result<[bool; 5], String> {
+/// One gate of [`edged`]: its calls that came to what it names, against `bound`.
+fn gated((name, count, bound): (&str, u64, u64)) -> bool {
+    let pass = count == bound;
+    println!(
+        "{}",
+        gate(
+            ITEM,
+            name,
+            "calls",
+            (1, 1),
+            (count, count),
+            &format!("= {bound}"),
+            pass
+        )
+    );
+    pass
+}
+
+fn edged(at: (&str, &str, &Path)) -> Result<[bool; 6], String> {
     let rooms = [WITHIN, WITHIN + PAST];
-    let heavy = rooms
-        .iter()
-        .map(|&pad| budget(at, Write::Marks, (GETS, pad, 0)))
+    let heavy = [Write::Marks, Write::Pages, Write::Both, Write::Trees]
+        .into_iter()
+        .flat_map(|write| rooms.iter().map(move |&pad| (write, pad)))
+        .map(|(write, pad)| budget(at, write, (GETS, pad, 0)))
         .collect::<Result<Vec<Budget>, String>>()?;
     let retried = [WITHIN, SHORT]
         .iter()
@@ -438,10 +542,11 @@ fn edged(at: (&str, &str, &Path)) -> Result<[bool; 5], String> {
             ))
         })
         .collect::<Result<Vec<(Budget, Budget)>, String>>()?;
-    let grown = [Write::Pages, Write::Retry { spoil: false }]
-        .into_iter()
-        .map(|write| budget(at, write, (GETS, GROWING, GROWN)))
-        .collect::<Result<Vec<Budget>, String>>()?;
+    let grown = [budget(
+        at,
+        Write::Retry { spoil: false },
+        (GETS, GROWING, GROWN),
+    )?];
     let carried = [(Write::Second, GROWING), (Write::Born, WITHIN)]
         .into_iter()
         .map(|(write, pad)| {
@@ -451,15 +556,7 @@ fn edged(at: (&str, &str, &Path)) -> Result<[bool; 5], String> {
             ))
         })
         .collect::<Result<Vec<(Budget, Budget)>, String>>()?;
-    let ended = |call: &Budget| {
-        (
-            call.answered.clone(),
-            call.landed,
-            call.sent,
-            call.local,
-            call.refusals.clone(),
-        )
-    };
+    let ended = Budget::ended;
     println!(
         "audiences edges {}",
         serde_json::json!({
@@ -473,6 +570,7 @@ fn edged(at: (&str, &str, &Path)) -> Result<[bool; 5], String> {
         .iter()
         .filter(|call| call.answered == "returned" && call.landed && call.sent && call.local)
         .count() as u64;
+    let woke = heavy.iter().filter(|call| call.woke()).count() as u64;
     let kept = u64::from(retried.first().is_some_and(|(spoiled, plain)| {
         spoiled.landed && spoiled.local && plain.landed && plain.local
     })) + u64::from(retried.get(1).is_some_and(|(spoiled, plain)| {
@@ -493,34 +591,37 @@ fn edged(at: (&str, &str, &Path)) -> Result<[bool; 5], String> {
     };
     Ok([
         (
-            "calls writing a collaborative field placed in no hold after reads of 16 vaults of 950 KiB, leaving the read limit more and less than its row, that the device holds and the deployment lands",
+            "calls writing only collaborative fields of one row, placed in no hold, held as chunks, both in one patch or two held in one patch, after reads of 16 vaults of 950 KiB, leaving the read limit more and less than its row, that the device holds and the deployment lands",
             held,
+            8,
+        ),
+        (
+            "calls writing only collaborative fields of one row whose push schedules one wake of the row, which each log line it writes of the row, placed or held, names",
+            woke,
+            8,
         ),
         (
             "calls retrying a nested write they caught after reads of 15 vaults of 950 KiB, whose caught write's read stays counted as plain Convex counts it, landing where two reads of their row fit and refused on the device where one does",
             kept,
+            2,
         ),
         (
             "calls whose reads grew on the deployment past what the read limit leaves the row they write, that the deployment refuses typed as plain Convex refuses them",
             refused,
+            1,
         ),
         (
             "calls whose push writes a second vault's plain run after its handler, landing where one read of that vault fits and refused typed where the deployment grew a read past it, as plain Convex reads it once",
             written(0),
+            2,
         ),
         (
             "calls whose push writes a row its handler inserted and patched after its handler, landing where one read of that row fits and refused typed where the deployment grew a read past it, as plain Convex reads it once",
             written(1),
+            2,
         ),
     ]
-    .map(|(name, count)| {
-        let pass = count == 2;
-        println!(
-            "{}",
-            gate(ITEM, name, "calls", (1, 1), (count, count), "= 2", pass)
-        );
-        pass
-    }))
+    .map(gated))
 }
 
 /// What a row the deployment's run inserted and patched answers of its `_creationTime` to two

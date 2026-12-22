@@ -38,7 +38,7 @@ import type {
   Wrote,
 } from "../../server/batch";
 import type { Landed } from "../../server/batch";
-import type { Wake } from "../../server/settles";
+import type { Wake, Woke } from "../../server/settles";
 import { HeldKind } from "../../server/held";
 import { Transport } from "../../server/transport";
 import { record as recordOf } from "../../lib/record";
@@ -825,6 +825,7 @@ export class Push {
     admitted: Admitted<Admission>,
     identity?: string,
     after: Partial<Usage> = {},
+    pure?: readonly Woke[],
   ): Promise<{ landed: Landed[]; woken: Wake[]; entered: readonly Entered[] }> {
     const logged: { holding: Held; last: number; row: Line }[] = [];
     let deployed: number | undefined;
@@ -845,7 +846,7 @@ export class Push {
     const handed = logged.filter(({ holding }) => !this.#born(holding.place));
     const verdicts = this.#kept(bare.map(({ holding }) => holding));
     const folded =
-      handed.length === 0
+      handed.length === 0 || pure !== undefined
         ? { held: new Set<string>(), entered: [] }
         : await this.source.hold(
             handed.map(({ holding, row }) => this.#holds(holding, row)),
@@ -855,7 +856,7 @@ export class Push {
             },
             admitted,
           );
-    const held = new Set([...folded.held, ...bare.map(({ holding }) => holding.place.field)]);
+    const holds = new Set([...folded.held, ...bare.map(({ holding }) => holding.place.field)]);
     const landed: Landed[] = bare.map(({ holding }) => ({
       field: holding.place.field,
       chunks: {
@@ -864,20 +865,20 @@ export class Push {
         own: holding.head.own,
       },
     }));
-    const left = logged.filter(({ holding }) => !held.has(holding.place.field));
+    const left = logged.filter(({ holding }) => !holds.has(holding.place.field));
     const woken = new Map<string, Wake>();
-    for (const { holding } of left) {
+    for (const { holding } of pure === undefined ? left : []) {
       const { table, rowId } = holding.place;
       woken.set(`${table}\u0000${rowId}`, { table, rowId });
     }
     let through: number | undefined;
     for (const { holding, last } of logged)
-      if (held.has(holding.place.field)) through = Math.max(through ?? last, last);
+      if (holds.has(holding.place.field)) through = Math.max(through ?? last, last);
     await this.source
       .log(
         {
           writer,
-          rows: left.map(({ row }) => row),
+          rows: left.map(({ holding, row }) => Push.#woke(holding, row, pure)),
           forget: this.call.forget,
           ...(deployed === undefined ? {} : { deployed }),
           ...(through === undefined ? {} : { held: through }),
@@ -889,6 +890,20 @@ export class Push {
         throw (await this.source.refuse(error)) ?? error;
       });
     return { landed, woken: [...woken.values()], entered: folded.entered };
+  }
+
+  /** {@link Settled} */
+  static #woke(
+    this: void,
+    { place: { table, rowId } }: Held,
+    row: Line,
+    pure: readonly Woke[] | undefined,
+  ): Line {
+    if (pure === undefined) return row;
+    const wake = pure.find((each) => each.table === table && each.rowId === rowId)?.job;
+    if (wake === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "a pure record's held row names no wake");
+    return { ...row, wake };
   }
 
   #line(holding: Held, logged: Held["logged"], identity: string | undefined): Omit<Line, "wake"> {

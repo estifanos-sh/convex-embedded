@@ -398,6 +398,7 @@ export default defineEmbeddedSchema({
     run: v.string(),
     kind: e.keyed(v.union(v.literal("open"), v.literal("sealed")), "sealed"),
     pages: v.optional(e.tree(v.object({ n: v.number() }))),
+    leaves: v.optional(e.tree(v.object({ n: v.number() }))),
     marks: v.optional(e.list(v.object({ sub: e.list(v.number()) }))),
   }).index("by_run", ["run"]),
   vaultMembers: replicatedTable({

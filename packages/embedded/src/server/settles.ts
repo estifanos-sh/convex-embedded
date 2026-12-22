@@ -26,6 +26,9 @@ const MODULE = `${Transport.MODULE}/_settle`;
 
 export type Wake = { readonly table: string; readonly rowId: string };
 
+/** {@link Settled} */
+export type Woke = Wake & { readonly job: string };
+
 /** {@link Deployment} */
 export class Settles {
   static readonly ROWS = makeFunctionReference<

@@ -314,6 +314,23 @@ pub(crate) struct Mark {
     holds: usize,
 }
 
+/// docs/spec/fields/log.yaml, Hold, Snapshot
+#[derive(Clone, Copy)]
+enum Settles {
+    /// docs/spec/fields/log.yaml, Hold
+    Pure(usize),
+    /// docs/spec/fields/log.yaml, Snapshot
+    Read(usize),
+}
+
+/// docs/spec/fields/log.yaml, Hold
+#[derive(Default, Clone, Copy)]
+enum Record {
+    #[default]
+    Pure,
+    Mixed,
+}
+
 /// docs/spec/fields/log.yaml, Born
 struct Hold {
     table: String,
@@ -323,7 +340,7 @@ struct Hold {
     woke: bool,
     born: bool,
     /// docs/spec/fields/log.yaml, Hold, Snapshot
-    settles: Option<usize>,
+    settles: Option<Settles>,
 }
 
 /// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Hold
@@ -359,8 +376,10 @@ const _: () = assert!(
 impl Hold {
     /// docs/spec/fields/log.yaml, Snapshot
     fn row(&self) -> usize {
-        self.settles
-            .map_or_default(|row| usize::from(!self.born) * row)
+        match self.settles {
+            Some(Settles::Read(row)) => usize::from(!self.born) * row,
+            Some(Settles::Pure(_)) | None => 0,
+        }
     }
 
     /// docs/spec/runtime/limits/transactions.yaml, Replay
@@ -466,6 +485,8 @@ struct Replay {
     fenced: FxHashSet<(String, String)>,
     /// docs/spec/fields/log.yaml, Snapshot
     settled: FxHashSet<(String, String)>,
+    /// docs/spec/fields/log.yaml, Hold
+    record: Record,
     fields: Seen,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     rows: usize,
@@ -787,6 +808,10 @@ impl Meter {
         let nested = usize::from(replay.frames.len() > 1);
         slot(&mut Self::frame(replay)?.wrote, table)?.insert(id.to_owned());
         replay.born.insert((table.to_owned(), id.to_owned()));
+        self.mixed()?;
+        let Some(replay) = self.mode.replay_mut() else {
+            return Ok(());
+        };
         let (prefix, counter) = match Minted::decode(id)
             .as_ref()
             .map(|minted| minted.bits.as_chunks::<8>().0)
@@ -852,6 +877,9 @@ impl Meter {
         if fenced && !deferred {
             self.fence(table, id)?;
         }
+        if !deferred {
+            self.mixed()?;
+        }
         let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
         };
@@ -909,9 +937,17 @@ impl Meter {
             let seat = slot(slot(&mut replay.seats, table)?, id)?;
             *seat = (seat.0.max(size), seat.1 || deferred);
             let seen = slot(slot(&mut replay.fields, table)?, id)?;
-            if seen.fields.is_empty() {
+            let second = seen.fields.is_empty() && {
                 replay.rows += 1;
+                replay.rows > 1
+            };
+            if second {
+                self.mixed()?;
             }
+            let Some(replay) = self.mode.replay_mut() else {
+                return Ok(());
+            };
+            let seen = slot(slot(&mut replay.fields, table)?, id)?;
             if !seen.fields.insert(Arc::clone(field)) {
                 continue;
             }
@@ -919,7 +955,10 @@ impl Meter {
                 seen.held += 1;
                 let settles = (seen.held == 1
                     && replay.settled.insert((table.to_owned(), id.to_owned())))
-                .then_some(size);
+                .then_some(match replay.record {
+                    Record::Pure => Settles::Pure(size),
+                    Record::Mixed => Settles::Read(size),
+                });
                 let hold = Hold {
                     table: table.to_owned(),
                     id: id.to_owned(),
@@ -964,6 +1003,27 @@ impl Meter {
         Ok(())
     }
 
+    /// docs/spec/fields/log.yaml, Hold; docs/spec/runtime/dispatch.yaml, Foreseen
+    fn mixed(&mut self) -> Result<(), StorageError> {
+        let Some(replay) = self.mode.replay_mut() else {
+            return Ok(());
+        };
+        if matches!(replay.record, Record::Mixed) {
+            return Ok(());
+        }
+        replay.record = Record::Mixed;
+        let (mut rows, mut bytes) = (0, 0);
+        for hold in &mut replay.holds {
+            if let Some(Settles::Pure(row)) = hold.settles {
+                hold.settles = Some(Settles::Read(row));
+                let row = hold.row();
+                rows += usize::from(row > 0);
+                bytes += row;
+            }
+        }
+        self.predict(&[(Metric::DocumentsRead, rows), (Metric::BytesRead, bytes)])
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/fields/log.yaml, Snapshot
     fn patch(&mut self, size: usize, reads: bool) -> Result<(), StorageError> {
         let read = usize::from(reads);
@@ -1005,6 +1065,7 @@ impl Meter {
         fields: usize,
         audience: bool,
     ) -> Result<(), StorageError> {
+        self.mixed()?;
         if fields == 0 && !audience {
             return Ok(());
         }
@@ -1139,6 +1200,7 @@ impl Meter {
         }
         if replaying && !component {
             self.seat()?;
+            self.mixed()?;
         }
         self.guarded(context)?;
         if let Some(budget) = budget {
@@ -1620,6 +1682,7 @@ impl Meter {
 
     /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn schedule(&mut self, args: &Value) -> Result<(), StorageError> {
+        self.mixed()?;
         let size = args.size() + 2;
         self.reserve(&[
             (Metric::FunctionsScheduled, 1),
@@ -1651,6 +1714,7 @@ impl Meter {
         if self.mode.replay().is_none() {
             return Ok(());
         }
+        self.mixed()?;
         self.predict(&[
             (Metric::DocumentsRead, 1),
             (Metric::BytesRead, Limits::UPLOAD_BYTES_READ),

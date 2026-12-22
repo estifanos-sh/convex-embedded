@@ -22,6 +22,7 @@ import {
 } from "../../server/batch";
 import { hostedError } from "../../lib/error";
 import { Paged, pagedValidator } from "../../server/paged";
+import type { Woke } from "../../server/settles";
 import { type Kind, emptyValue } from "../../sequence/schema";
 import type {
   Born,
@@ -224,8 +225,16 @@ export class Heads {
   }
 
   /** {@link Hold} */
-  async log(admissions: Admissions): Promise<Infer<ReturnType<typeof headsAnswerValidator>>> {
-    const { landed, woken, entered } = await this.#push.log(admissions, this.call.identity, {});
+  async log(
+    admissions: Admissions,
+    pure?: readonly Woke[],
+  ): Promise<Infer<ReturnType<typeof headsAnswerValidator>>> {
+    const { landed, woken, entered } = await this.#push.log(
+      admissions,
+      this.call.identity,
+      {},
+      pure,
+    );
     return {
       landed: Paged.encode(landed),
       woken: Paged.encode(woken),

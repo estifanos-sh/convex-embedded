@@ -32,7 +32,7 @@ import {
 } from "./batch";
 import { Crossed } from "./crossed";
 import { memberKey } from "./capture";
-import { Recorder } from "./recorder";
+import { type Owed, Recorder } from "./recorder";
 import { Inserts } from "./inserts";
 import { Views } from "./views";
 import { applicationName, componentPath, installedPath } from "./hosted";
@@ -290,18 +290,26 @@ export class Run {
   }
 
   /** {@link Replay} */
-  async owe(rows: readonly { table: string; rowId: string }[]): Promise<void> {
+  async owe(
+    owing: readonly Owed[],
+    rows: readonly { table: string; rowId: string }[],
+  ): Promise<void> {
     Meter.held(
       await this.ctx.meta.getTransactionMetrics(),
-      Meter.plus(Meter.plus(this.#owing(), this.capture.unwritten), await this.#rewritten(rows)),
+      Meter.plus(
+        Meter.plus(this.#owing(), Recorder.unwritten(owing)),
+        await this.#rewritten(owing, rows),
+      ),
     );
   }
 
   /** {@link Hold}, {@link Snapshot} */
-  async #rewritten(rows: readonly { table: string; rowId: string }[]): Promise<Partial<Usage>> {
+  async #rewritten(
+    owing: readonly Owed[],
+    rows: readonly { table: string; rowId: string }[],
+  ): Promise<Partial<Usage>> {
     const stood = new Map<string, number>();
-    for (const { table, id, stood: bytes } of this.capture.owing)
-      stood.set(memberKey(table, id), bytes);
+    for (const { table, id, stood: bytes } of owing) stood.set(memberKey(table, id), bytes);
     const held = new Map(rows.map((row) => [memberKey(row.table, row.rowId), row] as const));
     for (const [key, { table, rowId }] of held) {
       if (stood.has(key)) continue;

@@ -39,15 +39,6 @@
     "side": "device",
     "kind": "text",
     "axis": "writers",
-    "op": "sync",
-    "counter": "allocations",
-    "growth": 2.5,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "writers",
     "op": "sync:held",
     "counter": "allocations",
     "growth": 3.6,
