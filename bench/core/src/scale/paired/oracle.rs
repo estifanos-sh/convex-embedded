@@ -1616,7 +1616,8 @@ enum Maker {
 /// Archive).
 #[derive(Clone, Copy)]
 enum Landed {
-    /// The deployment refused the split `NOT_FOUND` naming the block: it held none.
+    /// The deployment refused the split `NOT_FOUND` naming the block, which the world neither began
+    /// with nor removed: it held none.
     Never,
     Maybe,
 }
@@ -7868,7 +7869,17 @@ impl Rooms {
                         lost.push(block);
                         continue;
                     };
-                    let landed = if absent.as_deref() == Some(key.as_str()) {
+                    // A refusal naming the source proves the deployment never held it where the
+                    // world neither began with it nor removed it, or where its own insert was refused.
+                    let proven = absent.as_deref() == Some(key.as_str());
+                    let held = proven
+                        && (self
+                            .blocks
+                            .get(from)
+                            .is_some_and(|from| from.made.is_none())
+                            || self.removed(from)
+                                && matches!(self.making(from, &records)?, Maker::Unkept));
+                    let landed = if proven && !held {
                         Landed::Never
                     } else {
                         Landed::Maybe
