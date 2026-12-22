@@ -124,6 +124,28 @@ struct Described {
     whole: bool,
 }
 
+/// docs/spec/runtime/dispatch.yaml, Served
+struct Returned {
+    bytes: Vec<u8>,
+    value: Option<Value>,
+}
+
+impl Returned {
+    /// docs/spec/runtime/dispatch.yaml, Served
+    fn value(&mut self) -> Result<&Value, StorageError> {
+        let value = if let Some(value) = self.value.take() {
+            value
+        } else {
+            #[cfg(feature = "counters")]
+            crate::DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Value::decode(&self.bytes).map_err(|_| {
+                StorageError::Invariant("a query returned bytes that are not a value".to_owned())
+            })?
+        };
+        Ok(self.value.insert(value))
+    }
+}
+
 /// docs/spec/runtime/dispatch.yaml, Readback
 struct Kept {
     digest: Digest,

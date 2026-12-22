@@ -13,8 +13,8 @@ use storage::{ColValue, StorageError};
 use value::{Object, Value};
 
 use super::{
-    Asked, Boundary, Formed, Kept, Landed, Lens, Run, Served, Shown, answer_of, boundary, failed,
-    kept, ranged, sealed_boundary,
+    Asked, Boundary, Formed, Kept, Landed, Lens, Returned, Run, Served, Shown, answer_of, boundary,
+    failed, kept, ranged, sealed_boundary,
 };
 
 impl Watches {
@@ -337,11 +337,12 @@ impl Watches {
 
         match done {
             Done::Returned(bytes) => {
+                let mut returned = Returned { bytes, value };
                 let outcome = self.formed(broken, watch, |watches, step| {
-                    watches.hosted(step, watch, (&bytes, value.as_ref()), reads, scoped, lens)
+                    watches.hosted(step, watch, &mut returned, reads, scoped, lens)
                 });
                 match outcome {
-                    Ok(Ok(served)) => self.shown(watch, bytes, reads, served, outbox),
+                    Ok(Ok(served)) => self.shown(watch, returned, reads, served, outbox),
                     Ok(Err(refused)) => self.failed(watch, reads, refused, true),
                     Err(error) => self.failed(watch, reads, failed(error), true),
                 }
@@ -361,7 +362,10 @@ impl Watches {
                 match outcome {
                     Ok(Ok(Landed::Copy(cache))) => self.shown(
                         watch,
-                        Vec::new(),
+                        Returned {
+                            bytes: Vec::new(),
+                            value: None,
+                        },
                         reads,
                         Served::Run(Run {
                             cache: Some(cache),
@@ -386,7 +390,7 @@ impl Watches {
         &mut self,
         step: &storage::Step<'_>,
         watch: Watch,
-        (bytes, value): (&[u8], Option<&Value>),
+        returned: &mut Returned,
         reads: &Reads,
         scoped: bool,
         lens: &Lens<'_>,
@@ -435,7 +439,7 @@ impl Watches {
                 return Ok(Err(refused));
             }
         }
-        self.serve(step, watch, (bytes, value), reads, scoped, lens)
+        self.serve(step, watch, returned, reads, scoped, lens)
             .map(Ok)
     }
 

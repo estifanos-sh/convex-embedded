@@ -1031,30 +1031,30 @@ impl Session<'_, '_> {
             }
             answer.end = Some(end);
         }
-        let paged = |this: &mut Self,
-                     continue_cursor: &str,
-                     done: bool,
-                     window: Option<(usize, bool)>,
-                     cut: bool| {
-            this.state.tracker.pages.push(super::tracker::Paged {
-                key: answer.key.clone(),
-                continue_cursor: continue_cursor.to_owned(),
-                is_done: done,
-                pinned: answer.pinned(),
-                fields: fields.clone(),
-                equal: equal.clone(),
-                scope: scope.clone(),
-                window,
-                cut,
-                split: None,
-            });
-        };
+        let paged =
+            |this: &mut Self, continue_cursor: &str, done: bool, window: Option<(usize, bool)>| {
+                let device = this.state.device;
+                this.state.tracker.pages.push(super::tracker::Paged {
+                    key: answer.key.clone(),
+                    continue_cursor: continue_cursor.to_owned(),
+                    is_done: done,
+                    pinned: answer.pinned(),
+                    fields: fields.clone(),
+                    equal: equal.clone(),
+                    scope: scope.clone(),
+                    window,
+                    split: super::state::Split {
+                        status: pins.split.status.clone().filter(|_| !device),
+                        cursor: None,
+                    },
+                });
+            };
         if answer.start.as_ref().is_some_and(Cursor::is_end) {
             let continue_cursor = answer
                 .end_cursor
                 .clone()
                 .unwrap_or_else(|| Answer::provisional(&scope, &answer.key));
-            paged(self, &continue_cursor, true, None, false);
+            paged(self, &continue_cursor, true, None);
             return Ok(page_answer(
                 &Buffer::default(),
                 true,
@@ -1074,7 +1074,7 @@ impl Session<'_, '_> {
                 .end_cursor
                 .clone()
                 .unwrap_or_else(|| Answer::provisional(&scope, &answer.key));
-            paged(self, &continue_cursor, false, None, false);
+            paged(self, &continue_cursor, false, None);
             return Ok(page_answer(
                 &Buffer::default(),
                 false,
@@ -1195,7 +1195,7 @@ impl Session<'_, '_> {
             scanned.1,
             returned,
         );
-        paged(self, &continue_cursor, done, Some(window), cut);
+        paged(self, &continue_cursor, done, Some(window));
         // docs/spec/sync/pages.yaml, Sealed
         let split = if self.state.device {
             entries(middle).map(|position| Cursor::at(&scope, position).encode())
@@ -1208,7 +1208,10 @@ impl Session<'_, '_> {
                 .map(|at| at.encode())
         };
         if let Some(read) = self.state.tracker.pages.last_mut() {
-            read.split.clone_from(&split);
+            read.split.cursor.clone_from(&split);
+            if self.state.device || cut {
+                read.split.status = status.map(str::to_owned);
+            }
         }
         #[cfg(feature = "counters")]
         let _answer = storage::Phase::enter("page answer");

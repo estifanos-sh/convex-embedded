@@ -9,7 +9,8 @@ use storage::StorageError;
 use value::Value;
 
 use super::{
-    Cover, Kept, Landed, Last, Lens, Run, Served, Shown, kept, refused, retained, unheld, untouched,
+    Cover, Kept, Landed, Last, Lens, Returned, Run, Served, Shown, kept, refused, retained, unheld,
+    untouched,
 };
 
 impl Watches {
@@ -172,7 +173,7 @@ impl Watches {
     pub(super) fn shown(
         &mut self,
         watch: Watch,
-        bytes: Vec<u8>,
+        returned: Returned,
         reads: &Reads,
         served: Served,
         outbox: &mut Outbox,
@@ -207,52 +208,7 @@ impl Watches {
         }
         match served.cache {
             Some(cache) => Shown::Value(cache.bytes),
-            None => Shown::Value(self.statused(watch, reads, bytes)),
-        }
-    }
-
-    /// docs/spec/queries/pagination.yaml, Split
-    fn statused(&self, watch: Watch, reads: &Reads, bytes: Vec<u8>) -> Vec<u8> {
-        let (true, [read], Some(entry)) = (
-            self.hosts.scoped.contains(&watch),
-            reads.pages.as_slice(),
-            self.watched.get(&watch),
-        ) else {
-            return bytes;
-        };
-        #[cfg(feature = "counters")]
-        crate::DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let Ok(Value::Object(mut answer)) = Value::decode(&bytes) else {
-            return bytes;
-        };
-        let continued = matches!(
-            answer.get("continueCursor"),
-            Some(Value::String(at)) if *at == read.continue_cursor
-        );
-        if !continued {
-            return bytes;
-        }
-        let status = if read.cut {
-            Some("SplitRequired".to_owned())
-        } else {
-            entry.split.status.clone()
-        };
-        let mut paired = false;
-        for (field, value) in [("pageStatus", status), ("splitCursor", read.split.clone())] {
-            let value = value.map_or(Value::Null, Value::String);
-            let kept = match answer.get(field) {
-                Some(answered) => *answered == value,
-                None => value == Value::Null,
-            };
-            if !kept {
-                answer.insert(field, value);
-                paired = true;
-            }
-        }
-        if paired {
-            Value::Object(answer).encode()
-        } else {
-            bytes
+            None => Shown::Value(paired(reads, returned)),
         }
     }
 
@@ -350,7 +306,7 @@ impl Watches {
         &mut self,
         step: &storage::Step<'_>,
         watch: Watch,
-        (bytes, value): (&[u8], Option<&Value>),
+        returned: &mut Returned,
         reads: &Reads,
         scoped: bool,
         lens: &Lens<'_>,
@@ -396,14 +352,7 @@ impl Watches {
             return Ok(Served::run(false));
         };
         let mut edits = std::mem::take(&mut entry.view.edits);
-        let served = self.answer(
-            step,
-            watch,
-            (bytes, value),
-            reads,
-            (&mut kept, &mut edits),
-            lens,
-        );
+        let served = self.answer(step, watch, returned, reads, (&mut kept, &mut edits), lens);
         if let Some(entry) = self.watched.get_mut(&watch) {
             entry.view.retained = Some(kept);
             entry.view.edits = edits;
@@ -421,22 +370,12 @@ impl Watches {
         &mut self,
         step: &storage::Step<'_>,
         watch: Watch,
-        (bytes, value): (&[u8], Option<&Value>),
+        returned: &mut Returned,
         reads: &Reads,
         (kept, edits): (&mut Kept, &mut Edits),
         lens: &Lens<'_>,
     ) -> Result<Served, StorageError> {
-        let decoded;
-        let value = if let Some(value) = value {
-            value
-        } else {
-            #[cfg(feature = "counters")]
-            crate::DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            decoded = Value::decode(bytes).map_err(|_| {
-                StorageError::Invariant("a query returned bytes that are not a value".to_owned())
-            })?;
-            &decoded
-        };
+        let value = returned.value()?;
         let reading = match &mut kept.reading {
             Some(reading) => reading,
             None => kept
@@ -504,6 +443,38 @@ impl Watches {
             },
         )
     }
+}
+
+/// docs/spec/queries/pagination.yaml, Split
+fn paired(reads: &Reads, mut returned: Returned) -> Vec<u8> {
+    let [read] = reads.pages.as_slice() else {
+        return returned.bytes;
+    };
+    let Ok(answer) = returned.value() else {
+        return returned.bytes;
+    };
+    let continued = matches!(
+        answer.get("continueCursor"),
+        Some(Value::String(at)) if *at == read.continue_cursor
+    );
+    let moved: Vec<(&str, Value)> = [
+        ("pageStatus", &read.split.status),
+        ("splitCursor", &read.split.cursor),
+    ]
+    .into_iter()
+    .map(|(field, value)| (field, value.clone().map_or(Value::Null, Value::String)))
+    .filter(|(field, value)| answer.get(field).unwrap_or(&Value::Null) != value)
+    .collect();
+    if !continued || moved.is_empty() {
+        return returned.bytes;
+    }
+    let Some(Value::Object(mut answer)) = returned.value else {
+        return returned.bytes;
+    };
+    for (field, value) in moved {
+        answer.insert(field, value);
+    }
+    Value::Object(answer).encode()
 }
 
 /// docs/spec/queries/watches.yaml, Unreturned; docs/spec/sync/pages.yaml, Unreturned
