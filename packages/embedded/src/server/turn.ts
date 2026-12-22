@@ -1,6 +1,18 @@
 import type { Serial } from "../../../../docs/spec/mutations/nested.yaml";
 
 /** {@link Serial} */
+const READS: ReadonlySet<PropertyKey> = new Set([
+  "get",
+  "collect",
+  "take",
+  "first",
+  "unique",
+  "paginate",
+  "next",
+  "return",
+]);
+
+/** {@link Serial} */
 export class Turn {
   #last: Promise<unknown> = Promise.resolve();
   #queued = 0;
@@ -23,6 +35,22 @@ export class Turn {
       await last;
       if (last === this.#last) return;
     }
+  }
+
+  /** {@link Serial} */
+  through<T extends object>(reader: T): T {
+    return new Proxy(reader, {
+      get: (target, key) => {
+        const held: unknown = Reflect.get(target, key, target);
+        if (typeof held !== "function") return held;
+        return (...args: unknown[]) => {
+          if (READS.has(key))
+            return this.after(async () => await Reflect.apply(held, target, args));
+          const next: unknown = Reflect.apply(held, target, args);
+          return typeof next === "object" && next !== null ? this.through(next) : next;
+        };
+      },
+    });
   }
 
   after<T>(work: () => Promise<T>): Promise<T> {

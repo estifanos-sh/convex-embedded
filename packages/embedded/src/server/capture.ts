@@ -62,7 +62,7 @@ import type { Rooted, Stated } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Grown, Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Stands } from "./stands";
@@ -206,8 +206,9 @@ export class Capture implements HostedReader {
     return this.installation.placements;
   }
 
+  /** {@link Serial} */
   get system(): HostedReader["system"] {
-    return this.real.system;
+    return this.turn.through(this.real.system);
   }
 
   holds(table: string, id: string): boolean {
@@ -230,7 +231,7 @@ export class Capture implements HostedReader {
   }
 
   query(table: string): ProjectedQuery | ReturnType<HostedReader["query"]> {
-    if (this.hosted.has(table)) return this.real.query(table);
+    if (this.hosted.has(table)) return this.turn.through(this.real.query(table));
     ensureReplicatedTable(this.installation.tableNames, table);
     return new ProjectedQuery(this, table, { kind: "initial", inner: this.real.query(table) });
   }
