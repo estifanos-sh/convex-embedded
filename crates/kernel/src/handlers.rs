@@ -222,16 +222,17 @@ pub(crate) enum Opened {
 impl Opened {
     /// docs/spec/fields/sealed.yaml, Served
     pub(crate) fn open(&mut self, hosted: Option<&str>, device: &Value) {
-        let Value::String(device) = device else {
-            return;
+        let device = match device {
+            Value::String(device) => Some(device),
+            _ => None,
         };
-        match (std::mem::take(self), hosted) {
+        match (std::mem::take(self), hosted.zip(device)) {
             (Self::Refused, _) => *self = Self::Refused,
             (Self::Unnamed, _) | (_, None) => *self = Self::Unnamed,
-            (Self::Unopened, Some(hosted)) => {
+            (Self::Unopened, Some((hosted, device))) => {
                 *self = Self::Named(BTreeMap::from([(hosted.to_owned(), device.clone())]));
             }
-            (Self::Named(mut named), Some(hosted)) => {
+            (Self::Named(mut named), Some((hosted, device))) => {
                 named.insert(hosted.to_owned(), device.clone());
                 *self = Self::Named(named);
             }

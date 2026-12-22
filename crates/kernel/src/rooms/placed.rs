@@ -184,9 +184,11 @@ impl Rooms {
         row: &str,
     ) -> Result<Moved, StorageError> {
         self.reported = None;
-        let roomed = store
-            .table(table)
-            .is_ok_and(|def| def.placement == storage::TablePlacement::Replicated);
+        let roomed = match store.table(table) {
+            Ok(def) => def.placement == storage::TablePlacement::Replicated,
+            Err(StorageError::InvalidIdent(_)) => false,
+            Err(error) => return Err(error),
+        };
         if self.held.is_empty() || !roomed {
             return Ok(Moved::default());
         }
