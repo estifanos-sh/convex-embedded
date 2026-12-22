@@ -7,7 +7,7 @@ import type {
   Cursor as CursorLaw,
 } from "../../../../../docs/spec/fields/log.yaml";
 import { Domain } from "../../lib/domain";
-import { hashValue } from "../../lib/hash";
+import { ValueHasher, hashValue } from "../../lib/hash";
 
 export const versionValidator = () => v.object({ counter: v.number(), nonce: v.string() });
 export type Version = Infer<ReturnType<typeof versionValidator>>;
@@ -37,7 +37,7 @@ export const UNFOLDED: Cursor = { ts: 0n, seq: -1 };
 export const sameVersion = (a: Version | undefined, b: Version | undefined): boolean =>
   a === undefined || b === undefined ? a === b : a.counter === b.counter && a.nonce === b.nonce;
 
-export const digest = (value: unknown): string => hashValue(Domain.PLAIN, value).slice(0, 32);
+export const digest = (value: unknown): string => new ValueHasher().digest(value);
 
 /** {@link Reseeded} */
 export const reseeded = (from: Version, seed: string): Version => ({

@@ -6,10 +6,26 @@ import { Writer } from "./writer";
 import type { Canonical, Revision } from "../../../../docs/spec/runtime/value.yaml";
 
 /** {@link Canonical} */
+export class ValueHasher {
+  readonly #out = new Writer();
+  readonly #hasher = new Hasher(Domain.FILE);
+
+  /** {@link Canonical} */
+  value(domain: Domain, value: unknown): string {
+    this.#out.clear();
+    this.#out.value(value);
+    return Hex.encode(this.#hasher.reset(domain).fixed(this.#out.finish()).finish());
+  }
+
+  /** {@link Canonical} */
+  digest(value: unknown): string {
+    return this.value(Domain.PLAIN, value).slice(0, 32);
+  }
+}
+
+/** {@link Canonical} */
 export function hashValue(domain: Domain, value: unknown): string {
-  const out = new Writer();
-  out.value(value);
-  return Hex.encode(new Hasher(domain).fixed(out.finish()).finish());
+  return new ValueHasher().value(domain, value);
 }
 
 /** {@link Revision} */

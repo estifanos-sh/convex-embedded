@@ -14,6 +14,8 @@ interface Scratch {
   readonly schedule: Int32Array;
   readonly framed: Uint8Array;
   text: Writer | undefined;
+  /** {@link Hashed} */
+  outer: Hasher | undefined;
 }
 
 /** {@link Framed} {@link Hashed} */
@@ -29,7 +31,12 @@ export class Hasher {
 
   constructor(
     domain: Domain,
-    scratch: Scratch = { schedule: new Int32Array(64), framed: new Uint8Array(4), text: undefined },
+    scratch: Scratch = {
+      schedule: new Int32Array(64),
+      framed: new Uint8Array(4),
+      text: undefined,
+      outer: undefined,
+    },
   ) {
     this.#scratch = scratch;
     this.fixed(domain.bytes);
@@ -45,8 +52,8 @@ export class Hasher {
   }
 
   /** {@link Hashed} */
-  copy(): Hasher {
-    const out = Hasher.#raw(this.#scratch);
+  copy(into?: Hasher): Hasher {
+    const out = into ?? Hasher.#raw(this.#scratch);
     out.#words.set(this.#words);
     out.#pending.set(this.#pending);
     out.#held = this.#held;
@@ -118,7 +125,9 @@ export class Hasher {
     this.#block(pending, 0);
     this.#held = 0;
     if (this.#outer === undefined) return this.#digest(into);
-    return this.#outer.copy().fixed(this.#digest()).finish(into);
+    const outer = this.#outer.copy(this.#scratch.outer);
+    this.#scratch.outer = outer;
+    return outer.fixed(this.#digest()).finish(into);
   }
 
   static #word(this: void, into: Uint8Array, at: number, word: number): void {

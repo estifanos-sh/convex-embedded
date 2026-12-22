@@ -28,7 +28,7 @@ import { Bounds } from "./bounds";
 import { Ledger } from "./ledger";
 import type { Change, Digests } from "./digests";
 import type { Cancel, Deferral, Root } from "./batch";
-import { digest } from "../component/chunked/version";
+import { ValueHasher } from "../lib/hash";
 import { Meter } from "../component/meter";
 import { UnitRow } from "../component/unitrow";
 import { compare } from "../lib/compare";
@@ -97,6 +97,8 @@ export class Capture implements HostedReader {
   /** {@link Seated} */
   protected readonly departed = new Cells();
   readonly #digests = new Cells<{ readonly value: unknown; readonly digest: string }>();
+  /** {@link Capability} */
+  readonly #hasher = new ValueHasher();
   /** {@link Collected}, {@link Gone} */
   readonly dropped: { table: string; rowId: string; fields: string[] }[] = [];
   private readonly nested = new Map<string, QueryRow>();
@@ -499,7 +501,7 @@ export class Capture implements HostedReader {
   digest(table: string, rowId: string, name: string, value: unknown): string {
     const held = this.#digests.get(table, rowId, name);
     if (held !== undefined && held.value === value) return held.digest;
-    const hashed = digest(value);
+    const hashed = this.#hasher.digest(value);
     this.#digests.set(table, rowId, name, { value, digest: hashed });
     return hashed;
   }
@@ -767,7 +769,7 @@ export class Capture implements HostedReader {
           const handed = fieldValue(fields, field);
           return handed === undefined || Veiled.decode(fields[field]) !== undefined
             ? []
-            : [{ field, digest: digest(handed) }];
+            : [{ field, digest: this.#hasher.digest(handed) }];
         }),
       };
       const versions = embedded.shown;

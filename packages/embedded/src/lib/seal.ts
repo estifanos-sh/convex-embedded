@@ -12,6 +12,10 @@ export class Seal {
   static readonly BYTES = 16;
 
   readonly #hasher: Hasher;
+  /** {@link Capability} */
+  #work: Hasher | undefined;
+  /** {@link Capability} */
+  readonly #sealed = new Uint8Array(32);
 
   constructor(key: Uint8Array | Hasher) {
     this.#hasher = key instanceof Hasher ? key : Hasher.keyed(Keyed.CAPABILITY, key);
@@ -30,8 +34,10 @@ export class Seal {
 
   /** {@link Capability} */
   tag(name: string, upTo: bigint, disclosed: string): string {
-    const sealed = this.#hasher.copy().text(name).fixed(u64(upTo)).text(disclosed).finish();
-    return Hex.encode(sealed.subarray(0, Seal.BYTES));
+    const work = this.#hasher.copy(this.#work);
+    this.#work = work;
+    work.text(name).fixed(u64(upTo)).text(disclosed).finish(this.#sealed);
+    return Hex.encode(this.#sealed.subarray(0, Seal.BYTES));
   }
 
   /** {@link Capability} */
