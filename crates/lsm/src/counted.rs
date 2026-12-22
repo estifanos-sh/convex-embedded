@@ -404,6 +404,9 @@ pub enum Touch {
 pub static CACHE: AtomicU64 = AtomicU64::new(0);
 
 /// docs/spec/storage/lsm.yaml, Counted
+pub static HELD: AtomicU64 = AtomicU64::new(0);
+
+/// docs/spec/storage/lsm.yaml, Counted
 pub static SPANS: Spans = Spans::new();
 
 /// docs/spec/storage/lsm.yaml, Counted

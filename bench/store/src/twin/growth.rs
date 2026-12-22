@@ -1179,6 +1179,10 @@ pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> boo
             }
         }
     }
+    println!(
+        "tails: a maintenance step's hold kept at most {} bytes",
+        lsm::counted::HELD.load(std::sync::atomic::Ordering::Relaxed)
+    );
     reds += baseline.stale(&swept, &failed) + usize::from(full());
     println!(
         "tails: device {}, max within {TAIL}x of p50 on {}",

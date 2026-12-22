@@ -162,6 +162,7 @@ impl Engine {
     /// docs/spec/storage/maintenance.md, Bounded, Locks, Zeros
     pub(crate) fn step(&self, budget: usize) -> Result<Step, Error> {
         let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+        let _held = self.cache.hold();
         let (phase, budget) = {
             let mut state = self.state()?;
             state.asked = state.asked.stepped();

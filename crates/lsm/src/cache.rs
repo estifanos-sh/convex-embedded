@@ -16,6 +16,8 @@ const FILTER: usize = 1 << (usize::BITS - 2);
 pub(crate) struct Cache {
     budget: usize,
     state: Mutex<Held>,
+    /// docs/spec/storage/segments.md, Admission
+    step: Mutex<Option<Step>>,
     hits: AtomicU64,
     misses: AtomicU64,
     /// docs/spec/storage/reads.md, Counts
@@ -23,6 +25,22 @@ pub(crate) struct Cache {
     /// docs/spec/storage/lsm.yaml, Counted
     #[cfg(feature = "counters")]
     pub(crate) reach: u64,
+}
+
+/// docs/spec/storage/segments.md, Admission
+struct Step {
+    owner: std::thread::ThreadId,
+    units: HashMap<(u64, usize), Unit>,
+    bytes: usize,
+}
+
+/// docs/spec/storage/segments.md, Admission
+pub(crate) struct Hold<'c>(&'c Cache);
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        *self.0.slot() = None;
+    }
 }
 
 /// docs/spec/storage/lsm.yaml, Clock
@@ -33,6 +51,14 @@ enum Unit {
 }
 
 impl Unit {
+    fn share(&self) -> Self {
+        match self {
+            Self::Block(block) => Self::Block(Arc::clone(block)),
+            Self::Part(part) => Self::Part(Arc::clone(part)),
+            Self::Filter(filter) => Self::Filter(Arc::clone(filter)),
+        }
+    }
+
     fn size(&self) -> usize {
         match self {
             Self::Block(block) => block.size(),
@@ -212,6 +238,7 @@ impl Cache {
         Self {
             budget,
             state: Mutex::default(),
+            step: Mutex::new(None),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
             decoded: AtomicU64::new(0),
@@ -259,11 +286,7 @@ impl Cache {
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = held.entry(key)?;
         let warm = entry.mark == Mark::Hit;
-        let unit = match &entry.unit {
-            Unit::Block(block) => Unit::Block(Arc::clone(block)),
-            Unit::Part(part) => Unit::Part(Arc::clone(part)),
-            Unit::Filter(filter) => Unit::Filter(Arc::clone(filter)),
-        };
+        let unit = entry.unit.share();
         // docs/spec/storage/lsm.yaml, Clock
         if touch && !warm {
             held.mark(key, Mark::Hit);
@@ -410,6 +433,82 @@ impl Cache {
             };
             held.bytes -= dropped.unit.size();
         }
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    pub(crate) fn hold(&self) -> Hold<'_> {
+        *self.slot() = Some(Step {
+            owner: std::thread::current().id(),
+            units: HashMap::default(),
+            bytes: 0,
+        });
+        Hold(self)
+    }
+
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<Step>> {
+        self.step.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    fn held(&self, key: (u64, usize)) -> Option<Unit> {
+        let step = self.slot();
+        let step = step
+            .as_ref()
+            .filter(|step| step.owner == std::thread::current().id())?;
+        step.units.get(&key).map(Unit::share)
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    fn keep(&self, key: (u64, usize), unit: Unit) {
+        let mut step = self.slot();
+        if let Some(step) = step
+            .as_mut()
+            .filter(|step| step.owner == std::thread::current().id())
+        {
+            step.bytes += unit.size();
+            #[cfg(feature = "counters")]
+            crate::counted::HELD.fetch_max(step.bytes as u64, Ordering::Relaxed);
+            step.units.insert(key, unit);
+        }
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    pub(crate) fn held_block(&self, segment: u64, block: usize) -> Option<Arc<Block>> {
+        match self.held((segment, block))? {
+            Unit::Block(block) => Some(block),
+            _ => None,
+        }
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    pub(crate) fn held_part(&self, segment: u64, part: usize) -> Option<Arc<Part>> {
+        match self.held((segment, PART | part))? {
+            Unit::Part(part) => Some(part),
+            _ => None,
+        }
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    pub(crate) fn held_filter(&self, segment: u64, part: usize) -> Option<Arc<Filter>> {
+        match self.held((segment, FILTER | part))? {
+            Unit::Filter(filter) => Some(filter),
+            _ => None,
+        }
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    pub(crate) fn keep_block(&self, segment: u64, block: usize, decoded: &Arc<Block>) {
+        self.keep((segment, block), Unit::Block(Arc::clone(decoded)));
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    pub(crate) fn keep_part(&self, segment: u64, part: usize, decoded: &Arc<Part>) {
+        self.keep((segment, PART | part), Unit::Part(Arc::clone(decoded)));
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    pub(crate) fn keep_filter(&self, segment: u64, part: usize, decoded: &Arc<Filter>) {
+        self.keep((segment, FILTER | part), Unit::Filter(Arc::clone(decoded)));
     }
 
     /// docs/spec/storage/lsm.yaml, Clock

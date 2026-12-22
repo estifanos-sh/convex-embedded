@@ -1529,6 +1529,10 @@ impl Segment {
         if let Some(held) = self.cache.part(self.id, part, touch) {
             return Ok(held);
         }
+        let pass = admit == Admit::Pass;
+        if pass && let Some(held) = self.cache.held_part(self.id, part) {
+            return Ok(held);
+        }
         let bytes = self.unit(Kind::Part, self.table.place(part), PARTS + part as u64)?;
         let decoded = Part::decode(bytes, self.id)?;
         if decoded.number != self.table.number(part)
@@ -1542,6 +1546,8 @@ impl Segment {
         let decoded = Arc::new(decoded);
         if touch {
             self.cache.write_part(self.id, part, &decoded);
+        } else {
+            self.cache.keep_part(self.id, part, &decoded);
         }
         Ok(decoded)
     }
@@ -1565,12 +1571,19 @@ impl Segment {
             let touch = admit != Admit::Pass;
             let filter = if let Some(cached) = self.cache.filter(self.id, part, touch) {
                 cached
+            } else if let Some(held) = (!touch)
+                .then(|| self.cache.held_filter(self.id, part))
+                .flatten()
+            {
+                held
             } else {
                 let place = self.table.filter(part);
                 let bytes = self.unit(Kind::Filter, place, FILTERS + part as u64)?;
                 let decoded = Arc::new(Filter::decode(bytes, self.id, part)?);
                 if touch {
                     self.cache.write_filter(self.id, part, &decoded);
+                } else {
+                    self.cache.keep_filter(self.id, part, &decoded);
                 }
                 decoded
             };
@@ -1910,6 +1923,10 @@ impl Segment {
             crate::counted::SPANS.reach(self.cache.reach, self.id, number as u64);
             return Ok(Run::new(number, vec![block]));
         }
+        let pass = admit == Admit::Pass;
+        if pass && let Some(block) = self.cache.held_block(self.id, number) {
+            return Ok(Run::new(number, vec![block]));
+        }
         let part = self.holding(number, held, admit)?;
         let end = part
             .bound(reach.last, true)
@@ -1953,6 +1970,8 @@ impl Segment {
             self.cache.missed();
             if touch {
                 self.cache.write(self.id, at, &block, false);
+            } else if pass {
+                self.cache.keep_block(self.id, at, &block);
             }
             blocks.push(block);
         }
@@ -1967,6 +1986,10 @@ impl Segment {
         if let Some(block) = self.cache.read(self.id, number, touch) {
             return Ok(block);
         }
+        let pass = admit == Admit::Pass;
+        if pass && let Some(block) = self.cache.held_block(self.id, number) {
+            return Ok(block);
+        }
         let mut bytes = vec![0; size as usize];
         self.file.read(at, &mut bytes)?;
         Block::unseal(self, number, at, &mut bytes)?;
@@ -1974,6 +1997,8 @@ impl Segment {
         self.cache.missed();
         if touch {
             self.cache.write(self.id, number, &block, false);
+        } else if pass {
+            self.cache.keep_block(self.id, number, &block);
         }
         Ok(block)
     }
@@ -2124,6 +2149,10 @@ impl Blocks<'_> {
         if let Some(block) = segment.cache.read(segment.id, number, touch) {
             return Ok(block);
         }
+        let pass = self.admit == Admit::Pass;
+        if pass && let Some(block) = segment.cache.held_block(segment.id, number) {
+            return Ok(block);
+        }
         if let Some((_, block)) = self
             .reader
             .unpacked
@@ -2172,6 +2201,8 @@ impl Blocks<'_> {
             segment
                 .cache
                 .write(segment.id, number, &block, self.read >= CACHED);
+        } else if pass {
+            segment.cache.keep_block(segment.id, number, &block);
         }
         reader.unpacked.rotate_right(1);
         reader.unpacked[0] = Some((number, Arc::clone(&block)));

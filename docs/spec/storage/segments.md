@@ -103,7 +103,10 @@ Only a query's reads admit blocks to the cache. A write's reads admit the partit
 go through and never a block, and a merge's reads, and bytes read once in sequence, admit
 neither, so neither evicts what queries keep reading nor raises the cache past the blocks queries
 hold. A block or partition already cached is read from the cache whatever the read admits, and a
-hit that admits nothing leaves the cache's order as it was.
+hit that admits nothing leaves the cache's order as it was. A maintenance step holds, beside the cache and
+for itself alone, the blocks, partitions and filters its folds and merges read, so a later job of
+the same step reads none of them again; the hold admits nothing to the cache, changes no order, and
+is dropped when the step returns or fails.
 
 ## Pin
 
