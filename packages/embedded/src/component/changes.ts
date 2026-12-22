@@ -16,6 +16,13 @@ export type Paged = {
 };
 
 /** {@link Members} */
+const READ: Partial<Usage> = {
+  databaseQueries: 1,
+  documentsRead: 1,
+  bytesRead: LIMITS.documentBytes,
+};
+
+/** {@link Members} */
 export class Changes {
   constructor(private readonly ctx: QueryCtx) {}
 
@@ -46,12 +53,11 @@ export class Changes {
               [Symbol.asyncIterator](),
           );
     const kept: Paged = { rows: [], gone: [], through: past, done: false };
-    let [bytes, most]: [number, Partial<Usage>] = [DocumentSize.value([]), {}];
+    let bytes = DocumentSize.value([]);
     for (;;) {
-      const metrics = await meter.metrics();
-      if (Meter.short(metrics, Meter.times(most, 2)) !== undefined) return kept;
+      const unread = Number(rows.unread) + Number(gone?.unread ?? false);
+      if (Meter.short(await meter.metrics(), Meter.times(READ, unread)) !== undefined) return kept;
       const [listed, tomb] = [await rows.peek(), await gone?.peek()];
-      most = Meter.most(most, Meter.usage(metrics), await meter.used());
       const row = listed !== undefined && (tomb === undefined || listed.changed < tomb.changed);
       const next = row ? listed : tomb;
       if (next === undefined) break;
@@ -66,6 +72,7 @@ export class Changes {
       (row ? rows : gone)?.take();
     }
     if (after === undefined) {
+      if (Meter.short(await meter.metrics(), READ) !== undefined) return kept;
       const tip = (await this.#newest("directoryGone", principal))?.changed ?? 0n;
       if (tip > kept.through) kept.through = tip;
     }
