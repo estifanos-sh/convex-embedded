@@ -418,7 +418,7 @@ impl State {
 
     /// docs/spec/runtime/engine.yaml, Clock
     pub(crate) fn wall(&self) -> f64 {
-        self.now.wall_ms
+        self.now.wall_ms.trunc()
     }
 
     /// docs/spec/runtime/engine.yaml, Clock

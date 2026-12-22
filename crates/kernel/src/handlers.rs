@@ -1346,7 +1346,6 @@ impl Handlers {
         }
         let seed = match (&call.options.push, call.kind) {
             (Some((mutation_id, _)), Kind::Mutation) if placement != Placement::Local => {
-                time = time.trunc();
                 seed_of(mutation_id.id())
             }
             _ => {
