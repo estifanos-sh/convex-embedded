@@ -932,6 +932,10 @@ impl PushLane {
         let transitions = self.watch.transitions;
         let turned = self.watch.turn(session, held, paged, &mut tick);
         self.keyed |= self.watch.transitions != transitions && held.waited();
+        #[cfg(feature = "counters")]
+        if self.watch.transitions != transitions {
+            crate::keyless(false);
+        }
         match turned {
             Ok(()) => Ok(tick),
             Err(error) => self.failed(tick, error),
@@ -1223,6 +1227,8 @@ impl PushLane {
                             return self.failed(tick, error);
                         }
                         self.answered = self.answered.wrapping_add(1);
+                        #[cfg(feature = "counters")]
+                        crate::keyless(false);
                         continue;
                     }
                     // docs/spec/mutations/admission.yaml, Counter
@@ -1277,6 +1283,8 @@ impl PushLane {
                 match written {
                     Ok((written, answered, unkeyed)) => {
                         self.answered = self.answered.wrapping_add(1);
+                        #[cfg(feature = "counters")]
+                        crate::keyless(false);
                         if let Some(held) = self.held.as_mut() {
                             held.respelled(unkeyed);
                         }
@@ -1615,6 +1623,8 @@ impl PushLane {
     )]
     pub(crate) fn dispatch(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
+        #[cfg(feature = "counters")]
+        crate::KEYLESS.with_borrow_mut(|keyless| keyless.entered += 1);
         if self.call.is_some() || self.unbound || session.refused() || self.waits().is_some() {
             return Ok(tick);
         }
@@ -1672,6 +1682,8 @@ impl PushLane {
             waited,
         }
         .measure();
+        #[cfg(feature = "counters")]
+        crate::KEYLESS.with_borrow_mut(|keyless| keyless.ran += 1);
         let (asked, record, member) = match session.store.step(Partition, |store| {
             Self::next(
                 store,
@@ -1692,7 +1704,11 @@ impl PushLane {
                 asked,
                 record,
                 held,
-            } => (asked, record, held),
+            } => {
+                #[cfg(feature = "counters")]
+                crate::keyless_sent();
+                (asked, record, held)
+            }
         };
         Self::arm(session, !sealing.is_empty())?;
         let member = member
@@ -1837,6 +1853,8 @@ impl PushLane {
         let mut record = None;
         let mut minting = Mints::default();
         let mut queued = Some(front);
+        #[cfg(feature = "counters")]
+        let mut keyless = false;
         while let Some(item) = queued.take() {
             if fields.landing(&item.push)? {
                 break;
@@ -1883,6 +1901,10 @@ impl PushLane {
             if went != Entry::Asked {
                 if !Mints::keys(store, held, &envelope)? {
                     Mints::behind(store, held)?;
+                    #[cfg(feature = "counters")]
+                    {
+                        keyless = asked.is_empty() && record.is_none();
+                    }
                     break;
                 }
                 unkeyed = Mints::unkeyed(store, &mut envelope)?;
@@ -1935,6 +1957,8 @@ impl PushLane {
             }
         }
         if asked.is_empty() && record.is_none() {
+            #[cfg(feature = "counters")]
+            crate::keyless(keyless);
             return Ok(Next::Hold);
         }
         let held = if minting.entries.is_empty() {

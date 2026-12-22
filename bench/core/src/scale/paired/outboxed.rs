@@ -113,6 +113,10 @@ struct Session {
     idled: u64,
     /// The field reads a held turn made again in the drain (docs/spec/sync/remote.yaml, Transited).
     replaced: u64,
+    /// The drain's dispatches entered and run to the queue, the runs a keys wait made again with no
+    /// event that could key it, and the sends no such event preceded (docs/spec/fields/log.yaml,
+    /// Unlanded).
+    keyless: [u64; 4],
     /// The stacks the deployment captured for its reads in the drain, which no check here names.
     sited: u64,
     pushes: usize,
@@ -219,6 +223,14 @@ fn session(
     let operations = peer.driven.core.store_operations();
     let idled = peer.driven.core.store_idled();
     remote::PLACED.with_borrow_mut(|placed| placed.1 = 0);
+    let keyless = remote::KEYLESS.with_borrow(|keyless| {
+        [
+            keyless.entered,
+            keyless.ran,
+            keyless.retried,
+            keyless.unheard,
+        ]
+    });
     peer.driven.heard = Some(Vec::new());
     let before = world.socket.pushes()?.len();
     let (examined, sited) = (
@@ -241,6 +253,14 @@ fn session(
     let operations = peer.driven.core.store_operations() - operations;
     let idled = peer.driven.core.store_idled() - idled;
     let replaced = remote::PLACED.with_borrow(|placed| placed.1);
+    let keyless = remote::KEYLESS.with_borrow(|after| {
+        [
+            after.entered - keyless[0],
+            after.ran - keyless[1],
+            after.retried - keyless[2],
+            after.unheard - keyless[3],
+        ]
+    });
     let examined = world.socket.counted("examined")? - examined;
     let sited = world.socket.counted("sited")? - sited;
     let pushed = world.socket.pushes()?.split_off(before);
@@ -292,6 +312,7 @@ fn session(
         work: [usage.blocks, usage.allocated, operations, examined],
         idled,
         replaced,
+        keyless,
         sited,
         pushes: pushed.len(),
         phases,
@@ -313,6 +334,7 @@ fn report(kind: &str, session: &Session) {
         work,
         idled,
         replaced: _,
+        keyless,
         pushes,
         phases,
         drained,
@@ -354,6 +376,13 @@ fn report(kind: &str, session: &Session) {
             per(*bytes, writes),
         );
     }
+    println!(
+        "  dispatch: {:.2} entered, {:.2} run a write; {} keys runs again, {} sends unheard",
+        per(keyless[0], writes),
+        per(keyless[1], writes),
+        keyless[2],
+        keyless[3],
+    );
     println!(
         "  reconnect: {:.1} allocations, {:.0} bytes, {:.2} store operations, {:.1} deployment documents examined a write; {sited} read stacks captured; {idled} idle folds; {pushes} pushes; drained in {} ms, plain Convex {}",
         per(work[0], writes),
@@ -425,6 +454,21 @@ fn paired(kind: &str, small: &Session, large: &Session, red: &mut Vec<String>) {
         red.push(format!(
             "{kind}: a drain's idle wakes folded the live log {} times at {} writes, {} at {}",
             large.idled, large.writes, small.idled, small.writes
+        ));
+    }
+    let pass = small.keyless[2] == 0 && large.keyless[2] == 0;
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": format!("outboxed {kind}: dispatches a keys wait runs again with no event that could key it"),
+            "n": small.writes, "m": large.writes, "at": small.keyless[2], "atM": large.keyless[2],
+            "bound": "= 0", "pass": pass,
+        })
+    );
+    if !pass {
+        red.push(format!(
+            "{kind}: a drain's keys waits ran dispatch again {} times at {} writes",
+            large.keyless[2], large.writes
         ));
     }
     let pass = small.replaced == 0 && large.replaced == 0;

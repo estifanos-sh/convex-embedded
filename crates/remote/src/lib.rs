@@ -56,6 +56,52 @@ thread_local! {
         const { std::cell::RefCell::new((std::collections::BTreeSet::new(), 0)) };
 }
 
+#[cfg(feature = "counters")]
+thread_local! {
+    /// docs/spec/fields/log.yaml, Unlanded
+    pub static KEYLESS: std::cell::RefCell<Keyless> = const {
+        std::cell::RefCell::new(Keyless {
+            entered: 0,
+            ran: 0,
+            retried: 0,
+            unheard: 0,
+            waits: false,
+        })
+    };
+}
+
+/// docs/spec/fields/log.yaml, Unlanded
+#[cfg(feature = "counters")]
+pub struct Keyless {
+    pub entered: u64,
+    pub ran: u64,
+    pub retried: u64,
+    pub unheard: u64,
+    waits: bool,
+}
+
+/// docs/spec/fields/log.yaml, Unlanded
+#[cfg(feature = "counters")]
+pub(crate) fn keyless(held: bool) {
+    KEYLESS.with_borrow_mut(|keyless| {
+        if held && keyless.waits {
+            keyless.retried += 1;
+        }
+        keyless.waits = held;
+    });
+}
+
+/// docs/spec/fields/log.yaml, Unlanded
+#[cfg(feature = "counters")]
+pub(crate) fn keyless_sent() {
+    KEYLESS.with_borrow_mut(|keyless| {
+        if keyless.waits {
+            keyless.unheard += 1;
+        }
+        keyless.waits = false;
+    });
+}
+
 /// docs/spec/sync/remote.yaml, Transited
 #[cfg(feature = "counters")]
 pub(crate) fn reread(read: &str, name: &str) {

@@ -1607,6 +1607,8 @@ impl RemoteDriver {
                 // docs/spec/sync/remote.yaml, Owed
                 if *local_progress {
                     self.uploads.owe();
+                    #[cfg(feature = "counters")]
+                    crate::keyless(false);
                 }
                 self.downloads.pulled();
                 self.scopes.push_back(Scoped::Reconcile);
