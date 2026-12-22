@@ -9,7 +9,8 @@ import { Writer } from "../lib/writer";
 import type { Chunked } from "../../../../docs/spec/sync/pages.yaml";
 
 /** {@link Chunked} */
-export const drawnValidator = () => v.object({ seed: v.string(), clock: v.number() });
+export const drawnValidator = () =>
+  v.object({ seed: v.string(), clock: v.number(), mac: v.string() });
 export type Drawn = Infer<ReturnType<typeof drawnValidator>>;
 
 /** {@link Chunked} */
@@ -42,7 +43,7 @@ export class Chunks {
         chunk: 2 ** 31,
         chunks: 2 ** 31,
         digest: DIGEST,
-        drawn: { seed: SEED, clock: 2 ** 53 },
+        drawn: { seed: SEED, clock: 2 ** 53, mac: SEED },
       });
     const starts = [0];
     let bytes = 0;

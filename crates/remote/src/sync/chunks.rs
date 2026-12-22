@@ -17,14 +17,16 @@ use crate::{RemoteError, RemoteResult, codec::Number, fields::Spans};
 pub(crate) struct Drawn {
     seed: String,
     clock: i64,
+    mac: String,
 }
 
 impl Drawn {
     fn decode(bytes: &[u8]) -> RemoteResult<Self> {
-        let fields = Spans::exact(bytes, "read chunk drawn", &["seed", "clock"])?;
+        let fields = Spans::exact(bytes, "read chunk drawn", &["seed", "clock", "mac"])?;
         Ok(Self {
             seed: fields.string("seed")?,
             clock: fields.integer("clock")?,
+            mac: fields.string("mac")?,
         })
     }
 
@@ -35,6 +37,7 @@ impl Drawn {
                 "clock".to_owned(),
                 Value::Float64(Number::encode(self.clock)),
             ),
+            ("mac".to_owned(), Value::String(self.mac.clone())),
         ]))
     }
 }
@@ -259,6 +262,7 @@ impl Chunks {
                 Drawn {
                     seed: "0".repeat(32),
                     clock: 1 << 53,
+                    mac: "0".repeat(32),
                 }
                 .value(),
             ),

@@ -166,6 +166,11 @@ export const DIGEST_DECLARATION = {
     about: "The prefix a writer mints its row ids under.",
   },
   capability: { path: "identity/capability", hash: "hmac", about: "A capability's seal." },
+  drawn: {
+    path: "remote/drawn",
+    hash: "hmac",
+    about: "The seal binding a read's seed and clock to the open that minted them.",
+  },
   directory: {
     path: "sync/directory",
     hash: "sha256",

@@ -11,7 +11,12 @@ import type { Queries } from "./queries";
 import { Value } from "../client/value";
 import { type Chunk, Chunks, drawnValidator } from "./chunks";
 import { EntropyStream, withEntropy } from "../lib/entropy";
-import { Hex } from "../lib/digest";
+import { Hasher, Hex } from "../lib/digest";
+import { Keyed } from "../lib/domain";
+import { canonicalText } from "../lib/hash";
+import { Seal } from "../lib/seal";
+import { u64 } from "../component/sequenced/bytes";
+import type { Compared } from "../../../../docs/spec/fields/disclosure.yaml";
 import { getWallTime } from "../lib/time";
 import type { Disclose } from "../../../../docs/spec/fields/feeds.yaml";
 import type {
@@ -66,9 +71,6 @@ export const readAnsweredValidator = () =>
     }),
   );
 
-/** {@link Pass} */
-const SEED_BYTES = 16;
-
 type Reader = GenericQueryCtx<GenericDataModel>;
 type Request = Infer<ReturnType<typeof readRequestValidator>>;
 type Read = Infer<ReturnType<typeof readAnsweredValidator>>;
@@ -88,32 +90,62 @@ export class Page {
     args: Record<string, unknown>,
     request: Request,
   ): Promise<Chunk> {
+    const { page } = this.installation.component.rows;
+    const bounds = new Bounds(ctx, page, await ctx.runQuery(page, {}));
     const asked = request.drawn;
-    if (
-      asked !== undefined &&
-      (Hex.decode(asked.seed)?.length !== SEED_BYTES ||
-        !Number.isSafeInteger(asked.clock) ||
-        asked.clock < 0)
-    )
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A read's seed or clock is not an open's.");
-    const drawn = asked ?? {
-      seed: Hex.encode(globalThis.crypto.getRandomValues(new Uint8Array(SEED_BYTES))),
-      clock: Math.trunc(getWallTime()),
-    };
-    const answer = await withEntropy(drawn.clock, EntropyStream.seeded(drawn.seed), () =>
-      this.#answer(ctx, name, args, request),
+    if (asked !== undefined) {
+      const mac = await Page.#mac(ctx, bounds, name, args, request, asked);
+      /** {@link Compared} */
+      let difference = mac.length ^ asked.mac.length;
+      for (let at = 0; at < mac.length; at += 1)
+        difference |= mac.charCodeAt(at) ^ asked.mac.charCodeAt(at);
+      if (difference !== 0)
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A read's seed or clock is not its open's.");
+    }
+    const seed = asked?.seed ?? Hex.encode(globalThis.crypto.getRandomValues(new Uint8Array(16)));
+    const clock = asked?.clock ?? Math.trunc(getWallTime());
+    const answer = await withEntropy(clock, EntropyStream.seeded(seed), () =>
+      this.#answer(ctx, bounds, name, args, request),
     );
+    const drawn = asked ?? {
+      seed,
+      clock,
+      mac: await Page.#mac(ctx, bounds, name, args, request, { seed, clock }),
+    };
     return Chunks.encode(answer, request.chunk ?? 0, drawn);
+  }
+
+  /** {@link Chunked}, {@link Pass} */
+  static async #mac(
+    this: void,
+    ctx: Reader,
+    bounds: Bounds,
+    name: string,
+    args: Record<string, unknown>,
+    { chunk: _chunk, drawn: _drawn, ...open }: Request,
+    { seed, clock }: { seed: string; clock: number },
+  ): Promise<string> {
+    if (!Number.isSafeInteger(clock) || clock < 0)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A read's seed or clock is not its open's.");
+    const { caps } = await bounds.ring();
+    const sealed = Hasher.keyed(Keyed.DRAWN, new Uint8Array(caps))
+      .text(seed)
+      .fixed(u64(BigInt(clock)))
+      .text(name)
+      .text(canonicalText(Value.convexJson(args)))
+      .text(canonicalText(Value.convexJson(open)))
+      .text((await bounds.identity(bounds.observe(ctx))) ?? "")
+      .finish();
+    return Hex.encode(sealed.subarray(0, Seal.BYTES));
   }
 
   async #answer(
     ctx: Reader,
+    bounds: Bounds,
     name: string,
     args: Record<string, unknown>,
     request: Request,
   ): Promise<Read> {
-    const { page } = this.installation.component.rows;
-    const bounds = new Bounds(ctx, page, await ctx.runQuery(page, {}));
     /** {@link Unplaced} */
     const missing = unplaced(this.installation.manifest, name, "query");
     if (missing !== undefined) return Page.refused(missing);

@@ -193,6 +193,8 @@ impl Keyed {
     pub const BASE_TOKEN: Self = Self::new(b"convex-embedded/ledger/base-token\0");
     /// A capability's seal.
     pub const CAPABILITY: Self = Self::new(b"convex-embedded/identity/capability\0");
+    /// The seal binding a read's seed and clock to the open that minted them.
+    pub const DRAWN: Self = Self::new(b"convex-embedded/remote/drawn\0");
     /// A draw of the sealing stream.
     pub const SEAL_DRAW: Self = Self::new(b"convex-embedded/seal/draw\0");
     /// The sealing stream's next secret, which replaces the one it is keyed by.
@@ -204,6 +206,7 @@ impl Keyed {
         ("DEVICE_ENTROPY", Self::DEVICE_ENTROPY),
         ("BASE_TOKEN", Self::BASE_TOKEN),
         ("CAPABILITY", Self::CAPABILITY),
+        ("DRAWN", Self::DRAWN),
         ("SEAL_DRAW", Self::SEAL_DRAW),
         ("SEAL_RATCHET", Self::SEAL_RATCHET),
     ];
