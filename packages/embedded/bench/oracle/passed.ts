@@ -24,7 +24,7 @@ type Args = Record<string, Value>;
 type Verb = "query" | "mutation" | "action";
 
 /** A client that launches `runner` itself, so a call waits for it. */
-class Launching extends EmbeddedClient {
+class Launched extends EmbeddedClient {
   constructor(
     options: EmbeddedClientOptions,
     private readonly launching: EmbeddedRunner,
@@ -230,7 +230,7 @@ export class Passed {
           const sent = Passed.#sent(() => convex.args);
           const expect = JSON.stringify([sent, sent, convex.read]);
           const runner = this.#runner();
-          const client = launches ? new Launching({}, runner) : new EmbeddedClient({ runner });
+          const client = launches ? new Launched({}, runner) : new EmbeddedClient({ runner });
           this.#handed.length = 0;
           const { args, read, change } = make();
           const called = Passed.#call(client, verb, args).then(() => undefined, errorMessage);

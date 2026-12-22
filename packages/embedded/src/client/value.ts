@@ -25,7 +25,7 @@ const MAX_VALUE_FOR_ERROR_LENGTH = 16384;
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 
 /** {@link Copied} */
-export type Copy = "copy" | "freeze" | "share";
+export type Copy = "copy" | "freeze";
 
 export interface Frozen {
   bytes: number;
@@ -478,17 +478,17 @@ export class Value {
     const view = Reflect.get(value, Value.view) === true;
     const frozen = Object.isFrozen(value);
     if (!frozen) this.#aliasable = false;
-    const shared = (frozen || this.copying === "share") && !view;
+    const shared = frozen && !view && Value.listed(value);
     if (Array.isArray(value)) {
-      if (this.#fitted === 0 && value.length > LIMITS.arrayItems) {
+      const { length } = value;
+      if (this.#fitted === 0 && length > LIMITS.arrayItems) {
         throw new EmbeddedInadmissibleError("limitExceeded", {
-          message: `${this.#path()}: Array length is too long (${value.length} > maximum length ${LIMITS.arrayItems})`,
+          message: `${this.#path()}: Array length is too long (${length} > maximum length ${LIMITS.arrayItems})`,
           convex: true,
         });
       }
-      let out: unknown[] | undefined =
-        copy && !shared ? Array.from({ length: value.length }) : undefined;
-      for (let index = 0; index < value.length; index += 1) {
+      let out: unknown[] | undefined = copy && !shared ? Array.from({ length }) : undefined;
+      for (let index = 0; index < length; index += 1) {
         const entry: unknown = value[index];
         if (entry === undefined)
           throw new EmbeddedInvalidArgumentError(
@@ -505,21 +505,16 @@ export class Value {
     }
     const fields = Value.plain(value);
     if (!fields) Value.unsupported(value, this.#path());
-    const keys = Object.keys(fields);
-    if (this.#fitted === 0 && keys.length > LIMITS.objectFields) {
-      const count = keys.filter((key) => fields[key] !== undefined).length;
+    const entries = Object.entries(fields);
+    if (this.#fitted === 0 && entries.length > LIMITS.objectFields) {
+      const count = entries.filter(([, entry]) => entry !== undefined).length;
       if (count > LIMITS.objectFields) Value.crowded(count);
     }
-    let out: Record<string, unknown> | undefined = copy && !shared ? {} : undefined;
-    for (let index = 0; index < keys.length; index += 1) {
-      const key = keys[index];
-      if (key === undefined) continue;
-      const entry = fields[key];
-      if (entry === undefined) {
-        // docs/spec/runtime/client.yaml, Copied
-        if (copy) out ??= this.#prefix(fields, keys, index);
-        continue;
-      }
+    const absent = entries.some(([, entry]) => entry === undefined);
+    // docs/spec/runtime/client.yaml, Copied
+    let out = copy && (!shared || absent) ? Value.#built(entries) : undefined;
+    for (const [key, entry] of entries.slice().sort(([left], [right]) => compare(left, right))) {
+      if (entry === undefined) continue;
       if (key.length > LIMITS.fieldNameLength)
         throw new EmbeddedInadmissibleError("limitExceeded", {
           message: `Field name ${key} exceeds maximum field name length ${LIMITS.fieldNameLength}.`,
@@ -535,7 +530,7 @@ export class Value {
       const next = this.#visit(entry, depth + 1, copy && !fitted);
       this.#trail.pop();
       if (fitted) this.#fitted -= 1;
-      if (out === undefined && next !== entry) out = this.#prefix(fields, keys, index);
+      if (out === undefined && next !== entry) out = Value.#built(entries);
       if (out !== undefined) Value.put(out, key, next);
     }
     if (out !== undefined && this.copying === "freeze") Object.freeze(out);
@@ -546,19 +541,21 @@ export class Value {
   #visited(_value: unknown): asserts _value is ConvexValue {}
 
   /** {@link Copied} */
-  #prefix(
-    fields: Record<string, unknown>,
-    keys: readonly string[],
-    end: number,
-  ): Record<string, unknown> {
+  static #built(entries: readonly [string, unknown][]): Record<string, unknown> {
     const out: Record<string, unknown> = {};
-    for (let index = 0; index < end; index += 1) {
-      const key = keys[index];
-      if (key === undefined) continue;
-      const entry = fields[key];
-      if (entry !== undefined) Value.put(out, key, entry);
-    }
+    for (const [key, entry] of entries) if (entry !== undefined) Value.put(out, key, entry);
     return out;
+  }
+
+  /** {@link Copied} */
+  private static listed(value: object): boolean {
+    const keys = Object.keys(value);
+    if (Array.isArray(value) && keys.length !== value.length) return false;
+    return keys.every(
+      (key, at) =>
+        (!Array.isArray(value) || key === String(at)) &&
+        Object.hasOwn(Object.getOwnPropertyDescriptor(value, key) ?? {}, "value"),
+    );
   }
 
   #freeze(value: unknown, level: number): number {

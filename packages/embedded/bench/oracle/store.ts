@@ -348,7 +348,7 @@ class Scan implements AsyncIterable<Doc> {
   }
 
   #passes(doc: Doc): boolean {
-    const row = Value.object(doc, 0, "share");
+    const row = Value.object(doc);
     return this.#tests.every((test) => test.passes(row));
   }
 

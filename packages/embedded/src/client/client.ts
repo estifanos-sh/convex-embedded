@@ -486,9 +486,8 @@ export class EmbeddedClient implements QuerySource {
     ...args: OptionalRestArgs<Query>
   ): Promise<FunctionReturnType<Query>>;
   async query(query: QueryReference, ...args: [Record<string, Value>?]): Promise<unknown> {
-    const runner = await this.runner();
-    const target = reference(query, runner.local.configured);
-    return await runner.query(target, this.args(args[0]));
+    const [runner, ...call] = await this.called(query, args[0]);
+    return await runner.query(...call);
   }
 
   /** {@link Mutated} */
@@ -527,9 +526,9 @@ export class EmbeddedClient implements QuerySource {
     let target: RuntimeReference;
     let checked: Record<string, Value | undefined>;
     try {
+      checked = this.args(arg);
       runner = this.writer() ?? (await this.runner());
       target = reference(mutation, runner.local.configured);
-      checked = this.args(arg);
     } catch (error) {
       lift?.();
       throw error;
@@ -561,9 +560,8 @@ export class EmbeddedClient implements QuerySource {
     ...args: OptionalRestArgs<Action>
   ): Promise<FunctionReturnType<Action>>;
   async action(action: Ref<"action">, ...args: [Record<string, Value>?]): Promise<unknown> {
-    const runner = await this.runner();
-    const target = reference(action, runner.local.configured);
-    return await runner.action(target, this.args(args[0]));
+    const [runner, ...call] = await this.called(action, args[0]);
+    return await runner.action(...call);
   }
 
   /** {@link Uploaded} */
@@ -822,8 +820,19 @@ export class EmbeddedClient implements QuerySource {
   }
 
   /** {@link Copied} */
-  protected args(args: Record<string, Value> | undefined): Record<string, Value | undefined> {
-    return RuntimeValue.object(args ?? {}, 1, "share");
+  private async called(
+    ref: Ref<FunctionKind>,
+    args: Record<string, Value> | undefined,
+  ): Promise<[Runner, RuntimeReference, Record<string, Value | undefined>]> {
+    const checked = this.args(args);
+    const runner = await this.runner();
+    return [runner, reference(ref, runner.local.configured), checked];
+  }
+
+  /** {@link Copied} */
+  private args(args: Record<string, Value> | undefined): Record<string, Value | undefined> {
+    this.ensureNotClosed();
+    return RuntimeValue.object(args ?? {}, 1, "freeze");
   }
 
   protected async launch(): Promise<ClientState> {

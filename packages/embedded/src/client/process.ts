@@ -1,4 +1,3 @@
-import type { Value } from "convex/values";
 import type { StorePort } from "../storage/port";
 import type { Placed, StoreSchema } from "../storage/types";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
@@ -8,9 +7,7 @@ import { EmbeddedClient, type ClientState, type EmbeddedClientOptions } from "./
 import { CoreRunner } from "./core-runner";
 import { Trace } from "./trace";
 import type { Runner } from "./runner";
-import { Value as RuntimeValue } from "./value";
 import type {
-  Copied,
   Erased,
   Identity,
   Persisted,
@@ -44,13 +41,6 @@ export class ProcessClient extends EmbeddedClient {
     super(options);
     this.source = options.store;
     this.moduleGraphHash = options.moduleGraphHash;
-  }
-
-  /** {@link Copied} */
-  protected override args(
-    args: Record<string, Value> | undefined,
-  ): Record<string, Value | undefined> {
-    return RuntimeValue.object(args ?? {}, 1, "freeze");
   }
 
   protected override delete(): Promise<void> {

@@ -335,13 +335,14 @@ Checked:
 
 Copied:
   rule: >-
-    A checking walk answers a copy of every array and object, a copy frozen as it is built, or the
-    value itself, copied only where an object must leave an absent field out, Convex holding none.
-    A subtree already frozen throughout and free of binary data and observed views is shared as it
-    is, since no one can change it, so a result of stored rows costs no copy of every row; an
-    observed view's proxy must stay inside its handler. A page's call arguments are checked and
-    shared as they are, the worker's structured clone being the copy its handler runs on; where the
-    handler runs in the caller's realm (Realm) it runs on a frozen copy no caller holds.
+    A checking walk reads a value once, as convex-js's `convexToJson` does: an object's own fields
+    in their order, then each field's own by name, and an array to the length it had. It answers a
+    copy of every array and object, frozen as it is built where asked, an absent field left out,
+    Convex holding none. A subtree already frozen throughout, its fields data and its arrays' names
+    their elements' alone, and free of binary data and observed views is shared as it is, since no
+    one can change it, so a result of stored rows costs no copy of every row; an observed view's
+    proxy must stay inside its handler. A client's call takes a frozen copy of its arguments as it
+    is made, before it waits for its runtime, so its handler runs on nothing its caller holds.
   from: [Checked, principles.Cost]
 
 Sorted:
