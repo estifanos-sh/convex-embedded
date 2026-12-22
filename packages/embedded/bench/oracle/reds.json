@@ -5761,5 +5761,17 @@
     "entropy": 147,
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "seed 147, paged: four splits of one co-member's room block beside four blocks its page lists, each split refused NOT_FOUND before the co-member's insert lands; the earlier splits' patches of the source are not its newest revision, and one walk of the source finds all four, its id read from one walk of the listed page, so a check that reads only the source's first revision page misses it and counts the refused block lost (docs/spec/sync/peers.yaml, Waited, Released; mutations/revisions.yaml, Archive)"
+  },
+  {
+    "side": "planted",
+    "class": "act | device #: arrive numbered no provider",
+    "steps": [
+      { "op": "title", "at": 1, "page": 0 },
+      { "op": "expire", "at": 1 },
+      { "op": "tab", "at": 1, "page": 0, "other": true }
+    ],
+    "entropy": 148,
+    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+    "cause": "seed 148: a title's commit asks a marker write its host has not performed when the expire's sign-in drives, so the tab's arrival answer waits behind it (docs/spec/storage/durability.md, Marker); the oracle read the arrival's answer from one drive and called it unnumbered, where the tab now waits for its device's host to perform what its core asked"
   }
 ]

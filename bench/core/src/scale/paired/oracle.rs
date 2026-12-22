@@ -4706,9 +4706,21 @@ impl Rooms {
                     call: arrive,
                     hosted: true,
                 }])?;
-                let Some(CoreAnswer::Provider { provider }) = peer.driven.settled(arrive) else {
+                // docs/spec/storage/durability.md, Marker: the arrival's answer goes out once the
+                // marker write its device's core asked before it is done, which its host performs.
+                let answer = loop {
+                    let peer = self.world.peer_mut(at)?;
+                    if let Some(answer) = peer.driven.settled(arrive) {
+                        break Some(answer);
+                    }
+                    if !self.serve(at)? {
+                        break None;
+                    }
+                };
+                let Some(CoreAnswer::Provider { provider }) = answer else {
                     return Err(format!("device {at}: arrive numbered no provider"));
                 };
+                let peer = self.world.peer_mut(at)?;
                 signin(&mut peer.driven, provider, Vec::new(), true)?;
                 if let Some(token) = token {
                     peer.tab = Some((provider, token));
@@ -5298,7 +5310,7 @@ impl Rooms {
                     }
                 }
             }
-            Act::Serve { at } => self.serve(at)?,
+            Act::Serve { at } => drop(self.serve(at)?),
             Act::Withhold { at, .. } | Act::Late { at } => {
                 let kind = match *act {
                     Act::Withhold { push: true, .. } => "push",
@@ -6576,8 +6588,9 @@ impl Rooms {
         })
     }
 
-    /// Device `at`'s host turn ([`Act::Serve`]).
-    fn serve(&mut self, at: usize) -> Result<(), String> {
+    /// Device `at`'s host turn ([`Act::Serve`]), its inbox kept for a later take: whether it
+    /// performed anything.
+    fn serve(&mut self, at: usize) -> Result<bool, String> {
         let peer = self.world.peer_mut(at)?;
         let inbox = std::mem::take(&mut peer.inbox);
         let served = self.world.serve(at);
@@ -6585,7 +6598,7 @@ impl Rooms {
             let arrived = std::mem::replace(&mut peer.inbox, inbox);
             peer.inbox.extend(arrived);
         }
-        served.map(drop)
+        served
     }
 
     /// The invites, joins and leaves device `at`'s screens offer now: an invite to its own space
