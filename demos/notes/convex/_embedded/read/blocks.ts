@@ -4,28 +4,9 @@
 import { Transports } from "@estifanos-sh/convex-embedded/internal/transport";
 
 import * as $app from "../../blocks.js";
-import * as $0 from "../../comments.js";
-import * as $1 from "../../files.js";
-import * as $2 from "../../invites.js";
-import * as $3 from "../../members.js";
-import * as $4 from "../../pages.js";
-import * as $5 from "../../people.js";
-import * as $6 from "../../rev.js";
-import * as $7 from "../../spaces.js";
 
 export const experimental_reuseContext = true;
 
-const $modules = {
-  comments: $0,
-  files: $1,
-  invites: $2,
-  members: $3,
-  pages: $4,
-  people: $5,
-  rev: $6,
-  spaces: $7,
-};
-
-const $reads = new Transports($app, "blocks", $modules).reads(["get", "search"]);
+const $reads = new Transports($app, "blocks").reads(["get", "search"]);
 
 export const { get, search } = $reads;

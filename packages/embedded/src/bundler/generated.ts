@@ -170,15 +170,6 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal<
   /** {@link Written} docs/engineering/size.yaml, Deployment */
   transports(): Map<string, string> {
     const sources = new Map<string, string>();
-    const queried = new Map(
-      [...this.#replicated()].flatMap((moduleId) => {
-        const file = this.graph.modules[moduleId];
-        const held = Object.values(this.graph.manifest[moduleId] ?? {}).some(
-          (entry) => replicated(entry) && entry.kind === "query",
-        );
-        return file === undefined || !held ? [] : [[moduleId, file] as const];
-      }),
-    );
     for (const moduleId of this.#replicated()) {
       const file = this.graph.modules[moduleId];
       if (file === undefined) continue;
@@ -193,7 +184,7 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal<
             : [],
         )
         .sort();
-      if (reads.length > 0) sources.set(...this.#reads(moduleId, file, reads, queried));
+      if (reads.length > 0) sources.set(...this.#reads(moduleId, file, reads));
     }
     return sources;
   }
@@ -231,44 +222,24 @@ ${exported.join("\n\n")}
     ];
   }
 
-  /** {@link Written} docs/spec/sync/pages.yaml, Transport, Nested */
-  #reads(
-    moduleId: string,
-    file: string,
-    names: readonly string[],
-    queried: ReadonlyMap<string, string>,
-  ): [string, string] {
+  /** {@link Written} docs/spec/sync/pages.yaml, Transport, Priced */
+  #reads(moduleId: string, file: string, names: readonly string[]): [string, string] {
     const at = path.join(this.project.readDir, `${moduleId}.ts`);
-    const others = [...queried].filter(([other]) => other !== moduleId);
     const named = names.filter((name) => name !== "default");
-    const modules = others.map(([other], index) => `${key(other)}: $${index}`);
-    const inline = `const $modules = { ${modules.join(", ")} };`;
-    const held =
-      modules.length === 0
-        ? []
-        : [
-            inline.length <= PRINT_WIDTH
-              ? inline
-              : `const $modules = {\n${modules.map((entry) => `  ${entry},\n`).join("")}};`,
-          ];
-    const call = `const $reads = new Transports($app, ${JSON.stringify(moduleId)}${modules.length === 0 ? "" : ", $modules"}).reads(`;
+    const call = `const $reads = new Transports($app, ${JSON.stringify(moduleId)}).reads(`;
     const exported = [
       REUSE,
-      ...held,
       `${call}${literal(names, 0, call.length + 1)});`,
       ...(named.length === 0 ? [] : [exports(named, "$reads")]),
       ...(named.length === names.length ? [] : ["export default $reads.default;"]),
     ];
-    const imports = others.map(
-      ([, source], index) => `import * as $${index} from "${Generated.#specifier(at, source)}";\n`,
-    );
     return [
       at,
       `${HEADER}
 import { Transports } from "@estifanos-sh/convex-embedded/internal/transport";
 
 import * as $app from "${Generated.#specifier(at, file)}";
-${imports.join("")}
+
 ${exported.join("\n\n")}
 `,
     ];

@@ -10,8 +10,8 @@ Transport:
     read runs the handler itself in its own transaction, handing it the arguments as the device
     passed them (Reduced). A device of
     another wire never reads a read's refusal as its query's, for the contract's answer holds it
-    first (sync/contracts.yaml, Said). A query the run calls runs inline (Nested); any other
-    run of a replicated mutation (mutations/replay.yaml, Transport)
+    first (sync/contracts.yaml, Said). A query the run calls runs through its transport (Nested),
+    as any run of a replicated mutation (mutations/replay.yaml, Transport)
     goes through its module's generated internal transport (`_embedded/transport/<module>`), the
     same handler, whose call holds the run's transport under `embeddedTransport` and the function's
     own arguments apart under `args`. Either way the handler cannot tell its run from a call:
@@ -780,8 +780,9 @@ Reduced:
     Convex refuses the read's arguments with its own `ArgumentValidationError` before it runs, the
     query's failure alone (queries/watches.yaml, Arguments), and its one run takes the read's
     arguments, so no run is checked again; and the read's context spends the `_modules` reads of
-    the modules holding replicated queries, which a query the run calls runs from (Nested), and no
-    other module's (runtime/bundler.yaml, Counted): they cost index ranges and no measured time.
+    its query's module and what that module imports, and no other module's, since a query the run
+    calls runs through its own transport (Nested; runtime/bundler.yaml, Counted): they cost index
+    ranges and no measured time.
     The read runs the handler itself, in its own transaction (Transport), so a run's rows, reads and
     answer cross no call and are serialized once, as its chunks (Chunked). A page is no subscription
     of its query itself: a query declaring `returns` would refuse the read's answer. A run reduces

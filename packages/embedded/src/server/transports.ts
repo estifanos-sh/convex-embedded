@@ -50,8 +50,6 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
   constructor(
     private readonly app: App,
     private readonly module: string,
-    /** {@link Nested} */
-    private readonly modules: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {},
   ) {}
 
   /** {@link Stale} */
@@ -78,7 +76,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
   };
   reads(names: readonly string[]): Readonly<Record<string, unknown>> {
     const generated = new Set(names);
-    const queries = new Queries({ modules: { ...this.modules, [this.module]: this.app } });
+    const queries = new Queries({ modules: { [this.module]: this.app } });
     const read = new Map(
       Object.entries(this.app).flatMap(([name, value]) => {
         if (typeof value !== "function" && (typeof value !== "object" || value === null)) return [];
