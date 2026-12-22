@@ -29,13 +29,13 @@ Forged:
     carrying it as `data.data` (Rejected). Embedded reads a code there only from an error Embedded
     built in that run or a nested run of its own answered: a page's withheld answer (sync/pages.yaml,
     Withheld) and a record's limit refusal (mutations/replay.yaml, Runs) take none from an
-    application's data. Across a nested replicated call, Embedded's refusal reaches the caller
-    only as its own: a nested mutation's thrown, so its writes roll back, carrying a token only
-    the calling run drew and holds, and a nested query's answered as a refusal marked Embedded's;
-    anything else that comes back is the application's, rethrown as it is. A nested mutation's
-    every throw, and a nested query's through its transport (sync/peers.yaml, Superseded), carries
-    that token with the cells its run read, in pages (sync/peers.yaml,
-    Superseded; sync/push.yaml, Sent), read as convex-js and convex-backend read it: serialized as
+    application's data. Across a nested replicated call, a query's or a mutation's alike, the
+    callee's run throws its failure, so a mutation's writes roll back, and the throw carries a token
+    only the calling run drew and holds, with the cells the callee read, in pages (sync/peers.yaml,
+    Superseded; sync/push.yaml, Sent). The caller takes Embedded's refusal as its own only from a
+    throw carrying that token, and anything else that comes back is the application's, rethrown as
+    it is. The callee reads an application's error as convex-js and convex-backend read it:
+    serialized as
     convex-js serializes it (`serializeConvexErrorData`), a throw of that serialization taken in
     its place; an `Error`, a value V8 marks native whose prototypes reach `Error.prototype`, its
     name, message, stack and the frames convex-backend formats it by, and where its

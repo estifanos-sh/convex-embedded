@@ -114,42 +114,49 @@ service or credential, or shared infrastructure goes to the owner.
    state, and every wait ends when its event arrives: a reply, a socket's close or error, an
    `online`, `offline` or visibility change, a lock grant or release, a worker or port message, a
    store completion. A wait names the events that end it. In shipped code a wait for the absence of
-   activity (no pending writes, an empty queue) is a wait on time and is a bug: wait for the writes before it,
-   by id. No timeouts, polls, probes, grace periods or zero-delay yields; Convex's own
-   client (`BaseConvexClient`, `WebSocketManager`) is the reference for what a wait ends on. Reach
+   future activity (no pending writes, an empty queue) is a wait on time and is a bug: wait for the
+   writes before it, by id; reading the backlog as it stands, to choose optional work, waits on
+   nothing (`docs/spec/storage/maintenance.md`, Called). No timeouts, polls, probes, grace periods
+   or zero-delay yields; Convex's own client (`BaseConvexClient`, `WebSocketManager`) is the
+   reference for what a wait ends on. Reach
    is one state: the core's link to the deployment as its socket's last event left it. The host's
    network report is an event into it, and nothing reads the network beside it. Wait
    edges between lanes (pushes, pages, feeds, keyrings) form no cycle: no lane waits on an event
    only a lane blocked behind it can produce.
    A clock exists only where Convex's client or a protocol the spec names runs one, on its
    constants (`docs/spec/principles.yaml`, Events).
-4. **Reads are deterministic.** A replicated function's answer online is the deployment's copy,
-   loading (`undefined`) until it lands, and offline the store is the device's whole truth; a
+4. **Reads are deterministic.** A replicated query shows the handler's own run over the deployment's
+   version and the device's pending writes (an automatic optimistic update) where that run is
+   covered and the watch rules allow it, and otherwise the eligible deployment copy, its last answer
+   kept until the next lands, online or offline, or loading (`undefined`)
+   (`docs/spec/queries/watches.yaml`, Online, OwnWrites, Holds, Unreturned). A run is covered when
+   the device can prove its store holds, known and current, every row, absence and range end it
+   reads, returned or not; a read alone never holds a row, though another current disclosure of it
+   does. Offline the store is the device's whole truth, so a row only dormant pages list counts as
+   held; online it covers only a run that read a refused write's revision
+   (`docs/spec/queries/watches.yaml`, Upgraded; `docs/spec/mutations/revisions.yaml`, Own). A
    device-local (`local.*`) function reads the store, and `ctx.vectorSearch` searches the rows the
-   device holds (`docs/spec/search/vector.yaml`, Surface). Every unit written together (a transaction, a
-   page, a peer frame, a settlement) is applied and seen whole, never row by row, and a list is the
-   in-order prefix of loaded pages. A shown answer changes only when the version it was read at,
-   or the pending writes it ran over, change, and every commit that changes them reruns it
-   through the one commit path. A
-   read of a field held only as a manifest is waited for online and refused `EMBEDDED_UNHELD`
-   offline. Every replicated answer is the deployment's at a version or
-   the handler's own run over that version and the device's pending writes: the device runs a query
-   exactly when it can prove its store covers every dependency of the run: each row it reads, each
-   absence it reads and each range end it reads, known and current (an automatic optimistic update),
-   and otherwise the query keeps the deployment's last answer until its next one lands, online or
-   offline (`docs/spec/queries/watches.yaml`, Holds, Unreturned). A run is covered by the rows,
-   absences and range ends it reads, returned or not; a read alone never holds a row, though another
-   current disclosure of it does
-   (`docs/spec/queries/watches.yaml`, Upgraded). A device-authored or peer-placed
-   image never satisfies a deployment settlement, release or authoritative-read barrier.
+   device holds (`docs/spec/search/vector.yaml`, Surface). Every unit written together (a
+   transaction, a page, a peer frame, a settlement) is applied and seen whole, never row by row, and
+   a list is the in-order prefix of loaded pages. A shown answer changes only when the version it
+   was read at, or the pending writes it ran over, change, and every commit that changes them reruns
+   it through the one commit path. A read of a field held only as a manifest is waited for online
+   and refused `EMBEDDED_UNHELD` offline. A device-authored or peer-placed image never satisfies a
+   deployment settlement, release or authoritative-read barrier.
 5. **No write is lost.** A mutation the device accepted, laid in the outbox
-   (`docs/spec/storage/outbox.md`, Parked) or committed durably
+   (`docs/spec/storage/outbox.md`, Parked) or committed
    (`docs/spec/storage/durability.md`, Commit), is, while the host keeps that storage and its key,
    applied exactly once, or refused with a typed code, which a caller still waiting on it hears or,
    with none waiting, its device keeps as a `rejected` revision
    (`docs/spec/mutations/revisions.yaml`,
    Called); never vanished, applied twice, silently
    partial, or retried forever.
+   It outlives any end of the process once its frame is appended to the log, and a power cut only
+   once a fence covering it has returned: until then a power cut or a failed sync may drop it. Three
+   exceptions take even a fenced write (`docs/spec/storage/outbox.md`, Rot, Damaged, Frozen): a
+   frame that rots; a kept item that does not read, passed by while every other restores; and, only
+   until the stable release (1.0), a store of another outbox format, emptied with its unsent writes,
+   local rows and `rejected` revisions.
    This governs the durability of the writes the device accepted, where principle 1 governs the
    application's API and semantics: where Convex holds an accepted write only in its client, which
    resends it over a new socket and loses it when the client itself is lost, the write is kept past
@@ -173,22 +180,25 @@ service or credential, or shared infrastructure goes to the owner.
    two obligations, not a repeat); no row enters a run any other way. A live value keeps one representation inside the system; a frozen
    persistence surface (principle 9) and a derived index projection (a vector index's `int8`
    codes) are not second representations.
-8. **Typed and measured.** Every visible failure is a typed lexicon code. Untrusted or external
-   input (arguments, peer frames, deployment answers) fails only its call, link or session; the
-   converse binds the store's own bytes: bytes the store itself wrote that a tag, a structure check
-   or the store's codec refuses, read whole, end the instance Corrupt, never a fallback and never a
-   failure of the call alone (`docs/spec/storage/end.md`, Corrupt, Failed), save the outbox's kept
-   items, which a read passes by and goes on (`docs/spec/storage/outbox.md`, Damaged); a store
-   instance ends only on an event `docs/spec/storage/end.md` lists (Events, Failed). Problems are found by
-   reading the paths, by cross-model review and by one seeded whole-system oracle
-   (`node packages/embedded/bench/run.ts --race oracle`); a call's allowance is the union of what
-   every act since it allows, never replaced by the latest; no example suite beside the oracle: a
-   fault it cannot drive lands as one gate row naming its rule. The oracle's growth sweep is the
-   quadratic gate: an operation whose counted work a unit grows more than twofold when one size axis
-   grows tenfold, from at least 100 and past every fixed format bound (a chunk or block) so that a
-   step across a bound is no red and a constant base hides no quadratic, is red. Size is reported,
-   never gated. The domain gates (`--race gates`) cover the faults the oracle cannot drive. A failure
-   seen live lands first as a red row (an oracle tape or a domain gate) that its fix turns green.
+8. **Typed and measured.** Every failure that originates in Embedded is a typed lexicon code, and an
+   application's error is preserved as Convex answers it, save a `ConvexError` carrying an
+   `EMBEDDED_*` code on a device, which fails as a plain `Error` (`docs/spec/errors/codes.yaml`,
+   Forged). Untrusted or external input (arguments, peer frames, deployment answers) fails only its
+   call, link or session; the converse binds the store's own bytes: bytes the store itself wrote
+   that a tag, a structure check or the store's codec refuses, read whole, end the instance Corrupt,
+   never a fallback and never a failure of the call alone (`docs/spec/storage/end.md`, Corrupt,
+   Failed), save the outbox's kept items, which a read passes by and goes on
+   (`docs/spec/storage/outbox.md`, Damaged); a store instance ends only on an event
+   `docs/spec/storage/end.md` lists (Events, Failed). Problems are found by reading the paths, by
+   cross-model review and by one seeded whole-system oracle
+   (`node packages/embedded/bench/run.ts --race oracle`); a call's allowance is the union of what every act since it allows, never
+   replaced by the latest; no example suite beside the oracle: a fault it cannot drive lands as one
+   gate row naming its rule. The oracle's growth sweep is the quadratic gate: an operation whose
+   counted work a unit grows more than twofold when one size axis grows tenfold, from at least 100
+   and past every fixed format bound (a chunk or block) so that a step across a bound is no red and
+   a constant base hides no quadratic, is red. Size is reported, never gated. The domain gates
+   (`--race gates`) cover the faults the oracle cannot drive. A failure seen live lands first as a
+   red row (an oracle tape or a domain gate) that its fix turns green.
 9. **Nothing ships for compatibility before release.** A protocol or layout change rotates its
    contract and deletes the old path; no aliases or translation paths. Three surfaces are frozen
    from the stable release (1.0), and are then the only ones read across versions: the
@@ -205,8 +215,7 @@ service or credential, or shared infrastructure goes to the owner.
    other contract: a
    store in an outbox format other than the current one empties at open, the outbox and its kept
    files included, and starts fresh with nothing replayed, so no older format has a reader and an
-   unsent write is lost (`docs/spec/storage/outbox.md`, Frozen). Principle 5 yields to this and to Damaged
-   (`docs/spec/storage/outbox.md`) only, and to this only until 1.0.
+   unsent write is lost (one of principle 5's exceptions).
 10. **No state is implicit** (`docs/spec/principles.yaml`, Explicit). A value whose fields make
     sense only in some combinations is one sum type (Rust enum, TypeScript discriminated union,
     Swift enum, Kotlin sealed type), each variant holding exactly the data valid in it. A process's

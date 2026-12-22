@@ -79,12 +79,12 @@ Nested:
 
 Watch:
   rule: >-
-    One change runs each subscription it invalidates once, and a page's subscriptions are its open
-    and each of its chunks (Chunked): a page of n chunks costs n + 1 runs, however many devices hold
+    One change runs each query it invalidates or newly subscribes once, however many devices hold
     the same read (Caller), and the cost never grows with what a device holds that the change did not
-    touch. A page's run is its query's own run in the read's transaction, in addition to the one
-    crossing a read makes (Reduced). That crossing is the price of the secret staying in the
-    component, paid once a call. So a page's watch
+    touch. A page's queries are its open and, where its answer names more than one chunk, a set of
+    one a chunk (Chunked). Each of their runs is the page's query's own run, whole, in the read's
+    transaction, in addition to the one crossing a read makes (Reduced). That crossing is the price
+    of the secret staying in the component, paid once a call. So a page's watch
     is its open (its query's read, kind `open`, Transport), whose arguments are its query's own and
     name nothing of the device: no answer changes them, so a device subscribes a page once, with
     its open, and Convex runs it again only when a document or range its run read changes, never
@@ -650,13 +650,13 @@ CatchUp:
 
 Cost:
   rule: >-
-    A watch costs what the page returns, within a log factor, once for every device holding the
-    same read, and a change costs one run of each subscription it invalidates, the open and each
-    chunk (Watch, Chunked), so a page of n chunks costs n + 1 runs. An answer carries the rows
-    it returns once, the part (the result with each returned row cut out, Projected), and 8 bytes a
-    returned row of fingerprint; a result object holding a row with keys beyond the row's leaves
-    only those keys in the part, so a join costs its result once. An open writes nothing on the
-    deployment, so a page that never changes costs only its read.
+    A run of a watch costs what the page returns, within a log factor, and every device holding the
+    same read shares it; a change costs that once for each query it runs (Watch), each a whole run
+    of the page, so a chunked page's change does the page's work 1 + n + m times (Chunked). An
+    answer carries the rows it returns once, the part (the result with each returned row cut out,
+    Projected), and 8 bytes a returned row of fingerprint; a result object holding a row with keys
+    beyond the row's leaves only those keys in the part, so a join costs its result once. An open
+    writes nothing on the deployment, so a page that never changes costs only its read.
   from: [Stateless, Watch, principles.Cost, principles.Events, Applied]
 
 Priced:
@@ -728,11 +728,12 @@ Chunked:
     no row it reads, and its run reads the
     caller exactly where the open's did, and is refused `EMBEDDED_INVALID_ARGUMENT` otherwise. An open of one chunk mints none and reads no identity
     for them, so it is cached as Caller says. Each
-    chunk is a run of the handler, so a change to a page of n > 1
-    chunks answered in m costs 1 + n + m runs, the open's, the old set's n, which the seal refuses,
-    and the fresh set's m, none where m is 1, as a fresh set costs its m once; n is bounded by Convex's limits alone:
+    chunk is a run of the handler, so a change to a page costs 1 + n + m runs: the open's, those of
+    the n queries of the set held, which the seal refuses, and those of the m of the fresh set, n or
+    m being 0 for an answer of one chunk, which has no set. A page's chunk count is bounded by
+    Convex's limits alone:
     the text is one string the run holds within Convex's runtime memory (`runtimeMemoryBytes`), at
-    most two UTF-8 bytes a byte it holds, so n is at most twice that memory over a chunk's room,
+    most two UTF-8 bytes a byte it holds, so it is at most twice that memory over a chunk's room,
     and a count past it is refused before anything is subscribed; the growth
     sweep holds a page's chunk count as its rows grow.
   from:

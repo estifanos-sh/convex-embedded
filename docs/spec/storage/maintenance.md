@@ -69,11 +69,13 @@ with its receipt, schedules and push in one transaction.
 ## Called
 
 A log past its backlog, a close or a clear (storage/segments.md, Clear) calls for a fold, and so does a
-live log holding writes, which an open would replay (storage/lsm.yaml, Opened), once the store is idle:
-its outbox holds no call the deployment has not settled, or its socket is closed. A store draining
-its calls is not idle between two of them, so it folds no live log until the drain's last call
-settles, an event, and folds once for the drain instead of once a call; the counts of what commits
-and scans left dead call for merges. A compaction of the outbox its dead bytes made due (storage/outbox.md, Compact) is called work
+live log holding writes, which an open would replay (storage/lsm.yaml, Opened), at a wake that finds
+the store idle: its outbox holds no call the deployment has not settled, or its socket is closed. A
+wake reads that backlog as it stands, and nothing waits for the store to go quiet (Principle 3). A
+store draining its calls is not idle between two of them, so it folds no live log until the drain's
+last call settles, an event, and folds once for the drain instead of once a call; the counts of what
+commits and scans left dead call for merges. A compaction of the outbox its dead bytes made due
+(storage/outbox.md, Compact) is called work
 too, so the batches a fold left dead are reclaimed while the host is idle, not by the appends after it.
 Idleness is no event: an idle wake does only work a count already called.
 The live log's sort under way is work under way too (storage/segments.md, Sorted), which no commit's debt

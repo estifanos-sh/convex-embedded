@@ -29,15 +29,16 @@ frame another end sent lands while this store's own fence syncs.
 
 A commit returns once its frame is written to the log's file, which keeps it past any end of the
 process (storage/opfs.md, Written), and syncs nothing: a power cut keeps it once a fence returned
-(Fence). Each host's sync is its own: `flush()` of the sync access handle on OPFS, `F_FULLFSYNC` on
-Apple, `fdatasync` on Android and Linux. One fence syncs once however many commits it covers, at
-the edges (Edges), a `flush` or `close`, and a sequencer batch of answers (sync/push.yaml,
-Durable); a migration's cutover commits FULL, each synced before it returns. A store that may have
-sent records a power cut took back opens with its marker set (Marker) and writes under a fresh
-writer from then on, so no record it mints after the cut takes the counter of one it sent before
-(sync/reclaim.yaml, Fresh): a sent record the cut took back is answered from its receipt when the
-device holds it again, the deployment's record of one the store no longer holds is adopted as any
-admitted write, neither is refused, and none runs twice.
+(Fence), and until then a power cut or a failed sync may drop it. Each host's sync is its own:
+`flush()` of the sync access handle on OPFS, `F_FULLFSYNC` on Apple, `fdatasync` on Android and
+Linux. One fence syncs once however many commits it covers, at the edges (Edges), a `flush` or
+`close`, and a sequencer batch of answers (sync/push.yaml, Durable); a migration's cutover commits
+FULL, each synced before it returns. A store that may have sent records a power cut took back opens
+with its marker set (Marker) and writes under a fresh writer from then on, so no record it mints
+after the cut takes the counter of one it sent before (sync/reclaim.yaml, Fresh): a sent record the
+cut took back is answered from its receipt when the device holds it again, the deployment's record
+of one the store no longer holds is adopted as any admitted write, neither is refused, and none runs
+twice.
 
 ## Marker
 
