@@ -3,7 +3,6 @@ import { ConvexError } from "convex/values";
 import { Hasher } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import type { SealedImage } from "./batch";
-import { memberOf } from "./capture";
 import type { Recorder } from "./recorder";
 import type { Opens } from "./opens";
 import type { Audience, Image, Opened } from "../../../../docs/spec/fields/sealed.yaml";
@@ -49,8 +48,7 @@ export class Swaps {
   /** {@link Opened} */
   async #filled(opens: Opens): Promise<void> {
     if (opens.count === 0) return;
-    for (const [key, { cells }] of this.capture.cells) {
-      const { table, rowId } = memberOf(key);
+    for (const [table, rowId, { cells }] of this.capture.cells.entries()) {
       const id = this.capture.normalizeId(table, rowId);
       const row = id === null ? null : await this.capture.row(table, id);
       for (const field of cells) opens.filled(row?.[field]);

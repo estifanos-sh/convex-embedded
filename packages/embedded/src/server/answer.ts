@@ -21,7 +21,7 @@ import { refusal } from "../runtime/context/values";
 import { Embedded, inlineFields } from "../schema/embedded";
 import { fieldValue } from "../schema/field";
 import { pointerPart } from "../schema/id";
-import { memberKey } from "./capture";
+import { Rows as Keyed } from "../lib/rows";
 import type { Installation } from "./installation";
 import { Position } from "./position";
 import type { Minted, QueryRow } from "./query";
@@ -167,7 +167,8 @@ export class Answer {
     const rows = ran.filter((row) => returned.has(row));
     const stored = new Map<string, StoredFile | null>();
     const sent: Sent[] = [];
-    const scoped = new Set((ask.scoped ?? []).map(({ table, rowId }) => memberKey(table, rowId)));
+    const scoped = new Keyed<true>();
+    for (const { table, rowId } of ask.scoped ?? []) scoped.set(table, rowId, true);
     const part = resultPart(value, rows, unreturned(ran, returned, ask.withheld), minted);
     for (const row of rows)
       sent.push({ row, files: await this.#stored(row, stored), units: this.#units(row, scoped) });
@@ -180,9 +181,8 @@ export class Answer {
   }
 
   /** {@link Ranked}, {@link Scope} */
-  #units({ table, rowId, units }: QueryRow, scoped: ReadonlySet<string>): ArrayBuffer | undefined {
-    return units === undefined ||
-      (!this.installation.roomed(table) && !scoped.has(memberKey(table, rowId)))
+  #units({ table, rowId, units }: QueryRow, scoped: Keyed<true>): ArrayBuffer | undefined {
+    return units === undefined || (!this.installation.roomed(table) && !scoped.has(table, rowId))
       ? undefined
       : Embedded.encode(units);
   }
@@ -338,12 +338,13 @@ function resultPart(
 
 /** {@link Stand} */
 function stood(skeleton: unknown, rows: readonly QueryRow[], minted: readonly Minted[]): unknown {
-  const byId = new Map(rows.map((row) => [memberKey(row.table, row.rowId), row]));
+  const byId = new Keyed<QueryRow>();
+  for (const row of rows) byId.set(row.table, row.rowId, row);
   const spelled = new Map<string, string>();
   for (const { cursor, table, fields, rows: handed } of minted) {
-    const last = handed.findLast((rowId) => byId.has(memberKey(table, rowId)));
+    const last = handed.findLast((rowId) => byId.has(table, rowId));
     const row: ConvexValue | undefined =
-      last === undefined ? undefined : byId.get(memberKey(table, last))?.fields;
+      last === undefined ? undefined : byId.get(table, last)?.fields;
     spelled.set(
       cursor,
       Position.handed(

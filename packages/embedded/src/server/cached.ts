@@ -1,5 +1,7 @@
 import type { GenericDocument } from "convex/server";
 
+import { Rows } from "../lib/rows";
+
 import type { Inserted, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 
 /** {@link Snapshot}, {@link Inserted} */
@@ -16,91 +18,93 @@ export type Entry =
 
 /** {@link Snapshot}, {@link Inserted} */
 export class Cached {
-  readonly #entries = new Map<string, Entry>();
+  readonly #entries = new Rows<Entry>();
 
-  get(key: string): Entry | undefined {
-    return this.#entries.get(key);
+  get(table: string, rowId: string): Entry | undefined {
+    return this.#entries.get(table, rowId);
   }
 
-  has(key: string): boolean {
-    return this.#entries.has(key);
+  has(table: string, rowId: string): boolean {
+    return this.#entries.has(table, rowId);
   }
 
-  value(key: string): GenericDocument | null | undefined {
-    const entry = this.#entries.get(key);
+  value(table: string, rowId: string): GenericDocument | null | undefined {
+    const entry = this.#entries.get(table, rowId);
     if (entry === undefined) return undefined;
     return entry.kind === "gone" ? null : entry.row;
   }
 
   /** {@link Snapshot} */
-  stood(key: string, row: GenericDocument | null): void {
-    this.#entries.set(key, { kind: "stood", row });
+  stood(table: string, rowId: string, row: GenericDocument | null): void {
+    this.#entries.set(table, rowId, { kind: "stood", row });
   }
 
-  read(key: string, row: GenericDocument | null): void {
-    this.#entries.set(key, row === null ? { kind: "gone" } : { kind: "read", row });
-  }
-
-  /** {@link Inserted} */
-  inserted(key: string, row: GenericDocument): void {
-    this.#entries.set(key, { kind: "inserted", row });
+  read(table: string, rowId: string, row: GenericDocument | null): void {
+    this.#entries.set(table, rowId, row === null ? { kind: "gone" } : { kind: "read", row });
   }
 
   /** {@link Inserted} */
-  wrote(key: string, row: GenericDocument | null | undefined): void {
+  inserted(table: string, rowId: string, row: GenericDocument): void {
+    this.#entries.set(table, rowId, { kind: "inserted", row });
+  }
+
+  /** {@link Inserted} */
+  wrote(table: string, rowId: string, row: GenericDocument | null | undefined): void {
     if (row === undefined) {
-      this.#entries.delete(key);
+      this.#entries.delete(table, rowId);
       return;
     }
-    const entry = this.#entries.get(key);
-    if (row === null) this.#entries.set(key, { kind: "gone" });
+    const entry = this.#entries.get(table, rowId);
+    if (row === null) this.#entries.set(table, rowId, { kind: "gone" });
     else if (entry?.kind === "inserted" || entry?.kind === "asked")
-      this.#entries.set(key, { ...entry, row });
-    else this.#entries.set(key, { kind: "read", row });
+      this.#entries.set(table, rowId, { ...entry, row });
+    else this.#entries.set(table, rowId, { kind: "read", row });
   }
 
   /** {@link Inserted} */
   ask(
-    key: string,
+    table: string,
+    rowId: string,
     asking: () => Promise<GenericDocument | null>,
   ): Promise<GenericDocument | null> | undefined {
-    const entry = this.#entries.get(key);
+    const entry = this.#entries.get(table, rowId);
     if (entry?.kind === "asked") return entry.read;
     if (entry?.kind !== "inserted") return undefined;
     const read = asking();
-    this.#entries.set(key, { kind: "asked", row: entry.row, read });
+    this.#entries.set(table, rowId, { kind: "asked", row: entry.row, read });
     return read;
   }
 
   /** {@link Inserted} */
   answered(
-    key: string,
+    table: string,
+    rowId: string,
     read: Promise<GenericDocument | null>,
     stored: GenericDocument | null | undefined,
   ): void {
-    const entry = this.#entries.get(key);
+    const entry = this.#entries.get(table, rowId);
     if (entry?.kind !== "asked" || entry.read !== read) return;
-    if (stored === undefined) this.#entries.set(key, { kind: "inserted", row: entry.row });
-    else if (stored === null) this.#entries.set(key, { kind: "gone" });
+    if (stored === undefined) this.#entries.set(table, rowId, { kind: "inserted", row: entry.row });
+    else if (stored === null) this.#entries.set(table, rowId, { kind: "gone" });
     else
-      this.#entries.set(key, {
+      this.#entries.set(table, rowId, {
         kind: "read",
         row: { ...entry.row, _creationTime: stored._creationTime },
       });
   }
 
   /** {@link Inserted} */
-  stamped(key: string, stored: GenericDocument): void {
-    const entry = this.#entries.get(key);
+  stamped(table: string, rowId: string, stored: GenericDocument): void {
+    const entry = this.#entries.get(table, rowId);
     if (entry?.kind === "inserted" || entry?.kind === "asked")
-      this.#entries.set(key, {
+      this.#entries.set(table, rowId, {
         kind: "read",
         row: { ...entry.row, _creationTime: stored._creationTime },
       });
   }
 
-  delete(key: string): void {
-    this.#entries.delete(key);
+  delete(table: string, rowId: string): void {
+    this.#entries.delete(table, rowId);
   }
 
   clear(): void {

@@ -50,7 +50,6 @@ import type { HeldLeft } from "../component/chunked/heads";
 import { type Expected, Matched } from "./matched";
 import { Lineage } from "../component/sequenced/lineage";
 import { Bases } from "./bases";
-import { memberKey, memberOf } from "./capture";
 import type { Recorder, Render } from "./recorder";
 import type { Installation } from "./installation";
 import { Principal } from "./principal";
@@ -799,15 +798,14 @@ export class Replays {
   ): { room?: RoomPush } {
     const { frames, claims } = pushed;
     const accounted = (frames ?? []).some(({ room }) => decodeNamed(room).kind === "account");
-    const written = new Map<string, ReadonlySet<string>>(
-      [...capture.cells].map(([key, { cells }]) => [key, cells]),
-    );
+    const written = new Rows<ReadonlySet<string>>();
+    for (const [table, rowId, { cells }] of capture.cells.entries())
+      written.set(table, rowId, cells);
     for (const { table, rowId } of verdicts)
-      if (!written.has(`${table}\u0000${rowId}`)) written.set(`${table}\u0000${rowId}`, new Set());
+      if (!written.has(table, rowId)) written.set(table, rowId, new Set());
     const units = [];
     const sealed = [];
-    for (const [key, cells] of written) {
-      const { table, rowId } = memberOf(key);
+    for (const [table, rowId, cells] of written.entries()) {
       if (!installation.roomed(table) && !accounted) continue;
       const left = capture.left(table, rowId);
       const room = installation.room(table, rowId, left);
@@ -920,12 +918,12 @@ export class Replays {
     beyond: Beyond | undefined,
   ): boolean {
     if (joined || run.revisions.named().length > 0) return true;
-    const rows = new Set<string>();
+    const rows = new Rows<true>();
     for (const { verdict, table, rowId } of verdicts) {
       if (verdict === "head" || capture.transacted(table, rowId)) return true;
-      rows.add(memberKey(table, rowId));
+      rows.set(table, rowId, true);
     }
-    for (const { table, rowId } of heads) rows.add(memberKey(table, rowId));
+    for (const { table, rowId } of heads) rows.set(table, rowId, true);
     if (rows.size === 0) return false;
     if (rows.size > 1 || beyond !== undefined || run.schedules.count > 0 || run.uploads.count > 0)
       return true;

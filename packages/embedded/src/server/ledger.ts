@@ -1,5 +1,7 @@
 import type { Value } from "convex/values";
 
+import { Cells } from "../lib/cells";
+import { Rows } from "../lib/rows";
 import type { Touched as Row } from "./batch";
 import type { Hold, Inserted } from "../../../../docs/spec/fields/log.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
@@ -34,13 +36,11 @@ type Reader = (table: string, id: string, field: string) => Promise<Value>;
 
 type Counters = { order: number; inserts: number; tables: Record<string, number> };
 
-const key = (table: string, id: string): string => `${table}\u0000${id}`;
-
 /** {@link Seated} */
 export class Ledger {
   readonly #rows = new Map<string, Touched>();
-  readonly #values = new Map<string, Written>();
-  readonly #unseated = new Set<string>();
+  readonly #values = new Rows<Written>();
+  readonly #unseated = new Rows<true>();
   #order = 0;
   #inserts = 0;
   #tables: Record<string, number> = {};
@@ -124,12 +124,12 @@ export class Ledger {
     const { fields } = this.#written(table, id);
     const order = fields.get(field)?.order ?? this.#order++;
     fields.set(field, { value, known: true, seated, order });
-    if (!seated) this.#unseated.add(key(table, id));
+    if (!seated) this.#unseated.set(table, id, true);
   }
 
   /** {@link Rooted} */
   staged(table: string, id: string, field: string): Value | undefined {
-    const held = this.#values.get(key(table, id))?.fields.get(field);
+    const held = this.#values.get(table, id)?.fields.get(field);
     return held?.known === true ? held.value : undefined;
   }
 
@@ -140,25 +140,25 @@ export class Ledger {
   drop(table: string, id: string): void {
     const held = this.#rows.get(id);
     if (held !== undefined) held.deleted = true;
-    this.#values.delete(key(table, id));
-    this.#unseated.delete(key(table, id));
+    this.#values.delete(table, id);
+    this.#unseated.delete(table, id);
   }
 
   #written(table: string, id: string): Written {
-    const held = this.#values.get(key(table, id));
+    const held = this.#values.get(table, id);
     if (held !== undefined) return held;
     const written = { table, id, fields: new Map<string, Entry>() };
-    this.#values.set(key(table, id), written);
+    this.#values.set(table, id, written);
     return written;
   }
 
   *written(table: string, id: string): Generator<[string, unknown]> {
-    for (const [field, entry] of this.#values.get(key(table, id))?.fields ?? [])
+    for (const [field, entry] of this.#values.get(table, id)?.fields ?? [])
       if (entry.known) yield [field, entry.value];
   }
 
   has(table: string, id: string, field: string): boolean {
-    return this.#values.get(key(table, id))?.fields.has(field) === true;
+    return this.#values.get(table, id)?.fields.has(field) === true;
   }
 
   async left(
@@ -166,7 +166,7 @@ export class Ledger {
     id: string,
     field: string,
   ): Promise<{ value: Value | undefined } | undefined> {
-    const fields = this.#values.get(key(table, id))?.fields;
+    const fields = this.#values.get(table, id)?.fields;
     const entry = fields?.get(field);
     if (entry === undefined || fields === undefined) return undefined;
     if (entry.known) return { value: entry.value };
@@ -190,12 +190,12 @@ export class Ledger {
     const sorted = [...this.#rows].sort(([, a], [, b]) => a.order - b.order);
     this.#rows.clear();
     for (const [row, touched] of sorted) this.#rows.set(row, touched);
-    const values = [...this.#values];
+    const values = [...this.#values.entries()];
     this.#values.clear();
     const first = ({ fields }: Written) =>
       Math.min(...[...fields.values()].map(({ order }) => order));
-    for (const [row, written] of values.sort(([, a], [, b]) => first(a) - first(b)))
-      this.#values.set(row, {
+    for (const [table, id, written] of values.sort(([, , a], [, , b]) => first(a) - first(b)))
+      this.#values.set(table, id, {
         ...written,
         fields: new Map([...written.fields].sort(([, a], [, b]) => a.order - b.order)),
       });
@@ -227,7 +227,7 @@ export class Ledger {
   async #entries(inserted: boolean) {
     this.#sort();
     const out: Array<{ table: string; id: string; field: string; value: Value }> = [];
-    for (const { table, id, fields } of this.#values.values()) {
+    for (const [, , { table, id, fields }] of this.#values.entries()) {
       if (this.#rows.get(id)?.inserted !== inserted) continue;
       for (const [field, entry] of fields) {
         if (entry.known) {
@@ -245,24 +245,24 @@ export class Ledger {
   /** {@link Inserted} */
   unseated(
     inserted: boolean,
-    born: ReadonlySet<string> = new Set(),
+    born: Cells = new Cells(),
   ): Array<{
     table: string;
     id: string;
     fields: Array<{ field: string; value: Value | undefined }>;
   }> {
-    return [...this.#unseated].flatMap((row) => {
-      const written = this.#values.get(row);
+    return [...this.#unseated.entries()].flatMap(([table, id]) => {
+      const written = this.#values.get(table, id);
       const whole =
         !inserted || (written !== undefined && this.#rows.get(written.id)?.inserted === true);
       if (!whole && born.size === 0) return [];
       const unseated = [...(written?.fields ?? [])].flatMap(([field, entry]) =>
-        entry.seated || !(whole || born.has(`${row}\u0000${field}`))
+        entry.seated || !(whole || born.has(table, id, field))
           ? []
           : [{ field, value: entry.known ? entry.value : undefined }],
       );
       if (written === undefined || unseated.length === 0) {
-        if (whole) this.#unseated.delete(row);
+        if (whole) this.#unseated.delete(table, id);
         return [];
       }
       return [{ table: written.table, id: written.id, fields: unseated }];
@@ -270,9 +270,8 @@ export class Ledger {
   }
 
   seated(table: string, id: string): void {
-    for (const entry of this.#values.get(key(table, id))?.fields.values() ?? [])
-      entry.seated = true;
-    this.#unseated.delete(key(table, id));
+    for (const entry of this.#values.get(table, id)?.fields.values() ?? []) entry.seated = true;
+    this.#unseated.delete(table, id);
   }
 
   /** {@link Seated} */
@@ -293,7 +292,7 @@ export class Ledger {
           ...(insert === undefined ? {} : { insert }),
         }),
       ),
-      fields: [...this.#values.values()].flatMap(({ table, id, fields }) =>
+      fields: [...this.#values.entries()].flatMap(([, , { table, id, fields }]) =>
         [...fields].map(([field, { order }]) => ({ table, rowId: id, field, order })),
       ),
     };

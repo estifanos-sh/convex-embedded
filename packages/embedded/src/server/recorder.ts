@@ -7,6 +7,8 @@ import type {
 } from "convex/server";
 
 import { hostedError, limited } from "../lib/error";
+import { Cells } from "../lib/cells";
+import { Rows } from "../lib/rows";
 import { ensureReplicatedTable } from "../schema/define";
 import { fieldValue } from "../schema/field";
 import { EMBEDDED, Embedded } from "../schema/embedded";
@@ -31,8 +33,6 @@ import {
   DELETE_FIELD,
   assignField,
   bounded,
-  memberKey,
-  memberOf,
   type HostedWriter,
   type PatchValue,
 } from "./capture";
@@ -72,20 +72,20 @@ export interface Render {
   readonly compared?: Compared;
 }
 
-type Rows = Map<string, { table: string; id: string; fields: Map<string, unknown> }>;
+type Written = Rows<Map<string, unknown>>;
 
-function fieldsOf(rows: Rows, table: string, id: string): Map<string, unknown> {
-  const held = rows.get(memberKey(table, id));
-  if (held !== undefined) return held.fields;
+function fieldsOf(rows: Written, table: string, id: string): Map<string, unknown> {
+  const held = rows.get(table, id);
+  if (held !== undefined) return held;
   const fields = new Map<string, unknown>();
-  rows.set(memberKey(table, id), { table, id, fields });
+  rows.set(table, id, fields);
   return fields;
 }
 
 /** {@link Explicit}, {@link Seated} */
 export class Recorder extends Capture implements HostedWriter {
   /** {@link Seated} */
-  #owed: Map<string, Owed> | undefined;
+  #owed: Rows<Owed> | undefined;
   protected override readonly hosted: ReadonlySet<string>;
 
   constructor(
@@ -173,11 +173,11 @@ export class Recorder extends Capture implements HostedWriter {
       const named = Object.hasOwn(value, sealed.field);
       const moved = Object.hasOwn(value, sealed.audience);
       if (!named && !moved) continue;
-      const key = `${memberKey(table, rowId)}\u0000${sealed.field}`;
+
       const staged = current === null ? undefined : this.ledger.staged(table, rowId, sealed.field);
       const held = named ? value[sealed.field] : (staged ?? current?.[sealed.field]);
       if (held === undefined || held === null || held instanceof ArrayBuffer) {
-        this.deferred?.delete(key);
+        this.deferred?.fields.get(table, rowId)?.delete(sealed.field);
         continue;
       }
       const row = moved ? value[sealed.audience] : current?.[sealed.audience];
@@ -191,7 +191,7 @@ export class Recorder extends Capture implements HostedWriter {
             ).length > 0
           : false;
       await this.audience(
-        key,
+        { table, rowId, field: sealed.field },
         sealed.table,
         id,
         !enveloped,
@@ -284,10 +284,7 @@ export class Recorder extends Capture implements HostedWriter {
       patched[EMBEDDED] = placed;
     }
     if (this.#owed !== undefined) {
-      const fresh = new Set([
-        ...Object.keys(plain),
-        ...(this.heads.get(memberKey(table, id))?.keys() ?? []),
-      ]);
+      const fresh = new Set([...Object.keys(plain), ...(this.heads.get(table, id)?.keys() ?? [])]);
       bounded(
         this.headed(table, id, patched, (field) => Object.hasOwn(plain, root(field))),
         id.length,
@@ -372,7 +369,7 @@ export class Recorder extends Capture implements HostedWriter {
     await this.#plain(table, value, null, id);
     this.collaborative(table, id, value, true);
     this.ledger.track(table, id, true, false);
-    this.replaced.add(memberKey(table, id));
+    this.replaced.set(table, id, true);
     const next: GenericDocument = this.plainValue(table, value);
     const current = await this.row(table, id);
     const stored = Embedded.decode(current);
@@ -449,26 +446,25 @@ export class Recorder extends Capture implements HostedWriter {
 
   /** {@link Rendered}, {@link Seated} */
   async render(writes: readonly Render[]): Promise<void> {
-    const rows: Rows = new Map();
-    const compared = new Map<string, Compared>();
+    const rows: Written = new Rows();
+    const compared = new Cells<Compared>();
     for (const { table, rowId, field, value, compared: known } of writes) {
       const id = this.real.normalizeId(table, rowId);
       if (id === null) continue;
-      const at = `${memberKey(table, id)}\u0000${field}`;
-      this.stored.add(at);
+      this.stored.add(table, id, field);
       fieldsOf(rows, table, id).set(field, value);
-      if (known === undefined) compared.delete(at);
-      else compared.set(at, known);
+      if (known === undefined) compared.delete(table, id, field);
+      else compared.set(table, id, field, known);
     }
     await this.#put(rows, false, compared);
   }
 
   async #put(
-    rows: Rows,
+    rows: Written,
     holding: boolean,
-    compared: ReadonlyMap<string, Compared> = new Map(),
+    compared: Cells<Compared> = new Cells(),
   ): Promise<number> {
-    const located = [...rows.values()].map(({ table, id, fields }) => ({
+    const located = [...rows.entries()].map(([table, id, fields]) => ({
       table,
       fields,
       id: this.real.normalizeId(table, id),
@@ -480,15 +476,14 @@ export class Recorder extends Capture implements HostedWriter {
     for (const [at, { table, id, fields }] of located.entries()) {
       const current = read[at] ?? null;
       if (id === null || current === null) continue;
-      const key = memberKey(table, id);
-      const held = this.before.get(key) ?? new Map<string, ConvexValue | undefined>();
-      if (holding) this.before.set(key, held);
+      const held = this.before.get(table, id) ?? new Map<string, ConvexValue | undefined>();
+      if (holding) this.before.set(table, id, held);
       const stored: GenericDocument = { ...current };
       const tops = new Set<string>();
       for (const [field, value] of fields) {
         const before = fieldValue(current, field);
         if (holding && !held.has(field)) held.set(field, before);
-        const known = compared.get(`${key}\u0000${field}`);
+        const known = compared.get(table, id, field);
         if (
           known !== undefined && known.held === before
             ? known.unmoved
@@ -526,7 +521,7 @@ export class Recorder extends Capture implements HostedWriter {
     }[] = [],
     inserted = false,
   ): Promise<number> {
-    const rows: Rows = new Map();
+    const rows: Written = new Rows();
     for (const { table, rowId, field, value } of views)
       fieldsOf(rows, table, rowId).set(field, value);
     for (const { table, id, fields } of this.ledger.unseated(inserted, this.born))
@@ -540,7 +535,7 @@ export class Recorder extends Capture implements HostedWriter {
         this.ledger.seed(table, id, field, named);
         fieldsOf(rows, table, id).set(field, named);
       }
-    for (const { table, id } of rows.values()) this.ledger.seated(table, id);
+    for (const [table, id] of rows.entries()) this.ledger.seated(table, id);
     const put = await this.#put(rows, true);
     const lifted = inserted ? 0 : await this.#lift();
     return put + lifted;
@@ -548,30 +543,30 @@ export class Recorder extends Capture implements HostedWriter {
 
   /** {@link Seated} */
   async #lift(): Promise<number> {
-    const rows: Rows = new Map();
-    for (const [key, fields] of this.heads) {
-      const { table, rowId } = memberOf(key);
+    const rows: Written = new Rows();
+    for (const [table, rowId, fields] of this.heads.entries()) {
       for (const [field, read] of fields) {
         if (this.ledger.has(table, rowId, field)) continue;
         fieldsOf(rows, table, rowId).set(field, read);
-        this.raised.add(`${key}\u0000${field}`);
+        this.raised.add(table, rowId, field);
         fields.delete(field);
       }
-      if (fields.size === 0) this.heads.delete(key);
+      if (fields.size === 0) this.heads.delete(table, rowId);
     }
     return rows.size === 0 ? 0 : await this.#put(rows, false);
   }
 
   /** {@link Seated}, {@link Born} */
   async unseat(): Promise<number> {
-    const inserted = this.made;
-    const rows: Rows = new Map();
-    for (const [key, fields] of this.before) {
-      if (inserted.has(key)) continue;
-      const { table, rowId } = memberOf(key);
+    const rows: Written = new Rows();
+    for (const [table, rowId, fields] of this.before.entries()) {
+      if (this.ledger.inserted(rowId)) continue;
       for (const [field, value] of fields) {
-        const at = `${key}\u0000${field}`;
-        if (!this.stored.has(at) && !this.born.has(at) && !this.departed.has(at))
+        if (
+          !this.stored.has(table, rowId, field) &&
+          !this.born.has(table, rowId, field) &&
+          !this.departed.has(table, rowId, field)
+        )
           fieldsOf(rows, table, rowId).set(field, value);
       }
     }
@@ -584,13 +579,13 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   /** {@link Seated} */
-  get owing(): readonly Owed[] {
-    return [...(this.#owed?.values() ?? [])];
+  get owing(): Owed[] {
+    return [...(this.#owed?.entries() ?? [])].map(([, , owed]) => owed);
   }
 
   /** {@link Seated} */
   get unwritten(): Partial<Usage> {
-    return Recorder.unwritten(this.#owed?.values() ?? []);
+    return Recorder.unwritten(this.owing);
   }
 
   static unwritten(this: void, owed: Iterable<Owed>): Partial<Usage> {
@@ -605,7 +600,7 @@ export class Recorder extends Capture implements HostedWriter {
 
   /** {@link Seated} */
   defer(): void {
-    this.#owed ??= new Map();
+    this.#owed ??= new Rows();
   }
 
   /** {@link Seated} */
@@ -619,9 +614,8 @@ export class Recorder extends Capture implements HostedWriter {
       return await this.writes.patch(id, plain).catch((error: unknown) => {
         throw limited(error);
       });
-    const key = memberKey(table, id);
-    const held = this.#owed.get(key);
-    this.#owed.set(key, {
+    const held = this.#owed.get(table, id);
+    this.#owed.set(table, id, {
       table,
       id,
       plain: { ...held?.plain, ...plain },
@@ -633,14 +627,14 @@ export class Recorder extends Capture implements HostedWriter {
   /** {@link Seated} */
   async flush(): Promise<void> {
     if (this.#owed === undefined) return;
-    const owed = [...this.#owed.values()];
+    const owed = this.owing;
     this.#owed.clear();
     for (const { id, plain } of owed) await this.writes.patch(id, plain);
   }
 
   /** {@link Seated} */
   release(): Owed[] {
-    const owed = [...(this.#owed?.values() ?? [])];
+    const owed = this.owing;
     this.#owed = undefined;
     return owed;
   }

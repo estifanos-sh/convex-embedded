@@ -31,7 +31,7 @@ import {
   type Step,
 } from "./batch";
 import { Crossed } from "./crossed";
-import { memberKey } from "./capture";
+import { Rows as Keyed } from "../lib/rows";
 import { type Owed, Recorder } from "./recorder";
 import { Inserts } from "./inserts";
 import { Views } from "./views";
@@ -134,21 +134,15 @@ export class Run {
     const pushed = replay?.pushed;
     const inserts = pushed?.inserts ?? joined?.inserts;
     if (inserts !== undefined) this.capture.lineages.mint(inserts);
-    const inserted = new Set(
-      pushed === undefined || (pushed.held ?? []).length === 0
-        ? []
-        : new Inserts(pushed.inserts)
-            .entries()
-            .map(({ table, localId }) => memberKey(table, localId)),
+    const inserted = new Keyed<true>();
+    if (pushed !== undefined && (pushed.held ?? []).length > 0)
+      for (const { table, localId } of new Inserts(pushed.inserts).entries())
+        inserted.set(table, localId, true);
+    this.#holds = Keyed.distinct(
+      (pushed?.held ?? [])
+        .filter(({ table, rowId }) => !inserted.has(table, rowId))
+        .map(({ table, rowId }) => ({ table, rowId })),
     );
-    this.#holds = [
-      ...new Map(
-        (pushed?.held ?? []).flatMap(({ table, rowId }) => {
-          const row = memberKey(table, rowId);
-          return inserted.has(row) ? [] : [[row, { table, rowId }] as const];
-        }),
-      ).values(),
-    ];
     this.schedules = new Allocations(
       pushed?.schedules ?? [],
       "Mutation produced missing, reordered, or unexpected scheduled functions.",
@@ -308,18 +302,17 @@ export class Run {
     owing: readonly Owed[],
     rows: readonly { table: string; rowId: string }[],
   ): Promise<Partial<Usage>> {
-    const stood = new Map<string, number>();
-    for (const { table, id, stood: bytes } of owing) stood.set(memberKey(table, id), bytes);
-    const held = new Map(rows.map((row) => [memberKey(row.table, row.rowId), row] as const));
-    for (const [key, { table, rowId }] of held) {
-      if (stood.has(key)) continue;
+    const stood = new Keyed<number>();
+    for (const { table, id, stood: bytes } of owing) stood.set(table, id, bytes);
+    for (const { table, rowId } of Keyed.distinct(rows)) {
+      if (stood.has(table, rowId)) continue;
       const row = await this.capture.base(table, rowId);
-      if (row !== null) stood.set(key, DocumentSize.value(row));
+      if (row !== null) stood.set(table, rowId, DocumentSize.value(row));
     }
     for (const { table, id, deleted } of this.capture.ledger.rows())
-      if (deleted) stood.delete(memberKey(table, id));
+      if (deleted) stood.delete(table, id);
     let bytesRead = 0;
-    for (const bytes of stood.values()) bytesRead += bytes;
+    for (const [, , bytes] of stood.entries()) bytesRead += bytes;
     return { documentsRead: stood.size, bytesRead };
   }
 
