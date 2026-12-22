@@ -1246,7 +1246,7 @@ export function bounded(
     break;
   }
   const [fresh, kept] =
-    admitted.size === 0
+    admitted.size === 0 || Object.keys(stored).length > LIMITS.objectFields
       ? [stored, undefined]
       : [
           Object.fromEntries(Object.entries(stored).filter(([field]) => !admitted.has(field))),

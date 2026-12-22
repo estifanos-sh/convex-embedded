@@ -274,9 +274,10 @@ export class Recorder extends Capture implements HostedWriter {
       plain[EMBEDDED] = placed;
       patched[EMBEDDED] = placed;
     }
-    const fresh = new Set(
-      [...Object.keys(plain), ...(this.heads.get(memberKey(table, id))?.keys() ?? [])].map(root),
-    );
+    const fresh = new Set([
+      ...Object.keys(plain),
+      ...(this.heads.get(memberKey(table, id))?.keys() ?? []),
+    ]);
     bounded(
       this.headed(table, id, patched, (field) => Object.hasOwn(plain, root(field))),
       id.length,
@@ -296,9 +297,12 @@ export class Recorder extends Capture implements HostedWriter {
     written?: readonly string[],
   ): Promise<Embedded | undefined> {
     const was = current[EMBEDDED] === next[EMBEDDED] ? embedded : Embedded.decode(current);
-    const roots = written?.map((field) => `/${pointerPart(field)}`);
-    const touched = (path: string): boolean =>
-      roots === undefined || roots.some((root) => path === root || path.startsWith(`${root}/`));
+    const roots = written === undefined ? undefined : new Set(written.map(pointerPart));
+    const touched = (path: string): boolean => {
+      if (roots === undefined) return true;
+      const end = path.indexOf("/", 1);
+      return roots.has(path.slice(1, end === -1 ? undefined : end));
+    };
     const found = await this.lineages.refs(
       table,
       written === undefined
