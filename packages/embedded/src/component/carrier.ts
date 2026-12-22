@@ -71,7 +71,12 @@ export class Carrier {
       if (stood === undefined || !stood.lineaged || !stood.stands) return denied;
       if (!keyed && (!stood.keyless || !stood.seats.some((seat) => inserted.has(seat))))
         return denied;
-      if (keyed && !stood.born.some((id) => inserted.has(id))) return denied;
+      if (
+        keyed &&
+        !stood.born.some((id) => inserted.has(id)) &&
+        !stood.seats.some((seat) => inserted.has(seat))
+      )
+        return denied;
       if ((await keyrings.rooted(table, row)) !== "unrooted") return denied;
     }
     return { kind: "rooted", calls: this.calls };
