@@ -149,6 +149,10 @@ impl Driven {
         driver.carry(turn, records);
     }
 
+    pub fn rooms(&mut self) -> Vec<(String, String, Vec<u8>)> {
+        self.driver.rooms()
+    }
+
     pub fn unprint(&mut self, now: value::Time, unprinted: &[(String, [u8; 8])]) {
         let (driver, turn) = self.turn(now);
         driver.unprint(turn, unprinted);

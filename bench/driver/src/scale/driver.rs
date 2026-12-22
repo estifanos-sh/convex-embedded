@@ -1777,6 +1777,87 @@ fn rewhole(dir: &Path, n: usize) -> Result<(u64, u64), String> {
     Ok((touched.len() as u64 - visits, visits))
 }
 
+/// Page `id`'s answer of the rows `ids`, each carrying one room unit `body` with no cells, whole, the
+/// first `changed` titled `hash` and the rest `g`.
+fn roomed_answer(id: &str, ids: &[String], changed: usize, hash: &str) -> String {
+    let puts = ids
+        .iter()
+        .enumerate()
+        .map(|(at, row)| {
+            let title = if at < changed { hash } else { "g" };
+            format!(
+                r#"{{"table":"notes","rowId":"{row}","fields":{{"title":"{title}"}},"units":{{"$bytes":"{}"}}}}"#,
+                base64(&[1, 4, b'b', b'o', b'd', b'y', 1, 0, 1, 0, 0, 0])
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let skeleton = vec!["null"; ids.len()].join(",");
+    let rows = ids
+        .iter()
+        .enumerate()
+        .map(|(at, row)| format!(r#"{{"path":"/page/{at}","table":"notes","rowId":"{row}"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#"{{"pageId":"{id}","removed":[],"changes":[[{puts}]],"files":[],"result":{{"page":[{skeleton}],"isDone":true,"continueCursor":"c"}},"resultRows":[{rows}],"resultHash":"{:064x}"}}"#,
+        ids.len()
+    )
+}
+
+/// The rows a whole page of `n` roomed rows hands its rooms when answered again with one row
+/// changed, after the device's room cleared the rows `cleared` names
+/// (docs/spec/sync/pages.yaml, Unchanged).
+fn reroomed(dir: &Path, n: usize, cleared: &[usize]) -> Result<Vec<String>, String> {
+    let mut deployment = watching(dir, &format!("roomed-{n}-{}", cleared.len()), 1, None)?;
+    let (query, id) = deployment
+        .watching
+        .first()
+        .cloned()
+        .ok_or("no page is watched")?;
+    let ids: Vec<String> = (1..=n).map(crate::fixture::convex_id).collect();
+    let query_set = deployment.version.0;
+    deployment.transition(query_set, &[(query, roomed_answer(&id, &ids, n, "g"))]);
+    deployment.drain()?;
+    if deployment.driver.rooms().len() != n {
+        return Err("the first answer did not hand every roomed row".to_owned());
+    }
+    let rows: Vec<(String, String)> = cleared
+        .iter()
+        .map(|at| ("notes".to_owned(), ids[*at].clone()))
+        .collect();
+    if !rows.is_empty() {
+        let me = sequence::room::Author {
+            account: 1,
+            device: 1,
+        };
+        let unprinted = deployment
+            .store
+            .rooms()
+            .event(|event| event.clear("room", me, &rows))
+            .map_err(|error| error.to_string())?;
+        deployment.driver.unprint(value::Time::ZERO, &unprinted);
+    }
+    let query = deployment
+        .watch(&id)
+        .ok_or("the page is not watched again")?;
+    deployment.transition(query_set, &[(query, roomed_answer(&id, &ids, 1, "k"))]);
+    deployment.drain()?;
+    let mut handed: Vec<String> = deployment
+        .driver
+        .rooms()
+        .into_iter()
+        .map(|(_, row, _)| row)
+        .collect();
+    handed.sort();
+    println!(
+        "answer: a whole page of {n} roomed rows, one changed, {} cleared: {} rows handed to rooms",
+        cleared.len(),
+        handed.len()
+    );
+    Ok(handed)
+}
+
 /// A row leaves a page's membership when the page's answer removes it after another page's answer
 /// rewrote the row and so dropped this page's print of it (docs/spec/sync/pages.yaml, Rewritten,
 /// Unchanged): the row removed, and the rows the page holds afterwards.
@@ -1870,6 +1951,26 @@ fn membered(dir: &Path) -> Result<bool, String> {
         100,
         small.1,
         large.1,
+    );
+    let (small, large) = (reroomed(dir, 100, &[])?, reroomed(dir, 1_000, &[])?);
+    held &= super::flat(
+        "L2",
+        "answer: a whole page of roomed rows answered again, one row changed",
+        "rows handed to rooms",
+        100,
+        small.len() as u64,
+        large.len() as u64,
+    );
+    let handed = reroomed(dir, 3, &[1])?;
+    let cleared = crate::fixture::convex_id(2);
+    held &= report(
+        "answer: a row its room cleared lands again on the page's next answer",
+        "rows handed to rooms",
+        2,
+        as_i64(handed.len()),
+        as_i64(handed.len()),
+        "2: the changed row and the cleared one",
+        handed.len() == 2 && handed.contains(&cleared),
     );
     let (gone, kept) = unprinted(dir)?;
     held &= report(
