@@ -2198,7 +2198,8 @@ export class Growth {
     const failure =
       (await new Replay(SEED).argued()) ??
       (await new Replay(SEED).rolled()) ??
-      (await new Replay(SEED).drained());
+      (await new Replay(SEED).drained()) ??
+      (await new Replay(SEED).sessioned());
     if (failure === undefined) return { pairs: 0, failed: 0 };
     print(
       `growth: RED deployment argued: ${failure.check}: ${failure.message}; replay: sweep argued`,

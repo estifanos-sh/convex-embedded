@@ -65,6 +65,7 @@
  */
 import {
   componentsGeneric,
+  type FunctionReference,
   makeFunctionReference,
   mutationGeneric,
   paginationOptsValidator,
@@ -362,6 +363,7 @@ const NAMES = [
   "lay",
   "tag",
   "drained",
+  "sessioned",
   "label",
   "relabel",
   "forge",
@@ -993,6 +995,8 @@ export const shifting = (...names: string[]): typeof labelled => {
 };
 
 const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
+const getSession: FunctionReference<"query", "internal"> =
+  componentsGeneric().auth.public.getSession;
 const manifest = {
   notes: Object.fromEntries(
     NAMES.map((name) => [
@@ -2512,6 +2516,22 @@ const notes = {
     handler: async (ctx, { key, id, body }) => {
       await ctx.db.insert("parents", { key, n: 0 });
       await ctx.db.patch("notes", id, { body });
+      return null;
+    },
+  }),
+  /** docs/spec/fields/log.yaml, Hold: the caller's session read twice, its first answer changed
+   * between them, each read its own value as plain Convex's is. */
+  sessioned: replicated.mutation({
+    args: {},
+    handler: async (ctx) => {
+      const sessionId = (await ctx.auth.getUserIdentity())?.subject;
+      const first: unknown = await ctx.runQuery(getSession, { sessionId });
+      const scopes: unknown = Reflect.get(Object(first), "scopes");
+      if (Array.isArray(scopes)) scopes.push("changed");
+      const second: unknown = await ctx.runQuery(getSession, { sessionId });
+      const read: unknown = Reflect.get(Object(second), "scopes");
+      if (!Array.isArray(read) || read.length !== 1)
+        throw new ConvexError("oracle: the second session read is the first one changed");
       return null;
     },
   }),

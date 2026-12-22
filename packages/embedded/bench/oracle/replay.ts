@@ -187,6 +187,7 @@ interface Sent {
     | "block"
     | "tag"
     | "drained"
+    | "sessioned"
     | "label"
     | "relabel"
     | "forge"
@@ -4463,6 +4464,64 @@ export class Replay {
         throw error;
       }
     });
+  }
+
+  /** docs/spec/fields/log.yaml, Hold: a record signed in by a Convex Auth session reads it twice,
+   * its first answer changed between them, and the second is the session as Convex answers it:
+   * the push's one read of the session hands each read its own value. */
+  async sessioned(): Promise<Failure | undefined> {
+    const cloud = process.env.CONVEX_CLOUD_URL;
+    process.env.CONVEX_CLOUD_URL = "https://oracle.convex.cloud";
+    try {
+      return await this.#quiet(async () => {
+        try {
+          await this.#guard(async () => {
+            this.#registry.define("auth/public:getSession", async (args) => {
+              const session: unknown = Reflect.get(Object(args), "sessionId");
+              return await Promise.resolve(
+                session === "session-alice" ? { userId: "alice", scopes: ["notes"] } : null,
+              );
+            });
+            this.#registry.identity = {
+              tokenIdentifier: "oracle|alice",
+              subject: "session-alice",
+              issuer: "https://oracle.convex.cloud/components/auth",
+            };
+            const answer = await this.#registry.mutation(App.PUSH, {
+              request: {
+                kind: "push",
+                contract: CURRENT_WIRE_CONTRACT_ID,
+                replicaId: "e3".repeat(16),
+                partition: Partition.encode("alice"),
+                record: {
+                  n: "notes:sessioned",
+                  a: {},
+                  c: 0,
+                  k: 0,
+                  s: "0".repeat(32),
+                  t: EPOCH,
+                  p: new ArrayBuffer(8),
+                },
+              },
+            });
+            const [each] = valueItems(valueField(Registry.value(answer), "answers"));
+            const outcome = valueField(each ?? null, "outcome");
+            if (typeof outcome !== "string" || !["merge", "head", "none"].includes(outcome))
+              this.#fail(
+                "refused",
+                `sessioned, its first session read changed before its second, answered ${JSON.stringify(each, int64s).slice(0, 300)}, where each read is its own value`,
+              );
+          });
+          return undefined;
+        } catch (error) {
+          if (error instanceof Stop) return error.failure;
+          throw error;
+        }
+      });
+    } finally {
+      if (cloud === undefined) Reflect.deleteProperty(process.env, "CONVEX_CLOUD_URL");
+      else process.env.CONVEX_CLOUD_URL = cloud;
+    }
   }
 
   /** What `name` answers `args`, or the text of its refusal. */
