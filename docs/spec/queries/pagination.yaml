@@ -116,13 +116,6 @@ Sent:
     device's own, and the deployment's page ends where that journal pins it (Journal).
   from: [Journal]
 
-Position:
-  rule: >-
-    The deployment's page ends at the position its journal names, a key, not a row, so it answers
-    that end as `continueCursor` once the end's row is deleted, moved or filtered out, as Convex's
-    does.
-  from: [Journal]
-
 Pass:
   rule: >-
     A page is one run of its query, one Convex `paginate` and one subscription (Single), at the
@@ -138,7 +131,7 @@ Unnamed:
     connected the watch loads until a copy it can name the end of lands. Only a pagination
     result has an end: a handler that paginates and returns something else, as the page's array,
     answers an ordinary value, and its copy is that value as the deployment returned it.
-  from: [Position, principles.Deterministic, principles.Convex, sync/pages.Stand]
+  from: [Scoped, principles.Deterministic, principles.Convex, sync/pages.Stand]
 
 Reloaded:
   rule: >-
@@ -250,22 +243,27 @@ Asked:
 Answered:
   rule: >-
     One paginated read answers as Convex's `paginate` does (convex-js `query_impl.ts` `paginate`,
-    convex-backend `async_syscall.rs` `query_page`), on the device and the deployment alike: its
-    options refused in Convex's order and text, its cursors read for its scope, and the page it walked
-    answered as `page`, `isDone`, `continueCursor`, `splitCursor` and `pageStatus`. A page with an
-    end, asked or pinned (Pin), runs to it and answers it; a page starting at the end of its range
-    reads nothing; a done page answers the range's end, provisional until a watch pins it
-    (Provisional).
-  from: [Paginated, Pin, Provisional, principles.Convex]
+    convex-backend `async_syscall.rs` `query_page`): the deployment's is Convex's own, and the
+    device's refuses its options in Convex's order and text, reads its cursors for its scope
+    (Scoped) and answers the page it walked as `page`, `isDone`, `continueCursor`, `splitCursor`
+    and `pageStatus`. A page with an end, asked or pinned (Pin), runs to it; a page starting at the
+    end of its range reads nothing.
+  from: [Paginated, Pin, Scoped, principles.Convex]
 
 Scoped:
   rule: >-
-    A cursor is a read's position, a place in its order or its end, written one way (base64url of a
-    JSON record) and scoped to the kind and read that minted it: one that is no cursor, or names
-    another read, is refused with Convex's text (convex-backend `cursor_parse_error`,
-    `invalid_cursor`), whose `InvalidCursor` Convex's paginated hooks restart on. Nothing seals a
-    cursor: it positions a read its handler already authorizes, so a forged one discloses nothing.
-  from: [Cursors, principles.Convex, principles.Authorization]
+    A cursor is a position, a key in its read's order and not a row, or the read's End, as Convex's
+    is. A page answers its end at completion whatever rows it returned: an end asked or pinned
+    (Journal, Pin) is its `continueCursor` once that end's row is deleted, moved or filtered out, a
+    page whose read reached the range's end answers End, provisional on the device until a watch
+    pins it (Provisional), and `isDone` is whether that cursor is End. A read's own progress, its
+    batches and the hit past its last body (Budget), is no cursor. The deployment's cursors are
+    Convex's (sync/pages.yaml, Sealed); the device's are written one way (base64url of a JSON
+    record) and scoped to the kind and read that minted it: one that is no cursor, or names another
+    read, is refused with Convex's text (convex-backend `cursor_parse_error`, `invalid_cursor`),
+    whose `InvalidCursor` Convex's paginated hooks restart on. Nothing seals a device cursor: it
+    positions a read its handler already authorizes, so a forged one discloses nothing.
+  from: [Cursors, Journal, Pin, Provisional, principles.Convex, principles.Authorization]
 
 Budget:
   rule: >-

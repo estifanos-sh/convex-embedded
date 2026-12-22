@@ -115,7 +115,7 @@ impl Watches {
             }
             return Some(());
         };
-        // docs/spec/queries/pagination.yaml, Position
+        // docs/spec/queries/pagination.yaml, Scoped
         let asked = self.watched.get(&watch).and_then(|entry| {
             let end = &entry.view.end.as_ref()?.1;
             let whole = entry.view.described.as_ref()?.whole;

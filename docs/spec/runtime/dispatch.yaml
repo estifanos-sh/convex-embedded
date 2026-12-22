@@ -135,7 +135,7 @@ Cursored:
     [
       queries/pagination.Cursors,
       queries/pagination.Split,
-      queries/pagination.Position,
+      queries/pagination.Scoped,
       queries/pagination.Journal,
       principles.Convex,
     ]
@@ -429,7 +429,7 @@ Pinned:
     never the deployment's (queries/pagination.yaml, Unnamed): the asked `endCursor`, the provisional
     or pinned end of a done page, or the device's position where the deployment's cursor ends it,
     which holds once its rows were deleted (sync/pages.yaml, Stand; queries/pagination.yaml,
-    Position).
+    Scoped).
   from:
     [
       queries/pagination.Journal,
