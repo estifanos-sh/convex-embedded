@@ -127,6 +127,16 @@ export const receiptValidator = () =>
   });
 export type Receipt = Infer<ReturnType<typeof receiptValidator>>;
 
+/** docs/spec/fields/log.yaml, Hold, Owed */
+export const waitValidator = () =>
+  v.object({
+    table: v.string(),
+    rowId: v.string(),
+    ts: v.int64(),
+    seq: v.number(),
+    backlog: v.number(),
+  });
+
 /** {@link Verdict}, {@link Bound}, {@link Lost} */
 export const answerValidator = () =>
   v.object({
@@ -150,15 +160,7 @@ export const answerValidator = () =>
     fields: v.optional(v.array(committedValidator())),
     held: v.optional(judgedValidator()),
     /** docs/spec/fields/log.yaml, Hold, Owed */
-    wait: v.optional(
-      v.object({
-        table: v.string(),
-        rowId: v.string(),
-        ts: v.int64(),
-        seq: v.number(),
-        backlog: v.number(),
-      }),
-    ),
+    wait: v.optional(waitValidator()),
     /** {@link Resent} */
     bare: v.optional(pagedValidator(bareValidator())),
   });

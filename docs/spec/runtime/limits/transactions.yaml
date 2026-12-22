@@ -123,7 +123,8 @@ Replay:
     A push makes no admit: its one crossing, inside its record's nested call after the handler
     (fields/log.yaml, Hold), reads the admission row and settles in the same call, so a push makes
     one component call, two for a record prepared first (one preparing it before its run, one
-    filing it after) or one whose refusal the crossing found, and three for a prepared-first record
+    filing it after) or one its crossing judged it will not file as ran (fields/log.yaml, Hold),
+    and three for a prepared-first record
     whose filing crossing refuses it (preparing, the attempted settle rolled back with its run, and
     the refusal crossing: sync/push.yaml, Refused), and its
     record's run holds the crossing after it back besides its own settle, a prepared-first run's

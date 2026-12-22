@@ -16,7 +16,7 @@ import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import { digest } from "../component/chunked/version";
 import type { Place } from "../component/chunked/heads";
 import { Taken } from "../component/sequenced/taken";
-import type { WireContractId } from "../contract/wire";
+import { type WireContractId, wireContractId } from "../contract/wire";
 import { Hex } from "../lib/digest";
 import { Reader } from "../lib/reader";
 import { readEntry } from "../lib/sealed";
@@ -38,6 +38,7 @@ import {
   type Final,
   type Granted,
   type HandedRow,
+  type Judgment,
   type Push,
   preparedCrossing,
   routedAnswerCrossing,
@@ -50,7 +51,7 @@ import {
   routedCrossing,
   steppedCrossing,
 } from "./batch";
-import { type Unfile, Unfiled } from "../component/unfiled";
+import { Unfiled } from "../component/unfiled";
 import { Digests } from "./digests";
 import { Folds } from "./folds";
 import { HeldKind } from "./held";
@@ -62,8 +63,10 @@ import { Principal } from "./principal";
 import { ensureReplicated, unplaced } from "./query";
 import { Cells } from "../lib/cells";
 import { Rows } from "../lib/rows";
+import type { Replays } from "./replays";
 import { Runs } from "./runs";
 import { Same } from "./same";
+import { Session } from "./session";
 import { Settle } from "./settle";
 import { disclosedOf, entryOf, Settles, valueOf } from "./settles";
 import { Transport } from "./transport";
@@ -95,7 +98,7 @@ type Crossed = NonNullable<CrossingArgs["record"]>;
 /** {@link Hold} */
 export type Ran =
   | { readonly kind: "run"; readonly runs: Runs }
-  | { readonly kind: "rolled"; readonly unfiled: Unfile };
+  | { readonly kind: "judged"; readonly judgment: Judgment };
 
 /** {@link Run}, {@link Hold}, {@link BatchLaw}, {@link Prepared} */
 export class Call {
@@ -137,15 +140,26 @@ export class Call {
     installation: Installation,
     contractId: WireContractId,
   ): Promise<Routed> {
-    const call = new Call(ctx, request, installation, contractId);
-    const pushed = request.record;
+    const session = await Session.read(ctx);
+    const call = new Call(Session.served(ctx, session), request, installation, contractId);
+    const { record: pushed, ...push } = request;
+    const record =
+      pushed === undefined ? undefined : await call.#record(pushed, await call.#principal());
     if (
-      pushed === undefined ||
-      unplaced(installation.manifest, pushed.functionName, "mutation") !== undefined
+      record === undefined ||
+      record.unrun !== undefined ||
+      unplaced(installation.manifest, record.pushed.functionName, "mutation") !== undefined
     )
-      return { answer: await call.run(), root: call.root };
-    const transport = new Transport(new Transport(pushed.functionName).module).run;
-    const carried = { [Transport.FIELD]: routedCrossing.encode({ push: request, contractId }) };
+      return { answer: await call.run(record), root: call.root };
+    const transport = new Transport(new Transport(record.pushed.functionName).module).run;
+    const carried = {
+      [Transport.FIELD]: routedCrossing.encode({
+        push,
+        contractId,
+        record,
+        ...(session === undefined ? {} : { session }),
+      }),
+    };
     const size = DocumentSize.value([carried]);
     if (size > LIMITS.functionArgumentBytes)
       throw inadmissible("limitExceeded", Limit.arguments(getFunctionName(transport), size));
@@ -157,31 +171,69 @@ export class Call {
       );
     } catch (error) {
       const unfiled = Unfiled.decode(error);
-      if (unfiled === undefined) throw error;
-      return { answer: await call.run({ kind: "rolled", unfiled }), root: call.root };
+      const limit = unfiled === undefined ? await Runs.limit(new Meter(ctx), error) : undefined;
+      const judgment: Judgment | undefined =
+        unfiled?.kind === "judged"
+          ? unfiled.judgment
+          : limit === undefined
+            ? undefined
+            : { kind: "refused", error: Runs.limited(limit) };
+      if (judgment === undefined) throw error;
+      return { answer: await call.run(record, { kind: "judged", judgment }), root: call.root };
     }
   }
 
-  async run(ran?: Ran): Promise<PushAnswer> {
-    const { ctx, request } = this;
-    const principal = await Principal.open(ctx);
+  /** {@link Hold}: a routed push's Call inside its record's transport, on the session and record
+   * the push resolved. */
+  static async routed(
+    ctx: Ctx,
+    carried: unknown,
+    replaying: ReadonlyMap<string, Replays>,
+  ): Promise<Routed> {
+    const { push, contractId, record, session } = routedCrossing.decode(carried);
+    const served = Session.served(ctx, session);
+    const target = replaying.get(record.pushed.functionName);
+    if (target === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", `a push routed ${record.pushed.functionName} unrun`);
+    const call = new Call(
+      served,
+      { ...push, record: record.pushed },
+      target.installation,
+      wireContractId(contractId),
+    );
+    return {
+      answer: await call.run(record, { kind: "run", runs: new Runs(served, replaying) }),
+      ...(call.root === undefined ? {} : { root: call.root }),
+    };
+  }
+
+  async #principal(): Promise<Principal | undefined> {
+    const principal = await Principal.open(this.ctx);
     this.#identity = principal?.key;
+    return principal;
+  }
+
+  /** {@link Hold}: the push on `record`, resolved before its run; `ran`, its run's or the
+   * judgment its transport threw. */
+  async run(record: Crossed | undefined, ran?: Ran): Promise<PushAnswer> {
+    const { ctx, request } = this;
+    await this.#principal();
     if (request.held !== undefined) {
       const writer = ReplicaName.held(request.replicaId).writer.bytes.slice().buffer;
       if (request.held.writer !== Hex.encode(new Uint8Array(writer)))
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a push's held writer is not its replica's");
       Call.#members(request.held.members);
     }
-    const { kind: _kind, record: pushed, held: _held, ...rest } = request;
-    const record = pushed === undefined ? undefined : await this.#record(pushed, principal);
-    const handed = record === undefined ? [] : await this.#handed(record);
+    const { kind: _kind, record: _record, held: _held, ...rest } = request;
+    const imaged = ran?.kind === "run" ? record : undefined;
+    const handed = imaged === undefined ? [] : await this.#handed(imaged);
     const crossing: CrossingArgs = {
       ...rest,
       ...(this.#identity === undefined ? {} : { identity: this.#identity }),
       contractId: this.contractId,
       ...(request.held === undefined ? {} : { held: request.held }),
       ...(record === undefined ? {} : { record }),
-      places: Paged.encode(record === undefined ? [] : await this.#places(record)),
+      places: Paged.encode(imaged === undefined ? [] : await this.#places(imaged)),
       rows: Paged.encode(handed),
       ...(this.installation.kinds.size > 0 ? { caps: true as const } : {}),
     };
@@ -208,50 +260,19 @@ export class Call {
   /** {@link Hold}, {@link ResentLaw} */
   async #ran(crossing: CrossingArgs, record: Crossed, ran: Ran | undefined): Promise<CrossAnswer> {
     switch (ran?.kind) {
-      case "run": {
-        let prepared: Step["prepared"];
-        if (record.pushed.prepared !== true) {
-          const first = await ran.runs.run(Runs.step(crossing, undefined));
-          if (first.kind === "ran") return await this.#filed(crossing, record, first.ran);
-        }
+      case "run":
         try {
-          return await this.#cross({ ...crossing, run: { kind: "prepare" } });
+          return await this.#stepped(crossing, record, ran.runs);
         } catch (error) {
-          const first = Unfiled.decode(error);
-          if (first?.kind !== "prepared") throw error;
-          prepared = preparedCrossing.decode(first.step);
+          const unfiled = Unfiled.decode(error);
+          if (unfiled?.kind !== "thrown") throw error;
+          return await this.#cross({
+            ...crossing,
+            run: { kind: "thrown", thrown: unfiled.thrown },
+          });
         }
-        const second = await ran.runs.run(Runs.step(crossing, prepared));
-        if (second.kind === "prepare")
-          throw hostedError("EMBEDDED_INVARIANT", "a prepared record's run asked to be prepared");
-        return await this.#filed(crossing, record, second.ran);
-      }
-      case "rolled": {
-        const { unfiled } = ran;
-        switch (unfiled.kind) {
-          case "stale":
-            return await this.#cross({ ...crossing, run: { kind: "stale" } });
-          case "again":
-            return await this.#cross(crossing);
-          case "refused":
-            return await this.#cross({
-              ...crossing,
-              record: {
-                ...record,
-                unrun: {
-                  error: unfiled.error,
-                  gone: [],
-                  audiences: [...(unfiled.audiences ?? [])],
-                  ...(unfiled.argued === undefined ? {} : { argued: [...unfiled.argued] }),
-                  ...(unfiled.files === undefined ? {} : { files: [...unfiled.files] }),
-                },
-              },
-            });
-          case "prepare":
-          case "prepared":
-            throw hostedError("EMBEDDED_INVARIANT", "a record's transport rolled back unprepared");
-        }
-      }
+      case "judged":
+        return await this.#cross({ ...crossing, run: { kind: "judged", judgment: ran.judgment } });
       case undefined:
         throw hostedError(
           "EMBEDDED_INVARIANT",
@@ -260,14 +281,37 @@ export class Call {
     }
   }
 
+  /** {@link Hold}, {@link ResentLaw} */
+  async #stepped(crossing: CrossingArgs, record: Crossed, runs: Runs): Promise<CrossAnswer> {
+    let prepared: Step["prepared"];
+    if (record.pushed.prepared !== true) {
+      const first = await runs.run(Runs.step(crossing, undefined));
+      if (first.kind === "ran") return await this.#filed(crossing, record, first.ran);
+    }
+    try {
+      return await this.#cross({ ...crossing, run: { kind: "prepare" } });
+    } catch (error) {
+      const first = Unfiled.decode(error);
+      if (first?.kind !== "prepared") throw error;
+      prepared = preparedCrossing.decode(first.step);
+    }
+    const second = await runs.run(Runs.step(crossing, prepared));
+    if (second.kind === "prepare")
+      throw hostedError("EMBEDDED_INVARIANT", "a prepared record's run asked to be prepared");
+    return await this.#filed(crossing, record, second.ran);
+  }
+
   /** {@link Hold} */
   async #filed(crossing: CrossingArgs, { pushed }: Crossed, ran: Stepped): Promise<CrossAnswer> {
     const filing = { ...crossing, run: { kind: "ran" as const, ran: steppedCrossing.encode(ran) } };
     const size = DocumentSize.value([{ request: filing }]);
     if (size > LIMITS.functionArgumentBytes)
       throw Unfiled.encode({
-        kind: "refused",
-        error: Runs.limited(Limit.arguments(pushed.functionName, size)),
+        kind: "judged",
+        judgment: {
+          kind: "refused",
+          error: Runs.limited(Limit.arguments(pushed.functionName, size)),
+        },
       });
     return await this.#cross(filing);
   }

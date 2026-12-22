@@ -59,7 +59,13 @@ import { Unfiled } from "./unfiled";
 import { digest } from "./chunked/version";
 import type { pushedValidator } from "./pushed";
 import { Row } from "../sequence/fold/row";
-import { type Deferral, type HandedRow, type HeldAnswer, type HeldValue } from "../server/batch";
+import {
+  type Deferral,
+  type HandedRow,
+  type HeldAnswer,
+  type HeldValue,
+  type Judgment,
+} from "../server/batch";
 import {
   type CrossAnswer,
   type CrossingArgs,
@@ -623,8 +629,8 @@ export class Cross {
   /** {@link RunsLaw} */
   async #record({ pushed, unrun, resent, stood }: Entry): Promise<Unflushed | undefined> {
     const filed = this.#through !== undefined && pushed.counter <= this.#through;
-    if ((this.#reclaimed !== undefined || filed) && this.args.run?.kind === "ran")
-      throw Unfiled.encode({ kind: "again" });
+    if ((this.#reclaimed !== undefined || filed) && this.#inside)
+      throw Unfiled.encode({ kind: "judged", judgment: { kind: "again" } });
     if (this.#reclaimed !== undefined) {
       this.#answer({
         outcome: Outcome.told({ kind: "after" }),
@@ -637,12 +643,13 @@ export class Cross {
       await this.#resent(pushed, resent ?? [], stood ?? []);
       return undefined;
     }
-    if (unrun !== undefined && unrun.argued === undefined) {
-      await this.#refuse(
-        pushed,
-        (await this.#audited(unrun.audiences ?? [])) ?? unrun.error,
-        unrun.gone,
-      );
+    if (unrun !== undefined) {
+      await this.#refuse(pushed, unrun.error, unrun.gone);
+      return undefined;
+    }
+    const { run } = this.args;
+    if (run?.kind === "judged") {
+      await this.#judge(pushed, run.judgment);
       return undefined;
     }
     let prepared: readonly Prepared[] = [];
@@ -661,28 +668,19 @@ export class Cross {
       this.#spent.add("prepare", preparing);
       if (preparation.kind === "refused") {
         const { error, held } = heads.reject(pushed);
-        await this.#refuse(pushed, error, [], held);
+        await this.#judge(pushed, { kind: "refused", error, held: [...held] });
         return undefined;
       }
       prepared = preparation.held;
     }
-    if (unrun !== undefined) {
-      if (heads !== undefined && (pushed.held ?? []).length > 0) await heads.unrun(pushed);
-      const stale = await this.#stale(pushed, prepared, unrun.argued ?? [], unrun.files ?? []);
-      if (stale && pushed.prepared !== true) {
-        this.#answer({ outcome: "stale", readyThrough: this.#through ?? -1, rows: [] });
-        return undefined;
-      }
-      await this.#refuse(
+    if (run?.kind === "thrown") {
+      const { error, audiences, argued, files } = run.thrown;
+      await this.#judge(
         pushed,
-        stale
-          ? await Runs.refusal(
-              this.ctx,
-              hostedError("EMBEDDED_INVARIANT", "a record prepared first went stale"),
-              undefined,
-            )
-          : ((await this.#audited(unrun.audiences ?? [])) ?? unrun.error),
-        unrun.gone,
+        (await this.#judged(pushed, prepared, argued, files, audiences)) ?? {
+          kind: "refused",
+          error,
+        },
       );
       return undefined;
     }
@@ -748,9 +746,8 @@ export class Cross {
           throw hostedError("EMBEDDED_INVARIANT", "a prepared record's step is no value");
         throw Unfiled.encode({ kind: "prepared", step });
       }
-      case "stale":
-        this.#answer({ outcome: "stale", readyThrough: this.#through ?? -1, rows: [] });
-        return undefined;
+      case "thrown":
+      case "judged":
       case undefined:
         throw hostedError("EMBEDDED_INVARIANT", `a push crossed for ${pushed.functionName} unrun`);
     }
@@ -779,19 +776,63 @@ export class Cross {
 
   /** {@link Hold}, {@link Rooted}, docs/spec/fields/log.yaml, Prepared; docs/spec/files/storage.yaml, Replayed */
   async #check(pushed: Sent, prepared: readonly Prepared[], ran: Ran): Promise<void> {
-    const stale = await this.#stale(pushed, prepared, ran.argued, ran.files);
-    if (stale && pushed.prepared === true)
-      throw Unfiled.encode({
+    const judged = await this.#judged(pushed, prepared, ran.argued, ran.files, ran.audiences);
+    if (judged !== undefined) await this.#judge(pushed, judged);
+  }
+
+  /** {@link Hold}, {@link Rooted}, docs/spec/fields/log.yaml, Prepared: `stale` where the run was
+   * handed an argument or stored a file other than the one its crossing prepares, a prepared-first
+   * record's refused for it, else its audit's refusal. */
+  async #judged(
+    pushed: Sent,
+    prepared: readonly Prepared[],
+    argued: Ran["argued"],
+    files: Ran["files"],
+    audiences: readonly Deferral["root"][],
+  ): Promise<Extract<Judgment, { kind: "stale" | "refused" }> | undefined> {
+    const stale = await this.#stale(pushed, prepared, argued, files);
+    if (stale && pushed.prepared !== true) return { kind: "stale" };
+    if (stale)
+      return {
         kind: "refused",
         error: await Runs.refusal(
           this.ctx,
           hostedError("EMBEDDED_INVARIANT", "a record prepared first went stale"),
           undefined,
         ),
-      });
-    if (stale) throw Unfiled.encode({ kind: "stale" });
-    const error = await this.#audited(ran.audiences);
-    if (error !== undefined) throw Unfiled.encode({ kind: "refused", error });
+      };
+    const error = await this.#audited(audiences);
+    return error === undefined ? undefined : { kind: "refused", error };
+  }
+
+  /** {@link Hold}: inside a record's nested call, `judgment` thrown for its push to file outside
+   * it; outside, filed. */
+  async #judge(pushed: Sent, judgment: Judgment): Promise<void> {
+    if (this.#inside) throw Unfiled.encode({ kind: "judged", judgment });
+    switch (judgment.kind) {
+      case "stale":
+        this.#answer({ outcome: "stale", readyThrough: this.#through ?? -1, rows: [] });
+        return;
+      case "held":
+        this.#answer({
+          outcome: "held",
+          readyThrough: this.#through ?? -1,
+          rows: [],
+          wait: judgment.wait,
+        });
+        return;
+      case "refused":
+        await this.#refuse(pushed, judgment.error, [], judgment.held);
+        return;
+      case "again":
+        return;
+    }
+  }
+
+  /** {@link Hold}: whether this crossing runs inside a record's nested call. */
+  get #inside(): boolean {
+    const kind = this.args.run?.kind;
+    return kind === "ran" || kind === "thrown";
   }
 
   /** {@link Rooted} */
@@ -1160,27 +1201,21 @@ export class Cross {
     Transport.why("held", pushed.counter, backlog, waited?.rows ?? -1);
     if (waited?.counter === pushed.counter && backlog >= waited.rows) {
       await this.#heads?.unrun(pushed);
-      await this.#refuse(
-        pushed,
-        Runs.limited(
+      await this.#judge(pushed, {
+        kind: "refused",
+        error: Runs.limited(
           `its held rows' backlog of ${backlog} rows did not shrink below ${waited.rows} since it was held`,
         ),
-        [],
-      );
+      });
       return;
     }
-    this.#answer({
-      outcome: "held",
-      readyThrough: this.#through ?? -1,
-      rows: [],
-      wait: { ...wait, backlog },
-    });
+    await this.#judge(pushed, { kind: "held", wait: { ...wait, backlog } });
   }
 
   /** {@link Hold}, {@link Born} */
   async #finish(pending: Unflushed | undefined): Promise<CrossAnswer> {
-    if (this.args.run?.kind === "ran" && pending === undefined)
-      throw Unfiled.encode({ kind: "again" });
+    if (this.#inside && pending === undefined)
+      throw Unfiled.encode({ kind: "judged", judgment: { kind: "again" } });
     const folded = await this.#flush(pending);
     await new Collect(this.ctx).start(
       new Pass(this.ctx),

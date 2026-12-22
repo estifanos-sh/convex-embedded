@@ -9,12 +9,14 @@ import { Inserts } from "./inserts";
 import { Packed } from "./packed";
 import { Paged, pagedValidator } from "./paged";
 import { Crossed } from "./crossed";
+import { sessionValidator } from "./session";
 import {
   answeredEffectsValidator,
   answerValidator,
   epochValidator,
   errorValidator,
   heldAnswerValidator,
+  waitValidator,
 } from "../component/sequenced/answers";
 import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Envelope } from "../component/sequenced/claim";
@@ -608,7 +610,12 @@ export type Routed = Infer<ReturnType<typeof routedAnswerValidator>>;
 export const routedAnswerCrossing = new Crossed(routedAnswerValidator);
 /** {@link Hold} */
 export const routedCrossing = new Crossed(() =>
-  v.object({ push: pushValidator(), contractId: v.string() }),
+  v.object({
+    push: pushValidator().omit("record"),
+    contractId: v.string(),
+    record: crossedValidator(),
+    session: v.optional(sessionValidator()),
+  }),
 );
 
 /**
@@ -770,6 +777,46 @@ export const steppedCrossing = new Crossed(steppedValidator);
 /** docs/spec/fields/merge.yaml, Cut */
 export type HostedRow = NonNullable<NonNullable<Stepped["held"]>["hosted"]>[number];
 
+/** {@link Hold}: a record as its push resolved it once, before its run. */
+export const crossedValidator = () =>
+  v.object({
+    pushed: pushedValidator(),
+    /** {@link Borne} */
+    resent: v.optional(v.array(appendValidator())),
+    /** {@link Borne} */
+    stood: v.optional(v.array(stoodValidator())),
+    /** {@link Stub} */
+    unrun: v.optional(v.object({ error: errorValidator(), gone: v.array(droppedValidator()) })),
+  });
+
+/** {@link Hold}: a run that threw, which its crossing judges. */
+export const thrownValidator = () =>
+  v.object({
+    error: errorValidator(),
+    /** {@link Rooted} */
+    audiences: v.array(deferralValidator().fields.root),
+    /** docs/spec/fields/log.yaml, Prepared */
+    argued: arguedValidator(),
+    /** docs/spec/files/storage.yaml, Replayed */
+    files: v.array(claimValidator()),
+  });
+export type Thrown = Infer<ReturnType<typeof thrownValidator>>;
+
+/** {@link Hold}: what a crossing inside a record's nested call judged of the run it will not file
+ * as ran, which the push files outside it. */
+export const judgmentValidator = () =>
+  v.union(
+    v.object({ kind: v.literal("stale") }),
+    v.object({
+      kind: v.literal("refused"),
+      error: errorValidator(),
+      held: v.optional(v.array(heldAnswerValidator())),
+    }),
+    v.object({ kind: v.literal("held"), wait: waitValidator() }),
+    v.object({ kind: v.literal("again") }),
+  );
+export type Judgment = Infer<ReturnType<typeof judgmentValidator>>;
+
 /** {@link Hold} */
 export const crossingValidator = () =>
   v.object({
@@ -777,34 +824,14 @@ export const crossingValidator = () =>
     identity: v.optional(v.string()),
     contractId: v.string(),
     held: v.optional(heldCallValidator()),
-    record: v.optional(
-      v.object({
-        pushed: pushedValidator(),
-        /** {@link Borne} */
-        resent: v.optional(v.array(appendValidator())),
-        /** {@link Borne} */
-        stood: v.optional(v.array(stoodValidator())),
-        /** {@link Stub} */
-        unrun: v.optional(
-          v.object({
-            error: errorValidator(),
-            gone: v.array(droppedValidator()),
-            /** {@link Rooted} */
-            audiences: v.optional(v.array(deferralValidator().fields.root)),
-            /** docs/spec/fields/log.yaml, Prepared */
-            argued: v.optional(arguedValidator()),
-            /** docs/spec/files/storage.yaml, Replayed */
-            files: v.optional(v.array(claimValidator())),
-          }),
-        ),
-      }),
-    ),
+    record: v.optional(crossedValidator()),
     /** {@link Hold}, docs/spec/sync/push.yaml, Resent */
     run: v.optional(
       v.union(
         v.object({ kind: v.literal("ran"), ran: v.any() }),
         v.object({ kind: v.literal("prepare") }),
-        v.object({ kind: v.literal("stale") }),
+        v.object({ kind: v.literal("thrown"), thrown: thrownValidator() }),
+        v.object({ kind: v.literal("judged"), judgment: judgmentValidator() }),
       ),
     ),
     places: pagedValidator(placeValidator()),

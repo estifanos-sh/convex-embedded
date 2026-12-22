@@ -432,14 +432,16 @@ export class Replays {
       if (Runs.passes(error)) throw error;
       const limit = await Runs.limit(new Meter(ctx), error);
       throw Unfiled.encode({
-        kind: "refused",
-        error: await Runs.refusal(ctx, error, limit),
-        audiences,
-        argued: [...Replays.#argued(pushed, handed)].map(([argument, digest]) => ({
-          argument,
-          digest,
-        })),
-        files: run.files.claims,
+        kind: "thrown",
+        thrown: {
+          error: await Runs.refusal(ctx, error, limit),
+          audiences,
+          argued: [...Replays.#argued(pushed, handed)].map(([argument, digest]) => ({
+            argument,
+            digest,
+          })),
+          files: run.files.claims,
+        },
       });
     }
     const inserts = Inserts.match(

@@ -91,7 +91,10 @@ export class Runs {
     } catch (error) {
       if (Unfiled.decode(error) !== undefined || Runs.passes(error)) throw error;
       const limit = await Runs.limit(new Meter(ctx), error);
-      throw Unfiled.encode({ kind: "refused", error: await Runs.refusal(ctx, error, limit) });
+      throw Unfiled.encode({
+        kind: "judged",
+        judgment: { kind: "refused", error: await Runs.refusal(ctx, error, limit) },
+      });
     }
   }
 

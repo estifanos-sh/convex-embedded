@@ -14,9 +14,8 @@ import { EmbeddedDefinitionError, hostedError, inadmissible } from "../lib/error
 import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
-import { routedAnswerCrossing, routedCrossing } from "./batch";
+import { routedAnswerCrossing } from "./batch";
 import { Call } from "./call";
-import { wireContractId } from "../contract/wire";
 import { Evaluation } from "./evaluation";
 import { Meter } from "../component/meter";
 import { validateJson } from "../client/validate";
@@ -30,7 +29,6 @@ import { Page, readRequestValidator } from "./page";
 import { Queries } from "./queries";
 import { componentIdentity, QueryRun } from "./query";
 import { Replays } from "./replays";
-import { Runs } from "./runs";
 import { Transport } from "./transport";
 import type { Nested, Transport as TransportLaw } from "../../../../docs/spec/sync/pages.yaml";
 import type { Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
@@ -159,17 +157,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
         return { [Transport.FIELD]: v.any() };
       },
       handler: async (ctx: Ctx, { [Transport.FIELD]: carried }: Record<string, unknown>) => {
-        const { push, contractId } = routedCrossing.decode(carried);
-        const named = push.record?.functionName;
-        const target = named === undefined ? undefined : replaying.get(named);
-        if (target === undefined)
-          throw hostedError("EMBEDDED_INVARIANT", `a push routed ${named ?? "no record"} unrun`);
-        const call = new Call(ctx, push, target.installation, wireContractId(contractId));
-        const answer = await call.run({ kind: "run", runs: new Runs(ctx, replaying) });
-        return routedAnswerCrossing.encode({
-          answer,
-          ...(call.root === undefined ? {} : { root: call.root }),
-        });
+        return routedAnswerCrossing.encode(await Call.routed(ctx, carried, replaying));
       },
     });
   }

@@ -1140,25 +1140,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     table: string;
                   }>;
                   unrun?: {
-                    argued?: Array<{ argument: string; digest: string }>;
-                    audiences?: Array<{
-                      message: string;
-                      refuse: Array<"keyed" | "keyless" | "unrooted">;
-                      row: string;
-                      table: string;
-                    }>;
                     error: {
                       code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
                       data?: any;
                       reason?: string;
                       refusal?: "limitExceeded";
                     };
-                    files?: Array<{
-                      ordinal: number;
-                      sha256: string;
-                      size: number;
-                      storageId: string;
-                    }>;
                     gone: Array<{
                       fields: Array<string>;
                       rowId: string;
@@ -1174,7 +1161,68 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 run?:
                   | { kind: "ran"; ran: any }
                   | { kind: "prepare" }
-                  | { kind: "stale" };
+                  | {
+                      kind: "thrown";
+                      thrown: {
+                        argued: Array<{ argument: string; digest: string }>;
+                        audiences: Array<{
+                          message: string;
+                          refuse: Array<"keyed" | "keyless" | "unrooted">;
+                          row: string;
+                          table: string;
+                        }>;
+                        error: {
+                          code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+                          data?: any;
+                          reason?: string;
+                          refusal?: "limitExceeded";
+                        };
+                        files: Array<{
+                          ordinal: number;
+                          sha256: string;
+                          size: number;
+                          storageId: string;
+                        }>;
+                      };
+                    }
+                  | {
+                      judgment:
+                        | { kind: "stale" }
+                        | {
+                            error: {
+                              code:
+                                "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+                              data?: any;
+                              reason?: string;
+                              refusal?: "limitExceeded";
+                            };
+                            held?: Array<{
+                              code?: string;
+                              correction?: ArrayBuffer;
+                              rows?: Array<
+                                Array<{
+                                  address: Array<string>;
+                                  row: ArrayBuffer;
+                                }>
+                              >;
+                              verdict:
+                                "applied" | "reminted" | "replaced" | "refused";
+                            }>;
+                            kind: "refused";
+                          }
+                        | {
+                            kind: "held";
+                            wait: {
+                              backlog: number;
+                              rowId: string;
+                              seq: number;
+                              table: string;
+                              ts: bigint;
+                            };
+                          }
+                        | { kind: "again" };
+                      kind: "judged";
+                    };
                 succeeds?: string;
                 waited?: { counter: number; rows: number };
               }

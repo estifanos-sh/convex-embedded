@@ -534,15 +534,23 @@ Hold:
     ones its run was handed (Prepared), judges what the handler left of each field it holds
     (Prepared), checks the audiences of its sealed writes (fields/sealed.yaml, Rooted), files its admission, receipt, log rows and
     wake, and settles a mixed record's rows inline; the component never calls back into the
-    application, and the push reads the caller's session once, which the handler's own read of it
-    answers. That nested call is handed the push as its device sent it and hands back the push's
-    answer, never a row or field state the crossing reads or renders: the push's reads of the
-    application's rows, its crossing and its writes of what the crossing rendered run inside it, as
-    plain Convex's mutation reads and writes its own rows once; where the nested call throws, the
-    push runs the same body outside it, crossing directly with what the nested call threw. Where the record waits behind the settle, the crossing throws the row's control
-    version; where an argument it prepares is not the one the run was handed, it throws `stale`,
-    carrying no value it prepared; either way the
-    nested call rolls back, and the push files nothing and answers the record so. A record answered
+    application. Before the nested call the push reads the caller's session once, which every later
+    read of it in the push answers, the handler's own too, and binds the ids the record names to
+    their lineages and its roots once; it hands the nested call that session and those facts with
+    the push as its device sent it, and the nested call hands back the push's answer, never a row
+    or field state the crossing reads or renders: the push's reads of the application's rows, its
+    crossing and its writes of what the crossing rendered run inside it, as plain Convex's mutation
+    reads and writes its own rows once. One crossing a run, and a rolled run files its judgment in
+    one more: inside the nested call the crossing judges every record it will not file as ran, and
+    throws that judgment, one of `stale` (an argument it prepares is not the one the run was
+    handed, carrying no value it prepared), refused (its audit's error and its held fields'
+    verdicts), held (the row's control version where the record waits behind the settle) or again
+    (the record already filed or reclaimed, or its view unread, which the filing crossing answers as
+    it finds it), a run that threw crossing once to be judged; the nested call rolls back, and the push runs the same
+    body outside it on the session and facts it resolved, reading no row and no field state, and
+    crosses once to file that judgment, refused `limitExceeded` where the nested call crossed its
+    limits, its run having spent what the crossing after it needs (runtime/limits/transactions.yaml,
+    Replay). A record answered
     `stale` is sent again in a fresh call, the same counter and seed, prepared first: its push
     crosses to prepare it, runs the handler on what that crossing prepared, and crosses again to
     file it, so the stale path ends after one resend, at the answer's arrival, a prepared-first

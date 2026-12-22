@@ -104,6 +104,9 @@ const REPLICA = "d1".repeat(16);
 /** {@link Replay.spent}'s row in `reds.json`, naming each spend whose transaction a first call's
  * module loads lose, leaving its context too little room. */
 const SPENT_LOST = "ended spend lost";
+/** {@link Replay.drained}'s row in `reds.json`: a run leaving the crossing after it too little room
+ * loses its push. */
+const DRAINED_LOST = "argued drained lost";
 /** Arguments a query declaring none never named. */
 const ECHOED = { extra: "x", n: 1 };
 /** The writer the replica's held rows go under. */
@@ -4395,17 +4398,15 @@ export class Replay {
     });
   }
 
-  /** docs/spec/fields/log.yaml, Hold: a run holding a field that spends its transaction to within a
-   * few index ranges and throws, or to its own limit, is filed refused, its writes rolled back: the
-   * crossing that files it reads no row its run's transport read. */
+  /** docs/spec/fields/log.yaml, Hold; docs/spec/runtime/limits/transactions.yaml, Replay: a run
+   * holding a field that spends its transaction to within fewer index ranges than the crossing
+   * after it reads and throws, or to its own limit, is filed refused `limitExceeded`, its writes
+   * rolled back: the crossing that files it reads no row its run's transport read. */
   async drained(): Promise<Failure | undefined> {
     return await this.#quiet(async () => {
       try {
         await this.#guard(async () => {
-          for (const [room, code] of [
-            [8, "EMBEDDED_REJECTED"],
-            [0, "EMBEDDED_INADMISSIBLE"],
-          ] as const) {
+          for (const room of [8, 0]) {
             const { key, id, viewed } = await this.#grown();
             const viewing = await this.#view(key, "body", new Map(), new Map());
             const body = `${viewed}y`;
@@ -4424,17 +4425,35 @@ export class Replay {
               ),
               asked: true as const,
             };
-            await this.#push([drained]);
+            const lost = await this.#push([drained]).then(
+              () => undefined,
+              (error: unknown) => message(error),
+            );
+            const listed = Replay.#listed(DRAINED_LOST) !== undefined;
+            if (lost !== undefined) {
+              if (!listed || !lost.includes("Too many reads"))
+                this.#fail(
+                  "refused",
+                  `drained, spent to within ${room} index ranges, lost its push: ${lost.slice(0, 200)}`,
+                );
+              this.#counter = drained.counter - 1;
+              continue;
+            }
+            if (listed)
+              this.#fail(
+                "refused",
+                `drained filed at room ${room}: delete its row ${DRAINED_LOST} in bench/oracle/reds.json`,
+              );
             const answered = this.#answers.get(drained.counter) ?? "none";
             const [kept, tags] = await this.#store.read(this.#store.now, async (ctx) => [
               (await ctx.app.get("notes", id))?.["body"],
               (await ctx.app.query(App.PARENTS).collect()).filter((row) => row["key"] === tagged)
                 .length,
             ]);
-            if (answered !== `rejected ${code}` || kept !== viewed || tags !== 0)
+            if (answered !== "rejected EMBEDDED_INADMISSIBLE" || kept !== viewed || tags !== 0)
               this.#fail(
                 "refused",
-                `drained, spent to within ${room} index ranges, answered ${answered}, left its body ${JSON.stringify(kept).slice(0, 80)} and ${tags} parent(s) it inserted, where it is rejected ${code} and its run's writes roll back`,
+                `drained, spent to within ${room} index ranges, answered ${answered}, left its body ${JSON.stringify(kept).slice(0, 80)} and ${tags} parent(s) it inserted, where it is refused limitExceeded, the crossing after its run held back, and its run's writes roll back`,
               );
           }
         });
