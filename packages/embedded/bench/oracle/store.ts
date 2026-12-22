@@ -333,9 +333,10 @@ class Scan implements AsyncIterable<Doc> {
   }
 
   /** The rows the index range reads, in order. As Convex's index range finds its next row before
-   * it counts a read limit, `spent` is asked of each row it finds before the row is charged, and
-   * the read ends there uncharged. */
-  async *#read(spent?: () => boolean): AsyncGenerator<Doc> {
+   * it counts a read limit, `scanned` is asked of each row it finds before the row is charged, and
+   * the read ends there uncharged; a range that runs out is drained before it counts as read to
+   * its end, so a byte limit that cuts it leaves its read ending at its last row. */
+  async *#read(scanned?: Scanned<Doc>): AsyncGenerator<Doc> {
     this.txn.versions.counted.ranges += 1;
     this.txn.versions.meter("ranges", 1);
     this.txn.interval(
@@ -371,7 +372,7 @@ class Scan implements AsyncIterable<Doc> {
     try {
       for (const doc of held) {
         if (stop !== undefined && this.#past(doc, stop)) break;
-        if (spent?.() === true) return;
+        if (scanned?.spent === true) return;
         if (search === undefined) read.until = doc;
         this.txn.versions.meter("read", 1);
         this.txn.versions.counted.read += 1;
@@ -381,6 +382,8 @@ class Scan implements AsyncIterable<Doc> {
         this.txn.limited();
         yield { ...doc };
       }
+      scanned?.drained();
+      if (scanned?.cut === true) return;
       done = true;
     } finally {
       if (done) read.until = undefined;
@@ -508,14 +511,11 @@ class Scan implements AsyncIterable<Doc> {
     const past = (doc: Doc) => Scan.encode({ kind: "after", key: this.#key(doc) });
     // As Convex's `queryPage`: a read limit ends an unpinned page before its next row, and a page
     // whose range ends first is done.
-    const rows = this.#read(() => scanned.spent);
+    const rows = this.#read(scanned);
     try {
       for (;;) {
         const next = await rows.next();
-        if (next.done === true) {
-          if (!scanned.cut) scanned.drained();
-          break;
-        }
+        if (next.done === true) break;
         page.push(next.value);
         scanned.read(next.value);
         if (end === undefined && page.length >= options.numItems)
