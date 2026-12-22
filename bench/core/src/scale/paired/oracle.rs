@@ -1579,20 +1579,21 @@ enum Maker {
     /// The refused insert, its making no split of a block its device lists.
     Kept,
     /// The refused insert of a split, kept once `from`, the block it split, holds a `rejected`
-    /// revision under `mutation` too where its device lists it on `page` (its index and its id).
+    /// revision under `mutation` too on page `page`, found by its lineage.
     Split {
         at: usize,
-        page: (usize, Value),
+        page: Value,
         from: usize,
         mutation: String,
     },
 }
 
-/// The refused splits of one source on one device's page: each mutation whose patch of the
-/// source must be kept, and the blocks it made.
+/// The refused splits of one source on one device's page: the source's key and lineage, each
+/// mutation whose patch of the source must be kept, and the blocks it made.
 struct Patches {
     page: Value,
-    source: Value,
+    key: String,
+    row: String,
     wanted: BTreeMap<String, Vec<usize>>,
 }
 
@@ -1649,7 +1650,7 @@ pub(super) struct Rooms {
     pending: Vec<Unsettled>,
     /// Each device's admissions counted as its Signout or Reauth act signed it in again, while
     /// that sign-in is not admitted.
-    signing: [Option<(u32, Option<&'static str>)>; DEVICES],
+    signing: [Option<(usize, Option<&'static str>)>; DEVICES],
     /// Each device's second tab while it is open.
     tabs: [Option<Tab>; DEVICES],
     /// Every check that failed, its name and what it found.
@@ -1799,6 +1800,9 @@ pub(super) struct Rooms {
     /// The application mutations the world's setup ran, which no call of the oracle's made.
     setup: usize,
     searches: Searches,
+    /// The rows [`Self::disclosed`] judges once the world is quiet, each naming an id no row of the
+    /// deployment carried as it was shown.
+    delivered: Vec<Delivered>,
     /// The files the devices attached (**filed**).
     attached: Vec<Attached>,
     /// The space each device was removed from, until it joins one again.
@@ -1927,6 +1931,7 @@ impl Rooms {
             bound: BTreeMap::new(),
             setup,
             searches: Searches::default(),
+            delivered: Vec::new(),
             attached: Vec::new(),
             removed: Default::default(),
             pack: pack.to_owned(),
@@ -1955,7 +1960,7 @@ impl Rooms {
     fn stop(&mut self, at: usize) -> Result<(), String> {
         let peer = self.world.peer_mut(at)?;
         // docs/spec/runtime/kernel.yaml, Admitted
-        if self.signing[at].map(|signing| signing.0) == Some(peer.driven.identified) {
+        if self.signing[at].map(|signing| signing.0) == Some(peer.driven.identified()) {
             for pending in self.pending.iter_mut().filter(|pending| pending.at == at) {
                 if matches!(pending.excuse, Excuse::Unadmitted) && !laid(&pending.name) {
                     pending
@@ -2205,7 +2210,7 @@ impl Rooms {
         {
             self.torn = Torn::Made(at, call, tear);
         }
-        let signing = self.signing[at].map(|signing| signing.0) == Some(peer.driven.identified);
+        let signing = self.signing[at].map(|signing| signing.0) == Some(peer.driven.identified());
         let signed = if signing {
             Signed::Bound(self.signing[at].and_then(|signing| signing.1))
         } else {
@@ -4100,32 +4105,6 @@ impl Rooms {
         )
     }
 
-    /// The id of each block device `at`'s view of `page` lists, by its key, in one walk of the
-    /// rows it loaded: the first object naming a key, as [`Self::listed`] finds it.
-    fn listed_ids(&self, at: usize, page: usize) -> BTreeMap<String, Value> {
-        fn walk(value: &Value, ids: &mut BTreeMap<String, Value>) {
-            match value {
-                Value::Object(fields) => {
-                    if let (Some(Value::String(key)), Some(id)) =
-                        (fields.get("key"), fields.get("_id"))
-                    {
-                        ids.entry(key.clone()).or_insert_with(|| id.clone());
-                    }
-                    for field in fields.values() {
-                        walk(field, ids);
-                    }
-                }
-                Value::Array(items) => items.iter().for_each(|item| walk(item, ids)),
-                _ => {}
-            }
-        }
-        let mut ids = BTreeMap::new();
-        for row in self.paged(at, page, usize::MAX).unwrap_or_default() {
-            walk(&row, &mut ids);
-        }
-        ids
-    }
-
     /// The block `key` as device `at`'s view of its page lists it.
     fn listed(&self, at: usize, block: usize) -> Option<Object> {
         let made = self.blocks.get(block)?;
@@ -5126,7 +5105,7 @@ impl Rooms {
                 // Gated; docs/spec/sync/reset.md, Carried).
                 let unadmitted = matches!(self.admissions[at], Admission::Unadmitted(_));
                 let signing = self.signing[at].map(|signing| signing.0)
-                    == Some(self.world.peer(at)?.driven.identified);
+                    == Some(self.world.peer(at)?.driven.identified());
                 let was = self
                     .world
                     .peers
@@ -5166,10 +5145,10 @@ impl Rooms {
                 let stood = self.signing[at].map_or_else(|| self.account(at), |signing| signing.1);
                 let peer = self.world.peer_mut(at)?;
                 peer.token = token;
-                let before = peer.driven.identified;
+                let before = peer.driven.identified();
                 signin(&mut peer.driven, peer.provider, Vec::new(), true)?;
                 // docs/spec/runtime/kernel.yaml, Gated
-                self.signing[at] = (peer.driven.identified == before).then_some((before, stood));
+                self.signing[at] = (peer.driven.identified() == before).then_some((before, stood));
                 // A sign-in to another account stands in that account's partition, whose local
                 // rows and revisions are its own; one to the account already signed in moves none.
                 if moved {
@@ -5211,7 +5190,7 @@ impl Rooms {
             Act::Signout { at, answered } => {
                 self.admissions[at] = Admission::Unadmitted(self.admissions[at].stands());
                 // docs/spec/runtime/kernel.yaml, Gated
-                let identified = self.world.peer(at)?.driven.identified;
+                let identified = self.world.peer(at)?.driven.identified();
                 let superseded = self.signing[at].map(|signing| signing.0) == Some(identified);
                 let stood = self.signing[at].map_or_else(|| self.account(at), |signing| signing.1);
                 let unread = self.world.unread(at, None);
@@ -5303,7 +5282,7 @@ impl Rooms {
                 for source in [false, true] {
                     let peer = self.world.peer_mut(at)?;
                     std::mem::swap(&mut peer.token, &mut held);
-                    let before = peer.driven.identified;
+                    let before = peer.driven.identified();
                     signin(
                         &mut peer.driven,
                         peer.provider,
@@ -5312,7 +5291,7 @@ impl Rooms {
                     )?;
                     if source {
                         self.signing[at] =
-                            (peer.driven.identified == before).then_some((before, stood));
+                            (peer.driven.identified() == before).then_some((before, stood));
                     } else {
                         self.settle()?;
                         self.collect()?;
@@ -7662,38 +7641,43 @@ impl Rooms {
         let mut lost = Vec::new();
         // Each split's source is walked once for every refused split of it.
         let mut sources: BTreeMap<(usize, String, String), Patches> = BTreeMap::new();
-        // Each device's view of a page is read once for the ids of every source it lists.
-        let mut ids: BTreeMap<(usize, usize), BTreeMap<String, Value>> = BTreeMap::new();
+        // docs/spec/storage/ids.md, First: a device names a row by its lineage.
+        let lineages: BTreeMap<&str, &str> = blocks
+            .iter()
+            .filter_map(|row| {
+                let lineage = row["embedded"]["lineage"]
+                    .as_str()
+                    .or_else(|| row["_id"].as_str());
+                Some((row["key"].as_str()?, lineage?))
+            })
+            .collect();
         for block in missing {
             match self.making(block, &records)? {
                 Maker::Unkept => lost.push(block),
                 Maker::Kept => {}
                 Maker::Split {
                     at,
-                    page: (index, page),
+                    page,
                     from,
                     mutation,
                 } => {
-                    let listed = ids
-                        .entry((at, index))
-                        .or_insert_with(|| self.listed_ids(at, index));
-                    let Some(source) = self
-                        .blocks
-                        .get(from)
-                        .and_then(|from| listed.get(&from.key))
-                        .cloned()
-                    else {
-                        continue;
-                    };
-                    let (Some(named), Some(row)) = (page.as_str(), source.as_str()) else {
+                    let source = self.blocks.get(from).and_then(|from| {
+                        let row = lineages.get(from.key.as_str()).map(|row| (*row).to_owned());
+                        Some((
+                            from.key.clone(),
+                            row.or_else(|| from.row.as_ref()?.as_str().map(str::to_owned))?,
+                        ))
+                    });
+                    let (Some(named), Some((key, row))) = (page.as_str(), source) else {
                         lost.push(block);
                         continue;
                     };
                     sources
-                        .entry((at, named.to_owned(), row.to_owned()))
+                        .entry((at, named.to_owned(), row.clone()))
                         .or_insert_with(|| Patches {
                             page: page.clone(),
-                            source: source.clone(),
+                            key,
+                            row,
                             wanted: BTreeMap::new(),
                         })
                         .wanted
@@ -7704,10 +7688,16 @@ impl Rooms {
             }
         }
         for ((at, ..), mut patches) in sources {
-            let wanted = &mut patches.wanted;
-            self.block_revisions(at, &patches.page, &patches.source, &mut |revision| {
-                if rejected(revision).is_some()
-                    && let Some(mutation) = revision.get("mutationId").and_then(Value::as_str)
+            let Patches {
+                page,
+                key,
+                row,
+                wanted,
+            } = &mut patches;
+            let source = Value::String(row.clone());
+            self.block_revisions(at, page, &source, &mut |revision| {
+                if let Some(mutation) = revision.get("mutationId").and_then(Value::as_str)
+                    && archived(revision, row, key)
                 {
                     wanted.remove(mutation);
                 }
@@ -8018,21 +8008,23 @@ impl Rooms {
             return Ok(Maker::Unkept);
         };
         let mut found = None;
+        let (key, lineage) = (
+            made.key.clone(),
+            row.as_str().unwrap_or_default().to_owned(),
+        );
         self.block_revisions(at, &id, &row, &mut |revision| {
             found = revision
                 .get("mutationId")
                 .and_then(Value::as_str)
-                .zip(revision.get("rowId").and_then(Value::as_str))
-                .filter(|(mutation, row)| {
-                    rejected(revision).is_some()
-                        && revision.get("table").and_then(Value::as_str) == Some("blocks")
+                .filter(|mutation| {
+                    archived(revision, &lineage, &key)
                         && records.contains(&(
                             (*mutation).to_owned(),
                             call.to_owned(),
-                            (*row).to_owned(),
+                            lineage.clone(),
                         ))
                 })
-                .map(|(mutation, _)| mutation.to_owned());
+                .map(str::to_owned);
             found.is_some()
         })?;
         let Some(mutation) = found else {
@@ -8042,7 +8034,7 @@ impl Rooms {
             None => Maker::Kept,
             Some(from) => Maker::Split {
                 at,
-                page: (page, id),
+                page: id,
                 from,
                 mutation,
             },
@@ -8265,14 +8257,14 @@ impl Rooms {
         args: &Value,
     ) -> Result<(Option<Value>, Option<String>), String> {
         let token = self.world.renewed(&self.world.peer(at)?.token);
-        self.read_as(&token, name, args)
+        self.read_as(Some(&token), name, args)
     }
 
     /// What the deployment answers a client holding `token` asking `name` of `args`, with the
     /// deployment's version as its transition names it.
     fn read_as(
         &mut self,
-        token: &str,
+        token: Option<&str>,
         name: &str,
         args: &Value,
     ) -> Result<(Option<Value>, Option<String>), String> {
@@ -8284,7 +8276,7 @@ impl Rooms {
             "newVersion": 2,
             "modifications": [{ "type": "Add", "queryId": 0, "udfPath": name, "args": [args] }],
         });
-        let frames = self.world.socket.read_as(Some(token), &frame.to_string())?;
+        let frames = self.world.socket.read_as(token, &frame.to_string())?;
         let Some((modification, version)) = frames
             .iter()
             .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
@@ -8366,30 +8358,6 @@ impl Rooms {
     fn lock_mut(&mut self, at: usize) -> &mut Lock {
         let account = self.account(at).unwrap_or_default();
         self.locks.entry((at, account)).or_insert(Lock::New)
-    }
-
-    /// The account each provider of device `at` names: its device's ([`Self::account`]), and its
-    /// second tab's, the account that tab signed in to or else its device's.
-    fn naming(&self, at: usize) -> Vec<(u32, Option<&'static str>)> {
-        let Some(peer) = self.world.peers.get(at) else {
-            return Vec::new();
-        };
-        let mut named = vec![(peer.provider, self.account(at))];
-        if let Some(tab) = self.tabs[at] {
-            let account = match &peer.tab {
-                Some((provider, token)) if *provider == tab.provider => {
-                    let held = self.world.renewed(token);
-                    self.world
-                        .peers
-                        .iter()
-                        .map(|peer| peer.user)
-                        .find(|user| super::token(user) == held)
-                }
-                _ => self.account(at),
-            };
-            named.push((tab.provider, account));
-        }
-        named
     }
 
     /// The account device `at`'s session stands in: its own, or the co-member's a `reauth`
@@ -8719,8 +8687,6 @@ impl Rooms {
 
     /// The step `act` taken and checked: the check that failed, if one did.
     pub(super) fn step(&mut self, act: &Act) -> Result<Option<(&'static str, String)>, String> {
-        let stood: [Vec<(u32, Option<&'static str>)>; DEVICES] =
-            std::array::from_fn(|at| self.naming(at));
         self.act(act)?;
         for at in 0..DEVICES {
             if !self.online(at) {
@@ -8733,7 +8699,7 @@ impl Rooms {
         if let Some(found) = self.granted() {
             return Ok(Some(("granted", found)));
         }
-        if let Some(found) = self.disclosed(&stood)? {
+        if let Some(found) = self.disclosed(matches!(act, Act::Quiet))? {
             return Ok(Some(("disclosed", found)));
         }
         Ok(self.check())
@@ -8754,85 +8720,160 @@ impl Rooms {
         })
     }
 
-    /// Whether every answer the step published to a watch its device made as its own provider
-    /// shows only rows the deployment answers that query to the account the device stood in before
-    /// or after the step, never a row it answers only another account (**disclosed**): a tab
-    /// signed in to another account leaves the device's watches loading (Principle 6;
-    /// docs/spec/runtime/kernel.yaml, Admitted; sync/auth/switch.yaml, `PartitionedLane`). What it
-    /// found where one did.
-    fn disclosed(
-        &mut self,
-        stood: &[Vec<(u32, Option<&'static str>)>; DEVICES],
-    ) -> Result<Option<String>, String> {
-        let users: BTreeSet<&'static str> = self.world.peers.iter().map(|peer| peer.user).collect();
-        let mut read = BTreeMap::new();
-        let mut found = None;
-        for (at, before) in stood.iter().enumerate() {
-            let after = self.naming(at);
-            let named = |provider: u32, of: &[(u32, Option<&'static str>)]| {
-                of.iter()
-                    .find(|(named, _)| *named == provider)
-                    .map(|(_, account)| *account)
-            };
+    /// Whether every answer a device's core published shows each of its watches only rows the
+    /// deployment answers that query to the account the watch's provider stood in as the core
+    /// published it, never a row it answers another account (**disclosed**; Principle 6;
+    /// docs/spec/runtime/kernel.yaml, Admitted; sync/auth/switch.yaml, `PartitionedLane`). That
+    /// account is the one the token of the provider's last admission names, none before its first
+    /// or where it named none, and a row is compared by its ids as the deployment spells them, each
+    /// minted id by the row carrying it as its lineage (docs/spec/storage/ids.md, First). A row
+    /// naming an id no row of the deployment carries yet waits until the world is quiet, when such
+    /// an id names a row the deployment never held, as written. What it found where one did.
+    fn disclosed(&mut self, quiet: bool) -> Result<Option<String>, String> {
+        let users: Vec<&'static str> = self.world.peers.iter().map(|peer| peer.user).collect();
+        let mut delivered = Vec::new();
+        for at in 0..DEVICES {
             let Some(peer) = self.world.peers.get_mut(at) else {
                 continue;
             };
             let driven = &mut peer.driven;
             let published = driven.published.as_deref().unwrap_or_default();
-            let shown: Vec<Shown> = published
-                .get(driven.read..)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|publication| {
-                    let Some(CoreAnswer::Returned { value }) = &publication.answer else {
-                        return None;
-                    };
-                    let (stands, name, args) =
-                        publication.subscribers.iter().find_map(|watch| {
-                            let (made, name, args) = driven.watched.get(watch)?;
-                            let made = (*made)?;
-                            let was = named(made, before);
-                            let now = named(made, &after);
-                            (was.is_some() || now.is_some()).then(|| {
-                                ([was.flatten(), now.flatten()], name.clone(), args.clone())
-                            })
-                        })?;
-                    let mut shown = BTreeMap::new();
-                    rowed(&Value::decode(value).ok()?, &mut shown);
-                    (!shown.is_empty()).then_some((stands, name, args, shown))
-                })
-                .collect();
-            driven.read = published.len();
-            for ([was, now], name, args, shown) in shown {
-                if found.is_some() {
-                    break;
-                }
-                let mut readable = BTreeSet::new();
-                for account in [was, now].into_iter().flatten() {
-                    readable.extend(self.readable(&mut read, account, &name, &args)?);
-                }
-                let unread: Vec<(&Vec<u8>, &String)> = shown
-                    .iter()
-                    .filter(|(said, _)| !readable.contains(*said))
-                    .collect();
-                if unread.is_empty() {
+            for publication in published.get(driven.read..).unwrap_or_default() {
+                let Some(CoreAnswer::Returned { value }) = &publication.answer else {
+                    continue;
+                };
+                let Ok(value) = Value::decode(value) else {
+                    continue;
+                };
+                let mut rows = Vec::new();
+                held_rows(&value, &mut rows);
+                if rows.is_empty() {
                     continue;
                 }
-                for other in users
+                for (made, name, args) in &publication.recipients {
+                    let token = driven.identities[..publication.identity]
+                        .iter()
+                        .rev()
+                        .find(|(provider, _)| provider == made)
+                        .and_then(|(_, token)| token.clone());
+                    delivered.push(Delivered {
+                        at,
+                        token,
+                        name: name.clone(),
+                        args: args.clone(),
+                        rows: rows.clone(),
+                    });
+                }
+            }
+            driven.read = published.len();
+        }
+        if quiet {
+            delivered.append(&mut self.delivered);
+        }
+        let (mut read, mut lineages) = (BTreeMap::new(), BTreeMap::new());
+        for Delivered {
+            at,
+            token,
+            name,
+            args,
+            rows,
+        } in delivered
+        {
+            let (mut shown, mut unresolved) = (BTreeMap::new(), Vec::new());
+            for row in rows {
+                match self.hosting(&row, &mut lineages, quiet)? {
+                    Some(hosted) => rowed(&hosted, &mut shown),
+                    None => unresolved.push(row),
+                }
+            }
+            if !unresolved.is_empty() {
+                self.delivered.push(Delivered {
+                    at,
+                    token: token.clone(),
+                    name: name.clone(),
+                    args: args.clone(),
+                    rows: unresolved,
+                });
+            }
+            if shown.is_empty() {
+                continue;
+            }
+            let account = token.as_ref().and_then(|token| {
+                let held = self.world.renewed(token);
+                users
                     .iter()
-                    .filter(|user| ![was, now].contains(&Some(**user)))
-                {
-                    let theirs = self.readable(&mut read, other, &name, &args)?;
-                    if let Some((_, row)) = unread.iter().find(|(said, _)| theirs.contains(*said)) {
-                        found = Some(format!(
-                            "device {at}'s {name} answered a row the deployment answers {other} alone, standing in {was:?} then {now:?}\n  row {row}"
-                        ));
-                        break;
-                    }
+                    .copied()
+                    .find(|user| super::token(user) == held)
+            });
+            let readable = self.readable(&mut read, account, &name, &args)?;
+            shown.retain(|said, _| !readable.contains(said));
+            for other in users.iter().filter(|user| Some(**user) != account) {
+                let theirs = self.readable(&mut read, Some(other), &name, &args)?;
+                if let Some((_, row)) = shown.iter().find(|(said, _)| theirs.contains(*said)) {
+                    return Ok(Some(format!(
+                        "device {at}'s {name} answered, standing in {account:?}, a row the deployment answers {other}\n  row {row}"
+                    )));
                 }
             }
         }
-        Ok(found)
+        Ok(None)
+    }
+
+    /// `value` with each id a device minted spelled as the deployment's id of the row carrying it
+    /// as its lineage (docs/spec/fields/lineage.yaml, Inline), each table's rows read once into
+    /// `lineages`: one naming no row the deployment holds as written where `quiet`, else `None`.
+    fn hosting(
+        &mut self,
+        value: &Value,
+        lineages: &mut BTreeMap<String, BTreeMap<String, String>>,
+        quiet: bool,
+    ) -> Result<Option<Value>, String> {
+        Ok(match value {
+            Value::String(text) if id(text) => match text.split_once('|') {
+                Some((table, _)) => {
+                    if !lineages.contains_key(table) {
+                        let rows = self.world.socket.rows(table)?;
+                        let named = rows
+                            .iter()
+                            .filter_map(|row| {
+                                Some((
+                                    row["embedded"]["lineage"].as_str()?.to_owned(),
+                                    row["_id"].as_str()?.to_owned(),
+                                ))
+                            })
+                            .collect();
+                        lineages.insert(table.to_owned(), named);
+                    }
+                    let hosted = lineages.get(table).and_then(|named| named.get(text));
+                    match hosted {
+                        Some(hosted) => Some(Value::String(hosted.clone())),
+                        None => quiet.then(|| value.clone()),
+                    }
+                }
+                None => Some(value.clone()),
+            },
+            Value::Array(items) => {
+                let mut hosted = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(item) = self.hosting(item, lineages, quiet)? else {
+                        return Ok(None);
+                    };
+                    hosted.push(item);
+                }
+                Some(Value::Array(hosted))
+            }
+            Value::Object(fields) => {
+                let mut hosted = Object::new();
+                for (key, field) in fields.iter() {
+                    let Some(field) = self.hosting(field, lineages, quiet)? else {
+                        return Ok(None);
+                    };
+                    hosted.insert(key, field);
+                }
+                Some(Value::Object(hosted))
+            }
+            other => Some(other.clone()),
+        })
     }
 
     /// The rows the deployment answers `account` asking `name` of `args`, each by what it says
@@ -8840,7 +8881,7 @@ impl Rooms {
     fn readable(
         &mut self,
         read: &mut Readable,
-        account: &'static str,
+        account: Option<&'static str>,
         name: &str,
         args: &[u8],
     ) -> Result<BTreeSet<Vec<u8>>, String> {
@@ -8850,7 +8891,8 @@ impl Rooms {
         }
         let asked = Value::decode(args).map_err(|refusal| format!("{refusal:?}"))?;
         let mut answered = BTreeMap::new();
-        if let (Some(value), _) = self.read_as(&super::token(account), name, &asked)? {
+        let token = account.map(super::token);
+        if let (Some(value), _) = self.read_as(token.as_deref(), name, &asked)? {
             rowed(&value, &mut answered);
         }
         let answered: BTreeSet<Vec<u8>> = answered.into_keys().collect();
@@ -9120,6 +9162,19 @@ fn id(text: &str) -> bool {
     }
 }
 
+/// Whether `revision` is the `rejected` revision of block `row` under `key`, holding its whole
+/// after-image (docs/spec/mutations/revisions.yaml, Archive, `AfterImage`).
+fn archived(revision: &Value, row: &str, key: &str) -> bool {
+    rejected(revision).is_some()
+        && revision.get("table").and_then(Value::as_str) == Some("blocks")
+        && revision.get("rowId").and_then(Value::as_str) == Some(row)
+        && revision
+            .get("value")
+            .and_then(|value| value.get("key"))
+            .and_then(Value::as_str)
+            == Some(key)
+}
+
 /// A revision's refusal code, where it is the `rejected` revision of a write the deployment
 /// refused (docs/spec/mutations/revisions.yaml, Archive, Origin).
 pub(super) fn rejected(revision: &Value) -> Option<String> {
@@ -9307,20 +9362,45 @@ fn reads(peer: &mut super::Peer) -> Vec<CoreInput<'static>> {
 /// The rows an answer holds, each by what it says ([`rowed`]), with its text.
 type Rowed = BTreeMap<Vec<u8>, String>;
 
-/// A publication to a watch made as one of a device's providers: the accounts that provider
-/// named before and after the step, the watch's function and arguments, and the rows it shows.
-type Shown = ([Option<&'static str>; 2], String, Vec<u8>, Rowed);
+/// The rows an answer a device's core published to a watch made as one of its providers showed,
+/// with the token that provider's last admission before it came from (**disclosed**).
+struct Delivered {
+    at: usize,
+    token: Option<String>,
+    name: String,
+    args: Vec<u8>,
+    rows: Vec<Value>,
+}
+
+/// The outermost rows `value` holds at any depth: each object naming an `_id`.
+fn held_rows(value: &Value, into: &mut Vec<Value>) {
+    match value {
+        Value::Object(fields) if matches!(fields.get("_id"), Some(Value::String(text)) if id(text)) =>
+        {
+            into.push(value.clone());
+        }
+        Value::Object(fields) => {
+            for (_, field) in fields.iter() {
+                held_rows(field, into);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                held_rows(item, into);
+            }
+        }
+        _ => {}
+    }
+}
 
 /// The rows the deployment answered each account asking a function of its arguments in one step.
-type Readable = BTreeMap<(&'static str, String, Vec<u8>), BTreeSet<Vec<u8>>>;
+type Readable = BTreeMap<(Option<&'static str>, String, Vec<u8>), BTreeSet<Vec<u8>>>;
 
-/// Every row `value` holds at any depth, each by what it says: its fields with every id spelled
-/// alike and its `_creationTime` left out, since a device names the rows it made by the ids it
-/// minted and the deployment by hosted ones ([`renamed`]); each with its text.
+/// Every row `value` holds at any depth, each by what it says: its fields with its
+/// `_creationTime` left out, a device's own until its insert settles; each with its text.
 fn rowed(value: &Value, into: &mut Rowed) {
     fn said(value: &Value) -> Value {
         match value {
-            Value::String(text) if id(text) => Value::String("#".to_owned()),
             Value::Array(items) => Value::Array(items.iter().map(said).collect()),
             Value::Object(fields) => {
                 let mut said_fields = Object::new();

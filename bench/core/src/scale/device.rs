@@ -124,9 +124,14 @@ pub(super) struct Driven {
     pub(super) logged: BTreeMap<Option<u32>, u64>,
     /// The landing the core's last `landed` effect named (docs/spec/fields/base.yaml, Landed).
     pub(super) landed: Option<i64>,
-    /// The admissions of a named token source the core reported (docs/spec/runtime/kernel.yaml,
-    /// Admitted).
-    pub(super) identified: u32,
+    /// The admissions of a named token source the core reported, in order, each its provider and
+    /// the token its host last answered that provider's read with, where it authenticated
+    /// (docs/spec/runtime/kernel.yaml, Admitted).
+    pub(super) identities: Vec<(u32, Option<String>)>,
+    /// The provider each token read the core asked and its host has not answered names.
+    asked: BTreeMap<u32, u32>,
+    /// The token the host last answered each provider's read with.
+    tokens: BTreeMap<u32, Option<String>>,
     /// Whether the core said its store ended for good (docs/spec/runtime/calls.yaml, Ended).
     pub(super) ended: bool,
     /// Each call settled and what the core had published for every watch as it settled, kept
@@ -171,6 +176,11 @@ pub(super) struct Publication {
     pub(super) subscribers: Vec<u32>,
     pub(super) answer: Option<CoreAnswer>,
     pub(super) bytes: Option<u64>,
+    /// How many of the core's `identities` it had reported as it published this.
+    pub(super) identity: usize,
+    /// Each subscriber's watch made as a provider, as it stood when this was published: that
+    /// provider, the watch's function and its arguments.
+    pub(super) recipients: Vec<(u32, String, Vec<u8>)>,
 }
 
 impl Driven {
@@ -484,7 +494,9 @@ impl Driven {
             refused: BTreeMap::new(),
             logged: BTreeMap::new(),
             landed: None,
-            identified: 0,
+            identities: Vec::new(),
+            asked: BTreeMap::new(),
+            tokens: BTreeMap::new(),
             ended: false,
             settles: None,
             turns: None,
@@ -551,6 +563,11 @@ impl Driven {
         self.call
     }
 
+    /// How many admissions of a named token source the core reported.
+    pub(super) const fn identified(&self) -> usize {
+        self.identities.len()
+    }
+
     /// Hands the core `inputs`, then runs it until it idles.
     pub(super) fn drive(&mut self, mut inputs: Vec<CoreInput>) -> Result<(), String> {
         for _ in 0..10_000 {
@@ -574,6 +591,11 @@ impl Driven {
                     }
                     CoreInput::Unwatch { watch } => {
                         self.watched.remove(watch);
+                    }
+                    CoreInput::Token { op, token, .. } => {
+                        if let Some(provider) = self.asked.remove(op) {
+                            self.tokens.insert(provider, token.clone());
+                        }
                     }
                     _ => {}
                 }
@@ -605,7 +627,9 @@ impl Driven {
         let refused = &mut self.refused;
         let logged = &mut self.logged;
         let landed = &mut self.landed;
-        let identified = &mut self.identified;
+        let identities = &mut self.identities;
+        let watched = &self.watched;
+        let (asked, tokens) = (&mut self.asked, &self.tokens);
         let ended = &mut self.ended;
         let settles = &mut self.settles;
         let turns = &mut self.turns;
@@ -638,7 +662,17 @@ impl Driven {
                     CoreEffect::Log { provider, .. } => {
                         *logged.entry(provider).or_default() += 1;
                     }
-                    CoreEffect::Identity { .. } => *identified += 1,
+                    CoreEffect::Identity {
+                        provider,
+                        authenticated,
+                    } => identities.push((
+                        provider,
+                        tokens
+                            .get(&provider)
+                            .cloned()
+                            .flatten()
+                            .filter(|_| authenticated),
+                    )),
                     CoreEffect::Landed { at } => {
                         *landed = Some(at);
                         if publishing && let Some(turns) = turns.as_mut() {
@@ -669,6 +703,9 @@ impl Driven {
                     | CoreEffect::Keys { .. }
                     | CoreEffect::Trace { .. }) => {
                         *ended |= matches!(effect, CoreEffect::Ended { .. });
+                        if let CoreEffect::Auth { op, provider, .. } = effect {
+                            asked.insert(op, provider);
+                        }
                         if let Some(heard) = heard.as_mut() {
                             heard.push(effect);
                         }
@@ -719,11 +756,20 @@ impl Driven {
                             _ => {}
                         }
                         if let Some(published) = published.as_mut() {
+                            let recipients = subscribers
+                                .iter()
+                                .filter_map(|subscriber| {
+                                    let (made, name, args) = watched.get(subscriber)?;
+                                    Some(((*made)?, name.clone(), args.clone()))
+                                })
+                                .collect();
                             published.push(Publication {
                                 watch,
                                 subscribers,
+                                recipients,
                                 answer,
                                 bytes,
+                                identity: identities.len(),
                             });
                         }
                     }
