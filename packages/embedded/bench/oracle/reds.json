@@ -2837,8 +2837,8 @@
       }
     ],
     "entropy": 276,
-    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
-    "cause": "device 0 attaches a file and its store reads as corrupt before the upload: the emptying loses the file, so the outbox's blocks:image replay settles refused, and the rejected revision archived from its after-image named the page by its hosted id, which no read by the page's lineage finds (docs/spec/storage/outbox.md, Kept; docs/spec/storage/ids.md, Reached; docs/spec/mutations/revisions.yaml, Scope)"
+    "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+    "cause": "device 0 attaches a file and its store reads as corrupt before the upload: the emptying loses the file, so the outbox's blocks:image replay settles refused, which changes what the page withholds; the slot's ask rides the next push, from a writer of the same root that has admitted no record and carries none, whose crossing read no admission row and filed no root, so the ask went unpaid, no later push came, and the page kept answering withheld over the rejected revision. That writer files under the root whose last writer the caller filed (docs/spec/sync/pages.yaml, Unreturned; docs/spec/mutations/admission.yaml, Bound)"
   },
   {
     "side": "planted",

@@ -584,6 +584,12 @@ export default defineSchema({
   })
     .index("by_slot", ["slot"])
     .index("by_root_and_slot", ["root", "slot"]),
+  /** docs/spec/sync/pages.yaml, Unreturned */
+  heirs: defineTable({
+    writer: v.string(),
+    root: v.string(),
+    identity: v.optional(v.string()),
+  }).index("by_writer", ["writer"]),
   /** docs/spec/mutations/admission.yaml, Retired */
   retired: defineTable({ writer: v.string(), key: v.optional(v.string()) })
     .index("by_writer", ["writer"])

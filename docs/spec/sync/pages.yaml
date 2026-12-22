@@ -295,10 +295,17 @@ Unreturned:
     device's latest run that read such a row read and did not return (`withheld`), absent until one
     did, and a fresh slot the device draws for each subscription of the read (`slot`). Each change
     of it rides the device's next push, which records it as the slot's ask (`asks`, keyed by slot,
-    holding the root of the admission row its writer is filed under, which every rotation of its
-    replica keeps, the caller's token and digest) in the push's own transaction, and pays none where
-    its crossing filed no such row, refused its binding, or found the row retired or admitting no
-    record, whose writer no ancestry files, so that write's
+    holding its writer's root, the caller's token and digest) in the push's own transaction. A
+    writer's root is the one its admission row names, which every rotation of its replica keeps,
+    and for a writer that has admitted no record, the root its push names, where the last writer
+    that root filed was filed under the caller (mutations/admission.yaml, Bound), the push recording
+    the writer as that root's heir, once, so asks a fresh writer stages are paid by its first push,
+    whether or not that push holds a record. Until a record files the writer, a push of it naming
+    another root or identity than its heir's pays none, that record's push included; its retirement,
+    before or after its first record, deletes the rows of its heir's root and of the root its
+    ancestry files, as a filed writer's does; a push pays
+    none where its crossing refused its binding, found its writer retired or ended before admitting
+    a record, or found its root's last writer filed under another identity or none, so that write's
     one rerun answers it; the read takes its slot's ask over its argument where its handler read no
     identity (Caller) or the ask's token is the caller's, and a change never subscribes the read
     again. A push carries the asks the

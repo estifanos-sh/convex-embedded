@@ -3850,6 +3850,49 @@ export class Replay {
           "refused",
           `a push asking a record's answer from a writer another replica sealed before it pushed, its admission row filing no ancestry, paid ${JSON.stringify(sealedAsk?.written ?? null)} asks and left ${held(sealedSlot) === undefined ? "no" : "a"} row, not none and none`,
         );
+      const [heir, heirSlot] = ["12", "34"].map((hex) => hex.repeat(16));
+      const paid = await asking(heir, sealer, undefined, {
+        written: [{ slot: heirSlot, digest: withheld }],
+        released: [],
+      });
+      const heldAsk = held(heirSlot)?.root;
+      const strayRoot = "78".repeat(16);
+      const twice = await asking(heir, other, undefined, {
+        written: [{ slot: strayRoot, digest: withheld }],
+        released: [],
+      });
+      const recorded = await asking(heir, other, 0, {
+        written: [{ slot: strayRoot, digest: withheld }],
+        released: [],
+      });
+      if (twice?.written !== 0 || recorded?.written !== 0 || held(strayRoot) !== undefined)
+        this.#red(
+          "refused",
+          `a fresh writer that paid an ask under one filed root then pushed under another its caller filed, recordless and then with its first record, paid ${JSON.stringify(twice?.written ?? null)} and ${JSON.stringify(recorded?.written ?? null)} asks and left ${held(strayRoot) === undefined ? "no" : "a"} row, not none, none and none`,
+        );
+      await this.#registry.mutation("replicas:retire", { replica: heir });
+      await this.#registry.drain(JOBS);
+      if (paid?.written !== 1 || heldAsk !== sealer || held(heirSlot) !== undefined)
+        this.#red(
+          "refused",
+          `a recordless push from a fresh writer of a filed root paid ${JSON.stringify(paid?.written ?? null)} asks under ${JSON.stringify(heldAsk ?? null)} and left ${held(heirSlot) === undefined ? "no" : "a"} row once that writer retired before its first record and its release drained, not one under its root and none`,
+        );
+      const [asker, askerSlot] = ["56", "9a"].map((hex) => hex.repeat(16));
+      const receipted = await asking(
+        asker,
+        sealer,
+        undefined,
+        { written: [{ slot: askerSlot, digest: withheld }], released: [] },
+        { asked: [{ counter: 0, seed: "0".repeat(32) }] },
+      );
+      const askerAsk = held(askerSlot)?.root;
+      await this.#registry.mutation("replicas:retire", { replica: asker });
+      await this.#registry.drain(JOBS);
+      if (receipted?.written !== 1 || askerAsk !== sealer || held(askerSlot) !== undefined)
+        this.#red(
+          "refused",
+          `a fresh writer of a filed root asking a record's answer on a recordless push paid ${JSON.stringify(receipted?.written ?? null)} asks under ${JSON.stringify(askerAsk ?? null)} and left ${held(askerSlot) === undefined ? "no" : "a"} row once it retired before its first record, not one under its root and none`,
+        );
       const [gone, goneSlot] = ["a", "0"].map((hex) => hex.repeat(32));
       await this.#registry.mutation("replicas:retire", { replica: gone });
       await this.#registry.drain(JOBS);

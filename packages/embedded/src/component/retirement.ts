@@ -48,13 +48,20 @@ export class Retirement {
       .query("ancestry")
       .withIndex("by_hex", (q) => q.eq("hex", writer))
       .first();
-    if (filed !== null)
-      for await (const { _id } of db
-        .query("asks")
-        .withIndex("by_root_and_slot", (q) => q.eq("root", filed.root))) {
-        await db.delete("asks", _id);
-        if (await this.#spent()) return true;
-      }
+    // docs/spec/sync/pages.yaml, Unreturned
+    const heir = await db
+      .query("heirs")
+      .withIndex("by_writer", (q) => q.eq("writer", writer))
+      .unique();
+    for (const root of new Set([filed?.root, heir?.root]))
+      if (root !== undefined)
+        for await (const { _id } of db
+          .query("asks")
+          .withIndex("by_root_and_slot", (q) => q.eq("root", root))) {
+          await db.delete("asks", _id);
+          if (await this.#spent()) return true;
+        }
+    if (heir !== null) await db.delete("heirs", heir._id);
     for await (const { _id } of db
       .query("amends")
       .withIndex("by_writer_and_counter", (q) => q.eq("writer", writer))) {
