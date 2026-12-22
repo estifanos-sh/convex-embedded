@@ -348,6 +348,7 @@ const NAMES = [
   "mirror",
   "twin",
   "jot",
+  "strict",
   "span",
   "twain",
   "press",
@@ -2454,6 +2455,18 @@ const notes = {
     },
     handler: async (ctx, { id, ...values }) => {
       await ctx.db.patch("notes", id, values);
+      return null;
+    },
+  }),
+  /** docs/spec/fields/log.yaml, Prepared: a write of a held body refused unless it grows the
+   * row's body, which a device's stale view of it does not. */
+  strict: replicated.mutation({
+    args: { id: v.id("notes"), body: v.string() },
+    handler: async (ctx, { id, body }) => {
+      const row = await ctx.db.get("notes", id);
+      if (body.length <= String(row?.body ?? "").length)
+        throw new ConvexError("a body that shrank");
+      await ctx.db.patch("notes", id, { body });
       return null;
     },
   }),

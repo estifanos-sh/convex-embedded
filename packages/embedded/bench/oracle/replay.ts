@@ -169,6 +169,7 @@ interface Sent {
     | "mirror"
     | "twin"
     | "jot"
+    | "strict"
     | "span"
     | "twain"
     | "press"
@@ -4184,6 +4185,34 @@ export class Replay {
               () => undefined,
             ),
           ]);
+          // docs/spec/fields/log.yaml, Prepared: a run handed a held argument staler than the one
+          // its crossing prepares, which its handler throws on as handed, goes again prepared
+          // first, never refused for good (principles.Lossless).
+          const { key, id, viewed } = await this.#grown();
+          const viewing = await this.#view(key, "body", new Map(), new Map());
+          await this.#registry.mutation("notes:jot", { id, body: `${viewed}x` });
+          const body = `${viewed}y`;
+          this.#counter += 1;
+          const strict = {
+            ...this.#sent(
+              "strict",
+              { id, body },
+              this.#counter,
+              key,
+              false,
+              [{ ...(await this.#held(viewing, "body", body, this.#counter)), argument: "body" }],
+              undefined,
+              () => undefined,
+            ),
+            asked: true as const,
+          };
+          await this.#push([strict]);
+          const answered = this.#answers.get(strict.counter) ?? "none";
+          if (answered !== "stale")
+            this.#fail(
+              "refused",
+              `strict, handed a body a hosted write outgrew since its device's view, answered ${answered}, where its crossing prepares the body grown and the record goes again prepared first`,
+            );
         });
         return undefined;
       } catch (error) {
@@ -4777,6 +4806,7 @@ export class Replay {
       record.name === "put" ||
       record.name === "twin" ||
       record.name === "jot" ||
+      record.name === "strict" ||
       record.name === "span" ||
       record.name === "tag" ||
       record.name === "label" ||
