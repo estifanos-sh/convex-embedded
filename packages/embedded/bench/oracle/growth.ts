@@ -958,7 +958,7 @@ export class Growth {
     const view = JSON.stringify(
       new Views({ kinds }).read("notes", { _id: "notes:1" }, "props", kind),
     );
-    const cases: [string, (row: Record<string, unknown>) => void][] = [
+    const cases: [string, (row: Record<string, unknown>) => string | undefined | void][] = [
       [
         "a sealed row's edit",
         (row) => {
@@ -1003,6 +1003,39 @@ export class Growth {
         },
       ],
       [
+        "an inherited setter writing through this",
+        (row) => {
+          Object.setPrototypeOf(row, {
+            set s(n: unknown) {
+              Reflect.set(Object(Reflect.get(Object(this), "details")), "n", n);
+            },
+          });
+          row["s"] = 2;
+        },
+      ],
+      [
+        "a symbol setter writing through this",
+        (row) => {
+          const key = Symbol("s");
+          Object.defineProperty(row, key, {
+            set(this: Record<string, unknown>, n: unknown) {
+              Reflect.set(Object(this["details"]), "n", n);
+            },
+          });
+          Reflect.set(row, key, 2);
+        },
+      ],
+      [
+        "a write to a row's heir",
+        (row) => {
+          const heir: Record<string, unknown> = Object.create(row);
+          heir["n"] = 5;
+          return Object.hasOwn(heir, "n") && row["n"] === 1
+            ? undefined
+            : `left the heir's n ${Object.hasOwn(heir, "n") ? "own" : "inherited"} and the row's ${String(row["n"])}`;
+        },
+      ],
+      [
         "a descriptor's value edited",
         (row) => {
           Reflect.set(Object(Object.getOwnPropertyDescriptor(row, "details")?.value), "n", 2);
@@ -1024,11 +1057,12 @@ export class Growth {
     ];
     const failures: string[] = [];
     for (const [name, act] of cases) {
-      const stored = { _id: "notes:1", details: { n: 1 } };
+      const stored = { _id: "notes:1", n: 1, details: { n: 1 } };
       const viewing = new Map([["props", kind]]);
       const row = new Lent(new Views({ kinds }), "notes", stored, viewing, stored).row;
       try {
-        act(row);
+        const said = act(row);
+        if (typeof said === "string") failures.push(`${name} ${said}`);
       } catch (error) {
         failures.push(`${name} threw ${error instanceof Error ? error.message : String(error)}`);
         continue;
