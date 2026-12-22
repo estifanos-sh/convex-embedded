@@ -182,6 +182,8 @@ export class Capture implements HostedWriter {
   >();
   /** {@link Ranked} */
   #placing = false;
+  /** {@link Ranked} */
+  readonly #rooms = new Map<string, ArrayBuffer>();
   /** {@link SupersededLaw} */
   readonly #watched = new Watched();
   /** {@link Patch} */
@@ -1504,11 +1506,14 @@ export class Capture implements HostedWriter {
     )
       return undefined;
     const room = this.installation.room(table, rowId, row);
+    let digest = typeof room === "string" ? this.#rooms.get(room) : undefined;
+    if (typeof room === "string" && digest === undefined)
+      this.#rooms.set(room, (digest = UnitRow.room(room)));
     return new UnitRow({
       table,
       rowId,
       unit: "",
-      ...(typeof room === "string" ? { room } : {}),
+      ...(digest === undefined ? {} : { room: digest }),
     }).unit(
       written.found.find(({ unit }) => unit === "") ?? null,
       written.room,

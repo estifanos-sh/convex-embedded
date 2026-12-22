@@ -409,7 +409,12 @@ export class Room {
     this.#units.set(key, {
       table,
       rowId,
-      ...new UnitRow({ table, rowId, unit, room }).unit(held, was, records, cells),
+      ...new UnitRow({
+        table,
+        rowId,
+        unit,
+        ...(room === undefined ? {} : { room: UnitRow.room(room) }),
+      }).unit(held, was, records, cells),
     });
   }
 

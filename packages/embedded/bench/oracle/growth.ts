@@ -790,7 +790,8 @@ export class Growth {
    * arrival that moved it into its room, kept across a write naming the same room, the next
    * arrival's where a write moves it, and none where a write names another room than its epoch's
    * with no arrival, as a move no frame made (a plain Convex write of its audience field); and a
-   * unit's stored bytes decode to the unit they were written from (runtime/schema.yaml, Versioned). */
+   * unit's stored bytes decode to the unit they were written from (runtime/schema.yaml, Versioned),
+   * and each of the deployment's own writes names a source apart from every earlier one. */
   static moved(
     this: void,
     _found: (red: Red) => void,
@@ -819,18 +820,23 @@ export class Growth {
     const failures: string[] = [];
     try {
       const arrivedA = arrival(3, 7);
-      const inA = new UnitRow({ ...row, room: a }).unit(
+      const inA = new UnitRow({ ...row, room: UnitRow.room(a) }).unit(
         null,
         undefined,
         [into(arrivedA, a)],
         ["space"],
       );
       if (epoch(inA) !== bytes(arrivedA)) failures.push(`arrival into a stated ${epoch(inA)}`);
-      const kept = new UnitRow({ ...row, room: a }).unit(inA.unit, inA.room, [edit], ["order"]);
+      const kept = new UnitRow({ ...row, room: UnitRow.room(a) }).unit(
+        inA.unit,
+        inA.room,
+        [edit],
+        ["order"],
+      );
       if (epoch(kept) !== bytes(arrivedA))
         failures.push(`a write of other fields in a stated ${epoch(kept)}, not a's arrival`);
       const arrivedB = arrival(4, 8);
-      const inB = new UnitRow({ ...row, room: b }).unit(
+      const inB = new UnitRow({ ...row, room: UnitRow.room(b) }).unit(
         kept.unit,
         kept.room,
         [into(arrivedB, b)],
@@ -838,7 +844,7 @@ export class Growth {
       );
       if (epoch(inB) !== bytes(arrivedB))
         failures.push(`a move to b stated ${epoch(inB)}, not b's arrival`);
-      const outOfBand = new UnitRow({ ...row, room: b }).unit(
+      const outOfBand = new UnitRow({ ...row, room: UnitRow.room(b) }).unit(
         kept.unit,
         kept.room,
         [edit],
@@ -854,6 +860,19 @@ export class Growth {
           [{ writer: "01".repeat(16), counter }],
           [cell],
         );
+      const sources = new Set<string>();
+      let own = three;
+      for (const cells of [["a", "b"], ["a"], ["b"], ["a"], ["c"]]) {
+        own = new UnitRow(row).unit(own?.unit ?? null, own?.room, [{}], cells);
+        const at = own.unit.cells.find(({ cell }) => cell === cells[0])?.source;
+        const source =
+          at === undefined
+            ? "none"
+            : [...new Uint8Array(own.unit.sources, 1 + at * 60, 60)].join(",");
+        if (sources.has(source))
+          failures.push(`the deployment's write of ${cells.join(",")} named an earlier source`);
+        sources.add(source);
+      }
       if (three !== undefined) {
         const placed = new Embedded({}, undefined, undefined, undefined, {}).placing([three]);
         const [stored] = Embedded.decode({ [EMBEDDED]: placed.value }).units;

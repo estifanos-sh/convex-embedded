@@ -1451,8 +1451,8 @@ Ranked:
     is (a room author's places count from 1), the committing record's counter as its turn, 0 for
     the deployment's own mutation, which no device record carries, its digest under the domain
     `sync/room-source` over that record's writer and counter, or, for the deployment's own, over
-    the unit and the marks and sources it held before, apart from every room frame's and from each
-    other, the greatest era the unit's sources and the references its render took in name, which
+    the unit and each cell it writes with the source that cell held before, which no later write
+    of the unit holds again, apart from every room frame's and from each other, the greatest era the unit's sources and the references its render took in name, which
     is never above the era at its commit, so no frame written after it ranks below it for its era,
     and one depth above the source it replaced in that era, 1 where it replaced none of it, which a
     namer copies as any source, which convicts no one and which moves no mark

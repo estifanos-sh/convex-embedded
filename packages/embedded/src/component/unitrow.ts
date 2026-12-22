@@ -14,7 +14,9 @@ export const REFERENCE = 60;
 
 /** {@link Ranked} */
 export class UnitRow {
-  constructor(private readonly place: Pick<RoomUnit, "table" | "rowId" | "unit" | "room">) {}
+  constructor(
+    private readonly place: Pick<RoomUnit, "table" | "rowId" | "unit"> & { room?: ArrayBuffer },
+  ) {}
 
   /** {@link Ranked} */
   unit(
@@ -33,7 +35,7 @@ export class UnitRow {
     const named = new Map((held?.cells ?? []).map(({ cell, source }) => [cell, sources[source]]));
     const source =
       last.frame?.reference ??
-      UnitRow.#synthesized({ table, rowId, unit }, last, held, sources, named, cells, records);
+      UnitRow.#synthesized({ table, rowId, unit }, last, sources, named, cells, records);
     const bytes = Writer.encode((out) => source.encode(out), REFERENCE);
     for (const cell of cells) named.set(cell, bytes);
     const kept: Uint8Array[] = [];
@@ -53,7 +55,7 @@ export class UnitRow {
       cellsOut.push({ cell, source: index });
     }
     cellsOut.sort((a, b) => compare(a.cell, b.cell));
-    const rendered = room === undefined ? undefined : UnitRow.room(room);
+    const rendered = room;
     const moved =
       unit === "" &&
       rendered !== undefined &&
@@ -99,7 +101,6 @@ export class UnitRow {
     this: void,
     { table, rowId, unit }: Pick<RoomUnit, "table" | "rowId" | "unit">,
     by: Rendered,
-    held: { marks: ArrayBuffer; sources: ArrayBuffer } | null,
     sources: readonly Uint8Array[],
     named: ReadonlyMap<string, Uint8Array | undefined>,
     cells: readonly string[],
@@ -122,13 +123,11 @@ export class UnitRow {
       digest
         .fixed(Hex.decode(by.writer) ?? new Uint8Array(16))
         .fixed(Writer.encode((out) => out.u64(BigInt(by.counter ?? 0)), 8));
-    else
-      digest
-        .text(table)
-        .text(rowId)
-        .text(unit)
-        .bytes(new Uint8Array(held?.marks ?? new ArrayBuffer(0)))
-        .bytes(new Uint8Array(held?.sources ?? new ArrayBuffer(0)));
+    else {
+      digest.text(table).text(rowId).text(unit);
+      for (const cell of [...cells].sort(compare))
+        digest.text(cell).bytes(named.get(cell) ?? new Uint8Array(0));
+    }
     return new Reference(
       { account: 0, device: 0 },
       Math.min(by.counter ?? 0, 0xffffffff),
