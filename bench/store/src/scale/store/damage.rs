@@ -60,6 +60,8 @@ fn put_effects(
 pub enum Ended {
     Canceled,
     Ran,
+    /// Canceled by the run that scheduled it.
+    Withdrawn,
 }
 
 /// docs/spec/mutations/scheduler.yaml, Cancel, Unreplicated; docs/spec/storage/outbox.md, Replay:
@@ -70,38 +72,42 @@ pub fn scheduled(dir: &Path, n: usize, ended: Ended) -> Result<u64, StorageError
     let label = match ended {
         Ended::Canceled => "canceled",
         Ended::Ran => "ran",
+        Ended::Withdrawn => "withdrawn",
     };
     let (path, store, _) = unanswered(dir, &format!("scale-scheduled-{label}-{n}"), 0)?;
+    let now = crate::fixture::inputs::Inputs::open(&path)?.now.now_ms();
     let job = |at: usize| crate::fixture::minted("_scheduled_functions", at);
     for at in 0..n {
         let effects = RunEffects {
-            schedules: vec![ScheduledJob {
-                job_id: job(at),
-                kind: ScheduledFunctionKind::Mutation,
-                name: "notes:put".to_owned(),
-                args: Value::Object(Object::new()),
-                due_time: 0,
-                state: ScheduledState::Pending,
-                created_time: 1,
-                updated_time: 1,
-                error: None,
-                call: None,
-            }],
+            schedules: vec![ScheduledJob::pending(
+                job(at),
+                (ScheduledFunctionKind::Mutation, "notes:put"),
+                Value::Object(Object::new()),
+                (0, 1),
+            )],
+            cancels: match ended {
+                Ended::Withdrawn => vec![storage::JobCompletion {
+                    job_id: job(at),
+                    now_ms: now,
+                }],
+                Ended::Canceled | Ended::Ran => Vec::new(),
+            },
             ..RunEffects::default()
         };
         put_effects(&store, &format!("scheduling{at}"), at, effects)?;
     }
     for at in 0..n {
         match ended {
+            Ended::Withdrawn => {}
             Ended::Canceled => {
-                store.schedule().cancel(&job(at), 2, false)?;
+                store.schedule().cancel(&job(at), now, false)?;
             }
             Ended::Ran => {
-                let (leased, _) = store.schedule().lease().write(2, false)?;
+                let (leased, _) = store.schedule().lease().write(now, false)?;
                 let leased = leased.ok_or_else(|| {
                     StorageError::Invariant("a scheduled job is not leasable".to_owned())
                 })?;
-                store.schedule().complete(&leased.job_id, 3)?;
+                store.schedule().complete(&leased.job_id, now)?;
             }
         }
     }
@@ -111,7 +117,7 @@ pub fn scheduled(dir: &Path, n: usize, ended: Ended) -> Result<u64, StorageError
     store.migration().prepare(&notes())?;
     carrying(&store)?;
     let state = match ended {
-        Ended::Canceled => ScheduledState::Canceled,
+        Ended::Canceled | Ended::Withdrawn => ScheduledState::Canceled,
         Ended::Ran => ScheduledState::Complete,
     };
     let mut other = 0;
@@ -122,6 +128,76 @@ pub fn scheduled(dir: &Path, n: usize, ended: Ended) -> Result<u64, StorageError
     }
     store.close()?;
     Ok(other)
+}
+
+/// docs/spec/mutations/scheduler.yaml, Retention, Ended: `n` queued mutations each scheduling one
+/// job its device then cancels; a week passes and the jobs expire; each call settles, `applied`
+/// or refused, or waits; the store emptied. The settlements that failed, and the jobs the emptying brought
+/// back.
+pub fn expired(dir: &Path, n: usize, applied: Option<bool>) -> Result<u64, StorageError> {
+    let (path, store, _) = unanswered(dir, &format!("scale-expired-{n}-{applied:?}"), 0)?;
+    let job = |at: usize| crate::fixture::minted("_scheduled_functions", at);
+    let mut seqs = Vec::with_capacity(n);
+    for at in 0..n {
+        let effects = RunEffects {
+            schedules: vec![ScheduledJob::pending(
+                job(at),
+                (ScheduledFunctionKind::Mutation, "notes:put"),
+                Value::Object(Object::new()),
+                (0, 1),
+            )],
+            ..RunEffects::default()
+        };
+        seqs.push(put_effects(&store, &format!("expiring{at}"), at, effects)?);
+    }
+    for at in 0..n {
+        store.schedule().cancel(&job(at), 2, false)?;
+    }
+    store
+        .schedule()
+        .expire(3 + storage::SCHEDULED_JOB_RETENTION_MS)?;
+    let mut failed = 0;
+    for (at, seq) in seqs.into_iter().enumerate() {
+        let Some(applied) = applied else {
+            break;
+        };
+        let outcome = if applied {
+            RemoteSettlementOutcome::Applied {
+                ids: vec![RemoteIdMap {
+                    table: NOTES.to_owned(),
+                    server_document_id: super::convex_id(at),
+                    local_document_id: note(at),
+                }],
+                dropped: Vec::new(),
+                schedules: vec![storage::RemoteScheduleMap {
+                    local_id: job(at),
+                    server_id: crate::fixture::numbered_id(10_002, at),
+                }],
+                projections: Vec::new(),
+                revisions: std::sync::Arc::from(Vec::new()),
+                committed_at: Some(1),
+            }
+        } else {
+            RemoteSettlementOutcome::Rejected {
+                rejection: Rejection::Rejected,
+                schedules: vec![job(at)],
+                targets: Vec::new(),
+                projections: Vec::new(),
+            }
+        };
+        failed += u64::from(settle(&store, &format!("expiring{at}"), seq, outcome).is_err());
+    }
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&notes())?;
+    carrying(&store)?;
+    let mut back = 0;
+    for at in 0..n {
+        back += u64::from(store.schedule().read(&job(at))?.is_some());
+    }
+    store.close()?;
+    Ok(failed + back)
 }
 
 /// docs/spec/sync/pages.yaml, Rejected: `n` rows each inserted, then deleted, by two queued

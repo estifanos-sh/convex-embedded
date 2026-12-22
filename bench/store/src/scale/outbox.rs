@@ -105,12 +105,12 @@ use super::store::{
     Carry, Ended, Unpaid, carry_failing, cleared as probe_cleared, cut as probe_cut,
     cut_held as probe_cut_held, cut_sent as probe_cut_sent, doubled as probe_doubled,
     doubled_full as probe_doubled_full, elsewhere as probe_elsewhere, emptied as probe_emptied,
-    faulted as probe_faulted, filed as probe_filed, foreign as probe_foreign,
-    parked as probe_parked, relocated as probe_relocated, retyping as probe_retyping,
-    revived as probe_revived, rotted as probe_rotted, scheduled as probe_scheduled,
-    stranded as probe_stranded, uncarried as probe_uncarried, unheaded as probe_unheaded,
-    unkept as probe_unkept, unpaid as probe_unpaid, unwritten as probe_unwritten,
-    wiped as probe_wiped,
+    expired as probe_expired, faulted as probe_faulted, filed as probe_filed,
+    foreign as probe_foreign, parked as probe_parked, relocated as probe_relocated,
+    retyping as probe_retyping, revived as probe_revived, rotted as probe_rotted,
+    scheduled as probe_scheduled, stranded as probe_stranded, uncarried as probe_uncarried,
+    unheaded as probe_unheaded, unkept as probe_unkept, unpaid as probe_unpaid,
+    unwritten as probe_unwritten, wiped as probe_wiped,
 };
 
 /// docs/spec/sync/pages.yaml, Rejected
@@ -1550,7 +1550,11 @@ fn scheduled(n: usize) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
     let fail = |error: storage::StorageError| error.to_string();
     let mut pass = true;
-    for (ended, name) in [(Ended::Canceled, "canceled"), (Ended::Ran, "ran")] {
+    for (ended, name) in [
+        (Ended::Canceled, "canceled"),
+        (Ended::Ran, "ran"),
+        (Ended::Withdrawn, "canceled by the run that scheduled them"),
+    ] {
         pass &= super::none(
             "F69",
             &format!("outbox jobs {name} before an emptying, replayed in another state"),
@@ -1558,6 +1562,20 @@ fn scheduled(n: usize) -> Result<bool, String> {
             n as u64,
             probe_scheduled(&dir, n, ended).map_err(fail)?,
             probe_scheduled(&dir, 10 * n, ended).map_err(fail)?,
+        );
+    }
+    for (applied, name) in [
+        (Some(true), "applied"),
+        (Some(false), "refused"),
+        (None, "waiting"),
+    ] {
+        pass &= super::none(
+            "F69",
+            &format!("outbox jobs ended, expired, their calls {name}: settles failed or jobs back"),
+            "jobs",
+            n as u64,
+            probe_expired(&dir, n, applied).map_err(fail)?,
+            probe_expired(&dir, 10 * n, applied).map_err(fail)?,
         );
     }
     Ok(pass)
