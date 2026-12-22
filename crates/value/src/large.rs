@@ -10,6 +10,38 @@ impl Large {
         (bytes > Limits::DOCUMENT_BYTES).then(|| Self::refused(bytes))
     }
 
+    /// docs/spec/runtime/limits/documents.yaml, Bounds
+    #[must_use]
+    pub fn array(len: usize) -> Option<String> {
+        (len > Limits::ARRAY_ITEMS).then(|| Self::long(len))
+    }
+
+    /// docs/spec/runtime/limits/documents.yaml, Bounds
+    #[must_use]
+    pub fn object(count: usize) -> Option<String> {
+        (count > Limits::OBJECT_FIELDS).then(|| Self::wide(count))
+    }
+
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn long(len: usize) -> String {
+        format!(
+            "Array length is too long ({len} > maximum length {})",
+            Limits::ARRAY_ITEMS
+        )
+    }
+
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn wide(count: usize) -> String {
+        format!(
+            "Object has too many fields ({count} > maximum number {})",
+            Limits::OBJECT_FIELDS
+        )
+    }
+
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -21,7 +53,9 @@ impl Large {
         )
     }
 
-    fn format(bytes: usize) -> String {
+    /// docs/spec/runtime/kernel.yaml, Bounded
+    #[must_use]
+    pub fn format(bytes: usize) -> String {
         let mut scaled = f64::from(u32::try_from(bytes).unwrap_or(u32::MAX));
         let mut unit = 0;
         while scaled >= 1024.0 && unit < 3 {

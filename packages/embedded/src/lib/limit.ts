@@ -1,6 +1,8 @@
 import type { TransactionMetrics } from "convex/server";
 
 import { LIMITS } from "./limits";
+import { DocumentSize } from "./size";
+import type { Bounded } from "../../../../docs/spec/runtime/kernel.yaml";
 import type { Convex, Text } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /** {@link Text} */
@@ -107,24 +109,52 @@ export class Limit {
 
   /** {@link Text} */
   static arguments(functionName: string, bytes: number): string {
-    return `Arguments for ${functionName} are too large (actual: ${Limit.#sized(bytes)}, limit: ${Limit.#sized(LIMITS.functionArgumentBytes)})`;
+    return `Arguments for ${Limit.#path(functionName)} are too large (actual: ${DocumentSize.format(bytes)}, limit: ${DocumentSize.format(LIMITS.functionArgumentBytes)})`;
+  }
+
+  /** {@link Text} */
+  static #path(functionName: string): string {
+    return functionName.replace(":", ".js:");
   }
 
   /** {@link Text} */
   static result(functionName: string, bytes: number): string {
-    return `Function ${functionName} return value is too large (actual: ${Limit.#sized(bytes)}, limit: ${Limit.#sized(LIMITS.functionResultBytes)})`;
+    return Limit.returned(functionName, Limit.#large(bytes));
+  }
+
+  /** {@link Bounded} */
+  static returned(functionName: string, crossed: string): string {
+    return `Function ${Limit.#path(functionName)} return value ${crossed}`;
+  }
+
+  /** {@link Bounded} */
+  static crossed(value: unknown): string | undefined {
+    const held = Limit.#held(value, 0);
+    if (held !== undefined) return `invalid: ${held}`;
+    const bytes = DocumentSize.value(value);
+    return bytes > LIMITS.functionResultBytes ? Limit.#large(bytes) : undefined;
+  }
+
+  /** {@link Bounded} */
+  static #held(value: unknown, depth: number): string | undefined {
+    if (typeof value !== "object" || value === null || value instanceof ArrayBuffer)
+      return undefined;
+    if (depth >= LIMITS.valueNesting) return DocumentSize.nested;
+    const entries: unknown[] = Array.isArray(value)
+      ? value
+      : Object.values(value).filter((entry) => entry !== undefined);
+    for (const entry of entries) {
+      const inner = Limit.#held(entry, depth + 1);
+      if (inner !== undefined) return inner;
+    }
+    return Array.isArray(value)
+      ? DocumentSize.items(entries.length)
+      : DocumentSize.fields(entries.length);
   }
 
   /** {@link Text} */
-  static #sized(size: number): string {
-    const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let unit = 0;
-    let scaled = size;
-    while (scaled >= 1024 && unit < units.length - 1) {
-      scaled /= 1024;
-      unit++;
-    }
-    return `${unit === 0 ? scaled : Number(scaled.toFixed(2))} ${units[unit] ?? "B"}`;
+  static #large(bytes: number): string {
+    return `is too large (actual: ${DocumentSize.format(bytes)}, limit: ${DocumentSize.format(LIMITS.functionResultBytes)})`;
   }
 
   /** {@link Text} */

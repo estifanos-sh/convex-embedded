@@ -15,8 +15,7 @@ import { Limit } from "../lib/limit";
 import { hashValue } from "../lib/hash";
 import { Prints } from "../lib/prints";
 import { record } from "../lib/record";
-import { DocumentSize } from "../lib/size";
-import { LIMITS } from "../lib/limits";
+import type { Bounded } from "../../../../docs/spec/runtime/kernel.yaml";
 import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 import { refusal } from "../runtime/context/values";
 import { Embedded, inlineFields } from "../schema/embedded";
@@ -173,13 +172,13 @@ export class Answer {
     minted: readonly Minted[],
     ask: Ask,
   ): Promise<Answered> {
-    const crossed = refusal(value);
-    if (crossed !== undefined) throw crossed;
-    /** {@link Grown} */
-    const own = DocumentSize.value(value);
-    if (own > LIMITS.functionResultBytes) {
+    const refused = refusal(value);
+    if (refused !== undefined) throw refused;
+    /** {@link Grown}, {@link Bounded} */
+    const crossed = Limit.crossed(value);
+    if (crossed !== undefined) {
       const { name } = await this.ctx.meta.getFunctionMetadata();
-      throw inadmissible("limitExceeded", Limit.result(name, own));
+      throw inadmissible("limitExceeded", Limit.returned(name, crossed));
     }
     const rows = ran.filter((row) => returned.has(row));
     const stored = new Map<string, StoredFile | null>();

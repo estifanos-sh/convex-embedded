@@ -80,6 +80,7 @@ import type {
   Rendered,
   Settled,
 } from "../../../../docs/spec/fields/log.yaml";
+import type { Bounded } from "../../../../docs/spec/runtime/kernel.yaml";
 import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
@@ -310,6 +311,12 @@ export class Replays {
       authored,
     );
     const value = handled === undefined ? null : handled;
+    /** {@link Bounded} */
+    const crossed = Limit.crossed(value);
+    if (crossed !== undefined) {
+      const { name } = await ctx.meta.getFunctionMetadata();
+      throw inadmissible("limitExceeded", Limit.returned(name, crossed));
+    }
     // Convex checks a nested call's return value after its subtransaction commits, so a value its
     // validator refuses keeps the call's writes: the rows keep them, and the refusal goes back.
     const refused = this.mutation.refusal(value, run.capture);

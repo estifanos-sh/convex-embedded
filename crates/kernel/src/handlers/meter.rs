@@ -7,7 +7,7 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap, FxHashSet};
 use storage::push::{Call, Checkpoint, File};
 use storage::{ColValue, RunMerged, StorageError};
-use value::{Limits, Minted, Value};
+use value::{Large, Limits, Minted, Value};
 
 /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/files/storage.yaml, Counted
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -189,9 +189,10 @@ fn too_large(name: &str, bytes: usize) -> StorageError {
 #[inline(never)]
 fn arguments_text(name: &str, bytes: usize) -> String {
     format!(
-        "Arguments for {name} are too large (actual: {}, limit: {})",
-        super::sized(bytes),
-        super::sized(Limits::FUNCTION_ARGUMENT_BYTES)
+        "Arguments for {} are too large (actual: {}, limit: {})",
+        super::registry::path(name).concat(),
+        Large::format(bytes),
+        Large::format(Limits::FUNCTION_ARGUMENT_BYTES)
     )
 }
 

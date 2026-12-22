@@ -51,7 +51,7 @@ use storage::{
     EmbeddedStore, JobCompletion, MutationStatus, RowChangeOp, RunEffects, RunFinish, RunPush,
     RunRoom, RunStart, RunWrite, ScheduledFunctionKind, StorageError,
 };
-use value::{Entropy, Hex, Limits, Object, Time, Value, Wall};
+use value::{Entropy, Hex, Large, Limits, Object, Time, Value, Wall};
 
 use crate::calls::CallId;
 use crate::files::Urls;
@@ -790,28 +790,44 @@ fn exceeded(message: &str) -> Fault {
     authored(StorageError::Exceeded(message.to_owned()))
 }
 
-/// docs/spec/runtime/kernel.yaml, Validated
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn sized(size: usize) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut unit = 0;
-    let mut divisor = 1_usize;
-    while unit + 1 < UNITS.len() && size / divisor >= 1024 {
-        divisor <<= 10;
-        unit += 1;
+fn unread() -> Fault {
+    fault(
+        "EMBEDDED_INVARIANT",
+        "the handler returned bytes that are not a value",
+    )
+}
+
+/// docs/spec/runtime/kernel.yaml, Bounded
+fn bounded(name: &str, returned: &[u8]) -> Result<(), Fault> {
+    if let Some(crossed) = Value::crossed(returned).map_err(|_| unread())? {
+        return Err(unbounded(name, &format!("invalid: {crossed}")));
     }
-    if unit == 0 {
-        return format!("{size} B");
+    let size = Value::measure(returned).map_err(|_| unread())?;
+    if size > Limits::FUNCTION_RESULT_BYTES {
+        return Err(unbounded(
+            name,
+            &format!(
+                "is too large (actual: {}, limit: {})",
+                Large::format(size),
+                Large::format(Limits::FUNCTION_RESULT_BYTES)
+            ),
+        ));
     }
-    let hundredths = (size * 100 + divisor / 2) / divisor;
-    let (whole, part) = (hundredths / 100, hundredths % 100);
-    match part {
-        0 => format!("{whole} {}", UNITS[unit]),
-        _ if part % 10 == 0 => format!("{whole}.{} {}", part / 10, UNITS[unit]),
-        _ => format!("{whole}.{part:02} {}", UNITS[unit]),
-    }
+    Ok(())
+}
+
+/// docs/spec/runtime/kernel.yaml, Bounded
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unbounded(name: &str, crossed: &str) -> Fault {
+    exceeded(&format!(
+        "Function {} return value {crossed}",
+        registry::path(name).concat()
+    ))
 }
 
 fn reads_of(state: &mut State, unreached: bool) -> Reads {
@@ -1538,12 +1554,10 @@ impl Handlers {
         allow_pending: bool,
         limited: bool,
     ) -> Result<Option<Value>, Done> {
-        let invariant = || {
-            Done::Failed(fault(
-                "EMBEDDED_INVARIANT",
-                "the handler returned bytes that are not a value",
-            ))
-        };
+        let invariant = || Done::Failed(unread());
+        if limited {
+            bounded(name, bytes).map_err(Done::Failed)?;
+        }
         // docs/spec/mutations/commit/timestamps.yaml, Refused
         if !allow_pending {
             match Value::pending(bytes) {
@@ -1582,13 +1596,6 @@ impl Handlers {
                 return Err(Done::Failed(fault("EMBEDDED_INVALID_ARGUMENT", &refusal)));
             }
             decoded = Some(value);
-        }
-        if limited && bytes.len() > Limits::FUNCTION_RESULT_BYTES {
-            return Err(Done::Failed(exceeded(&format!(
-                "Function {name} return value is too large (actual: {}, limit: {})",
-                sized(bytes.len()),
-                sized(Limits::FUNCTION_RESULT_BYTES),
-            ))));
         }
         Ok(decoded)
     }

@@ -441,35 +441,42 @@ impl Session<'_, '_> {
     }
 
     #[inline(never)]
-    pub(super) fn unnest(&mut self, argument: &Value) -> Result<Value, Fault> {
-        let result = argument.get("result").cloned().unwrap_or(Value::Null);
+    pub(super) fn unnest(&mut self, result: &[u8]) -> Result<(), Fault> {
         let Some(frame) = self.state.frames.pop() else {
-            return Ok(result);
+            return Ok(());
         };
         if let Some(limits) = frame.limits {
             self.state.meter.restore(limits);
         }
         self.state.meter.returned(&frame.name);
         self.leave(frame.stale);
-        if let Some(mark) = frame.mark {
-            let answered = self
-                .state
-                .meter
-                .answered(&frame.name)
-                .map_err(authored)
-                .and_then(|()| self.carried(&frame.name, frame.call.as_ref(), mark.3));
-            if let Err(error) = answered {
-                self.rolled(mark)?;
-                return Err(error);
-            }
-            if self.state.frames.iter().all(|held| held.mark.is_none()) {
-                self.env.store.run().release(mark.0).map_err(authored)?;
+        let bounded = if self.state.meter.limited() {
+            super::bounded(&frame.name, result)
+        } else {
+            Ok(())
+        };
+        match frame.mark {
+            None => bounded?,
+            Some(mark) => {
+                let answered = bounded
+                    .and_then(|()| self.state.meter.answered(&frame.name).map_err(authored))
+                    .and_then(|()| self.carried(&frame.name, frame.call.as_ref(), mark.3));
+                if let Err(error) = answered {
+                    self.rolled(mark)?;
+                    return Err(error);
+                }
+                if self.state.frames.iter().all(|held| held.mark.is_none()) {
+                    self.env.store.run().release(mark.0).map_err(authored)?;
+                }
             }
         }
         // docs/spec/mutations/nested.yaml, Rollback
         if let Some(function) = self.env.registry.get(&frame.name) {
             let declared = self.env.registry.declared(function).map_err(authored)?;
-            self.validated(declared.returns.as_ref(), &result, "return value")?;
+            if declared.returns.is_some() {
+                let result = Value::decode(result).map_err(|_| super::unread())?;
+                self.validated(declared.returns.as_ref(), &result, "return value")?;
+            }
         }
         if frame.paged == Some(true) {
             if self.state.spent() {
@@ -479,7 +486,7 @@ impl Session<'_, '_> {
             }
             self.state.spend();
         }
-        Ok(result)
+        Ok(())
     }
 
     #[inline(never)]

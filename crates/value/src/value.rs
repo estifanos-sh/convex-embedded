@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{Fault, Limits, Minted, Object, Reader, Refusal, Tag, Writer};
+use crate::{Fault, Large, Limits, Minted, Object, Reader, Refusal, Tag, Writer};
 
 /// docs/spec/runtime/value.yaml, Encoded; docs/spec/runtime/value.yaml, Integers; docs/spec/runtime/value.yaml, Records
 #[derive(Clone, Debug, PartialEq)]
@@ -206,6 +206,43 @@ impl Value {
             }
         }
         Ok(false)
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Bounded
+    pub fn crossed(bytes: &[u8]) -> Result<Option<String>, Refusal> {
+        let mut input = Reader::new(bytes);
+        let crossed = Self::crosses(&mut input, 0)?;
+        if crossed.is_none() {
+            input.finish()?;
+        }
+        Ok(crossed)
+    }
+
+    fn crosses(input: &mut Reader<'_>, depth: usize) -> Result<Option<String>, Refusal> {
+        let start = input.at();
+        let tag = input.clone().byte()?;
+        if !matches!(tag, Tag::ARRAY | Tag::OBJECT) {
+            return Self::skip(input).map(|()| None);
+        }
+        if depth >= Limits::VALUE_NESTING {
+            return Err(input.refusal_at(start, "a value nested within the depth limit"));
+        }
+        input.byte()?;
+        let count = input.count()?;
+        for _ in 0..count {
+            if tag == Tag::OBJECT {
+                input.slice()?;
+            }
+            let crossed = Self::crosses(input, depth + 1)?;
+            if crossed.is_some() {
+                return Ok(crossed);
+            }
+        }
+        Ok(if tag == Tag::ARRAY {
+            Large::array(count)
+        } else {
+            Large::object(count)
+        })
     }
 
     /// docs/spec/runtime/value.yaml, Unbuilt

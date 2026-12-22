@@ -1,6 +1,10 @@
 import { commitTsPlaceholder } from "./commit";
 import { LIMITS } from "./limits";
-import type { Document, Measured } from "../../../../docs/spec/runtime/limits/documents.yaml";
+import type {
+  Bounds,
+  Document,
+  Measured,
+} from "../../../../docs/spec/runtime/limits/documents.yaml";
 import type { Text } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /** {@link Measured} */
@@ -94,15 +98,33 @@ export class DocumentSize {
     return `Value is too large (${DocumentSize.format(bytes)} > maximum size ${DocumentSize.format(LIMITS.documentBytes)})`;
   }
 
+  /** {@link Bounds} */
+  static readonly nested = `Value is too nested (nested ${LIMITS.valueNesting + 1} levels deep > maximum nesting ${LIMITS.valueNesting})`;
+
+  /** {@link Bounds} */
+  static items(length: number): string | undefined {
+    if (length <= LIMITS.arrayItems) return undefined;
+    return `Array length is too long (${length} > maximum length ${LIMITS.arrayItems})`;
+  }
+
+  /** {@link Bounds} */
+  static fields(count: number): string | undefined {
+    if (count <= LIMITS.objectFields) return undefined;
+    return `Object has too many fields (${count} > maximum number ${LIMITS.objectFields})`;
+  }
+
   /** {@link Text} */
-  private static format(bytes: number): string {
+  static format(bytes: number): string {
     let size = bytes;
     let unit = 0;
     while (size >= 1024 && unit < UNITS.length - 1) {
       size /= 1024;
       unit += 1;
     }
-    return `${size.toFixed(Number.isInteger(size) ? 0 : 2)} ${UNITS[unit]}`;
+    if (Number.isInteger(size)) return `${size} ${UNITS[unit]}`;
+    const near = Math.round(size * 100);
+    const even = near - size * 100 === 0.5 && near % 2 === 1 ? near - 1 : near;
+    return `${(even / 100).toFixed(2)} ${UNITS[unit]}`;
   }
 
   /** {@link Measured} */

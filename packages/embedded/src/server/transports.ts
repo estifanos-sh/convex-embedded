@@ -32,6 +32,7 @@ import { Runs } from "./runs";
 import { Transport } from "./transport";
 import type { Nested, Transport as TransportLaw } from "../../../../docs/spec/sync/pages.yaml";
 import type { Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
+import type { Bounded } from "../../../../docs/spec/runtime/kernel.yaml";
 import type { Arguments } from "../../../../docs/spec/queries/watches.yaml";
 import type {
   Transport as ReplayTransport,
@@ -256,10 +257,11 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
         let part: Chunk;
         try {
           const value = ran.value === undefined ? null : ran.value;
+          /** {@link Bounded} */
+          const crossed = Limit.crossed(value);
+          if (crossed !== undefined)
+            throw inadmissible("limitExceeded", Limit.returned(name, crossed));
           const json = Value.json(value);
-          const size = DocumentSize.value(value);
-          if (size > LIMITS.functionResultBytes)
-            throw inadmissible("limitExceeded", Limit.result(name, size));
           const { returns } = run.declared;
           if (returns !== undefined) validateJson(value, returns, "return value", ran.capture);
           const rows = transport === undefined ? [] : ran.capture.read(value);

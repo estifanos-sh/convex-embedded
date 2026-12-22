@@ -1,6 +1,6 @@
 //! docs/spec/runtime/limits/fields.yaml, Fits
 
-use value::{Large, Limits, Value};
+use value::{Large, Value};
 
 use crate::error::Error;
 use crate::schema::Kind;
@@ -52,9 +52,7 @@ impl Fits {
             };
             match value {
                 Value::Array(items) => {
-                    if items.len() > Limits::ARRAY_ITEMS {
-                        return Err(Self::long(items.len()));
-                    }
+                    Self::held(Large::array(items.len()))?;
                     let item = kind.and_then(Kind::item);
                     let tree = matches!(kind, Some(Kind::Tree(_)));
                     for value in items {
@@ -64,9 +62,7 @@ impl Fits {
                                 rendered += ID;
                                 fields += 1;
                             }
-                            if fields > Limits::OBJECT_FIELDS {
-                                return Err(Self::fields(fields));
-                            }
+                            Self::held(Large::object(fields))?;
                         }
                     }
                     stack.push(Visit::Items {
@@ -77,9 +73,7 @@ impl Fits {
                     });
                 }
                 Value::Object(object) => {
-                    if object.len() > Limits::OBJECT_FIELDS {
-                        return Err(Self::fields(object.len()));
-                    }
+                    Self::held(Large::object(object.len()))?;
                     for (key, field) in object {
                         if node && key == "parent" && matches!(field, Value::Float64(_)) {
                             rendered += PARENT;
@@ -91,37 +85,14 @@ impl Fits {
                 _ => {}
             }
         }
-        Self::sized(written.size() + rendered)
+        Self::held(Large::refusal(written.size() + rendered))
     }
 
     pub fn text(text: &str) -> Result<(), Error> {
-        Self::sized(2 + text.len())
+        Self::held(Large::refusal(2 + text.len()))
     }
 
-    fn sized(bytes: usize) -> Result<(), Error> {
-        match Large::refusal(bytes) {
-            Some(refusal) => Err(Error::limit(refusal)),
-            None => Ok(()),
-        }
-    }
-
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    fn long(len: usize) -> Error {
-        Error::limit(format!(
-            "Array length is too long ({len} > maximum length {})",
-            Limits::ARRAY_ITEMS
-        ))
-    }
-
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    fn fields(count: usize) -> Error {
-        Error::limit(format!(
-            "Object has too many fields ({count} > maximum number {})",
-            Limits::OBJECT_FIELDS
-        ))
+    fn held(refusal: Option<String>) -> Result<(), Error> {
+        refusal.map_or(Ok(()), |refusal| Err(Error::limit(refusal)))
     }
 }

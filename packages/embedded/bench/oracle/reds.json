@@ -6563,13 +6563,6 @@
     "cause": "a reopen whose own open empties a store rot left unreadable stands on no generation and installs the pack again (crates/kernel/src/instance.rs, reopen; docs/spec/storage/end.md, Reopen): with the reopen taking the store as unemptied, it installs none and every watch of the device waits on it"
   },
   {
-    "side": "compat",
-    "harness": "runtime gate",
-    "gate": "runtime:returnsLongArray",
-    "owner": "handler-hole (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-    "cause": "the value encoder (crates/runtime/src/walk.rs, array) bounds an array's length only where it has a hole, so the engine returns a full array past Convex's 8192 elements, which Convex refuses as `Array length is too long`"
-  },
-  {
     "side": "planted",
     "class": "landed | device # reaching the deployment lists a level of page # out of its order",
     "steps": [

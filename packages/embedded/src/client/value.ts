@@ -354,19 +354,13 @@ export class Value {
   }
 
   /** {@link Checked} */
-  private static crowded(count: number): never {
-    throw new EmbeddedInadmissibleError("limitExceeded", {
-      message: `Object has too many fields (${count} > maximum number ${LIMITS.objectFields})`,
-      convex: true,
-    });
+  private static exceeded(message: string): never {
+    throw new EmbeddedInadmissibleError("limitExceeded", { message, convex: true });
   }
 
   /** {@link Checked} */
   private static tooNested(path: string): never {
-    throw new EmbeddedInadmissibleError("limitExceeded", {
-      message: `${path}: Value is too nested (nested ${LIMITS.valueNesting + 1} levels deep > maximum nesting ${LIMITS.valueNesting})`,
-      convex: true,
-    });
+    Value.exceeded(`${path}: ${DocumentSize.nested}`);
   }
 
   /** {@link Checked} */
@@ -478,12 +472,8 @@ export class Value {
     const shared = frozen && !view && Value.listed(value);
     if (Array.isArray(value)) {
       const { length } = value;
-      if (this.#fitted === 0 && length > LIMITS.arrayItems) {
-        throw new EmbeddedInadmissibleError("limitExceeded", {
-          message: `${this.#path()}: Array length is too long (${length} > maximum length ${LIMITS.arrayItems})`,
-          convex: true,
-        });
-      }
+      const long = this.#fitted === 0 ? DocumentSize.items(length) : undefined;
+      if (long !== undefined) Value.exceeded(`${this.#path()}: ${long}`);
       let out: unknown[] | undefined = copy && !shared ? Array.from({ length }) : undefined;
       for (let index = 0; index < length; index += 1) {
         // docs/spec/runtime/client.yaml, Copied
@@ -506,7 +496,8 @@ export class Value {
     const entries = Object.entries(fields);
     if (this.#fitted === 0 && entries.length > LIMITS.objectFields) {
       const count = entries.filter(([, entry]) => entry !== undefined).length;
-      if (count > LIMITS.objectFields) Value.crowded(count);
+      const crowded = DocumentSize.fields(count);
+      if (crowded !== undefined) Value.exceeded(crowded);
     }
     const absent = entries.some(([, entry]) => entry === undefined);
     // docs/spec/runtime/client.yaml, Copied

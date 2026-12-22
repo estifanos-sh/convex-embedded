@@ -2,7 +2,6 @@
 import type { Value } from "convex/values";
 
 import { EmbeddedInadmissibleError } from "../lib/error";
-import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { type Kind, fieldKind, itemKind } from "./schema";
 import { type Fields, valueEntries, valueObject } from "./values";
@@ -25,8 +24,7 @@ export function checkFits(kind: Kind, written: Value): void {
     if (top === undefined) break;
     const [value, at, node] = top;
     if (Array.isArray(value)) {
-      if (value.length > LIMITS.arrayItems)
-        refuse(`Array length is too long (${value.length} > maximum length ${LIMITS.arrayItems})`);
+      fit(DocumentSize.items(value.length));
       const item = at === undefined ? undefined : itemKind(at);
       const tree = at?.kind === "tree";
       for (const held of value) {
@@ -37,7 +35,7 @@ export function checkFits(kind: Kind, written: Value): void {
             rendered += ID;
             count++;
           }
-          if (count > LIMITS.objectFields) fieldsRefused(count);
+          fit(DocumentSize.fields(count));
         }
         stack.push([held, item, tree]);
       }
@@ -45,27 +43,22 @@ export function checkFits(kind: Kind, written: Value): void {
       const fields = valueObject(value);
       if (fields !== undefined) {
         const entries = valueEntries(fields);
-        if (entries.length > LIMITS.objectFields) fieldsRefused(entries.length);
+        fit(DocumentSize.fields(entries.length));
         for (const [key, field] of entries)
           if (node && key === "parent" && typeof field === "number") rendered += PARENT;
           else stack.push([field, at === undefined ? undefined : fieldKind(at, key), false]);
       }
     }
   }
-  checkSized(DocumentSize.value(written) + rendered);
+  fit(DocumentSize.refusal(DocumentSize.value(written) + rendered));
 }
 
 export function checkText(text: string): void {
-  checkSized(DocumentSize.value(text));
+  fit(DocumentSize.refusal(DocumentSize.value(text)));
 }
 
-function checkSized(bytes: number): void {
-  const refusal = DocumentSize.refusal(bytes);
+function fit(refusal: string | undefined): void {
   if (refusal !== undefined) refuse(refusal);
-}
-
-function fieldsRefused(count: number): never {
-  return refuse(`Object has too many fields (${count} > maximum number ${LIMITS.objectFields})`);
 }
 
 function presentFields(fields: Fields): number {

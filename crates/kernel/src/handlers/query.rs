@@ -1735,13 +1735,7 @@ impl Session<'_, '_> {
         };
         let settled = matches!(state, "success" | "failed" | "canceled");
         let failed = (state == "failed").then(|| job.error.as_deref().unwrap_or_default());
-        let (module, export) = job.name.split_once(':').unwrap_or((&job.name, "default"));
-        let file = module.rsplit('/').next().unwrap_or(module);
-        let suffix = if file.rfind('.').is_some_and(|at| at > 0) {
-            ""
-        } else {
-            ".js"
-        };
+        let path = super::registry::path(&job.name);
         let write = |out: &mut Writer| {
             out.byte(Tag::OBJECT);
             out.count(6 + usize::from(settled));
@@ -1759,8 +1753,8 @@ impl Session<'_, '_> {
             }
             out.str("name");
             out.byte(Tag::STRING);
-            out.count(module.len() + suffix.len() + 1 + export.len());
-            for part in [module, suffix, ":", export] {
+            out.count(path.iter().map(|part| part.len()).sum());
+            for part in path {
                 out.raw(part.as_bytes());
             }
             out.str("scheduledTime");

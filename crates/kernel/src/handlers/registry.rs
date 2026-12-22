@@ -347,6 +347,18 @@ pub(crate) fn component(reference: &str) -> Option<String> {
     Some(format!("{COMPONENT}{module}:{function}"))
 }
 
+/// docs/spec/runtime/dispatch.yaml, Systems
+pub(crate) fn path(name: &str) -> [&str; 4] {
+    let (module, export) = name.split_once(':').unwrap_or((name, "default"));
+    let file = module.rsplit('/').next().unwrap_or(module);
+    let suffix = if file.rfind('.').is_some_and(|at| at > 0) {
+        ""
+    } else {
+        ".js"
+    };
+    [module, suffix, ":", export]
+}
+
 /// docs/spec/runtime/dispatch.yaml, Registered
 pub(crate) fn canonical(name: &str) -> &str {
     name.trim_suffix(":default")

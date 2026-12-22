@@ -488,6 +488,11 @@ impl<'a, 'e> Session<'a, 'e> {
                     .page(argument)
                     .map(|(answer, handed)| Reply::Encoded(answer, handed.map(|h| (h, "page"))));
             }
+            op::UNNEST => {
+                return self
+                    .unnest(document)
+                    .map(|()| Reply::Encoded(document.to_vec(), None));
+            }
             _ => {}
         }
         Ok(Reply::Value(match op {
@@ -512,7 +517,6 @@ impl<'a, 'e> Session<'a, 'e> {
             op::FILE_DELETE => self.file_delete(argument)?,
             op::UPLOAD_URL => self.upload_url(),
             op::NEST => self.nest(argument)?,
-            op::UNNEST => self.unnest(argument)?,
             op::REWIND => self.rewind()?,
             op::LOG => {
                 self.state.logs += 1;
@@ -632,9 +636,11 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// docs/spec/runtime/dispatch.yaml, Port
     fn argument<'b>(op: u32, args: &'b [u8], names: &mut value::Names) -> (Value, &'b [u8]) {
-        if !matches!(op, op::INSERT | op::PATCH | op::REPLACE) {
-            return (Value::decode_with(args, names).unwrap_or(Value::Null), &[]);
-        }
+        let held = match op {
+            op::INSERT | op::PATCH | op::REPLACE => "value",
+            op::UNNEST => "result",
+            _ => return (Value::decode_with(args, names).unwrap_or(Value::Null), &[]),
+        };
         let mut input = Reader::new(args);
         let mut argument = Object::new();
         let mut document: &[u8] = &[];
@@ -644,7 +650,7 @@ impl<'a, 'e> Session<'a, 'e> {
             }
             for _ in 0..input.count()? {
                 let name = input.text()?;
-                if name == "value" {
+                if name == held {
                     document = Value::span(&mut input)?;
                 } else {
                     argument.insert(name, Value::read(&mut input)?);
