@@ -1459,8 +1459,6 @@ pub(super) struct Rooms {
     /// The spaces each device seated itself, rooting their keyring, whose log it has not read
     /// since in reach of the deployment (docs/spec/sync/keys.yaml, Borne).
     unordered: Vec<(usize, Value)>,
-    /// The answers [`Act::Withhold`] held back from each device, which its next close loses.
-    withheld: [Vec<CoreInput<'static>>; DEVICES],
     /// The shared space Alice's sample pages are in (`samples:workspace`).
     plain: Value,
     /// Whether each device's store has a backup a rewind restores.
@@ -1669,7 +1667,6 @@ impl Rooms {
             episodes: Default::default(),
             unordered: Vec::new(),
             seating: Vec::new(),
-            withheld: Default::default(),
             plain,
             backed: [false; DEVICES],
             locks,
@@ -1796,12 +1793,7 @@ impl Rooms {
 
     /// Every device's turn until none asks anything ([`World::settle`]): a store in reach of
     /// the deployment accepts its provider's identity (docs/spec/runtime/kernel.yaml, Admitted).
-    /// Each device takes what [`Act::Withhold`] held back first, as one socket's frames never pass
-    /// one another.
     fn settle(&mut self) -> Result<(), String> {
-        for at in 0..DEVICES {
-            self.late(at)?;
-        }
         self.world.settle()?;
         for at in 0..DEVICES {
             if self.reached(at) {
@@ -3299,9 +3291,6 @@ impl Rooms {
             },
         }])?;
         self.world.peers.push(carol);
-        for at in 0..DEVICES {
-            self.late(at)?;
-        }
         let settled = self.world.settle();
         let answer = self
             .world
@@ -3874,9 +3863,9 @@ impl Rooms {
         if let Some((at, event)) = met {
             self.met(at, event);
             if event != "withheld"
-                && let Some(lost) = self.withheld.get_mut(at)
+                && let Some(peer) = self.world.peers.get_mut(at)
             {
-                lost.clear();
+                peer.withheld.clear();
             }
         }
         if let Act::Retype { block, .. }
@@ -4976,9 +4965,9 @@ impl Rooms {
                 self.world.late = Some((at, kind, Vec::new()));
                 let served = self.serve(at);
                 if let Some((_, _, kept)) = self.world.late.take()
-                    && let Some(withheld) = self.withheld.get_mut(at)
+                    && let Some(peer) = self.world.peers.get_mut(at)
                 {
-                    withheld.extend(kept);
+                    peer.withheld.extend(kept);
                 }
                 served?;
             }
@@ -5208,7 +5197,9 @@ impl Rooms {
             }
             Act::Refuse { at, refused } => self.refuse(at, refused)?,
             Act::Gather => {
-                self.withheld = Default::default();
+                for peer in &mut self.world.peers {
+                    peer.withheld.clear();
+                }
                 for at in 0..DEVICES {
                     self.world.foreground(at)?;
                     if !self.online(at) {
@@ -5228,7 +5219,7 @@ impl Rooms {
                 self.world.peers.get_mut(at).ok_or("no such device")?.lapse = super::Lapse::Due;
             }
             Act::Moved { at } => {
-                self.late(at)?;
+                self.world.late(at)?;
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                 if peer.online && peer.socket.is_some() {
                     self.world.socket.seat(peer.session);
@@ -5472,7 +5463,6 @@ impl Rooms {
                 for at in 0..DEVICES {
                     self.world.foreground(at)?;
                     self.start(at)?;
-                    self.late(at)?;
                     let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                     for (op, name, count) in peer.unanswered.take().unwrap_or_default() {
                         let slotted = peer.slotted(op, &name, count);
@@ -6203,10 +6193,8 @@ impl Rooms {
         })
     }
 
-    /// Device `at`'s host turn ([`Act::Serve`]), the answers [`Act::Withhold`] held back from it
-    /// taken first.
+    /// Device `at`'s host turn ([`Act::Serve`]).
     fn serve(&mut self, at: usize) -> Result<(), String> {
-        self.late(at)?;
         let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
         let inbox = std::mem::take(&mut peer.inbox);
         let served = self.world.serve(at);
@@ -6215,19 +6203,6 @@ impl Rooms {
             peer.inbox.extend(arrived);
         }
         served.map(drop)
-    }
-
-    /// The answers [`Act::Withhold`] held back from device `at`, which no close lost, taken.
-    fn late(&mut self, at: usize) -> Result<(), String> {
-        let late = self
-            .withheld
-            .get_mut(at)
-            .map_or_else(Vec::new, std::mem::take);
-        if late.is_empty() {
-            return Ok(());
-        }
-        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
-        peer.driven.drive(late)
     }
 
     /// The invites, joins and leaves device `at`'s screens offer now: an invite to its own space

@@ -200,6 +200,9 @@ struct Peer {
     /// The uploads the host holds in flight, each `(op, upload)`, while it holds any: a POST a
     /// slow network keeps until [`World::hold_uploads`] lets it land.
     posting: Option<Vec<(u32, binding::Upload)>>,
+    /// The deployment's answers the oracle's `withhold` or `late` held back, which the device's
+    /// next close loses and its next turn takes before any frame sent after them.
+    withheld: Vec<CoreInput<'static>>,
     inbox: Vec<CoreInput<'static>>,
 }
 
@@ -242,6 +245,7 @@ impl Peer {
             seats: Vec::new(),
             vault: None,
             posting: None,
+            withheld: Vec::new(),
             inbox: Vec::new(),
         }
     }
@@ -591,12 +595,25 @@ impl World {
         }
     }
 
-    /// Device `at`'s socket and host effects answered once: whether it asked for anything.
+    /// The answers device `at` held back ([`Peer::withheld`]), taken: one socket's frames never
+    /// pass one another.
+    fn late(&mut self, at: usize) -> Result<(), String> {
+        let peer = self.peers.get_mut(at).ok_or("no such device")?;
+        let late = std::mem::take(&mut peer.withheld);
+        if late.is_empty() {
+            return Ok(());
+        }
+        peer.driven.drive(late)
+    }
+
+    /// Device `at`'s socket and host effects answered once, what it held back taken first:
+    /// whether it asked for anything.
     #[expect(
         clippy::too_many_lines,
         reason = "one host: the socket, the slots, the token, the endpoint and the links"
     )]
     fn serve(&mut self, at: usize) -> Result<bool, String> {
+        self.late(at)?;
         let mut far: Vec<(usize, CoreInput<'static>)> = Vec::new();
         let keys: Vec<(Option<[u8; 32]>, bool)> = self
             .peers
