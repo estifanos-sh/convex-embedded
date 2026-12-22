@@ -6556,15 +6556,6 @@
     "cause": "plant: a refused record settles every row it wrote (crates/storage/src/store/remote/settle.rs, remote_push_reject; docs/spec/mutations/revisions.yaml, Archive): settling only its first row, or only the rest, Bob's offline split of a block Alice removed keeps the rejected revision of one half alone, its insert or its patch of the source"
   },
   {
-    "side": "scale",
-    "harness": "core followed",
-    "item": "followed",
-    "gate": "settled: the follow rows a settle names",
-    "growth": 10.5,
-    "owner": "protocol (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85)",
-    "cause": "a settled row's leaving ends its page's follow query and the core re-asks every sibling in a new one (crates/remote/src/driver/held.rs, close), so a page of n rows written in one turn names n(n-1)/2 rows over its n settles: 14, 49, 149 rows a settle at 30, 100, 300 rows, 10.31x; a leaving row changes its own read alone (docs/spec/sync/driver.yaml, Follow; docs/spec/principles.yaml, Cost)"
-  },
-  {
     "side": "planted",
     "class": "written | device # pages:create: EMBEDDED_UNHELD this device holds no verified keyring of audience spaces.#",
     "steps": [

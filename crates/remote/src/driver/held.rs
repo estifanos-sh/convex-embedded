@@ -1394,25 +1394,12 @@ impl Watch {
         }
         if let Some(open) = self.open.remove(want) {
             let query = open.subscriber.query();
-            let followed = matches!(want, Want::Chunks(..));
+            // docs/spec/sync/driver.yaml, Follow
             let last = self.queries.get_mut(&query).is_none_or(|wants| {
                 wants.remove(want);
                 wants.is_empty()
             });
-            // docs/spec/sync/driver.yaml, Follow
-            if followed && !last {
-                for rest in self.queries.get(&query).into_iter().flatten() {
-                    self.open.remove(rest);
-                }
-                let leaving = match want {
-                    Want::Chunks(name, ..) => self.rows.get(name),
-                    Want::Status(..) | Want::Markers(..) => None,
-                };
-                let rows = self.asks.get(&query).into_iter().flatten();
-                let siblings = rows.filter(|row| Some(*row) != leaving).cloned();
-                self.reasked.extend(siblings);
-            }
-            if last || followed {
+            if last {
                 self.queries.remove(&query);
                 self.asks.remove(&query);
                 self.back.remove(&query);

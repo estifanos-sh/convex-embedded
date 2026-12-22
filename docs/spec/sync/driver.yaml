@@ -302,9 +302,11 @@ Follow:
     of each of the row's collaborative fields, until its answer, a refusal or the row leaving, the
     rows asked in one turn that one held page discloses going as one query that names each with its
     fields and is answered row by row in that order, so the device holds a follow a page, never a
-    row (a row no page discloses goes alone), and a row asking again or leaving ends that query, its
-    other rows asking again without it, which costs a change what Convex's own rerun of the page's
-    query costs, since a subscription's arguments never change (principles.Convex); the deployment
+    row (a row no page discloses goes alone), and a row asking again, leaving or letting its query go
+    gives up only its own place in that query, whose answers for it are then stale, while its
+    other rows keep the query, which ends with the last of its rows to give its place up: so a row's
+    change costs that row alone (principles.Cost), and a query's rerun at most the rows it named,
+    since a subscription's arguments never change (principles.Convex); the deployment
     answers a row past the first, in the one call the run makes into the component, only while the
     room its run has left holds one more as costly as the costliest row of the query's last answer
     the device names with it, or of the rows before it, a row's answer costing at least its own
@@ -355,6 +357,7 @@ Follow:
       fields/disclosure.Capability,
       fields/feeds.Renewed,
       Ends,
+      principles.Cost,
       principles.Explicit,
       principles.OnePath,
     ]
