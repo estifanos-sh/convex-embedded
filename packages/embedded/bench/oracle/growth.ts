@@ -1077,6 +1077,42 @@ export class Growth {
         const props = JSON.stringify(row["props"]);
         if (props !== view) failures.push(`${name} left the viewed field ${props}, not ${view}`);
       }
+    const reads: [string, (row: GenericDocument) => void, readonly string[]][] = [
+      ["an assignment", (row) => Reflect.set(row, "body", "new"), []],
+      ["its keys", (row) => Object.keys(row), []],
+      ["a descriptor", (row) => Object.getOwnPropertyDescriptor(row, "body"), []],
+      ["a seal", (row) => Object.seal(row), []],
+      ["a read", (row) => Reflect.get(row, "body"), ["body"]],
+      ["a spread", (row) => ({ ...row }), ["body", "details"]],
+    ];
+    for (const [name, act, expected] of reads) {
+      const noted: string[] = [];
+      const stored = { _id: "notes:1", n: 1, body: "old", details: { n: 1 } };
+      const row = new Lent(undefined, "notes", stored, new Map(), stored, {
+        tops: new Set(["body", "details"]),
+        note: (field) => noted.push(field),
+      }).row;
+      act(row);
+      const read = [...new Set(noted)].sort().join(", ");
+      if (read !== expected.join(", "))
+        failures.push(
+          `a query row's ${name} noted ${read === "" ? "nothing" : read}, not ${expected.join(", ") || "nothing"}`,
+        );
+    }
+    const handing: [string, (row: GenericDocument) => void, boolean][] = [
+      ["an assigned", (row) => Reflect.set(row, "body", "new"), false],
+      ["a sealed", (row) => Object.seal(row), true],
+    ];
+    for (const [name, act, handed] of handing) {
+      const stored = { _id: "notes:1", body: "old" };
+      const lent = new Lent(undefined, "notes", stored, new Map(), stored, {
+        tops: new Set(["body"]),
+        note: () => undefined,
+      });
+      act(lent.row);
+      if (lent.handed("body") !== handed)
+        failures.push(`${name} query row's field ${handed ? "is no longer" : "is still"} handed`);
+    }
     const blind = new Watched();
     const written = blind.row(
       "notes",
