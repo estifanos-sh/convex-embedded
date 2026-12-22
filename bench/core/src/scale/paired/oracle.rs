@@ -1591,6 +1591,9 @@ pub(super) struct Rooms {
     /// signed-out partition, they run as no account and keep a `rejected` revision
     /// (docs/spec/runtime/kernel.yaml, Gated; **called**).
     unnamed: [Vec<String>; DEVICES],
+    /// The calls of each device's retired tab, by device and call, which wait for a provider
+    /// naming their account (docs/spec/runtime/kernel.yaml, Gated).
+    retired: BTreeSet<(usize, u32)>,
     searches: Searches,
     /// The files the devices attached (**filed**).
     attached: Vec<Attached>,
@@ -1719,6 +1722,7 @@ impl Rooms {
             bound: BTreeMap::new(),
             setup,
             unnamed: Default::default(),
+            retired: BTreeSet::new(),
             searches: Searches::default(),
             attached: Vec::new(),
             removed: Default::default(),
@@ -4480,6 +4484,7 @@ impl Rooms {
                             .user,
                     )
                 } else {
+                    self.retired.insert((at, inserted));
                     Excuse::Either(vec![(ACCOUNT, "docs/spec/runtime/kernel.yaml, Gated")])
                 };
                 for pending in self
@@ -4928,6 +4933,16 @@ impl Rooms {
                         ),
                     };
                     excuse.widen(codes, rule);
+                }
+                // A retired tab's call still waiting is its account's, which the signout of the
+                // provider naming it ends (docs/spec/runtime/kernel.yaml, Gated).
+                let peer = self.world.peers.get(at).ok_or("no such device")?;
+                if !unread && self.world.renewed(&peer.token) == super::token(peer.user) {
+                    for pending in self.pending.iter_mut().filter(|pending| {
+                        pending.0 == at && self.retired.contains(&(at, pending.1))
+                    }) {
+                        pending.3 = Excuse::Ended;
+                    }
                 }
                 let mut held = String::new();
                 for source in [false, true] {
