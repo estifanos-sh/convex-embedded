@@ -184,6 +184,76 @@ impl Blocked {
 }
 
 /// docs/spec/runtime/kernel.yaml, Gated
+#[derive(Default)]
+struct Readied {
+    by_arrival: BTreeMap<Arrival, Ready>,
+    places: BTreeMap<CallId, Arrival>,
+    by_provider: BTreeSet<(u32, Arrival)>,
+}
+
+impl Readied {
+    fn push(&mut self, ready: Ready) {
+        if let Some(provider) = crate::provider_of(&ready.request.stand) {
+            self.by_provider.insert((provider, ready.arrival));
+        }
+        self.places.insert(ready.call, ready.arrival);
+        self.by_arrival.insert(ready.arrival, ready);
+    }
+
+    fn remove(&mut self, call: CallId) -> Option<Ready> {
+        let arrival = self.places.remove(&call)?;
+        let ready = self.by_arrival.remove(&arrival)?;
+        if let Some(provider) = crate::provider_of(&ready.request.stand) {
+            self.by_provider.remove(&(provider, arrival));
+        }
+        Some(ready)
+    }
+
+    fn withdraw(&mut self, call: CallId) {
+        if self
+            .places
+            .get(&call)
+            .and_then(|arrival| self.by_arrival.get(arrival))
+            .is_some_and(|ready| ready.request.kind != CallKind::Mutation)
+        {
+            self.remove(call);
+        }
+    }
+
+    fn take(&mut self, provider: u32) -> Vec<Ready> {
+        let arrivals: Vec<Arrival> = self
+            .by_provider
+            .range((provider, (Origin::Relaunched, 0))..)
+            .take_while(|(of, _)| *of == provider)
+            .map(|(_, arrival)| *arrival)
+            .collect();
+        let mut taken = Vec::with_capacity(arrivals.len());
+        for arrival in arrivals {
+            self.by_provider.remove(&(provider, arrival));
+            if let Some(ready) = self.by_arrival.remove(&arrival) {
+                self.places.remove(&ready.call);
+                taken.push(ready);
+            }
+        }
+        taken
+    }
+
+    fn drain(&mut self) -> Vec<Ready> {
+        self.places.clear();
+        self.by_provider.clear();
+        std::mem::take(&mut self.by_arrival).into_values().collect()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &Ready> {
+        self.by_arrival.values()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.by_arrival.is_empty()
+    }
+}
+
+/// docs/spec/runtime/kernel.yaml, Gated
 pub(crate) struct Ready {
     pub(crate) call: CallId,
     pub(crate) request: CallRequest,
@@ -220,7 +290,7 @@ pub(crate) struct Calls {
     unbound: Vec<Ticket>,
     /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
     renamed: Vec<CallId>,
-    ready: Vec<Ready>,
+    ready: Readied,
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/fields/disclosure.yaml, Behind
     loading: VecDeque<Ticket>,
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/mutations/online.yaml, Offline
@@ -263,7 +333,7 @@ impl Calls {
             blocked: Blocked::default(),
             unbound: Vec::new(),
             renamed: Vec::new(),
-            ready: Vec::new(),
+            ready: Readied::default(),
             loading: VecDeque::new(),
             deferred: BTreeMap::new(),
             landed: false,
@@ -321,8 +391,7 @@ impl Calls {
             CoreInput::Abandon { call } => {
                 let call = CallId::Made(call);
                 self.blocked.withdraw(call);
-                self.ready
-                    .retain(|ready| ready.call != call || ready.request.kind == CallKind::Mutation);
+                self.ready.withdraw(call);
             }
             _ => {}
         }
@@ -353,7 +422,7 @@ impl Calls {
         let landed = std::mem::take(&mut self.landed);
         let arrived = if landed && !self.loading.is_empty() {
             self.unload();
-            let arrived = std::mem::take(&mut self.ready);
+            let arrived = self.ready.drain();
             for waiting in std::mem::take(&mut self.loading) {
                 self.arrive(waiting, (store, &mut *broken), outbox);
             }
@@ -361,7 +430,7 @@ impl Calls {
         } else {
             Vec::new()
         };
-        let mut ready = std::mem::take(&mut self.ready);
+        let mut ready = self.ready.drain();
         #[cfg(feature = "counters")]
         {
             self.unordered += unordered(&ready) + unordered(&arrived);
@@ -398,7 +467,7 @@ impl Calls {
             .drain(..)
             .chain(self.blocked.drain())
             .chain(self.unbound.drain(..))
-            .chain(self.ready.drain(..).map(|ready| Ticket {
+            .chain(self.ready.drain().into_iter().map(|ready| Ticket {
                 call: ready.call,
                 request: ready.request,
                 arrival: ready.arrival,
@@ -972,7 +1041,7 @@ impl Calls {
         self.blocked.remove(call);
         self.unbound.retain(|waiting| waiting.call != call);
         self.loading.retain(|waiting| waiting.call != call);
-        self.ready.retain(|ready| ready.call != call);
+        self.ready.remove(call);
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded
@@ -1040,18 +1109,14 @@ impl Calls {
 
     /// docs/spec/runtime/kernel.yaml, Gated
     fn unready(&mut self, provider: Option<u32>) -> Vec<Ticket> {
+        let ended = match provider {
+            Some(provider) => self.ready.take(provider),
+            None => self.ready.drain(),
+        };
         #[cfg(feature = "counters")]
         {
-            self.visits += u64::try_from(self.ready.len()).unwrap_or(u64::MAX);
+            self.visits += u64::try_from(ended.len()).unwrap_or(u64::MAX);
         }
-        let (ended, kept): (Vec<Ready>, Vec<Ready>) = std::mem::take(&mut self.ready)
-            .into_iter()
-            .partition(|ready| {
-                provider.is_none_or(|provider| {
-                    crate::provider_of(&ready.request.stand) == Some(provider)
-                })
-            });
-        self.ready = kept;
         ended
             .into_iter()
             .map(|ready| Ticket {
