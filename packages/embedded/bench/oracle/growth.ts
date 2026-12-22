@@ -2273,6 +2273,16 @@ export class Growth {
       );
       return { pairs: 1, failed: 1 };
     }
+    const [some, more] = [await new Replay(SEED).swarmed(10), await new Replay(SEED).swarmed(100)];
+    print(
+      `growth: deployment nested calls 10 -> 100 started together: ${some} -> ${more} reserve sums a call`,
+    );
+    if (more > SLACK * some) {
+      print(
+        `growth: RED deployment swarmed: 100 nested calls started together added ${more} reserve sums a call, ${some} at 10; replay: sweep ended`,
+      );
+      return { pairs: 1, failed: 1 };
+    }
     const builders = Builders.counted();
     if (typeof builders === "string") {
       print(`growth: RED deployment builders: ${builders}; replay: sweep ended`);

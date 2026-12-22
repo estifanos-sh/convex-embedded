@@ -391,6 +391,8 @@ const NAMES = [
   "relay",
   "paired",
   "still",
+  "crowded",
+  "swarm",
   "thenned",
   "told",
   "untallied",
@@ -405,6 +407,8 @@ const QUERIES: ReadonlySet<string> = new Set([
   "relay",
   "paired",
   "still",
+  "crowded",
+  "swarm",
   "counted",
   "noted",
   "unspelt",
@@ -2720,6 +2724,49 @@ const notes = {
     },
   }),
   still: replicated.query({ args: {}, handler: async () => await Promise.resolve(null) }),
+  /** docs/spec/runtime/limits/transactions.yaml, Guarded: `still` started, reads until `room` is
+   * left, then two calls of `other:peek` started `gap` microtasks apart, each caught: how many
+   * applied. */
+  crowded: replicated.query({
+    args: { room: v.number(), gap: v.number() },
+    handler: async (ctx, { room, gap }) => {
+      await ctx.runQuery(still, {});
+      for (
+        let at = 0;
+        (await ctx.meta.getTransactionMetrics()).databaseQueries.remaining > room;
+        at += 1
+      )
+        await ctx.db
+          .query("notes")
+          .withIndex("by_key", (q) => q.eq("key", `crowded${at}`))
+          .first();
+      const applied = async () =>
+        await ctx.runQuery(peek, {}).then(
+          () => 1,
+          (error: unknown) => {
+            if (
+              record(error instanceof ConvexError ? error.data : undefined)?.refusal ===
+              "limitExceeded"
+            )
+              return 0;
+            throw error;
+          },
+        );
+      const first = applied();
+      for (let turn = 0; turn < gap; turn += 1) await Promise.resolve();
+      const [one, two] = await Promise.all([first, applied()]);
+      return one + two;
+    },
+  }),
+  /** docs/spec/runtime/limits/transactions.yaml, Guarded: `calls` calls of `other:peek` started
+   * together. */
+  swarm: replicated.query({
+    args: { calls: v.number() },
+    handler: async (ctx, { calls }) => {
+      await Promise.all(Array.from({ length: calls }, async () => await ctx.runQuery(peek, {})));
+      return null;
+    },
+  }),
   /** docs/spec/fields/sealed.yaml, Rooted: each of `tallies`'s memo cleared. */
   unmemoed: replicated.mutation({
     args: { tallies: v.array(v.id("tallies")) },

@@ -17,6 +17,7 @@ import { Field, PENDING, type Row as Opened } from "../../src/component/chunked/
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { writerTie } from "../../src/component/chunked/records";
 import { digest } from "../../src/component/chunked/version";
+import { Meter } from "../../src/component/meter";
 import { Lineage } from "../../src/component/sequenced/lineage";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
@@ -2179,6 +2180,25 @@ export class Replay {
             `fit ${target} first applied at room ${fitted}, not at ${LIMITS.callIndexRanges}, its module's context, the module loaded`,
           );
       }
+      for (let room = widest; room >= 0; room -= 1)
+        for (const gap of [0, 6]) {
+          const answered = await this.#registry.query("notes:crowded", { room, gap }).then(
+            (applied) => Registry.value(applied),
+            (error: unknown) => `lost: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          if (typeof answered !== "number" || this.#store.lost !== undefined)
+            this.#fail(
+              "refused",
+              `crowded ${gap} apart at room ${room}: ${JSON.stringify(answered).slice(0, 200)}`,
+            );
+          const one = LIMITS.callIndexRanges + 1;
+          const expect = room >= 2 * one - 1 ? 2 : room >= one ? 1 : 0;
+          if (answered !== expect)
+            this.#fail(
+              "refused",
+              `crowded at room ${room} applied ${answered} of two calls started ${gap} microtasks apart, not ${expect}: each holds back its own load from the one room until the metrics show it`,
+            );
+        }
       {
         const first = LIMITS.callIndexRanges + Loads.SHARED + 1;
         let fitted = widest + 1;
@@ -2317,6 +2337,23 @@ export class Replay {
     const before = bytes();
     await this.#registry.mutation("notes:fan", { calls });
     return (bytes() - before) / calls;
+  }
+
+  /** docs/spec/runtime/limits/transactions.yaml, Guarded: the reserve sums a run's guard adds a
+   * call, `calls` calls started together. */
+  async swarmed(calls: number): Promise<number> {
+    const plus = Meter.plus;
+    let added = 0;
+    Meter.plus = (a, b) => {
+      added += 1;
+      return plus(a, b);
+    };
+    try {
+      await this.#registry.query("notes:swarm", { calls });
+    } finally {
+      Meter.plus = plus;
+    }
+    return added / calls;
   }
 
   /** docs/spec/sync/pages.yaml, Nested: the bytes a nested query of a plain `null` crosses, its

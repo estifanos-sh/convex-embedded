@@ -43,8 +43,9 @@ import { Validator } from "./validator";
 
 type Handler = (ctx: object, args: unknown) => Promise<unknown>;
 
-/** A run's nested calls, one at a time in the order it made them, as Convex's isolate runs its
- * syscalls (docs/spec/mutations/nested.yaml, Serial). */
+/** A run's nested calls and metrics reads, one at a time in the order it made them, as Convex's
+ * isolate runs its syscalls (docs/spec/mutations/nested.yaml, Serial): a read made after a call
+ * answers what the call spent (docs/spec/runtime/limits/transactions.yaml, Guarded). */
 class Calls {
   #last: Promise<void> = Promise.resolve();
 
@@ -388,6 +389,7 @@ export class Registry {
    */
   ctx(ctx: Ctx, name: string, writable: boolean, job: string | null = null): object {
     const meta: unknown = ctx.meta;
+    const metrics: unknown = Reflect.get(Object(meta), "getTransactionMetrics");
     const calls = new Calls();
     const schedule = async (at: number, reference: unknown, args: unknown): Promise<string> => {
       if (!writable) throw new EmbeddedInvariantError("oracle: a query scheduled a function");
@@ -405,7 +407,16 @@ export class Registry {
       db: this.#db(ctx, name),
       meta: {
         getSnapshotTs: Reflect.get(Object(meta), "getSnapshotTs"),
-        getTransactionMetrics: Reflect.get(Object(meta), "getTransactionMetrics"),
+        getTransactionMetrics: async (): Promise<unknown> => {
+          const end = await calls.turn();
+          try {
+            return typeof metrics === "function"
+              ? await Reflect.apply(metrics, meta, [])
+              : undefined;
+          } finally {
+            end();
+          }
+        },
         getFunctionMetadata: async () => ({
           name,
           componentPath: "",
