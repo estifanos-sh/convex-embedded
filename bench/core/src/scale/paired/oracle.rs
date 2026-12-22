@@ -2087,7 +2087,9 @@ impl Rooms {
     /// What a call answered but a return or a failure must be: none where its excuse demands
     /// a refusal, and `left` only for a forwarded call its store's move left, which stays in the
     /// outbox for its partition's next session (docs/spec/sync/auth/switch.yaml,
-    /// `PartitionedLane`; docs/spec/runtime/kernel.yaml, Gated).
+    /// `PartitionedLane`; docs/spec/runtime/kernel.yaml, Gated). A signout ends only the calls
+    /// still waiting as its account, so a call it would end answers `left` where it ran before the
+    /// move.
     fn unanswered(
         &mut self,
         (at, name): (usize, &str),
@@ -2095,7 +2097,11 @@ impl Rooms {
         expect: &Expect,
         then: Then,
     ) {
-        let refused = if let Expect::Refuses { rule, .. } = expect {
+        let ran = matches!(answer, CoreAnswer::Left)
+            && matches!(expect, Expect::Refuses { codes, .. } if *codes == ACCOUNT_ENDED);
+        let refused = if let Expect::Refuses { rule, .. } = expect
+            && !ran
+        {
             self.failed.push((
                 "refused",
                 format!("device {at} {name} answered {answer:?} where {rule} refuses it"),
