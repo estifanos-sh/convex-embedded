@@ -897,13 +897,14 @@ impl Then {
     }
 
     /// Whether the call needs the device's key: it seals a field, or it creates, seats in,
-    /// shares or leaves a space, or comments, each of which the device signs
-    /// (docs/spec/sync/keys.yaml, Added, Borne).
+    /// shares, invites to or leaves a space, or comments, each of which the device signs
+    /// (docs/spec/sync/keys.yaml, Added, Borne, Invited).
     fn keyed(&self) -> bool {
         self.signs()
             || matches!(
                 self,
                 Self::Space
+                    | Self::Invited { .. }
                     | Self::Left
                     | Self::Seated
                     | Self::Commented
