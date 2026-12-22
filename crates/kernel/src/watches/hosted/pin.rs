@@ -35,7 +35,12 @@ impl Watches {
         };
         let result = &kept.entry;
         let past = past(result);
-        let mut retained = Retained::new(result, step, reading, kept.withheld && !self.online());
+        let mut retained = Retained::new(
+            result,
+            step,
+            reading,
+            self.hosts.withheld.contains(&watch) && !self.online(),
+        );
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(None);
         };

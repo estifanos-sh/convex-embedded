@@ -23,7 +23,8 @@ impl Results<'_> {
         rows: &[(&str, &str)],
         live: Option<&dyn Fn(&str) -> bool>,
     ) -> Result<bool, StorageError> {
-        self.store.read(|txn| txn.result_withheld(result, rows, live))
+        self.store
+            .read(|txn| txn.result_withheld(result, rows, live))
     }
 
     pub fn latest(&self, prefix: &str, except: &str) -> Result<Option<String>, StorageError> {

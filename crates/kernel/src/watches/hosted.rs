@@ -120,8 +120,6 @@ struct Kept {
     reading: Option<Readback>,
     /// docs/spec/runtime/dispatch.yaml, Readback
     turn: Option<u64>,
-    /// docs/spec/runtime/dispatch.yaml, Readback; docs/spec/queries/watches.yaml, Upgraded
-    withheld: bool,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Formed
@@ -349,6 +347,8 @@ pub(super) struct Hosts {
     fresh: bool,
     /// docs/spec/runtime/dispatch.yaml, Formed
     moved: BTreeSet<Watch>,
+    /// docs/spec/queries/watches.yaml, Upgraded
+    withheld: BTreeSet<Watch>,
     results: BTreeSet<String>,
     refused: BTreeSet<String>,
     /// docs/spec/queries/watches.yaml, Paged
@@ -657,19 +657,7 @@ impl Watches {
         }
         // docs/spec/queries/watches.yaml, Upgraded
         if !self.hosts.results.is_empty() {
-            let withheld: Vec<Watch> = self
-                .watched
-                .iter()
-                .filter(|(_, entry)| {
-                    entry
-                        .view
-                        .retained
-                        .as_ref()
-                        .is_some_and(|kept| kept.withheld)
-                })
-                .map(|(watch, _)| *watch)
-                .collect();
-            for watch in withheld {
+            for watch in self.hosts.withheld.clone() {
                 self.keep(watch, None);
             }
         }
@@ -1049,7 +1037,6 @@ fn retained(store: &storage::Step<'_>, view: &mut View, key: &str) -> Result<boo
         entry,
         reading: None,
         turn: None,
-        withheld: false,
     });
     Ok(true)
 }

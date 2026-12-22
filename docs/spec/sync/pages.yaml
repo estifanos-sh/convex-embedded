@@ -594,8 +594,10 @@ CatchUp:
     loads until the page's watch's answer lands (queries/watches.yaml, Online, Reconnected). A page
     is awake only once this session's answer for it has been applied, its currency current, never
     when its query is subscribed again: until then it counts as dormant, and its answer landing
-    runs again every result it held withheld, whether or not its bytes changed
-    (queries/watches.yaml, Upgraded; principles.Explicit).
+    runs again every result held withheld, whether or not its bytes changed, those results alone
+    and kept as a set of their watches, so a landing costs what it touches (queries/watches.yaml,
+    Upgraded; principles.Explicit). Woken, its fields' owed writes are listed again, as a page that
+    goes dormant lists them (fields/log.yaml, Reread).
   from:
     [Watch, Held, principles.Convex, principles.Deterministic, principles.Cost, principles.Explicit]
 

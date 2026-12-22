@@ -106,6 +106,7 @@ impl Watches {
 
     /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(in super::super) fn retire(&mut self, watch: Watch, outbox: &mut Outbox) {
+        self.hosts.withheld.remove(&watch);
         let Some(entry) = self.watched.get(&watch) else {
             return;
         };

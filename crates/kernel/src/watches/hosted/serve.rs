@@ -142,23 +142,36 @@ impl Watches {
             Vec::new()
         };
         let unreturned = !read.is_empty() && step.result().withheld(None, &read, live)?;
-        if !self.current(key) {
-            return Ok(unreturned);
+        let kept = match self.watched.get_mut(&watch) {
+            Some(entry) if self.hosts.scope.landed(key) || !online => {
+                if kept(step, &mut entry.view, key, spans)? {
+                    entry.view.retained.as_ref()
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        let withheld = match kept {
+            Some(kept) => unreturned || step.result().withheld(Some(&kept.entry.key), &[], live)?,
+            None => unreturned,
+        };
+        let copied = kept.is_some();
+        if withheld {
+            self.hosts.withheld.insert(watch);
+        } else {
+            self.hosts.withheld.remove(&watch);
+        }
+        if !withheld || !copied {
+            return Ok(withheld);
         }
         let Some(entry) = self.watched.get_mut(&watch) else {
-            return Ok(unreturned);
+            return Ok(true);
         };
         let view = &mut entry.view;
-        if !kept(step, view, key, spans)? {
-            return Ok(unreturned);
-        }
         let Some(kept) = view.retained.as_mut() else {
-            return Ok(unreturned);
+            return Ok(true);
         };
-        kept.withheld = unreturned || step.result().withheld(Some(&kept.entry.key), &[], live)?;
-        if !kept.withheld {
-            return Ok(false);
-        }
         view.cover = Cover::Uncovered;
         if !online {
             return Ok(true);
@@ -438,7 +451,7 @@ impl Watches {
             None => kept.reading.insert(Readback::new(&kept.entry, step)?),
         };
         let standing = reading.stands(step, edits, (reads.foreign, &reads.misses), value)?;
-        let withheld = kept.withheld;
+        let withheld = self.hosts.withheld.contains(&watch);
         // docs/spec/queries/pagination.yaml, Short
         let open = kept.entry.skeleton.get("isDone") == Some(&Value::Boolean(false));
         let short = !standing.own

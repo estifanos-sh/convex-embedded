@@ -34,9 +34,12 @@
 - seed 280: ruled (a) reopen carries watch last answer -> rift/split-readback; one-name-11, own-root-6 to push now.
 - b460 queue: keys-kept-fix-5 cfd1c869 (2) E1 LAND, looked-bounded-4 60dc76d4 (3) E1 LAND. storage ruling reversed to (1): trims+projectRows.
 - keyed-writer-5 69090f30 (5): E3 reviewing
-- loading-renamed 24c0a8ca: E3 FIX P7 (one retain + provider range in end_unread) (fixes row 24 PartitionedLane). replay-allocated fb9b3b0e: durable fixing, format -> 20
+- loading-renamed 02397437: E3 FIX (unmatched named -> unbound at retire; one subject lookup); lane rebasing as loading-renamed-2 on 37503458. Tell livelock when landed.
 - b461 queue: keyring-batch-3 4b635ed2 (4, E1 LAND). sessions-hosts 2d120c0f, sessions-worker 8107162e wait on sessions kernel.
 - b461 queue += signout-keys a560ac2d (1, oracle only, no review)
 - dormant-read-2 4f745024: E1 re-review. dormant-read-3 in progress.
 - torn-answer-7 a2001921: E3 FIX (route with zero inputs; corrupt during routing -> lost-replay; failed reopen -> indeterminate) -> disclosure
 - queued-written-8 69d95e9b (27, on 4f631d74): next gate (E1 LAND from -5)
+- keyring-index 1df4dfb6: E1 LAND -> b465 queue
+- b465 queue += tab-stands 8c2ff7d3 (oracle-only). 86(a) oracle lane carry.rs; 86(b) -> livelock
+- b465 queue += queued-written-9 978a8424 (28, dupes 2978). seed 135: Borne root-alone refused; may be fixed by qw9

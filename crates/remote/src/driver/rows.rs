@@ -2104,6 +2104,10 @@ impl RowsLane {
         let after = page.currency;
         let id = self.page_key(page_id);
         self.recount(&id, before, after);
+        // docs/spec/sync/pages.yaml, `CatchUp`
+        if !before.current() && after.current() {
+            self.tails.relist(page_id);
+        }
     }
 
     /// docs/spec/sync/remote.yaml, Watched
