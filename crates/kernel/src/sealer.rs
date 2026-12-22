@@ -1516,27 +1516,54 @@ impl Sealer {
     }
 
     /// docs/spec/fields/sealed.yaml, Opened
-    pub(crate) fn places(&self, table: &str, row: &Value) -> Vec<(Vec<u8>, Place)> {
-        self.fields
+    pub(crate) fn places(
+        &self,
+        table: &str,
+        row: &[u8],
+    ) -> Result<Vec<(Vec<u8>, Place)>, value::Refusal> {
+        let mut placed = Vec::new();
+        let mut fields = self
+            .fields
             .get(table)
             .into_iter()
             .flatten()
             .filter(|field| !field.file)
-            .filter_map(|field| {
-                let Some(Value::Bytes(envelope)) = row.get(&field.name) else {
-                    return None;
-                };
-                let audience = row.get(&field.audience).and_then(Value::as_str)?;
-                Some((
-                    envelope.clone(),
-                    Place {
-                        audience: (field.table.clone(), audience.to_owned()),
-                        table: table.to_owned(),
-                        field: field.name.clone(),
-                    },
-                ))
-            })
-            .collect()
+            .peekable();
+        if fields.peek().is_none() {
+            return Ok(placed);
+        }
+        let entries = value::Entries::new(row)?;
+        let get = |name: &str| {
+            entries
+                .clone()
+                .find(|(at, _)| *at == name)
+                .map(|(_, bytes)| bytes)
+        };
+        for field in fields {
+            let Some(envelope) = get(&field.name) else {
+                continue;
+            };
+            let mut envelope = value::Reader::new(envelope);
+            if envelope.byte()? != value::Tag::BYTES {
+                continue;
+            }
+            let Some(audience) = get(&field.audience)
+                .map(Value::spelled)
+                .transpose()?
+                .flatten()
+            else {
+                continue;
+            };
+            placed.push((
+                envelope.bytes()?,
+                Place {
+                    audience: (field.table.clone(), audience.into_owned()),
+                    table: table.to_owned(),
+                    field: field.name.clone(),
+                },
+            ));
+        }
+        Ok(placed)
     }
 
     /// docs/spec/fields/sealed.yaml, Opened, Call

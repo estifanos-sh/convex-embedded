@@ -13,8 +13,12 @@ impl Session<'_, '_> {
             return Ok(());
         }
         for row in rows.rows() {
-            let row = Value::decode(row).map_err(|refusal| page_fault(&refusal))?;
-            for (envelope, place) in self.env.sealer.places(table, &row) {
+            let places = self
+                .env
+                .sealer
+                .places(table, row)
+                .map_err(|refusal| page_fault(&refusal))?;
+            for (envelope, place) in places {
                 self.state.kept.place(&envelope, place);
             }
         }
