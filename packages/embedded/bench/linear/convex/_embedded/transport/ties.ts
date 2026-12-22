@@ -7,15 +7,8 @@ import * as $app from "../../ties.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "ties").register([
-  "insert",
-  "page",
-  "remove",
-  "rows",
-  "search",
-  "touch",
-]);
+const $transports = new Transports($app, "ties").register(["insert", "remove", "touch"]);
 
-export const { insert, page, remove, rows, search, touch } = $transports;
+export const { insert, remove, touch } = $transports;
 
 export const embeddedRun = new Transports($app, "ties").runs();

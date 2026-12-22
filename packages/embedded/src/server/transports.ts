@@ -13,13 +13,12 @@ import { steppedValidator, stepValidator } from "./batch";
 import { Crossed } from "./crossed";
 import { Mutation } from "./mutation";
 import { Page, readAnsweredValidator, readRequestValidator } from "./page";
-import { Queried } from "./queried";
 import { Queries } from "./queries";
 import { QueryRun } from "./query";
 import { Replays } from "./replays";
 import { Runs } from "./runs";
 import { Transport } from "./transport";
-import type { Transport as TransportLaw } from "../../../../docs/spec/sync/pages.yaml";
+import type { Nested, Transport as TransportLaw } from "../../../../docs/spec/sync/pages.yaml";
 import type { Arguments } from "../../../../docs/spec/queries/watches.yaml";
 import type {
   Transport as ReplayTransport,
@@ -28,17 +27,17 @@ import type {
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
-type Carried<Function> = Function extends { isQuery: true }
-  ? RegisteredQuery<"internal", Record<string, unknown>, unknown>
-  : Function extends { isMutation: true }
-    ? RegisteredMutation<"internal", Record<string, unknown>, unknown>
-    : never;
+type Carried<Function> = Function extends { isMutation: true }
+  ? RegisteredMutation<"internal", Record<string, unknown>, unknown>
+  : never;
 
 /** {@link TransportLaw}, {@link ReplayTransport} */
 export class Transports<App extends Readonly<Record<string, unknown>>> {
   constructor(
     private readonly app: App,
     private readonly module: string,
+    /** {@link Nested} */
+    private readonly modules: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {},
   ) {}
 
   /** {@link Stale} */
@@ -57,7 +56,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
     return Object.fromEntries(carried);
   }
 
-  /** {@link TransportLaw} */
+  /** {@link TransportLaw}, {@link Nested} */
   reads<const Names extends readonly (keyof App & string)[]>(
     names: Names,
   ): {
@@ -65,7 +64,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
   };
   reads(names: readonly string[]): Readonly<Record<string, unknown>> {
     const generated = new Set(names);
-    const queries = new Queries({ modules: { [this.module]: this.app } });
+    const queries = new Queries({ modules: { ...this.modules, [this.module]: this.app } });
     const read = new Map(
       Object.entries(this.app).flatMap(([name, value]) => {
         if (typeof value !== "function" && (typeof value !== "object" || value === null)) return [];
@@ -154,16 +153,11 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
   static #registered(
     this: void,
     value: unknown,
-  ):
-    | RegisteredQuery<"internal", Record<string, unknown>, unknown>
-    | RegisteredMutation<"internal", Record<string, unknown>, unknown>
-    | undefined {
+  ): RegisteredMutation<"internal", Record<string, unknown>, unknown> | undefined {
     if (typeof value !== "function" && (typeof value !== "object" || value === null))
       return undefined;
     const held = Transport.KEY in value ? value[Transport.KEY] : undefined;
     const visibility = Transport.visibility(value);
-    if (held instanceof QueryRun && "isQuery" in value && value.isQuery === true)
-      return new Queried(held, visibility).registered();
     if (held instanceof Mutation && "isMutation" in value && value.isMutation === true)
       return new Replays(held, visibility === "public").registered();
     return undefined;

@@ -170,55 +170,46 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal<
   /** {@link Written} docs/engineering/size.yaml, Deployment */
   transports(): Map<string, string> {
     const sources = new Map<string, string>();
+    const queried = new Map(
+      [...this.#replicated()].flatMap((moduleId) => {
+        const file = this.graph.modules[moduleId];
+        const held = Object.values(this.graph.manifest[moduleId] ?? {}).some(
+          (entry) => replicated(entry) && entry.kind === "query",
+        );
+        return file === undefined || !held ? [] : [[moduleId, file] as const];
+      }),
+    );
     for (const moduleId of this.#replicated()) {
       const file = this.graph.modules[moduleId];
       if (file === undefined) continue;
-      const names = Object.entries(this.graph.manifest[moduleId] ?? {})
-        .flatMap(([name, entry]) => (replicated(entry) ? [name] : []))
+      const entries = Object.entries(this.graph.manifest[moduleId] ?? {});
+      const names = entries
+        .flatMap(([name, entry]) => (replicated(entry) && entry.kind === "mutation" ? [name] : []))
         .sort();
-      const at = path.join(this.project.transportDir, `${moduleId}.ts`);
-      const named = names.filter((name) => name !== "default");
-      const call = `const $transports = new Transports($app, ${JSON.stringify(moduleId)}).register(`;
-      const exported = [
-        REUSE,
-        `${call}${literal(names, 0, call.length + 1)});`,
-        ...(named.length === 0 ? [] : [exports(named, "$transports")]),
-        ...(named.length === names.length ? [] : ["export default $transports.default;"]),
-        ...(names.some((name) => this.graph.manifest[moduleId]?.[name]?.kind === "mutation")
-          ? [
-              `export const ${Transport.RUN} = new Transports($app, ${JSON.stringify(moduleId)}).runs();`,
-            ]
-          : []),
-      ];
-      sources.set(
-        at,
-        `${HEADER}
-import { Transports } from "@estifanos-sh/convex-embedded/internal/transport";
-
-import * as $app from "${Generated.#specifier(at, file)}";
-
-${exported.join("\n\n")}
-`,
-      );
-      const reads = names.filter((name) => {
-        const entry = this.graph.manifest[moduleId]?.[name];
-        return entry?.kind === "query" && entry.visibility === "public";
-      });
-      if (reads.length > 0) sources.set(...this.#reads(moduleId, file, reads));
+      if (names.length > 0) sources.set(...this.#transport(moduleId, file, names));
+      const reads = entries
+        .flatMap(([name, entry]) =>
+          replicated(entry) && entry.kind === "query" && entry.visibility === "public"
+            ? [name]
+            : [],
+        )
+        .sort();
+      if (reads.length > 0) sources.set(...this.#reads(moduleId, file, reads, queried));
     }
     return sources;
   }
 
-  /** {@link Written} docs/spec/sync/pages.yaml, Transport */
-  #reads(moduleId: string, file: string, names: readonly string[]): [string, string] {
-    const at = path.join(this.project.readDir, `${moduleId}.ts`);
+  /** {@link Written} */
+  #transport(moduleId: string, file: string, names: readonly string[]): [string, string] {
+    const at = path.join(this.project.transportDir, `${moduleId}.ts`);
     const named = names.filter((name) => name !== "default");
-    const call = `const $reads = new Transports($app, ${JSON.stringify(moduleId)}).reads(`;
+    const call = `const $transports = new Transports($app, ${JSON.stringify(moduleId)}).register(`;
     const exported = [
       REUSE,
       `${call}${literal(names, 0, call.length + 1)});`,
-      ...(named.length === 0 ? [] : [exports(named, "$reads")]),
-      ...(named.length === names.length ? [] : ["export default $reads.default;"]),
+      ...(named.length === 0 ? [] : [exports(named, "$transports")]),
+      ...(named.length === names.length ? [] : ["export default $transports.default;"]),
+      `export const ${Transport.RUN} = new Transports($app, ${JSON.stringify(moduleId)}).runs();`,
     ];
     return [
       at,
@@ -227,6 +218,49 @@ import { Transports } from "@estifanos-sh/convex-embedded/internal/transport";
 
 import * as $app from "${Generated.#specifier(at, file)}";
 
+${exported.join("\n\n")}
+`,
+    ];
+  }
+
+  /** {@link Written} docs/spec/sync/pages.yaml, Transport, Nested */
+  #reads(
+    moduleId: string,
+    file: string,
+    names: readonly string[],
+    queried: ReadonlyMap<string, string>,
+  ): [string, string] {
+    const at = path.join(this.project.readDir, `${moduleId}.ts`);
+    const others = [...queried].filter(([other]) => other !== moduleId);
+    const named = names.filter((name) => name !== "default");
+    const modules = others.map(([other], index) => `${key(other)}: $${index}`);
+    const inline = `const $modules = { ${modules.join(", ")} };`;
+    const held =
+      modules.length === 0
+        ? []
+        : [
+            inline.length <= PRINT_WIDTH
+              ? inline
+              : `const $modules = {\n${modules.map((entry) => `  ${entry},\n`).join("")}};`,
+          ];
+    const call = `const $reads = new Transports($app, ${JSON.stringify(moduleId)}${modules.length === 0 ? "" : ", $modules"}).reads(`;
+    const exported = [
+      REUSE,
+      ...held,
+      `${call}${literal(names, 0, call.length + 1)});`,
+      ...(named.length === 0 ? [] : [exports(named, "$reads")]),
+      ...(named.length === names.length ? [] : ["export default $reads.default;"]),
+    ];
+    const imports = others.map(
+      ([, source], index) => `import * as $${index} from "${Generated.#specifier(at, source)}";\n`,
+    );
+    return [
+      at,
+      `${HEADER}
+import { Transports } from "@estifanos-sh/convex-embedded/internal/transport";
+
+import * as $app from "${Generated.#specifier(at, file)}";
+${imports.join("")}
 ${exported.join("\n\n")}
 `,
     ];

@@ -308,13 +308,15 @@ export class Meter {
     this: void,
     metrics: TransactionMetrics,
     budget: TransactionLimits,
+    from?: Usage,
   ): TransactionMetrics {
     const out = { ...metrics };
     for (const metric of Limit.METRICS) {
       const amount = budget[metric];
       if (amount === undefined) continue;
       const { used, remaining } = metrics[metric];
-      out[metric] = { used, remaining: Math.min(remaining, amount) };
+      const spent = from === undefined ? 0 : used - from[metric];
+      out[metric] = { used, remaining: Math.min(remaining, amount - spent) };
     }
     return out;
   }

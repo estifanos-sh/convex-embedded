@@ -8,43 +8,15 @@ import * as $app from "../../reads.js";
 export const experimental_reuseContext = true;
 
 const $transports = new Transports($app, "reads").register([
-  "all",
-  "blocked",
   "bulk",
   "bump",
   "claim",
   "edit",
-  "exists",
-  "gated",
-  "heavy",
   "insert",
-  "listed",
-  "paged",
   "remove",
-  "row",
   "shift",
-  "under",
-  "view",
 ]);
 
-export const {
-  all,
-  blocked,
-  bulk,
-  bump,
-  claim,
-  edit,
-  exists,
-  gated,
-  heavy,
-  insert,
-  listed,
-  paged,
-  remove,
-  row,
-  shift,
-  under,
-  view,
-} = $transports;
+export const { bulk, bump, claim, edit, insert, remove, shift } = $transports;
 
 export const embeddedRun = new Transports($app, "reads").runs();

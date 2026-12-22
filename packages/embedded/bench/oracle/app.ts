@@ -329,9 +329,7 @@ const plainEchoed = makeFunctionReference<"query", Record<string, unknown>, unkn
 );
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
 const padded = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:padded");
-const bulky = makeFunctionReference<"query", Record<string, Value>, { pad: string }>(
-  "notes:bulky",
-);
+const bulky = makeFunctionReference<"query", Record<string, Value>, { pad: string }>("notes:bulky");
 const shadowed = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:shadowed");
 const deep = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:deep");
 const thrown = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:thrown");
@@ -1291,7 +1289,9 @@ export class App {
     for (const [name, registration] of Object.entries(plain))
       registry.add(`${App.PLAIN}:${name}`, registration);
     const moduleTransports = new Transports(notes, MODULE);
-    const transports = moduleTransports.register(NAMES);
+    const transports = moduleTransports.register(
+      NAMES.filter((name) => manifest.notes[name].kind === "mutation"),
+    );
     for (const [name, registration] of Object.entries(transports))
       registry.add(`${Transport.MODULE}/${MODULE}:${name}`, registration);
     registry.add(App.RUN, moduleTransports.runs());

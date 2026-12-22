@@ -6,12 +6,12 @@ Transport:
     for the query `<module>:<name>`, whose call holds the page's request under `embeddedRead` and
     the query's own arguments apart under `args`, so the query takes any argument a call of it
     takes: Convex checks the query's arguments against its own validator as it checks a call of
-    the query and the request against the wire's, the call loads the query's module alone, and the
+    the query and the request against the wire's, and the
     read runs the handler itself in its own transaction, handing it the arguments as the device
     passed them (Reduced). A device of
     another wire never reads a read's refusal as its query's, for the contract's answer holds it
-    first (sync/contracts.yaml, Said). Any other
-    run of a replicated function, a query's or a mutation's (mutations/replay.yaml, Transport),
+    first (sync/contracts.yaml, Said). A query the run calls runs inline (Nested); any other
+    run of a replicated mutation (mutations/replay.yaml, Transport)
     goes through its module's generated internal transport (`_embedded/transport/<module>`), the
     same handler, whose call holds the run's transport under `embeddedTransport` and the function's
     own arguments apart under `args`. Either way the handler cannot tell its run from a call:
@@ -23,9 +23,26 @@ Transport:
 
 Nested:
   rule: >-
-    A replicated query a run calls runs through its own transport, joining its rows and reads to the
-    caller's; one already on the stack is refused `EMBEDDED_DEFINITION`.
-  from: [Transport, principles.Typed]
+    A replicated query a run calls runs inline, in its caller's transaction, as Convex's `runQuery`
+    runs it: its arguments cross as Convex's JSON within Convex's argument limit and are held to its
+    validator (runtime/client.yaml, Validated), `ctx.meta.getFunctionMetadata()` answers its own
+    name and visibility, the metrics its `transactionLimits` name grow that much past the
+    transaction's spend as it starts (runtime/meta.yaml, Nested), a `paginate` it reads spends its
+    caller's one whether it returns or throws (queries/pagination.yaml, Single), and its value
+    crosses back as Convex's JSON within Convex's return limit, array length and nesting, held to
+    its `returns`; its rows and reads join the caller's. A value past a bound is refused
+    `EMBEDDED_INADMISSIBLE` `limitExceeded`, and one already on the stack `EMBEDDED_DEFINITION`. It
+    differs from Convex's call in one way: it shares its caller's module instances, so state a
+    module keeps at its top level is the caller's, where Convex's call loads the module afresh.
+  from:
+    [
+      Transport,
+      runtime/client.Validated,
+      runtime/meta.Nested,
+      queries/pagination.Single,
+      principles.Convex,
+      principles.Typed,
+    ]
 
 Watch:
   rule: >-
@@ -618,8 +635,9 @@ Reduced:
     reads its keys and stamp (Sealed); every other call is one the application's handler makes.
     Convex refuses the read's arguments with its own `ArgumentValidationError` before it runs, the
     query's failure alone (queries/watches.yaml, Arguments), and its one run takes the read's
-    arguments, so no run is checked again; and the read's context spends
-    its query's module's `_modules` reads and no other module's (runtime/bundler.yaml, Counted).
+    arguments, so no run is checked again; and the read's context spends the `_modules` reads of
+    the modules holding replicated queries, which a query the run calls runs from (Nested), and no
+    other module's (runtime/bundler.yaml, Counted): they cost index ranges and no measured time.
     The read runs the handler itself, in its own transaction (Transport), so a run's rows, reads and
     answer cross no call and are serialized once, in the read's return. A page is no subscription
     of its query itself: a query declaring `returns` would refuse the read's answer. A run reduces where it ran
@@ -635,7 +653,7 @@ Reduced:
     the handler read none. A value the run returns that is no Convex value is refused as Convex's
     own crossing refuses it, and the reads of the files the rows name (`_storage`) draw on the
     read's transaction as the handler's reads do (runtime/limits/transactions.yaml, Line). A read making another call into the component, a call that checks arguments
-    or loads another query's module, or a run answering rows the answer drops, is a bug.
+    or of another query, or a run answering rows the answer drops, is a bug.
   from:
     [
       Transport,

@@ -3,7 +3,6 @@ import {
   EmbeddedDefinitionError,
   type EmbeddedErrorCode,
   hostedError,
-  RedactedError,
   vouched,
 } from "../lib/error";
 import { record } from "../lib/record";
@@ -31,11 +30,11 @@ import {
 
 import { Value } from "../client/value";
 import { answeredValidator, type Answered, type Ask } from "./answer";
-import { Crossed } from "./crossed";
-import type { QueryTransport, QueryTransportResult } from "./queried";
+import type { QueryTransport } from "./queried";
 import type { Queries } from "./queries";
 import { type Keyring } from "./bounds";
 import { Capture } from "./capture";
+import { Declared } from "./declared";
 import { Lineages } from "./lineage";
 import { componentPath, installedPath, referencePath } from "./hosted";
 import { GET_SESSION } from "./session";
@@ -49,14 +48,18 @@ import { LIMITS } from "../lib/limits";
 import { REPLICA_TABLE } from "../component/revision";
 import type { Internal } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
-import type { Reduced, Stand, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
+import type { Nested, Reduced, Stand, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Arguments, Unplaced, RefusalCodes } from "../../../../docs/spec/queries/watches.yaml";
 import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/reset.md";
 import type { Replicas, Bound } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 
-type TransactionLimits = { bytesRead: number; databaseQueries: number; documentsRead: number };
+export type TransactionLimits = {
+  bytesRead: number;
+  databaseQueries: number;
+  documentsRead: number;
+};
 
 type EmbeddedComponent = ComponentApi<string | undefined>;
 export const PAGE_LIMITS: Partial<Usage> = {
@@ -144,19 +147,11 @@ export const transportResultValidator = () =>
       paged: v.optional(v.literal(true)),
     }),
     v.object({
-      embeddedResult: v.literal("eligible"),
-      result: v.any(),
-      rows: v.array(trackedRowValidator()),
-      paged: v.optional(paginatedValidator()),
-      minted: v.optional(v.array(mintedValidator())),
-    }),
-    v.object({
       embeddedResult: v.literal("refused"),
       message: v.string(),
       data: v.optional(v.string()),
       /** docs/spec/errors/codes.yaml, Forged */
       embedded: v.optional(v.literal(true)),
-      paged: v.optional(paginatedValidator()),
     }),
     v.object({
       embeddedResult: v.literal("ineligible"),
@@ -185,7 +180,8 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   if (args !== undefined && args.kind !== "object") {
     throw new EmbeddedDefinitionError("Embedded query arguments must be an object validator.");
   }
-  const run = new QueryRun(installation, definition.handler as QueryHandler, args);
+  const declared = new Declared(args?.fields, definition.returns ?? undefined);
+  const run = new QueryRun(installation, definition.handler as QueryHandler, args, declared);
   const registered = base({
     ...(args === undefined ? {} : { args }),
     ...(definition.returns === undefined ? {} : { returns: definition.returns }),
@@ -212,6 +208,8 @@ export class QueryRun {
     private readonly handler: QueryHandler,
     /** {@link Arguments} */
     readonly args: QueryArgs | undefined,
+    /** {@link Nested} */
+    readonly declared: Declared,
   ) {}
 
   /** {@link Arguments} */
@@ -221,7 +219,7 @@ export class QueryRun {
 
   /** {@link Hosted} */
   hosted(ctx: GenericQueryCtx<GenericDataModel>, authored: Record<string, unknown>): Promise<Ran> {
-    return this.#run(ctx, authored, undefined, []);
+    return this.#run(ctx, authored, undefined);
   }
 
   carried(
@@ -229,16 +227,17 @@ export class QueryRun {
     authored: Record<string, unknown>,
     transport: QueryTransport,
     stack: string[],
+    queries: Queries,
   ): Promise<Ran> {
-    return this.#run(ctx, authored, transport, stack);
+    return this.#run(ctx, authored, { transport, stack, queries });
   }
 
   async #run(
     ctx: GenericQueryCtx<GenericDataModel>,
     authored: Record<string, unknown>,
-    transport: QueryTransport | undefined,
-    stack: string[],
+    carried: { transport: QueryTransport; stack: string[]; queries: Queries } | undefined,
   ): Promise<Ran> {
+    const transport = carried?.transport;
     const { installation } = this;
     const meter = new Meter(ctx);
     const from = transport?.page === true ? await meter.used() : undefined;
@@ -265,34 +264,23 @@ export class QueryRun {
                 args,
                 options,
               ),
-        transport === undefined
+        carried === undefined
           ? undefined
           : async (reference, args, options) => {
-              // docs/spec/sync/pages.yaml, Nested
               const name = getFunctionName(reference);
-              const nested = transported(
-                await runQuery(
-                  ctx,
-                  new Transport(name).reference<"query">(),
-                  withTransport(args, {
-                    installation: transport.installation,
-                    stack,
-                    ...(transport.page === undefined ? {} : { page: transport.page }),
-                    ...(transport.keys === undefined ? {} : { keys: transport.keys }),
-                  }),
-                  options,
-                ),
+              const target = carried.queries.find(name);
+              if (target === undefined)
+                throw hostedError(
+                  "EMBEDDED_INVARIANT",
+                  `${name} is replicated but no read holds it.`,
+                );
+              return await target.nested(
+                ctx,
+                { ...carried.transport, stack: carried.stack },
+                args,
+                options.transactionLimits,
+                capture,
               );
-              if (nested.embeddedResult === "ineligible") {
-                throw ineligibleQuery("nested query is not local-capable.");
-              }
-              if (nested.embeddedResult === "answered")
-                throw hostedError("EMBEDDED_INVARIANT", "A nested query answered a page's read.");
-              if (nested.paged !== undefined) capture.carry(nested.paged);
-              if (nested.embeddedResult === "refused") throw nestedRefusal(nested);
-              capture.add(nested.rows);
-              capture.minted.push(...(nested.minted ?? []));
-              return nested.result;
             },
       ),
     };
@@ -330,19 +318,19 @@ export class QueryRun {
 
 type Reference<Kind extends "query" | "mutation"> = FunctionReference<Kind, "public" | "internal">;
 
-type Nested = { transactionLimits?: TransactionLimits | undefined; useStaleSnapshot?: boolean };
+type Called = { transactionLimits?: TransactionLimits | undefined; useStaleSnapshot?: boolean };
 
 export function queryCall<DataModel extends GenericDataModel>(
   call: (
     reference: Reference<"query">,
     args: Record<string, unknown>,
-    options?: Nested,
+    options?: Called,
   ) => Promise<unknown>,
 ): GenericQueryCtx<DataModel>["runQuery"] {
   const called = (
     reference: Reference<"query">,
     args?: Record<string, unknown>,
-    options?: Nested,
+    options?: Called,
   ) => call(reference, args ?? {}, options);
   return called as GenericQueryCtx<DataModel>["runQuery"];
 }
@@ -402,8 +390,6 @@ export async function invokeQueryCapture(
       refused: decodeRefused(result.message, result.data, result.embedded === true),
     };
   }
-  if (result.embeddedResult === "eligible")
-    throw hostedError("EMBEDDED_INVARIANT", "A page's run answered no reduced answer.");
   const { embeddedResult: _answered, ...answer } = result;
   return answer;
 }
@@ -429,13 +415,6 @@ function decodeRefused(message: string, data: string | undefined, embedded: bool
   };
 }
 
-function withTransport(args: unknown, transport: QueryTransport): Record<string, unknown> {
-  if (typeof args !== "object" || args === null || Array.isArray(args)) {
-    throw hostedError("EMBEDDED_INVALID_ARGUMENT", "Embedded query arguments must be an object.");
-  }
-  return { [Transport.FIELD]: transport, [Transport.ARGS]: args };
-}
-
 export function componentIdentity(component: EmbeddedComponent): string {
   const path = referencePath(component.fields.tails);
   if (path === undefined) {
@@ -451,7 +430,7 @@ async function runQuery(
   ctx: GenericQueryCtx<GenericDataModel>,
   reference: FunctionReference<"query", "public" | "internal">,
   args: Record<string, unknown>,
-  options: Nested = {},
+  options: Called = {},
 ): Promise<unknown> {
   return await ctx.runQuery(reference, args, {
     ...options,
@@ -461,29 +440,6 @@ async function runQuery(
 
 function ineligibleQuery(message: string) {
   return hostedError("EMBEDDED_DEFINITION", message);
-}
-
-function nestedRefusal(
-  refused: Extract<QueryTransportResult, { embeddedResult: "refused" }>,
-): Error {
-  if (refused.data === undefined) return new RedactedError(refused.message);
-  const data = new ConvexError(Value.convex(Value.parse(refused.data)));
-  return refused.embedded === true ? vouched(data) : data;
-}
-
-function transported(value: unknown): QueryTransportResult {
-  const answer = record(value);
-  if (
-    answer?.embeddedResult === "answered" ||
-    answer?.embeddedResult === "eligible" ||
-    answer?.embeddedResult === "ineligible" ||
-    answer?.embeddedResult === "refused"
-  )
-    return Crossed.decode(transportResultValidator(), answer);
-  throw hostedError(
-    "EMBEDDED_INVARIANT",
-    "An Embedded query transport answered no transport result.",
-  );
 }
 
 /** {@link Unplaced} */
@@ -543,12 +499,12 @@ export function replicatedRunQuery<DataModel extends GenericDataModel>(
   call: (
     reference: Reference<"query">,
     args: Record<string, unknown>,
-    options: Nested,
+    options: Called,
   ) => Promise<unknown>,
   nested: (
     reference: Reference<"query">,
     args: Record<string, unknown>,
-    options: Nested,
+    options: Called,
   ) => Promise<unknown> = call,
 ): GenericQueryCtx<DataModel>["runQuery"] {
   return queryCall(async (reference, args, options = {}) => {
@@ -593,12 +549,12 @@ async function disclosedRevisions(
   read: (
     reference: Reference<"query">,
     args: Record<string, unknown>,
-    options: Nested,
+    options: Called,
   ) => Promise<unknown>,
   capture: Capture,
   reference: Reference<"query">,
   args: Record<string, unknown>,
-  options: Nested,
+  options: Called,
 ): Promise<unknown> {
   const path = componentPath(reference) ?? "";
   const listed = path.endsWith("/rev/list");

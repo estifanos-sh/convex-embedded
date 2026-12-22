@@ -1928,7 +1928,9 @@ export class Replay {
             Registry.value(await this.#registry.query("notes:bulky", { id, pad: 0 })),
           );
           const near = LIMITS.functionResultBytes - bulk - 8;
-          const hosted = Registry.value(await this.#registry.query("notes:bulked", { id, pad: near }));
+          const hosted = Registry.value(
+            await this.#registry.query("notes:bulked", { id, pad: near }),
+          );
           const bulked = Registry.value(
             await this.#registry.query(`${Transport.READS}/notes:bulked`, {
               [Transport.READ]: { kind: "open" },

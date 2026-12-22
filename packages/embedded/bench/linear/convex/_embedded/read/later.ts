@@ -4,9 +4,76 @@
 import { Transports } from "@estifanos-sh/convex-embedded/internal/transport";
 
 import * as $app from "../../later.js";
+import * as $0 from "../../attachments.js";
+import * as $1 from "../../borns.js";
+import * as $2 from "../../cards.js";
+import * as $3 from "../../ceilings.js";
+import * as $4 from "../../deferred.js";
+import * as $5 from "../../entries.js";
+import * as $6 from "../../folders.js";
+import * as $7 from "../../guarded.js";
+import * as $8 from "../../history.js";
+import * as $9 from "../../joined.js";
+import * as $10 from "../../kinds.js";
+import * as $11 from "../../lates.js";
+import * as $12 from "../../logs.js";
+import * as $13 from "../../nests.js";
+import * as $14 from "../../notes.js";
+import * as $15 from "../../owned.js";
+import * as $16 from "../../papers.js";
+import * as $17 from "../../parts.js";
+import * as $18 from "../../pulled.js";
+import * as $19 from "../../reads.js";
+import * as $20 from "../../refs.js";
+import * as $21 from "../../refused.js";
+import * as $22 from "../../resets.js";
+import * as $23 from "../../settled.js";
+import * as $24 from "../../shapes.js";
+import * as $25 from "../../signin.js";
+import * as $26 from "../../spreads.js";
+import * as $27 from "../../structured.js";
+import * as $28 from "../../ties.js";
+import * as $29 from "../../titles.js";
+import * as $30 from "../../vaults.js";
+import * as $31 from "../../watch.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "later").reads(["jobs"]);
+const $modules = {
+  attachments: $0,
+  borns: $1,
+  cards: $2,
+  ceilings: $3,
+  deferred: $4,
+  entries: $5,
+  folders: $6,
+  guarded: $7,
+  history: $8,
+  joined: $9,
+  kinds: $10,
+  lates: $11,
+  logs: $12,
+  nests: $13,
+  notes: $14,
+  owned: $15,
+  papers: $16,
+  parts: $17,
+  pulled: $18,
+  reads: $19,
+  refs: $20,
+  refused: $21,
+  resets: $22,
+  settled: $23,
+  shapes: $24,
+  signin: $25,
+  spreads: $26,
+  structured: $27,
+  ties: $28,
+  titles: $29,
+  vaults: $30,
+  watch: $31,
+};
+
+const $reads = new Transports($app, "later", $modules).reads(["jobs"]);
 
 export const { jobs } = $reads;

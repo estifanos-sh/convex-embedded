@@ -7,15 +7,8 @@ import * as $app from "../../history.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "history").register([
-  "drop",
-  "get",
-  "list",
-  "restore",
-  "save",
-  "whole",
-]);
+const $transports = new Transports($app, "history").register(["drop", "restore", "save"]);
 
-export const { drop, get, list, restore, save, whole } = $transports;
+export const { drop, restore, save } = $transports;
 
 export const embeddedRun = new Transports($app, "history").runs();

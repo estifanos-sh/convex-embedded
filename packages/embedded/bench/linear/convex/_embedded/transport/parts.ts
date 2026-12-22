@@ -7,14 +7,8 @@ import * as $app from "../../parts.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "parts").register([
-  "get",
-  "grow",
-  "poke",
-  "rewrite",
-  "seed",
-]);
+const $transports = new Transports($app, "parts").register(["grow", "poke", "rewrite", "seed"]);
 
-export const { get, grow, poke, rewrite, seed } = $transports;
+export const { grow, poke, rewrite, seed } = $transports;
 
 export const embeddedRun = new Transports($app, "parts").runs();
