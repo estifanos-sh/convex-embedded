@@ -448,8 +448,8 @@ fn opened(
 }
 
 /// Two pages the faults of [`grown`] do not reach (docs/spec/sync/pages.yaml, Stand, Sealed), each a
-/// fault when it does not hold. `watch:shown` over a run whose first 100 rows are all `hidden`: its
-/// first page answers no row, so its `continueCursor` has no stand and stands at the read's start,
+/// fault when it does not hold. `watch:shown` over a run whose first 60 rows are all `hidden`: its
+/// first page, reading 50, answers no row, so its `continueCursor` has no stand and stands at the read's start,
 /// never a split's no place; offline, the page starting there, which no copy answers, lists the
 /// shown rows another watch put in the store, and keeps listing them once its end pins and it runs
 /// again (queries/pagination.yaml, Complete). And `watch:paged` of 100, opened offline beside a page
@@ -461,9 +461,9 @@ fn placed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
     let mut faults = Vec::new();
     world.socket.write(
         "watch:seed",
-        &serde_json::json!({ "run": RUN, "count": 200, "bytes": 16, "from": 0 }),
+        &serde_json::json!({ "run": RUN, "count": 400, "bytes": 16, "from": 0 }),
     )?;
-    for n in 0..100 {
+    for n in 0..60 {
         world.socket.write(
             "watch:bump",
             &serde_json::json!({ "run": RUN, "n": n, "body": "hidden" }),
@@ -493,7 +493,7 @@ fn placed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
         &object(&[
             ("run", Value::String(RUN.to_owned())),
             ("lo", Value::Float64(0.0)),
-            ("hi", Value::Float64(200.0)),
+            ("hi", Value::Float64(400.0)),
         ]),
     );
     world
@@ -533,8 +533,70 @@ fn placed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
     }
     world.network(0, true)?;
     world.settle()?;
+    faults.extend(halved(&mut world)?);
     faults.extend(own(&mut world)?);
     world.socket.close();
+    Ok(faults)
+}
+
+/// The page [`placed`] opens at the shown list's split with no `endCursor`, as an application
+/// may, offline before any copy of it: a fault when it lists the list's first row, which the half
+/// before it lists, offline or once its copy lands.
+fn halved(world: &mut World) -> Result<Vec<String>, String> {
+    let shown = Listed::Watched { filtered: true };
+    let page = || ("numItems", Value::Float64(f64::from(PAGE)));
+    opened(world, 2002, &shown, &[page(), ("cursor", Value::Null)])?;
+    let first = answer(world, 2002).ok_or("the shown list's page answered nothing")?;
+    let split = first
+        .get("splitCursor")
+        .filter(|split| matches!(split, Value::String(_)))
+        .cloned()
+        .ok_or("the shown list's page answered no splitCursor")?;
+    let rows = ids(&first);
+    let starts = |world: &World| {
+        answer(world, 2003)
+            .and_then(|half| ids(&half).first().cloned())
+            .and_then(|id| rows.iter().position(|row| *row == id))
+    };
+    let mut faults = Vec::new();
+    world.network(0, false)?;
+    world.settle()?;
+    opened(world, 2003, &shown, &[page(), ("cursor", split)])?;
+    if starts(world) == Some(0) {
+        faults.push("offline, the page opened at the shown list's split with no endCursor lists the list's first row, which the half before it lists".to_owned());
+    }
+    world.network(0, true)?;
+    world.settle()?;
+    let at = starts(world);
+    if at.is_none_or(|at| at == 0) {
+        faults.push(format!(
+            "back online, the page opened at the shown list's split with no endCursor starts at the first page's row {at:?}, where it starts past the split"
+        ));
+    }
+    let held = answer(world, 2003).map_or_default(|half| ids(&half));
+    // Offline, a write to one of its rows runs the page again over its copy.
+    world.network(0, false)?;
+    world.loaded(
+        0,
+        CallKind::Mutation,
+        "watch:bump",
+        &object(&[
+            ("run", Value::String(RUN.to_owned())),
+            ("n", Value::Float64(100.0)),
+            ("body", Value::String("offline".to_owned())),
+        ]),
+    )?;
+    world.settle()?;
+    let kept = answer(world, 2003).map_or_default(|half| ids(&half));
+    if held.is_empty() || kept != held {
+        faults.push(format!(
+            "offline after a write to its row, the page opened at the shown list's split with no endCursor listed {} rows, where it keeps the {} its copy holds",
+            kept.len(),
+            held.len()
+        ));
+    }
+    world.network(0, true)?;
+    world.settle()?;
     Ok(faults)
 }
 
