@@ -719,7 +719,7 @@ impl Bench {
         self.keys.present(host);
     }
 
-    /// docs/spec/sync/keys.yaml, Borne: the queued pushes read, as a sealer reads them each turn.
+    /// docs/spec/sync/keys.yaml, Borne
     pub fn caught(&mut self, store: &EmbeddedStore) -> Result<(), String> {
         let queue = &mut self.queue;
         crate::broken::stepped(store, |step| queue.caught(step, &|_| false))
@@ -731,7 +731,7 @@ impl Bench {
         self.queue.settled(seq, Some(&mut self.keys));
     }
 
-    /// docs/spec/sync/keys.yaml, Borne: whether a membership this device owes bars a queued push.
+    /// docs/spec/sync/keys.yaml, Borne
     pub fn borne(&mut self, store: &EmbeddedStore) -> Result<bool, String> {
         self.caught(store)?;
         let (keys, queue) = (&self.keys, &self.queue);

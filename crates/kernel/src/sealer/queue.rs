@@ -17,8 +17,7 @@ pub(crate) struct Queue {
     rows: BTreeSet<Carrier>,
     /// docs/spec/sync/keys.yaml, Borne
     unrooted: BTreeMap<i64, Vec<Carrier>>,
-    /// docs/spec/sync/keys.yaml, Added: the rows each push deletes, whose removals wait on the
-    /// deployment's copy going with the push's settlement.
+    /// docs/spec/sync/keys.yaml, Added
     deleted: BTreeMap<i64, Vec<Carrier>>,
 }
 
@@ -84,8 +83,7 @@ impl Queue {
         }
         self.unrooted.remove(&seq);
         let deleted = self.deleted.remove(&seq).unwrap_or_default();
-        // docs/spec/storage/ids.md, Settled: the rows the push filed, which its debts read;
-        // docs/spec/sync/keys.yaml, Added: and the rows it deleted, a removal's wait
+        // docs/spec/storage/ids.md, Settled; docs/spec/sync/keys.yaml, Added
         if let Some(keys) = keys {
             for (table, row) in rows.iter().chain(&deleted) {
                 keys.wake_row(table, row);

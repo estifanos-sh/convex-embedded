@@ -1129,7 +1129,7 @@ pub(crate) struct Keys {
     admitted: BTreeSet<Digest>,
     /// docs/spec/sync/keys.yaml, Held
     unanchored: BTreeSet<Digest>,
-    owed: owed::Owing,
+    owed: owed::Ledger,
     /// docs/spec/sync/keys.yaml, Ordered
     settled: BTreeMap<Settled, Owed>,
     /// docs/spec/sync/sealer.yaml, Holdings
@@ -1200,8 +1200,7 @@ pub(crate) struct Keys {
     pub(crate) sealers: BTreeSet<String>,
     /// docs/spec/sync/keys.yaml, Trusted
     links: BTreeMap<((String, String), Digest), invites::LinkPin>,
-    /// docs/spec/sync/keys.yaml, Trusted: the audiences whose verified log admitted each account by
-    /// an entry another account signed, the only ones a via pin of it comes from.
+    /// docs/spec/sync/keys.yaml, Trusted
     added_in: BTreeMap<Digest, BTreeSet<(String, String)>>,
     /// docs/spec/sync/sealer.yaml, Counted
     #[cfg(feature = "counters")]
@@ -1558,7 +1557,7 @@ impl Keys {
             vouched: BTreeSet::new(),
             admitted: BTreeSet::new(),
             unanchored: BTreeSet::new(),
-            owed: owed::Owing::default(),
+            owed: owed::Ledger::default(),
             settled: BTreeMap::new(),
             roots: BTreeMap::new(),
             waiting: BTreeMap::new(),

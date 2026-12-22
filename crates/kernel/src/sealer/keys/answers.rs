@@ -770,8 +770,7 @@ impl Keys {
         moved |= self.relabel(entropy).unwrap_or(false);
         moved |= self.joined(entropy).unwrap_or(false);
         moved |= self.reroot(entropy).unwrap_or(false);
-        // docs/spec/sync/keys.yaml, Added: a debt this turn's later steps woke is visited in it,
-        // since no other event may follow.
+        // docs/spec/sync/keys.yaml, Added
         if self.owed.woke() {
             moved |= self.add(store, entropy)?;
         }

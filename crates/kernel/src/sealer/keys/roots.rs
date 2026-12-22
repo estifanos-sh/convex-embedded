@@ -423,8 +423,7 @@ impl Keys {
             .map(|log| (account, log.length()));
         self.under(under);
         let mut owed = self.owed_woken();
-        // docs/spec/sync/keys.yaml, Trusted: removals, then the device's own adds, which vouching
-        // for the rest waits on.
+        // docs/spec/sync/keys.yaml, Trusted
         let user = self.user.clone();
         owed.sort_by_key(|each| (!each.removed, each.user != user));
         let mut hosts: BTreeMap<(String, String), String> = BTreeMap::new();

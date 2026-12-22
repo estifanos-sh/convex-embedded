@@ -126,8 +126,7 @@ impl Keys {
         if by == account {
             return true;
         }
-        // docs/spec/storage/ids.md, Settled: a debt lodged under the row its audience was rooted
-        // under, which the store may name since by the row it hosts
+        // docs/spec/storage/ids.md, Settled
         let rooted = match self.audiences.get(name).and_then(|held| held.ring.name()) {
             Some(Name::Row { row, .. }) => Some(row.as_str()),
             _ => None,

@@ -184,6 +184,7 @@ impl Keys {
         }
         // docs/spec/sync/keys.yaml, Trusted
         if !self.vouched(name, log, &own, &|_, row| Some(row.to_owned())) {
+            self.owed.trust(name);
             return Ok(false);
         }
         self.rekey(entropy, name, &removed, vec![owed], None)

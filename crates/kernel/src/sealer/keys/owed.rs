@@ -151,8 +151,7 @@ impl Keys {
 
     pub(super) fn lift(&mut self, key: &Debt) -> Option<Owed> {
         let (owed, hosted) = self.owed.remove(key)?;
-        // docs/spec/sync/keys.yaml, Trusted: the device's own pending add withholds vouching for the
-        // audience's other members, so its end wakes them.
+        // docs/spec/sync/keys.yaml, Trusted
         if !owed.removed && owed.user == self.user {
             self.owed.wake_row(&(owed.table.clone(), owed.row.clone()));
             if let Some(hosted) = hosted {
@@ -162,14 +161,12 @@ impl Keys {
         Some(owed)
     }
 
-    /// docs/spec/sync/keys.yaml, Added: an event about the row `table` `row` wakes the debts that
-    /// read it.
+    /// docs/spec/sync/keys.yaml, Added
     pub(crate) fn wake_row(&mut self, table: &str, row: &str) {
         self.owed.wake_row(&(table.to_owned(), row.to_owned()));
     }
 
-    /// docs/spec/sync/keys.yaml, Added: what each answer is about, read before taking them moves
-    /// the appends they answer.
+    /// docs/spec/sync/keys.yaml, Added
     pub(super) fn concerns(&self, answers: &[remote::KeyringAnswer]) -> Vec<Concern> {
         let rooted = |id: u64| {
             self.sent_call(id)
@@ -201,7 +198,7 @@ impl Keys {
             .collect()
     }
 
-    /// docs/spec/sync/keys.yaml, Added: the debts an answer's audience or member account reads.
+    /// docs/spec/sync/keys.yaml, Added
     pub(super) fn concerned(&mut self, concerns: Vec<Concern>) {
         for concern in concerns {
             match concern {
@@ -691,7 +688,7 @@ pub(crate) fn kept_calls(staged: &[Vec<u8>], append: &[u8]) -> Option<Vec<Object
         .collect()
 }
 
-/// docs/spec/sync/keys.yaml, Added: what one keyring answer is about.
+/// docs/spec/sync/keys.yaml, Added
 pub(super) enum Concern {
     Row((String, String)),
     Root(Digest),
@@ -699,27 +696,22 @@ pub(super) enum Concern {
     Every,
 }
 
-/// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes: what the device owes, each
-/// debt indexed by the rows and the user whose events can end its wait, and the debts those events
-/// woke since `add` last visited them (Principle 7).
+/// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
 #[derive(Default)]
-pub(super) struct Owing {
+pub(super) struct Ledger {
     debts: BTreeMap<Debt, Lodged>,
     rows: BTreeMap<(String, String), BTreeSet<Debt>>,
-    /// docs/spec/sync/keys.yaml, Borne: each user's debts, oldest push first.
+    /// docs/spec/sync/keys.yaml, Borne
     users: BTreeMap<String, BTreeSet<(u64, Debt)>>,
     woken: BTreeSet<Debt>,
-    /// docs/spec/sync/keys.yaml, Trusted: audiences whose debts wait on another audience's log or
-    /// another member's account, which any audience's or account's event can end.
+    /// docs/spec/sync/keys.yaml, Trusted
     trusting: BTreeSet<(String, String)>,
-    /// The own account's root and verified length the debts were last visited under.
     under: Option<(Digest, u64)>,
 }
 
 struct Lodged {
     owed: Owed,
-    /// docs/spec/storage/ids.md, Settled: the audience row as the store named it when `add` last
-    /// visited the debt.
+    /// docs/spec/storage/ids.md, Settled
     hosted: Option<String>,
 }
 
@@ -743,9 +735,7 @@ fn unindex<K: Ord, D: Ord>(index: &mut BTreeMap<K, BTreeSet<D>>, at: &K, key: &D
     }
 }
 
-impl Owing {
-    /// A debt lodged wakes itself and the membership row's other debts, a removal's add among
-    /// them.
+impl Ledger {
     fn insert(&mut self, owed: Owed) {
         let key = owing(&owed);
         self.remove(&key);
@@ -832,8 +822,7 @@ impl Owing {
         self.woken.extend(self.debts.keys().cloned());
     }
 
-    /// docs/spec/sync/keys.yaml, Added: an own account other than the one the debts were last
-    /// visited under wakes them all.
+    /// docs/spec/sync/keys.yaml, Added
     fn under(&mut self, under: Option<(Digest, u64)>) {
         if self.under != under {
             self.under = under;
@@ -858,8 +847,7 @@ impl Owing {
         !self.woken.is_empty()
     }
 
-    /// docs/spec/sync/keys.yaml, Trusted: the debts lodged about `row`, as their audience, their
-    /// membership or the name the store hosted their audience under.
+    /// docs/spec/sync/keys.yaml, Trusted
     pub(super) fn about(&self, row: &(String, String)) -> impl Iterator<Item = &Owed> {
         self.rows
             .get(row)
@@ -869,7 +857,7 @@ impl Owing {
             .map(|lodged| &lodged.owed)
     }
 
-    /// docs/spec/sync/keys.yaml, Borne: the debts of `user`, oldest push first.
+    /// docs/spec/sync/keys.yaml, Borne
     pub(super) fn of(&self, user: &str) -> impl Iterator<Item = &Owed> {
         self.users
             .get(user)
@@ -896,7 +884,7 @@ impl Owing {
             .map(|(key, lodged)| (key, &lodged.owed))
     }
 
-    /// docs/spec/sync/keys.yaml, Added: what may change in place is no key and no index.
+    /// docs/spec/sync/keys.yaml, Added
     pub(super) fn range_mut(
         &mut self,
         from: std::ops::RangeFrom<Debt>,
@@ -906,6 +894,7 @@ impl Owing {
             .map(|(key, lodged)| (key, &mut lodged.owed))
     }
 
+    #[cfg(feature = "counters")]
     pub(super) fn len(&self) -> usize {
         self.debts.len()
     }
