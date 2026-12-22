@@ -1314,6 +1314,8 @@ pub(crate) struct Counted {
     pub(crate) restaled: u64,
     /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Counted
     pub(crate) owing: u64,
+    /// docs/spec/sync/keys.yaml, Hosted; docs/spec/sync/sealer.yaml, Counted
+    pub(crate) unminting: u64,
     /// docs/spec/sync/sealer.yaml, Owes, Counted
     pub(crate) imaged: u64,
     /// docs/spec/sync/keys.yaml, Reappended; docs/spec/sync/sealer.yaml, Counted

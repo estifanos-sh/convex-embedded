@@ -37,7 +37,11 @@ fn short(root: &Digest, length: usize) -> remote::KeyringAnswer {
 
 /// A keyless audience `row` the owner rooted alone: its root and nothing after it, no `Key`
 /// (docs/spec/sync/keys.yaml, Generation).
-fn keyless(owner: &Account, row: &str, held: &mut KeyringsHeld) -> Result<Deployment, SealError> {
+pub(super) fn keyless(
+    owner: &Account,
+    row: &str,
+    held: &mut KeyringsHeld,
+) -> Result<Deployment, SealError> {
     let root = Entry::signed(
         &owner.device,
         [0; 32],

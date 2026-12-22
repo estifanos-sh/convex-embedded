@@ -22,6 +22,7 @@ mod frozen;
 pub(super) mod layouts;
 mod needed;
 mod ops;
+mod owing;
 mod queued;
 mod unrootable;
 mod withheld;
@@ -942,7 +943,16 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     let read = kept(&mut lines)?;
     let owed = queued::run(&mut lines)?;
     let floored = withheld::run(&mut lines)?;
-    if needed::run(&mut lines)? && attacked && unrooted && opened && read && owed && floored {
+    let turned = owing::run(&mut lines)?;
+    if needed::run(&mut lines)?
+        && attacked
+        && unrooted
+        && opened
+        && read
+        && owed
+        && floored
+        && turned
+    {
         Ok(lines)
     } else {
         for line in &lines {

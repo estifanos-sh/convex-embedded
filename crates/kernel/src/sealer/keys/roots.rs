@@ -639,6 +639,7 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Hosted; docs/spec/sync/sealer.yaml, Asked
     pub(super) fn unmint(&mut self, store: &storage::Step<'_>) -> Result<(), StorageError> {
         let mut retired = Vec::new();
+        self.counted.unminting += u64::try_from(self.audiences.len()).unwrap_or(u64::MAX);
         for (name, audience) in &self.audiences {
             if audience.root().is_some()
                 || audience.found != Found::Unrooted

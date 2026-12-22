@@ -270,6 +270,12 @@ impl Bench {
 
     /// docs/spec/sync/sealer.yaml, Counted
     #[must_use]
+    pub const fn unminting(&self) -> u64 {
+        self.keys.counted.unminting
+    }
+
+    /// docs/spec/sync/sealer.yaml, Counted
+    #[must_use]
     pub fn pending(&self) -> usize {
         self.keys.deleted.len()
     }
