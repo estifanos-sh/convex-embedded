@@ -849,7 +849,9 @@ fn kept_again(
     let store = reopen(path, true)?;
     store.migration().prepare(&keeping())?;
     let mut replayed = Vec::new();
-    for call in store.outbox().carry(&[])?.replays {
+    let replays = store.outbox().carry(&[])?.replays;
+    super::named(&store, &replays)?;
+    for call in replays {
         replayed.push(call.id.clone());
         store.outbox().replay(storage::Replayed {
             id: call.id,

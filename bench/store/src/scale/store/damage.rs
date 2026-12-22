@@ -663,7 +663,9 @@ pub struct Fault {
 }
 
 pub(super) fn carrying(store: &EmbeddedStore) -> Result<usize, StorageError> {
-    for call in store.outbox().carry(&[])?.replays {
+    let replays = store.outbox().carry(&[])?.replays;
+    named(store, &replays)?;
+    for call in replays {
         store.outbox().replay(storage::Replayed {
             id: call.id,
             id_paths: Vec::new(),
@@ -676,6 +678,32 @@ pub(super) fn carrying(store: &EmbeddedStore) -> Result<usize, StorageError> {
         .outbox()
         .restore_all()
         .map(|restored| restored.written)
+}
+
+/// docs/spec/storage/outbox.md, Named: the carry asks the deployment the name each writer
+/// `replays` claim was admitted under, as the core's Name step does, and files its answer; the
+/// probes' calls were never sent, so it admitted none.
+pub(super) fn named(
+    store: &EmbeddedStore,
+    replays: &[storage::Carried],
+) -> Result<(), StorageError> {
+    let writers: Vec<[u8; 16]> = replays
+        .iter()
+        .filter_map(|call| match &call.outcome {
+            storage::Outcome::Run(claim) | storage::Outcome::Answered(_, claim) => {
+                Some(claim.writer)
+            }
+            storage::Outcome::Forwarded(forward) => Some(forward.replica),
+            storage::Outcome::Parked(_) | storage::Outcome::Gated { .. } => None,
+        })
+        .collect();
+    let answers: Vec<([u8; 16], storage::Admitted)> = store
+        .replica()
+        .unnamed(&writers)?
+        .into_iter()
+        .map(|id| (id, storage::Admitted::Never))
+        .collect();
+    store.replica().admitted(&answers)
 }
 
 /// docs/spec/storage/maintenance.md, Backpressure; docs/spec/storage/end.md, Failed
