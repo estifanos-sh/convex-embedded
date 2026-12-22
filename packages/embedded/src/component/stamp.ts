@@ -81,11 +81,18 @@ export const CLEARED = [
 export type Stance = "current" | "reset" | "stale";
 
 /** {@link Pushed} */
-export type Stood = Pick<Doc<"contracts">, "wire" | "status"> | null;
+export type Stood = Pick<Doc<"contracts">, "wire" | "status" | "secret"> | null;
 
 /** {@link Pushed} */
 export const stoodValidator = () =>
-  v.union(v.null(), v.object({ wire: v.string(), status: contractStatusValidator() }));
+  v.union(
+    v.null(),
+    v.object({
+      wire: v.string(),
+      status: contractStatusValidator(),
+      secret: v.optional(v.bytes()),
+    }),
+  );
 
 /** {@link StampLaw} */
 export class Stamp {
@@ -337,12 +344,12 @@ export class Stamp {
 
   /** {@link Sealed} */
   static async #stamp(this: void, ctx: MutationCtx, resetting: boolean): Promise<void> {
-    await Secret.open(ctx.db);
     const row = await Stamp.row(ctx.db);
     const epoch = Stamp.#epoch(row);
     const begins = !resetting && epoch === undefined;
     if (
       row?.wire === CURRENT_WIRE_CONTRACT_ID &&
+      row.secret !== undefined &&
       (row.status.kind === "reset") === resetting &&
       !begins
     )
@@ -352,7 +359,11 @@ export class Stamp {
       : epoch === undefined
         ? Stamp.#begun(true)
         : { kind: "begun", epoch, first: Stamp.#first(row) };
-    const stamp = { wire: CURRENT_WIRE_CONTRACT_ID, status };
+    const stamp = {
+      wire: CURRENT_WIRE_CONTRACT_ID,
+      status,
+      secret: row?.secret ?? Secret.mint().buffer,
+    };
     if (row === null) await ctx.db.insert("contracts", stamp);
     else await ctx.db.patch("contracts", row._id, stamp);
   }

@@ -209,7 +209,14 @@ export const view = internalQuery({
     );
     const written = await check.writer(writer);
     const row = await Stamp.row(ctx.db);
-    const stood = row === null ? null : { wire: row.wire, status: row.status };
+    const stood =
+      row === null
+        ? null
+        : {
+            wire: row.wire,
+            status: row.status,
+            ...(row.secret === undefined ? {} : { secret: row.secret }),
+          };
     const meter = new Meter(ctx);
     const snaps: Snap[] = [];
     let costliest: Partial<Usage> = {};

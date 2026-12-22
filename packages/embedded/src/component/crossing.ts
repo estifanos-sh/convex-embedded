@@ -1077,7 +1077,10 @@ export class Cross {
     const caps =
       this.args.caps === true &&
       this.#answers.some((answer) => (answer.effects?.inserts ?? "").length > 0)
-        ? (await Secret.open(this.ctx.db)).caps.slice().buffer
+        ? (this.#admitted.kind === "unread"
+            ? await Secret.open(this.ctx.db)
+            : await this.#admitted.admissions.secret()
+          ).caps.slice().buffer
         : undefined;
     return {
       answers: this.#answers,

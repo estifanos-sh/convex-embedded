@@ -10,7 +10,7 @@
  * order, {@link Replay.labels} a `jot` then plain `label`s of its row, each counted by the
  * transport functions they cross (`Registry.crossings`) and held to plain Convex's rows.
  */
-import { ConvexError, type Value } from "convex/values";
+import { ConvexError, convexToJson, type Value } from "convex/values";
 
 import { Addressed } from "../../src/component/chunked/addressed";
 import { Field, PENDING, type Row as Opened } from "../../src/component/chunked/field";
@@ -1416,6 +1416,52 @@ export class Replay {
               "refused",
               `heavy ${key} wrote ${pushed.length} rows of ${bytes(pushed)} bytes, plain Convex's run ${control.length} of ${bytes(control)}`,
             );
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/sync/drift.yaml, Rotated: the `contracts` table replaced as an operator's `convex
+   * import --replace` of it does, by a complete export's row, keeps the caps until
+   * `contracts:rotate` draws others, and by a row holding no secret rotates them at the next stamp. */
+  async imported(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          const reset = { request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID } };
+          const caps = async (): Promise<string> => {
+            await this.#registry.mutation(App.PUSH, reset);
+            const answer = Registry.value(await this.#registry.query("rows:page", {}));
+            return JSON.stringify(convexToJson(valueField(answer, "caps") ?? null));
+          };
+          const imported = async (whole: boolean) =>
+            await this.#store.write(async (ctx) => {
+              const held = await ctx.db.query("contracts").collect();
+              for (const each of held) await ctx.db.delete("contracts", each._id);
+              const [stamp] = held;
+              await ctx.db.insert(
+                "contracts",
+                whole && stamp !== undefined
+                  ? { wire: stamp.wire, status: stamp.status, secret: stamp.secret }
+                  : { wire: CURRENT_WIRE_CONTRACT_ID, status: { kind: "unbegun" } },
+              );
+            });
+          const first = await caps();
+          await imported(true);
+          const kept = await caps();
+          if (kept !== first)
+            this.#fail("refused", `a complete export's stamp imported rotated the caps`);
+          await this.#registry.mutation("contracts:rotate", {});
+          const rotated = await caps();
+          if (rotated === kept)
+            this.#fail("refused", `contracts:rotate after a complete import kept the caps`);
+          await imported(false);
+          if ((await caps()) === rotated)
+            this.#fail("refused", `an imported stamp holding no secret kept the caps`);
         });
         return undefined;
       } catch (error) {

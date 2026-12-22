@@ -446,8 +446,8 @@ export class Carry {
       await ctx.db.insert("contracts", {
         wire: CURRENT_WIRE_CONTRACT_ID,
         status: { kind: "begun", epoch: "carry", first: true },
+        secret: new Uint8Array(32).fill(7).buffer,
       });
-      await ctx.db.insert("keys", { secret: new Uint8Array(32).fill(7).buffer });
     });
     if (stand === "started") {
       store.unlimited = true;

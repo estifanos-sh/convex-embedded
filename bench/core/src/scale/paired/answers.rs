@@ -172,7 +172,30 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     }
     let calls = |answered: &Answered| answered.per(answered.components);
     let read = |answered: &Answered| answered.per(answered.read);
+    let each = |answered: &Answered, renames: u64| {
+        if answered.answers < renames {
+            0
+        } else {
+            answered.answers.div_ceil(renames)
+        }
+    };
     let passes = [
+        one(
+            "core plain answers",
+            "answers of a plain row no account-scope frame touched, a rename",
+            "answers per rename",
+            N,
+            each(&small, N),
+            each(&large, 10 * N),
+        ),
+        one(
+            "core plain answers",
+            "answers of a plain row its account scope rendered, a rename",
+            "answers per rename",
+            N,
+            each(&framed_small, N),
+            each(&framed_large, 10 * N),
+        ),
         one(
             "core plain answers",
             "component calls an answer of a plain row no account-scope frame touched makes",

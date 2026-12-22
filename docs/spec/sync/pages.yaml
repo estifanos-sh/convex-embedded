@@ -100,8 +100,8 @@ Sealed:
     A page's cursors (`continueCursor`, `splitCursor`, the `cursor` and `endCursor` a page asks) are
     Convex's own, sealed by its `paginate` as on Convex, and the journal is Convex's too: the
     device holds and echoes each opaque, and the read mints no cursor or bound of its own. A
-    page's read reads the keys its capabilities are sealed under (fields/disclosure.yaml,
-    Capability) before its run, in the one component call that also refuses a state of another
+    page's read reads the secret its capabilities are sealed under, the stamp's (sync/drift.yaml,
+    Rotated; fields/disclosure.yaml, Capability), before its run, in the one component call that also refuses a state of another
     contract (sync/reset.md, Refused). So a deployment holding no secret refuses the read itself,
     never a page of it, and its identity read answers `reset`, whose `reset` makes the secret; a
     capability sealed under another key's id, before `contracts:rotate` drew another secret, is

@@ -114,8 +114,19 @@ export class Admissions implements Admitted<Logged> {
   }
 
   capabilities(): Promise<Capabilities> {
-    this.#capabilities ??= Secret.find(this.ctx.db).then((secret) => new Capabilities(secret));
+    const stood = this.#stood;
+    this.#capabilities ??= (
+      stood === undefined ? Secret.find(this.ctx.db) : Promise.resolve(stood)
+    ).then((secret) => new Capabilities(secret));
     return this.#capabilities;
+  }
+
+  async secret(): Promise<Secret> {
+    return this.#stood ?? (await Secret.open(this.ctx.db));
+  }
+
+  get #stood(): Secret | undefined {
+    return Secret.decode(this.viewed?.stood ?? null);
   }
 
   /** {@link Retired} {@link Convex} */
