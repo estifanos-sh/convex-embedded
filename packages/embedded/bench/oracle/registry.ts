@@ -659,12 +659,15 @@ export class Registry {
    * Replay). */
   async mutation(name: string, args: unknown, at?: number): Promise<unknown> {
     const { run } = this.#handler(Registry.reference(name));
+    const given = crossed(args);
+    const sized = DocumentSize.value([Registry.value(given)]);
+    if (sized > LIMITS.functionArgumentBytes) throw new Error(Limit.arguments(name, sized));
     this.store.op = name;
     const answered = await this.store.write(async (ctx) => {
       this.#crossed = [];
       ctx.load(this.contexts[name] ?? 0);
       const answered = await this.#within(name, async () =>
-        crossed(await run(this.ctx(ctx, name, true), crossed(args))),
+        crossed(await run(this.ctx(ctx, name, true), crossed(given))),
       );
       this.used = { ...ctx.used };
       return answered;
