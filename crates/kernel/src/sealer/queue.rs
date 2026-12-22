@@ -38,8 +38,9 @@ impl Queue {
             *self = Self::default();
         }
         let mut previous = self.read;
-        while let Some(queued) =
-            envelope.whole(previous.map_or(Bound::Unbounded, Bound::Excluded))?
+        while last > previous
+            && let Some(queued) =
+                envelope.whole(previous.map_or(Bound::Unbounded, Bound::Excluded))?
         {
             let seq = queued.push.commit_seq;
             let deleted: Vec<Carrier> = queued
