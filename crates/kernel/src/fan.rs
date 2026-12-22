@@ -7,6 +7,7 @@ use binding::{CallRequest, CoreAnswer, CoreInput, Stand, Writer};
 use value::{Digest, Domain};
 
 use crate::edits::Shape;
+use crate::few::Few;
 use crate::watch::Routed;
 
 /// docs/spec/runtime/kernel.yaml, Subscribed
@@ -20,21 +21,20 @@ struct Shared {
     /// docs/spec/runtime/kernel.yaml, Subscribed
     request: Arc<CallRequest>,
     /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
-    hosted: BTreeSet<u32>,
+    hosted: Few<u32>,
     /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
-    unhosted: BTreeSet<u32>,
+    unhosted: Few<u32>,
     /// docs/spec/runtime/kernel.yaml, Subscribed
     last: Option<(i64, Last)>,
     /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Urls
     files: BTreeMap<String, u32>,
-    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Urls
-    clients: BTreeMap<u32, Shown>,
+    /// docs/spec/queries/watches.yaml, Urls
+    debts: BTreeMap<u32, Debts>,
 }
 
 /// docs/spec/queries/watches.yaml, Urls
 #[derive(Default)]
-struct Shown {
-    subscribers: u32,
+struct Debts {
     next: u32,
     owed: Vec<Owed>,
 }
@@ -146,7 +146,7 @@ pub(crate) struct Fan {
     next: u32,
     /// docs/spec/runtime/kernel.yaml, Subscribed
     early: BTreeMap<(u32, u32), Stand>,
-    by_client: BTreeSet<(u32, u32)>,
+    by_client: BTreeSet<(u32, u32, u32)>,
     /// docs/spec/queries/watches.yaml, Urls
     leased: BTreeMap<(u32, String), u32>,
     /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Urls
@@ -188,6 +188,14 @@ fn lease(
 
 impl Fan {
     /// docs/spec/runtime/kernel.yaml, Subscribed
+    fn holds(by_client: &BTreeSet<(u32, u32, u32)>, client: u32, watch: u32) -> bool {
+        by_client
+            .range((client, watch, 0)..=(client, watch, u32::MAX))
+            .next()
+            .is_some()
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn join(
         &mut self,
         (subscriber, client): (u32, u32),
@@ -198,7 +206,6 @@ impl Fan {
         if self.subscribers.contains_key(&subscriber) {
             return Joined::Held;
         }
-        self.by_client.insert((client, subscriber));
         let key = key(provider, request);
         if let Some(&watch) = self.by_key.get(&key) {
             self.subscribers
@@ -206,10 +213,11 @@ impl Fan {
             let Some(shared) = self.shared.get_mut(&watch) else {
                 return Joined::Held;
             };
+            let scoped = (hosted && shared.hosted.is_empty()).then_some(true);
             shared.subscribe(subscriber, hosted);
-            let shown = shared.clients.entry(client).or_default();
-            shown.subscribers += 1;
-            if shown.subscribers == 1 && !shared.files.is_empty() {
+            let first = !Self::holds(&self.by_client, client, watch);
+            self.by_client.insert((client, watch, subscriber));
+            if first && !shared.files.is_empty() {
                 let mut held = Vec::new();
                 for file in shared.files.keys() {
                     lease(&mut self.leased, client, file, true, &mut held);
@@ -222,32 +230,25 @@ impl Fan {
                     },
                 ));
             }
-            let scoped = (hosted && shared.hosted.len() == 1).then_some(true);
             return Joined::Shared { watch, scoped };
         }
         self.next = self.next.wrapping_add(1) & !FIRST;
         let watch = self.next;
         self.subscribers
             .insert(subscriber, Subscribed { client, watch });
+        self.by_client.insert((client, watch, subscriber));
         self.by_key.insert(key, watch);
-        self.shared.insert(
-            watch,
-            Box::new(Shared {
-                provider,
-                request: Arc::clone(request),
-                hosted: BTreeSet::from_iter(hosted.then_some(subscriber)),
-                unhosted: BTreeSet::from_iter((!hosted).then_some(subscriber)),
-                last: None,
-                files: BTreeMap::new(),
-                clients: BTreeMap::from([(
-                    client,
-                    Shown {
-                        subscribers: 1,
-                        ..Shown::default()
-                    },
-                )]),
-            }),
-        );
+        let mut shared = Box::new(Shared {
+            provider,
+            request: Arc::clone(request),
+            hosted: Few::default(),
+            unhosted: Few::default(),
+            last: None,
+            files: BTreeMap::new(),
+            debts: BTreeMap::new(),
+        });
+        shared.subscribe(subscriber, hosted);
+        self.shared.insert(watch, shared);
         Joined::Opened(watch)
     }
 
@@ -283,7 +284,7 @@ impl Fan {
                 stand,
                 ..(*shared.request).clone()
             },
-            hosted: shared.hosted.contains(&subscriber),
+            hosted: shared.hosted.get(&subscriber).is_some(),
         })
     }
 
@@ -294,27 +295,25 @@ impl Fan {
             return Left::Unknown;
         };
         self.early.remove(&(client, subscriber));
-        self.by_client.remove(&(client, subscriber));
+        self.by_client.remove(&(client, watch, subscriber));
+        let last = !Self::holds(&self.by_client, client, watch);
         let Some(shared) = self.shared.get_mut(&watch) else {
             return Left::Unknown;
         };
-        if let Some(shown) = shared.clients.get_mut(&client) {
-            shown.subscribers -= 1;
-            if shown.subscribers == 0 {
-                shared.clients.remove(&client);
-                let mut released = Vec::new();
-                for file in shared.files.keys() {
-                    lease(&mut self.leased, client, file, false, &mut released);
-                }
-                if !released.is_empty() {
-                    self.moved.push((
-                        client,
-                        Leases {
-                            released,
-                            ..Leases::default()
-                        },
-                    ));
-                }
+        if last {
+            shared.debts.remove(&client);
+            let mut released = Vec::new();
+            for file in shared.files.keys() {
+                lease(&mut self.leased, client, file, false, &mut released);
+            }
+            if !released.is_empty() {
+                self.moved.push((
+                    client,
+                    Leases {
+                        released,
+                        ..Leases::default()
+                    },
+                ));
             }
         }
         let hosted = shared.hosted.remove(&subscriber);
@@ -334,12 +333,12 @@ impl Fan {
     /// docs/spec/runtime/tabs.yaml, Leave
     pub(crate) fn depart(&mut self, client: u32) -> Vec<Left> {
         let mut left = Vec::new();
-        while let Some(&(_, subscriber)) = self
+        while let Some(&(_, watch, subscriber)) = self
             .by_client
-            .range((client, 0)..=(client, u32::MAX))
+            .range((client, 0, 0)..=(client, u32::MAX, u32::MAX))
             .next()
         {
-            self.by_client.remove(&(client, subscriber));
+            self.by_client.remove(&(client, watch, subscriber));
             left.push(self.leave(subscriber));
         }
         left
@@ -415,7 +414,7 @@ impl Fan {
     /// docs/spec/queries/watches.yaml, Urls
     pub(crate) fn owe(&mut self, subscriber: u32) -> Option<u32> {
         let Subscribed { client, watch } = *self.subscribers.get(&subscriber)?;
-        let shown = self.shared.get_mut(&watch)?.clients.get_mut(&client)?;
+        let shown = self.shared.get_mut(&watch)?.debts.get_mut(&client)?;
         if !shown
             .owed
             .iter()
@@ -435,7 +434,7 @@ impl Fan {
         let Some(shown) = self
             .shared
             .get_mut(&watch)
-            .and_then(|shared| shared.clients.get_mut(&client))
+            .and_then(|shared| shared.debts.get_mut(&client))
         else {
             return;
         };
@@ -531,23 +530,18 @@ impl Fan {
         if added.is_empty() && gone.is_empty() {
             return moved;
         }
-        for (&client, shown) in &mut shared.clients {
+        for (&client, subscribers) in reached {
             let mut leases = Leases::default();
             for file in &added {
                 lease(&mut self.leased, client, file, true, &mut leases.held);
             }
-            let waiting: BTreeSet<u32> = reached
-                .get(&client)
-                .into_iter()
-                .flatten()
-                .copied()
-                .collect();
-            if edited && !gone.is_empty() && !waiting.is_empty() {
+            if edited && !gone.is_empty() {
+                let shown = shared.debts.entry(client).or_default();
                 shown.next = shown.next.wrapping_add(1);
                 shown.owed.push(Owed {
                     id: shown.next,
                     files: gone.clone(),
-                    waiting,
+                    waiting: subscribers.iter().copied().collect(),
                 });
                 leases.owed = Some(shown.next);
             } else {
