@@ -603,11 +603,14 @@ export default defineSchema({
     key: v.optional(v.string()),
     staged: v.optional(v.string()),
     run: v.optional(v.number()),
+    /** docs/spec/sync/keys.yaml, Staged */
+    after: v.optional(v.object({ staged: v.string(), run: v.number() })),
   })
     .index("by_keyring_and_at", ["keyring", "at"])
     .index("by_keyring_and_member_and_at", ["keyring", "member", "at"])
     .index("by_keyring_and_key", ["keyring", "key"])
-    .index("by_keyring_and_staged_and_run", ["keyring", "staged", "run"])
+    .index("by_keyring_and_staged_and_run", ["keyring", "staged", "run", "at"])
+    .index("by_keyring_and_staged_and_at", ["keyring", "staged", "at"])
     .index("by_keyring_and_removed_and_at", ["keyring", "removed", "at"]),
   /** {@link Staged}, {@link Sealer} */
   stagings: defineTable({

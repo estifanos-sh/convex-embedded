@@ -167,6 +167,7 @@ class Lookup {
         removals: 1,
         key: staged,
         run: 1,
+        after: { staged, run: 1 },
       });
     });
     return await Lookup.#find(store, ROOM, anchored);

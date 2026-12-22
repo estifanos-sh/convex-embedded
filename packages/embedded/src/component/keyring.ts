@@ -486,6 +486,9 @@ export class Keyrings {
         bytes,
         generations,
         removals,
+        ...(run !== undefined && length === run.from + run.count
+          ? { after: { staged: run.key, run: run.run } }
+          : {}),
         ...fields,
         ...(generation === undefined ? {} : { key: generation, ...committed }),
       });
