@@ -96,9 +96,11 @@ NoLoss:
     NoLoss governs the durability of the writes the device accepted, where Convex governs the
     application's API and semantics: where Convex holds an accepted write only in its client, which
     resends it over a new socket and loses it when the client itself is lost, the write is kept past
-    its client (runtime/tabs.yaml, Stranded). Every deferred effect is transactional: a refusal or
-    rollback undoes only its own unit's delta and never drops deferred work queued before or beside
-    it.
+    its client (runtime/tabs.yaml, Stranded). Every effect of a transaction, deferred ones included,
+    lands by successful unit: a write or nested call adds its effects, deferred checks and their
+    cancellations among them, only once it has returned, and one that fails before then adds none,
+    though its caller catches the error; a refusal or rollback undoes only its own unit's delta and
+    never drops deferred work queued before or beside it.
   from: []
 
 Authorization:
@@ -117,8 +119,10 @@ Authorization:
 
 Cost:
   rule: >-
-    Every path costs what it reads, writes or returns times a logarithmic factor; a quadratic is a
-    bug; a run reads each document at most once per version and read obligation, through its own transaction,
+    Every path costs what its operation must read, write or return, times a logarithmic factor,
+    never what its implementation happens to scan: a scan the result does not need is a bug, as a
+    quadratic is; a run reads each document at most once per version and read obligation, through
+    its own transaction,
     so a redundant internal fetch of one version is a second read path (a snapshot read and the
     transactional read a push records for the same row are two obligations, not a repeat); no row
     enters a run any other way; a live value keeps one representation inside the system; a frozen persistence surface

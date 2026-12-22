@@ -143,7 +143,8 @@ service or credential, or shared infrastructure goes to the owner.
    it through the one commit path. A read of a field held only as a manifest is waited for online
    and refused `EMBEDDED_UNHELD` offline. A device-authored or peer-placed image never satisfies a
    deployment settlement, release or authoritative-read barrier.
-5. **No write is lost.** A mutation the device accepted, laid in the outbox
+5. **No write is lost** (`docs/spec/principles.yaml`, NoLoss). A mutation the device accepted, laid
+   in the outbox
    (`docs/spec/storage/outbox.md`, Parked) or committed
    (`docs/spec/storage/durability.md`, Commit), is, while the host keeps that storage and its key,
    applied exactly once, or refused with a typed code, which a caller still waiting on it hears or,
@@ -161,9 +162,11 @@ service or credential, or shared infrastructure goes to the owner.
    This governs the durability of the writes the device accepted, where principle 1 governs the
    application's API and semantics: where Convex holds an accepted write only in its client, which
    resends it over a new socket and loses it when the client itself is lost, the write is kept past
-   its client (`docs/spec/runtime/tabs.yaml`, Stranded). Every deferred
-   effect is transactional: a refusal or rollback undoes only its own unit's delta and never drops
-   deferred work queued before or beside it.
+   its client (`docs/spec/runtime/tabs.yaml`, Stranded). Every effect of a transaction, deferred
+   ones included, lands by successful unit: a write or nested call adds its effects, deferred checks
+   and their cancellations among them, only once it has returned, and one that fails before then
+   adds none, though its caller catches the error; a refusal or rollback undoes only its own unit's
+   delta and never drops deferred work queued before or beside it.
 6. **Authorization is the application's code.** A mutation checks access again. A call the device
    accepted keeps its subject, its arrival order and its execution identity across every wait: a
    provider may change which provider runs it, never the subject it was made as. This is the
@@ -174,13 +177,15 @@ service or credential, or shared infrastructure goes to the owner.
    naming an `e.audience` room discloses to that room's verified members what membership admits,
    whatever its queries return (`docs/spec/fields/sealed.yaml`, Audience), and confidentiality
    fails closed: an audience without a verified keyless root is keyed.
-7. **Cost is what is touched.** Every path costs what it reads, writes or returns times a
-   logarithmic factor; a quadratic is a bug. A run reads each document at most once per version and
-   read obligation, through its own transaction, so a redundant internal fetch of one version is a
-   second read path (a snapshot read and the transactional read a push records for the same row are
-   two obligations, not a repeat); no row enters a run any other way. A live value keeps one representation inside the system; a frozen
-   persistence surface (principle 9) and a derived index projection (a vector index's `int8`
-   codes) are not second representations.
+7. **Cost is what is required** (`docs/spec/principles.yaml`, Cost). Every path costs what its
+   operation must read, write or return, times a logarithmic factor, never what its implementation
+   happens to scan: a scan the result does not need is a bug, as a quadratic is. A run reads each
+   document at most once per version and read obligation, through its own transaction, so a
+   redundant internal fetch of one version is a second read path (a snapshot read and the
+   transactional read a push records for the same row are two obligations, not a repeat); no row
+   enters a run any other way. A live value keeps one representation inside the system; a frozen
+   persistence surface (principle 9) and a derived index projection (a vector index's `int8` codes)
+   are not second representations.
 8. **Typed and measured.** Every failure that originates in Embedded is a typed lexicon code, and an
    application's error is preserved as Convex answers it, save a `ConvexError` carrying an
    `EMBEDDED_*` code on a device, which fails as a plain `Error` (`docs/spec/errors/codes.yaml`,

@@ -108,7 +108,7 @@ Rollback:
     its meter predicted), so a catching caller goes on as if it never wrote; so does one refused as
     it returns, but for what it carried, which fails the run whole (runtime/limits/transactions.yaml,
     Carried). A call whose return value its validator refuses has returned, and its writes stay.
-  from: [principles.Convex]
+  from: [principles.Convex, principles.NoLoss]
 
 Random:
   rule: >-
