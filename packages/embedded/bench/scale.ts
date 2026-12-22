@@ -18,7 +18,8 @@
 //                           same two blocks at once
 //   --history 1000,10000    edits of one block, its text held at one line, and a body of 64 KiB beside it
 //   --spaces 10,100,1000    private spaces of one user, --fill pages each; at each size the deployment's
-//                           page of spaces:list is red when refused, its ranges a space reported
+//                           page of spaces:list is red when refused or priced past its handler, its
+//                           ranges a space reported
 //   --fill 10               pages in each space of the spaces axis, at least one, sealed on the
 //                           device that made it
 //   --bulk                  seed all but the last --samples pages or blocks of an axis but spaces
@@ -2182,7 +2183,8 @@ const historyAxis = async (size: number): Promise<void> => {
 /**
  * The deployment's first page of spaces:list as a device opens it, beside the handler as plain
  * Convex runs it: the index ranges Convex counted for each, a space the page lists. Red where the
- * page is refused (docs/spec/runtime/limits/transactions.yaml, Unadded).
+ * page is refused (docs/spec/runtime/limits/transactions.yaml, Unadded), or spends past
+ * {@link PRICED} beyond its handler.
  */
 const pageRanges = async (size: number): Promise<void> => {
   const args = { paginationOpts: { numItems: PAGE, cursor: null } };
@@ -2209,19 +2211,23 @@ const pageRanges = async (size: number): Promise<void> => {
       pageRangesPerSpace: each(page.ranges),
       handlerRangesPerSpace: each(handler.ranges),
     },
-    ...(page.code === undefined
-      ? {}
-      : { red: `the page is refused ${page.code} where plain Convex answers the handler` }),
+    ...(page.code !== undefined
+      ? { red: `the page is refused ${page.code} where plain Convex answers the handler` }
+      : page.ranges - handler.ranges > PRICED
+        ? {
+            red: `the page spends ${page.ranges - handler.ranges} index ranges beyond its handler, past ${PRICED}`,
+          }
+        : {}),
   });
 };
 
 /**
- * The most index ranges a page read of pages:list spends beyond its handler's run as plain Convex
- * runs it, in one transaction (docs/spec/sync/pages.yaml, Priced): the 4 of the crossing's first
- * component call, the modules its entry reaches past itself, its one read of the stamp's row, and
- * the read's own modules (Reduced). An import that grows either graph is red here.
+ * The most index ranges a page read spends beyond its handler's run as plain Convex runs it, in
+ * one transaction (docs/spec/sync/pages.yaml, Priced): the 4 of the crossing's first component
+ * call, the modules its entry reaches past itself, its one read of the stamp's row, and its
+ * query's own module and what that imports (Reduced). An import that grows either graph is red here.
  */
-const PRICED = 36;
+const PRICED = 17;
 
 /**
  * The most index ranges each entry a read crosses spends on its first call in a transaction beyond
