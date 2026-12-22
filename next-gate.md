@@ -51,3 +51,4 @@
 - b468 queue += server-chunk 1b3ee4a0 (bundler; entry 29->22, end 1098->1083)
 - sealing: add/unmint both red (O(n^2)); ruled (a) in two pushes: rows+unmint (gate), then Keys::add wake index (E1 review)
 - b468 queue += tab-stands-2 f0e40608 (oracle-only; fixes 172/182/169/270). stopped-laid 9a641207 (kernel, seed 86a) -> E3. 86(b) was oracle bug.
+- b469 queue: guarded db0293b6 (on server-chunk; finding 5). sweep ended skimmed paginationOpts red on main -> old-reds lane

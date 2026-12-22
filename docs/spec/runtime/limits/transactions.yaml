@@ -241,7 +241,8 @@ Overhead:
   rule: >-
     A replicated mutation spends Convex's own 4,096 index ranges (Convex) on its handler's reads and
     on a fixed overhead its handler's reads do not grow: the context reads Convex counts for loading
-    the run's module graph, and one crossing of the component a run, which carries the run's held
+    the run's module graph, one for each file (Guarded), so the package ships the modules only its
+    deployment entries reach as one file, which no browser or native entry loads, and one crossing of the component a run, which carries the run's held
     fields, audiences, writes and collected rows together (fields/log.yaml, Collected). A run that
     fits plain Convex but not its overhead is refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with
     Convex's text (Guarded), writing nothing; the overhead is measured, never a limit of its own

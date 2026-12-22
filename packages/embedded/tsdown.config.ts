@@ -1,5 +1,5 @@
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { sep } from "node:path";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { transformWithOxc } from "vite-plus";
@@ -68,6 +68,59 @@ const entry = {
   vite: "src/vite.ts",
 };
 
+/** The entries only a deployment loads: the replicated runtime's subpaths and the component. */
+const SERVER = new Set([
+  "server",
+  "internal/device",
+  "internal/keyrings",
+  "internal/local",
+  "internal/replicated",
+  "internal/settle",
+  "internal/transport",
+  ...COMPONENT,
+]);
+
+/** The source files an entry reaches by its value and dynamic imports, a type-only import reaching nothing. */
+function reached(roots: readonly string[]): Set<string> {
+  const seen = new Set<string>();
+  const stack = roots.map((root) => fileURLToPath(new URL(root, import.meta.url)));
+  for (let file = stack.pop(); file !== undefined; file = stack.pop()) {
+    if (seen.has(file) || !existsSync(file)) continue;
+    seen.add(file);
+    const text = readFileSync(file, "utf8");
+    for (const [, statement, dynamic] of text.matchAll(
+      /(?:^|\n)\s*(?:import|export)(?!\s+type\b)[^;"']*?["'](\.[^"']+)["']|\bimport\(\s*["'](\.[^"']+)["']/g,
+    )) {
+      const spec = statement ?? dynamic;
+      if (spec === undefined) continue;
+      const base = join(dirname(file), spec);
+      const found = [
+        base,
+        `${base}.ts`,
+        `${base.replace(/\.m?js$/, "")}.ts`,
+        join(base, "index.ts"),
+      ];
+      for (const candidate of found)
+        if (candidate.endsWith(".ts") && existsSync(candidate)) {
+          stack.push(candidate);
+          break;
+        }
+    }
+  }
+  return seen;
+}
+
+/**
+ * docs/spec/runtime/limits/transactions.yaml, Overhead: the modules only deployment entries reach,
+ * one chunk, so a deployed function loads the runtime as one module, never the shared ones a
+ * browser or native entry also loads.
+ */
+const client = reached(
+  Object.entries(entry).flatMap(([name, file]) => (SERVER.has(name) ? [] : [`./${file}`])),
+);
+const server = (id: string): boolean =>
+  id.includes(`${sep}src${sep}`) && id.endsWith(".ts") && !client.has(id);
+
 const neverBundle = [
   "virtual:convex-embedded",
   "virtual:convex-embedded/identity",
@@ -121,6 +174,7 @@ const main = defineConfig({
       groups: [
         { name: "error", test: /src[\\/]lib[\\/](error|refusal)\.ts$/, priority: 1 },
         { name: "table", test: /src[\\/]schema[\\/](table|meta|shape)\.ts$/ },
+        { name: "server", test: server, includeDependenciesRecursively: false },
       ],
     },
   },
