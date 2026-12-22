@@ -1679,12 +1679,15 @@ export class Replay {
             ],
           ];
           for (const [name, args, refused] of cases) {
-            const plain = refused ?? (await this.#answer(`${App.PLAIN}:${name}`, args));
+            const plain =
+              refused === undefined
+                ? `"result":${await this.#answer(`${App.PLAIN}:${name}`, args)},`
+                : `"refused":${JSON.stringify(refused)}`;
             const read = await this.#answer(`${Transport.READS}/notes:${name}`, {
               [Transport.READ]: { kind: "open" },
               [Transport.ARGS]: args,
             });
-            if (!read.includes(plain.slice(0, 200)))
+            if (!read.includes(plain))
               this.#fail(
                 "refused",
                 `notes:${name} ${JSON.stringify(args)} read ${read.slice(0, 300)}, plain Convex's ${plain.slice(0, 300)}`,

@@ -364,7 +364,12 @@ export function queryCall<DataModel extends GenericDataModel>(
     options?: Nested,
   ) => Promise<unknown>,
 ): GenericQueryCtx<DataModel>["runQuery"] {
-  return call as GenericQueryCtx<DataModel>["runQuery"];
+  const called = (
+    reference: Reference<"query">,
+    args?: Record<string, unknown>,
+    options?: Nested,
+  ) => call(reference, args ?? {}, options);
+  return called as GenericQueryCtx<DataModel>["runQuery"];
 }
 
 export function mutationCall<DataModel extends GenericDataModel>(
@@ -374,7 +379,12 @@ export function mutationCall<DataModel extends GenericDataModel>(
     options?: { transactionLimits?: Limits | undefined },
   ) => Promise<unknown>,
 ): GenericMutationCtx<DataModel>["runMutation"] {
-  return call as GenericMutationCtx<DataModel>["runMutation"];
+  const called = (
+    reference: Reference<"mutation">,
+    args?: Record<string, unknown>,
+    options?: { transactionLimits?: Limits | undefined },
+  ) => call(reference, args ?? {}, options);
+  return called as GenericMutationCtx<DataModel>["runMutation"];
 }
 
 /** {@link Reduced} */
