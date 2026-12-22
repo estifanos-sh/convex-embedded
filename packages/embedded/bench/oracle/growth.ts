@@ -1287,22 +1287,23 @@ export class Growth {
     print(
       `growth: deployment builders: convex-js's range ${builders.bounds} bounds, filter ${builders.tree} terms decoded as built`,
     );
-    const failure =
-      (await new Replay(SEED).spent()) ??
-      (await new Replay(SEED).ended()) ??
-      (await new Replay(SEED).skimmed()) ??
-      (await new Replay(SEED).journaled()) ??
-      (await new Replay(SEED).exhausted()) ??
-      (await new Replay(SEED).cut()) ??
-      (await new Replay(SEED).overflown()) ??
-      (await new Replay(SEED).aliased()) ??
-      (await new Replay(SEED).retried()) ??
-      (await new Replay(SEED).repeated());
-    if (failure === undefined) return { pairs: 0, failed: 0 };
-    print(
-      `growth: RED deployment ended: ${failure.check}: ${failure.message}; replay: sweep ended`,
-    );
-    return { pairs: 0, failed: 1 };
+    const failures = [
+      ...(await new Replay(SEED).spent()),
+      ...(await new Replay(SEED).ended()),
+      ...(await new Replay(SEED).skimmed()),
+      ...(await new Replay(SEED).journaled()),
+      ...(await new Replay(SEED).exhausted()),
+      ...(await new Replay(SEED).cut()),
+      ...(await new Replay(SEED).overflown()),
+      ...(await new Replay(SEED).aliased()),
+      ...(await new Replay(SEED).retried()),
+      ...(await new Replay(SEED).repeated()),
+    ];
+    for (const failure of failures)
+      print(
+        `growth: RED deployment ended: ${failure.check}: ${failure.message}; replay: sweep ended`,
+      );
+    return { pairs: 0, failed: failures.length };
   }
 
   /** docs/spec/sync/pages.yaml, Chunked: a page whose value sits just within Convex's return

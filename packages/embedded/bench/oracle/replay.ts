@@ -322,6 +322,8 @@ export class Replay {
   readonly #waited = new Map<string, number>();
   /** What `embedded:pull` `owed` answered each `held` record's row key, in order. */
   readonly #passes: string[] = [];
+  /** The reds a check recorded and ran on past. */
+  readonly #reds: Failure[] = [];
   readonly #flipped = new Set<number>();
   /** docs/spec/fields/log.yaml, Hold: run once as the next `held` record's wait begins, and
    * once its row's key is answered, before it goes again ({@link wait}). */
@@ -377,6 +379,11 @@ export class Replay {
 
   #fail(check: Failure["check"], text: string): never {
     throw new Stop({ step: this.#step, check, message: text });
+  }
+
+  /** A red that leaves the rest of its check to run, so each later verdict is judged too. */
+  #red(check: Failure["check"], text: string): void {
+    this.#reds.push({ step: this.#step, check, message: text });
   }
 
   /**
@@ -1470,81 +1477,64 @@ export class Replay {
   /** docs/spec/queries/pagination.yaml, Asked: an open of `listed` whose `paginationOpts` carry an
    * `endCursor` past `numItems` rows, answered every row up to that cursor, as Convex's own run of
    * those arguments answers them. */
-  async ended(): Promise<Failure | undefined> {
-    return await this.#quiet(async () => {
-      try {
-        await this.#guard(async () => {
-          for (let at = 0; at < ENDED; at += 1) {
-            const key = this.#key();
-            this.#counter += 1;
-            await this.#push([
-              this.#sent(
-                "insert",
-                { key },
-                this.#counter,
-                key,
-                false,
-                [],
-                this.#local(),
-                (rows) => {
-                  rows.set(key, { ...EMPTY, key });
-                },
-              ),
-            ]);
-          }
-          await this.#settle();
-          await this.#registry.mutation(App.PUSH, {
-            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
-          });
-          const open = async (paginationOpts: Record<string, Value>) =>
-            await this.#landed(`${Transport.READS}/notes:listed`, {
-              [Transport.READ]: { kind: "open" },
-              [Transport.ARGS]: { paginationOpts, fail: false },
-            });
-          const rows = (answer: Value): number =>
-            valueItems(valueField(valueField(answer, "result") ?? null, "page") ?? []).length;
-          // docs/spec/sync/pages.yaml, Stand: the device sends back the deployment cursor it names.
-          const cursor = (answer: Value): string => {
-            const handed = valueText(
-              valueField(valueField(answer, "result") ?? null, "continueCursor"),
-            );
-            const sealed: unknown = record(JSON.parse(handed))?.e;
-            return typeof sealed === "string" ? sealed : "";
-          };
-          const first = await open({ numItems: ENDED - 1, cursor: null });
-          const plain = Registry.value(
+  async ended(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      for (let at = 0; at < ENDED; at += 1) {
+        const key = this.#key();
+        this.#counter += 1;
+        await this.#push([
+          this.#sent("insert", { key }, this.#counter, key, false, [], this.#local(), (rows) => {
+            rows.set(key, { ...EMPTY, key });
+          }),
+        ]);
+      }
+      await this.#settle();
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      const open = async (paginationOpts: Record<string, Value>) =>
+        await this.#landed(`${Transport.READS}/notes:listed`, {
+          [Transport.READ]: { kind: "open" },
+          [Transport.ARGS]: { paginationOpts, fail: false },
+        });
+      const rows = (answer: Value): number =>
+        valueItems(valueField(valueField(answer, "result") ?? null, "page") ?? []).length;
+      // docs/spec/sync/pages.yaml, Stand: the device sends back the deployment cursor it names.
+      const cursor = (answer: Value): string => {
+        const handed = valueText(
+          valueField(valueField(answer, "result") ?? null, "continueCursor"),
+        );
+        const sealed: unknown = record(JSON.parse(handed))?.e;
+        return typeof sealed === "string" ? sealed : "";
+      };
+      const first = await open({ numItems: ENDED - 1, cursor: null });
+      const plain = Registry.value(
+        await this.#registry.query("notes:listed", {
+          paginationOpts: { numItems: ENDED - 1, cursor: null },
+          fail: false,
+        }),
+      );
+      const convex = valueItems(
+        valueField(
+          Registry.value(
             await this.#registry.query("notes:listed", {
-              paginationOpts: { numItems: ENDED - 1, cursor: null },
+              paginationOpts: {
+                numItems: 1,
+                cursor: null,
+                endCursor: valueText(valueField(plain, "continueCursor")),
+              },
               fail: false,
             }),
-          );
-          const convex = valueItems(
-            valueField(
-              Registry.value(
-                await this.#registry.query("notes:listed", {
-                  paginationOpts: {
-                    numItems: 1,
-                    cursor: null,
-                    endCursor: valueText(valueField(plain, "continueCursor")),
-                  },
-                  fail: false,
-                }),
-              ),
-              "page",
-            ),
-          ).length;
-          const pulled = rows(await open({ numItems: 1, cursor: null, endCursor: cursor(first) }));
-          if (rows(first) !== ENDED - 1 || convex !== ENDED - 1 || pulled !== convex)
-            this.#fail(
-              "refused",
-              `an open whose endCursor ends ${rows(first)} rows in answered ${pulled} rows where Convex answers ${convex}`,
-            );
-        });
-        return undefined;
-      } catch (error) {
-        if (error instanceof Stop) return error.failure;
-        throw error;
-      }
+          ),
+          "page",
+        ),
+      ).length;
+      const pulled = rows(await open({ numItems: 1, cursor: null, endCursor: cursor(first) }));
+      if (rows(first) !== ENDED - 1 || convex !== ENDED - 1 || pulled !== convex)
+        this.#red(
+          "refused",
+          `an open whose endCursor ends ${rows(first)} rows in answered ${pulled} rows where Convex answers ${convex}`,
+        );
     });
   }
 
@@ -1607,58 +1597,48 @@ export class Replay {
    * `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text and its row untouched, never its
    * transaction lost though the refusal answers typed ({@link Versions.lost}); each applied at the
    * widest room and refused at none. */
-  async spent(): Promise<Failure | undefined> {
-    return await this.#quiet(async () => {
-      try {
-        await this.#guard(async () => {
-          await this.#registry.mutation(App.PUSH, {
-            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
-          });
-          for (const body of [undefined, "spent"]) {
-            const outcomes = new Set<string>();
-            for (let room = 2 * LIMITS.callIndexRanges + 32; room >= 0; room -= 1) {
-              const key = `spent-${body ?? "drop"}-${room}`;
-              await this.#registry.mutation("notes:insert", { key });
-              const answered = await this.#registry
-                .mutation("notes:spend", { key, room, ...(body === undefined ? {} : { body }) })
-                .then(
-                  () => "applied",
-                  (error: unknown) => {
-                    const data = record(error instanceof ConvexError ? error.data : undefined);
-                    if (
-                      data?.code === "EMBEDDED_INADMISSIBLE" &&
-                      data.refusal === "limitExceeded" &&
-                      data.message === Limit.text("databaseQueries")
-                    )
-                      return "refused";
-                    return `lost: ${error instanceof Error ? error.message : String(error)}`;
-                  },
-                );
-              const row = this.#store
-                .docs(this.#store.scoped("notes"))
-                .find((doc) => doc.key === key);
-              const untouched = row !== undefined && row.body !== body;
-              if (answered.startsWith("lost") || this.#store.lost !== undefined)
-                this.#fail(
-                  "refused",
-                  `spend ${key} lost its transaction (${this.#store.lost ?? answered.slice(0, 200)})`,
-                );
-              if (answered === "refused" && !untouched)
-                this.#fail("refused", `spend ${key} refused, its row written`);
-              if (answered === "applied" && untouched)
-                this.#fail("refused", `spend ${key} applied, its row unwritten`);
-              if (room === 2 * LIMITS.callIndexRanges + 32 && answered !== "applied")
-                this.#fail("refused", `spend ${key} answered ${answered} at the widest room`);
-              outcomes.add(answered);
-            }
-            if (!outcomes.has("refused"))
-              this.#fail("refused", `spend ${body ?? "drop"} refused at no room`);
-          }
-        });
-        return undefined;
-      } catch (error) {
-        if (error instanceof Stop) return error.failure;
-        throw error;
+  async spent(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      for (const body of [undefined, "spent"]) {
+        const outcomes = new Set<string>();
+        for (let room = 2 * LIMITS.callIndexRanges + 32; room >= 0; room -= 1) {
+          const key = `spent-${body ?? "drop"}-${room}`;
+          await this.#registry.mutation("notes:insert", { key });
+          const answered = await this.#registry
+            .mutation("notes:spend", { key, room, ...(body === undefined ? {} : { body }) })
+            .then(
+              () => "applied",
+              (error: unknown) => {
+                const data = record(error instanceof ConvexError ? error.data : undefined);
+                if (
+                  data?.code === "EMBEDDED_INADMISSIBLE" &&
+                  data.refusal === "limitExceeded" &&
+                  data.message === Limit.text("databaseQueries")
+                )
+                  return "refused";
+                return `lost: ${error instanceof Error ? error.message : String(error)}`;
+              },
+            );
+          const row = this.#store.docs(this.#store.scoped("notes")).find((doc) => doc.key === key);
+          const untouched = row !== undefined && row.body !== body;
+          if (answered.startsWith("lost") || this.#store.lost !== undefined)
+            this.#fail(
+              "refused",
+              `spend ${key} lost its transaction (${this.#store.lost ?? answered.slice(0, 200)})`,
+            );
+          if (answered === "refused" && !untouched)
+            this.#fail("refused", `spend ${key} refused, its row written`);
+          if (answered === "applied" && untouched)
+            this.#fail("refused", `spend ${key} applied, its row unwritten`);
+          if (room === 2 * LIMITS.callIndexRanges + 32 && answered !== "applied")
+            this.#fail("refused", `spend ${key} answered ${answered} at the widest room`);
+          outcomes.add(answered);
+        }
+        if (!outcomes.has("refused"))
+          this.#fail("refused", `spend ${body ?? "drop"} refused at no room`);
       }
     });
   }
@@ -1667,158 +1647,147 @@ export class Replay {
    * within Convex's return limit while its answer does not, lands whole from more than one chunk,
    * each within the limit, as a search's and a nested query's do; a nested page whose own value
    * Convex refuses is refused; a range callback runs once. */
-  async overflown(): Promise<Failure | undefined> {
-    return await this.#quiet(async () => {
-      try {
-        await this.#guard(async () => {
-          const keys = [this.#key(), this.#key(), this.#key(), this.#key()];
-          for (const key of [...keys, `${keys[0]}z`])
-            await this.#registry.mutation("notes:insert", { key });
-          const paginationOpts = { numItems: 2, cursor: null };
-          const plain = async (pad: number) =>
-            Registry.value(await this.#registry.query("notes:padded", { paginationOpts, pad }));
-          const bare = DocumentSize.value(await plain(0));
-          const pad = Math.floor((LIMITS.functionResultBytes - 32 - bare) / 2);
-          await this.#registry.mutation(App.PUSH, {
-            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
-          });
-          const opened = (args: Record<string, Value>, padding = pad) => ({
-            [Transport.READ]: { kind: "open" },
-            [Transport.ARGS]: { pad: padding, paginationOpts, ...args },
-          });
-          for (const [name, args] of [
-            ["padded", {}],
-            ["padded", { search: keys[0] ?? "" }],
-            ["wrapped", {}],
-          ] as const) {
-            const path = `${Transport.READS}/notes:${name}`;
-            const chunks = valueField(
-              Registry.value(await this.#registry.query(path, opened(args))),
-              "chunks",
-            );
-            const whole = await this.#landed(path, opened(args));
-            const result = valueField(whole, "result") ?? null;
-            if (
-              typeof chunks !== "number" ||
-              chunks < 2 ||
-              valueItems(valueField(result, "page")).length !== 2 ||
-              valueText(valueField(result, "pageStatus") ?? null) === "SplitRequired"
-            )
-              this.#fail(
-                "refused",
-                `${name} ${JSON.stringify(args)}'s two rows within the return limit, their answer past it, answered ${JSON.stringify(chunks ?? null)} chunks of ${JSON.stringify(whole, int64s).slice(0, 300)}, not their two rows whole from more than one chunk`,
-              );
-          }
-          const drawnBare = DocumentSize.value(
-            Registry.value(
-              await this.#registry.query("notes:padded", { paginationOpts, pad: 0, drawn: true }),
-            ),
+  async overflown(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      const keys = [this.#key(), this.#key(), this.#key(), this.#key()];
+      for (const key of [...keys, `${keys[0]}z`])
+        await this.#registry.mutation("notes:insert", { key });
+      const paginationOpts = { numItems: 2, cursor: null };
+      const plain = async (pad: number) =>
+        Registry.value(await this.#registry.query("notes:padded", { paginationOpts, pad }));
+      const bare = DocumentSize.value(await plain(0));
+      const pad = Math.floor((LIMITS.functionResultBytes - 32 - bare) / 2);
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      const opened = (args: Record<string, Value>, padding = pad) => ({
+        [Transport.READ]: { kind: "open" },
+        [Transport.ARGS]: { pad: padding, paginationOpts, ...args },
+      });
+      for (const [name, args] of [
+        ["padded", {}],
+        ["padded", { search: keys[0] ?? "" }],
+        ["wrapped", {}],
+      ] as const) {
+        const path = `${Transport.READS}/notes:${name}`;
+        const chunks = valueField(
+          Registry.value(await this.#registry.query(path, opened(args))),
+          "chunks",
+        );
+        const whole = await this.#landed(path, opened(args));
+        const result = valueField(whole, "result") ?? null;
+        if (
+          typeof chunks !== "number" ||
+          chunks < 2 ||
+          valueItems(valueField(result, "page")).length !== 2 ||
+          valueText(valueField(result, "pageStatus") ?? null) === "SplitRequired"
+        )
+          this.#red(
+            "refused",
+            `${name} ${JSON.stringify(args)}'s two rows within the return limit, their answer past it, answered ${JSON.stringify(chunks ?? null)} chunks of ${JSON.stringify(whole, int64s).slice(0, 300)}, not their two rows whole from more than one chunk`,
           );
-          const drawnPad = Math.floor((LIMITS.functionResultBytes - 32 - drawnBare) / 2);
-          const drawnArgs = opened({ drawn: true }, drawnPad);
-          const drawnPath = `${Transport.READS}/notes:padded`;
-          const drawnChunks = valueField(
-            Registry.value(await this.#registry.query(drawnPath, drawnArgs)),
-            "chunks",
-          );
-          const drawnPage = valueItems(
-            valueField(
-              valueField(await this.#landed(drawnPath, drawnArgs), "result") ?? null,
-              "page",
-            ),
-          );
-          if (typeof drawnChunks !== "number" || drawnChunks < 2 || drawnPage.length !== 2)
-            this.#fail(
-              "refused",
-              `padded drawing Math.random and crypto answered ${JSON.stringify(drawnChunks ?? null)} chunks of ${drawnPage.length} rows, not their two rows whole from more than one chunk of one evaluation`,
-            );
-          this.#registry.observed = 0;
-          const single = Registry.value(
-            await this.#registry.query(`${Transport.READS}/notes:count`, {
-              [Transport.READ]: { kind: "open" },
-              [Transport.ARGS]: {},
-            }),
-          );
-          if (valueField(single, "chunks") !== 1 || this.#registry.observed !== 0)
-            this.#fail(
-              "refused",
-              `count's one-chunk public open, which renders no field, answered ${JSON.stringify(valueField(single, "chunks") ?? null)} chunks reading the caller's identity ${this.#registry.observed} times, not one chunk reading it none`,
-            );
-          const minted = record(
-            valueField(Registry.value(await this.#registry.query(drawnPath, drawnArgs)), "drawn"),
-          );
-          const forged = async (
-            drawn: unknown,
-            args: Record<string, unknown>,
-            path = drawnPath,
-            chunk = 1,
-          ) =>
-            await this.#registry
-              .query(path, { ...args, [Transport.READ]: { kind: "open", chunk, drawn } })
-              .then(
-                () => "answered",
-                (error: unknown) =>
-                  String(record(error instanceof ConvexError ? error.data : undefined)?.code),
-              );
-          for (const [what, answered] of [
-            [
-              "a seed its open did not mint",
-              await forged({ ...minted, seed: "f".repeat(32) }, drawnArgs),
-            ],
-            [
-              "its open's pair under other arguments",
-              await forged(minted, opened({ drawn: true }, drawnPad - 1)),
-            ],
-          ] as const)
-            if (answered !== "EMBEDDED_INVALID_ARGUMENT")
-              this.#fail(
-                "refused",
-                `padded's chunk 1 asked with ${what} answered ${answered}, not EMBEDDED_INVALID_ARGUMENT`,
-              );
-          const prefix = this.#key();
-          for (const key of [`${prefix}a`, `${prefix}b`])
-            await this.#registry.mutation("notes:insert", { key });
-          const branched = {
-            [Transport.READ]: { kind: "open" },
-            [Transport.ARGS]: { prefix, pad: Math.floor((LIMITS.functionResultBytes - 64) / 2) },
-          };
-          const branchedPath = `${Transport.READS}/notes:branched`;
-          const unbound = Registry.value(await this.#registry.query(branchedPath, branched));
-          await this.#registry.mutation("notes:insert", { key: `${prefix}c` });
-          const shrunk = await forged(valueField(unbound, "drawn"), branched, branchedPath, 0);
-          if (valueField(unbound, "chunks") !== 2 || shrunk !== "EMBEDDED_INVALID_ARGUMENT")
-            this.#fail(
-              "refused",
-              `branched's open of ${JSON.stringify(valueField(unbound, "chunks") ?? null)} chunks reading no identity, its set's chunk shrunk to one by a run reading it, answered ${shrunk}, not EMBEDDED_INVALID_ARGUMENT`,
-            );
-          const past = await this.#landed(
-            `${Transport.READS}/notes:wrapped`,
-            opened({}, Math.floor((LIMITS.functionResultBytes + 1024 - bare) / 2)),
-          );
-          if (valueField(past, "refused") === undefined)
-            this.#fail(
-              "refused",
-              `wrapped's nested page whose own value is past Convex's return limit, which Convex refuses, answered ${JSON.stringify(past, int64s).slice(0, 300)}, not refused`,
-            );
-          const twice = Registry.value(
-            await this.#registry.query("notes:padded", {
-              paginationOpts: { numItems: 1, cursor: null },
-              pad: 0,
-              twice: [keys[0] ?? "", keys[2] ?? ""],
-            }),
-          );
-          const first = valueField(valueItems(valueField(twice, "page"))[0] ?? null, "key");
-          if (first !== keys[0])
-            this.#fail(
-              "refused",
-              `padded's range callback, its bound the next of ${JSON.stringify([keys[0], keys[2]])} each call, read from ${JSON.stringify(first)}, not ${String(keys[0])}: it ran more than once`,
-            );
-        });
-        return undefined;
-      } catch (error) {
-        if (error instanceof Stop) return error.failure;
-        throw error;
       }
+      const drawnBare = DocumentSize.value(
+        Registry.value(
+          await this.#registry.query("notes:padded", { paginationOpts, pad: 0, drawn: true }),
+        ),
+      );
+      const drawnPad = Math.floor((LIMITS.functionResultBytes - 32 - drawnBare) / 2);
+      const drawnArgs = opened({ drawn: true }, drawnPad);
+      const drawnPath = `${Transport.READS}/notes:padded`;
+      const drawnChunks = valueField(
+        Registry.value(await this.#registry.query(drawnPath, drawnArgs)),
+        "chunks",
+      );
+      const drawnPage = valueItems(
+        valueField(valueField(await this.#landed(drawnPath, drawnArgs), "result") ?? null, "page"),
+      );
+      if (typeof drawnChunks !== "number" || drawnChunks < 2 || drawnPage.length !== 2)
+        this.#red(
+          "refused",
+          `padded drawing Math.random and crypto answered ${JSON.stringify(drawnChunks ?? null)} chunks of ${drawnPage.length} rows, not their two rows whole from more than one chunk of one evaluation`,
+        );
+      this.#registry.observed = 0;
+      const single = Registry.value(
+        await this.#registry.query(`${Transport.READS}/notes:count`, {
+          [Transport.READ]: { kind: "open" },
+          [Transport.ARGS]: {},
+        }),
+      );
+      if (valueField(single, "chunks") !== 1 || this.#registry.observed !== 0)
+        this.#red(
+          "refused",
+          `count's one-chunk public open, which renders no field, answered ${JSON.stringify(valueField(single, "chunks") ?? null)} chunks reading the caller's identity ${this.#registry.observed} times, not one chunk reading it none`,
+        );
+      const minted = record(
+        valueField(Registry.value(await this.#registry.query(drawnPath, drawnArgs)), "drawn"),
+      );
+      const forged = async (
+        drawn: unknown,
+        args: Record<string, unknown>,
+        path = drawnPath,
+        chunk = 1,
+      ) =>
+        await this.#registry
+          .query(path, { ...args, [Transport.READ]: { kind: "open", chunk, drawn } })
+          .then(
+            () => "answered",
+            (error: unknown) =>
+              String(record(error instanceof ConvexError ? error.data : undefined)?.code),
+          );
+      for (const [what, answered] of [
+        [
+          "a seed its open did not mint",
+          await forged({ ...minted, seed: "f".repeat(32) }, drawnArgs),
+        ],
+        [
+          "its open's pair under other arguments",
+          await forged(minted, opened({ drawn: true }, drawnPad - 1)),
+        ],
+      ] as const)
+        if (answered !== "EMBEDDED_INVALID_ARGUMENT")
+          this.#red(
+            "refused",
+            `padded's chunk 1 asked with ${what} answered ${answered}, not EMBEDDED_INVALID_ARGUMENT`,
+          );
+      const prefix = this.#key();
+      for (const key of [`${prefix}a`, `${prefix}b`])
+        await this.#registry.mutation("notes:insert", { key });
+      const branched = {
+        [Transport.READ]: { kind: "open" },
+        [Transport.ARGS]: { prefix, pad: Math.floor((LIMITS.functionResultBytes - 64) / 2) },
+      };
+      const branchedPath = `${Transport.READS}/notes:branched`;
+      const unbound = Registry.value(await this.#registry.query(branchedPath, branched));
+      await this.#registry.mutation("notes:insert", { key: `${prefix}c` });
+      const shrunk = await forged(valueField(unbound, "drawn"), branched, branchedPath, 0);
+      if (valueField(unbound, "chunks") !== 2 || shrunk !== "EMBEDDED_INVALID_ARGUMENT")
+        this.#red(
+          "refused",
+          `branched's open of ${JSON.stringify(valueField(unbound, "chunks") ?? null)} chunks reading no identity, its set's chunk shrunk to one by a run reading it, answered ${shrunk}, not EMBEDDED_INVALID_ARGUMENT`,
+        );
+      const past = await this.#landed(
+        `${Transport.READS}/notes:wrapped`,
+        opened({}, Math.floor((LIMITS.functionResultBytes + 1024 - bare) / 2)),
+      );
+      if (valueField(past, "refused") === undefined)
+        this.#red(
+          "refused",
+          `wrapped's nested page whose own value is past Convex's return limit, which Convex refuses, answered ${JSON.stringify(past, int64s).slice(0, 300)}, not refused`,
+        );
+      const twice = Registry.value(
+        await this.#registry.query("notes:padded", {
+          paginationOpts: { numItems: 1, cursor: null },
+          pad: 0,
+          twice: [keys[0] ?? "", keys[2] ?? ""],
+        }),
+      );
+      const first = valueField(valueItems(valueField(twice, "page"))[0] ?? null, "key");
+      if (first !== keys[0])
+        this.#red(
+          "refused",
+          `padded's range callback, its bound the next of ${JSON.stringify([keys[0], keys[2]])} each call, read from ${JSON.stringify(first)}, not ${String(keys[0])}: it ran more than once`,
+        );
     });
   }
 
@@ -1873,361 +1842,301 @@ export class Replay {
   /** docs/spec/fields/lineage.yaml, Inline: `aliased` walks one parent's id as a parent and,
    * through a union with a string, as a block; the nested `child` it calls is handed the
    * parent's pair beside the block's. */
-  async aliased(): Promise<Failure | undefined> {
-    return await this.#quiet(async () => {
-      try {
-        await this.#guard(async () => {
-          const parent = Registry.value(
-            await this.#registry.mutation("notes:parent", { key: this.#key() }),
-          );
-          await this.#registry.mutation("notes:aliased", { parent, key: this.#key() });
-          const given = record(this.#registry.handed.get(`${Transport.MODULE}/notes:child`)?.given);
-          const crossed = Crossed.decode(mutationTransportValidator(), given?.[Transport.FIELD]);
-          const named = "join" in crossed ? crossed.join.named : [];
-          const tables = named.filter(({ id }) => id === parent).map(({ table }) => table);
-          if (!tables.includes(App.PARENTS) || !tables.includes(App.BLOCKS))
-            this.#fail(
-              "refused",
-              `a parent's id walked as a parent and a block handed its nested call the pairs of ${JSON.stringify(tables)}, not both tables`,
-            );
-        });
-        return undefined;
-      } catch (error) {
-        if (error instanceof Stop) return error.failure;
-        throw error;
-      }
+  async aliased(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      const parent = Registry.value(
+        await this.#registry.mutation("notes:parent", { key: this.#key() }),
+      );
+      await this.#registry.mutation("notes:aliased", { parent, key: this.#key() });
+      const given = record(this.#registry.handed.get(`${Transport.MODULE}/notes:child`)?.given);
+      const crossed = Crossed.decode(mutationTransportValidator(), given?.[Transport.FIELD]);
+      const named = "join" in crossed ? crossed.join.named : [];
+      const tables = named.filter(({ id }) => id === parent).map(({ table }) => table);
+      if (!tables.includes(App.PARENTS) || !tables.includes(App.BLOCKS))
+        this.#red(
+          "refused",
+          `a parent's id walked as a parent and a block handed its nested call the pairs of ${JSON.stringify(tables)}, not both tables`,
+        );
     });
   }
 
-  async retried(): Promise<Failure | undefined> {
-    return await this.#quiet(async () => {
-      try {
-        await this.#guard(async () => {
-          await this.#registry.mutation("notes:insert", { key: this.#key() });
-          const args = { paginationOpts: { numItems: 1, cursor: null } };
-          const hosted = Registry.value(await this.#registry.query("notes:retried", args));
-          await this.#registry.mutation(App.PUSH, {
-            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
-          });
-          const open = await this.#landed(`${Transport.READS}/notes:retried`, {
-            [Transport.READ]: { kind: "open" },
-            [Transport.ARGS]: args,
-          });
-          if (
-            valueItems(valueField(hosted, "page")).length !== 1 ||
-            valueField(open, "refused") !== undefined
-          )
-            this.#fail(
-              "refused",
-              `retried's page after a refused paginate answered ${JSON.stringify(hosted, int64s).slice(0, 200)} hosted, ${JSON.stringify(open, int64s).slice(0, 200)} as an open, not its row`,
-            );
-          const leafed = Registry.value(await this.#registry.mutation("notes:leafed", {}));
-          if (leafed !== 2)
-            this.#fail(
-              "refused",
-              `leafed's two pages in one mutation answered ${JSON.stringify(leafed, int64s).slice(0, 200)}, not 2 rows`,
-            );
-          const caught = await this.#landed(`${Transport.READS}/notes:caught`, {
-            [Transport.READ]: { kind: "open" },
-            [Transport.ARGS]: args,
-          });
-          if (
-            !valueText(valueField(caught, "refused") ?? "").includes("multiple paginated queries")
-          )
-            this.#fail(
-              "refused",
-              `caught's page after catching a nested query's throw past its read page answered ${JSON.stringify(caught, int64s).slice(0, 300)}, not multiple paginated queries`,
-            );
-        });
-        return undefined;
-      } catch (error) {
-        if (error instanceof Stop) return error.failure;
-        throw error;
-      }
+  async retried(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      await this.#registry.mutation("notes:insert", { key: this.#key() });
+      const args = { paginationOpts: { numItems: 1, cursor: null } };
+      const hosted = Registry.value(await this.#registry.query("notes:retried", args));
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      const open = await this.#landed(`${Transport.READS}/notes:retried`, {
+        [Transport.READ]: { kind: "open" },
+        [Transport.ARGS]: args,
+      });
+      if (
+        valueItems(valueField(hosted, "page")).length !== 1 ||
+        valueField(open, "refused") !== undefined
+      )
+        this.#red(
+          "refused",
+          `retried's page after a refused paginate answered ${JSON.stringify(hosted, int64s).slice(0, 200)} hosted, ${JSON.stringify(open, int64s).slice(0, 200)} as an open, not its row`,
+        );
+      const leafed = Registry.value(await this.#registry.mutation("notes:leafed", {}));
+      if (leafed !== 2)
+        this.#red(
+          "refused",
+          `leafed's two pages in one mutation answered ${JSON.stringify(leafed, int64s).slice(0, 200)}, not 2 rows`,
+        );
+      const caught = await this.#landed(`${Transport.READS}/notes:caught`, {
+        [Transport.READ]: { kind: "open" },
+        [Transport.ARGS]: args,
+      });
+      if (!valueText(valueField(caught, "refused") ?? "").includes("multiple paginated queries"))
+        this.#red(
+          "refused",
+          `caught's page after catching a nested query's throw past its read page answered ${JSON.stringify(caught, int64s).slice(0, 300)}, not multiple paginated queries`,
+        );
     });
   }
 
   /** docs/spec/queries/pagination.yaml, Journal: a query no subscription runs carries no journal,
    * so a page of one row asked after a page of two answers one. */
-  async journaled(): Promise<Failure | undefined> {
-    return await this.#quiet(async () => {
-      try {
-        await this.#guard(async () => {
-          for (const key of [this.#key(), this.#key()])
-            await this.#registry.mutation("notes:insert", { key });
-          const listed = async (numItems: number): Promise<number> =>
-            valueItems(
-              valueField(
-                Registry.value(
-                  await this.#registry.query("notes:listed", {
-                    paginationOpts: { numItems, cursor: null },
-                    fail: false,
-                  }),
-                ),
-                "page",
-              ),
-            ).length;
-          const two = await listed(2);
-          const one = await listed(1);
-          if (two !== 2 || one !== 1)
-            this.#fail(
-              "refused",
-              `listed's page of two then of one answered ${two} and ${one} rows, not 2 and 1`,
-            );
-        });
-        return undefined;
-      } catch (error) {
-        if (error instanceof Stop) return error.failure;
-        throw error;
-      }
+  async journaled(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      for (const key of [this.#key(), this.#key()])
+        await this.#registry.mutation("notes:insert", { key });
+      const listed = async (numItems: number): Promise<number> =>
+        valueItems(
+          valueField(
+            Registry.value(
+              await this.#registry.query("notes:listed", {
+                paginationOpts: { numItems, cursor: null },
+                fail: false,
+              }),
+            ),
+            "page",
+          ),
+        ).length;
+      const two = await listed(2);
+      const one = await listed(1);
+      if (two !== 2 || one !== 1)
+        this.#red(
+          "refused",
+          `listed's page of two then of one answered ${two} and ${one} rows, not 2 and 1`,
+        );
     });
   }
 
   /** docs/spec/runtime/client.yaml, Scanned: a page that reads its last row as it reaches its
    * `maximumRowsRead` is done, as Convex's index range finds no next row before it counts one. */
-  async exhausted(): Promise<Failure | undefined> {
-    return await this.#quiet(async () => {
-      try {
-        await this.#guard(async () => {
-          for (let row = 0; row < 4; row += 1)
-            await this.#registry.mutation("notes:insert", { key: this.#key() });
-          const page = Registry.value(
-            await this.#registry.query("notes:listed", {
-              paginationOpts: { numItems: 10, cursor: null, maximumRowsRead: 4 },
-              fail: false,
-            }),
-          );
-          const rows = valueItems(valueField(page, "page")).length;
-          const done = valueField(page, "isDone");
-          const status = valueField(page, "pageStatus");
-          if (rows !== 4 || done !== true || status !== "SplitRecommended")
-            this.#fail(
-              "refused",
-              `four rows read at maximumRowsRead 4 answered ${rows} rows, isDone ${JSON.stringify(done)} and ${JSON.stringify(status)}, not 4, true and SplitRecommended`,
-            );
-        });
-        return undefined;
-      } catch (error) {
-        if (error instanceof Stop) return error.failure;
-        throw error;
-      }
+  async exhausted(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      for (let row = 0; row < 4; row += 1)
+        await this.#registry.mutation("notes:insert", { key: this.#key() });
+      const page = Registry.value(
+        await this.#registry.query("notes:listed", {
+          paginationOpts: { numItems: 10, cursor: null, maximumRowsRead: 4 },
+          fail: false,
+        }),
+      );
+      const rows = valueItems(valueField(page, "page")).length;
+      const done = valueField(page, "isDone");
+      const status = valueField(page, "pageStatus");
+      if (rows !== 4 || done !== true || status !== "SplitRecommended")
+        this.#red(
+          "refused",
+          `four rows read at maximumRowsRead 4 answered ${rows} rows, isDone ${JSON.stringify(done)} and ${JSON.stringify(status)}, not 4, true and SplitRecommended`,
+        );
     });
   }
 
   /** docs/spec/runtime/client.yaml, Scanned: a page its byte limit cut reads through its last row
    * and no further, so a row written past it lands in none of its reads, however few rows it held. */
-  async cut(): Promise<Failure | undefined> {
-    return await this.#quiet(async () => {
-      try {
-        await this.#guard(async () => {
-          await this.#registry.mutation("notes:insert", { key: this.#key() });
-          const page = Registry.value(
-            await this.#registry.query("notes:listed", {
-              paginationOpts: { numItems: 10, cursor: null, maximumBytesRead: 1 },
-              fail: false,
-            }),
-          );
-          const status = valueField(page, "pageStatus");
-          const reads = this.#store.queried;
-          const version = this.#store.now;
-          await this.#registry.mutation("notes:insert", { key: this.#key() });
-          const overlaps = this.#store.overlap(reads, this.#store.since(version)).length;
-          if (status !== "SplitRequired" || overlaps !== 0)
-            this.#fail(
-              "refused",
-              `one row read at maximumBytesRead 1 answered ${JSON.stringify(status)} and a row written past it landed in ${overlaps} of its reads, not SplitRequired and none`,
-            );
-        });
-        return undefined;
-      } catch (error) {
-        if (error instanceof Stop) return error.failure;
-        throw error;
-      }
+  async cut(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      await this.#registry.mutation("notes:insert", { key: this.#key() });
+      const page = Registry.value(
+        await this.#registry.query("notes:listed", {
+          paginationOpts: { numItems: 10, cursor: null, maximumBytesRead: 1 },
+          fail: false,
+        }),
+      );
+      const status = valueField(page, "pageStatus");
+      const reads = this.#store.queried;
+      const version = this.#store.now;
+      await this.#registry.mutation("notes:insert", { key: this.#key() });
+      const overlaps = this.#store.overlap(reads, this.#store.since(version)).length;
+      if (status !== "SplitRequired" || overlaps !== 0)
+        this.#red(
+          "refused",
+          `one row read at maximumBytesRead 1 answered ${JSON.stringify(status)} and a row written past it landed in ${overlaps} of its reads, not SplitRequired and none`,
+        );
     });
   }
 
   /** docs/spec/queries/pagination.yaml, Grown: an open of `repeated`, whose handler returns one
    * 900 KiB row 20 times, past Convex's return limit, refused `limitExceeded` though its answer
    * carries the row once. */
-  async repeated(): Promise<Failure | undefined> {
-    return await this.#quiet(async () => {
-      try {
-        await this.#guard(async () => {
-          const key = this.#key();
-          await this.#registry.mutation("notes:insert", { key });
-          const page = Registry.value(
-            await this.#registry.query("notes:padded", {
-              paginationOpts: { numItems: 1, cursor: null },
-              pad: 0,
-            }),
-          );
-          const id = valueText(valueField(valueItems(valueField(page, "page"))[0] ?? null, "_id"));
-          await this.#registry.mutation(App.PUSH, {
-            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
-          });
-          const bulk = DocumentSize.value(
-            Registry.value(await this.#registry.query("notes:bulky", { id, pad: 0 })),
-          );
-          const near = LIMITS.functionResultBytes - bulk - 8;
-          const hosted = Registry.value(
-            await this.#registry.query("notes:bulked", { id, pad: near }),
-          );
-          const bulked = await this.#landed(`${Transport.READS}/notes:bulked`, {
-            [Transport.READ]: { kind: "open" },
-            [Transport.ARGS]: { id, pad: near },
-          });
-          if (hosted !== near || valueField(bulked, "refused") !== undefined)
-            this.#fail(
-              "refused",
-              `bulked's nested value 8 bytes within Convex's return limit answered ${JSON.stringify(hosted)} hosted, ${JSON.stringify(bulked, int64s).slice(0, 300)} as an open, not ${near} both`,
-            );
-          const shadows = await this.#landed(`${Transport.READS}/notes:shadows`, {
-            [Transport.READ]: { kind: "open" },
-            [Transport.ARGS]: { id },
-          });
-          const stored = valueItems(valueField(shadows, "changes") ?? []).find(
-            (change) => valueField(change, "rowId") === id,
-          );
-          if (valueField(valueField(stored ?? null, "fields") ?? null, "key") === "edited")
-            this.#fail(
-              "refused",
-              `shadows' nested [edited row, row] stored the edited copy as its row: ${JSON.stringify(stored, int64s).slice(0, 300)}`,
-            );
-          const deeper = await this.#landed(`${Transport.READS}/notes:deeper`, {
-            [Transport.READ]: { kind: "open" },
-            [Transport.ARGS]: { depth: LIMITS.valueNesting },
-          });
-          if (valueField(deeper, "refused") !== undefined)
-            this.#fail(
-              "refused",
-              `deeper's nested value ${LIMITS.valueNesting} deep, which Convex carries, answered ${JSON.stringify(deeper, int64s).slice(0, 300)}`,
-            );
-          const opened = async (name: string) =>
-            await this.#landed(`${Transport.READS}/notes:${name}`, {
-              [Transport.READ]: { kind: "open" },
-              [Transport.ARGS]: {},
-            });
-          const fell = await opened("fell");
-          if (valueField(fell, "result") !== true)
-            this.#fail(
-              "refused",
-              `fell's nested query falling through returns v.null() answered ${JSON.stringify(fell, int64s).slice(0, 300)}, not true as Convex's null`,
-            );
-          const widened = await opened("widened");
-          if (valueText(valueField(widened, "refusal") ?? null) !== "limitExceeded")
-            this.#fail(
-              "refused",
-              `widened's nested value of 8,193 items under v.any() answered ${JSON.stringify(widened, int64s).slice(0, 300)}, not limitExceeded`,
-            );
-          const siblings = await opened("siblings");
-          if (valueField(siblings, "refused") !== undefined)
-            this.#fail(
-              "refused",
-              `siblings' nested query reading nothing within one index range beside one reading three answered ${JSON.stringify(siblings, int64s).slice(0, 300)}, refused`,
-            );
-          const overran = await opened("overran");
-          if (
-            valueText(valueField(overran, "code") ?? null) !== "EMBEDDED_INADMISSIBLE" ||
-            valueText(valueField(overran, "refusal") ?? null) !== "limitExceeded"
-          )
-            this.#fail(
-              "refused",
-              `overran's nested query reading three index ranges within one answered ${JSON.stringify(overran, int64s).slice(0, 300)}, not EMBEDDED_INADMISSIBLE limitExceeded`,
-            );
-          const metered = await opened("metered");
-          if (Number(valueField(metered, "result") ?? 0) < 3)
-            this.#fail(
-              "refused",
-              `metered's metrics read after its nested query began, which reads three index ranges, answered ${JSON.stringify(metered, int64s).slice(0, 300)}, not the three spent`,
-            );
-          const withheld = Hex.encode(new Hasher(Domain.UNRETURNED).text(`notes|${id}`).finish());
-          const outlived = async (asked: string | undefined) =>
-            await this.#landed(`${Transport.READS}/notes:outlived`, {
-              [Transport.READ]: {
-                kind: "open",
-                ...(asked === undefined ? {} : { withheld: asked }),
-              },
-              [Transport.ARGS]: { id },
-            });
-          const unasked = await outlived(undefined);
-          const asked = await outlived(withheld);
-          if (
-            valueField(unasked, "result") !== 1 ||
-            valueField(unasked, "withheld") !== true ||
-            valueField(unasked, "asked") !== undefined ||
-            valueText(valueField(asked, "asked") ?? null) !== withheld ||
-            valueField(asked, "withheld") !== undefined
-          )
-            this.#fail(
-              "refused",
-              `outlived, returning while its nested query still reads a row it does not return, answered ${JSON.stringify(unasked, int64s).slice(0, 300)} unasked and ${JSON.stringify(asked, int64s).slice(0, 300)} asked ${withheld}, not 1 withholding the row its run read unless asked its digest`,
-            );
-          const systemed = await opened("systemed");
-          if (valueField(systemed, "result") !== true)
-            this.#fail(
-              "refused",
-              `systemed's system read after a nested query began answered ${JSON.stringify(systemed, int64s).slice(0, 300)}, not after that query answered`,
-            );
-          await this.#registry.mutation("notes:label", { id, label: "x".repeat(900 * 1024) });
-          await this.#registry.mutation(App.PUSH, {
-            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
-          });
-          const answer = await this.#landed(`${Transport.READS}/notes:repeated`, {
-            [Transport.READ]: { kind: "open" },
-            [Transport.ARGS]: { id, times: 20 },
-          });
-          if (valueText(valueField(answer, "refusal")) !== "limitExceeded")
-            this.#fail(
-              "refused",
-              `repeated's 20 copies of a 900 KiB row answered ${JSON.stringify(answer, int64s).slice(0, 300)}, not limitExceeded`,
-            );
+  async repeated(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      const key = this.#key();
+      await this.#registry.mutation("notes:insert", { key });
+      const page = Registry.value(
+        await this.#registry.query("notes:padded", {
+          paginationOpts: { numItems: 1, cursor: null },
+          pad: 0,
+        }),
+      );
+      const id = valueText(valueField(valueItems(valueField(page, "page"))[0] ?? null, "_id"));
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      const bulk = DocumentSize.value(
+        Registry.value(await this.#registry.query("notes:bulky", { id, pad: 0 })),
+      );
+      const near = LIMITS.functionResultBytes - bulk - 8;
+      const hosted = Registry.value(await this.#registry.query("notes:bulked", { id, pad: near }));
+      const bulked = await this.#landed(`${Transport.READS}/notes:bulked`, {
+        [Transport.READ]: { kind: "open" },
+        [Transport.ARGS]: { id, pad: near },
+      });
+      if (hosted !== near || valueField(bulked, "refused") !== undefined)
+        this.#red(
+          "refused",
+          `bulked's nested value 8 bytes within Convex's return limit answered ${JSON.stringify(hosted)} hosted, ${JSON.stringify(bulked, int64s).slice(0, 300)} as an open, not ${near} both`,
+        );
+      const shadows = await this.#landed(`${Transport.READS}/notes:shadows`, {
+        [Transport.READ]: { kind: "open" },
+        [Transport.ARGS]: { id },
+      });
+      const stored = valueItems(valueField(shadows, "changes") ?? []).find(
+        (change) => valueField(change, "rowId") === id,
+      );
+      if (valueField(valueField(stored ?? null, "fields") ?? null, "key") === "edited")
+        this.#red(
+          "refused",
+          `shadows' nested [edited row, row] stored the edited copy as its row: ${JSON.stringify(stored, int64s).slice(0, 300)}`,
+        );
+      const deeper = await this.#landed(`${Transport.READS}/notes:deeper`, {
+        [Transport.READ]: { kind: "open" },
+        [Transport.ARGS]: { depth: LIMITS.valueNesting },
+      });
+      if (valueField(deeper, "refused") !== undefined)
+        this.#red(
+          "refused",
+          `deeper's nested value ${LIMITS.valueNesting} deep, which Convex carries, answered ${JSON.stringify(deeper, int64s).slice(0, 300)}`,
+        );
+      const opened = async (name: string) =>
+        await this.#landed(`${Transport.READS}/notes:${name}`, {
+          [Transport.READ]: { kind: "open" },
+          [Transport.ARGS]: {},
         });
-        return undefined;
-      } catch (error) {
-        if (error instanceof Stop) return error.failure;
-        throw error;
-      }
+      const fell = await opened("fell");
+      if (valueField(fell, "result") !== true)
+        this.#red(
+          "refused",
+          `fell's nested query falling through returns v.null() answered ${JSON.stringify(fell, int64s).slice(0, 300)}, not true as Convex's null`,
+        );
+      const widened = await opened("widened");
+      if (valueText(valueField(widened, "refusal") ?? null) !== "limitExceeded")
+        this.#red(
+          "refused",
+          `widened's nested value of 8,193 items under v.any() answered ${JSON.stringify(widened, int64s).slice(0, 300)}, not limitExceeded`,
+        );
+      const siblings = await opened("siblings");
+      if (valueField(siblings, "refused") !== undefined)
+        this.#red(
+          "refused",
+          `siblings' nested query reading nothing within one index range beside one reading three answered ${JSON.stringify(siblings, int64s).slice(0, 300)}, refused`,
+        );
+      const overran = await opened("overran");
+      if (
+        valueText(valueField(overran, "code") ?? null) !== "EMBEDDED_INADMISSIBLE" ||
+        valueText(valueField(overran, "refusal") ?? null) !== "limitExceeded"
+      )
+        this.#red(
+          "refused",
+          `overran's nested query reading three index ranges within one answered ${JSON.stringify(overran, int64s).slice(0, 300)}, not EMBEDDED_INADMISSIBLE limitExceeded`,
+        );
+      const metered = await opened("metered");
+      if (Number(valueField(metered, "result") ?? 0) < 3)
+        this.#red(
+          "refused",
+          `metered's metrics read after its nested query began, which reads three index ranges, answered ${JSON.stringify(metered, int64s).slice(0, 300)}, not the three spent`,
+        );
+      const withheld = Hex.encode(new Hasher(Domain.UNRETURNED).text(`notes|${id}`).finish());
+      const outlived = async (asked: string | undefined) =>
+        await this.#landed(`${Transport.READS}/notes:outlived`, {
+          [Transport.READ]: {
+            kind: "open",
+            ...(asked === undefined ? {} : { withheld: asked }),
+          },
+          [Transport.ARGS]: { id },
+        });
+      const unasked = await outlived(undefined);
+      const asked = await outlived(withheld);
+      if (
+        valueField(unasked, "result") !== 1 ||
+        valueField(unasked, "withheld") !== true ||
+        valueField(unasked, "asked") !== undefined ||
+        valueText(valueField(asked, "asked") ?? null) !== withheld ||
+        valueField(asked, "withheld") !== undefined
+      )
+        this.#red(
+          "refused",
+          `outlived, returning while its nested query still reads a row it does not return, answered ${JSON.stringify(unasked, int64s).slice(0, 300)} unasked and ${JSON.stringify(asked, int64s).slice(0, 300)} asked ${withheld}, not 1 withholding the row its run read unless asked its digest`,
+        );
+      const systemed = await opened("systemed");
+      if (valueField(systemed, "result") !== true)
+        this.#red(
+          "refused",
+          `systemed's system read after a nested query began answered ${JSON.stringify(systemed, int64s).slice(0, 300)}, not after that query answered`,
+        );
+      await this.#registry.mutation("notes:label", { id, label: "x".repeat(900 * 1024) });
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      const answer = await this.#landed(`${Transport.READS}/notes:repeated`, {
+        [Transport.READ]: { kind: "open" },
+        [Transport.ARGS]: { id, times: 20 },
+      });
+      if (valueText(valueField(answer, "refusal")) !== "limitExceeded")
+        this.#red(
+          "refused",
+          `repeated's 20 copies of a 900 KiB row answered ${JSON.stringify(answer, int64s).slice(0, 300)}, not limitExceeded`,
+        );
     });
   }
 
   /** docs/spec/runtime/limits/transactions.yaml, Query: an open of `skimmed`, whose handler spends
    * every index range `PAGE_LIMITS` leaves it before its page, answered its page, and one whose
    * handler reads one range more beside its page refused `limitExceeded`. */
-  async skimmed(): Promise<Failure | undefined> {
-    return await this.#quiet(async () => {
-      try {
-        await this.#guard(async () => {
-          await this.#registry.mutation(App.PUSH, {
-            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
-          });
-          const open = async (sibling: boolean) => {
-            const answer = await this.#landed(`${Transport.READS}/notes:skimmed`, {
-              [Transport.READ]: { kind: "open" },
-              [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, sibling },
-            });
-            return answer;
-          };
-          const within = await open(false);
-          if (valueField(within, "result") === undefined)
-            this.#fail(
-              "refused",
-              `skimmed answered ${JSON.stringify(within, int64s).slice(0, 300)}, its page refused`,
-            );
-          const beyond = await open(true);
-          if (
-            record(JSON.parse(valueText(valueField(beyond, "data")) || "null"))?.refusal !==
-            "limitExceeded"
-          )
-            this.#fail(
-              "refused",
-              `skimmed with a sibling range answered ${JSON.stringify(beyond, int64s).slice(0, 300)}, not limitExceeded`,
-            );
+  async skimmed(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      const open = async (sibling: boolean) => {
+        const answer = await this.#landed(`${Transport.READS}/notes:skimmed`, {
+          [Transport.READ]: { kind: "open" },
+          [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, sibling },
         });
-        return undefined;
-      } catch (error) {
-        if (error instanceof Stop) return error.failure;
-        throw error;
-      }
+        return answer;
+      };
+      const within = await open(false);
+      if (valueField(within, "result") === undefined)
+        this.#red(
+          "refused",
+          `skimmed answered ${JSON.stringify(within, int64s).slice(0, 300)}, its page refused`,
+        );
+      const beyond = await open(true);
+      if (
+        record(JSON.parse(valueText(valueField(beyond, "data")) || "null"))?.refusal !==
+        "limitExceeded"
+      )
+        this.#red(
+          "refused",
+          `skimmed with a sibling range answered ${JSON.stringify(beyond, int64s).slice(0, 300)}, not limitExceeded`,
+        );
     });
   }
 
@@ -2714,6 +2623,19 @@ export class Replay {
     } finally {
       Object.assign(console, kept);
     }
+  }
+
+  /** Every red `body` found, the one that stopped it last. */
+  async #judged(body: () => Promise<void>): Promise<Failure[]> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(body);
+      } catch (error) {
+        if (!(error instanceof Stop)) throw error;
+        this.#reds.push(error.failure);
+      }
+      return this.#reds;
+    });
   }
 
   async #guard(body: () => Promise<void>): Promise<void> {
