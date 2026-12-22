@@ -803,7 +803,6 @@ export const hosted = mutation({
         : { kind: "owed", index: reminting.index ?? 0 };
     }
     const hostedHeld = await hostedFields(ctx, held);
-    await Secret.open(ctx.db);
     const snapshot = ctx.meta.getSnapshotTs();
     const stale: Infer<ReturnType<typeof compiledValidator>> =
       writes.length === 0
