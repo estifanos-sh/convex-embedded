@@ -154,17 +154,16 @@ export class ProjectedQuery implements HostedQuery {
     const fields = this.capture.reads?.fields(this.table, index, range);
     const rows = page.page.flatMap(({ _id }) => (typeof _id === "string" ? [_id] : []));
     const middle = Math.floor(rows.length / 2);
-    const unfiltered = this.source.predicates.length === 0;
     /** {@link Stand} */
     if (fields !== undefined) {
       if (!page.isDone || (options.endCursor ?? null) !== null)
         this.capture.minted.push({ cursor: page.continueCursor, table: this.table, fields, rows });
-      if (typeof page.splitCursor === "string" && unfiltered)
+      if (typeof page.splitCursor === "string")
         this.capture.minted.push({
           cursor: page.splitCursor,
           table: this.table,
           fields,
-          rows: rows.slice(0, middle + 1),
+          rows: this.source.predicates.length === 0 ? rows.slice(0, middle + 1) : [],
         });
     }
     return { ...page, page: await this.capture.projectRows(this.table, page.page, this.#met) };
