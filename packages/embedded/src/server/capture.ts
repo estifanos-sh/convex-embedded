@@ -168,6 +168,7 @@ export class Capture implements HostedReader {
     string,
     { table: string; row: string; rooted: Root["rooted"] | Promise<Root["rooted"]> }
   >();
+  /** {@link Snapshot} */
   readonly #snapshot = new Set<string>();
   readonly lineages: Lineages;
   readonly reads: Reads | undefined;
@@ -229,7 +230,9 @@ export class Capture implements HostedReader {
     if (table === undefined || id === undefined) return null;
     if (this.hosted.has(table)) return await this.turn.after(() => this.real.get(table, id));
     ensureReplicatedTable(this.installation.tableNames, table);
-    return await this.turn.after(async () => await this.#held(table, await this.row(table, id)));
+    return await this.turn.after(
+      async () => await this.#held(table, await this.#joined(table, id)),
+    );
   }
 
   query(table: string): ProjectedQuery | ReturnType<HostedReader["query"]> {
@@ -326,10 +329,9 @@ export class Capture implements HostedReader {
       this.#roots.set(memberKey(root.table, root.row), root);
       if (root.read === undefined) continue;
       const key = memberKey(root.table, root.read.rowId);
-      if (this.#rows.has(key) || this.source?.snapshots(root.table, root.read.rowId) === true)
-        continue;
+      if (this.#rows.has(key)) continue;
       this.#rows.set(key, root.read.row);
-      this.#transaction.add(key);
+      this.#snapshot.add(key);
       this.lineages.learn(root.table, root.read.rowId);
     }
   }
@@ -392,6 +394,7 @@ export class Capture implements HostedReader {
     const key = memberKey(table, id);
     this.#snapshot.delete(key);
     this.inserted.delete(id);
+    if (row === undefined) this.source?.forget([{ table, rowId: id }]);
     if (row === undefined) this.#rows.delete(key);
     else this.#rows.set(key, row);
   }
@@ -499,14 +502,10 @@ export class Capture implements HostedReader {
 
   /** {@link Snapshot} */
   async again(rows: readonly { table: string; rowId: string }[]): Promise<void> {
-    this.source?.enter();
     for (const { table, rowId } of rows) {
-      const key = memberKey(table, rowId);
-      if (this.#rows.has(key) && !this.#snapshot.has(key)) continue;
       const id = this.real.normalizeId(table, rowId);
-      this.#rows.set(key, id === null ? null : await this.real.get(table, id));
-      this.#snapshot.delete(key);
-      this.#transaction.add(key);
+      if (id === null) this.#rows.set(memberKey(table, rowId), null);
+      else await this.row(table, id);
     }
   }
 
@@ -743,11 +742,22 @@ export class Capture implements HostedReader {
     const key = memberKey(table, id);
     const cached = this.#rows.get(key);
     if (cached !== undefined) return cached;
-    const { row: current, stale } =
-      this.source?.snapshots(table, id) === true
-        ? await this.source.read(table, id)
-        : { row: await this.real.get(table, id), stale: false };
-    (stale ? this.#snapshot : this.#transaction).add(key);
+    const snapped = this.ledger.inserted(id) ? undefined : await this.source?.read(table, id);
+    const current = snapped === undefined ? await this.real.get(table, id) : snapped;
+    (snapped === undefined ? this.#transaction : this.#snapshot).add(key);
+    this.#rows.set(key, current);
+    if (current !== null) this.lineages.learn(table, id);
+    return current;
+  }
+
+  /** {@link Hold} */
+  async #joined(table: string, id: GenericId<string>): Promise<GenericDocument | null> {
+    const key = memberKey(table, id);
+    const cached = this.#rows.get(key);
+    if (cached !== undefined && !this.#snapshot.has(key)) return cached;
+    const current = await this.real.get(table, id);
+    this.#snapshot.delete(key);
+    this.#transaction.add(key);
     this.#rows.set(key, current);
     if (current !== null) this.lineages.learn(table, id);
     return current;
@@ -1194,7 +1204,7 @@ export class Capture implements HostedReader {
 
   /** {@link Seated} */
   clearMaterialized(rows?: readonly { table: string; rowId: string }[]): void {
-    this.source?.enter();
+    this.source?.forget(rows);
     if (rows === undefined) {
       this.#rows.clear();
       this.#snapshot.clear();

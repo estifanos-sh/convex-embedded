@@ -139,7 +139,16 @@ Snapshot:
     epoch, the writer's dictionary entry, an id's lineage and its writer's `mints` pages
     (sync/push.yaml, Chained), the field's control and seed, and the settled state and own
     unfolded rows a read renders (Reads); a mixed record's push reads in its transaction what
-    Hold names besides. Convex runs that query on the mutation's begin snapshot
+    Hold names besides. Each row the record names (its fields', its held fields' and the audiences
+    its call names, fields/sealed.yaml, Rooted) the push reads once on that snapshot, uncharged
+    (runtime/meta.yaml, Stale), where the snapshot is its transaction's own, and keeps it through
+    its run as the row stood at the transaction's begin; so does its run of any row it writes. In
+    its transaction it reads a row only by its write of it, which reads the row once as plain
+    Convex's write does, and by its handler's reads, which join its read set as Convex's run of
+    them does (Hold); a row the transaction wrote since (a nested call's write, a revision's, a
+    delete), or one an older snapshot answered, it reads in its transaction. So a push reads each
+    row it writes once, by the write, as plain Convex's run of its handler does
+    (principles.Convex). Convex runs that query on the mutation's begin snapshot
     (`crates/database/src/transaction.rs`, `clone_for_snapshot_query`) but may pick an older one
     (runtime/meta.yaml, Stale), so whatever the record names that the snapshot lacks (a row of its
     writer, a logged row its frontier names, a seed or epoch the device already holds), the push
@@ -530,7 +539,10 @@ Hold:
     plain write or a second mixed record meets the row already holding it: the live row never passes
     Convex's bound (`lean/Embedded/Appended.lean`, `half_none`, `row_bound`). It reads and writes
     the row's control as a settle does, so it conflicts with a settle or another mixed push of the
-    row as two plain writes of the row conflict. Only a settle or an inline settle (a mixed push's or a hosted run's) writes a field's
+    row as two plain writes of the row conflict. It reads the row as it stood before the handler
+    from the push's snapshot (Snapshot), with the handler's writes, and writes it once after the
+    handler: the run's write of its plain columns, the inline settle's render, versions and units
+    and the handler's seated values are one write, which is its one read of the row. Only a settle or an inline settle (a mixed push's or a hosted run's) writes a field's
     state or the row's collaborative columns, and a pure push appends its one log row and writes
     nothing else of the row (`pure_appends`, `field_writers`). So a pure push spends its handler's
     work and its record's ops, never the rows other writers logged, and a mixed one what plain
@@ -1058,8 +1070,9 @@ Prepared:
     record's premises (that its ops render what its run wrote, Faithful; that its frontier names
     only logged rows, Stated; that the seed it was keyed on is the field's, Unlanded; and that the
     row holds the document beside every write committed with it, Settled) a mixed record's push
-    judges in its transaction, from the row and the unfolded log it reads there (Hold), and a pure
-    record's settle judges at the record's place.
+    judges in its transaction, from the row as its transaction began (Snapshot) with its handler's
+    writes and the unfolded log it reads there (Hold), and a pure record's settle judges at the
+    record's place.
   from:
     [
       Hold,

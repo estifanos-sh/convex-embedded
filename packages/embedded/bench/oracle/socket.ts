@@ -43,10 +43,10 @@
  * the scheduled jobs run so far by name, the documents they read and wrote, and those a release
  * ran that conflicted, by name (`{"frames": [], "ran": {name: runs}, "jobs": {runs, read, written,
  * conflicted: {name: runs}, spent: {name: {read, written}}}}`); `{"pushes": true}` each
- * `embedded:push` a device core ran, its nested calls, documents read and written, records sent
- * and answered and the conflicts it would meet, each `table.index[fields]` (`{"frames": [],
- * "pushes": [{calls, components, reads, read, written, tabled, sent, answered, segments, push,
- * settle}]}`, {@link Socket.pushes}); `{"settles": true}` each scheduled job run, its calls and
+ * `embedded:push` a device core ran, its nested calls, documents read, bytes read and documents
+ * written, records sent and answered and the conflicts it would meet, each `table.index[fields]`
+ * (`{"frames": [], "pushes": [{calls, components, reads, read, bytes, written, tabled, sent,
+ * answered, segments, push, settle}]}`, {@link Socket.pushes}); `{"settles": true}` each scheduled job run, its calls and
  * documents (`{"frames": [], "settles": [{name, calls, components, reads, read, written,
  * tabled}]}`); `{"chains": true}` each writer a retire step ran for while another of its writer
  * waited (`{"frames": [], "chains": [writer]}`); `{"refused": true}` each forward the deployment
@@ -349,6 +349,8 @@ type Counted = {
   /** The documents each function called read, those it called included, by name. */
   reads: Record<string, number>;
   read: number;
+  /** The bytes the push read, by Convex's measure (`bytesRead`). */
+  bytes: number;
   written: number;
   tabled: Tabled;
   sent: number;
@@ -358,7 +360,9 @@ type Counted = {
 };
 
 /** What a scheduled job's transaction spent: by name, its calls and documents. */
-type Ran = Omit<Counted, "sent" | "answered" | "segments" | "stepped"> & { name: string };
+type Ran = Omit<Counted, "sent" | "answered" | "segments" | "stepped" | "bytes"> & {
+  name: string;
+};
 
 class Socket {
   readonly #store: Versions;
@@ -739,6 +743,7 @@ class Socket {
             },
             reads: this.#reads(reading),
             read: spent?.documentsRead ?? 0,
+            bytes: spent?.bytesRead ?? 0,
             written: spent?.documentsWritten ?? 0,
             tabled: this.#store.tabled,
             segments: Object.fromEntries(

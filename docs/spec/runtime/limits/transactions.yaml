@@ -152,13 +152,16 @@ Replay:
     inserted and wrote no more (sync/push.yaml, Answered), and again only one a nested call
     inserted, and it reads the `mints` pages a record's inserts reach in one index range for each
     run of consecutive pages of a prefix, so an insert spends no index range of its own. A record
-    writing fields held as chunks (fields/merge.yaml, Holds) reads their rows and settled state on
-    the stale snapshot before its handler, the stale read charging nothing; what the record names
+    reads the rows it names and the rows its run writes, and the settled state of fields held as
+    chunks (fields/merge.yaml, Holds), on the stale snapshot, the stale read charging nothing
+    (fields/log.yaml, Snapshot); what the record names
     that the snapshot lacks, which Convex may choose older than the transaction's begin
     (runtime/meta.yaml, Stale), the push reads in its transaction, a point read of log rows that are
     never rewritten and so conflicts with nothing (fields/log.yaml, Snapshot). A row is read in the
-    transaction otherwise only by the handler that reads it, as plain Convex's run reads it, and, for
-    a mixed record, by its inline settle of the row (fields/log.yaml, Hold). A pure record's push
+    transaction otherwise only by the handler that reads it, as plain Convex's run reads it, and
+    by the push's one write of it, the run's and, for a mixed record, its inline settle's
+    (fields/log.yaml, Hold): a write of only collaborative fields is the run's own, never the
+    row's, and reads nothing until that write. A pure record's push
     writes no field's state and renders nothing: it appends, and what it reads and writes is what it
     reads and writes once a call (the writer's admission row, read and written), for each field the
     record writes its log row, as the log spells it, its id and wake at the longest an id spells. A

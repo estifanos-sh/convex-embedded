@@ -4,22 +4,35 @@
 //! plain `pad` of 15.5 MiB (`vaults:padded`): her push hands its run the vault it read only while
 //! its crossing's arguments still fit (docs/spec/fields/sealed.yaml, Rooted). Another writes nine
 //! vaults' `pages`, sealing a pay to each (`vaults:nine`): plain Convex reads each vault once, by
-//! its patch, 8.35 MiB within its 16 MiB `bytesRead`, and so does her push (docs/spec/fields/log.yaml,
-//! Hold; principles.Convex).
+//! its patch, 8.35 MiB within its 16 MiB `bytesRead`, and so does her push, at vaults of 95 KiB and
+//! of 950 KiB alike (docs/spec/fields/log.yaml, Snapshot, Hold; principles.Convex). A third writes
+//! nine vaults' plain `run` and `pages` in one patch each (`vaults:both`), which plain Convex reads
+//! once a vault too. Two more read 16 vaults first, leaving the read limit more and less than a
+//! vault: one writes a vault's `marks`, which reads no row, so her run stores it and it lands
+//! (`vaults:heavy`; runtime/limits/transactions.yaml, Replay); one writes a vault's `pages` beside
+//! another's plain `run`, with and without a nested write of the same `pages` it caught, and ends
+//! alike either way (`vaults:retry`; runtime/dispatch.yaml, Foreseen).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bench_trace::gate;
+use bench_trace::{flat, gate, one};
 use binding::CallKind;
 use value::Value;
 
 use super::{Driven, Peer, Socket, World, object};
 
 const RUN: &str = "audiences";
+const ITEM: &str = "core audience rows";
 /// The vaults `vaults:nine` writes: 8.35 MiB, read once within Convex's 16 MiB, twice past it.
 const NINE: usize = 9;
+/// The vaults a call reads before its write at the read limit's edge.
+const GETS: usize = 16;
+/// The vault a call reads beside them: the read limit still leaves room for the row it writes.
+const WITHIN: usize = 4096;
+/// Added to [`WITHIN`]: the read limit leaves room for the field's own reads, not for its row.
+const PAST: usize = 480 * 1024;
 /// The vault's `run`: 950 KiB, too large to cross beside the pad.
 const BYTES: usize = 950 * 1024;
 /// The call's plain argument: within Convex's 16 MiB argument limit by more than the call's own
@@ -53,10 +66,15 @@ fn opened(pack: &str, program: &str, dir: &Path) -> Result<(World, Value), Strin
     Ok((world, pay))
 }
 
-/// Each vault of `count` Alice creates, its `run` of [`BYTES`], by its deployment id.
-fn vaults(world: &mut World, pay: &Value, count: usize, run: &str) -> Result<Vec<String>, String> {
+/// Each vault of `count` Alice creates, its `run` of `bytes`, by its deployment id.
+fn vaults(
+    world: &mut World,
+    pay: &Value,
+    (count, bytes): (usize, usize),
+    run: &str,
+) -> Result<Vec<String>, String> {
     for n in 0..count {
-        let named = format!("{run}{n}{}", "r".repeat(BYTES));
+        let named = format!("{run}{n}{}", "r".repeat(bytes));
         world.call(
             0,
             CallKind::Mutation,
@@ -78,25 +96,62 @@ fn vaults(world: &mut World, pay: &Value, count: usize, run: &str) -> Result<Vec
         .collect())
 }
 
-/// The vaults of nine whose `pages` the deployment holds written once `vaults:nine` settled, and
-/// the call's answer.
-fn nine(pack: &str, program: &str, dir: &Path) -> Result<(u64, String), String> {
-    let (mut world, pay) = opened(pack, program, &dir.join("nine"))?;
-    let named = vaults(&mut world, &pay, NINE, "nine")?;
+/// What one call writing nine vaults of `bytes` came to: the vaults whose `pages` the deployment
+/// holds written once it settled, the call's answer, and its push's documents and bytes read.
+struct Nine {
+    written: u64,
+    answered: String,
+    read: u64,
+    bytes: u64,
+}
+
+/// `function` called over nine vaults of `bytes` Alice created, sealing a pay to each where it is
+/// `vaults:nine`.
+fn nine(
+    (pack, program, dir): (&str, &str, &Path),
+    function: &str,
+    bytes: usize,
+) -> Result<Nine, String> {
+    let (mut world, pay) = opened(pack, program, &dir.join(format!("{function}-{bytes}")))?;
+    let named = vaults(&mut world, &pay, (NINE, bytes), "nine")?;
     let mut args: Vec<(String, Value)> = Vec::new();
     for (n, vault) in named.iter().enumerate() {
         args.push((format!("v{n}"), Value::String(vault.clone())));
-        args.push((format!("p{n}"), pay.clone()));
+        if function == "vaults:nine" {
+            args.push((format!("p{n}"), pay.clone()));
+        }
+    }
+    if function == "vaults:both" {
+        args.push((
+            "size".to_owned(),
+            Value::Float64(f64::from(
+                u32::try_from(bytes).map_err(|error| error.to_string())?,
+            )),
+        ));
     }
     let fields: Vec<(&str, Value)> = args
         .iter()
         .map(|(name, value)| (name.as_str(), value.clone()))
         .collect();
-    let answered = match world.call(0, CallKind::Mutation, "vaults:nine", &object(&fields)) {
+    let before = world.socket.pushes()?.len();
+    let answered = match world.call(0, CallKind::Mutation, function, &object(&fields)) {
         Ok(_) => "returned".to_owned(),
         Err(refused) => refused,
     };
     world.settle()?;
+    let pushed = world.socket.pushes()?;
+    let (read, read_bytes) = pushed
+        .iter()
+        .skip(before)
+        .filter(|push| push["sent"].as_u64().is_some_and(|sent| sent > 0))
+        .map(|push| {
+            (
+                push["read"].as_u64().unwrap_or(0),
+                push["bytes"].as_u64().unwrap_or(0),
+            )
+        })
+        .max_by_key(|(_, bytes)| *bytes)
+        .unwrap_or((0, 0));
     let written = world
         .socket
         .rows("vaults")?
@@ -109,7 +164,104 @@ fn nine(pack: &str, program: &str, dir: &Path) -> Result<(u64, String), String> 
         })
         .count();
     world.socket.close();
-    Ok((written as u64, answered))
+    Ok(Nine {
+        written: written as u64,
+        answered,
+        read,
+        bytes: read_bytes,
+    })
+}
+
+/// What a call reading `gets` vaults of 950 KiB, then writing another's field through `function`
+/// offline, came to: its answer, whether the deployment holds its write, whether the device sent
+/// the record, and whether the device's store held its write once it answered.
+struct Budget {
+    answered: String,
+    landed: bool,
+    sent: bool,
+    local: bool,
+}
+
+/// `function` (`vaults:heavy` or `vaults:retry`) over `gets` vaults it reads and one whose field
+/// it writes again, a field an earlier call wrote, so the write moves no field's presence.
+fn budget(
+    (pack, program, dir): (&str, &str, &Path),
+    (function, spoil): (&str, bool),
+    (gets, pad): (usize, usize),
+) -> Result<Budget, String> {
+    let (mut world, pay) = opened(
+        pack,
+        program,
+        &dir.join(format!("{function}-{spoil}-{gets}-{pad}")),
+    )?;
+    let mut named = vaults(&mut world, &pay, (gets + 1, BYTES), "budget")?;
+    let vault = named.pop().ok_or("the deployment holds no vault")?;
+    let after = vaults(&mut world, &pay, (1, pad), "padding")?;
+    let flag = vaults(&mut world, &pay, (1, 0), "flag")?;
+    let ids = |ids: &[String]| Value::Array(ids.iter().cloned().map(Value::String).collect());
+    let call = |reads: &[String], after: &[String], n: f64| {
+        let mut fields = vec![
+            ("reads", ids(reads)),
+            ("after", ids(after)),
+            ("vault", Value::String(vault.clone())),
+            ("n", Value::Float64(n)),
+        ];
+        if function == "vaults:retry" {
+            fields.extend(
+                flag.first()
+                    .map(|flag| ("flag", Value::String(flag.clone()))),
+            );
+            fields.push(("spoil", Value::Boolean(spoil && n > 1.0)));
+        }
+        object(&fields)
+    };
+    world.call(0, CallKind::Mutation, function, &call(&[], &[], 1.0))?;
+    world.settle()?;
+    let before = world.socket.pushes()?.len();
+    world.network(0, false)?;
+    let answered = match world.call(0, CallKind::Mutation, function, &call(&named, &after, 2.0)) {
+        Ok(_) => "returned".to_owned(),
+        Err(refused) => refused,
+    };
+    let local = world.call(
+        0,
+        CallKind::Query,
+        "vaults:holds",
+        &object(&[
+            ("vault", Value::String(vault.clone())),
+            ("n", Value::Float64(2.0)),
+        ]),
+    )? == Value::Boolean(true);
+    world.network(0, true)?;
+    world.settle()?;
+    let two = serde_json::json!(2);
+    let landed = world
+        .socket
+        .rows("vaults")?
+        .iter()
+        .filter(|row| row["_id"] == vault.as_str())
+        .any(|row| {
+            row["marks"].as_array().is_some_and(|marks| {
+                marks
+                    .iter()
+                    .any(|mark| mark["sub"] == serde_json::json!([2]))
+            }) || row["pages"]
+                .as_array()
+                .is_some_and(|pages| pages.iter().any(|page| page["n"] == two))
+        });
+    let sent = world
+        .socket
+        .pushes()?
+        .iter()
+        .skip(before)
+        .any(|push| push["sent"].as_u64().is_some_and(|sent| sent > 0));
+    world.socket.close();
+    Ok(Budget {
+        answered,
+        landed,
+        sent,
+        local,
+    })
 }
 
 /// The secret's `n` the deployment holds once the call settled, the call's answer, and the
@@ -177,6 +329,70 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<(i64, String, Vec<S
     Ok((n, answered, ended))
 }
 
+/// `vaults:heavy` and `vaults:retry` after reads of [`GETS`] vaults and one of [`WITHIN`], then of
+/// [`WITHIN`] and [`PAST`], each gated: whether each `vaults:heavy` landed and the device held it,
+/// and whether each `vaults:retry` ended as it does without the nested write it caught.
+fn edges(at: (&str, &str, &Path)) -> [bool; 2] {
+    edged(at).unwrap_or_else(|error| {
+        eprintln!("audiences: {error}");
+        [false; 2]
+    })
+}
+
+fn edged(at: (&str, &str, &Path)) -> Result<[bool; 2], String> {
+    let rooms = [WITHIN, WITHIN + PAST];
+    let heavy = rooms
+        .iter()
+        .map(|&pad| budget(at, ("vaults:heavy", false), (GETS, pad)))
+        .collect::<Result<Vec<Budget>, String>>()?;
+    let retried = rooms
+        .iter()
+        .map(|&pad| {
+            Ok((
+                budget(at, ("vaults:retry", true), (GETS, pad))?,
+                budget(at, ("vaults:retry", false), (GETS, pad))?,
+            ))
+        })
+        .collect::<Result<Vec<(Budget, Budget)>, String>>()?;
+    let ended = |call: &Budget| (call.answered.clone(), call.landed, call.sent, call.local);
+    println!(
+        "audiences edges {}",
+        serde_json::json!({
+            "heavy": heavy.iter().map(ended).collect::<Vec<_>>(),
+            "retried": retried.iter().map(|(spoiled, plain)| (ended(spoiled), ended(plain))).collect::<Vec<_>>(),
+        })
+    );
+    let held = heavy
+        .iter()
+        .filter(|call| call.answered == "returned" && call.landed && call.sent && call.local)
+        .count() as u64;
+    let alike = retried
+        .iter()
+        .zip(rooms)
+        .filter(|((spoiled, plain), pad)| {
+            ended(spoiled) == ended(plain) && (*pad > WITHIN || spoiled.landed && spoiled.local)
+        })
+        .count() as u64;
+    Ok([
+        (
+            "calls writing a collaborative field placed in no hold after reads of 16 vaults of 950 KiB, leaving the read limit more and less than its row, that the device holds and the deployment lands",
+            held,
+        ),
+        (
+            "calls after reads of 16 vaults of 950 KiB, within and past the read limit, that end as they do without a nested write they caught",
+            alike,
+        ),
+    ]
+    .map(|(name, count)| {
+        let pass = count == 2;
+        println!(
+            "{}",
+            gate(ITEM, name, "calls", (1, 1), (count, count), "= 2", pass)
+        );
+        pass
+    }))
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale audiences <pack> <socket> [dir]");
@@ -190,41 +406,59 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         },
         PathBuf::from,
     );
+    let at = (pack.as_str(), program.as_str(), dir.as_path());
     let padded = measured(pack, program, &dir);
-    let nine = nine(pack, program, &dir);
+    let small = nine(at, "vaults:nine", BYTES / 10);
+    let large = nine(at, "vaults:nine", BYTES);
+    let both = nine(at, "vaults:both", BYTES);
+    let edged = edges(at);
     std::fs::remove_dir_all(&dir).ok();
-    let ((n, answered, ended), (written, wrote)) = match (padded, nine) {
-        (Ok(padded), Ok(nine)) => (padded, nine),
-        (Err(error), _) | (_, Err(error)) => {
+    let ((n, answered, ended), small, large, both) = match (padded, small, large, both) {
+        (Ok(padded), Ok(small), Ok(large), Ok(both)) => (padded, small, large, both),
+        (Err(error), ..) | (_, Err(error), ..) | (_, _, Err(error), _) | (.., Err(error)) => {
             eprintln!("audiences: {error}");
             return ExitCode::FAILURE;
         }
     };
     println!(
         "audiences {}",
-        serde_json::json!({ "n": n, "answered": answered, "ended": ended, "nine": written, "wrote": wrote })
+        serde_json::json!({
+            "n": n,
+            "answered": answered,
+            "ended": ended,
+            "nine": [small.written, small.answered, small.read, small.bytes],
+            "large": [large.written, large.answered, large.read, large.bytes],
+            "both": [both.written, both.answered, both.read, both.bytes],
+        })
     );
     let landed = u64::from(answered == "returned" && n == 1);
-    let passes = [
+    let reads = |nine: &Nine, bytes: usize| nine.bytes / (NINE * bytes) as u64;
+    let item = ITEM;
+    let kib = (BYTES / 10 / 1024) as u64;
+    let mut passes = [
         (
             "calls near the argument limit naming an audience row past its room that landed",
             "calls",
             landed,
-            1,
         ),
         (
             "vaults of nine 950 KiB a call names as audiences and writes that it wrote",
             "vaults",
-            written,
-            NINE as u64,
+            large.written,
+        ),
+        (
+            "vaults of nine 950 KiB a call writes plain and collaborative fields of that it wrote",
+            "vaults",
+            both.written,
         ),
     ]
-    .map(|(name, unit, count, bound)| {
+    .map(|(name, unit, count)| {
+        let bound = if unit == "calls" { 1 } else { NINE as u64 };
         let pass = count == bound;
         println!(
             "{}",
             gate(
-                "core audience rows",
+                item,
                 name,
                 unit,
                 (1, 1),
@@ -234,7 +468,25 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             )
         );
         pass
-    });
+    })
+    .to_vec();
+    passes.extend(edged);
+    passes.push(one(
+        item,
+        "reads of each vault the nine-vault call writes, by the bytes its push reads over theirs",
+        "reads",
+        kib,
+        reads(&small, BYTES / 10),
+        reads(&large, BYTES),
+    ));
+    passes.push(flat(
+        item,
+        "documents the nine-vault call's push reads as its vaults grow",
+        "documents",
+        kib,
+        small.read,
+        large.read,
+    ));
     if passes.into_iter().all(|pass| pass) {
         ExitCode::SUCCESS
     } else {

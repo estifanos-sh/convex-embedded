@@ -1017,6 +1017,7 @@ impl Txn<'_> {
         let keys: Vec<&str> = names.iter().map(String::as_str).collect();
         let written = collaborative(target.runtime, &keys, &partial, &self.numbers())?;
         let merge_only = !written.is_empty() && written.len() == keys.len();
+        let collaborative = merge_only;
         let touched = run.touched(table, id);
         let fresh = touched.is_some_and(|row| row.fresh);
         let previous = touched.and_then(Touched::write);
@@ -1067,6 +1068,8 @@ impl Txn<'_> {
             }
         }
         let (merged, size) = stage_check(target.runtime, merged, target.hosted, &self.numbers())?;
+        // docs/spec/runtime/limits/transactions.yaml, Replay
+        let read = if collaborative && !presence { 0 } else { read };
         let answer = RunWritten {
             read,
             written: size,

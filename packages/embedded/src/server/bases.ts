@@ -23,6 +23,7 @@ import { Row } from "../sequence/fold/row";
 import { HeldKind } from "./held";
 import type { Installation } from "./installation";
 import type { Viewed } from "../component/viewed";
+import { Settles } from "./settles";
 import { Unminted } from "./unminted";
 import type {
   Adopted,
@@ -36,6 +37,7 @@ import type {
   Unplaced,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Calls, Owned } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 
@@ -94,7 +96,6 @@ export class Bases {
   readonly #based = new Map<string, Promise<Based>>();
   /** {@link Patch} */
   readonly #framed = new Map<string, Value | undefined>();
-  readonly #held: ReadonlyMap<string, { table: string; rowId: string }>;
   readonly #adopted: Compiled[] = [];
   readonly #tails = new Map<string, Handed>();
   readonly #viewed = new Map<string, Viewed>();
@@ -104,8 +105,12 @@ export class Bases {
   readonly #unseeded = new Set<string>();
   #asked: Promise<void> | undefined;
   /** {@link Snapshot} */
-  readonly #snapped: ReadonlyMap<string, GenericDocument | null>;
-  #entered = false;
+  readonly #snapped: Map<string, GenericDocument | null>;
+  /** {@link Snapshot} */
+  #written: { kind: "rows"; rows: Set<string> } | { kind: "every" } = {
+    kind: "rows",
+    rows: new Set(),
+  };
   #seated = false;
   #unmetered = Meter.UNREAD;
 
@@ -113,7 +118,6 @@ export class Bases {
     private readonly ctx: Ctx,
     private readonly installation: Installation,
     fields: readonly RecordField[],
-    held: readonly { table: string; rowId: string }[],
     private readonly hosting: (table: string, field: string, value: Value) => Promise<Value>,
     private readonly placed: (
       table: string,
@@ -134,7 +138,6 @@ export class Bases {
       const at = key(beside.table, beside.rowId);
       this.#beside.set(at, [...(this.#beside.get(at) ?? []), beside]);
     }
-    this.#held = new Map(held.map(({ table, rowId }) => [key(table, rowId), { table, rowId }]));
   }
 
   static #decode(this: void, row: ArrayBuffer): Row {
@@ -265,36 +268,36 @@ export class Bases {
   }
 
   /** {@link Snapshot} */
-  enter(): void {
-    this.#entered = true;
-  }
-
-  /** {@link Snapshot} */
-  get stale(): boolean {
-    return !this.#entered;
+  forget(rows?: readonly { table: string; rowId: string }[]): void {
+    if (rows === undefined) {
+      this.#snapped.clear();
+      this.#written = { kind: "every" };
+      return;
+    }
+    for (const { table, rowId } of rows) {
+      const at = key(table, rowId);
+      this.#snapped.delete(at);
+      if (this.#written.kind === "rows") this.#written.rows.add(at);
+    }
   }
 
   names(table: string, rowId: string): boolean {
     return this.#fields.has(key(table, rowId));
   }
 
-  /** {@link Snapshot}, {@link Hold} */
-  snapshots(table: string, rowId: string): boolean {
+  /** {@link Snapshot}, {@link Stale} */
+  async read(table: string, rowId: string): Promise<GenericDocument | null | undefined> {
     const at = key(table, rowId);
-    return this.#fields.has(at) || this.#held.has(at);
-  }
-
-  /** {@link Snapshot}, {@link Hold} */
-  async read(
-    table: string,
-    rowId: string,
-  ): Promise<{ row: GenericDocument | null; stale: boolean }> {
-    if (this.stale) {
-      const row = this.#snapped.get(key(table, rowId));
-      if (row !== undefined && row !== null) return { row, stale: true };
-    }
+    const held = this.#snapped.get(at);
+    if (held !== undefined) return held;
+    if (this.#written.kind === "every" || this.#written.rows.has(at)) return undefined;
     const id = this.ctx.db.normalizeId(table, rowId);
-    return { row: id === null ? null : await this.ctx.db.get(table, id), stale: false };
+    if (id === null) return null;
+    const read = await Settles.read(this.ctx, [{ table, id }]);
+    if (read.at !== this.ctx.meta.getSnapshotTs()) return undefined;
+    const row = read.rows[0] ?? null;
+    this.#snapped.set(at, row);
+    return row;
   }
 
   /** {@link Snapshot} */

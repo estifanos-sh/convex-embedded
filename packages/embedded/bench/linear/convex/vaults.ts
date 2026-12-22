@@ -1,4 +1,5 @@
 import { getAuthUserId } from "@convex-dev/auth/server";
+import { makeFunctionReference } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
 import { e } from "@estifanos-sh/convex-embedded/values";
@@ -94,6 +95,116 @@ export const nine = replicated.mutation({
     ];
     for (const [n, vault] of vaults.entries())
       await ctx.db.patch("vaults", vault, { pages: [{ n }] });
+    return null;
+  },
+});
+
+/**
+ * Each of nine vaults' `run` and `pages` written in one patch: plain Convex reads each vault once,
+ * by its patch (docs/spec/fields/log.yaml, Hold).
+ */
+export const both = replicated.mutation({
+  args: {
+    v0: v.id("vaults"),
+    v1: v.id("vaults"),
+    v2: v.id("vaults"),
+    v3: v.id("vaults"),
+    v4: v.id("vaults"),
+    v5: v.id("vaults"),
+    v6: v.id("vaults"),
+    v7: v.id("vaults"),
+    v8: v.id("vaults"),
+    size: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const vaults = [
+      args.v0,
+      args.v1,
+      args.v2,
+      args.v3,
+      args.v4,
+      args.v5,
+      args.v6,
+      args.v7,
+      args.v8,
+    ];
+    for (const [n, vault] of vaults.entries())
+      await ctx.db.patch("vaults", vault, {
+        run: `both${n}${"b".repeat(args.size)}`,
+        pages: [{ n }],
+      });
+    return null;
+  },
+});
+
+/**
+ * Each of `reads` and `after` read, then `vault`'s `marks`, a collaborative field placed in no
+ * hold, written: a write of only collaborative fields reads no row, so the run stores it after
+ * reads that leave less of Convex's `bytesRead` than `vault` holds
+ * (runtime/limits/transactions.yaml, Replay; principles.NoLoss).
+ */
+export const heavy = replicated.mutation({
+  args: {
+    reads: v.array(v.id("vaults")),
+    after: v.array(v.id("vaults")),
+    vault: v.id("vaults"),
+    n: v.number(),
+  },
+  handler: async (ctx, { reads, after, vault, n }) => {
+    for (const read of [...reads, ...after]) await ctx.db.get("vaults", read);
+    await ctx.db.patch("vaults", vault, { marks: [{ sub: [n] }] });
+    return null;
+  },
+});
+
+/** Whether the reader's store holds `n` in `vault`'s `marks` or `pages`: a call's write. */
+export const holds = replicated.query({
+  args: { vault: v.id("vaults"), n: v.number() },
+  handler: async (ctx, { vault, n }) => {
+    const row = await ctx.db.get("vaults", vault);
+    return (
+      (row?.marks ?? []).some((mark) => mark.sub.includes(n)) ||
+      (row?.pages ?? []).some((page) => page.n === n)
+    );
+  },
+});
+
+/** Writes `vault`'s `pages` and throws: `retry` catches it and writes them again. */
+export const spoilPages = replicated.internalMutation({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) => {
+    await ctx.db.patch("vaults", vault, { pages: [{ n: -1 }] });
+    throw new Error("spoiled");
+  },
+});
+
+/**
+ * Each of `reads` read, a nested write of `vault`'s `pages` that throws and is caught where
+ * `spoil`, each of `after` read, then the field written beside `flag`'s plain `run`: a write
+ * rolled back leaves the call as it was without it (docs/spec/fields/log.yaml, Snapshot, Hold;
+ * runtime/limits/transactions.yaml, Replay).
+ */
+export const retry = replicated.mutation({
+  args: {
+    reads: v.array(v.id("vaults")),
+    after: v.array(v.id("vaults")),
+    vault: v.id("vaults"),
+    flag: v.id("vaults"),
+    n: v.number(),
+    spoil: v.boolean(),
+  },
+  handler: async (ctx, { reads, after, vault, flag, n, spoil }) => {
+    for (const read of reads) await ctx.db.get("vaults", read);
+    if (spoil) {
+      try {
+        await ctx.runMutation(makeFunctionReference<"mutation">("vaults:spoilPages"), { vault });
+      } catch (error) {
+        if (!String(error).includes("spoiled")) throw error;
+      }
+    }
+    for (const read of after) await ctx.db.get("vaults", read);
+    await ctx.db.patch("vaults", vault, { pages: [{ n }] });
+    await ctx.db.patch("vaults", flag, { run: `flag${n}` });
     return null;
   },
 });

@@ -1286,7 +1286,7 @@ impl<'a, 'e> Session<'a, 'e> {
         deferred: bool,
     ) -> Result<(), Fault> {
         let mut cost = vec![(Metric::DocumentsWritten, 1)];
-        if reads {
+        if reads && !deferred {
             cost.push((Metric::DocumentsRead, 1));
         }
         self.state.meter.reserve(&cost).map_err(authored)?;
@@ -1304,7 +1304,8 @@ impl<'a, 'e> Session<'a, 'e> {
                 value,
             )
             .map_err(|failed| self.unwritten(write, failed))?;
-        if reads {
+        // docs/spec/fields/log.yaml, Snapshot
+        if reads && written.read > 0 {
             self.state
                 .meter
                 .rows(&def.name, 1, written.read)
@@ -1330,7 +1331,6 @@ impl<'a, 'e> Session<'a, 'e> {
             RunWrite::Patch { id, .. } | RunWrite::Replace { id, .. } => meter.rewritten(
                 &def.name,
                 id,
-                written.read,
                 written.written,
                 &written.merged,
                 deferred && !written.presence,

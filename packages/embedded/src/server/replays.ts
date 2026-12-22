@@ -386,7 +386,6 @@ export class Replays {
             ctx,
             installation,
             Bases.named(pushed.fields),
-            (pushed.held ?? []).map(({ table, rowId }) => ({ table, rowId })),
             async (table: string, field: string, value: Value) =>
               await capture().lineages.hosted(table, field, value),
             (table: string, field: string, value: Value) =>

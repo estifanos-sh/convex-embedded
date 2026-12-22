@@ -1,4 +1,4 @@
-import type { Value } from "convex/values";
+import type { GenericId, Value } from "convex/values";
 import {
   createFunctionHandle,
   type GenericDataModel,
@@ -76,6 +76,7 @@ import type {
 import type { Hosted } from "../../../../docs/spec/sync/status.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Borne } from "../../../../docs/spec/sync/keys.yaml";
+import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 
 const PUSH = "embedded:push";
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -99,7 +100,7 @@ export class Call {
   ) {
     this.#lineages = new Lineages(ctx, installation, {
       get: async (table, id) => {
-        await this.#read(table, id);
+        await this.#read([{ table, rowId: id }]);
         return this.#rows.get(Call.#key({ table, rowId: id })) ?? null;
       },
     });
@@ -227,7 +228,7 @@ export class Call {
       if (HeldKind.decode(kind) === undefined || kind === undefined) continue;
       places.set(field, { field, table, rowId, name, kind });
     }
-    for (const { table, rowId } of places.values()) await this.#read(table, rowId);
+    await this.#read([...places.values()]);
     const framed = this.#framed([...places.values()]);
     return [...places.values()].map((place) => ({ ...place, row: this.#row(place, framed) }));
   }
@@ -237,9 +238,9 @@ export class Call {
     const named = new Map<string, { table: string; rowId: string }>();
     for (const { table, rowId } of [...pushed.fields, ...(pushed.held ?? [])])
       named.set(Call.#key({ table, rowId }), { table, rowId });
+    await this.#read([...named.values()]);
     const out: HandedRow[] = [];
     for (const [key, { table, rowId }] of named) {
-      await this.#read(table, rowId);
       const row = this.#rows.get(key);
       if (row !== undefined) out.push({ table, rowId, row });
     }
@@ -294,11 +295,29 @@ export class Call {
     return [...named.values()];
   }
 
-  async #read(table: string, rowId: string): Promise<void> {
-    const key = Call.#key({ table, rowId });
-    if (this.#rows.has(key) || this.#inserted.has(key)) return;
-    const id = this.ctx.db.normalizeId(table, rowId);
-    this.#rows.set(key, id === null ? null : await this.ctx.db.get(table, id));
+  /** {@link Snapshot}, {@link Stale} */
+  async #read(rows: readonly { table: string; rowId: string }[]): Promise<void> {
+    const { db, meta } = this.ctx;
+    const unread = new Map<string, { table: string; rowId: string; id: GenericId<string> }>();
+    for (const { table, rowId } of rows) {
+      const key = Call.#key({ table, rowId });
+      if (this.#rows.has(key) || this.#inserted.has(key) || unread.has(key)) continue;
+      const id = db.normalizeId(table, rowId);
+      if (id === null) this.#rows.set(key, null);
+      else unread.set(key, { table, rowId, id });
+    }
+    if (unread.size === 0) return;
+    const named = [...unread.values()];
+    const { rows: read, at } = await Settles.read(
+      this.ctx,
+      named.map(({ table, id }) => ({ table, id })),
+    );
+    const own = at === meta.getSnapshotTs();
+    for (const [n, { table, rowId, id }] of named.entries())
+      this.#rows.set(
+        Call.#key({ table, rowId }),
+        own ? (read[n] ?? null) : await db.get(table, id),
+      );
   }
 
   #row(

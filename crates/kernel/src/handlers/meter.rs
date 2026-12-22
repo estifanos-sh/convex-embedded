@@ -322,8 +322,8 @@ struct Hold {
     once: bool,
     woke: bool,
     born: bool,
-    /// docs/spec/fields/log.yaml, Hold
-    row: usize,
+    /// docs/spec/fields/log.yaml, Hold, Snapshot
+    settles: Option<usize>,
 }
 
 /// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Hold
@@ -362,12 +362,15 @@ impl Hold {
         let (once, woke) = (usize::from(self.once), usize::from(self.woke));
         let read = usize::from(!self.born);
         let bare = woke * usize::from(self.born);
+        let row = self.settles.map_or_default(|row| read * row);
         [
-            (Metric::DocumentsRead, once + read * (1 + woke) + bare),
+            (
+                Metric::DocumentsRead,
+                once + read + usize::from(row > 0) + bare,
+            ),
             (
                 Metric::BytesRead,
-                once * Limits::COMPONENT_ROW_BYTES
-                    + read * (Limits::HELD_FIELD_BYTES_READ + woke * self.row),
+                once * Limits::COMPONENT_ROW_BYTES + read * Limits::HELD_FIELD_BYTES_READ + row,
             ),
             (
                 Metric::DatabaseQueries,
@@ -455,6 +458,8 @@ struct Replay {
     born: FxHashSet<(String, String)>,
     /// docs/spec/fields/log.yaml, Hold
     fenced: FxHashSet<(String, String)>,
+    /// docs/spec/fields/log.yaml, Snapshot
+    settled: FxHashSet<(String, String)>,
     fields: Seen,
     /// docs/spec/runtime/dispatch.yaml, Foreseen
     rows: usize,
@@ -826,15 +831,10 @@ impl Meter {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Foreseen
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each is one fact of the write the replay meters"
-    )]
     pub(crate) fn rewritten(
         &mut self,
         table: &str,
         id: &str,
-        read: usize,
         size: usize,
         merged: &[RunMerged],
         deferred: bool,
@@ -851,9 +851,7 @@ impl Meter {
         };
         let frame = Self::frame(replay)?;
         slot(&mut frame.wrote, table)?.insert(id.to_owned());
-        if slot(&mut frame.held, table)?.insert(id.to_owned()) {
-            self.predict(&[(Metric::DocumentsRead, 1), (Metric::BytesRead, read)])?;
-        }
+        slot(&mut frame.held, table)?.insert(id.to_owned());
         self.merged(table, id, size, merged, deferred)
     }
 
@@ -913,6 +911,9 @@ impl Meter {
             }
             if *held {
                 seen.held += 1;
+                let settles = (seen.held == 1
+                    && replay.settled.insert((table.to_owned(), id.to_owned())))
+                .then_some(size);
                 let hold = Hold {
                     table: table.to_owned(),
                     id: id.to_owned(),
@@ -920,7 +921,7 @@ impl Meter {
                     once: replay.holds.is_empty(),
                     woke: seen.held == 1,
                     born: replay.born.contains(&(table.to_owned(), id.to_owned())),
-                    row: size,
+                    settles,
                 };
                 let cost = hold.cost();
                 replay.holds.push(hold);
@@ -957,12 +958,13 @@ impl Meter {
         Ok(())
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Metered
-    fn patch(&mut self, size: usize) -> Result<(), StorageError> {
+    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/fields/log.yaml, Snapshot
+    fn patch(&mut self, size: usize, reads: bool) -> Result<(), StorageError> {
+        let read = usize::from(reads);
         self.predict(&[
             (Metric::DatabaseQueries, 1),
-            (Metric::DocumentsRead, 1),
-            (Metric::BytesRead, size),
+            (Metric::DocumentsRead, read),
+            (Metric::BytesRead, read * size),
             (Metric::DocumentsWritten, 1),
             (Metric::BytesWritten, size),
         ])
@@ -974,12 +976,17 @@ impl Meter {
             return Ok(());
         };
         let seats = std::mem::take(&mut replay.seats);
-        for rows in seats.into_values() {
-            for (size, deferred) in rows.into_values() {
+        let mut patches = Vec::new();
+        for (table, rows) in seats {
+            for (id, (size, deferred)) in rows {
                 if !deferred {
-                    self.patch(size)?;
+                    let reads = replay.settled.insert((table.clone(), id));
+                    patches.push((size, reads));
                 }
             }
+        }
+        for (size, reads) in patches {
+            self.patch(size, reads)?;
         }
         Ok(())
     }
@@ -1281,7 +1288,7 @@ impl Meter {
             let id = format!("nests:{at}");
             replay.called(WRITE, true, size, context, None)?;
             replay.point("nests", &id)?;
-            replay.rewritten("nests", &id, size, size, &merged, false, true)?;
+            replay.rewritten("nests", &id, size, &merged, false, true)?;
             replay.returned(WRITE);
             replay.answered(WRITE)?;
         }
@@ -1348,6 +1355,12 @@ impl Meter {
                 for (metric, cost) in hold.cost() {
                     let predicted = &mut self.predicted[metric.at()];
                     *predicted = predicted.saturating_sub(cost as u64);
+                }
+                // docs/spec/runtime/dispatch.yaml, Foreseen
+                if hold.settles.is_some() {
+                    replay
+                        .settled
+                        .remove(&(hold.table.clone(), hold.id.clone()));
                 }
                 if let Some(seen) = replay
                     .fields
