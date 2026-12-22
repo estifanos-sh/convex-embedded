@@ -5133,16 +5133,11 @@ impl Rooms {
                     .iter()
                     .find(|peer| super::token(peer.user) == self.world.renewed(held))
                     .map(|peer| format!("session-{}", peer.user));
-                let of = |call: u32| {
-                    self.pending
-                        .iter()
-                        .filter(move |pending| pending.at == at && pending.call == call)
-                };
                 for pending in self.pending.iter().filter(|pending| {
-                    signing && of(pending.call).any(|own| matches!(own.signed, Signed::Bound(_)))
+                    signing && pending.at == at && matches!(pending.signed, Signed::Bound(_))
                 }) {
                     let bound = self.bound.entry((at, pending.name.clone())).or_default();
-                    if of(pending.call).any(|own| own.unread) {
+                    if pending.unread {
                         bound.unread = bound.unread.saturating_sub(1);
                     } else if let Some(count) = bound.named.get_mut(&was) {
                         *count = count.saturating_sub(1);
