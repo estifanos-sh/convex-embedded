@@ -2138,17 +2138,21 @@ impl Sealer {
     ) -> Result<Option<Vec<u8>>, Unsealed> {
         let audience = audience.to_owned();
         let row = self.audience_row(store, entropy, (table, field), (&audience, row))?;
+        let (asking, keys, resolved) = self.resolver(store, &[(&audience, &row)])?;
+        let resolve = |_: &str, row: &str| resolved.get(row).cloned();
         // docs/spec/fields/sealed.yaml, Audience, Image
-        if self.keyless_row(store, (&audience, &row))? {
+        if keys
+            .keyless((&audience, &row), &resolve, asking)
+            .map_err(|unsealed| unsealed_of(&unsealed, &audience, &row))?
+        {
             return Ok(None);
         }
-        let (asking, keys, resolved) = self.resolver(store, &[(&audience, &row)])?;
         keys.seal(
             entropy,
             (&audience, &row),
             (table, field),
             &plain.encode(),
-            &|_, row| resolved.get(row).cloned(),
+            &resolve,
             asking,
         )
         .map(Some)
@@ -3385,6 +3389,7 @@ pub(crate) fn resolved(
             Some(row.to_owned()),
             named(store, table, row)?,
             hosted(store, table, row)?,
+            keys.root_name(&(table.to_owned(), row.to_owned())),
         ];
         for name in names.into_iter().flatten() {
             for (table, row) in keys.owed_about(&(table.to_owned(), name)) {

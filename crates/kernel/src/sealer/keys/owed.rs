@@ -105,6 +105,14 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Trusted
+    pub(crate) fn root_name(&self, audience: &(String, String)) -> Option<String> {
+        match self.audiences.get(audience)?.ring.name()? {
+            Name::Row { row, .. } => Some(row.clone()),
+            Name::Account { .. } => None,
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
     pub(crate) fn owed_about(&self, name: &(String, String)) -> Vec<(String, String)> {
         let mut rows = Vec::new();
         for owed in self.owed.about(name) {
