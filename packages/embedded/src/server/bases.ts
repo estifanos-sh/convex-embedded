@@ -1,3 +1,4 @@
+import { Rows } from "../lib/rows";
 import type {
   FunctionArgs,
   FunctionReturnType,
@@ -87,12 +88,10 @@ export interface Based {
   readonly below?: boolean;
 }
 
-const key = (table: string, rowId: string): string => `${table}\u0000${rowId}`;
-
 /** {@link Reads}, {@link Snapshot} */
 export class Bases {
-  readonly #fields = new Map<string, RecordField[]>();
-  readonly #beside = new Map<string, Beside[]>();
+  readonly #fields = new Rows<RecordField[]>();
+  readonly #beside = new Rows<Beside[]>();
   readonly #based = new Map<string, Promise<Based>>();
   /** {@link Patch} */
   readonly #framed = new Map<string, Value | undefined>();
@@ -105,11 +104,11 @@ export class Bases {
   readonly #unseeded = new Set<string>();
   #asked: Promise<void> | undefined;
   /** {@link Snapshot} */
-  readonly #snapped: Map<string, GenericDocument | null>;
+  readonly #snapped = new Rows<GenericDocument | null>();
   /** {@link Snapshot} */
-  #written: { kind: "rows"; rows: Set<string> } | { kind: "every" } = {
+  #written: { kind: "rows"; rows: Rows<true> } | { kind: "every" } = {
     kind: "rows",
-    rows: new Set(),
+    rows: new Rows(),
   };
   #seated = false;
   #unmetered = Meter.UNREAD;
@@ -129,22 +128,10 @@ export class Bases {
     private readonly inserting: string[],
     handed: readonly { table: string; rowId: string; row: GenericDocument | null }[],
   ) {
-    this.#snapped = new Map(handed.map(({ table, rowId, row }) => [key(table, rowId), row]));
-    Bases.#group(this.#fields, fields);
-    Bases.#group(this.#beside, Bases.beside(installation, fields));
-  }
-
-  static #group<T extends { table: string; rowId: string }>(
-    this: void,
-    into: Map<string, T[]>,
-    each: Iterable<T>,
-  ): void {
-    for (const one of each) {
-      const at = key(one.table, one.rowId);
-      const grouped = into.get(at);
-      if (grouped === undefined) into.set(at, [one]);
-      else grouped.push(one);
-    }
+    for (const { table, rowId, row } of handed) this.#snapped.set(table, rowId, row);
+    for (const one of fields) this.#fields.group(one.table, one.rowId, one);
+    for (const one of Bases.beside(installation, fields))
+      this.#beside.group(one.table, one.rowId, one);
   }
 
   static #decode(this: void, row: ArrayBuffer): Row {
@@ -189,14 +176,13 @@ export class Bases {
     fields: readonly { table: string; rowId: string; field: string }[],
   ): Beside[] {
     const out: Beside[] = [];
-    const rows = new Set<string>();
+    const rows = new Rows<true>();
     const named = new Set(
       fields.map(({ table, rowId, field }) => Lineage.ref(table, rowId, field)),
     );
     for (const { table, rowId } of fields) {
-      const at = key(table, rowId);
-      if (rows.has(at)) continue;
-      rows.add(at);
+      if (rows.has(table, rowId)) continue;
+      rows.set(table, rowId, true);
       for (const [field, kind] of installation.kinds.get(table) ?? []) {
         const ref = Lineage.ref(table, rowId, field);
         if (HeldKind.decode(kind) === undefined && !named.has(ref))
@@ -261,17 +247,15 @@ export class Bases {
   }
 
   get fields(): readonly RecordField[] {
-    return [...this.#fields.values()].flat();
+    return [...this.#fields.entries()].flatMap(([, , fields]) => fields);
   }
 
   get #besides(): readonly Beside[] {
-    return [...this.#beside.values()].flat();
+    return [...this.#beside.entries()].flatMap(([, , beside]) => beside);
   }
 
   get rows(): readonly { table: string; rowId: string }[] {
-    return [...this.#fields.values()].flatMap((held) =>
-      held[0] === undefined ? [] : [{ table: held[0].table, rowId: held[0].rowId }],
-    );
+    return [...this.#fields.entries()].map(([table, rowId]) => ({ table, rowId }));
   }
 
   /** {@link Snapshot} */
@@ -282,28 +266,26 @@ export class Bases {
       return;
     }
     for (const { table, rowId } of rows) {
-      const at = key(table, rowId);
-      this.#snapped.delete(at);
-      if (this.#written.kind === "rows") this.#written.rows.add(at);
+      this.#snapped.delete(table, rowId);
+      if (this.#written.kind === "rows") this.#written.rows.set(table, rowId, true);
     }
   }
 
   names(table: string, rowId: string): boolean {
-    return this.#fields.has(key(table, rowId));
+    return this.#fields.has(table, rowId);
   }
 
   /** {@link Snapshot}, {@link Stale} */
   async read(table: string, rowId: string): Promise<GenericDocument | null | undefined> {
-    const at = key(table, rowId);
-    const held = this.#snapped.get(at);
+    const held = this.#snapped.get(table, rowId);
     if (held !== undefined) return held;
-    if (this.#written.kind === "every" || this.#written.rows.has(at)) return undefined;
+    if (this.#written.kind === "every" || this.#written.rows.has(table, rowId)) return undefined;
     const id = this.ctx.db.normalizeId(table, rowId);
     if (id === null) return null;
     const read = await Settles.read(this.ctx, [{ table, id }]);
     if (read.at !== this.ctx.meta.getSnapshotTs()) return undefined;
     const row = read.rows[0] ?? null;
-    this.#snapped.set(at, row);
+    this.#snapped.set(table, rowId, row);
     return row;
   }
 
@@ -317,8 +299,10 @@ export class Bases {
     const rowId = typeof row._id === "string" ? row._id : "";
     const out: Record<string, Value | undefined> = {};
     if (this.#seated) return out;
-    const at = key(table, rowId);
-    for (const { field } of [...(this.#fields.get(at) ?? []), ...(this.#beside.get(at) ?? [])])
+    for (const { field } of [
+      ...(this.#fields.get(table, rowId) ?? []),
+      ...(this.#beside.get(table, rowId) ?? []),
+    ])
       out[field] = (await this.based(table, rowId, field, row)).value;
     return out;
   }
@@ -335,14 +319,14 @@ export class Bases {
   }
 
   #named(table: string, rowId: string, field: string): RecordField | undefined {
-    return this.#fields.get(key(table, rowId))?.find((entry) => entry.field === field);
+    return this.#fields.get(table, rowId)?.find((entry) => entry.field === field);
   }
 
   /** {@link Reads} */
   #viewing(table: string, rowId: string, field: string): Beside | undefined {
     return (
       this.#named(table, rowId, field) ??
-      this.#beside.get(key(table, rowId))?.find((entry) => entry.field === field)
+      this.#beside.get(table, rowId)?.find((entry) => entry.field === field)
     );
   }
 

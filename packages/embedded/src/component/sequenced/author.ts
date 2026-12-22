@@ -392,14 +392,13 @@ export class Author {
       ...held,
       ...placed,
     ]);
-    const lineage = (table: string, id: string) => known.get(`${table}\u0000${id}`) ?? id;
+    const lineage = (table: string, id: string) => known.get(table, id) ?? id;
     return {
       head: Lineage.rewrite(head, held, lineage),
       written: Lineage.rewrite(written, placed, lineage),
-      named: [...known].flatMap(([key, of]) => {
-        const [table = "", id = ""] = key.split("\u0000");
-        return of === id ? [] : [{ table, id, lineage: of }];
-      }),
+      named: [...known.entries()].flatMap(([table, id, of]) =>
+        of === id ? [] : [{ table, id, lineage: of }],
+      ),
     };
   }
 

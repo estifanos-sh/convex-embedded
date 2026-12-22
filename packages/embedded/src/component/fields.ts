@@ -1,3 +1,4 @@
+import { Rows as Keyed } from "../lib/rows";
 import { ConvexError, type Infer, type ObjectType, v, type Value } from "convex/values";
 
 import { Domain } from "../lib/domain";
@@ -241,15 +242,12 @@ export const viewed = async (
     id,
     lineage: unhosted?.lineages[at] ?? id,
   }));
-  const of = new Map(pairs.map(({ table, id, lineage }) => [`${table}\u0000${id}`, lineage]));
+  const of = new Keyed<string>();
+  for (const { table, id, lineage } of pairs) of.set(table, id, lineage);
   const carried =
     unhosted === undefined
       ? holds?.carried?.value
-      : Lineage.rewrite(
-          holds?.carried?.value,
-          placed,
-          (table, id) => of.get(`${table}\u0000${id}`) ?? id,
-        );
+      : Lineage.rewrite(holds?.carried?.value, placed, (table, id) => of.get(table, id) ?? id);
   const adopted =
     differs && holds !== undefined
       ? await Author.adoption(opened, carried, holds.digest, stamp(snapshot))
@@ -468,7 +466,7 @@ export const walk = query({
     const heldAt = Math.min(...logged.map((counter) => counter ?? Number.POSITIVE_INFINITY));
     let ended: string | undefined;
     let ran = 0;
-    const renders = new Map<string, { rendered: Cut[]; tail: Tailed }>();
+    const renders = new Keyed<{ rendered: Cut[]; tail: Tailed }>();
     for (const [index, record] of records.entries()) {
       const admitted: {
         walked: (typeof opened)[number];
@@ -541,7 +539,10 @@ export const walk = query({
           shown.raise(author.hex, closed.counter);
           const rendered = await walked.held.through(shown, closed);
           if (rendered !== undefined)
-            renders.set(`${index}\u0000${field}`, { rendered, tail: walked.held.tail.delta });
+            renders.set(String(index), String(field), {
+              rendered,
+              tail: walked.held.tail.delta,
+            });
           walked.again = walked.held.again();
           walked.again.tail.logged(closed, record.seq, false, true);
         } else walked.later.push({ index, closed, seq: record.seq });
@@ -565,7 +566,7 @@ export const walk = query({
       ran = unplaced;
       ended = `${unplaced}:unplaced`;
     }
-    const again = new Map<string, Cut[]>();
+    const again = new Keyed<Cut[]>();
     for (const [field, walked] of opened.entries()) {
       const shows = walked.again;
       if (shows === undefined || cuts[field]?.chained !== true) continue;
@@ -584,7 +585,7 @@ export const walk = query({
       if (rendered?.chained !== true) continue;
       for (const [at, step] of rendered.cuts.entries()) {
         const record = later[at];
-        if (record !== undefined) again.set(`${record.index}\u0000${field}`, step);
+        if (record !== undefined) again.set(String(record.index), String(field), step);
       }
     }
     const next = opened.map(() => 0);
@@ -615,8 +616,8 @@ export const walk = query({
         next[field] = at + 2;
         const step = walked?.cuts[at] ?? [];
         const moved = walked?.cuts[at + 1] ?? [];
-        const render = renders.get(`${index}\u0000${field}`);
-        const later = again.get(`${index}\u0000${field}`);
+        const render = renders.get(String(index), String(field));
+        const later = again.get(String(index), String(field));
         const rendered = render?.rendered ?? later;
         const minted = Lineage.minting(Lineage.values([...step, ...moved, ...(rendered ?? [])]));
         const pairs = await new Lineage(ctx.db).pairs(
@@ -1876,17 +1877,16 @@ const unhosting = async (
   const value = held === null || held.root === null ? undefined : await Render.ids(held);
   const lineage = new Lineage(db);
   const named = value === undefined ? [] : await lineage.pairs([value]);
-  const paired = new Map(named.map(({ table, id, lineage: of }) => [`${table}\u0000${id}`, of]));
+  const paired = new Keyed<string>();
+  for (const { table, id, lineage: of } of named) paired.set(table, id, of);
   const current =
     value !== undefined && held !== null && digest === held.digest && Lineage.aligned(held.kind);
   const known = await lineage.unhosted(
     current ? value : undefined,
     current ? heads : [],
-    rows.filter(({ table, id }) => !paired.has(`${table}\u0000${id}`)),
+    rows.filter(({ table, id }) => !paired.has(table, id)),
   );
-  const lineages = rows.map(
-    ({ table, id }) => paired.get(`${table}\u0000${id}`) ?? known.get(`${table}\u0000${id}`) ?? id,
-  );
+  const lineages = rows.map(({ table, id }) => paired.get(table, id) ?? known.get(table, id) ?? id);
   return { named, lineages };
 };
 
@@ -1900,10 +1900,9 @@ const lineaged = async (
 ): Promise<Value | undefined> => {
   if (placed.length === 0) return value;
   const { lineages } = await unhosting(db, field, placed, placed, digest);
-  const of = new Map(
-    placed.map(({ table, id }, at) => [`${table}\u0000${id}`, lineages[at] ?? id]),
-  );
-  return Lineage.rewrite(value, placed, (table, id) => of.get(`${table}\u0000${id}`) ?? id);
+  const of = new Keyed<string>();
+  for (const [at, { table, id }] of placed.entries()) of.set(table, id, lineages[at] ?? id);
+  return Lineage.rewrite(value, placed, (table, id) => of.get(table, id) ?? id);
 };
 
 /**

@@ -1,3 +1,4 @@
+import { Rows } from "../../lib/rows";
 import type { Value } from "convex/values";
 
 import { EmbeddedError, hostedError, hostedFailure } from "../../lib/error";
@@ -46,7 +47,7 @@ interface Loaded extends Stored {
 }
 
 export interface Read {
-  readonly held: Map<string, Promise<Stored>>;
+  readonly held: Rows<Promise<Stored>>;
   readonly marks: Map<string, Marks>;
   readonly tail: Tail;
 }
@@ -207,9 +208,9 @@ async function loadList(
 ): Promise<Loaded> {
   const slot = pathSlot(path);
   const { mark, undercut } = await seededMark(db, field, slot, rows, read, after);
-  const key = mark === undefined ? `${slot}\u0000` : `${slot}\u0000${Tail.key(mark)}`;
-  const held = read?.held.get(key) ?? storedList(db, field, slot, key, mark, read?.tail);
-  read?.held.set(key, held);
+  const key = mark === undefined ? "" : Tail.key(mark);
+  const held = read?.held.get(slot, key) ?? storedList(db, field, slot, key, mark, read?.tail);
+  read?.held.set(slot, key, held);
   const stored = await held;
   try {
     return {
@@ -246,12 +247,12 @@ async function storedList(
 ): Promise<Stored> {
   const parts = await Promise.all((mark?.parts ?? []).map((part) => db.get("fieldSeeds", part)));
   const bytes = mark === undefined ? undefined : joinedParts(parts);
-  const held = carried?.carried(key);
+  const held = carried?.carried(slot, key);
   if (held !== undefined) return { mark, bytes, tail: held };
   const tail: Carried[] = [];
   for await (const listed of pastLists(db, field, slot, mark))
     tail.push({ row: listed.row, ...logPast(listed) });
-  carried?.carry(key, tail);
+  carried?.carry(slot, key, tail);
   return { mark, bytes, tail };
 }
 

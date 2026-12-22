@@ -51,8 +51,8 @@ import { Lineages } from "./lineage";
 import { Paged } from "./paged";
 import { Principal } from "./principal";
 import { ensureReplicated } from "./query";
-import { Cells } from "./cells";
-import { Rows } from "./rows";
+import { Cells } from "../lib/cells";
+import { Rows } from "../lib/rows";
 import { Runs } from "./runs";
 import { Same } from "./same";
 import { Settle } from "./settle";
@@ -362,14 +362,14 @@ export class Call {
     places: readonly Omit<Place, "row">[],
   ): Rows<Map<string, { base: number; stored: number }>> {
     const out = new Rows<Map<string, { base: number; stored: number }>>();
-    for (const [table, rowId, held] of Call.#fielded(places).entries()) {
+    for (const [table, rowId, held] of Call.#fielded(places).rows()) {
       const row = this.#rows.get(table, rowId) ?? null;
       if (row === null) continue;
       const framed: Record<string, unknown> = { ...row };
       const embedded = Embedded.decode(row);
       const entries: Record<string, unknown> = { ...embedded.versions };
       const stored = new Map<string, number>();
-      for (const name of held) {
+      for (const name of held.keys()) {
         const value: unknown = row[name];
         stored.set(name, value === undefined ? 0 : Call.#size(name) + DocumentSize.value(value));
         delete framed[name];
@@ -453,7 +453,7 @@ export class Call {
     for (const placed of final.units) {
       const { table, rowId } = placed;
       held(table, rowId);
-      units.set(table, rowId, [...(units.get(table, rowId) ?? []), placed]);
+      units.group(table, rowId, placed);
     }
     const patched = [...patches.entries()].filter(([table, rowId]) => !gone.has(table, rowId));
     await this.#read(patched.map(([table, rowId]) => ({ table, rowId })));

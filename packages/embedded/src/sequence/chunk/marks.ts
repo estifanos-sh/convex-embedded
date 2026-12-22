@@ -1,3 +1,4 @@
+import { Rows } from "../../lib/rows";
 import { compare } from "../../lib/compare";
 import type { Value } from "convex/values";
 
@@ -403,15 +404,14 @@ export class Marks {
     }
     merged.sort((a, b) => compare(a.start, b.start) || compareScalars(a.key, b.key));
     const table: Merged[] = [];
-    const slots = new Map<string, number>();
+    const slots = new Rows<number>();
     const entries: number[] = [];
     for (const stretch of merged) {
-      const name = `${stretch.key}\u0000${stretch.id}`;
-      let slot = slots.get(name);
+      let slot = slots.get(stretch.key, String(stretch.id));
       if (slot === undefined) {
         slot = table.length;
         table.push(stretch);
-        slots.set(name, slot);
+        slots.set(stretch.key, String(stretch.id), slot);
       }
       entries.push(slot);
     }

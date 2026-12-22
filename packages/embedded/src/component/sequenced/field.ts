@@ -1,3 +1,4 @@
+import { Rows } from "../../lib/rows";
 import { ConvexError, type Value } from "convex/values";
 
 import { type Id } from "../../sequence/id";
@@ -111,7 +112,7 @@ export class Field {
   readonly #pages: TreeRead;
   #viewing: Ids | undefined;
   #folded: Container[] | undefined;
-  readonly #read = new Map<string, Logged[]>();
+  readonly #read = new Rows<Logged[]>();
   /** {@link Shown} */
   #shown: { kind: "unread"; snapshot: bigint; flagged: Map<string, number> } | { kind: "read" } = {
     kind: "read",
@@ -710,15 +711,16 @@ export class Field {
     differing: readonly Write[],
     newest: Newest,
   ): Promise<Cut[]> {
-    const keys = new Map<string, { path: Path; key: string }>();
+    const keys = new Rows<{ path: Path; key: string }>();
     const hold = (path: Path, key: string): void => {
-      keys.set(`${pathSlot(path)}\u0000${key}`, { path, key });
+      keys.set(pathSlot(path), key, { path, key });
     };
     for (const { route, key } of differing) if (route.kind === "map") hold(route.path, key);
     for (const { route } of routes)
       for (const [depth, step] of route.path.entries())
         if ("key" in step) hold(route.path.slice(0, depth), step.key);
-    const declared = [...keys.values()]
+    const declared = [...keys.entries()]
+      .map(([, , held]) => held)
       .sort((a, b) => b.path.length - a.path.length)
       .flatMap(({ path, key }) => {
         const kind = declaredKind(this.kind, path, key);
@@ -819,14 +821,13 @@ export class Field {
 
   /** {@link Unwritten} */
   async #reach(db: MutationCtx["db"], slice: readonly Logged[]): Promise<void> {
-    const seen = new Set<string>();
+    const seen = new Rows<true>();
     for (const { row } of slice)
       for (const op of row.ops)
         for (const slot of reachedSlots(this.kind, op)) {
           const writer = row.writer.hex;
-          const held = `${slot}\u0000${writer}`;
-          if (seen.has(held)) continue;
-          seen.add(held);
+          if (seen.has(slot, writer)) continue;
+          seen.set(slot, writer, true);
           const known = await db
             .query("fieldReached")
             .withIndex("by_slot", (q) =>
@@ -1082,16 +1083,15 @@ export class Field {
     ranges: readonly (readonly [string, number, number])[],
     earliest = false,
   ): Promise<Logged[]> {
-    const key = (range: readonly [string, number, number]): string =>
-      `${earliest ? "\u0003" : "\u0002"}${range.join()}`;
-    const read = ranges.filter((range) => !this.#read.has(key(range)));
+    const dots = earliest ? "\u0003" : "\u0002";
+    const read = ranges.filter((range) => !this.#read.has(dots, range.join()));
     const fresh = await (earliest ? logEarliest : logDots)(
       this.db,
       this.ref,
-      read.filter((range) => this.tail.carried(key(range)) === undefined),
+      read.filter((range) => this.tail.carried(dots, range.join()) === undefined),
     );
     for (const range of read) {
-      const carried = this.tail.carried(key(range));
+      const carried = this.tail.carried(dots, range.join());
       const rows =
         carried?.map(({ row, ts, seq }) => ({
           row: Row.decode(new Uint8Array(row)),
@@ -1105,13 +1105,14 @@ export class Field {
         );
       if (carried === undefined)
         this.tail.carry(
-          key(range),
+          dots,
+          range.join(),
           rows.map(({ row, ts, seq }) => ({ row: arrayBuffer(row.encode()), ts, seq })),
         );
-      this.#read.set(key(range), rows);
+      this.#read.set(dots, range.join(), rows);
     }
     return ranges
-      .flatMap((range) => this.#read.get(key(range)) ?? [])
+      .flatMap((range) => this.#read.get(dots, range.join()) ?? [])
       .sort((a, b) => pastOrder(a, b));
   }
 

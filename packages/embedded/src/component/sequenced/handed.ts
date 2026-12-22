@@ -1,3 +1,4 @@
+import { Cells } from "../../lib/cells";
 import { Row } from "../../sequence/fold/row";
 import { Absorbed } from "./absorbed";
 import { pathSlot } from "./route";
@@ -16,7 +17,7 @@ interface Dot {
 /** {@link Settled} */
 export class Handed {
   readonly #rows = new Map<string, Tailed["rows"][number]>();
-  readonly #lists = new Map<string, NonNullable<Tailed["lists"]>[number]>();
+  readonly #lists = new Cells<NonNullable<Tailed["lists"]>[number]>();
   readonly #ids = new Map<string, NonNullable<Tailed["ids"]>[number]>();
   readonly #absorbed = new Map<string, NonNullable<Tailed["absorbed"]>[number]>();
   readonly #dots = new Map<string, Dot | undefined>();
@@ -47,7 +48,8 @@ export class Handed {
   merge(delta: Tailed): this {
     this.#raise(delta);
     for (const row of delta.rows) this.#rows.set(Tail.key(row), row);
-    for (const listed of delta.lists ?? []) this.#lists.set(listed.slot, listed);
+    for (const listed of delta.lists ?? [])
+      this.#lists.set(listed.slot, listed.mark, String(listed.part), listed);
     for (const keyed of delta.ids ?? []) this.#ids.set(keyed.id, keyed);
     for (const absorbed of delta.absorbed ?? []) this.#absorbed.set(absorbed.slot, absorbed);
     return this;
@@ -97,6 +99,16 @@ export class Handed {
     return [...out.values()];
   }
 
+  /** {@link Settled} */
+  #listed(): NonNullable<Tailed["lists"]> {
+    const out = new Cells<NonNullable<Tailed["lists"]>[number]>();
+    for (const listed of this.base?.lists ?? [])
+      out.set(listed.slot, listed.mark, String(listed.part), listed);
+    for (const [slot, mark, part, listed] of this.#lists.entries())
+      out.set(slot, mark, part, listed);
+    return [...out.entries()].map(([, , , listed]) => listed);
+  }
+
   get wire(): Tailed {
     return {
       covered: this.#covered.bytes,
@@ -105,7 +117,7 @@ export class Handed {
       ...(this.#digest === undefined ? {} : { digest: this.#digest }),
       ...(this.#opened === undefined ? {} : { opened: this.#opened }),
       rows: this.#kept(Handed.#over(this.base?.rows, Tail.key, this.#rows)),
-      lists: Handed.#over(this.base?.lists, ({ slot }) => slot, this.#lists),
+      lists: this.#listed(),
       ids: Handed.#over(this.base?.ids, ({ id }) => id, this.#ids),
       ...(this.#absorbed.size === 0 ? {} : { absorbed: [...this.#absorbed.values()] }),
     };

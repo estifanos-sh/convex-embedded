@@ -1,4 +1,5 @@
 import { EmbeddedError, hostedError, hostedFailure, inadmissible } from "../lib/error";
+import { Cells } from "../lib/cells";
 import type { GenericId, Value as ConvexValue } from "convex/values";
 import type {
   GenericDataModel,
@@ -1111,8 +1112,8 @@ export class Capture implements HostedReader {
   }
 
   /** {@link SupersededLaw} */
-  get fields(): ReadonlySet<string> {
-    return this.#watched?.fields ?? new Set();
+  get fields(): Cells {
+    return this.#watched?.fields ?? new Cells();
   }
 
   /** {@link SupersededLaw} */

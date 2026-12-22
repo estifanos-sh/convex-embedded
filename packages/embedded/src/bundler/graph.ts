@@ -1,3 +1,4 @@
+import { Rows } from "../lib/rows";
 import { EmbeddedDefinitionError, EmbeddedInvariantError } from "../lib/error";
 import { readFile } from "node:fs/promises";
 
@@ -69,12 +70,11 @@ export class ModuleGraph {
 
   /** {@link Bundled} */
   private refuse(entry: string, runs: readonly string[], closure: Map<string, boolean>): void {
-    const reached = new Map<string, string>();
+    const reached = new Rows<string>();
     const queue: Array<[string, string, string]> = [];
     const enter = (file: string, binding: string, run: string): void => {
-      const key = `${file}\0${binding}`;
-      if (reached.has(key)) return;
-      reached.set(key, run);
+      if (reached.has(file, binding)) return;
+      reached.set(file, binding, run);
       queue.push([file, binding, run]);
     };
     const exported = (file: string, name: string, run: string, seen: Set<string>): void => {

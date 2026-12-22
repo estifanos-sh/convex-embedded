@@ -1,5 +1,6 @@
 import type { FunctionReturnType } from "convex/server";
 
+import { Rows } from "../../lib/rows";
 import { api, internal } from "../_generated/api";
 import type { Doc, MutationCtx } from "../server";
 import { Meter } from "../meter";
@@ -46,7 +47,7 @@ export class Stale implements Source {
   constructor(
     private readonly ctx: MutationCtx,
     private readonly rows: ReadonlyMap<string, Row>,
-    private readonly kinds: ReadonlyMap<string, Kind>,
+    private readonly kinds: Rows<Kind>,
     private readonly room: Room,
   ) {}
 
@@ -211,12 +212,12 @@ export class Stale implements Source {
   }
 
   static #byRow(this: void, holding: readonly Rowed[]): Rowed[] {
-    const rows = new Map<string, Rowed[]>();
+    const rows = new Rows<Rowed[]>();
     for (const one of holding) {
-      const key = `${one.each.place.table}\u0000${one.each.place.rowId}`;
-      rows.set(key, [...(rows.get(key) ?? []), one]);
+      const { table, rowId } = one.each.place;
+      rows.group(table, rowId, one);
     }
-    return [...rows.values()].flat();
+    return [...rows.entries()].flatMap(([, , each]) => each);
   }
 
   /** {@link Hold} */
@@ -277,7 +278,7 @@ export class Stale implements Source {
   }
 
   kind(table: string, name: string): Kind | undefined {
-    return this.kinds.get(`${table}\u0000${name}`);
+    return this.kinds.get(table, name);
   }
 
   #row(field: string): Row {

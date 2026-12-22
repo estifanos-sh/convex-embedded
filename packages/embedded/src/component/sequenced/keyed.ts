@@ -1,3 +1,4 @@
+import { Rows } from "../../lib/rows";
 import type { Value } from "convex/values";
 
 import { keyText } from "../../sequence/key";
@@ -174,35 +175,37 @@ export class Registers {
   }
 
   async cuts(differing: readonly Write[], newest: Newest): Promise<Cut[]> {
-    const seen = new Map<string, Write>();
-    for (const write of differing) seen.set(`${write.slot}\u0000${write.key}`, write);
+    const seen = new Rows<Write>();
+    for (const write of differing) seen.set(write.slot, write.key, write);
     return await Promise.all(
-      [...seen.values()].map(async (write): Promise<Cut> => {
-        const path = pathSteps(write.route.path);
-        const winner = await this.#winner(write, newest);
-        switch (write.route.kind) {
-          case "set":
-            return {
-              kind: "member",
-              path,
-              member: write.member ?? null,
-              present: winner?.value !== undefined,
-            };
-          case "cell":
-            return {
-              kind: "value",
-              path,
-              ...(winner?.value === undefined ? {} : { value: winner.value }),
-            };
-          default:
-            return {
-              kind: "key",
-              path,
-              key: write.key,
-              ...(winner?.value === undefined ? {} : { value: winner.value }),
-            };
-        }
-      }),
+      [...seen.entries()]
+        .map(([, , write]) => write)
+        .map(async (write): Promise<Cut> => {
+          const path = pathSteps(write.route.path);
+          const winner = await this.#winner(write, newest);
+          switch (write.route.kind) {
+            case "set":
+              return {
+                kind: "member",
+                path,
+                member: write.member ?? null,
+                present: winner?.value !== undefined,
+              };
+            case "cell":
+              return {
+                kind: "value",
+                path,
+                ...(winner?.value === undefined ? {} : { value: winner.value }),
+              };
+            default:
+              return {
+                kind: "key",
+                path,
+                key: write.key,
+                ...(winner?.value === undefined ? {} : { value: winner.value }),
+              };
+          }
+        }),
     );
   }
 }

@@ -1,3 +1,4 @@
+import { Rows } from "../lib/rows";
 import { v, type Infer } from "convex/values";
 
 import { type Append, Keyrings } from "./keyring";
@@ -32,7 +33,7 @@ export class Carrier {
     const denied: Decision = { kind: "denied" };
     if (inserts === undefined) return denied;
     const roots = new Set<string>();
-    const rows = new Set<string>();
+    const rows = new Rows<true>();
     const named: Array<{ table: string; row: string; keyed: boolean }> = [];
     let open: { kind: "none" } | { kind: "paged"; root: string } = { kind: "none" };
     for (const call of this.calls) {
@@ -44,9 +45,8 @@ export class Carrier {
         if (op.name.kind !== "row") return denied;
         if (call.root !== undefined && call.root !== first.digest) return denied;
         const { table, row, keyed } = op.name;
-        const key = `${table}\u0000${row}`;
-        if (rows.has(key)) return denied;
-        rows.add(key);
+        if (rows.has(table, row)) return denied;
+        rows.set(table, row, true);
         named.push({ table, row, keyed });
         roots.add(first.digest);
         open = keys ? { kind: "none" } : { kind: "paged", root: first.digest };
@@ -64,10 +64,11 @@ export class Carrier {
       if (!staged || ops.length !== 1 || !keys) return denied;
       open = { kind: "none" };
     }
-    const facts = new Map(this.stood.map((each) => [`${each.table}\u0000${each.row}`, each]));
+    const facts = new Rows<(typeof this.stood)[number]>();
+    for (const each of this.stood) facts.set(each.table, each.row, each);
     const inserted = new Set(Taken.decode(inserts));
     for (const { table, row, keyed } of named) {
-      const stood = facts.get(`${table}\u0000${row}`);
+      const stood = facts.get(table, row);
       if (stood === undefined || !stood.lineaged || !stood.stands) return denied;
       if (!keyed && (!stood.keyless || !stood.seats.some((seat) => inserted.has(seat))))
         return denied;

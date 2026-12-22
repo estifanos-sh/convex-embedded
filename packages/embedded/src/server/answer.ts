@@ -226,7 +226,7 @@ export class Answer {
     const path = Array.isArray(value) ? "/" : "/page/";
     const placed = new Map(resultRows.map((row) => [row.path, row]));
     const keys = placed.get(`${path}0`)?.keys;
-    const spelled = keys?.join("\u0000");
+
     let items = 0;
     for (; items < rows.length; items += 1) {
       const row = placed.get(`${path}${items}`);
@@ -234,7 +234,8 @@ export class Answer {
         row === undefined ||
         rows[items]?.table !== row.table ||
         rows[items]?.rowId !== row.rowId ||
-        row.keys?.join("\u0000") !== spelled
+        row.keys?.length !== keys?.length ||
+        row.keys?.some((key, at) => key !== keys?.[at]) === true
       )
         break;
     }

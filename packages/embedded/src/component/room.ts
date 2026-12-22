@@ -1,5 +1,7 @@
 import { ConvexError, type Infer, v } from "convex/values";
 
+import { Cells } from "../lib/cells";
+import { Rows } from "../lib/rows";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { hostedError } from "../lib/error";
@@ -79,7 +81,7 @@ export const roomPushValidator = () =>
     units: v.optional(v.array(roomUnitValidator())),
     sealed: v.optional(v.array(sealedHandleValidator())),
     /** {@link SupersededLaw} */
-    read: v.optional(v.array(v.string())),
+    read: v.optional(v.array(v.object({ table: v.string(), id: v.string(), cell: v.string() }))),
     /** {@link SupersededLaw} */
     plain: v.optional(v.literal(true)),
   });
@@ -124,9 +126,9 @@ export class Room {
   #signer: { readonly known: Signer | undefined; readonly found?: Signer } = { known: undefined };
   readonly #frames: Frames;
   /** {@link Ranked} */
-  readonly #units = new Map<string, Written>();
+  readonly #units = new Cells<Written>();
   /** {@link Ranked} */
-  readonly #held = new Map<string, { units: readonly Unit[]; placed: ArrayBuffer | undefined }>();
+  readonly #held = new Rows<{ units: readonly Unit[]; placed: ArrayBuffer | undefined }>();
 
   constructor(private readonly ctx: MutationCtx) {
     this.#frames = new Frames(ctx.db);
@@ -139,7 +141,7 @@ export class Room {
     units: readonly Unit[],
     placed: ArrayBuffer | undefined,
   ): void {
-    this.#held.set(`${table}\u0000${rowId}`, { units, placed });
+    this.#held.set(table, rowId, { units, placed });
   }
 
   /** {@link Ranked} */
@@ -148,7 +150,7 @@ export class Room {
     rowId: string,
     unit: string,
   ): { unit: Unit | null; room: ArrayBuffer | undefined } {
-    const held = this.#held.get(`${table}\u0000${rowId}`);
+    const held = this.#held.get(table, rowId);
     if (held === undefined)
       throw hostedError(
         "EMBEDDED_INVARIANT",
@@ -159,7 +161,7 @@ export class Room {
 
   /** {@link Ranked} */
   get written(): Written[] {
-    return [...this.#units.values()];
+    return [...this.#units.entries()].map(([, , , written]) => written);
   }
 
   /** {@link Ranked} */
@@ -219,11 +221,11 @@ export class Room {
   async claim(
     by: { writer: string; counter: number },
     claims: readonly RoomClaim[],
-    wrote: ReadonlySet<string>,
-    read: ReadonlySet<string>,
+    wrote: Cells,
+    read: Cells,
   ): Promise<number> {
-    const blind = (cell: Cell) =>
-      !read.has(Room.cell(cell)) && !read.has(Room.cell({ ...cell, cell: "" }));
+    const blind = ({ table, rowId, cell }: Cell) =>
+      !read.has(table, rowId, cell) && !read.has(table, rowId, "");
     let standing = await this.#taken(by, wrote, blind);
     for (const claim of claims) {
       const digest = await this.#claimed(claim);
@@ -231,7 +233,8 @@ export class Room {
       const stands = claim.cells.every(blind);
       for (const cell of claim.cells) {
         const row = { digest, ...cell, claimed: claim.writer, at: claim.counter };
-        if (stands && wrote.has(Room.cell(cell))) standing += await this.#stand(row, by);
+        if (stands && wrote.has(cell.table, cell.rowId, cell.cell))
+          standing += await this.#stand(row, by);
         else await this.ctx.db.insert("passed", { ...row, writer: by.writer });
       }
     }
@@ -271,7 +274,7 @@ export class Room {
   /** {@link SupersededLaw} */
   async #taken(
     by: { writer: string; counter: number },
-    wrote: ReadonlySet<string>,
+    wrote: Cells,
     blind: (cell: Cell) => boolean,
   ): Promise<number> {
     const passed = await this.ctx.db
@@ -280,8 +283,7 @@ export class Room {
       .first();
     if (passed === null) return 0;
     let standing = 0;
-    for (const key of wrote) {
-      const [table = "", rowId = "", cell = ""] = key.split("\u0000");
+    for (const [table, rowId, cell] of wrote.entries()) {
       if (!blind({ table, rowId, cell })) continue;
       const rows = await this.ctx.db
         .query("passed")
@@ -306,7 +308,12 @@ export class Room {
       .query("superseded")
       .withIndex("by_digest", (q) => q.eq("digest", row.digest))
       .collect();
-    if (held.some((each) => Room.cell(each) === Room.cell(row))) return 0;
+    if (
+      held.some(
+        (each) => each.table === row.table && each.rowId === row.rowId && each.cell === row.cell,
+      )
+    )
+      return 0;
     await this.ctx.db.insert("superseded", { ...row, ...by });
     return 1;
   }
@@ -317,14 +324,14 @@ export class Room {
     cells: readonly Cell[],
     plain: boolean,
   ): Promise<void> {
-    const claimed = new Set<string>();
+    const claimed = new Cells();
     const rows = [];
     for (const { digest } of frames)
       for (const row of await this.ctx.db
         .query("superseded")
         .withIndex("by_digest", (q) => q.eq("digest", digest))
         .collect()) {
-        claimed.add(Room.cell(row));
+        claimed.add(row.table, row.rowId, row.cell);
         rows.push(row._id);
       }
     if (
@@ -332,7 +339,7 @@ export class Room {
       frames.every(({ header }) => !header.whole) &&
       cells.length > 0 &&
       claimed.size > 0 &&
-      cells.every((cell) => claimed.has(Room.cell(cell)))
+      cells.every(({ table, rowId, cell }) => claimed.has(table, rowId, cell))
     )
       throw new ConvexError({
         code: "EMBEDDED_REJECTED",
@@ -443,9 +450,9 @@ export class Room {
     cells: readonly string[],
   ): Promise<void> {
     if (records.length === 0) return;
-    const key = `${table}\u0000${rowId}\u0000${unit}`;
-    const { unit: held, room: was } = this.#units.get(key) ?? this.#stored(table, rowId, unit);
-    this.#units.set(key, {
+    const { unit: held, room: was } =
+      this.#units.get(table, rowId, unit) ?? this.#stored(table, rowId, unit);
+    this.#units.set(table, rowId, unit, {
       table,
       rowId,
       ...new UnitRow({
@@ -469,10 +476,6 @@ export class Room {
     const reference = Reference.decode(input);
     input.finish();
     return { scope, reference, arrives };
-  }
-
-  static cell(this: void, { table, rowId, cell }: Cell): string {
-    return `${table}\u0000${rowId}\u0000${cell}`;
   }
 
   /** {@link RoomLaw} */

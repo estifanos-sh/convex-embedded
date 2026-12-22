@@ -3,7 +3,8 @@ import { type Infer, type Value, v } from "convex/values";
 import type { Room } from "../room";
 import { Matched } from "../../server/matched";
 import { Respelled as Names } from "../../server/respelled";
-import type { Rows } from "../../server/rows";
+import { Cells } from "../../lib/cells";
+import { Rows } from "../../lib/rows";
 import type { MutationCtx } from "../server";
 import type { Admissions, Viewed } from "../sequenced/admissions";
 import type { HeldAnswer } from "../sequenced/answers";
@@ -109,8 +110,8 @@ export const headsAnswerValidator = () =>
 export class Heads {
   readonly #push: Push;
   readonly #rows = new Map<string, Place["row"]>();
-  readonly #kinds = new Map<string, Kind>();
-  readonly #at = new Map<string, string>();
+  readonly #kinds = new Rows<Kind>();
+  readonly #at = new Cells<string>();
 
   constructor(
     ctx: MutationCtx,
@@ -121,9 +122,9 @@ export class Heads {
     room: Room,
   ) {
     for (const { table, rowId, name, kind, field, row } of places) {
-      this.#kinds.set(`${table}\u0000${name}`, ensureKind(kind));
+      this.#kinds.set(table, name, ensureKind(kind));
       this.#rows.set(field, row);
-      this.#at.set(`${table}\u0000${rowId}\u0000${name}`, field);
+      this.#at.set(table, rowId, name, field);
     }
     this.#push = new Push(
       new Stale(ctx, this.#rows, this.#kinds, room),
@@ -160,9 +161,7 @@ export class Heads {
   ): Promise<void> {
     const rows = hosted.map((row) => ({
       ...row,
-      field:
-        this.#at.get(`${row.table}\u0000${local(row.rowId) ?? row.rowId}\u0000${row.name}`) ??
-        row.field,
+      field: this.#at.get(row.table, local(row.rowId) ?? row.rowId, row.name) ?? row.field,
     }));
     for (const { field, value } of rows) {
       const row = this.#rows.get(field);
@@ -188,24 +187,21 @@ export class Heads {
       row.present =
         entry.left.kind === "removed" ? false : entry.left.kind === "wrote" || row.present;
       if (entry.left.kind !== "removed" || !this.born.has(entry.table, entry.rowId)) continue;
-      const kind = this.#kinds.get(`${entry.table}\u0000${entry.name}`);
+      const kind = this.#kinds.get(entry.table, entry.name);
       if (kind === undefined)
         throw hostedError("EMBEDDED_INVARIANT", `${entry.table}.${entry.name} is held`);
       row.value = emptyValue(kind) ?? null;
       row.digest = digest(row.value);
     }
     this.#push.written(wrote);
-    const entries = new Map(
-      held.map(
-        (entry, at) =>
-          [`${entry.table}\u0000${entry.rowId}\u0000${entry.name}`, { entry, at }] as const,
-      ),
-    );
+    const entries = new Cells<{ entry: HeldLeft; at: number }>();
+    for (const [at, entry] of held.entries())
+      entries.set(entry.table, entry.rowId, entry.name, { entry, at });
     return await this.#push.judge(
       record,
       (place) => {
         const rowId = hosted(place.rowId) ?? place.rowId;
-        const found = entries.get(`${place.table}\u0000${rowId}\u0000${place.name}`);
+        const found = entries.get(place.table, rowId, place.name);
         const head = found === undefined ? undefined : prepared[found.at];
         return found === undefined || head === undefined
           ? undefined
@@ -242,7 +238,7 @@ export class Heads {
   left(leaving: readonly HeldValue[], local: (id: string) => string | undefined): void {
     for (const { table, rowId, name, value } of leaving) {
       if (!this.born.has(table, rowId)) continue;
-      const field = this.#at.get(`${table}\u0000${local(rowId) ?? rowId}\u0000${name}`);
+      const field = this.#at.get(table, local(rowId) ?? rowId, name);
       const row = field === undefined ? undefined : this.#rows.get(field);
       if (row === undefined) continue;
       row.value = value;

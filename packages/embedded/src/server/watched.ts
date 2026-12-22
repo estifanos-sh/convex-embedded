@@ -1,12 +1,13 @@
 import type { GenericDocument } from "convex/server";
 
+import { Cells } from "../lib/cells";
 import { PLAIN } from "./clones";
 
 import type { Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
 
 /** {@link SupersededLaw} */
 export class Watched {
-  readonly fields = new Set<string>();
+  readonly fields = new Cells();
   #sealed = false;
 
   seal(): void {
@@ -14,8 +15,7 @@ export class Watched {
   }
 
   field(table: string, rowId: string, top: string): void {
-    if (!this.#sealed && !top.startsWith("_"))
-      this.fields.add(`${table}\u0000${rowId}\u0000${top}`);
+    if (!this.#sealed && !top.startsWith("_")) this.fields.add(table, rowId, top);
   }
 
   /** {@link SupersededLaw} */

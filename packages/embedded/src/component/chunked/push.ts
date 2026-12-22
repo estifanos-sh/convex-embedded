@@ -14,7 +14,7 @@ import type { Kept } from "./applied";
 import type { Further } from "./further";
 import type { Doc } from "../server";
 import { Folds as Chunked } from "./folds";
-import { Rows } from "../../server/rows";
+import { Rows } from "../../lib/rows";
 import { Head } from "./head";
 import { Judged } from "../sequenced/judged";
 import { type Admitted, Log, type Entry, type Logged as Admission } from "./log";
@@ -159,7 +159,7 @@ type Line = Entry["rows"][number];
 
 export class Push {
   readonly #fields = new Map<string, Held>();
-  readonly #edits = new Map<string, Edited[]>();
+  readonly #edits = new Rows<Edited[]>();
   readonly #ops = new Map<string, ArrayBuffer[]>();
   #verdicts: { readonly counter: number; readonly held: HeldAnswer[] } | undefined;
   #viewed:
@@ -167,7 +167,7 @@ export class Push {
     | undefined;
   #caused: string | undefined;
   #admit = new Admit();
-  readonly #rows = new Map<string, Set<string>>();
+  readonly #rows = new Rows<Set<string>>();
   readonly #furthered = new Map<string, readonly Doc<"chunkBodies">[]>();
   /** {@link CutLaw} */
   readonly #hosted = new Map<string, (HostedRow & { readonly record: number })[]>();
@@ -185,7 +185,7 @@ export class Push {
         address,
         ops: Row.decode(new Uint8Array(row), Row.OWN, own).ops,
       }));
-      this.#edits.set(Push.#key(entry.field, entry.counter), edits);
+      this.#edits.set(entry.field, String(entry.counter), edits);
       const ops = this.#ops.get(entry.field) ?? [];
       ops.push(stored(Addressed.encode(edits, own)));
       this.#ops.set(entry.field, ops);
@@ -195,19 +195,14 @@ export class Push {
   #hold(holding: Held): void {
     const { table, rowId, field } = holding.place;
     this.#fields.set(field, holding);
-    const key = `${table}\u0000${rowId}`;
-    const fields = this.#rows.get(key) ?? new Set<string>();
+    const fields = this.#rows.get(table, rowId) ?? new Set<string>();
     fields.add(field);
-    this.#rows.set(key, fields);
+    this.#rows.set(table, rowId, fields);
     this.#move(holding);
   }
 
   #move(holding: Held): void {
     holding.moved = true;
-  }
-
-  static #key(this: void, field: string, counter: number): string {
-    return `${field}\u0000${counter}`;
   }
 
   /** {@link Hold} */
@@ -422,10 +417,10 @@ export class Push {
     return stepped;
   }
 
-  static #commands(this: void, record: Pushed, edits: Map<string, Edited[]>): number {
+  static #commands(this: void, record: Pushed, edits: Rows<Edited[]>): number {
     let commands = 0;
     for (const held of record.held ?? [])
-      for (const edited of edits.get(Push.#key(held.field, held.counter)) ?? [])
+      for (const edited of edits.get(held.field, String(held.counter)) ?? [])
         commands += edited.ops.length;
     return commands;
   }
@@ -471,7 +466,7 @@ export class Push {
     const pending: [Held, Unjudged][] = [];
     for (const held of record.held ?? []) {
       const kind = HeldKind.decode(this.source.kind(held.table, held.name));
-      const edits = this.#edits.get(Push.#key(held.field, held.counter));
+      const edits = this.#edits.get(held.field, String(held.counter));
       if (kind === undefined || edits === undefined) {
         const unheld = this.#step({ kind: "field", fielded: { kind: "unheld" } });
         return await this.#done(record, unheld, touched);
@@ -805,7 +800,7 @@ export class Push {
   /** {@link SeatedLaw} */
   written(rows: readonly { table: string; rowId: string }[]): void {
     for (const { table, rowId } of rows)
-      for (const field of this.#rows.get(`${table}\u0000${rowId}`) ?? []) {
+      for (const field of this.#rows.get(table, rowId) ?? []) {
         const holding = this.#fields.get(field);
         if (holding === undefined) continue;
         holding.wrote = true;
@@ -867,10 +862,10 @@ export class Push {
       },
     }));
     const left = logged.filter(({ holding }) => !holds.has(holding.place.field));
-    const woken = new Map<string, Wake>();
+    const woken = new Rows<Wake>();
     for (const { holding } of pure === undefined ? left : []) {
       const { table, rowId } = holding.place;
-      woken.set(`${table}\u0000${rowId}`, { table, rowId });
+      woken.set(table, rowId, { table, rowId });
     }
     let through: number | undefined;
     for (const { holding, last } of logged)
@@ -890,7 +885,11 @@ export class Push {
       .catch(async (error: unknown) => {
         throw (await this.source.refuse(error)) ?? error;
       });
-    return { landed, woken: [...woken.values()], entered: folded.entered };
+    return {
+      landed,
+      woken: [...woken.entries()].map(([, , wake]) => wake),
+      entered: folded.entered,
+    };
   }
 
   /** {@link Settled} */

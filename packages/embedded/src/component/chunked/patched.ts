@@ -3,7 +3,7 @@ import { type Infer, type Value, v } from "convex/values";
 import { DocumentSize } from "../../lib/size";
 import { type Kind, emptyValue } from "../../sequence/schema";
 import { equalValues } from "../../sequence/values";
-import { Rows } from "../../server/rows";
+import { Rows } from "../../lib/rows";
 import type { Version } from "./version";
 import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
 import type { Replay } from "../../../../../docs/spec/runtime/limits/transactions.yaml";

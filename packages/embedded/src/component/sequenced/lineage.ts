@@ -1,3 +1,5 @@
+import { Rows } from "../../lib/rows";
+import { Cells } from "../../lib/cells";
 import { type Infer, v, type Value } from "convex/values";
 
 import { Hasher, Hex } from "../../lib/digest";
@@ -72,22 +74,18 @@ export class Lineage {
     rendered: unknown,
     heads: readonly Placed[],
     rows: readonly { table: string; id: string }[],
-  ): Promise<Map<string, string>> {
-    const known = new Map<string, string>();
+  ): Promise<Rows<string>> {
+    const known = new Rows<string>();
     for (const { path, table, id } of heads) {
       const held = Lineage.at(rendered, path);
       if (held === id || (typeof held === "string" && Minted.owner(held) === table))
-        known.set(`${table}\u0000${id}`, held);
+        known.set(table, id, held);
     }
-    const looked = [
-      ...new Map(
-        rows
-          .filter(({ table, id }) => !known.has(`${table}\u0000${id}`))
-          .map((row) => [`${row.table}\u0000${row.id}`, row]),
-      ).values(),
-    ];
+    const unknown = new Rows<{ table: string; id: string }>();
+    for (const row of rows) if (!known.has(row.table, row.id)) unknown.set(row.table, row.id, row);
+    const looked = [...unknown.entries()].map(([, , row]) => row);
     const found = await this.of(looked);
-    looked.forEach(({ table, id }, at) => known.set(`${table}\u0000${id}`, found[at] ?? id));
+    looked.forEach(({ table, id }, at) => known.set(table, id, found[at] ?? id));
     return known;
   }
 
@@ -157,7 +155,7 @@ export class Lineage {
     rows: readonly { table: string; lineage: string }[],
     held: readonly { table: string; lineage: string }[] = [],
   ): Promise<(string | null)[]> {
-    const found = new Map<string, string>();
+    const found = new Cells<string>();
     await Promise.all(
       Lineage.spans(rows, held).map(async ({ table, prefix, first, last }) => {
         for (const page of await this.db
@@ -167,14 +165,14 @@ export class Lineage {
           )
           .collect())
           for (const { counter, rowId } of page.rows)
-            found.set(`${table}\u0000${prefix}\u0000${counter}`, rowId);
+            found.set(table, prefix, String(counter), rowId);
       }),
     );
     return rows.map(({ table, lineage }) => {
       const parts = Lineage.minted(lineage);
       return parts === undefined
         ? null
-        : (found.get(`${table}\u0000${parts.prefix}\u0000${parts.counter}`) ?? null);
+        : (found.get(table, parts.prefix, String(parts.counter)) ?? null);
     });
   }
 
@@ -184,24 +182,20 @@ export class Lineage {
     rows: readonly { table: string; lineage: string }[],
     held: readonly { table: string; lineage: string }[] = [],
   ): Span[] {
-    const prefixes = new Map<
-      string,
-      { table: string; prefix: string; pages: Map<number, boolean> }
-    >();
+    const prefixes = new Rows<Map<number, boolean>>();
     const reach = (listed: readonly { table: string; lineage: string }[], asked: boolean) => {
       for (const { table, lineage } of listed) {
         const parts = Lineage.minted(lineage);
         if (parts === undefined) continue;
-        const key = `${table}\u0000${parts.prefix}`;
-        const entry = prefixes.get(key) ?? { table, prefix: parts.prefix, pages: new Map() };
+        const pages = prefixes.get(table, parts.prefix) ?? new Map<number, boolean>();
         const page = Math.floor(parts.counter / LIMITS.mintPage);
-        entry.pages.set(page, asked || entry.pages.get(page) === true);
-        prefixes.set(key, entry);
+        pages.set(page, asked || pages.get(page) === true);
+        prefixes.set(table, parts.prefix, pages);
       }
     };
     reach(held, false);
     reach(rows, true);
-    return [...prefixes.values()].flatMap(({ table, prefix, pages }) =>
+    return [...prefixes.entries()].flatMap(([table, prefix, pages]) =>
       Lineage.runs([...pages.keys()], (page) => pages.get(page) === true).map((run) => ({
         table,
         prefix,

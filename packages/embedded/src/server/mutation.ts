@@ -1,3 +1,4 @@
+import { Rows as Keyed } from "../lib/rows";
 import { asObjectValidator } from "convex/values";
 import type { GenericValidator, PropertyValidators, ValidatorJSON, Value } from "convex/values";
 import type {
@@ -182,7 +183,7 @@ export class Mutation {
       const logs = new Map((held?.logged ?? []).map((entry) => [entry.field, entry]));
       const woken = new Set(held?.woken);
       const stamped: { log: string; digest: string; raises: boolean }[] = [];
-      const rows = new Map<string, { table: string; rowId: string }>();
+      const rows = new Keyed<{ table: string; rowId: string }>();
       for (const { table, rowId, field, ref, value, inserted, kind } of logged) {
         const log = logs.get(ref);
         const row = inserted ? {} : await run.capture.base(table, rowId);
@@ -196,9 +197,9 @@ export class Mutation {
         const digest = hashValue(Domain.PLAIN, stored ?? null);
         if (log !== undefined && digest !== log.digest)
           stamped.push({ log: log.log, digest, raises: false });
-        if (woken.has(ref)) rows.set(`${table}\u0000${rowId}`, { table, rowId });
+        if (woken.has(ref)) rows.set(table, rowId, { table, rowId });
       }
-      for (const { table, rowId } of rows.values())
+      for (const [table, rowId] of rows.entries())
         await new Settles(ctx.scheduler).logged(table, rowId);
       await this.units(run.capture, renders, run.capture.placed);
       await run.capture.render(renders);
@@ -264,7 +265,7 @@ export class Mutation {
   ): Promise<{ renders: Render[]; hosted: HostedRow[] }> {
     const renders: Render[] = [];
     const rows: HostedRow[] = [];
-    const entries = new Map<string, { table: string; rowId: string; value: Embedded }>();
+    const entries = new Keyed<{ table: string; rowId: string; value: Embedded }>();
     for (const [at, { table, rowId, field, ref, value, kind, row }] of held.entries()) {
       if (answers === "reset") {
         renders.push({ table, rowId, field, value });
@@ -302,12 +303,11 @@ export class Mutation {
         (value !== undefined || shows(await capture.known(table, rowId), field, kind, folded.value))
       )
         renders.push({ table, rowId, field, value: folded.value });
-      const key = `${table}\u0000${rowId}`;
-      const entered = entries.get(key) ?? { table, rowId, value: Embedded.decode(row) };
+      const entered = entries.get(table, rowId) ?? { table, rowId, value: Embedded.decode(row) };
       entered.value = entered.value.with({ ...entered.value.versions, [field]: folded.version });
-      entries.set(key, entered);
+      entries.set(table, rowId, entered);
     }
-    for (const { table, rowId, value } of entries.values())
+    for (const [table, rowId, { value }] of entries.entries())
       renders.push({ table, rowId, field: EMBEDDED, value: value.value ?? {} });
     return { renders, hosted: rows };
   }
@@ -318,13 +318,13 @@ export class Mutation {
     renders: Render[],
     written: readonly Rendered[],
   ): Promise<void> {
-    const rows = Map.groupBy(written, ({ table, rowId }) => `${table}\u0000${rowId}`);
-    const rendered = new Map<string, number>();
+    const rows = new Keyed<Rendered[]>();
+    for (const each of written) rows.group(each.table, each.rowId, each);
+    const rendered = new Keyed<number>();
     for (const [at, render] of renders.entries())
-      if (render.field === EMBEDDED) rendered.set(`${render.table}\u0000${render.rowId}`, at);
-    for (const [key, row] of rows) {
-      const [{ table, rowId }] = row;
-      const at = rendered.get(key);
+      if (render.field === EMBEDDED) rendered.set(render.table, render.rowId, at);
+    for (const [table, rowId, row] of rows.entries()) {
+      const at = rendered.get(table, rowId);
       const base =
         at === undefined
           ? Embedded.decode(await capture.found(table, rowId))

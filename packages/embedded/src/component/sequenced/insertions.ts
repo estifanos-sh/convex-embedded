@@ -1,3 +1,5 @@
+import { Rows } from "../../lib/rows";
+import { Cells } from "../../lib/cells";
 import { hostedError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import type { Writer } from "../../sequence/writer";
@@ -23,7 +25,7 @@ interface Held {
 
 /** {@link Filed}; docs/spec/sync/retention.yaml, Lineage */
 export class Insertions extends Lineage {
-  readonly #pages = new Map<string, Held>();
+  readonly #pages = new Cells<Held>();
 
   constructor(protected override readonly db: MutationCtx["db"]) {
     super(db);
@@ -38,7 +40,7 @@ export class Insertions extends Lineage {
     writer: Writer,
     identity: string | undefined,
   ): Promise<void> {
-    const pages = new Map<string, Page>();
+    const pages = new Cells<Page>();
     const ids = Taken.decode(taken);
     const rows: { table: string; id: string; ordinal: number; lineage: string }[] = [];
     /** {@link Prefix} */
@@ -61,16 +63,21 @@ export class Insertions extends Lineage {
       if (filed.has(parts.table)) rows.push({ table: parts.table, id, ordinal, lineage });
       const page = Math.floor(parts.counter / LIMITS.mintPage);
       if (last?.page !== page || last.prefix !== parts.prefix) {
-        const key = `${parts.table}\u0000${parts.prefix}\u0000${page}`;
-        last = pages.get(key) ?? { table: parts.table, prefix: parts.prefix, page, entries: [] };
-        pages.set(key, last);
+        last = pages.get(parts.table, parts.prefix, String(page)) ?? {
+          table: parts.table,
+          prefix: parts.prefix,
+          page,
+          entries: [],
+        };
+        pages.set(parts.table, parts.prefix, String(page), last);
       }
       last.entries.push({ counter: parts.counter, rowId: id });
     }
-    await this.#read(pages.values());
+    const each = [...pages.entries()].map(([, , , held]) => held);
+    await this.#read(each);
     await Promise.all(
-      [...pages].map(async ([key, { table, prefix, page, entries }]) => {
-        const held = this.#pages.get(key) ?? { id: null, rows: [] };
+      each.map(async ({ table, prefix, page, entries }) => {
+        const held = this.#pages.get(table, prefix, String(page)) ?? { id: null, rows: [] };
         const taken = new Set(held.rows.map((entry) => entry.counter));
         for (const entry of entries) {
           if (taken.has(entry.counter))
@@ -83,7 +90,7 @@ export class Insertions extends Lineage {
         const id =
           held.id === null ? await this.db.insert("mints", { table, prefix, page, rows }) : held.id;
         if (held.id !== null) await this.db.patch("mints", id, { rows });
-        this.#pages.set(key, { id, rows });
+        this.#pages.set(table, prefix, String(page), { id, rows });
       }),
     );
     for (const { table, id, ordinal, lineage } of rows)
@@ -101,14 +108,15 @@ export class Insertions extends Lineage {
 
   /** {@link Lookup} */
   async #read(pages: Iterable<Page>): Promise<void> {
-    const prefixes = Map.groupBy(pages, ({ table, prefix }) => `${table}\u0000${prefix}`);
-    const ranges = [...prefixes.values()].flatMap((group) => {
-      const [{ table, prefix }] = group;
-      return Lineage.runs(
-        group.map(({ page }) => page),
-        (page) => !this.#pages.has(`${table}\u0000${prefix}\u0000${page}`),
-      ).map((run) => ({ table, prefix, ...run }));
-    });
+    const prefixes = new Rows<number[]>();
+    for (const { table, prefix, page } of pages) prefixes.group(table, prefix, page);
+    const ranges = [...prefixes.entries()].flatMap(([table, prefix, group]) =>
+      Lineage.runs(group, (page) => !this.#pages.has(table, prefix, String(page))).map((run) => ({
+        table,
+        prefix,
+        ...run,
+      })),
+    );
     await Promise.all(
       ranges.map(async ({ table, prefix, first, last }) => {
         const rows = await this.db
@@ -118,9 +126,9 @@ export class Insertions extends Lineage {
           )
           .collect();
         for (let page = first; page <= last; page += 1)
-          this.#pages.set(`${table}\u0000${prefix}\u0000${page}`, { id: null, rows: [] });
+          this.#pages.set(table, prefix, String(page), { id: null, rows: [] });
         for (const row of rows)
-          this.#pages.set(`${table}\u0000${prefix}\u0000${row.page}`, {
+          this.#pages.set(table, prefix, String(row.page), {
             id: row._id,
             rows: row.rows,
           });

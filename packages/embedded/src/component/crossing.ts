@@ -74,8 +74,8 @@ import {
 } from "../server/batch";
 import { Crossed } from "../server/crossed";
 import { Inserts } from "../server/inserts";
-import { Cells } from "../server/cells";
-import { Rows } from "../server/rows";
+import { Cells } from "../lib/cells";
+import { Rows } from "../lib/rows";
 import { Runs } from "../server/runs";
 import { AudienceReads } from "../server/audiences";
 import { Transport } from "../server/transport";
@@ -218,12 +218,12 @@ const roomed = async (room: Rooms, record: Pushed, { at, arrives }: Framed): Pro
   ];
   const counter = record.envelope.mutationId;
   if (pushed.read !== undefined) {
-    const wrote = new Set(
-      units.flatMap(({ table, rowId, cells }) =>
-        cells.map((cell) => Rooms.cell({ table, rowId, cell })),
-      ),
-    );
-    await room.claim({ writer, counter }, pushed.claims ?? [], wrote, new Set(pushed.read));
+    const wrote = new Cells();
+    for (const { table, rowId, cells } of units)
+      for (const cell of cells) wrote.add(table, rowId, cell);
+    const read = new Cells();
+    for (const { table, id, cell } of pushed.read) read.add(table, id, cell);
+    await room.claim({ writer, counter }, pushed.claims ?? [], wrote, read);
   }
   for (const unit of units) {
     const bytes = at(unit.table, unit.rowId);
@@ -1178,9 +1178,7 @@ export class Cross {
         rendered: this.#rendered,
         entered: folded?.entered ?? [],
         woken: folded?.woken ?? [],
-        removed: [...this.#removed.entries()].flatMap(([table, id, names]) =>
-          [...names].map((name) => ({ table, id, name })),
-        ),
+        removed: [...this.#removed.entries()].map(([table, id, name]) => ({ table, id, name })),
         left: [...this.#left.entries()].flatMap(([, , names]) => [...names.values()]),
         gone: [...this.#gone.entries()].map(([, , row]) => row),
         born: [...this.#bornRows.entries()].map(([, , row]) => row),

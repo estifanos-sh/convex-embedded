@@ -1482,6 +1482,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               fixed: ArrayBuffer;
               ids?: Array<{ id: string; key?: string }>;
               lists?: Array<{
+                mark: string;
+                part: number;
                 rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
                 slot: string;
               }>;
@@ -1575,6 +1577,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               fixed: ArrayBuffer;
               ids?: Array<{ id: string; key?: string }>;
               lists?: Array<{
+                mark: string;
+                part: number;
                 rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
                 slot: string;
               }>;
@@ -1664,6 +1668,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               fixed: ArrayBuffer;
               ids?: Array<{ id: string; key?: string }>;
               lists?: Array<{
+                mark: string;
+                part: number;
                 rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
                 slot: string;
               }>;
@@ -1761,6 +1767,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               fixed: ArrayBuffer;
               ids?: Array<{ id: string; key?: string }>;
               lists?: Array<{
+                mark: string;
+                part: number;
                 rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
                 slot: string;
               }>;
@@ -1952,6 +1960,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 fixed: ArrayBuffer;
                 ids?: Array<{ id: string; key?: string }>;
                 lists?: Array<{
+                  mark: string;
+                  part: number;
                   rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
                   slot: string;
                 }>;

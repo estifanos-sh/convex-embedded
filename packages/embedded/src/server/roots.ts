@@ -1,3 +1,4 @@
+import { Rows as Keyed } from "../lib/rows";
 import type { GenericDataModel, GenericDatabaseReader, GenericDocument } from "convex/server";
 import type { GenericId } from "convex/values";
 
@@ -44,36 +45,34 @@ export class Roots {
       inserted,
     }: { calls: readonly { entries: readonly ArrayBuffer[] }[]; inserted: readonly Inserted[] },
   ): Promise<Stood[]> {
-    const seats = new Map<string, string[]>();
-    const born = new Map<string, string>();
+    const seats = new Keyed<string[]>();
+    const born = new Keyed<string>();
     for (const { table, id } of inserted) {
       const normalized = reader.id(table, id);
-      if (normalized !== null) born.set(`${table}\u0000${normalized}`, id);
+      if (normalized !== null) born.set(table, normalized, id);
       const readers = installation.memberships.get(table);
       if (readers === undefined || normalized === null) continue;
       const seat = await reader.get(table, normalized);
       const audience = seat?.[readers.audience];
       if (seat?.[readers.field] !== principal || typeof audience !== "string") continue;
-      const key = `${readers.table}\u0000${audience}`;
-      const held = seats.get(key);
-      if (held === undefined) seats.set(key, [id]);
+      const held = seats.get(readers.table, audience);
+      if (held === undefined) seats.set(readers.table, audience, [id]);
       else held.push(id);
     }
-    const stood = new Map<string, Stood>();
+    const stood = new Keyed<Stood>();
     for (const { entries } of calls) {
       const [first] = entries;
       if (first === undefined) continue;
       const { op } = Keyrings.decoded(first, readEntry, "a root").body;
       if (op.op !== "root" || op.name.kind !== "row") continue;
       const { table, row } = op.name;
-      const key = `${table}\u0000${row}`;
-      if (stood.has(key)) continue;
+      if (stood.has(table, row)) continue;
       const id = reader.id(table, row);
       const found = id === null ? null : await reader.get(table, id);
       const placed = installation.placements.keyed[table];
       const stated = found?.[placed?.field ?? ""];
-      const own = id === null ? undefined : born.get(`${table}\u0000${id}`);
-      stood.set(key, {
+      const own = id === null ? undefined : born.get(table, id);
+      stood.set(table, row, {
         table,
         row,
         lineaged:
@@ -81,11 +80,11 @@ export class Roots {
           (found !== null && id !== null && (Embedded.decode(found).lineage ?? id) === row),
         stands: found !== null,
         keyless: placed !== undefined && stated !== undefined && stated !== placed.keyed,
-        seats: id === null ? [] : (seats.get(`${table}\u0000${id}`) ?? []),
+        seats: id === null ? [] : (seats.get(table, id) ?? []),
         born: own === undefined ? [] : [own],
       });
     }
-    return [...stood.values()];
+    return [...stood.entries()].map(([, , each]) => each);
   }
 
   /** {@link Borne}, {@link Looked} */

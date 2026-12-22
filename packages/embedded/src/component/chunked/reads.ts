@@ -1,12 +1,14 @@
 /** docs/spec/fields/log.yaml, Hold */
 import type { Doc, Id, QueryCtx } from "../server";
+import { Cells } from "../../lib/cells";
+import { Rows } from "../../lib/rows";
 import { Controls } from "../sequenced/controls";
 import type { Chunked, Reads } from "./store";
 import type { Address } from "../../sequence/chunk/fold";
 import type { Cursor } from "./version";
 import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
 
-type Ranges<T> = Map<string, Promise<Map<string, T[]>>>;
+type Ranges<T> = Rows<Promise<Map<string, T[]>>>;
 
 interface Span {
   readonly rowId: string;
@@ -16,12 +18,12 @@ interface Span {
 
 export class ConvexReads implements Reads {
   readonly snapshot: bigint;
-  readonly #heads: Ranges<Doc<"chunkHeads">> = new Map();
-  readonly #names: Ranges<Doc<"chunkNames">> = new Map();
-  readonly #own: Ranges<Doc<"chunkRows">> = new Map();
-  readonly #fields = new Map<string, string>();
-  readonly #written = new Set<string>();
-  readonly #narrowed = new Map<string, boolean>();
+  readonly #heads: Ranges<Doc<"chunkHeads">> = new Rows();
+  readonly #names: Ranges<Doc<"chunkNames">> = new Rows();
+  readonly #own: Ranges<Doc<"chunkRows">> = new Rows();
+  readonly #fields = new Map<string, { table: Chunked; field: string; key: string }>();
+  readonly #written = new Cells();
+  readonly #narrowed = new Rows<boolean>();
 
   readonly #rows = new Map<string, Span>();
 
@@ -49,22 +51,20 @@ export class ConvexReads implements Reads {
   ): Promise<T[] | undefined> {
     const rowId = this.rowIds.get(field);
     const span = rowId === undefined ? undefined : this.#rows.get(rowId);
-    if (span === undefined || this.#written.has(`${table}\u0000${field}\u0000${key}`))
-      return undefined;
-    const at = `${key}\u0000${span.rowId}`;
-    let held = ranges.get(at);
+    if (span === undefined || this.#written.has(table, field, key)) return undefined;
+    let held = ranges.get(key, span.rowId);
     if (held === undefined) {
       held = read(span).then((docs) => {
         const out = new Map<string, T[]>();
         for (const doc of docs) {
-          this.#fields.set(doc._id, `${table}\u0000${doc.field}\u0000${key}`);
+          this.#fields.set(doc._id, { table, field: doc.field, key });
           const each = out.get(doc.field) ?? [];
           each.push(doc);
           out.set(doc.field, each);
         }
         return out;
       });
-      ranges.set(at, held);
+      ranges.set(key, span.rowId, held);
     }
     return (await held).get(field) ?? [];
   }
@@ -76,8 +76,8 @@ export class ConvexReads implements Reads {
         ? id === undefined
           ? undefined
           : this.#fields.get(id)
-        : `${table}\u0000${field}\u0000${key}`;
-    if (written !== undefined) this.#written.add(written);
+        : { table, field, key };
+    if (written !== undefined) this.#written.add(written.table, written.field, written.key);
   }
 
   static readonly #keyed: ReadonlySet<Chunked> = new Set(["chunkNames", "chunkRows"]);
@@ -270,9 +270,8 @@ export class ConvexReads implements Reads {
   async #held(field: string, writer: string): Promise<Doc<"chunkRows">[] | undefined> {
     const rowId = this.rowIds.get(field);
     const span = rowId === undefined ? undefined : this.#rows.get(rowId);
-    if (span === undefined || this.#written.has(`chunkRows\u0000${field}\u0000${writer}`))
-      return undefined;
-    const held = this.#own.get(`${writer}\u0000${span.rowId}`);
+    if (span === undefined || this.#written.has("chunkRows", field, writer)) return undefined;
+    const held = this.#own.get(writer, span.rowId);
     return held === undefined ? undefined : ((await held).get(field) ?? []);
   }
 
@@ -312,15 +311,14 @@ export class ConvexReads implements Reads {
 
   /** {@link Hold} */
   async narrowed(table: string, rowId: string): Promise<boolean> {
-    const key = `${table}\u0000${rowId}`;
-    const known = this.#narrowed.get(key);
+    const known = this.#narrowed.get(table, rowId);
     if (known !== undefined) return known;
     const control = await this.ctx.db
       .query("rowControls")
       .withIndex("by_row", (q) => q.eq("table", table).eq("rowId", rowId))
       .first();
     const narrowed = Controls.narrowed(control);
-    this.#narrowed.set(key, narrowed);
+    this.#narrowed.set(table, rowId, narrowed);
     return narrowed;
   }
 }

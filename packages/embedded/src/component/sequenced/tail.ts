@@ -1,3 +1,5 @@
+import { Rows } from "../../lib/rows";
+import { Cells } from "../../lib/cells";
 import { type Infer, v } from "convex/values";
 
 import { Hex } from "../../lib/digest";
@@ -36,7 +38,16 @@ export const tailValidator = () =>
         refused: v.optional(v.literal(true)),
       }),
     ),
-    lists: v.optional(v.array(v.object({ slot: v.string(), rows: v.array(listedValidator()) }))),
+    lists: v.optional(
+      v.array(
+        v.object({
+          slot: v.string(),
+          mark: v.string(),
+          part: v.number(),
+          rows: v.array(listedValidator()),
+        }),
+      ),
+    ),
     ids: v.optional(v.array(v.object({ id: v.string(), key: v.optional(v.string()) }))),
     absorbed: v.optional(v.array(absorbedValidator())),
   });
@@ -57,16 +68,16 @@ export class Tail {
   readonly #counters = new Map<string, number[]>();
   readonly #added = new Map<string, Logged>();
   readonly #fresh = new Map<string, Logged>();
-  readonly lists: Map<string, readonly Listed[]>;
+  readonly lists = new Cells<readonly Listed[]>();
   /** {@link Settled} */
   readonly keys: Map<string, string | undefined>;
   readonly #keyed: Set<string>;
   readonly absorbed: Map<string, Absorbed>;
   readonly #absorbs = new Set<string>();
-  readonly seeds = new Map<string, Promise<Stored>>();
+  readonly seeds = new Rows<Promise<Stored>>();
   readonly marks = new Map<string, Marks>();
   readonly #given = new Map<string, boolean>();
-  readonly #listed: Set<string>;
+  readonly #listed = new Cells();
   readonly #covered: View;
   readonly #fixed: View;
   readonly #shown: View;
@@ -79,15 +90,17 @@ export class Tail {
     rows: Iterable<Logged> = [],
     shown = new View(),
     digest?: string,
-    lists: Iterable<readonly [string, readonly Listed[]]> = [],
+    lists: NonNullable<Tailed["lists"]> = [],
     opened?: bigint,
     keys: Iterable<readonly [string, string | undefined]> = [],
     absorbed: Iterable<Absorbed> = [],
   ) {
     this.#opened = opened;
     this.absorbed = new Map([...absorbed].map((held) => [held.slot, held]));
-    this.lists = new Map(lists);
-    this.#listed = new Set(this.lists.keys());
+    for (const { slot, mark, part, rows } of lists) {
+      this.lists.set(slot, mark, String(part), rows);
+      this.#listed.add(slot, mark, String(part));
+    }
     this.keys = new Map(keys);
     this.#keyed = new Set(this.keys.keys());
     this.#covered = covered;
@@ -126,19 +139,19 @@ export class Tail {
   }
 
   /** {@link Settled} */
-  carried(key: string): readonly Listed[] | undefined {
+  carried(slot: string, mark: string): readonly Listed[] | undefined {
     const rows: Listed[] = [];
     for (let part = 0; ; part += 1) {
-      const held = this.lists.get(`${key}\u0001${part}`);
+      const held = this.lists.get(slot, mark, String(part));
       if (held === undefined) return part === 0 ? undefined : rows;
       rows.push(...held);
     }
   }
 
-  carry(key: string, rows: readonly Listed[]): void {
+  carry(slot: string, mark: string, rows: readonly Listed[]): void {
     const width = LIMITS.arrayItems;
     for (let part = 0; part === 0 || part * width < rows.length; part += 1)
-      this.lists.set(`${key}\u0001${part}`, rows.slice(part * width, (part + 1) * width));
+      this.lists.set(slot, mark, String(part), rows.slice(part * width, (part + 1) * width));
   }
 
   get #all(): Logged[] {
@@ -158,7 +171,7 @@ export class Tail {
       })),
       View.decode(wire.shown),
       wire.digest,
-      (wire.lists ?? []).map(({ slot, rows }) => [slot, rows] as const),
+      wire.lists ?? [],
       wire.opened,
       (wire.ids ?? []).map(({ id, key }) => [id, key] as const),
       (wire.absorbed ?? []).map(Absorbed.decode),
@@ -179,7 +192,12 @@ export class Tail {
       shown: this.#shown.bytes,
       ...this.#stated,
       rows: this.#all.map(encoded),
-      lists: [...this.lists].map(([slot, rows]) => ({ slot, rows: [...rows] })),
+      lists: [...this.lists.entries()].map(([slot, mark, part, rows]) => ({
+        slot,
+        mark,
+        part: Number(part),
+        rows: [...rows],
+      })),
       ids: Tail.#ids(this.keys),
       ...Tail.#absorbing(this.absorbed.values()),
     };
@@ -223,9 +241,9 @@ export class Tail {
       shown: this.#shown.bytes,
       ...this.#stated,
       rows: [...added].map(encoded),
-      lists: [...this.lists]
-        .filter(([slot]) => !this.#listed.has(slot))
-        .map(([slot, rows]) => ({ slot, rows: [...rows] })),
+      lists: [...this.lists.entries()]
+        .filter(([slot, mark, part]) => !this.#listed.has(slot, mark, part))
+        .map(([slot, mark, part, rows]) => ({ slot, mark, part: Number(part), rows: [...rows] })),
       ids: Tail.#ids([...this.keys].filter(([id]) => !this.#keyed.has(id))),
       ...Tail.#absorbing(
         [...this.#absorbs].flatMap((slot) => {

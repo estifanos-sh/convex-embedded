@@ -1,3 +1,4 @@
+import { Rows as Keyed } from "../lib/rows";
 import {
   type GenericDataModel,
   type GenericDocument,
@@ -688,12 +689,11 @@ export class Settle {
       writes,
     });
     const out = [];
-    const woken = new Set<string>();
+    const woken = new Keyed<true>();
     for (const { seeded, ...grant } of answers) {
       const owner = writes.find(({ field }) => field === grant.field)?.owner;
-      const row = owner === undefined ? undefined : `${owner.table}\u0000${owner.rowId}`;
-      if (seeded && owner !== undefined && row !== undefined && !woken.has(row)) {
-        woken.add(row);
+      if (seeded && owner !== undefined && !woken.has(owner.table, owner.rowId)) {
+        woken.set(owner.table, owner.rowId, true);
         await new Settles(ctx.scheduler).logged(owner.table, owner.rowId);
       }
       out.push(grant);

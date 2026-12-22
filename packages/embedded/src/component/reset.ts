@@ -1,3 +1,4 @@
+import { Rows } from "../lib/rows";
 import type { EmbeddedErrorCode } from "../lib/error";
 import { Records } from "./chunked/records";
 import { Keyrings } from "./keyring";
@@ -187,7 +188,7 @@ export class Reset {
   /** {@link Folded}, {@link Denied} */
   async *#chunked(after: number): AsyncGenerator<Read> {
     const controls = new Map<string, Doc<"chunkHeads"> | null>();
-    const failures = new Map<string, string | undefined>();
+    const failures = new Rows<string | undefined>();
     for await (const doc of this.ctx.db
       .query("chunkRows")
       .withIndex("by_creation_time", (q) => q.gte("_creationTime", after))) {
@@ -206,13 +207,14 @@ export class Reset {
       const { ts, seq, through } = control.cursor;
       const at = doc.ts;
       const past = typeof at !== "bigint" || at > ts || (at === ts && doc.seq > seq);
-      const row = `${control.table}\u0000${control.rowId}`;
-      if (!failures.has(row))
+      const { table, rowId } = control;
+      if (!failures.has(table, rowId))
         failures.set(
-          row,
-          Controls.failure(await new Controls(this.ctx.db).row(control.table, control.rowId))?.code,
+          table,
+          rowId,
+          Controls.failure(await new Controls(this.ctx.db).row(table, rowId))?.code,
         );
-      const wedged = failures.get(row);
+      const wedged = failures.get(table, rowId);
       if (!past) yield read;
       else if (wedged === undefined)
         yield {

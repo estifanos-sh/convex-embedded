@@ -1,3 +1,5 @@
+import { Rows } from "../lib/rows";
+import { Cells } from "../lib/cells";
 import { Tagged } from "./tagged";
 import { Unpushed } from "../component/chunked/unpushed";
 import { ConvexError, type Infer, type Value, type ValidatorJSON } from "convex/values";
@@ -442,15 +444,15 @@ export class Replays {
       minted.set(id, localId);
       placed.set(id, ordinal);
     }
-    let hosted: ReadonlyMap<string, string> | undefined;
+    let hosted: Rows<string> | undefined;
     const author = new Writes(capture, this.mutation.installation);
     const names = (table: string, rowId: string): string => {
-      hosted ??= new Map(
-        inserts.taken.flatMap(({ table: owner, id, localId }) =>
-          localId === undefined ? [] : [[`${owner}\u0000${localId}`, id] as const],
-        ),
-      );
-      return hosted.get(`${table}\u0000${rowId}`) ?? rowId;
+      if (hosted === undefined) {
+        hosted = new Rows<string>();
+        for (const { table: owner, id, localId } of inserts.taken)
+          if (localId !== undefined) hosted.set(owner, localId, id);
+      }
+      return hosted.get(table, rowId) ?? rowId;
     };
     const verdicts = await author.verdicts(pushed.fields, names);
     const holding = new Set(
@@ -504,11 +506,10 @@ export class Replays {
     const merged = new Map<string, Merged>();
     const viewed = await this.#viewed(rendering, verdicts, run);
     const fresh = new Map<string, string>();
-    const rows = new Map<string, string>();
+    const rows = new Rows<string>();
     const wake = async (table: string, rowId: string): Promise<string> => {
-      const row = `${table}\u0000${rowId}`;
-      const job = rows.get(row) ?? (await new Settles(ctx.scheduler).logged(table, rowId));
-      rows.set(row, job);
+      const job = rows.get(table, rowId) ?? (await new Settles(ctx.scheduler).logged(table, rowId));
+      rows.set(table, rowId, job);
       return job;
     };
     for (const { table, rowId, ref } of [...verdicts, ...(run.source?.adopted ?? [])]) {
@@ -615,12 +616,13 @@ export class Replays {
     };
     let unspelled: Unspelled | undefined;
     const unspelling = (): Unspelled => (unspelled ??= Replays.#unspelled(minted));
-    const bornNow = new Set(inserts.taken.map(({ table, id }) => `${table}\u0000${id}`));
+    const bornNow = new Rows<true>();
+    for (const { table, id } of inserts.taken) bornNow.set(table, id, true);
     const expected = new Map(step.expected.map((head) => [head.field, head] as const));
     const leaves: HeldValue[] = [];
     const carried: { table: string; rowId: string; name: string }[] = [];
     let held: Ran["held"];
-    const seated = new Set<string>();
+    const seated = new Cells();
     if (heldStep) {
       // docs/spec/fields/log.yaml, Hold
       if (rendering) await capture.seat();
@@ -629,12 +631,11 @@ export class Replays {
         const { name, emptied, field } = entry;
         const table = entry.table;
         const rowId = names(table, entry.rowId);
-        const row = `${table}\u0000${rowId}`;
-        seated.add(`${row}\u0000${name}`);
+        seated.add(table, rowId, name);
         const value = (await capture.ledger.left(table, rowId, name))?.value;
         if (value !== undefined && value !== null) {
           carried.push({ table, rowId, name });
-          if (bornNow.has(row)) leaves.push({ table, rowId, name, value });
+          if (bornNow.has(table, rowId)) leaves.push({ table, rowId, name, value });
         }
         lefts.push({
           ...entry,
@@ -648,13 +649,11 @@ export class Replays {
           ),
         });
       }
-      const named = new Set(
-        leaves.map(({ table, rowId, name }) => `${table}\u0000${rowId}\u0000${name}`),
-      );
+      const named = new Cells();
+      for (const { table, rowId, name } of leaves) named.add(table, rowId, name);
       for (const { table, id } of inserts.taken)
         for (const [name, kind] of installation.kinds.get(table) ?? []) {
-          if (HeldKind.decode(kind) === undefined || named.has(`${table}\u0000${id}\u0000${name}`))
-            continue;
+          if (HeldKind.decode(kind) === undefined || named.has(table, id, name)) continue;
           const value = (await capture.ledger.left(table, id, name))?.value;
           if (value !== undefined && value !== null) leaves.push({ table, rowId: id, name, value });
         }
@@ -680,10 +679,9 @@ export class Replays {
       if (held !== undefined && hosted.length > 0) held = { ...held, hosted };
     }
     const owing = capture.release().flatMap((each) => {
-      const row = `${each.table}\u0000${each.id}`;
       // docs/spec/mutations/nested.yaml, Seated; docs/spec/fields/log.yaml, Inserted
       const own = Object.entries(each.plain).filter(
-        ([name]) => bornNow.has(row) || !seated.has(`${row}\u0000${name}`),
+        ([name]) => bornNow.has(each.table, each.id) || !seated.has(each.table, each.id, name),
       );
       return own.length === 0 ? [] : [{ each, own }];
     });
@@ -850,7 +848,11 @@ export class Replays {
       room: {
         ...(frames === undefined ? {} : { frames }),
         ...(claims === undefined ? {} : { claims }),
-        ...(frames === undefined && claims === undefined ? {} : { read: [...capture.fields] }),
+        ...(frames === undefined && claims === undefined
+          ? {}
+          : {
+              read: [...capture.fields.entries()].map(([table, id, cell]) => ({ table, id, cell })),
+            }),
         ...(units.length === 0 ? {} : { units }),
         ...(sealed.length === 0 ? {} : { sealed }),
         ...(plain ? { plain: true as const } : {}),

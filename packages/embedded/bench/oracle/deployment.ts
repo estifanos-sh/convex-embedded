@@ -17,7 +17,7 @@ import { Unpushed } from "../../src/component/chunked/unpushed";
 import { Room } from "../../src/component/room";
 import type { HeldAnswer } from "../../src/component/sequenced/answers";
 import { Paged } from "../../src/server/paged";
-import { Rows } from "../../src/server/rows";
+import { Rows } from "../../src/lib/rows";
 import {
   type HeadsAnswer,
   type HeadsArgs,

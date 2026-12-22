@@ -1,3 +1,4 @@
+import { Rows } from "../../lib/rows";
 import type { Doc, QueryCtx } from "../server";
 import { ORIGIN, type Past, logAfter, logPast, pastOrder } from "./log";
 import type { Control, Shown, Started, Wedged } from "../../../../../docs/spec/fields/log.yaml";
@@ -49,14 +50,13 @@ export class Controls {
   async started(
     owners: readonly ({ table: string; rowId: string } | undefined)[],
   ): Promise<(Begun | undefined)[]> {
-    const rows = new Map<string, Promise<Begun>>();
+    const rows = new Rows<Promise<Begun>>();
     return await Promise.all(
       owners.map(async (owner) => {
         if (owner === undefined) return undefined;
         const { table, rowId } = owner;
-        const at = `${table}\u0000${rowId}`;
-        const held = rows.get(at) ?? this.#begun(table, rowId);
-        rows.set(at, held);
+        const held = rows.get(table, rowId) ?? this.#begun(table, rowId);
+        rows.set(table, rowId, held);
         return await held;
       }),
     );

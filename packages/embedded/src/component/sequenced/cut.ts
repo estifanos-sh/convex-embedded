@@ -1,3 +1,4 @@
+import { Rows } from "../../lib/rows";
 import { type Infer, v, type Value } from "convex/values";
 
 import { compare } from "../../lib/compare";
@@ -223,22 +224,20 @@ function cutMarks(
   const end = offset + removed;
   const delta = added - removed;
   const out: { from: number; to: number; key: string; value: Value }[] = [];
-  const open = new Map<string, (typeof out)[number][]>();
+  const open = new Rows<(typeof out)[number][]>();
   const add = (from: number, to: number, key: string, value: Value): void => {
     if (to <= from) return;
-    const ending = open.get(`${key}\u0000${from}`);
+    const ending = open.get(key, String(from));
     const joined = ending?.find((held) => equalValues(held.value, value));
     if (joined === undefined) {
       const stretch = { from, to, key, value };
       out.push(stretch);
-      const name = `${key}\u0000${to}`;
-      open.set(name, [...(open.get(name) ?? []), stretch]);
+      open.group(key, String(to), stretch);
       return;
     }
     ending?.splice(ending.indexOf(joined), 1);
     joined.to = to;
-    const name = `${key}\u0000${to}`;
-    open.set(name, [...(open.get(name) ?? []), joined]);
+    open.group(key, String(to), joined);
   };
   const held = marks.flatMap((mark) => {
     const fields = valueObject(mark);
