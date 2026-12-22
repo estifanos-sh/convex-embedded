@@ -603,24 +603,6 @@ export function hostedFailure(error: EmbeddedError): ConvexError<Record<string, 
   return hostedError(code, error.message);
 }
 
-/** {@link Document} */
-export class FieldNameError extends Error {
-  constructor(
-    message: string,
-    readonly bound: "length" | "form",
-  ) {
-    super(message);
-    this.name = "Error";
-  }
-
-  /** {@link Document} */
-  get hosted() {
-    return this.bound === "length"
-      ? inadmissible("limitExceeded", this.message)
-      : hostedError("EMBEDDED_INVALID_ARGUMENT", this.message);
-  }
-}
-
 /** {@link Recorded} {@link Bridged} */
 export class ApplicationError extends Error {
   constructor(message: string, name = "Error") {

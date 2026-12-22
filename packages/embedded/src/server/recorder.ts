@@ -6,7 +6,7 @@ import type {
   PaginationResult,
 } from "convex/server";
 
-import { FieldNameError, hostedError, limited } from "../lib/error";
+import { hostedError, limited } from "../lib/error";
 import { Cells } from "../lib/cells";
 import { Rows } from "../lib/rows";
 import { ensureReplicatedTable } from "../schema/define";
@@ -44,7 +44,6 @@ import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
-import type { Document } from "../../../../docs/spec/runtime/limits/documents.yaml";
 import type { Owned } from "../../../../docs/spec/mutations/replay.yaml";
 
 type Address<V> =
@@ -129,11 +128,11 @@ export class Recorder extends Capture implements HostedWriter {
 
   async insert<T extends string>(table: T, handed: GenericDocument): Promise<GenericId<T>> {
     if (this.hosted.has(table)) {
-      const value = Recorder.#taken(handed, "dropped");
+      const value = captured(handed, "dropped", "hosted");
       return await this.turn.write(() => this.writes.insert(table, value));
     }
     ensureReplicatedTable(this.installation.tableNames, table);
-    const value = Capture.bare(Recorder.#taken(handed, "dropped"));
+    const value = Capture.bare(captured(handed, "dropped", "hosted"));
     return await this.turn.write(() => this.#insert(table, value));
   }
 
@@ -656,21 +655,12 @@ export class Recorder extends Capture implements HostedWriter {
     if (address.length === 2) {
       if (typeof address[1] === "string")
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A table write needs the document value.");
-      return [...this.located(address[0]), Recorder.#taken(address[1], absent)];
+      return [...this.located(address[0]), captured(address[1], absent, "hosted")];
     }
     const [table, id, value] = address;
     if (value === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A table write needs the document value.");
-    return [table, id, Recorder.#taken(value, absent)];
-  }
-
-  /** {@link Serial} {@link Document} */
-  static #taken<T>(this: void, value: T, absent: "dropped" | "kept"): T {
-    try {
-      return captured(value, absent);
-    } catch (error) {
-      throw error instanceof FieldNameError ? error.hosted : error;
-    }
+    return [table, id, captured(value, absent, "hosted")];
   }
 
   /** {@link Removed} */

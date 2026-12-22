@@ -2,10 +2,11 @@ import type { PaginationOptions } from "convex/server";
 import { CommitTsPlaceholder, convexToJson, type Value } from "convex/values";
 import { fieldRefusal, Value as Values } from "../../client/value";
 import { compare } from "../../lib/compare";
-import { FieldNameError } from "../../lib/error";
+import { hostedError, inadmissible } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { record } from "../../lib/record";
 import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
+import type { Document } from "../../../../../docs/spec/runtime/limits/documents.yaml";
 import type { Stale } from "../../../../../docs/spec/runtime/meta.yaml";
 import type { Checked, Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
 
@@ -45,7 +46,10 @@ export function argsOf(args: unknown): Record<string, unknown> {
 class Capture {
   readonly #trail: string[] = [];
 
-  constructor(private readonly original: unknown) {}
+  constructor(
+    private readonly original: unknown,
+    private readonly refused: "plain" | "hosted",
+  ) {}
 
   take(value: unknown, absent: "dropped" | "kept"): unknown {
     if (value === null) return value;
@@ -78,7 +82,7 @@ class Capture {
     entries.sort(([left], [right]) => compare(left, right));
     for (const [key, entry] of entries) {
       if (entry === undefined && absent === "dropped") continue;
-      Capture.#named(key);
+      this.#named(key);
       if (entry !== undefined) Values.put(out, key, this.#under(`.${key}`, entry));
     }
     return out;
@@ -91,14 +95,17 @@ class Capture {
     return taken;
   }
 
-  static #named(this: void, key: string): void {
-    if (key.length > LIMITS.fieldNameLength)
-      throw new FieldNameError(
-        `Field name ${key} exceeds maximum field name length ${LIMITS.fieldNameLength}.`,
-        "length",
-      );
+  /** {@link Serial} {@link Document} */
+  #named(key: string): void {
+    if (key.length > LIMITS.fieldNameLength) {
+      const message = `Field name ${key} exceeds maximum field name length ${LIMITS.fieldNameLength}.`;
+      throw this.refused === "hosted" ? inadmissible("limitExceeded", message) : new Error(message);
+    }
     const refused = fieldRefusal(key);
-    if (refused !== undefined) throw new FieldNameError(refused, "form");
+    if (refused !== undefined)
+      throw this.refused === "hosted"
+        ? hostedError("EMBEDDED_INVALID_ARGUMENT", refused)
+        : new Error(refused);
   }
 
   #present(): string {
@@ -120,9 +127,13 @@ class Capture {
 }
 
 /** {@link Serial} */
-export function captured<T>(value: T, absent?: "dropped" | "kept"): T;
-export function captured(value: unknown, absent: "dropped" | "kept" = "dropped"): unknown {
-  return new Capture(value).take(value, absent);
+export function captured<T>(value: T, absent?: "dropped" | "kept", refused?: "plain" | "hosted"): T;
+export function captured(
+  value: unknown,
+  absent: "dropped" | "kept" = "dropped",
+  refused: "plain" | "hosted" = "plain",
+): unknown {
+  return new Capture(value, refused).take(value, absent);
 }
 
 /** {@link Serial} */
