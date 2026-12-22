@@ -1180,7 +1180,8 @@ Borne:
     through its first `Key` unbroken (Paged), and, after them, every sender record signed under that root before its call is answered (`g`), a sender a reopen
     restores waiting until its root's call is sent again, which the deployment appends through the component, in order, as the pushing device's
     principal in the transaction that replays the insert, so no transaction ever sees a device's
-    row without its root (fields/sealed.yaml, Rooted). The replay refuses the record unless each
+    row without its root (fields/sealed.yaml, Rooted); a run's commit lands only after the root
+    calls its run signed reach the session, so no step of the turn sends its push ahead of them. The replay refuses the record unless each
     keyless root it carries names a row that stands with its `e.keyed` field stating keyless and
     whose membership of the caller the record inserted, and each keyed root it carries names a row
     the record inserted or whose membership of the caller the record inserted. The component refuses a keyless root no push carries before it reads the

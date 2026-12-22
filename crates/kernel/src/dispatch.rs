@@ -7,7 +7,6 @@ use binding::{
 use runtime::Kind;
 use value::{Time, Value};
 
-use crate::Core;
 use crate::broken::Took;
 use crate::calls::{Account, Arrival, CallId, Calls, Parks, Ready};
 use crate::client::Client;
@@ -19,6 +18,7 @@ use crate::handlers::{
 use crate::outbox::On;
 use crate::schedule::Outcome;
 use crate::watches::Lens;
+use crate::{ClientState, Core};
 use storage::{Owed, StorageError};
 
 /// docs/spec/runtime/kernel.yaml, Dispatched
@@ -747,6 +747,12 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/storage/lifecycle.yaml, Stepped
     pub(crate) fn land(&mut self, now: Time) {
+        // docs/spec/sync/keys.yaml, Borne
+        if !self.landings.is_empty()
+            && let ClientState::Active(client) = &mut self.client
+        {
+            client.keyrings(now, self.outbox.sealer.asks(&self.store, &mut self.broken));
+        }
         while let Some(Tail { settles, commit }) = self.landings.pop_front() {
             let mut lent = &self.outbox.sealer;
             match self
