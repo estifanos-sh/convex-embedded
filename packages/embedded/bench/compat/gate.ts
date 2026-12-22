@@ -4,9 +4,9 @@
 // (the bundler's device output over `src/runtime`, compiled by `pack`) against the bench gate's stub
 // core (`bench/gate/src/gate.rs`, `bench-gate gate`). A row is its function's answer, logged lines
 // included; it passes when both runtimes give the same one. Convex is the specification: a row
-// that differs fails the gate.
+// that differs fails the gate, unless `oracle/reds.json` lists it (side `compat`).
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -14,6 +14,7 @@ import { pathToFileURL } from "node:url";
 import { runnerImport } from "vite-plus";
 
 import { Backend } from "../../../../tools/backend.ts";
+import { records } from "../runner/json.ts";
 import type { Unbound } from "../../../../docs/spec/runtime/limits/local.yaml";
 
 // The bundler imports the package's modules without extensions, which Vite resolves and Node's
@@ -369,17 +370,41 @@ const engineAnswer = (settled: Record<string, unknown>): Answer => {
 const comparable = (answer: string): string =>
   answer.replaceAll(/(?<![\w$.])[A-Za-z_$][\w$]?(\.[\w$]+ is not a function)/g, "_$1");
 
-/** The rows' verdicts, printed; the rows that differ. */
+/** The rows `oracle/reds.json` lists (side `compat`), by name: each one's owner and cause. */
+const known = (): Map<unknown, string> =>
+  new Map(
+    records(JSON.parse(readFileSync(new URL("../oracle/reds.json", import.meta.url), "utf8")))
+      .filter(({ side }) => side === "compat")
+      .map(({ gate, owner, cause }) => [gate, `(owner ${String(owner)}): ${String(cause)}`]),
+  );
+
+/**
+ * The rows' verdicts, printed; the rows that fail: one that differs unlisted, or one listed that
+ * no longer differs, whose row its fix deletes.
+ */
 export const verdicts = (
   rows: Row[],
   convex: Map<string, Answer>,
   device: Map<string, Answer>,
 ): Row[] => {
   const differ: Row[] = [];
+  const debts = known();
+  let reds = 0;
   for (const row of rows) {
     const expected = canonical(convex.get(row.name) ?? {});
     const answered = canonical(device.get(row.name) ?? {});
     const passed = comparable(expected) === comparable(answered);
+    const listed = debts.get(row.name);
+    if (listed !== undefined) {
+      console.log(
+        passed
+          ? `FAIL  ${row.name} is no longer red: delete its row in bench/oracle/reds.json`
+          : `red   ${row.name} ${listed}`,
+      );
+      if (passed) differ.push(row);
+      else reds += 1;
+      continue;
+    }
     if (!passed) differ.push(row);
     console.log(`${passed ? "pass" : "FAIL"}  ${row.name}`);
     if (!passed) {
@@ -387,7 +412,9 @@ export const verdicts = (
       console.log(`      device ${answered}`);
     }
   }
-  console.log(`${rows.length - differ.length} pass, ${differ.length} fail of ${rows.length} rows`);
+  console.log(
+    `${rows.length - differ.length - reds} pass, ${reds} listed red, ${differ.length} fail of ${rows.length} rows`,
+  );
   return differ;
 };
 

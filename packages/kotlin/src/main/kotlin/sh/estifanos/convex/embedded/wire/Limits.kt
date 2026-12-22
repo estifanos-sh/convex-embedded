@@ -40,9 +40,9 @@ internal object Limits {
   const val settleIndexRanges: Long = 6L
   const val staleIndexRanges: Long = 3L
   const val callIndexRanges: Long = 17L
-  const val pageDocumentsRead: Long = 2L
-  const val pageBytesRead: Long = 512L
-  const val pageIndexRanges: Long = 24L
+  const val pageDocumentsRead: Long = 3L
+  const val pageBytesRead: Long = 809L
+  const val pageIndexRanges: Long = 25L
   const val startIndexRanges: Long = 17L
   const val stampIndexRanges: Long = 31L
   const val stampDocumentsWritten: Long = 2L

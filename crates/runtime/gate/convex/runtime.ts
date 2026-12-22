@@ -145,6 +145,11 @@ export const returnsUnreadHole = mutationGeneric({
   },
 });
 
+export const returnsLongArray = queryGeneric({
+  args: {},
+  handler: async () => Array.from({ length: 8193 }, () => null),
+});
+
 export const returnsUndefinedElement = queryGeneric({
   args: {},
   handler: async () => ({ list: [1, undefined] }),

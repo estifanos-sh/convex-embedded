@@ -4,7 +4,7 @@
 package sh.estifanos.convex.embedded.wire
 
 internal object Contract {
-  const val BRIDGE: String = "sha256:f47ded54c677246b3fa901c9b7e8b182f9a39ccee6292a6756b82b9f04e0867b"
-  const val WIRE: String = "sha256:451f554115a44a87227a79f96a7a999fe21159f4105bcd23a6f58feeeb69084c"
-  const val STORAGE: String = "sha256:0547d06bb66dcc82c30c70e58b3e07a8c2c421e7e32bfd506ba66ef93eab5483"
+  const val BRIDGE: String = "sha256:8c3e683cac5e1f905876badaaa4454c2122068ae8cef90858e74b05c22a3d70c"
+  const val WIRE: String = "sha256:f16d5ccdbbae4b5329a4b5edb5a9f8ee3954716f2ba70832bf86f272480bea90"
+  const val STORAGE: String = "sha256:f0b80f2e238bb686359cd2c71a27035886363037e302b6e5a62649938e78f099"
 }
