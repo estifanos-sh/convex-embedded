@@ -4673,10 +4673,6 @@ impl Rooms {
                 {
                     let unnamed = unread && self.unread.contains(&(at, *call));
                     let (codes, rule) = match (&*excuse, &*then) {
-                        (Excuse::Unadmitted, _) if superseded => {
-                            (ACCOUNT_ENDED, "docs/spec/runtime/kernel.yaml, Gated")
-                        }
-                        _ if unnamed => (ACCOUNT_ENDED, "docs/spec/runtime/kernel.yaml, Gated"),
                         (
                             _,
                             Then::Invited { .. }
@@ -4684,6 +4680,10 @@ impl Rooms {
                             | Then::Approved { .. }
                             | Then::Recovered,
                         ) => (UNHELD, "docs/spec/sync/keys.yaml, Unlocked"),
+                        (Excuse::Unadmitted, _) if superseded => {
+                            (ACCOUNT_ENDED, "docs/spec/runtime/kernel.yaml, Gated")
+                        }
+                        _ if unnamed => (ACCOUNT_ENDED, "docs/spec/runtime/kernel.yaml, Gated"),
                         _ => (
                             SIGNED_OUT,
                             "docs/spec/sync/keys.yaml, Unlocked; Principle 6",

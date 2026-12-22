@@ -37,3 +37,5 @@
 - loading-renamed 111ce662: E3 FIX (end_unread before forget; clear ends unread) -> durable. replay-allocated fb9b3b0e: E3 FIX (format rotate, cancel/terminal outcomes, job args hosted_value) -> durable
 - b461 queue: keyring-batch-3 4b635ed2 (4, E1 LAND). sessions-hosts 2d120c0f, sessions-worker 8107162e wait on sessions kernel.
 - b461 queue += signout-keys a560ac2d (1, oracle only, no review)
+- dormant-read-2 d65e3c03: E1 FIX (relist on Behind->Current in move_currency); lane adding indexed withheld rerun commit. dormant-read-3 (finding 3, storage layout rotate) approved.
+- torn-answer-7 a2001921: E3 FIX (route with zero inputs; corrupt during routing -> lost-replay; failed reopen -> indeterminate) -> disclosure

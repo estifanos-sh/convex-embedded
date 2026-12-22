@@ -2039,7 +2039,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   kind: "senders";
                 }
               | {
-                  args: { name?: { row: string; table: string }; user?: string };
+                  args: {
+                    name?: { row: string; table: string };
+                    user?: string;
+                  };
                   kind: "find";
                 }
               | { args: { name: string }; kind: "published" }
