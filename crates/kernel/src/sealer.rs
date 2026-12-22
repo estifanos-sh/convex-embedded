@@ -3373,7 +3373,7 @@ pub(crate) fn hosted_in(
 }
 
 /// docs/spec/sync/keys.yaml, Trusted
-fn resolved(
+pub(crate) fn resolved(
     store: &storage::Step<'_>,
     keys: &Keys,
     table: &str,

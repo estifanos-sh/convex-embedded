@@ -581,6 +581,8 @@ impl Keys {
             value::Minted::decode(row).is_some() && resolve(table, row).is_none()
         };
         self.owed.values().any(|owed| {
+            #[cfg(feature = "counters")]
+            self.carrying.set(self.carrying.get() + 1);
             self.joins(owed, name, resolve)
                 && (unfiled(&owed.table, &owed.row) || unfiled(&owed.members, &owed.member))
         })

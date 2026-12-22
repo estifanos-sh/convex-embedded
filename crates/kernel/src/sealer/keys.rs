@@ -1211,6 +1211,9 @@ pub(crate) struct Keys {
     /// docs/spec/sync/keys.yaml, Trusted; docs/spec/sync/sealer.yaml, Counted
     #[cfg(feature = "counters")]
     trusting: std::cell::Cell<u64>,
+    /// docs/spec/sync/keys.yaml, Borne; docs/spec/sync/sealer.yaml, Counted
+    #[cfg(feature = "counters")]
+    carrying: std::cell::Cell<u64>,
     /// docs/spec/sync/keys.yaml, Trusted
     joins: Option<invites::Joins>,
     /// docs/spec/sync/keys.yaml, Invited
@@ -1603,6 +1606,8 @@ impl Keys {
             scanned: std::cell::Cell::new(0),
             #[cfg(feature = "counters")]
             trusting: std::cell::Cell::new(0),
+            #[cfg(feature = "counters")]
+            carrying: std::cell::Cell::new(0),
             joins: None,
             entering: Tracked::new(BTreeMap::new()),
             unrooted_rows: BTreeSet::new(),

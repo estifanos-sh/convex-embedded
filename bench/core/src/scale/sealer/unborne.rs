@@ -9,8 +9,18 @@ use seal::Entropy;
 use storage::KeyringsHeld;
 use value::Value;
 
-use super::{Account, FIELD, MEMBERS, TABLE, fail, members_store};
+use super::{Account, FIELD, MEMBERS, TABLE, blank, fail, members_store};
 use kernel::Sealing;
+
+/// The rootless audiences a device owes its membership of, at `n` and `10n`.
+const SIZES: (u64, u64) = (100, 1_000);
+
+/// A row id this device minted in `table`, numbered `at`.
+fn minted(table: &str, at: u8) -> String {
+    let mut bits = [0xe7; 16];
+    bits[15] = at;
+    value::Minted { table, bits }.text()
+}
 
 /// The deployment's answer to each row find `device` asks: no root.
 fn unrooted(device: &Sealing) -> Vec<remote::KeyringAnswer> {
@@ -60,6 +70,55 @@ fn uncarried(dir: &Path) -> Result<(u64, u64), String> {
     Ok((sent, u64::from(!refused)))
 }
 
+/// Whether a seal to a room this device minted, whose own membership it minted too, neither yet
+/// filed, was refused before the keys signed the root that room's insert carries: it waits.
+fn minted_refused(dir: &Path) -> Result<u64, String> {
+    let (row, member) = (minted(TABLE, 1), minted(MEMBERS, 2));
+    let mut entropy = Entropy::new([98; 32]);
+    let alice = Account::new(&mut entropy, "alice").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    alice.held(&mut entropy, true, &mut held).map_err(fail)?;
+    let store = blank(dir, "scale-sealer-minted").map_err(|error| error.to_string())?;
+    let mut device = Sealing::load(&alice.seed, "alice", held)?;
+    device.found(&[alice.root().map_err(fail)?]);
+    device.owe((TABLE, &row), "alice", (MEMBERS, &member), false);
+    let mut sealed = device.seal_stored(&store, (TABLE, &row), FIELD, &Value::Null.encode());
+    if sealed.as_ref().is_err_and(|error| error == "loading") {
+        device.answer(unrooted(&device));
+        sealed = device.seal_stored(&store, (TABLE, &row), FIELD, &Value::Null.encode());
+    }
+    Ok(u64::from(sealed.is_err_and(|error| error != "loading")))
+}
+
+/// The debts a seal to one of `n` rootless audiences visits to learn whether a root of it is
+/// carried, each audience owed this device's membership and none carried.
+fn visited(dir: &Path, n: u64) -> Result<u64, String> {
+    let mut entropy = Entropy::new([99; 32]);
+    let alice = Account::new(&mut entropy, "alice").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    alice.held(&mut entropy, true, &mut held).map_err(fail)?;
+    let store = blank(dir, "scale-sealer-visited").map_err(|error| error.to_string())?;
+    let mut device = Sealing::load(&alice.seed, "alice", held)?;
+    device.found(&[alice.root().map_err(fail)?]);
+    let rows: Vec<String> = (0..usize::try_from(n).unwrap_or(usize::MAX))
+        .map(|at| super::super::store::numbered_id(211, at))
+        .collect();
+    for (at, row) in rows.iter().enumerate() {
+        let member = super::super::store::numbered_id(212, at);
+        device.owe((TABLE, row), "alice", (MEMBERS, &member), false);
+    }
+    let row = rows.first().ok_or("no audience")?;
+    device
+        .seal_stored(&store, (TABLE, row), FIELD, &Value::Null.encode())
+        .err()
+        .filter(|error| error == "loading")
+        .ok_or("a first seal that did not wait on its find")?;
+    device.answer(unrooted(&device));
+    let before = device.carrying();
+    drop(device.seal_stored(&store, (TABLE, row), FIELD, &Value::Null.encode()));
+    Ok(device.carrying() - before)
+}
+
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
     let (sent, unrefused) = uncarried(&dir)?;
@@ -78,5 +137,26 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             count == 0,
         ));
     }
-    Ok(sent == 0 && unrefused == 0)
+    let refused = minted_refused(&dir)?;
+    lines.push(super::super::gate(
+        "sealer: a seal to a room minted with its membership, before its root is signed",
+        "refused",
+        "seals",
+        (1, 1),
+        (refused, refused),
+        "= 0",
+        refused == 0,
+    ));
+    let counts = (visited(&dir, SIZES.0)?, visited(&dir, SIZES.1)?);
+    let flat = counts.1 <= 2 * counts.0.max(1);
+    lines.push(super::super::gate(
+        "sealer: a seal to one of n rootless audiences owed this device's membership",
+        "visited",
+        "debts",
+        SIZES,
+        counts,
+        "<= 2x",
+        flat,
+    ));
+    Ok(sent == 0 && unrefused == 0 && refused == 0 && flat)
 }

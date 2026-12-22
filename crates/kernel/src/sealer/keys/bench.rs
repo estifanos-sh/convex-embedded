@@ -80,6 +80,40 @@ impl Bench {
         self.sealed(audience, place, plaintext, true)
     }
 
+    /// docs/spec/fields/sealed.yaml, Unkeyed
+    pub fn seal_stored(
+        &mut self,
+        store: &EmbeddedStore,
+        audience: (&str, &str),
+        place: (&str, &str),
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        let keys = &self.keys;
+        let resolved = crate::broken::stepped(store, |step| {
+            crate::sealer::resolved(step, keys, audience.0)
+        })
+        .map_err(|error| error.to_string())?;
+        self.keys
+            .seal(
+                &mut self.entropy,
+                audience,
+                place,
+                plaintext,
+                &|_, row| resolved.get(row).cloned(),
+                true,
+            )
+            .map_err(|unsealed| Self::unopened(&unsealed))
+    }
+
+    fn unopened(unsealed: &Unopened) -> String {
+        match unsealed {
+            Unopened::Unloaded => "loading".to_owned(),
+            Unopened::Unheld(what) => (*what).to_owned(),
+            Unopened::Forged => "forged".to_owned(),
+            Unopened::Unsuited(_) => "unsuited".to_owned(),
+        }
+    }
+
     fn sealed(
         &mut self,
         audience: (&str, &str),
@@ -96,12 +130,7 @@ impl Bench {
                 &|_, row| Some(row.to_owned()),
                 asking,
             )
-            .map_err(|unsealed| match unsealed {
-                Unopened::Unloaded => "loading".to_owned(),
-                Unopened::Unheld(what) => what.to_owned(),
-                Unopened::Forged => "forged".to_owned(),
-                Unopened::Unsuited(_) => "unsuited".to_owned(),
-            })
+            .map_err(|unsealed| Self::unopened(&unsealed))
     }
 
     /// docs/spec/fields/sealed.yaml, Unkeyed
@@ -745,6 +774,12 @@ impl Bench {
     #[must_use]
     pub fn trusting(&self) -> u64 {
         self.keys.trusting.get()
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne; docs/spec/sync/sealer.yaml, Counted
+    #[must_use]
+    pub fn carrying(&self) -> u64 {
+        self.keys.carrying.get()
     }
 
     /// docs/spec/sync/keys.yaml, Added
