@@ -66,9 +66,10 @@ impl Watches {
             }
             _ => None,
         };
-        let withheld = match kept {
-            Some(kept) if !kept.entry.withheld.is_empty() => unreturned
-                || !kept.entry.withheld.iter().all(
+        let parts = kept.map(|kept| kept.held.decode()).transpose()?;
+        let withheld = match &parts {
+            Some(entry) if !entry.withheld.is_empty() => unreturned
+                || !entry.withheld.iter().all(
                     |part| matches!(part, storage::Unreturned::Asked(asked) if Some(*asked) == asking),
                 ),
             Some(_) | None => unreturned,
@@ -93,9 +94,12 @@ impl Watches {
         if !online {
             return Ok(true);
         }
-        let reading = match &mut kept.reading {
-            Some(reading) => reading,
-            None => kept.reading.insert(Readback::new(&kept.entry, step)?),
+        let reading = match (&mut kept.reading, &parts) {
+            (Some(reading), _) => reading,
+            (None, Some(entry)) => kept.reading.insert(Readback::new(entry, step)?),
+            (None, None) => kept
+                .reading
+                .insert(Readback::new(&kept.held.decode()?, step)?),
         };
         if own || reading.moved() {
             return Err(StorageError::Unheld(entry.request.name.clone()));
@@ -367,9 +371,10 @@ impl Watches {
             })?;
             &decoded
         };
+        let entry = kept.held.decode()?;
         let reading = match &mut kept.reading {
             Some(reading) => reading,
-            None => kept.reading.insert(Readback::new(&kept.entry, step)?),
+            None => kept.reading.insert(Readback::new(&entry, step)?),
         };
         let standing = reading.stands(
             step,
@@ -379,7 +384,7 @@ impl Watches {
         )?;
         let withheld = self.hosts.withheld.contains(&watch);
         // docs/spec/queries/pagination.yaml, Short
-        let open = kept.entry.skeleton.get("isDone") == Some(&Value::Boolean(false));
+        let open = entry.skeleton.get("isDone") == Some(&Value::Boolean(false));
         let short = !standing.own
             && reads.pages.iter().any(|read| !read.pinned && read.is_done)
             && open
@@ -411,7 +416,7 @@ impl Watches {
         Ok(
             match self.copy(step, watch, reads, kept, Some(value), lens)? {
                 None if withheld && !self.online() => {
-                    return Err(StorageError::Unheld(kept.entry.key.clone()));
+                    return Err(StorageError::Unheld(kept.held.key().to_owned()));
                 }
                 // docs/spec/queries/watches.yaml, Holds
                 None if !self.online()

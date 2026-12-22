@@ -86,7 +86,61 @@ pub enum Unreturned {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResultSince {
     pub digest: [u8; 32],
-    pub entry: Option<ResultEntry>,
+    pub entry: Option<ResultParts>,
+}
+
+/// docs/spec/storage/layout.md, Parts; docs/spec/runtime/dispatch.yaml, Readback
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResultParts {
+    key: String,
+    parts: Box<[Part]>,
+}
+
+/// docs/spec/storage/layout.md, Parts
+type Part = (Box<str>, Box<[u8]>);
+
+impl ResultParts {
+    /// docs/spec/storage/layout.md, Parts
+    pub(crate) fn held(
+        key: &str,
+        parts: Vec<(String, Vec<u8>)>,
+    ) -> Result<Option<Self>, StorageError> {
+        let held = Self {
+            key: key.to_owned(),
+            parts: parts
+                .into_iter()
+                .map(|(position, bytes)| (position.into_boxed_str(), bytes.into_boxed_slice()))
+                .collect(),
+        };
+        Ok(held.join()?.map(|_| held))
+    }
+
+    fn join(&self) -> Result<Option<ResultEntry>, StorageError> {
+        let parts = self
+            .parts
+            .iter()
+            .map(|(position, bytes)| {
+                ResultEntry::decode(
+                    self.key.clone(),
+                    position.to_string(),
+                    &mut Values::new(bytes),
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ResultEntry::join(self.key.clone(), parts))
+    }
+
+    #[must_use]
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// docs/spec/storage/layout.md, Parts
+    pub fn decode(&self) -> Result<ResultEntry, StorageError> {
+        self.join()?.ok_or_else(|| {
+            StorageError::Invariant("a result's parts held whole no longer join".to_owned())
+        })
+    }
 }
 
 /// docs/spec/sync/pages.yaml, Projected

@@ -9,12 +9,6 @@ use crate::keyspace::results::{Confirmed, Stamp};
 use crate::types::{RemoteMember, ResultEntry, ResultSince};
 
 impl Txn<'_> {
-    pub(super) fn result_read(&self, key: &str) -> Result<Option<ResultEntry>, StorageError> {
-        let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.result_read(&identity, key))
-    }
-
     pub(super) fn result_since(
         &self,
         key: &str,

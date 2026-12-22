@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use binding::WatchChange;
 use remote::{QueryRefusal, RemoteCursor, RemoteTick, TickEvent};
-use storage::{ColValue, ResultEntry, StorageError};
+use storage::{ColValue, ResultEntry, ResultParts, StorageError};
 use value::{Digest, Object, Value};
 
 use crate::client::Client;
@@ -124,7 +124,8 @@ struct Described {
 /// docs/spec/runtime/dispatch.yaml, Readback
 struct Kept {
     digest: Digest,
-    entry: ResultEntry,
+    /// docs/spec/runtime/dispatch.yaml, Readback
+    held: ResultParts,
     reading: Option<Readback>,
     /// docs/spec/runtime/dispatch.yaml, Readback
     turn: Option<u64>,
@@ -188,7 +189,7 @@ impl View {
             && self
                 .retained
                 .as_ref()
-                .is_none_or(|kept| kept.entry.key != key)
+                .is_none_or(|kept| kept.held.key() != key)
     }
 
     /// docs/spec/queries/pagination.yaml, Complete
@@ -1006,7 +1007,7 @@ fn retained(store: &storage::Step<'_>, view: &mut View, key: &str) -> Result<boo
     let known = view
         .retained
         .as_ref()
-        .filter(|kept| kept.entry.key == key)
+        .filter(|kept| kept.held.key() == key)
         .map(|kept| kept.digest);
     let Some(since) = store
         .result()
@@ -1015,20 +1016,17 @@ fn retained(store: &storage::Step<'_>, view: &mut View, key: &str) -> Result<boo
         view.retained = None;
         return Ok(false);
     };
-    let entry = match since.entry {
-        Some(entry) => entry,
+    let held = match since.entry {
+        Some(held) => held,
         None if known.is_some() => return Ok(true),
         None => {
-            let Some(entry) = store.result().read(key)? else {
-                view.retained = None;
-                return Ok(false);
-            };
-            entry
+            view.retained = None;
+            return Ok(false);
         }
     };
     view.retained = Some(Kept {
         digest: since.digest,
-        entry,
+        held,
         reading: None,
         turn: None,
     });
@@ -1042,7 +1040,7 @@ fn kept(
     key: &str,
     spans: Option<u64>,
 ) -> Result<bool, StorageError> {
-    let other = view.retained.take_if(|kept| kept.entry.key != key);
+    let other = view.retained.take_if(|kept| kept.held.key() != key);
     if retained(store, view, key)? {
         return Ok(true);
     }
@@ -1069,8 +1067,8 @@ fn spanned(
     let taken = view
         .retained
         .as_ref()
-        .filter(|kept| kept.turn == Some(turn) && kept.entry.key.starts_with(span))
-        .map(|kept| kept.entry.key.clone());
+        .filter(|kept| kept.turn == Some(turn) && kept.held.key().starts_with(span))
+        .map(|kept| kept.held.key().to_owned());
     if let Some(taken) = taken
         && retained(store, view, &taken)?
     {

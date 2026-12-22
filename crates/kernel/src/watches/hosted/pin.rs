@@ -34,11 +34,11 @@ impl Watches {
             Opened::Named(urls) => urls.clone(),
             Opened::Unopened => BTreeMap::new(),
         };
+        let result = &kept.held.decode()?;
         let reading = match &mut kept.reading {
             Some(reading) => reading,
-            None => kept.reading.insert(Readback::new(&kept.entry, step)?),
+            None => kept.reading.insert(Readback::new(result, step)?),
         };
-        let result = &kept.entry;
         let past = past(result);
         let mut retained = Retained::new(
             result,

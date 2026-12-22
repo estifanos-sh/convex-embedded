@@ -465,14 +465,15 @@ impl Watches {
             .hearing(&mut self.readers.records, watch)
             .refresh(lens.partition(), &moved);
         if let Some(Kept {
-            entry,
+            held,
             reading: Some(reading),
             ..
         }) = view.retained.as_mut()
+            && !moved.is_empty()
         {
             #[cfg(feature = "counters")]
             let _touching = storage::Phase::enter("watch readback");
-            reading.touch(entry, step, &moved)?;
+            reading.touch(&held.decode()?, step, &moved)?;
         }
         let (held, archived) = view
             .edits

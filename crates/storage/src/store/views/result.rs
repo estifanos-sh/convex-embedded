@@ -1,13 +1,9 @@
 use super::scoped;
-use crate::store::{ResultEntry, ResultSince, StorageError};
+use crate::store::{ResultSince, StorageError};
 
 scoped! { Results }
 
 impl Results<'_> {
-    pub fn read(&self, key: &str) -> Result<Option<ResultEntry>, StorageError> {
-        self.store.read(|txn| txn.result_read(key))
-    }
-
     pub fn since(
         &self,
         key: &str,

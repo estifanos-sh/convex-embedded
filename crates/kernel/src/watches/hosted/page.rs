@@ -181,15 +181,18 @@ impl Watches {
             &mut self.budgets.whole,
             |step| {
                 whole = retained(step, view, &key)?
-                    && view.retained.as_ref().is_some_and(|kept| {
-                        kept.entry.withheld.is_empty()
-                            && kept
-                                .entry
-                                .skeleton
-                                .get("continueCursor")
-                                .and_then(Value::as_str)
-                                .is_none_or(keyed)
-                    });
+                    && match view.retained.as_ref() {
+                        Some(kept) => {
+                            let entry = kept.held.decode()?;
+                            entry.withheld.is_empty()
+                                && entry
+                                    .skeleton
+                                    .get("continueCursor")
+                                    .and_then(Value::as_str)
+                                    .is_none_or(keyed)
+                        }
+                        None => false,
+                    };
                 Ok(())
             },
         ));

@@ -7,7 +7,7 @@ use super::key::Key;
 use super::record::Values;
 use super::table::Table;
 use crate::error::StorageError;
-use crate::types::{RemoteMember, ResultEntry, ResultSince, StoredPart};
+use crate::types::{RemoteMember, ResultEntry, ResultParts, ResultSince, StoredPart};
 
 fn part_field(key: Key, part: &str) -> Key {
     let (result, position) = part.split_once('\u{0}').unwrap_or((part, ""));
@@ -107,28 +107,6 @@ impl Keys<'_> {
             },
         )?;
         Ok(parts)
-    }
-
-    fn result_decode(
-        key: &str,
-        parts: Vec<(String, Vec<u8>)>,
-    ) -> Result<Option<ResultEntry>, StorageError> {
-        let parts = parts
-            .into_iter()
-            .map(|(position, bytes)| {
-                ResultEntry::decode(key.to_owned(), position, &mut Values::new(&bytes))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(ResultEntry::join(key.to_owned(), parts))
-    }
-
-    pub(crate) fn result_read(
-        &mut self,
-        identity: &str,
-        key: &str,
-    ) -> Result<Option<ResultEntry>, StorageError> {
-        let parts = self.result_parts(identity, key)?;
-        Self::result_decode(key, parts)
     }
 
     pub(crate) fn results_confirmed(
@@ -402,9 +380,9 @@ impl Keys<'_> {
             }));
         }
         let parts = self.result_parts(identity, key)?;
-        Ok(Self::result_decode(key, parts)?.map(|entry| ResultSince {
+        Ok(ResultParts::held(key, parts)?.map(|held| ResultSince {
             digest,
-            entry: Some(entry),
+            entry: Some(held),
         }))
     }
 
