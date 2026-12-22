@@ -5,6 +5,7 @@ use super::super::retained::{Cache, Readback, Retained, Spliced};
 use super::super::scope::Watch;
 use crate::handlers::cursor::{self, Cursor};
 use crate::handlers::registry::{self};
+use crate::handlers::tracker::Paged;
 use crate::handlers::{Ends, Pins, Reads};
 use crate::outbox::Outbox;
 use std::collections::{BTreeMap, BTreeSet};
@@ -250,18 +251,11 @@ impl Watches {
                 if unpinned.contains(&read.key) {
                     continue;
                 }
-                if let Ends::Named(prev) = &entry.view.ends
-                    && let Some(pinned) = prev.get(&read.key)
-                {
-                    // docs/spec/runtime/dispatch.yaml, Pinned
-                    let end = answered.as_ref().filter(|_| read.pinned);
-                    map.insert(read.key.clone(), end.map_or(pinned, |(_, end)| end).clone());
+                if let Some(end) = kept(&entry.view.ends, read, answered.as_ref()) {
+                    map.insert(read.key.clone(), end.clone());
                     continue;
                 }
                 if read.pinned {
-                    if matches!(entry.view.ends, Ends::Copied(_)) {
-                        map.insert(read.key.clone(), read.continue_cursor.clone());
-                    }
                     continue;
                 }
                 let (done, continued) = answered
@@ -462,6 +456,24 @@ impl Watches {
             }
         }
     }
+}
+
+/// docs/spec/runtime/dispatch.yaml, Pinned
+fn kept<'a>(
+    ends: &'a Ends,
+    read: &'a Paged,
+    answered: Option<&'a (bool, String)>,
+) -> Option<&'a String> {
+    let prior = match ends {
+        Ends::Named(prev) => prev.get(&read.key),
+        Ends::Copied(_) => read.pinned.then_some(&read.continue_cursor),
+        Ends::Unpinned => None,
+    }?;
+    Some(
+        answered
+            .filter(|_| read.pinned)
+            .map_or(prior, |(_, end)| end),
+    )
 }
 
 /// docs/spec/runtime/dispatch.yaml, Copied
