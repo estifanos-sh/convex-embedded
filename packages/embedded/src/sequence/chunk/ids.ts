@@ -8,6 +8,7 @@ import { indexed, type Names } from "./names";
 import { type Inc } from "./key";
 import { Rank } from "./rank";
 import { compareStrings } from "../values";
+import { point } from "../point";
 
 export class Ids {
   constructor(
@@ -18,17 +19,10 @@ export class Ids {
   ) {}
 
   #assignedAt(id: ItemId, key: string): readonly [boolean, number] {
-    let [lo, hi] = [0, this.sets.length];
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      const set = this.sets[mid];
-      if (set === undefined) break;
-      const order = set.id.order(id) || compareStrings(set.key, key);
-      if (order === 0) return [true, mid];
-      if (order < 0) lo = mid + 1;
-      else hi = mid;
-    }
-    return [false, lo];
+    const order = (set: Assigned): number => set.id.order(id) || compareStrings(set.key, key);
+    const at = point(this.sets, (set) => order(set) < 0);
+    const set = this.sets[at];
+    return [set !== undefined && order(set) === 0, at];
   }
 
   assigned(id: ItemId, key: string): Rank | undefined {
@@ -42,17 +36,8 @@ export class Ids {
   }
 
   #sought(id: ItemId): readonly [boolean, number] {
-    let [lo, hi] = [0, this.kept.length];
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      const kept = this.kept[mid];
-      if (kept === undefined) break;
-      const order = kept.id.order(id);
-      if (order === 0) return [true, mid];
-      if (order < 0) lo = mid + 1;
-      else hi = mid;
-    }
-    return [false, lo];
+    const at = point(this.kept, (kept) => kept.id.order(id) < 0);
+    return [this.kept[at]?.id.order(id) === 0, at];
   }
 
   awaits(id: ItemId): Kept | undefined {
@@ -71,17 +56,8 @@ export class Ids {
   }
 
   #search(id: ItemId): readonly [boolean, number] {
-    let [lo, hi] = [0, this.entries.length];
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      const entry = this.entries[mid];
-      if (entry === undefined) break;
-      const order = entry.id.order(id);
-      if (order === 0) return [true, mid];
-      if (order < 0) lo = mid + 1;
-      else hi = mid;
-    }
-    return [false, lo];
+    const at = point(this.entries, (entry) => entry.id.order(id) < 0);
+    return [this.entries[at]?.id.order(id) === 0, at];
   }
 
   get(id: ItemId): Placed | undefined {

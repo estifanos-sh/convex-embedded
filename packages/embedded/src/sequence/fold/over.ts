@@ -8,6 +8,7 @@ import type { Runs } from "./runs";
 import type { Work } from "./work";
 import type { Keyed, Marks } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Filter } from "../../../../../docs/spec/fields/merge.yaml";
+import { point } from "../point";
 
 /** {@link Marks} */
 export interface Mark {
@@ -96,13 +97,10 @@ export class Over {
       list = [];
       this.#keys.set(mark.key, list);
     }
-    let [low, high] = [0, list.length];
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      const other = this.#marks[list[middle] ?? 0]?.dot ?? mark.dot;
-      if (this.rows.order(other[0], other[1], mark.dot[0], mark.dot[1]) < 0) low = middle + 1;
-      else high = middle;
-    }
+    const low = point(list, (held) => {
+      const other = this.#marks[held]?.dot ?? mark.dot;
+      return this.rows.order(other[0], other[1], mark.dot[0], mark.dot[1]) < 0;
+    });
     list.splice(low, 0, at);
     this.#dirty.push(mark.key);
   }

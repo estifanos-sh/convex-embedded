@@ -2,6 +2,7 @@ import { Seg } from "./seg";
 import { Key, type Run, sameRun } from "./key";
 import type { Router } from "./router";
 import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
+import { point } from "../point";
 
 export interface Span {
   readonly run: Run;
@@ -43,15 +44,7 @@ export class Text {
   }
 
   upper(router: Router, key: Key): number {
-    let [lo, hi] = [0, this.segs.length];
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      const seg = this.segs[mid];
-      if (seg === undefined) break;
-      if (router.cmp(seg.key, key) > 0) hi = mid;
-      else lo = mid + 1;
-    }
-    return lo;
+    return point(this.segs, (seg) => router.cmp(seg.key, key) <= 0);
   }
 
   /** {@link Ahead} */

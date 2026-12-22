@@ -5,6 +5,7 @@ import { Writer as Bytes } from "../../lib/writer";
 import type { Inc } from "./key";
 import { Rank } from "./rank";
 import type { Framed } from "../../../../../docs/spec/fields/conflicts.yaml";
+import { point } from "../point";
 
 /** {@link Framed} */
 export interface Slot {
@@ -55,17 +56,9 @@ export class Slots {
   }
 
   #search(name: Uint8Array): [boolean, number] {
-    let [lo, hi] = [0, this.entries.length];
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      const slot = this.entries[mid];
-      if (slot === undefined) break;
-      const at = Slots.order(slot.name, name);
-      if (at === 0) return [true, mid];
-      if (at < 0) lo = mid + 1;
-      else hi = mid;
-    }
-    return [false, lo];
+    const at = point(this.entries, (slot) => Slots.order(slot.name, name) < 0);
+    const slot = this.entries[at];
+    return [slot !== undefined && Slots.order(slot.name, name) === 0, at];
   }
 
   get(name: Uint8Array): Value | undefined {

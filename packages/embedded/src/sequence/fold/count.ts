@@ -1,4 +1,5 @@
-import { type Covered, type Diff, point } from "./keyed";
+import { point } from "../point";
+import { type Covered, type Diff } from "./keyed";
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import { NONE, type Rows } from "./rows";

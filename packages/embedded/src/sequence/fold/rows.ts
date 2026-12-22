@@ -15,6 +15,7 @@ import type {
   Seed,
   Withheld,
 } from "../../../../../docs/spec/fields/merge.yaml";
+import { point } from "../point";
 
 export const NONE = 0xffff_ffff;
 
@@ -65,15 +66,8 @@ const readCounters = (reader: Reader, ids: Writers): (readonly [Writer, number])
   return out;
 };
 
-const past = (held: readonly number[], counter: number): number => {
-  let [low, high] = [0, held.length];
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if ((held[middle] ?? 0) <= counter) low = middle + 1;
-    else high = middle;
-  }
-  return low;
-};
+const past = (held: readonly number[], counter: number): number =>
+  point(held, (each) => each <= counter);
 
 export interface Lens {
   readonly slot: number;

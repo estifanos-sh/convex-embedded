@@ -1,3 +1,5 @@
+import { point } from "../point";
+
 export type Cover = readonly [number, number];
 
 interface Segment {
@@ -9,13 +11,7 @@ interface Segment {
 const compareCover = (a: Cover, b: Cover): number => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]);
 
 export const seat = (covers: readonly Cover[], dot: Cover): readonly [number, boolean] => {
-  let [low, high] = [0, covers.length];
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    const held = covers[middle];
-    if (held !== undefined && compareCover(held, dot) < 0) low = middle + 1;
-    else high = middle;
-  }
+  const low = point(covers, (held) => compareCover(held, dot) < 0);
   const held = covers[low];
   return [low, held !== undefined && compareCover(held, dot) === 0];
 };
@@ -27,14 +23,7 @@ export class Covers {
   readonly #segments: Segment[] = [];
 
   #past(node: number): number {
-    let [low, high] = [0, this.#segments.length];
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      const segment = this.#segments[middle];
-      if (segment !== undefined && segment.first + segment.length <= node) low = middle + 1;
-      else high = middle;
-    }
-    return low;
+    return point(this.#segments, (segment) => segment.first + segment.length <= node);
   }
 
   get(node: number): readonly Cover[] {

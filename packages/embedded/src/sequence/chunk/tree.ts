@@ -30,6 +30,7 @@ import type { Router } from "./router";
 import type { Span } from "./text";
 import type { Diff } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Born } from "../../../../../docs/spec/fields/merge.yaml";
+import { point } from "../point";
 
 export interface Vertex {
   readonly key: Span;
@@ -79,15 +80,6 @@ const stored = (node: Value, declared: Kind): Value => {
   return value;
 };
 
-const partition = (lo: number, hi: number, low: (at: number) => boolean): number => {
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (low(mid)) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-};
-
 class Entries {
   readonly #starts: number[] = [];
   readonly #lasts: [number, ItemId][] = [];
@@ -108,18 +100,16 @@ class Entries {
   }
 
   get(at: number): Placed | undefined {
-    const chunk =
-      partition(0, this.#starts.length, (index) => (this.#starts[index] ?? 0) <= at) - 1;
+    const chunk = point(this.#starts, (start) => start <= at) - 1;
     return this.ids[chunk]?.entries[at - (this.#starts[chunk] ?? 0)];
   }
 
   find(id: ItemId): number | undefined {
     const lasts = this.#lasts;
-    const [chunk] =
-      lasts[partition(0, lasts.length, (at) => (lasts[at]?.[1].order(id) ?? 0) < 0)] ?? [];
+    const [chunk] = lasts[point(lasts, ([, last]) => last.order(id) < 0)] ?? [];
     const entries = chunk === undefined ? undefined : this.ids[chunk]?.entries;
     if (chunk === undefined || entries === undefined) return undefined;
-    const at = partition(0, entries.length, (index) => (entries[index]?.id.order(id) ?? 0) < 0);
+    const at = point(entries, (entry) => entry.id.order(id) < 0);
     return entries[at]?.id.order(id) === 0 ? (this.#starts[chunk] ?? 0) + at : undefined;
   }
 }
@@ -180,10 +170,7 @@ class Viewed implements Standings {
     const rank = this.#router.rank(inc.inc);
     const router = this.#router;
     const chunks = this.chunks;
-    const at = partition(0, chunks.length, (index) => {
-      const chunk = chunks[index];
-      return chunk !== undefined && router.holds(chunk.inc) && router.rank(chunk.inc) < rank;
-    });
+    const at = point(chunks, (chunk) => router.holds(chunk.inc) && router.rank(chunk.inc) < rank);
     const chunk = chunks[at];
     if (chunk?.inc !== inc.inc) return undefined;
     const index = chunk.text.upper(router, Key.char(run, off)) - 1;
@@ -209,8 +196,7 @@ class Viewed implements Standings {
   }
 
   #chunk(place: number): number | undefined {
-    const chunk =
-      partition(0, this.#starts.length, (index) => (this.#starts[index] ?? 0) <= place) - 1;
+    const chunk = point(this.#starts, (start) => start <= place) - 1;
     return chunk < 0 ? undefined : chunk;
   }
 
@@ -297,8 +283,8 @@ class Viewed implements Standings {
     nodes.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
     const under = (slot: number): [number, number, number][] =>
       nodes.slice(
-        partition(0, nodes.length, (at) => (nodes[at]?.[0] ?? 0) < slot),
-        partition(0, nodes.length, (at) => (nodes[at]?.[0] ?? 0) <= slot),
+        point(nodes, ([node]) => node < slot),
+        point(nodes, ([node]) => node <= slot),
       );
     const stack = under(0)
       .reverse()
@@ -825,7 +811,7 @@ function treeArrays(
   dirty: readonly (readonly [number, Ends])[],
 ): Member[] {
   const changed = (slot: number): number | undefined => {
-    const at = partition(0, dirty.length, (index) => (dirty[index]?.[0] ?? 0) < slot);
+    const at = point(dirty, ([held]) => held < slot);
     return dirty[at]?.[0] === slot ? at : undefined;
   };
   const gathered = dirty.map(() => new Gathered());

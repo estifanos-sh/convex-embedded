@@ -59,6 +59,7 @@ import type {
 import type { Paged, Valued as Held } from "../../../../../docs/spec/fields/log.yaml";
 import type { Ahead, Once } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
+import { point } from "../point";
 
 export type Content = "text" | "marks" | "list" | "tree" | "keyed";
 
@@ -256,15 +257,8 @@ const rekey = (
   return [made, map];
 };
 
-const below = (sorted: readonly { readonly id: ItemId }[], id: ItemId): number => {
-  let [lo, hi] = [0, sorted.length];
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if ((sorted[mid]?.id.order(id) ?? 0) < 0) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-};
+const below = (sorted: readonly { readonly id: ItemId }[], id: ItemId): number =>
+  point(sorted, (entry) => entry.id.order(id) < 0);
 
 const unpart = (): never => {
   throw new EmbeddedInvariantError("sequence: a re-key's part");

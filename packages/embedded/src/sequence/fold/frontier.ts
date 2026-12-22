@@ -1,6 +1,7 @@
 import { compare } from "../../lib/compare";
 import { Writer } from "../writer";
 import type { Floor, Frontier as FrontierLaw } from "../../../../../docs/spec/fields/merge.yaml";
+import { point } from "../point";
 
 /** {@link FrontierLaw} */
 export class Frontier {
@@ -18,14 +19,7 @@ export class Frontier {
   }
 
   #find(writer: Writer): number {
-    let [low, high] = [0, this.#known.length];
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      const held = this.#known[middle]?.[0].hex ?? "";
-      if (held < writer.hex) low = middle + 1;
-      else high = middle;
-    }
-    return low;
+    return point(this.#known, ([held]) => held.hex < writer.hex);
   }
 
   get(writer: Writer): number {

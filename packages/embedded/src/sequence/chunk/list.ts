@@ -25,6 +25,7 @@ import type { Span } from "./text";
 import type { Values, Diff } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Born, Holds } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Ids as ResetIds } from "../../../../../docs/spec/sync/reset.md";
+import { point } from "../point";
 
 /** {@link Values} */
 export type Identity = "id" | "value";
@@ -47,12 +48,7 @@ export function increasingIndices(seq: readonly number[]): number[] {
   const tails: number[] = [];
   const back: (number | undefined)[] = [];
   seq.forEach((value, index) => {
-    let [lo, hi] = [0, tails.length];
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if ((seq[tails[mid] ?? 0] ?? 0) < value) lo = mid + 1;
-      else hi = mid;
-    }
+    const lo = point(tails, (tail) => (seq[tail] ?? 0) < value);
     back.push(lo > 0 ? tails[lo - 1] : undefined);
     tails[lo] = index;
   });

@@ -13,6 +13,7 @@ import type { Op } from "./op";
 import { type Slot, Slots } from "./slots";
 import type { Exact, Keyed } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Diff, Composed, Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
+import { point } from "../point";
 
 const unkeyed = (what: string): never => {
   throw new EmbeddedInvariantError(`sequence: a keyed container's ${what}`);
@@ -45,8 +46,7 @@ class Entries {
   }
 
   get(at: number): Slot | undefined {
-    const chunk =
-      Entries.#partition(0, this.#starts.length, (index) => (this.#starts[index] ?? 0) <= at) - 1;
+    const chunk = point(this.#starts, (start) => start <= at) - 1;
     return this.slots[chunk]?.entries[at - (this.#starts[chunk] ?? 0)];
   }
 

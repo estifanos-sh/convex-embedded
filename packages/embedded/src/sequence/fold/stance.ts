@@ -2,6 +2,7 @@ import type { Id } from "../id";
 import { compareOrder, type Order, type Rows } from "./rows";
 import { Shifts } from "./shifts";
 import type { Work } from "./work";
+import { point } from "../point";
 
 export interface Place {
   readonly parent: Id | undefined;
@@ -25,17 +26,6 @@ export const look = (
   current: ReadonlyMap<string, Place>,
   item: string,
 ): Place | undefined => (overlay.has(item) ? overlay.get(item) : current.get(item));
-
-const earlier = (moves: readonly Move[], before: (move: Move) => boolean): number => {
-  let [low, high] = [0, moves.length];
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    const move = moves[middle];
-    if (move !== undefined && before(move)) low = middle + 1;
-    else high = middle;
-  }
-  return low;
-};
 
 export class Stance {
   readonly places: Overlay = new Map();
@@ -73,7 +63,7 @@ export class Stance {
     const end =
       start === undefined
         ? moves.length
-        : earlier(moves, (held) => compareOrder(rows.key(held.row, held.index), start) < 0);
+        : point(moves, (held) => compareOrder(rows.key(held.row, held.index), start) < 0);
     if (at >= end) return;
     const taken = moves.slice(at, end).map((held) => ({ ...held }));
     for (const held of taken) this.hold(held, current);
@@ -112,7 +102,7 @@ export class Stance {
   }
 
   position(rows: Rows, row: number, index: number): number {
-    return earlier(this.log, (held) => rows.order(held.row, held.index, row, index) < 0);
+    return point(this.log, (held) => rows.order(held.row, held.index, row, index) < 0);
   }
 
   rewrite(from: number, kept: (above: Move[]) => Move[]): void {

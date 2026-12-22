@@ -15,6 +15,7 @@ import type { Values as MarkValues } from "./values";
 import type { Marks as Covered } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Diff, Rich } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Valued as Held } from "../../../../../docs/spec/fields/log.yaml";
+import { point } from "../point";
 
 /** {@link Held} */
 export interface Stretch {
@@ -332,14 +333,7 @@ export class Marks {
   touching(ranges: readonly (readonly [number, number])[], key: string): number[] {
     const found = this.stretches.filter((stretch) => {
       if (stretch.len === 0 || stretch.key !== key) return false;
-      let [lo, hi] = [0, ranges.length];
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1;
-        const [at, len] = ranges[mid] ?? [0, 0];
-        if (at + len < stretch.start) lo = mid + 1;
-        else hi = mid;
-      }
-      const range = ranges[lo];
+      const range = ranges[point(ranges, ([at, len]) => at + len < stretch.start)];
       return range !== undefined && range[0] <= stretch.start + stretch.len;
     });
     return found.sort((a, b) => a.start - b.start).map((stretch) => stretch.id);

@@ -2,6 +2,7 @@ import type { Value } from "convex/values";
 
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
+import { point } from "../point";
 import { FLOOR, NONE, type Rows } from "./rows";
 import { type Seen } from "./seen";
 import type { Work } from "./work";
@@ -15,17 +16,6 @@ export interface Entry {
 }
 
 export type Covered = (row: number) => boolean;
-
-export const point = <T>(entries: readonly T[], before: (entry: T) => boolean): number => {
-  let [low, high] = [0, entries.length];
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    const entry = entries[middle];
-    if (entry !== undefined && before(entry)) low = middle + 1;
-    else high = middle;
-  }
-  return low;
-};
 
 /** {@link Keyed} */
 export class Register {

@@ -5,6 +5,7 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import type { Inc } from "./key";
 import type { Parted, Valued as Held } from "../../../../../docs/spec/fields/log.yaml";
+import { point } from "../point";
 
 export interface Entry {
   readonly id: number;
@@ -28,13 +29,7 @@ export class Values {
   }
 
   place(id: number): number {
-    let [lo, hi] = [0, this.entries.length];
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if ((this.entries[mid]?.id ?? 0) < id) lo = mid + 1;
-      else hi = mid;
-    }
-    return lo;
+    return point(this.entries, (entry) => entry.id < id);
   }
 
   write(out: Bytes): void {

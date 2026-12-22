@@ -1,4 +1,5 @@
 import { NONE } from "./rows";
+import { point } from "../point";
 
 interface Reached {
   readonly paths: readonly string[];
@@ -25,13 +26,7 @@ export class Reach {
       return;
     }
     const held = this.#held(row);
-    let [low, high] = [0, held.length];
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      if ((held[middle] ?? "") < key) low = middle + 1;
-      else high = middle;
-    }
-    if (held[low] === key) return;
+    if (held[point(held, (each) => each < key)] === key) return;
     if (held.length === 0) this.#name(row, this.#intern([key]));
     else this.#open.set(row, new Set([...held, key]));
   }

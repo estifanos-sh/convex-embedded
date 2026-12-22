@@ -14,6 +14,7 @@ import {
 } from "./key";
 import { type Span } from "./text";
 import { Seg } from "./seg";
+import { point } from "../point";
 
 export interface Moved {
   readonly run: Run;
@@ -52,14 +53,7 @@ export class KeyMap {
       throw new EmbeddedInvariantError("sequence: a re-key map with no entry");
     while (o < end) {
       const key = Key.char(span.run, o);
-      let [lo, hi] = [0, this.entries.length];
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1;
-        const entry = this.entries[mid];
-        if (entry === undefined) break;
-        if (Key.char(entry.run, entry.off).raw(key) > 0) hi = mid;
-        else lo = mid + 1;
-      }
+      const lo = point(this.entries, (entry) => Key.char(entry.run, entry.off).raw(key) <= 0);
       const at = this.entries[lo - 1];
       if (at !== undefined && sameRun(at.run, span.run) && o < at.off + at.len) {
         const n = Math.min(end, at.off + at.len) - o;

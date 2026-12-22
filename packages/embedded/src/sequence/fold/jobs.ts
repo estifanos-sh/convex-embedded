@@ -1,3 +1,5 @@
+import { point } from "../point";
+
 export interface Stance {
   readonly order: number;
   readonly slot: number;
@@ -12,14 +14,7 @@ export class Jobs {
   #head = 0;
 
   #seat(standing: Stance): number {
-    let [low, high] = [this.#head, this.#sorted.length];
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      const job = this.#sorted[middle];
-      if (job !== undefined && compare(job, standing) < 0) low = middle + 1;
-      else high = middle;
-    }
-    return low;
+    return point(this.#sorted, (job) => compare(job, standing) < 0, this.#head);
   }
 
   has(standing: Stance): boolean {

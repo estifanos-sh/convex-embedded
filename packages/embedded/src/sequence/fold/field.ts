@@ -72,6 +72,7 @@ import type {
 } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Removed } from "../../../../../docs/spec/fields/log.yaml";
 import type { Explicit } from "../../../../../docs/spec/principles.yaml";
+import { point } from "../point";
 
 type Container =
   | { readonly kind: "text"; readonly text: Text }
@@ -1113,13 +1114,7 @@ export class Fold {
     for (const spans of starts.values()) spans.sort((a, b) => a[0] - b[0]);
     const find = (path: string, id: Id): number | undefined => {
       const spans = starts.get(`${path}|${id.writer.hex}`) ?? [];
-      let [low, high] = [0, spans.length];
-      while (low < high) {
-        const middle = (low + high) >>> 1;
-        if ((spans[middle]?.[0] ?? Infinity) <= id.clock) low = middle + 1;
-        else high = middle;
-      }
-      const span = spans[low - 1];
+      const span = spans[point(spans, ([first]) => first <= id.clock) - 1];
       return span !== undefined && id.clock <= span[1] ? span[2] : undefined;
     };
     const labels: (number | undefined)[] = runs.map(() => undefined);

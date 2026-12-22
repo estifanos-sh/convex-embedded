@@ -3,6 +3,7 @@ import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import type { Inc } from "./key";
 import type { Seats } from "./seats";
+import { point } from "../point";
 
 export interface Edge<F, N> {
   order(first: F, name: N): number;
@@ -32,14 +33,7 @@ export class Directory<F, N> {
   }
 
   find(name: N): Inc {
-    let [lo, hi] = [0, this.shelves.length];
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      const shelf = this.shelves[mid];
-      if (shelf === undefined) break;
-      if (this.edge.order(shelf.first, name) <= 0) lo = mid + 1;
-      else hi = mid;
-    }
+    const lo = point(this.shelves, (shelf) => this.edge.order(shelf.first, name) <= 0);
     return (this.shelves[Math.max(lo - 1, 0)] ?? unshelved()).number;
   }
 

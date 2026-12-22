@@ -23,6 +23,7 @@ import type {
   Reflowed,
   Retracted,
 } from "../../../../../docs/spec/fields/conflicts.yaml";
+import { point } from "../point";
 
 interface Placement {
   readonly row: number;
@@ -121,16 +122,8 @@ const timed = (placement: Placement): Time => [placement.row, placement.index, p
 const earlier = (rows: Rows, placement: Placement, [row, index, clock]: Time): boolean =>
   (rows.order(placement.row, placement.index, row, index) || placement.key.clock - clock) < 0;
 
-const seated = (placements: readonly Placement[], rows: Rows, time: Time): number => {
-  let [low, high] = [0, placements.length];
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    const placement = placements[middle];
-    if (placement !== undefined && earlier(rows, placement, time)) low = middle + 1;
-    else high = middle;
-  }
-  return low;
-};
+const seated = (placements: readonly Placement[], rows: Rows, time: Time): number =>
+  point(placements, (placement) => earlier(rows, placement, time));
 
 /** {@link Placements} */
 export class List {
@@ -562,14 +555,7 @@ export class List {
   }
 
   #partition(start: number, end: number, before: (move: Move) => boolean): number {
-    let [low, high] = [start, end];
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      const move = this.#moves[middle];
-      if (move !== undefined && before(move)) low = middle + 1;
-      else high = middle;
-    }
-    return low;
+    return point(this.#moves, before, start, end);
   }
 
   #newest(rows: Rows, item: Id, work: Work): void {

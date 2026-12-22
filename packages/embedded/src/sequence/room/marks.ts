@@ -3,6 +3,7 @@ import type { Reader } from "../../lib/reader";
 import type { Writer } from "../../lib/writer";
 import { type Author, Rank } from "./rank";
 import { compareScope, decodeScope, encodeScope, type Scope } from "./scope";
+import { point } from "../point";
 
 interface Mark {
   readonly author: Author;
@@ -76,24 +77,10 @@ export class Marks {
   }
 
   #place(scope: Scope): number {
-    let [low, high] = [0, this.#scopes.length];
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      const held = this.#scopes[middle];
-      if (held !== undefined && compareScope(held.scope, scope) < 0) low = middle + 1;
-      else high = middle;
-    }
-    return low;
+    return point(this.#scopes, (held) => compareScope(held.scope, scope) < 0);
   }
 
   static #find(this: void, marks: readonly Mark[], author: Author): number {
-    let [low, high] = [0, marks.length];
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      const held = marks[middle];
-      if (held !== undefined && Rank.authors(held.author, author) < 0) low = middle + 1;
-      else high = middle;
-    }
-    return low;
+    return point(marks, (held) => Rank.authors(held.author, author) < 0);
   }
 }

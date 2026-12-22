@@ -1,14 +1,10 @@
+import { point } from "../point";
+
 export class Runs {
   readonly #runs: [number, number][] = [];
 
   #past(node: number): number {
-    let [low, high] = [0, this.#runs.length];
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      if ((this.#runs[middle]?.[0] ?? 0) <= node) low = middle + 1;
-      else high = middle;
-    }
-    return low;
+    return point(this.#runs, ([first]) => first <= node);
   }
 
   #at(node: number): number | undefined {
@@ -23,14 +19,7 @@ export class Runs {
 
   add(first: number, length: number): void {
     const end = first + length;
-    let low = 0;
-    let high = this.#runs.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      const run = this.#runs[middle];
-      if (run !== undefined && run[0] + run[1] < first) low = middle + 1;
-      else high = middle;
-    }
+    const low = point(this.#runs, ([start, length]) => start + length < first);
     const past = this.#past(end);
     const [start, stop] = [this.#runs[low], this.#runs[past - 1]];
     if (low >= past || start === undefined || stop === undefined) {
@@ -43,14 +32,7 @@ export class Runs {
 
   cut(first: number, length: number): void {
     const end = first + length;
-    let low = 0;
-    let high = this.#runs.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      const run = this.#runs[middle];
-      if (run !== undefined && run[0] + run[1] <= first) low = middle + 1;
-      else high = middle;
-    }
+    const low = point(this.#runs, ([start, length]) => start + length <= first);
     const past = this.#past(end - 1);
     const [start, stop] = [this.#runs[low], this.#runs[past - 1]];
     if (low >= past || start === undefined || stop === undefined) return;
@@ -61,14 +43,11 @@ export class Runs {
   }
 
   *after(node: number): Generator<readonly [number, number]> {
-    let [low, high] = [0, this.#runs.length];
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      const run = this.#runs[middle];
-      if (run !== undefined && run[0] + run[1] <= node) low = middle + 1;
-      else high = middle;
-    }
-    for (let at = low; at < this.#runs.length; at++) {
+    for (
+      let at = point(this.#runs, ([start, length]) => start + length <= node);
+      at < this.#runs.length;
+      at++
+    ) {
       const run = this.#runs[at];
       if (run !== undefined) yield run;
     }

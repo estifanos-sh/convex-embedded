@@ -7,6 +7,7 @@ import type { Counts } from "./counts";
 import type { Bound, Next } from "./fold";
 import type { Inc } from "./key";
 import { Values } from "./values";
+import { point } from "../point";
 
 export interface Shelf {
   readonly number: Inc;
@@ -39,12 +40,7 @@ export class Valued {
   }
 
   find(id: number): Inc | undefined {
-    let [lo, hi] = [0, this.shelves.length];
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if ((this.shelves[mid]?.first ?? 0) <= id) lo = mid + 1;
-      else hi = mid;
-    }
+    const lo = point(this.shelves, (shelf) => shelf.first <= id);
     return this.shelves[Math.max(lo - 1, 0)]?.number;
   }
 
@@ -149,14 +145,10 @@ export class Valued {
   }
 
   static lookup(this: void, values: readonly Values[], id: number): Value {
-    let [lo, hi] = [0, values.length];
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      const entries = values[mid]?.entries ?? [];
+    const lo = point(values, ({ entries }) => {
       const last = entries[entries.length - 1];
-      if (last === undefined || last.id < id) lo = mid + 1;
-      else hi = mid;
-    }
+      return last === undefined || last.id < id;
+    });
     return values[lo]?.get(id) ?? unvalued();
   }
 }

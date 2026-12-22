@@ -33,6 +33,7 @@ import type {
   Rigid,
   Seed,
 } from "../../../../../docs/spec/fields/merge.yaml";
+import { point } from "../point";
 
 /** {@link Positioned} */
 interface Lensed {
@@ -344,13 +345,7 @@ export class Text {
     stop: number,
     nodes: Runs,
   ): boolean {
-    let [low, high] = [0, lives.length];
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      if ((lives[middle]?.[0] ?? 0) <= from) low = middle + 1;
-      else high = middle;
-    }
-    let at = Math.max(low - 1, 0);
+    let at = Math.max(point(lives, ([ordinal]) => ordinal <= from) - 1, 0);
     let start = from;
     while (start < stop) {
       const live = lives[at];
@@ -731,25 +726,11 @@ export class Text {
     const hidden = new Runs();
     const through = seen.through;
     const sown = this.#sown;
-    const past = (
-      from: number,
-      to: number,
-      before: (entry: (typeof sown)[number]) => boolean,
-    ): number => {
-      let [low, high] = [from, to];
-      while (low < high) {
-        const middle = (low + high) >>> 1;
-        const entry = sown[middle];
-        if (entry !== undefined && before(entry)) low = middle + 1;
-        else high = middle;
-      }
-      return low;
-    };
     for (let at = 0; through !== undefined && at < sown.length;) {
       const writer = sown[at]?.[0] ?? 0;
-      const end = past(at, sown.length, (entry) => entry[0] <= writer);
+      const end = point(sown, (entry) => entry[0] <= writer, at);
       const known = through[writer];
-      if (known !== undefined) at = past(at, end, (entry) => entry[1] <= known);
+      if (known !== undefined) at = point(sown, (entry) => entry[1] <= known, at, end);
       for (; at < end; at++) {
         const [, , row, first, len] = sown[at] ?? [0, 0, 0, 0, 0];
         work.walked += 1;
