@@ -20,7 +20,7 @@ import { refusal } from "../runtime/context/values";
 import { Embedded, inlineFields } from "../schema/embedded";
 import { fieldValue } from "../schema/field";
 import { pointerPart } from "../schema/id";
-import { memberKey } from "./capture";
+import { memberKey, type PageRead } from "./capture";
 import { pagedValidator } from "./paged";
 import type { Installation } from "./installation";
 import { Position } from "./position";
@@ -209,7 +209,7 @@ export class Answer {
     returned: ReadonlySet<QueryRow>,
     minted: readonly Minted[],
     ask: Ask,
-    paginated: readonly string[],
+    paged: PageRead | undefined,
     split?: { rows: number; prefixes: string[] },
   ): Promise<{ answered: Answered; bytes: number }> {
     const crossed = refusal(value);
@@ -222,12 +222,20 @@ export class Answer {
     const none: string[] = [];
     const scoped = new Set((ask.scoped ?? []).map(({ table, rowId }) => memberKey(table, rowId)));
     const part = resultPart(value, rows, returned, minted);
+    /** {@link Grown} */
+    const read =
+      paged?.source !== undefined && record(value)?.continueCursor === paged.cursor
+        ? { ...paged, source: paged.source }
+        : undefined;
     const sized = new Sized(this.ctx.meta);
     sized.set("resultHash", part.resultHash);
     sized.set("part", {
       ...Answer.#part(value, rows, part),
       ...(split === undefined ? {} : { splitRows: split.rows, splitPrefixes: split.prefixes }),
-      ...(ask.prefix !== undefined && Answer.prefixes(paginated)[0] === ask.prefix
+      ...(ask.prefix !== undefined &&
+      read !== undefined &&
+      !read.done &&
+      Answer.prefixes(read)[0] === ask.prefix
         ? { splitWithin: true }
         : {}),
     });
@@ -251,7 +259,8 @@ export class Answer {
     const page = record(value);
     if (typeof page?.continueCursor !== "string") return await sized.refuse();
     const splitCursor = typeof page.splitCursor === "string" ? page.splitCursor : null;
-    if (splitCursor === null && paginated.length < 2) return await sized.refuse();
+    if (splitCursor === null && (read === undefined || read.ids.length < 2))
+      return await sized.refuse();
     return await this.read(
       {
         page: [],
@@ -264,12 +273,9 @@ export class Answer {
       new Set(),
       minted,
       ask,
-      paginated,
-      splitCursor === null
-        ? {
-            rows: paginated.length,
-            prefixes: Answer.prefixes(paginated, Answer.halves(paginated.length)),
-          }
+      paged,
+      splitCursor === null && read !== undefined
+        ? { rows: read.ids.length, prefixes: Answer.prefixes(read, Answer.halves(read.ids.length)) }
         : undefined,
     );
   }
@@ -283,8 +289,12 @@ export class Answer {
   }
 
   /** {@link Grown} */
-  static prefixes(this: void, ids: readonly string[], counts = [ids.length]): string[] {
-    const hasher = new Hasher(Domain.SPLIT_PREFIX);
+  static prefixes(
+    this: void,
+    { source, ids }: { source: string; ids: readonly string[] },
+    counts = [ids.length],
+  ): string[] {
+    const hasher = new Hasher(Domain.SPLIT_PREFIX).text(source);
     const at = new Map<number, string>();
     ids.forEach((id, index) => {
       hasher.text(id);

@@ -4635,7 +4635,7 @@ impl RowsLane {
                 let answer = refused(text, Some(code), refusal, None);
                 return self.finish(session, pulls, oversized, answer);
             }
-            PageAnswer::Split { rows, .. } => (None, count.min(rows)),
+            PageAnswer::Split { .. } => (None, count),
             PageAnswer::Rows { page, .. } => (Some(page), count),
         };
         let at = match page.as_ref() {

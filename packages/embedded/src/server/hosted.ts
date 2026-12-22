@@ -11,10 +11,11 @@ import { errorMessage, hostedError } from "../lib/error";
 import { Expression } from "./expression";
 
 import { Filter } from "../client/filter";
+import type { JSONValue } from "convex/values";
 import { ensureReplicatedIndex } from "../schema/define";
 import type { Capture } from "./capture";
 import { Range } from "./range";
-import type { Pass, Single } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Grown, Pass, Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Stand } from "../../../../docs/spec/sync/pages.yaml";
 import type { Deployment } from "../../../../docs/spec/mutations/replay.yaml";
 
@@ -59,6 +60,8 @@ interface Source {
   order: "asc" | "desc";
   predicates: readonly ((row: GenericDocument) => boolean)[];
   read: readonly string[];
+  /** {@link Grown} */
+  spelled: readonly JSONValue[] | undefined;
 }
 
 type Target =
@@ -77,21 +80,26 @@ export class ProjectedQuery implements HostedQuery {
       order: "asc",
       predicates: [],
       read: [],
+      spelled: [],
     },
   ) {}
 
   fullTableScan(): Query<GenericTableInfo> {
     if (this.target.kind !== "initial") this.invalidChain("fullTableScan");
-    return this.next({ kind: "indexed", inner: this.target.inner.fullTableScan() }, {});
+    return this.next(
+      { kind: "indexed", inner: this.target.inner.fullTableScan() },
+      { spelled: this.#spell(["fullTableScan"]) },
+    );
   }
 
   withIndex(...args: Parameters<HostedQuery["withIndex"]>): Query<GenericTableInfo> {
     ensureReplicatedIndex(this.capture.placements, this.table, args[0]);
     if (this.target.kind !== "initial") this.invalidChain("withIndex", ...args);
-    const range = this.capture.reads === undefined ? this.source.range : Range.record(args[1]);
+    const recorded = Range.record(args[1]);
+    const range = this.capture.reads === undefined ? this.source.range : recorded;
     return this.next(
       { kind: "indexed", inner: this.target.inner.withIndex(args[0], args[1]) },
-      { index: args[0], range },
+      { index: args[0], range, spelled: this.#spell(["withIndex", args[0], recorded.spelled]) },
     );
   }
 
@@ -102,13 +110,16 @@ export class ProjectedQuery implements HostedQuery {
     if (this.target.kind !== "initial") this.invalidChain("withSearchIndex", ...args);
     return this.next(
       { kind: "ordered", inner: this.target.inner.withSearchIndex(args[0], args[1]) },
-      {},
+      { spelled: undefined },
     );
   }
 
   order(order: "asc" | "desc"): OrderedQuery<GenericTableInfo> {
     if (this.target.kind === "ordered") this.invalidChain("order", order);
-    return this.next({ kind: "ordered", inner: this.target.inner.order(order) }, { order });
+    return this.next(
+      { kind: "ordered", inner: this.target.inner.order(order) },
+      { order, spelled: this.#spell(["order", order]) },
+    );
   }
 
   filter(predicate: Parameters<HostedQuery["filter"]>[0]): this {
@@ -128,7 +139,13 @@ export class ProjectedQuery implements HostedQuery {
     };
     this.source.predicates = [...this.source.predicates, test];
     this.source.read = [...this.source.read, ...expression.fields];
+    this.source.spelled = this.#spell(["filter", encoded]);
     return this;
+  }
+
+  /** {@link Grown} */
+  #spell(step: JSONValue): readonly JSONValue[] | undefined {
+    return this.source.spelled === undefined ? undefined : [...this.source.spelled, step];
   }
 
   get #met(): string[] {
@@ -139,7 +156,13 @@ export class ProjectedQuery implements HostedQuery {
   async paginate(options: PaginationOptions): Promise<PaginationResult<GenericDocument>> {
     const { index, range } = this.source;
     const page = await this.capture.turn.after(
-      async () => await this.capture.paginated(() => this.target.inner.paginate(options)),
+      async () =>
+        await this.capture.paginated(
+          this.source.spelled === undefined
+            ? undefined
+            : JSON.stringify([this.table, this.source.spelled, options.cursor ?? null]),
+          () => this.target.inner.paginate(options),
+        ),
     );
     const fields = this.capture.reads?.fields(this.table, index, range);
     /** {@link Stand} */

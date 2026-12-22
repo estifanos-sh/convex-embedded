@@ -139,7 +139,7 @@ pub struct Operations {
     minted: OpId,
     host: BTreeMap<OpId, Host>,
     /// docs/spec/sync/remote.yaml, Tabled
-    queries: Vec<(SubscriberId, Waiter)>,
+    queries: BTreeMap<SubscriberId, Waiter>,
     /// docs/spec/sync/pages.yaml, Cost
     opens: BTreeMap<QueryId, (SubscriberId, Waiter)>,
     answered: u64,
@@ -386,19 +386,13 @@ impl Operations {
         if matches!(waiter, Waiter::Open { .. }) {
             self.opens.insert(subscriber.query(), (subscriber, waiter));
         } else {
-            self.queries.push((subscriber, waiter));
+            self.queries.insert(subscriber, waiter);
         }
     }
 
     /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) fn forget(&mut self, subscriber: SubscriberId) {
-        if let Some(at) = self
-            .queries
-            .iter()
-            .position(|(held, _)| *held == subscriber)
-        {
-            self.queries.swap_remove(at);
-        }
+        self.queries.remove(&subscriber);
     }
 
     pub(crate) fn mutation(&mut self, request: SessionRequestSeqNumber, waiter: Waiter) {
@@ -483,8 +477,8 @@ impl Operations {
                 .any(|host| matches!(host, Host::Identity { .. }))
             || self
                 .queries
-                .iter()
-                .any(|(_, waiter)| matches!(waiter, Waiter::Identity { .. } | Waiter::Stamp))
+                .values()
+                .any(|waiter| matches!(waiter, Waiter::Identity { .. } | Waiter::Stamp))
     }
 
     /// docs/spec/sync/remote.yaml, Identified
@@ -501,8 +495,7 @@ impl Operations {
             .any(|host| matches!(host, Host::Identity { .. }))
             || self
                 .queries
-                .iter()
-                .map(|(_, waiter)| waiter)
+                .values()
                 .chain(self.parked.iter().map(|(_, waiter, _)| waiter))
                 .any(|waiter| matches!(waiter, Waiter::Identity { .. }))
     }
@@ -543,10 +536,14 @@ impl Operations {
         results: &QueryResults,
         pages: bool,
     ) -> Option<(SubscriberId, Waiter)> {
-        if let Some(at) = self.queries.iter().position(|(subscriber, waiter)| {
-            (pages || !matches!(waiter, Waiter::Page)) && results.get(subscriber).is_some()
+        if let Some(subscriber) = self.queries.iter().find_map(|(subscriber, waiter)| {
+            ((pages || !matches!(waiter, Waiter::Page)) && results.get(subscriber).is_some())
+                .then_some(*subscriber)
         }) {
-            return Some(self.queries.swap_remove(at));
+            return self
+                .queries
+                .remove(&subscriber)
+                .map(|waiter| (subscriber, waiter));
         }
         if !pages {
             return None;
@@ -574,7 +571,7 @@ impl Operations {
             }
             _ => true,
         });
-        self.queries.retain(|(subscriber, waiter)| match waiter {
+        self.queries.retain(|subscriber, waiter| match waiter {
             Waiter::Identity { call } => {
                 calls.push((*call, Some(*subscriber)));
                 false

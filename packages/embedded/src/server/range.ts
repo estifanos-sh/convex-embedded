@@ -1,7 +1,11 @@
 import type { GenericDocument, IndexRange, IndexRangeBuilder } from "convex/server";
+import type { JSONValue } from "convex/values";
+
+import { Value } from "../client/value";
 
 import { RangeBuilder } from "../runtime/context/expression";
 import { hostedError } from "../lib/error";
+import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 
 type Bound = { value: unknown; inclusive: boolean };
 
@@ -34,5 +38,13 @@ export class Range {
       else upper = { value, inclusive: type === "Lte" };
     }
     return new Range(equal, lower, upper);
+  }
+
+  /** {@link Grown} */
+  get spelled(): JSONValue {
+    const spell = (value: unknown): JSONValue => Value.convexJson(Value.check(value));
+    const bound = (at: Bound | undefined): JSONValue =>
+      at === undefined ? null : [spell(at.value), at.inclusive];
+    return [this.equal.map(spell), bound(this.lower), bound(this.upper)];
   }
 }

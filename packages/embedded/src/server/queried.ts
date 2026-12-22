@@ -100,7 +100,7 @@ export class Queried {
           returned,
           ran.capture.minted,
           transport.ask,
-          ran.capture.pageIds,
+          ran.capture.pageRead,
         );
       } catch (thrown) {
         ran = {

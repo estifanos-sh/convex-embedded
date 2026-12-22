@@ -449,13 +449,16 @@ const notes = {
       pad: v.number(),
       split: v.optional(v.string()),
       shift: v.optional(v.object({ below: v.number(), after: v.number() })),
+      swap: v.optional(v.object({ below: v.number(), key: v.string() })),
     },
-    handler: async (ctx, { paginationOpts, pad, split, shift }) => {
+    handler: async (ctx, { paginationOpts, pad, split, shift, swap }) => {
       const notes = ctx.db.query("notes");
       const read = await (
-        shift === undefined || paginationOpts.numItems >= shift.below
-          ? notes
-          : notes.withIndex("by_creation_time", (q) => q.gt("_creationTime", shift.after))
+        swap !== undefined && paginationOpts.numItems < swap.below
+          ? notes.withIndex("by_key", (q) => q.gte("key", swap.key))
+          : shift === undefined || paginationOpts.numItems >= shift.below
+            ? notes
+            : notes.withIndex("by_creation_time", (q) => q.gt("_creationTime", shift.after))
       ).paginate(paginationOpts);
       return {
         ...read,

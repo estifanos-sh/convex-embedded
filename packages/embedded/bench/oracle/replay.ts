@@ -1525,7 +1525,8 @@ export class Replay {
     return await this.#quiet(async () => {
       try {
         await this.#guard(async () => {
-          for (const key of [this.#key(), this.#key(), this.#key(), this.#key()])
+          const keys = [this.#key(), this.#key(), this.#key(), this.#key()];
+          for (const key of [...keys, `${keys[0]}z`])
             await this.#registry.mutation("notes:insert", { key });
           const paginationOpts = { numItems: 2, cursor: null };
           const plain = async (pad: number) =>
@@ -1591,6 +1592,14 @@ export class Replay {
           );
           const shift = { below: 2, after: typeof after === "number" ? after : 0 };
           const shifted = await answered({ numItems: 1 }, probe, { shift });
+          const swapped = await answered({ numItems: 1 }, probe, {
+            swap: { below: 2, key: keys[0] ?? "" },
+          });
+          if (valueField(swapped, "splitWithin") !== undefined)
+            this.#fail(
+              "refused",
+              `padded's read of its first row by another index, its cursor that index's, answered ${JSON.stringify(swapped, int64s).slice(0, 300)}, not without splitWithin`,
+            );
           if (
             valueField(half, "splitWithin") !== true ||
             valueField(over, "splitWithin") !== undefined ||

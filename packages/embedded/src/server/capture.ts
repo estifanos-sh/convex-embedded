@@ -72,13 +72,21 @@ import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
-import type { Single } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Grown, Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Stands } from "./stands";
 import type { Miss } from "./missed";
 import type { Document, Shortest } from "../../../../docs/spec/runtime/limits/documents.yaml";
 import type { Versioned } from "../../../../docs/spec/runtime/schema.yaml";
 import type { Page } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+
+/** {@link Grown} */
+export interface PageRead {
+  readonly source: string | undefined;
+  readonly ids: readonly string[];
+  readonly cursor: string;
+  readonly done: boolean;
+}
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
@@ -193,7 +201,7 @@ export class Capture implements HostedWriter {
   bounds: Bounds;
   minted: Minted[] = [];
   /** {@link Grown} */
-  pageIds: readonly string[] = [];
+  pageRead: PageRead | undefined;
   #paged = false;
   readonly meter: Meter;
   readonly turn = new Turn(this);
@@ -1139,11 +1147,17 @@ export class Capture implements HostedWriter {
   }
 
   async paginated(
+    source: string | undefined,
     read: () => Promise<PaginationResult<GenericDocument>>,
   ): Promise<PaginationResult<GenericDocument>> {
     if (this.writes === undefined) this.page();
     const page = await read();
-    this.pageIds = page.page.flatMap(({ _id }) => (typeof _id === "string" ? [_id] : []));
+    this.pageRead = {
+      source,
+      ids: page.page.flatMap(({ _id }) => (typeof _id === "string" ? [_id] : [])),
+      cursor: page.continueCursor,
+      done: page.isDone,
+    };
     this.paged.databaseQueries += 1;
     for (const row of page.page) {
       this.paged.documentsRead += 1;
