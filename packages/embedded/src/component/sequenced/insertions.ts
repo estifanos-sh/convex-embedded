@@ -4,10 +4,11 @@ import { hostedError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import type { Writer } from "../../sequence/writer";
 import type { Doc, Id, MutationCtx } from "../server";
-import { Lineage } from "./lineage";
+import { Lineage, type Span } from "./lineage";
 import { Taken } from "./taken";
 import type { Filed, Lookup } from "../../../../../docs/spec/fields/lineage.yaml";
 import type { Prefix } from "../../../../../docs/spec/fields/ids.yaml";
+import type { Chained } from "../../../../../docs/spec/sync/push.yaml";
 
 interface Page {
   table: string;
@@ -17,6 +18,8 @@ interface Page {
 }
 
 const claimRefused = (message: string) => hostedError("EMBEDDED_INVALID_ARGUMENT", message);
+
+type Minted = Pick<Doc<"mints">, "_id" | "page" | "rows">;
 
 interface Held {
   id: Id<"mints"> | null;
@@ -106,33 +109,51 @@ export class Insertions extends Lineage {
     return row !== null && row.identity === identity;
   }
 
-  /** {@link Lookup} */
-  async #read(pages: Iterable<Page>): Promise<void> {
+  /** {@link Lookup}, {@link Chained} */
+  #ranges(pages: Iterable<Pick<Page, "table" | "prefix" | "page">>): Span[] {
     const prefixes = new Rows<number[]>();
     for (const { table, prefix, page } of pages) prefixes.group(table, prefix, page);
-    const ranges = [...prefixes.entries()].flatMap(([table, prefix, group]) =>
+    return [...prefixes.entries()].flatMap(([table, prefix, group]) =>
       Lineage.runs(group, (page) => !this.#pages.has(table, prefix, String(page))).map((run) => ({
         table,
         prefix,
         ...run,
       })),
     );
-    await Promise.all(
-      ranges.map(async ({ table, prefix, first, last }) => {
-        const rows = await this.db
-          .query("mints")
-          .withIndex("by_table_and_prefix_and_page", (q) =>
-            q.eq("table", table).eq("prefix", prefix).gte("page", first).lte("page", last),
-          )
-          .collect();
-        for (let page = first; page <= last; page += 1)
-          this.#pages.set(table, prefix, String(page), { id: null, rows: [] });
-        for (const row of rows)
-          this.#pages.set(table, prefix, String(row.page), {
-            id: row._id,
-            rows: row.rows,
-          });
-      }),
+  }
+
+  /** {@link Chained}; docs/spec/fields/log.yaml, Snapshot */
+  asked(minted: string): Span[] {
+    const pages = new Cells<Pick<Page, "table" | "prefix" | "page">>();
+    for (const lineage of minted.length === 0 ? [] : minted.split(",")) {
+      const parts = Insertions.minted(lineage);
+      if (parts === undefined) continue;
+      const page = Math.floor(parts.counter / LIMITS.mintPage);
+      pages.set(parts.table, parts.prefix, String(page), {
+        table: parts.table,
+        prefix: parts.prefix,
+        page,
+      });
+    }
+    return this.#ranges([...pages.entries()].map(([, , , held]) => held));
+  }
+
+  /** {@link Chained} */
+  know(ranges: readonly Span[], found: readonly (readonly Minted[])[]): void {
+    for (const [at, { table, prefix, first, last }] of ranges.entries()) {
+      for (let page = first; page <= last; page += 1)
+        this.#pages.set(table, prefix, String(page), { id: null, rows: [] });
+      for (const row of found[at] ?? [])
+        this.#pages.set(table, prefix, String(row.page), { id: row._id, rows: row.rows });
+    }
+  }
+
+  /** {@link Lookup}, {@link Chained} */
+  async #read(pages: Iterable<Page>): Promise<void> {
+    const ranges = this.#ranges(pages);
+    this.know(
+      ranges,
+      await Promise.all(ranges.map(async (range) => await Lineage.pages(this.db, range))),
     );
   }
 }

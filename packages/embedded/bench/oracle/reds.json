@@ -1647,14 +1647,7 @@
     "harness": "enterprise scale",
     "gate": "pages create pushed: documents its push reads and writes beside plain create",
     "owner": "push-reads (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
-    "cause": "at 80 and 800 notes a create's embedded:push reads 26-30 documents and writes 7-8 where plain create reads 3-4 and writes 3: the push re-reads each born row after its run (call.ts #enter, then #grants), re-verifies its own device's room signer against the space keyring every push (room.ts #device, 6 documents), re-reads the stamp in its transaction (Keyrings.open) and appends its writer's mints pages (docs/spec/fields/log.yaml, Snapshot; sync/push.yaml, Chained)"
-  },
-  {
-    "side": "scale",
-    "harness": "core created page",
-    "gate": "pushed: a press's push reads no keyring or entry, and its mints pages only by its shares' writes, in its transaction",
-    "owner": "stale-reads (T-01a29b7a-81fd-7070-83c1-f10d7685d297)",
-    "cause": "each pages:create push reads its audience's roots in its transaction (crossing.ts #rooting, Keyrings.rooted: 1 keyring), its writer's mints pages before appending its share (insertions.ts #read: 1 a table, beside the patch's own read), and, on a signer its admission does not hold, its device's room key (room.ts #device: 2 keyrings, 3 entries), where its push reads every one on its stale snapshot (docs/spec/fields/log.yaml, Snapshot; sync/push.yaml, Chained)"
+    "cause": "at 80 and 800 notes a create's embedded:push reads 26-30 documents and writes 7-8 where plain create reads 3-4 and writes 3: the push re-reads each born row after its run (call.ts #enter, then #grants) and re-reads the stamp in its transaction (Keyrings.open) (docs/spec/fields/log.yaml, Snapshot)"
   },
   {
     "side": "scale",

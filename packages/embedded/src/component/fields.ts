@@ -26,6 +26,7 @@ import { crossAnswerValidator, crossingValidator, forwardedValidator } from "../
 import { heldFields, writtenValidator } from "../schema/embedded";
 import { Stamp } from "./stamp";
 import { Keyrings } from "./keyring";
+import { Signers } from "./signers";
 import { hostedFields, hostedFieldValidator, hostingFieldValidator } from "./chunks";
 import { cursorValidator, tailsValidator } from "./sequenced/answers";
 import { Capabilities } from "./sequenced/capabilities";
@@ -747,6 +748,68 @@ export const compile = internalQuery({
 
 const rootedValidator = () =>
   v.union(v.literal("keyed"), v.literal("keyless"), v.literal("unrooted"));
+
+/** {@link Snapshot}; docs/spec/fields/sealed.yaml, Rooted; docs/spec/sync/push.yaml, Chained */
+export const snapshot = internalQuery({
+  get args() {
+    return {
+      audiences: v.array(v.object({ table: v.string(), row: v.string() })),
+      signers: v.array(
+        v.object({
+          room: v.string(),
+          anchor: v.number(),
+          log: v.string(),
+          account: v.number(),
+          device: v.number(),
+        }),
+      ),
+      mints: v.array(
+        v.object({ table: v.string(), prefix: v.string(), first: v.number(), last: v.number() }),
+      ),
+    };
+  },
+  get returns() {
+    return v.object({
+      roots: v.array(rootedValidator()),
+      signers: v.array(
+        v.union(
+          v.null(),
+          v.object({
+            key: v.bytes(),
+            era: v.object({ successions: v.number(), removals: v.number() }),
+          }),
+        ),
+      ),
+      mints: v.array(
+        v.array(
+          v.object({
+            _id: v.id("mints"),
+            page: v.number(),
+            rows: v.array(v.object({ counter: v.number(), rowId: v.string() })),
+          }),
+        ),
+      ),
+      at: v.int64(),
+    });
+  },
+  handler: async (ctx, { audiences, signers, mints }) => {
+    const keyrings = new Keyrings(ctx);
+    const roots: Infer<ReturnType<typeof rootedValidator>>[] = [];
+    for (const { table, row } of audiences) roots.push(await keyrings.rooted(table, row));
+    const found = new Signers(ctx.db);
+    const keys = [];
+    for (const named of signers) {
+      const signer = await found.find(named);
+      keys.push(signer === undefined ? null : { key: signer.key.slice().buffer, era: signer.era });
+    }
+    const pages = [];
+    for (const range of mints)
+      pages.push(
+        (await Lineage.pages(ctx.db, range)).map(({ _id, page, rows }) => ({ _id, page, rows })),
+      );
+    return { roots, signers: keys, mints: pages, at: ctx.meta.getSnapshotTs() };
+  },
+});
 
 const hostedValidator = () =>
   v.union(

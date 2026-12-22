@@ -6,31 +6,30 @@ import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { hostedError } from "../lib/error";
 import { Reader } from "../lib/reader";
-import { type Op, readEntry } from "../lib/sealed";
 import { Writer } from "../lib/writer";
 import { Rank as Held } from "../sequence/chunk/rank";
 import { Header } from "../sequence/room/header";
-import { type Author, type Era, Rank } from "../sequence/room/rank";
+import { type Era, Rank } from "../sequence/room/rank";
 import { Reference } from "../sequence/room/reference";
 import { decodeNamed, decodeScope, encodeScope, type Scope } from "../sequence/room/scope";
 import { Ancestry, type Move } from "./sequenced/ancestry";
 import { Replicas } from "./sequenced/replicas";
 import type { Signer } from "./sequenced/admissions";
 import { type Framed, Frames } from "./frames";
+import { type Found, type Named, Signers } from "./signers";
+import { internal } from "./_generated/api";
 import { REFERENCE, UnitRow } from "./unitrow";
 import type { Taken } from "./chunked/fold";
-import type { Doc, Id, MutationCtx } from "./server";
+import type { MutationCtx } from "./server";
 import { heldFields, type Unit, type Written } from "../schema/embedded";
 import type {
   Departed,
   Moved,
   Ranked,
   Room as RoomLaw,
-  Scope as ScopeLaw,
   Superseded as SupersededLaw,
 } from "../../../../docs/spec/sync/peers.yaml";
 import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
-import type { Staged, Succeeded } from "../../../../docs/spec/sync/keys.yaml";
 
 /** {@link Ranked}, {@link Departed} */
 export const roomFrameValidator = () =>
@@ -522,17 +521,17 @@ export class Room {
   /** {@link RoomLaw}, {@link Ranked} */
   async #key(
     room: string,
-    { author, anchor, log }: Header,
+    header: Header,
   ): Promise<{ key: CryptoKey; raw: Uint8Array; era: Era } | null> {
-    const name = `${room}\u0000${anchor}\u0000${Hex.encode(log)}\u0000${author.account}\u0000${author.device}`;
+    const named = Room.#named(room, header);
+    const name = Room.#name(named);
     const cached = this.#keys.get(name);
     if (cached !== undefined) return cached;
-    const named = { room, anchor, log: Hex.encode(log), ...author };
     const { known } = this.#signer;
     const held = known !== undefined && Room.#names(known, named) ? known : undefined;
     const found =
       held === undefined
-        ? await this.#device(room, author, anchor, named.log)
+        ? await this.#find(named)
         : { key: new Uint8Array(held.key), era: held.era };
     if (held === undefined && found !== undefined)
       this.#signer = {
@@ -558,6 +557,29 @@ export class Room {
     return signer;
   }
 
+  /** {@link RoomLaw}; docs/spec/fields/log.yaml, Snapshot */
+  async #find(named: Named): Promise<Found | undefined> {
+    const { ctx } = this;
+    const stale = await ctx.runQuery(
+      internal.fields.snapshot,
+      { audiences: [], signers: [named], mints: [] },
+      { useStaleSnapshot: true },
+    );
+    if (stale.at < ctx.meta.getSnapshotTs()) return await new Signers(ctx.db).find(named);
+    const [found] = stale.signers;
+    return found === undefined || found === null
+      ? undefined
+      : { key: new Uint8Array(found.key), era: found.era };
+  }
+
+  static #named(this: void, room: string, { author, anchor, log }: Header): Named {
+    return { room, anchor, log: Hex.encode(log), account: author.account, device: author.device };
+  }
+
+  static #name(this: void, { room, anchor, log, account, device }: Named): string {
+    return `${room}\u0000${anchor}\u0000${log}\u0000${account}\u0000${device}`;
+  }
+
   /** {@link Ranked} */
   static #names(
     this: void,
@@ -571,134 +593,5 @@ export class Room {
       signer.account === named.account &&
       signer.device === named.device
     );
-  }
-
-  /** {@link RoomLaw}; docs/spec/sync/keys.yaml, Slot */
-  async #device(
-    room: string,
-    author: Author,
-    anchor: number,
-    log: string,
-  ): Promise<{ key: Uint8Array; era: Era } | undefined> {
-    if (author.account < 1 || author.device < 1 || author.account > anchor) return undefined;
-    if (decodeNamed(room).kind === "account")
-      return await this.#accounted(room, author, anchor, log);
-    for await (const audience of this.ctx.db
-      .query("keyrings")
-      .withIndex("by_row", (q) => q.eq("row", room))) {
-      if (audience.user !== undefined || anchor > audience.length) continue;
-      const tip = await this.#entry(audience._id, anchor - 1);
-      if (
-        tip === undefined ||
-        Hex.encode(new Hasher(Domain.SEAL_ENTRY).fixed(tip).finish()) !== log
-      )
-        continue;
-      const admitted = Room.#op(await this.#entry(audience._id, author.account - 1));
-      const account =
-        (admitted?.op === "root" || admitted?.op === "add") && admitted.member.kind === "account"
-          ? admitted.member.key
-          : admitted?.op === "invited"
-            ? admitted.member
-            : undefined;
-      if (account === undefined) return undefined;
-      const head = await this.ctx.db
-        .query("keyrings")
-        .withIndex("by_root", (q) => q.eq("root", Hex.encode(account)))
-        .unique();
-      if (head?.user === undefined) return undefined;
-      const key = Room.#seated(await this.#entry(head._id, author.device - 1));
-      return key === undefined ? undefined : { key, era: await this.#era(audience, anchor) };
-    }
-    return undefined;
-  }
-
-  /** {@link ScopeLaw} */
-  async #accounted(
-    room: string,
-    author: Author,
-    anchor: number,
-    log: string,
-  ): Promise<{ key: Uint8Array; era: Era } | undefined> {
-    if (author.device !== 1) return undefined;
-    const head = await this.ctx.db
-      .query("keyrings")
-      .withIndex("by_root", (q) => q.eq("root", room))
-      .unique();
-    if (head?.user === undefined || anchor > head.length) return undefined;
-    const tip = await this.#entry(head._id, anchor - 1);
-    if (tip === undefined || Hex.encode(new Hasher(Domain.SEAL_ENTRY).fixed(tip).finish()) !== log)
-      return undefined;
-    const key = Room.#seated(await this.#entry(head._id, author.account - 1));
-    return key === undefined ? undefined : { key, era: await this.#era(head, anchor) };
-  }
-
-  /** {@link Ranked}, {@link Succeeded}, {@link Staged} */
-  async #era(audience: Doc<"keyrings">, anchor: number): Promise<Era> {
-    const stated =
-      audience.succeeds === undefined ? undefined : Room.#op(await this.#entry(audience._id, 1));
-    const successions = stated?.op === "succeeds" ? stated.successions : 0;
-    let removals = 0;
-    if (audience.user !== undefined) {
-      for await (const entry of this.ctx.db
-        .query("entries")
-        .withIndex("by_keyring_and_at", (q) => q.eq("keyring", audience._id).lt("at", anchor)))
-        if (Room.#op(new Uint8Array(entry.bytes))?.op === "remove") removals += 1;
-      return { successions, removals };
-    }
-    const runs = new Map<string, number | undefined>();
-    for await (const entry of this.ctx.db
-      .query("entries")
-      .withIndex("by_keyring_and_removed_and_at", (q) =>
-        q.eq("keyring", audience._id).eq("removed", true).lt("at", anchor),
-      )) {
-      const { staged } = entry;
-      if (staged !== undefined) {
-        if (!runs.has(staged))
-          runs.set(
-            staged,
-            (
-              await this.ctx.db
-                .query("entries")
-                .withIndex("by_keyring_and_key", (q) =>
-                  q.eq("keyring", audience._id).eq("key", staged),
-                )
-                .first()
-            )?.run,
-          );
-        if (runs.get(staged) !== entry.run) continue;
-      }
-      removals += 1;
-    }
-    return { successions, removals };
-  }
-
-  async #entry(keyring: Id<"keyrings">, at: number): Promise<Uint8Array | undefined> {
-    const row = await this.ctx.db
-      .query("entries")
-      .withIndex("by_keyring_and_at", (q) => q.eq("keyring", keyring).eq("at", at))
-      .unique();
-    return row === null ? undefined : new Uint8Array(row.bytes);
-  }
-
-  /** docs/spec/sync/keys.yaml, Slot */
-  static #seated(this: void, bytes: Uint8Array | undefined): Uint8Array | undefined {
-    const seated = Room.#op(bytes);
-    return (seated?.op === "root" || seated?.op === "add") && seated.member.kind === "device"
-      ? seated.member.key
-      : seated?.op === "reset"
-        ? seated.keep
-        : seated?.op === "approved"
-          ? seated.member
-          : undefined;
-  }
-
-  static #op(this: void, bytes: Uint8Array | undefined): Op | undefined {
-    if (bytes === undefined) return undefined;
-    try {
-      return readEntry(new Reader(bytes)).body.op;
-    } catch {
-      // {@link RoomLaw}
-      return undefined;
-    }
   }
 }

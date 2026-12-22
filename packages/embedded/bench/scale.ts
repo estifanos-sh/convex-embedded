@@ -198,6 +198,9 @@ const rows: Row[] = [];
 const windows: Window[] = [];
 /** Which window each row's counted work is read from, and how many operations it held. */
 const counting = new Map<Row, { window: string; units: number }>();
+/** Each size's tables its plain create inserted rows into, one `mints` page share a table of a
+ * create's record (docs/spec/fields/lineage.yaml, Filed). */
+const inserted = new Map<number, ReadonlySet<string>>();
 
 const timed = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
   const first = Date.now() / 1000;
@@ -318,7 +321,12 @@ export const create = mutation({
         q.eq("space", space).eq("parent", undefined).eq("trashedAt", undefined),
       )
       .first();
-    const id = await ctx.db.insert("pages", {
+    const tables = new Set();
+    const insert = async (table, value) => {
+      tables.add(table);
+      return await ctx.db.insert(table, value);
+    };
+    const id = await insert("pages", {
       space,
       order: between(null, first?.order ?? null),
       title,
@@ -326,9 +334,8 @@ export const create = mutation({
       updatedAt: Date.now(),
       editedBy: writer.user,
     });
-    await ctx.db.insert("meta", { space, page: id, tags: [] });
-    await ctx.db.insert("orders", { space, page: id, blocks: [] });
-    return id;
+    await insert("meta", { space, page: id, tags: [] });
+    return { id, tables: [...tables] };
   },
 });
 
@@ -905,23 +912,26 @@ const controls = async (size: number): Promise<void> => {
       : new Promise((resolve) => waiting.set(title, () => resolve()));
   const created: string[] = [];
   const sockets: number[] = [];
+  const tables = new Set<string>();
   await timed(`pages ${size} plain create`, async () => {
     for (let at = 0; at < SAMPLES; at++) {
       const title = `Plain ${size}-${at}`;
       const began = performance.now();
       const seen = shown(title);
-      created.push(
-        String(
-          await client.mutation(makeFunctionReference<"mutation">("plain:create"), {
-            space: plainSpace,
-            title,
-          }),
-        ),
+      const made = record(
+        await client.mutation(makeFunctionReference<"mutation">("plain:create"), {
+          space: plainSpace,
+          title,
+        }),
       );
+      created.push(text(made?.id) ?? "");
+      for (const table of Array.isArray(made?.tables) ? made.tables : [])
+        if (typeof table === "string") tables.add(table);
       await seen;
       sockets.push(performance.now() - began);
     }
   });
+  inserted.set(size, tables);
   report(
     {
       axis: "pages",
@@ -1223,14 +1233,15 @@ const grownRows = (events: readonly Record<string, unknown>[]): void => {
 
 /**
  * The documents a create's push reads and writes a run beside plain Convex's create, from `events`:
- * red past plain's, plus the record's own admission and receipt (docs/spec/fields/log.yaml,
- * Snapshot; Principle 7).
+ * red past plain's, plus the record's own admission and receipt and its `mints` page share of each
+ * table its create inserts into, which its patch reads once (docs/spec/fields/log.yaml, Snapshot;
+ * fields/lineage.yaml, Filed; Principle 7).
  */
 const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
-  const OWN = 2;
   for (const window of windows) {
     const size = /^pages (\d+) pushed$/.exec(window.name)?.[1];
     if (size === undefined) continue;
+    const own = 2 + (inserted.get(Number(size))?.size ?? 0);
     const side = (named: string, from: string) => {
       const found = windows.find((one) => one.name === from);
       let runs = 0;
@@ -1262,7 +1273,7 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
     const push = side("embedded:push", window.name);
     const plain = side("plain:create", `pages ${size} plain create`);
     const unread = [push, plain].some(({ runs, unmetered }) => runs < SAMPLES || unmetered > 0);
-    const over = push.reads > plain.reads + OWN || push.writes > plain.writes + OWN;
+    const over = push.reads > plain.reads + own || push.writes > plain.writes + own;
     report({
       axis: "pages",
       size: Number(size),
@@ -1281,7 +1292,7 @@ const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
           }
         : over
           ? {
-              red: `the push read ${push.reads} and wrote ${push.writes} where plain create read ${plain.reads} and wrote ${plain.writes}, and its record owns ${OWN} more`,
+              red: `the push read ${push.reads} and wrote ${push.writes} where plain create read ${plain.reads} and wrote ${plain.writes}, and its record owns ${own} more`,
             }
           : {}),
     });

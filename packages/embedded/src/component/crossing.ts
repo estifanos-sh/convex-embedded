@@ -4,6 +4,7 @@ import { decodeValue } from "../runtime/context/values";
 
 import { Domain } from "../lib/domain";
 import { hostedError } from "../lib/error";
+import { internal } from "./_generated/api";
 import { hashValue } from "../lib/hash";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { record as recordOf } from "../lib/record";
@@ -576,7 +577,7 @@ export class Cross {
         root: args.replicaRoot,
         retired: args.retired ?? [],
       });
-    await this.#rooting(args.audiences);
+    await this.#snapshot(record?.pushed);
     return await this.#finish(record === undefined ? undefined : await this.#record(record));
   }
 
@@ -764,18 +765,30 @@ export class Cross {
     return { kind: "ran", ran: Crossed.decode(steppedValidator(), answered) };
   }
 
-  /** {@link Rooted} */
-  async #rooting(rows: CrossingArgs["audiences"]): Promise<void> {
-    const keyrings = new Keyrings(this.ctx);
+  /** {@link Rooted}, {@link Snapshot} */
+  async #snapshot(pushed: Sent | undefined): Promise<void> {
+    const { ctx, args } = this;
+    const mints = pushed === undefined ? [] : this.#insertions.asked(pushed.inserts);
+    const audiences = args.audiences.map(({ table, row }) => ({ table, row }));
+    const read =
+      audiences.length === 0 && mints.length === 0
+        ? undefined
+        : await ctx.runQuery(
+            internal.fields.snapshot,
+            { audiences, signers: [], mints },
+            { useStaleSnapshot: true },
+          );
+    const stale = read !== undefined && read.at < ctx.meta.getSnapshotTs() ? undefined : read;
+    const keyrings = new Keyrings(ctx);
     const roots: Root[] = [];
-    for (const { table, row, read } of rows)
-      roots.push({
-        table,
-        row,
-        rooted: await keyrings.rooted(table, row),
-        ...(read === undefined ? {} : { read }),
-      });
+    for (const [at, { table, row, read: was }] of args.audiences.entries()) {
+      const rooted = stale === undefined ? await keyrings.rooted(table, row) : stale.roots[at];
+      if (rooted === undefined)
+        throw hostedError("EMBEDDED_INVARIANT", "a push's snapshot answered no root of a row");
+      roots.push({ table, row, rooted, ...(was === undefined ? {} : { read: was }) });
+    }
     this.#roots = roots;
+    if (stale !== undefined) this.#insertions.know(mints, stale.mints);
   }
 
   /** {@link Hold}, {@link RunsLaw}, {@link Budget} */

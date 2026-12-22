@@ -157,13 +157,9 @@ export class Lineage {
   ): Promise<(string | null)[]> {
     const found = new Cells<string>();
     await Promise.all(
-      Lineage.spans(rows, held).map(async ({ table, prefix, first, last }) => {
-        for (const page of await this.db
-          .query("mints")
-          .withIndex("by_table_and_prefix_and_page", (q) =>
-            q.eq("table", table).eq("prefix", prefix).gte("page", first).lte("page", last),
-          )
-          .collect())
+      Lineage.spans(rows, held).map(async (span) => {
+        const { table, prefix } = span;
+        for (const page of await Lineage.pages(this.db, span))
           for (const { counter, rowId } of page.rows)
             found.set(table, prefix, String(counter), rowId);
       }),
@@ -174,6 +170,20 @@ export class Lineage {
         ? null
         : (found.get(table, parts.prefix, String(parts.counter)) ?? null);
     });
+  }
+
+  /** {@link Lookup} */
+  static async pages(this: void, db: QueryCtx["db"], span: Span): Promise<Doc<"mints">[]> {
+    return await db
+      .query("mints")
+      .withIndex("by_table_and_prefix_and_page", (q) =>
+        q
+          .eq("table", span.table)
+          .eq("prefix", span.prefix)
+          .gte("page", span.first)
+          .lte("page", span.last),
+      )
+      .collect();
   }
 
   /** {@link Shared} */
