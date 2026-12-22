@@ -41,6 +41,7 @@ mod op {
     pub(super) const REWIND: u32 = 26;
     pub(super) const LOG: u32 = 27;
     pub(super) const SIGN_JWT: u32 = 35;
+    pub(super) const RETURNED: u32 = 42;
 }
 
 /// How a run ended, as the harness reports it.
@@ -407,7 +408,8 @@ impl Stub {
                     _ => Value::Null,
                 }
             }
-            op::IDENTITY | op::FILE_URL | op::FILE_METADATA => Value::Null,
+            // docs/spec/sync/pages.yaml, Unreturned
+            op::IDENTITY | op::FILE_URL | op::FILE_METADATA | op::RETURNED => Value::Null,
             op::FUNCTION_METADATA => object(vec![
                 ("name", text(&self.function)),
                 ("componentPath", text("")),
