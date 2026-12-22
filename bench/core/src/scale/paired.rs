@@ -230,6 +230,16 @@ struct Peer {
 }
 
 impl Peer {
+    /// The app's edge to `visible` as its host tells it, for its own provider and its tab's
+    /// (docs/spec/runtime/calls.yaml, Visible).
+    fn shown(&self, visible: bool) -> Vec<CoreInput<'static>> {
+        [Some(self.provider), self.tab.as_ref().map(|(tab, _)| *tab)]
+            .into_iter()
+            .flatten()
+            .map(|provider| CoreInput::Visibility { provider, visible })
+            .collect()
+    }
+
     /// The host's answer to its core's token read `op` for `provider`: the token its tab holds
     /// for that provider, else its own, renewed first to `renewed` where given, recorded as
     /// delivered (docs/spec/runtime/kernel.yaml, Gated, Admitted).
@@ -1233,14 +1243,16 @@ impl World {
         Ok(())
     }
 
-    /// Device `at`'s app leaves for the background: its host hands the core the edge's flush and
-    /// lets the store's lease go (docs/spec/storage/durability.md, Edges; owner.yaml, Suspended).
-    /// Whether the flush was answered once its commits synced (docs/spec/runtime/calls.yaml,
-    /// Store).
+    /// Device `at`'s app leaves for the background: its host hands the core each provider's hide
+    /// and the edge's flush and lets the store's lease go (docs/spec/runtime/calls.yaml, Visible;
+    /// docs/spec/storage/durability.md, Edges; owner.yaml, Suspended). Whether the flush was
+    /// answered once its commits synced (docs/spec/runtime/calls.yaml, Store).
     fn background(&mut self, at: usize) -> Result<bool, String> {
         let peer = self.peers.get_mut(at).ok_or("no such device")?;
         let call = peer.driven.next_call();
-        peer.driven.drive(vec![CoreInput::Flush { call }])?;
+        let mut inputs = peer.shown(false);
+        inputs.push(CoreInput::Flush { call });
+        peer.driven.drive(inputs)?;
         let flushed = matches!(peer.driven.settled(call), Some(CoreAnswer::Done));
         peer.driven.suspend()?;
         peer.app = App::Background;
@@ -1299,7 +1311,7 @@ impl World {
         }
         peer.app = App::Foreground;
         peer.driven.resume()?;
-        let mut inputs = Vec::new();
+        let mut inputs = peer.shown(true);
         if let Some(socket) = peer.socket.take() {
             inputs.push(CoreInput::Closed {
                 socket,

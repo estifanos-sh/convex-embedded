@@ -159,16 +159,23 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     return device
   }
 
-  /// docs/spec/storage/owner.yaml, Suspended; docs/spec/runtime/swift.yaml, Leased; docs/spec/search/vector.yaml, Pressure
+  /// docs/spec/storage/owner.yaml, Suspended; docs/spec/runtime/swift.yaml, Leased; docs/spec/search/vector.yaml, Pressure;
+  /// docs/spec/runtime/calls.yaml, Visible
   private func observe() {
     let center = NotificationCenter.default
     let background: @Sendable (Notification) -> Void = { [weak self] _ in
       guard let self else { return }
-      self.run { self.leave() }
+      self.run {
+        self.show(false)
+        self.leave()
+      }
     }
     let foreground: @Sendable (Notification) -> Void = { [weak self] _ in
       guard let self else { return }
-      self.run { self.resume() }
+      self.run {
+        self.resume()
+        self.show(true)
+      }
     }
     let pressed: @Sendable (Notification) -> Void = { [weak self] _ in
       guard let self else { return }
@@ -231,6 +238,12 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
       if case .open(_, .suspended) = self.state { return fenced() }
       self.open({ .flush(call: $0) }, answered: { _ in fenced() })
     }
+  }
+
+  /// docs/spec/runtime/calls.yaml, Visible
+  private func show(_ visible: Bool) {
+    guard let provider else { return }
+    give(.visibility(provider: provider, visible: visible))
   }
 
   /// docs/spec/runtime/swift.yaml, Leased

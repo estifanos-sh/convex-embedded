@@ -339,7 +339,12 @@ impl Core {
                 self.settle(CallId::Made(call), CoreAnswer::Done);
             }
             CoreInput::Retire { provider } => self.leave(provider),
-            CoreInput::Visibility { provider, visible } => self.show(provider, visible),
+            CoreInput::Visibility { provider, visible } => {
+                self.show(provider, visible);
+                if !visible {
+                    self.hidden();
+                }
+            }
             CoreInput::Pressed => self.pressed(),
             input @ CoreInput::Token { .. } => self.token(input),
             CoreInput::Call { call, request } => self.called(call, request),

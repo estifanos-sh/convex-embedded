@@ -165,8 +165,6 @@ impl Life {
     }
 }
 
-// docs/spec/storage/segments.md, Admission, Sorted
-pub const BACKLOG: u64 = 4 * 1024 * 1024;
 const CACHE: usize = 8 * 1024 * 1024;
 
 const STORE: &str = "store";
@@ -577,7 +575,6 @@ impl Driver {
 
     fn options() -> lsm::Options {
         lsm::Options {
-            backlog: BACKLOG,
             cache: CACHE,
             reserved: 2,
             filtered: crate::keyspace::documents::filtered,
@@ -630,6 +627,12 @@ impl Driver {
         let [keys, versions] = self.engine.census()?;
         let [live, frozen] = self.engine.logs()?;
         Ok([keys, versions, live + frozen])
+    }
+
+    /// docs/spec/storage/maintenance.md, Called
+    #[cfg(feature = "counters")]
+    pub(crate) fn logs(&self) -> Result<[u64; 2], StorageError> {
+        self.engine.logs().map_err(|error| self.failed(error))
     }
 
     pub(crate) fn uncache(&self) {
@@ -689,24 +692,27 @@ impl Driver {
         self.due.swap(0, Ordering::AcqRel)
     }
 
-    /// docs/spec/storage/maintenance.md, Called
-    pub(crate) fn calling(&self) -> bool {
-        self.outbox.lock().calling()
-    }
-
     /// docs/spec/storage/maintenance.md, Called, Unit
-    pub(crate) fn called(&self, wake: lsm::Wake) -> Result<bool, StorageError> {
+    pub(crate) fn called(&self) -> Result<bool, StorageError> {
         let folds = self
             .engine
             .maintenance()
-            .called(wake)
+            .called()
             .map_err(|error| self.failed(error))?;
         Ok(folds || self.outbox.lock().compacts())
     }
 
+    /// docs/spec/storage/maintenance.md, Called
+    pub(crate) fn hidden(&self) -> Result<(), StorageError> {
+        self.engine
+            .maintenance()
+            .hidden()
+            .map_err(|error| self.failed(error))
+    }
+
     /// docs/spec/storage/maintenance.md, Called, Unit
     #[cfg(feature = "counters")]
-    pub(crate) fn unpaid(&self, wake: lsm::Wake) -> Result<bool, StorageError> {
+    pub(crate) fn unpaid(&self) -> Result<bool, StorageError> {
         let extent = self
             .engine
             .maintenance()
@@ -715,7 +721,7 @@ impl Driver {
             .extent;
         Ok(extent > 0
             || self.owed() > 0
-            || self.called(wake)?
+            || self.called()?
             || matches!(self.outbox.lock().fencing, Handoff::Asked))
     }
 

@@ -4646,11 +4646,6 @@ impl Outbox {
         Ok(first)
     }
 
-    /// docs/spec/storage/maintenance.md, Called
-    pub(crate) const fn calling(&self) -> bool {
-        self.index.calls > 0
-    }
-
     /// docs/spec/storage/outbox.md, Synced
     fn due_fence(&mut self) {
         if matches!(self.fencing, Handoff::Idle) && self.unkept() && self.compacting() {

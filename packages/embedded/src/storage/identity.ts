@@ -16,6 +16,7 @@ export class CoreIdentity {
     const answer = await this.loop.ask({ kind: "arrive", hosted });
     if (answer.kind !== "provider")
       throw new EmbeddedInvariantError("the core numbered no provider for a client");
+    this.host.provide(answer.provider, undefined);
     return answer.provider;
   }
 

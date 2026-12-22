@@ -1,9 +1,11 @@
 //! `idle` (docs/spec/storage/maintenance.md, Called, Unit): a store seeded with `n` and `10n`
 //! rows, then sessions that each open it, write 700 rows in mutations of ten paying the
 //! maintenance each commit owes but the last's, which the kernel's idle loop pays as it runs until
-//! it answers idle, and end unclosed, as an app killed while idle; and a store opened that makes
-//! one write and idles. Each idle loop ends with no maintenance a wake would pay, each reopen after
-//! a session replays no log, and the bytes
+//! it answers idle, then hide (the host's edge, docs/spec/storage/durability.md, Edges) and end
+//! unclosed, as an app killed once hidden; a store opened that makes one write and idles; and a
+//! store that writes past its backlog and is killed with no hide. Each idle loop ends with no
+//! maintenance a wake would pay, each reopen after a hidden session replays no log, the store
+//! never hidden replays at most one backlog, and the bytes
 //! an idle period writes (the fold, its merges and the outbox compaction its retired batches made
 //! due) stay within twice at `10n` what they are at `n`. The reopen's wall time (the best of five)
 //! and the idle period's are reported, never judged (`spike-method`).
@@ -86,7 +88,38 @@ fn owed(dir: &Path) -> Result<bool, StorageError> {
     let store = opened(&fresh(dir, "scale-idle-owed"))?;
     write(&store, 0, BATCH, BATCH)?;
     while store.maintenance().idle()? {}
-    store.maintenance().unpaid(false)
+    store.maintenance().unpaid()
+}
+
+/// docs/spec/storage/maintenance.md, Called: a store that writes `rows` with no hide, idles and is
+/// killed once its maintenance is paid; the log bytes its reopen replays.
+fn unhidden(dir: &Path, rows: usize) -> Result<u64, StorageError> {
+    let path = fresh(dir, &format!("scale-idle-unhidden-{rows}"));
+    let store = opened(&path)?;
+    write(&store, 0, rows, BATCH)?;
+    while store.maintenance().idle()? {}
+    drop(store);
+    let store = opened(&path)?;
+    Ok(store.maintenance().census()?[2])
+}
+
+/// docs/spec/storage/maintenance.md, Called: a store hidden with writes in its live log writes on
+/// until its backlog freezes that log, pays its maintenance, then makes one small write and idles
+/// with no hide since: the folds of the live log that idle period makes.
+fn stale(dir: &Path) -> Result<u64, StorageError> {
+    let store = opened(&fresh(dir, "scale-idle-stale"))?;
+    write(&store, 0, BATCH, BATCH)?;
+    store.maintenance().hidden()?;
+    let mut at = BATCH;
+    while store.maintenance().logs()?[1] == 0 {
+        write(&store, at, BATCH, BATCH)?;
+        at += BATCH;
+    }
+    while store.maintenance().idle()? {}
+    let before = store.maintenance().counters().idled;
+    write(&store, at, BATCH, BATCH)?;
+    while store.maintenance().idle()? {}
+    Ok(store.maintenance().counters().idled - before)
 }
 
 fn written() -> u64 {
@@ -112,8 +145,11 @@ fn sessions(dir: &Path, n: usize) -> Result<Sessions, StorageError> {
         let before = written();
         let began = Instant::now();
         while store.maintenance().idle()? {}
+        store.replica().edge()?;
+        store.maintenance().hidden()?;
+        while store.maintenance().idle()? {}
         spent.idle += began.elapsed().as_secs_f64();
-        spent.unpaid += u64::from(store.maintenance().unpaid(false)?);
+        spent.unpaid += u64::from(store.maintenance().unpaid()?);
         spent.written += written() - before;
         drop(store);
         let mut best = f64::MAX;
@@ -133,6 +169,8 @@ fn sessions(dir: &Path, n: usize) -> Result<Sessions, StorageError> {
 
 pub fn run(dir: &Path) -> Result<(), StorageError> {
     let owing = u64::from(owed(dir)?);
+    let stale = stale(dir)?;
+    let (few, many) = (unhidden(dir, WRITES)?, unhidden(dir, 200 * WRITES)?);
     let (small, large) = (sessions(dir, N)?, sessions(dir, 10 * N)?);
     let sessions = u64::from(SESSIONS);
     for (n, spent) in [(N, &small), (10 * N, &large)] {
@@ -145,7 +183,7 @@ pub fn run(dir: &Path) -> Result<(), StorageError> {
     }
     let mut pass = bench_trace::none(
         "Called",
-        "idle, log bytes a reopen after an idle period replays",
+        "idle, log bytes a reopen after a hidden idle period replays",
         "bytes",
         N as u64,
         small.replayed,
@@ -167,6 +205,26 @@ pub fn run(dir: &Path) -> Result<(), StorageError> {
         owing,
         owing,
     );
+    pass &= bench_trace::none(
+        "Called",
+        "idle, folds of the live log an idle period makes with no hide since a hide the backlog's freeze answered",
+        "folds",
+        1,
+        stale,
+        stale,
+    );
+    let bound = lsm::Options::default().backlog;
+    let pass_unhidden = few > 0 && many > 0 && few <= bound && many <= bound;
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "item": "Called",
+            "gate": "idle, log bytes a reopen replays after writes killed with no hide, maintenance paid: some, never past one backlog",
+            "unit": "bytes", "n": WRITES, "m": 200 * WRITES, "at": few, "atM": many,
+            "bound": format!("0 < x <= {bound}"), "pass": pass_unhidden,
+        })
+    );
+    pass &= pass_unhidden;
     pass &= bench_trace::flat(
         "Called",
         "idle, bytes an idle period writes",

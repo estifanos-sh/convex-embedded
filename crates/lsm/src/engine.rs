@@ -46,7 +46,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            backlog: 8 * 1024 * 1024,
+            backlog: 4 * 1024 * 1024,
             cache: 32 * 1024 * 1024,
             files: 12,
             reserved: 0,
@@ -320,9 +320,25 @@ pub(crate) struct State {
     next: u64,
     /// docs/spec/storage/lsm.yaml, Versioned
     commits: u64,
+    /// docs/spec/storage/maintenance.md, Called
+    pub(crate) hide: Hide,
+}
+
+/// docs/spec/storage/maintenance.md, Called
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hide {
+    Unasked,
+    Asked,
 }
 
 impl State {
+    /// docs/spec/storage/maintenance.md, Called
+    pub(crate) fn hidden(&mut self) {
+        if !self.live.is_empty() {
+            self.hide = Hide::Asked;
+        }
+    }
+
     /// docs/spec/storage/segments.md, Sorted
     fn settle(&mut self, before: usize, filtered: fn(&[u8]) -> bool) -> Result<(), Error> {
         let frozen = self.frozen.as_ref().map(|frozen| &frozen.mem);
@@ -446,6 +462,7 @@ impl Engine {
             wasted: 0,
             next,
             commits: 0,
+            hide: Hide::Unasked,
         };
         let current = Mutex::new(Arc::new(Self::captured(&state, options.filtered)));
         Ok(Self {

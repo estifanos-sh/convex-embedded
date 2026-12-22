@@ -30,6 +30,11 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.Handler
+import android.os.Looper
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import android.util.Log
 import sh.estifanos.convex.embedded.EmbeddedStore
 import sh.estifanos.convex.embedded.Optimism
@@ -115,6 +120,8 @@ internal class Device private constructor(
   /// docs/spec/mutations/optimistic.yaml, Native; docs/spec/runtime/kotlin.yaml, Optimistic
   private val laid = HashMap<Long, Optimism.Update>()
   private var edges: Pair<Context, ComponentCallbacks2>? = null
+  /// docs/spec/runtime/calls.yaml, Visible
+  private var shown: DefaultLifecycleObserver? = null
   private val watches = HashMap<Long, Follower>()
   /// docs/spec/fields/base.yaml, Device; docs/spec/runtime/calls.yaml, Landed
   private var stamp: Long? = null
@@ -464,6 +471,19 @@ internal class Device private constructor(
     }
     context.registerComponentCallbacks(callbacks)
     edges = context to callbacks
+    val shown = object : DefaultLifecycleObserver {
+      override fun onStart(owner: LifecycleOwner) = show(true)
+
+      override fun onStop(owner: LifecycleOwner) = show(false)
+    }
+    this.shown = shown
+    Handler(Looper.getMainLooper()).post { ProcessLifecycleOwner.get().lifecycle.addObserver(shown) }
+  }
+
+  /// docs/spec/runtime/calls.yaml, Visible
+  private fun show(visible: Boolean) {
+    val provider = identity.current ?: return
+    scope.launch { give(CoreInput.Visibility(provider, visible)) }
   }
 
   /// docs/spec/storage/close.md, Flush, Inputs
@@ -540,6 +560,8 @@ internal class Device private constructor(
     taken.clear()
     edges?.let { (context, callbacks) -> context.unregisterComponentCallbacks(callbacks) }
     edges = null
+    shown?.let { shown -> Handler(Looper.getMainLooper()).post { ProcessLifecycleOwner.get().lifecycle.removeObserver(shown) } }
+    shown = null
     platform?.close()
     scope.launch {
       val outcome = runCatching { if (handle != null) Native.closed(handle) else Unit }

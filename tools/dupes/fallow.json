@@ -17,7 +17,7 @@
     "demos/notes/convex/lib/rows.ts:89-100|demos/notes/convex/schema.ts:188-199",
     "demos/notes/native/src/body.ts:127-134|demos/notes/tui/src/lib/block.ts:76-83",
     "packages/embedded/src/runtime/globals/globals.ts:41-49|packages/embedded/src/runtime/globals/globals.ts:50-58",
-    "packages/embedded/src/native/handle.ts:141-146|packages/embedded/src/worker/leader.ts:491-496|packages/embedded/src/worker/runtime.ts:123-128",
+    "packages/embedded/src/native/handle.ts:144-149|packages/embedded/src/worker/leader.ts:491-496|packages/embedded/src/worker/runtime.ts:123-128",
     "demos/notes/convex/telemetry.ts:157-165|demos/notes/convex/telemetry.ts:297-305",
     "demos/notes/convex/pages.ts:596-600|demos/notes/convex/pages.ts:607-613",
     "demos/notes/convex/blocks.ts:334-344|demos/notes/convex/blocks.ts:388-398",

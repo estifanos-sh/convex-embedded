@@ -202,7 +202,9 @@ Woken:
     backlog. A commit's wake while a step it handed out has not run asks nothing, so a host that
     queues each step at its tail runs every job queued before it first; an idle wake may take a
     step even when one handed out earlier never ran, and only while work is under way or called
-    for (storage/maintenance.md, Called), a draining store's idle wake never folding the live log.
+    for (storage/maintenance.md, Called); idleness alone never asks a fold of the live log.
+    A hide of a live log holding writes asks it, and the next idle wake pays it unless a freeze
+    took that log first.
   from:
     [
       storage/maintenance.Machine,
@@ -448,8 +450,11 @@ Planned:
 
 Bounded:
   rule: >-
-    A store runs by `Options`: an 8 MiB backlog of log, past which a commit freezes the log for a
-    fold; a 32 MiB block cache; and a file bound of at least twelve segments and merge outputs,
+    A store runs by `Options`: a 4 MiB backlog of log, past which a commit freezes the log for a
+    fold, which bounds what a kill with no hide replays once its maintenance is paid
+    (storage/maintenance.md, Called) and keeps
+    the about three backlogs of log the memtables hold within a phone's budget (storage/segments.md,
+    Sorted); a 32 MiB block cache; and a file bound of at least twelve segments and merge outputs,
     raised to three per level of the store (its levels, those folds during its largest merge add,
     and the merges' outputs), so a fold never waits on a merge that grows with the store, and kept
     within the files the pool holds beside the manifest, a fold's segment and the files its owner
@@ -460,6 +465,8 @@ Bounded:
     [
       storage/segments.Bound,
       storage/segments.Pool,
+      storage/segments.Sorted,
+      storage/maintenance.Called,
       storage/maintenance.Backpressure,
       storage/maintenance.Bounded,
     ]

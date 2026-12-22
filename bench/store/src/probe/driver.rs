@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use storage::StorageError;
-use storage::driver::{BACKLOG, Driver, Life, engine};
+use storage::driver::{Driver, Life, engine};
 use storage::outbox::{Frame, Outbox};
 
 pub fn fenced(ordered: bool) -> Result<(u64, u64), StorageError> {
@@ -58,7 +58,7 @@ pub fn drained(n: usize) -> Result<(u64, u64), StorageError> {
     let fence = driver
         .fence_hand()
         .ok_or_else(|| StorageError::Invariant("the probe's fence was not handed".to_owned()))?;
-    let size = usize::try_from(2 * BACKLOG).unwrap_or(usize::MAX) / n;
+    let size = usize::try_from(2 * lsm::Options::default().backlog).unwrap_or(usize::MAX) / n;
     let before = orders();
     for key in 1..=n {
         commit(key, size)?;
@@ -116,7 +116,7 @@ pub fn exposed() -> Result<(bool, bool), StorageError> {
 /// docs/spec/storage/maintenance.md, Fenced; docs/spec/storage/segments.md, Clear
 pub fn cleared(n: usize) -> Result<(u64, u64), StorageError> {
     let driver = Driver::open(":memory:cleared", &lsm::bench_key())?;
-    let size = usize::try_from(BACKLOG).unwrap_or(usize::MAX) / n;
+    let size = usize::try_from(lsm::Options::default().backlog).unwrap_or(usize::MAX) / n;
     let commit = |key: usize, value: Option<usize>| -> Result<(), StorageError> {
         driver.begin_setup()?;
         if let Some(txn) = driver.open.lock().txn() {

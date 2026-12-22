@@ -262,6 +262,11 @@ export class Host {
   }
 
   /** {@link Providers} */
+  get providers(): Iterable<number> {
+    return this.sources.keys();
+  }
+
+  /** {@link Providers} */
   provide(provider: number, source: AuthSource | undefined): void {
     this.sources.set(provider, source);
   }

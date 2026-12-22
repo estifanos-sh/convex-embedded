@@ -19,6 +19,11 @@ impl MaintenanceStep {
 }
 
 impl Maintenance<'_> {
+    /// docs/spec/storage/maintenance.md, Called
+    pub fn hidden(&self) -> Result<(), StorageError> {
+        self.store.read(|txn| txn.driver.hidden())
+    }
+
     #[cfg(feature = "counters")]
     pub fn tally(&self) -> Result<Vec<(String, u64, u64, u64)>, StorageError> {
         let entries = self
@@ -163,6 +168,12 @@ impl Maintenance<'_> {
             .map_err(|error| self.store.driver.failed(error))
     }
 
+    /// docs/spec/storage/maintenance.md, Called
+    #[cfg(feature = "counters")]
+    pub fn logs(&self) -> Result<[u64; 2], StorageError> {
+        self.store.driver.logs()
+    }
+
     pub fn counters(&self) -> lsm::Counters {
         self.store.driver.counters()
     }
@@ -184,46 +195,25 @@ impl Maintenance<'_> {
 
     /// docs/spec/storage/maintenance.md, Unit, Called
     pub fn idle(&self) -> Result<bool, StorageError> {
-        self.woken(lsm::Wake::Idle)
-    }
-
-    /// docs/spec/storage/maintenance.md, Called
-    #[must_use]
-    pub fn calling(&self) -> bool {
-        self.store.driver.calling()
-    }
-
-    /// docs/spec/storage/maintenance.md, Called
-    pub fn drain(&self) -> Result<bool, StorageError> {
-        self.woken(lsm::Wake::Drain)
-    }
-
-    /// docs/spec/storage/maintenance.md, Called, Unit
-    fn woken(&self, wake: lsm::Wake) -> Result<bool, StorageError> {
         let driver = &self.store.driver;
         let frames = match driver.due() {
-            0 => driver.wake(wake)?.unwrap_or(0),
+            0 => driver.wake(lsm::Wake::Idle)?.unwrap_or(0),
             due => due,
         };
         if frames == 0 {
             return driver.share();
         }
         let owes = self.step(frames)?.owes();
-        Ok(owes || driver.called(wake)?)
+        Ok(owes || driver.called()?)
     }
 
-    /// docs/spec/storage/maintenance.md, Called, Unit
+    /// docs/spec/storage/maintenance.md, Unit, Called
     #[cfg(feature = "counters")]
-    pub fn unpaid(&self, connected: bool) -> Result<bool, StorageError> {
+    pub fn unpaid(&self) -> Result<bool, StorageError> {
         if self.fenced() {
             return Ok(false);
         }
-        let wake = if connected && self.calling() {
-            lsm::Wake::Drain
-        } else {
-            lsm::Wake::Idle
-        };
-        self.store.driver.unpaid(wake)
+        self.store.driver.unpaid()
     }
 
     /// docs/spec/storage/maintenance.md, Fenced

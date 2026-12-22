@@ -599,6 +599,16 @@ impl Core {
         })
     }
 
+    /// docs/spec/storage/maintenance.md, Called; docs/spec/runtime/calls.yaml, Visible
+    pub(super) fn hidden(&mut self) {
+        if let Err(error) = self.stored(&mut |store| store.maintenance().hidden()) {
+            self.outbox.effect(&binding::CoreEffect::Trace {
+                span: "store.hidden".to_owned(),
+                failure: Failure::from(error),
+            });
+        }
+    }
+
     /// docs/spec/runtime/kernel.yaml, Owned
     pub(super) fn stored<T>(
         &mut self,
@@ -629,7 +639,7 @@ impl Core {
                     if core.install.setup().is_some() {
                         core.migrate(stepped, now)
                     } else {
-                        let step = Self::maintain(stepped, core.client.connected())?;
+                        let step = Self::maintain(stepped)?;
                         if core.pages.maintained(step == Step::Busy) {
                             core.release_pages();
                         }

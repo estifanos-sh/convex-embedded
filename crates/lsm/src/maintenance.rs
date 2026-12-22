@@ -1,5 +1,5 @@
 use crate::Error;
-use crate::engine::{Engine, STEP, State, Step};
+use crate::engine::{Engine, Hide, STEP, State, Step};
 
 /// docs/spec/storage/lsm.yaml, Woken
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,8 +64,6 @@ pub enum Wake {
     Commit,
     /// docs/spec/storage/lsm.yaml, Woken
     Idle,
-    /// docs/spec/storage/maintenance.md, Called
-    Drain,
 }
 
 /// docs/spec/storage/lsm.yaml, Woken
@@ -114,9 +112,16 @@ impl<'e> Maintenance<'e> {
         }
     }
 
+    /// docs/spec/storage/maintenance.md, Called
+    pub fn hidden(&self) -> Result<(), Error> {
+        self.engine.state()?.hidden();
+        Ok(())
+    }
+
     /// docs/spec/storage/maintenance.md, Called, Unit
-    pub fn called(&self, wake: Wake) -> Result<bool, Error> {
-        Ok(wake == Wake::Idle && Engine::idles(&*self.engine.state()?))
+    pub fn called(&self) -> Result<bool, Error> {
+        let state = self.engine.state()?;
+        Ok(state.hide == Hide::Asked && Engine::idles(&state))
     }
 
     /// docs/spec/storage/lsm.yaml, Woken
@@ -128,15 +133,18 @@ impl<'e> Maintenance<'e> {
             _ if load.phase == Phase::Closed => false,
             _ if closing => true,
             Wake::Commit => load.pressure > Pressure::None,
-            Wake::Idle => load.extent > 0 || self.engine.idled(&mut state)?,
-            Wake::Drain => load.extent > 0,
+            Wake::Idle => {
+                load.extent > 0
+                    || std::mem::replace(&mut state.hide, Hide::Unasked) == Hide::Asked
+                        && self.engine.idled(&mut state)?
+            }
         };
         if !due || (state.asked.handed() && wake == Wake::Commit) {
             return Ok(Next::None);
         }
         state.asked = state.asked.hand();
         let budget = match wake {
-            Wake::Idle | Wake::Drain => STEP,
+            Wake::Idle => STEP,
             Wake::Commit => usize::try_from(load.debt)
                 .unwrap_or(usize::MAX)
                 .clamp(1, STEP),

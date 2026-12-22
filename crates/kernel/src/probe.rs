@@ -121,7 +121,7 @@ impl Core {
     /// docs/spec/storage/maintenance.md, Called, Unit
     #[cfg(feature = "counters")]
     pub fn store_unpaid(&self) -> Result<bool, storage::StorageError> {
-        self.store.maintenance().unpaid(self.client.connected())
+        self.store.maintenance().unpaid()
     }
 
     /// docs/spec/runtime/kernel.yaml, Gauged

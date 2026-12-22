@@ -10,7 +10,7 @@ use std::sync::{Arc, PoisonError};
 
 #[cfg(feature = "counters")]
 use super::STEP;
-use super::{Clear, Engine, Fold, Frozen, Options, Progress, State, Target, Work};
+use super::{Clear, Engine, Fold, Frozen, Hide, Options, Progress, State, Target, Work};
 
 impl Engine {
     /// docs/spec/storage/lsm.yaml, Journaled; docs/spec/storage/durability.md, Fence
@@ -52,6 +52,7 @@ impl Engine {
         let retired = std::mem::replace(&mut state.manifest, next);
         log.retire(&state.manifest);
         state.live = Mem::default();
+        state.hide = Hide::Unasked;
         Ok(state.frozen.replace(Frozen {
             left: mem.work(),
             log: Some(std::mem::replace(&mut state.log, log)),

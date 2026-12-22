@@ -417,9 +417,11 @@ Relay:
 
 Visible:
   rule: >-
-    `visibility`: The page of `provider` was shown or hidden (`visibilitychange`): a visible page's
-    provider holds the replication session before any hidden one's (sync/auth/claims.yaml, Shown). A
-    client no host tells of is visible.
+    `visibility`: The client of `provider` was shown or hidden, as its host's edge tells: a browser
+    page's `visibilitychange`, iOS's background and foreground, Android's process `ON_STOP` and
+    `ON_START`, React Native's `AppState` `background` and `active`. A visible client's provider holds
+    the replication session before any hidden one's (sync/auth/claims.yaml, Shown). A client no host
+    tells of is visible.
   from: [sync/auth/claims.Shown]
 
 Answer:

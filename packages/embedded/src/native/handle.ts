@@ -32,8 +32,11 @@ export class StoreHandle implements Transport {
   ) {
     this.client = new Performer(this, host, new Peer(undefined, undefined, this));
     this.background = AppState.addEventListener("change", (state) => {
-      if (state !== "background") return;
-      this.client.ask({ kind: "flush" }).catch(() => undefined);
+      if (state !== "background" && state !== "active") return;
+      const visible = state === "active";
+      for (const provider of host.providers)
+        this.client.give({ kind: "visibility", provider, visible });
+      if (!visible) this.client.ask({ kind: "flush" }).catch(() => undefined);
     });
   }
 

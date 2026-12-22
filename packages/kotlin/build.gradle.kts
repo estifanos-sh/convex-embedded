@@ -57,6 +57,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("com.squareup.okhttp3:okhttp:5.5.0")
     implementation("com.google.android.gms:play-services-auth-blockstore:16.4.0")
+    implementation("androidx.lifecycle:lifecycle-process:2.11.1")
     testImplementation("junit:junit:4.13.2")
 }
 
