@@ -165,7 +165,15 @@ impl Readback {
         let mut renamed = false;
         for place in &reached {
             let (table, id) = named(entry, *place);
-            let local = mapped(store, table, id)?;
+            let local = mapped(store, table, id)?.map(|local| {
+                match self.locals.get(*place as usize).and_then(Option::as_ref) {
+                    Some(held) if held.id == local.id => Local {
+                        id: Arc::clone(&held.id),
+                        deleted: local.deleted,
+                    },
+                    _ => local,
+                }
+            });
             let held = self
                 .locals
                 .get_mut(*place as usize)
@@ -182,9 +190,12 @@ impl Readback {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readback
-    pub(super) fn heard(&mut self) -> Option<Vec<Arc<str>>> {
+    pub(super) fn heard(&mut self, records: &Records) -> Option<Vec<Arc<str>>> {
         if !std::mem::take(&mut self.fresh) {
             return None;
+        }
+        for local in self.locals.iter_mut().flatten() {
+            records.intern(&mut local.id);
         }
         let mut ids: Vec<Arc<str>> = Vec::with_capacity(self.hosted.len());
         for local in self

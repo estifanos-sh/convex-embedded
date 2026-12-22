@@ -275,7 +275,7 @@ impl View {
             heard.results(watch, &mut self.heard, &[]);
             return;
         };
-        if let Some(ids) = reading.heard() {
+        if let Some(ids) = reading.heard(heard) {
             heard.results(watch, &mut self.heard, &ids);
         }
     }

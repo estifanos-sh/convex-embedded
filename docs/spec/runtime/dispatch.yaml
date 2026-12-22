@@ -345,8 +345,10 @@ Readers:
     collaborative fields alone moves no key, so only the readers of those fields see it. A row a
     watch holds is filed under one record from its first hold until nothing names it: the readers
     filed under it, the watches that hear it (queries/watches.yaml, Unreturned) and the edits a run
-    asked of the store. A rerun files and unfiles only what differs from its last read set, and a
-    copy's shown rows stay filed until the next copy.
+    asked of the store. A run's read set and a copy's readback name a held row by the record's own
+    id, and a read set's scan names its equality value by the record's own key. A rerun files and
+    unfiles only what differs from its last read set, and a copy's shown rows stay filed until the
+    next copy.
   from: [Tracked, Ends, queries/watches.Unreturned, principles.Cost]
 
 Reach:

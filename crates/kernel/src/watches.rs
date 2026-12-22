@@ -436,11 +436,11 @@ impl Watches {
             reads.join(copied);
         }
         entry.kept = kept.filter(|_| matches!(shown, hosted::Shown::Unloaded));
-        self.readers.records.share(&mut reads);
         if entry.reads != reads {
             #[cfg(feature = "counters")]
             let _refile = storage::Phase::enter("watch refile");
             self.readers.refile(watch, &entry.reads, &reads, copy);
+            self.readers.records.share(&mut reads);
             if !copy {
                 reads.shown = std::mem::take(&mut entry.reads.shown);
             }

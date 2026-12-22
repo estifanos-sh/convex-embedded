@@ -1,90 +1,21 @@
 //! docs/spec/runtime/dispatch.yaml, Readers
 
 use std::borrow::Borrow;
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use hashbrown::{Equivalent, HashMap};
 use rustc_hash::FxBuildHasher;
-use storage::ColValue;
 
 use super::heard::Filed;
 use super::readers::{Point, Reader, Scan};
 use crate::few::Few;
-use crate::handlers::tracker::ReadSet;
+use crate::handlers::tracker::{Key, Probe, ReadSet};
 
 pub(super) type Filers = Few<Reader>;
-
-/// docs/spec/runtime/dispatch.yaml, Readers
-#[derive(Clone, PartialEq, Eq)]
-enum Key {
-    Text(Arc<str>),
-    Value(Arc<[u8]>),
-}
-
-impl Key {
-    fn probe(&self) -> Probe<'_> {
-        match self {
-            Self::Text(text) => Probe::Text(text),
-            Self::Value(bytes) => Probe::Value(bytes),
-        }
-    }
-}
-
-impl Hash for Key {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.probe().hash(state);
-    }
-}
-
-/// docs/spec/runtime/dispatch.yaml, Readers
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Probe<'a> {
-    Text(&'a str),
-    Value(&'a [u8]),
-}
-
-impl Probe<'_> {
-    fn key(self) -> Key {
-        match self {
-            Self::Text(text) => Key::Text(Arc::from(text)),
-            Self::Value(bytes) => Key::Value(Arc::from(bytes)),
-        }
-    }
-}
 
 impl Equivalent<Key> for Probe<'_> {
     fn equivalent(&self, key: &Key) -> bool {
         *self == key.probe()
-    }
-}
-
-/// docs/spec/runtime/dispatch.yaml, Readers
-pub(super) enum Valued<'v> {
-    Text(&'v str),
-    Value(Vec<u8>),
-}
-
-impl<'v> Valued<'v> {
-    pub(super) fn of(value: &'v ColValue) -> Self {
-        let bytes = match value {
-            ColValue::Text(text) => return Self::Text(text),
-            ColValue::Undefined => vec![0],
-            ColValue::Null => vec![1],
-            ColValue::Integer(value) => [&[2][..], &value.to_be_bytes()].concat(),
-            ColValue::PendingCommitTs => [&[2][..], &i64::MAX.to_be_bytes()].concat(),
-            ColValue::Real(value) => [&[3][..], &value.to_bits().to_be_bytes()].concat(),
-            ColValue::Bool(value) => vec![4, u8::from(*value)],
-            ColValue::Compound(_) => value.encode_key(),
-        };
-        Self::Value(bytes)
-    }
-
-    pub(super) fn probe(&self) -> Probe<'_> {
-        match self {
-            Self::Text(text) => Probe::Text(text),
-            Self::Value(bytes) => Probe::Value(bytes),
-        }
     }
 }
 
@@ -370,8 +301,8 @@ impl Records {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
-    pub(super) fn with_by(&mut self, key: Probe<'_>, change: impl FnOnce(&mut Row)) {
-        let number = self.number_of(key, || key.key());
+    pub(super) fn with_key(&mut self, key: &Key, change: impl FnOnce(&mut Row)) {
+        let number = self.number_of(key.probe(), || key.clone());
         self.change(number, change);
     }
 
@@ -393,13 +324,7 @@ impl Records {
 
     /// docs/spec/runtime/dispatch.yaml, Readers
     pub(super) fn share(&self, reads: &mut ReadSet) {
-        let share = |id: &mut Arc<str>| {
-            if let Some((Key::Text(held), _)) = self.numbers.get_key_value(&Probe::Text(id))
-                && !Arc::ptr_eq(held, id)
-            {
-                *id = Arc::clone(held);
-            }
-        };
+        let share = |id: &mut Arc<str>| self.intern(id);
         reads
             .docs
             .values_mut()
@@ -408,6 +333,34 @@ impl Records {
         reads.unnamed.iter_mut().for_each(share);
         reads.paired.iter_mut().for_each(share);
         reads.shown.iter_mut().for_each(|row| share(&mut row.id));
+        reads
+            .points
+            .iter_mut()
+            .for_each(|point| self.intern_key(&mut point.value));
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    fn intern_key(&self, key: &mut Key) {
+        match key {
+            Key::Text(id) => self.intern(id),
+            Key::Value(bytes) => {
+                if let Some((Key::Value(held), _)) =
+                    self.numbers.get_key_value(&Probe::Value(bytes))
+                    && !Arc::ptr_eq(held, bytes)
+                {
+                    *bytes = Arc::clone(held);
+                }
+            }
+        }
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    pub(super) fn intern(&self, id: &mut Arc<str>) {
+        if let Some((Key::Text(held), _)) = self.numbers.get_key_value(&Probe::Text(id))
+            && !Arc::ptr_eq(held, id)
+        {
+            *id = Arc::clone(held);
+        }
     }
 
     pub(super) fn number(&self, id: &str) -> Option<u32> {

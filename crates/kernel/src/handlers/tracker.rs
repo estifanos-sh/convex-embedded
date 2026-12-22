@@ -147,12 +147,61 @@ pub(crate) struct ReadFields {
     pub(crate) fields: Vec<String>,
 }
 
+/// docs/spec/runtime/dispatch.yaml, Readers
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum KeyOf<S, B> {
+    Text(S),
+    Value(B),
+}
+
+/// docs/spec/runtime/dispatch.yaml, Readers
+pub(crate) type Key = KeyOf<Arc<str>, Arc<[u8]>>;
+/// docs/spec/runtime/dispatch.yaml, Readers
+pub(crate) type Valued<'v> = KeyOf<&'v str, Vec<u8>>;
+/// docs/spec/runtime/dispatch.yaml, Readers
+pub(crate) type Probe<'a> = KeyOf<&'a str, &'a [u8]>;
+
+impl<S: AsRef<str>, B: AsRef<[u8]>> KeyOf<S, B> {
+    pub(crate) fn probe(&self) -> Probe<'_> {
+        match self {
+            Self::Text(text) => KeyOf::Text(text.as_ref()),
+            Self::Value(bytes) => KeyOf::Value(bytes.as_ref()),
+        }
+    }
+}
+
+impl Probe<'_> {
+    pub(crate) fn key(self) -> Key {
+        match self {
+            Self::Text(text) => KeyOf::Text(Arc::from(text)),
+            Self::Value(bytes) => KeyOf::Value(Arc::from(bytes)),
+        }
+    }
+}
+
+impl<'v> Valued<'v> {
+    pub(crate) fn of(value: &'v ColValue) -> Self {
+        let bytes = match value {
+            ColValue::Text(text) => return Self::Text(text),
+            ColValue::Undefined => vec![0],
+            ColValue::Null => vec![1],
+            ColValue::Integer(value) => [&[2][..], &value.to_be_bytes()].concat(),
+            ColValue::PendingCommitTs => [&[2][..], &i64::MAX.to_be_bytes()].concat(),
+            ColValue::Real(value) => [&[3][..], &value.to_bits().to_be_bytes()].concat(),
+            ColValue::Bool(value) => vec![4, u8::from(*value)],
+            ColValue::Compound(_) => value.encode_key(),
+        };
+        Self::Value(bytes)
+    }
+}
+
 /// docs/spec/runtime/dispatch.yaml, Tracked
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadPoint {
     pub(crate) table: Arc<str>,
     pub(crate) field: Arc<str>,
-    pub(crate) value: Scalar,
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    pub(crate) value: Key,
     /// docs/spec/runtime/dispatch.yaml, Readers
     pub(crate) r#match: Arc<ReadMatch>,
 }
@@ -162,7 +211,7 @@ impl ReadPoint {
         self.table
             .cmp(&other.table)
             .then_with(|| self.field.cmp(&other.field))
-            .then_with(|| scalar_order(&self.value, &other.value))
+            .then_with(|| self.value.cmp(&other.value))
             .then_with(|| match_order(&self.r#match, &other.r#match))
     }
 }
@@ -451,7 +500,12 @@ impl Tracker {
             // docs/spec/runtime/dispatch.yaml, Readers
             matching.fields.drain(..matching.fields.len().min(1));
             matching.bounds.drain(..matching.bounds.len().min(1));
-            wired.push((table, field, Scalar::from(value), wire_match(matching)));
+            wired.push((
+                table,
+                field,
+                Valued::of(&value).probe().key(),
+                wire_match(matching),
+            ));
         }
         wired.sort_by(|left, right| {
             left.0

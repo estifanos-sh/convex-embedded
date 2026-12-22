@@ -9,11 +9,13 @@ use binding::WatchChange;
 use storage::ColValue;
 use value::Value;
 
-use crate::handlers::tracker::{ReadEnd, ReadMatch, ReadPoint, ReadSet, ReadShown, match_order};
+use crate::handlers::tracker::{
+    ReadEnd, ReadMatch, ReadPoint, ReadSet, ReadShown, Valued, match_order,
+};
 
 use super::intervals::{End, Intervals};
 use super::order;
-use super::records::{Fielded, Filers, Records, Row, Slot, Valued};
+use super::records::{Fielded, Filers, Records, Row, Slot};
 
 pub(crate) type Reader = u32;
 
@@ -493,9 +495,8 @@ impl Readers {
         );
         let table = u32::try_from(self.number(&point.table)).unwrap_or(u32::MAX);
         let field = self.field(&point.field);
-        let value = ColValue::from(point.value.clone());
         let mut filed = false;
-        self.records.with_by(Valued::of(&value).probe(), |row| {
+        self.records.with_key(&point.value, |row| {
             filed = row.scan(
                 Slot { table, field },
                 Scan {
@@ -538,9 +539,8 @@ impl Readers {
             table: scanned.table,
             field: counted.field,
         };
-        let value = ColValue::from(point.value.clone());
         let mut removed = false;
-        self.records.held_by(Valued::of(&value).probe(), |row| {
+        self.records.held_by(point.value.probe(), |row| {
             removed = row.unscan(
                 slot,
                 &Point {
