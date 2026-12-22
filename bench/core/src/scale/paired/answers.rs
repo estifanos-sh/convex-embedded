@@ -1,11 +1,11 @@
 //! `answers <pack> <socket> [dir]`: what a held page's answer of a plain row costs the deployment,
-//! by the component calls, documents and index ranges each `rows` answer spends, over the bench
-//! application's deployment in process as `paired.rs` plays it. Alice signs in with her `Session`
-//! open, so her account scope is seated, and holds a plain sheet she renamed, whose push rendered
-//! its account scope's fold unit, then one no frame of hers ever touched, each alone on its watch
-//! (`structured:held`). The deployment renames each `n` times, then `10n`. An answer of the
-//! untouched sheet makes main's one component call, the page's keys (`rows.page`), and spends what
-//! it spent on main; an answer of the renamed sheet reads its fold units from the row it returns,
+//! by the component calls, documents and index ranges each rerun of its `open` spends, over the
+//! bench application's deployment in process as `paired.rs` plays it. Alice signs in with her
+//! `Session` open, so her account scope is seated, and holds a plain sheet she renamed, whose push
+//! rendered its account scope's fold unit, then one no frame of hers ever touched, each alone on its
+//! watch (`structured:held`). The deployment renames each `n` times, then `10n`, and the page
+//! answers each rename with one rerun of its `open`. An answer of the untouched sheet makes one
+//! component call; an answer of the renamed sheet reads its fold units from the row it returns,
 //! held in the row's reserved field, and so reads no document more (docs/spec/runtime/schema.yaml,
 //! Versioned; docs/spec/sync/peers.yaml, Scope, Ranked; principles.Cost; owner ruling 12-10).
 
@@ -23,7 +23,7 @@ const N: u64 = 2;
 const UNTOUCHED: (&str, u32) = ("untouched", 21);
 const FRAMED: (&str, u32) = ("framed", 22);
 
-/// The `rows` answers of renames of one sheet: their count, documents, index ranges and
+/// The `open` answers of renames of one sheet: their count, documents, index ranges and
 /// component calls.
 struct Answered {
     answers: u64,
@@ -49,7 +49,7 @@ impl Answered {
 }
 
 fn renamed(world: &mut World, run: &str, renames: u64) -> Result<Answered, String> {
-    let [answers, read, ranges, components] = world.socket.pulled("rows")?;
+    let [answers, read, ranges, components] = world.socket.pulled("open")?;
     for at in 0..renames {
         world.socket.write(
             "structured:rename",
@@ -57,7 +57,7 @@ fn renamed(world: &mut World, run: &str, renames: u64) -> Result<Answered, Strin
         )?;
         world.settle()?;
     }
-    let [answered, now, spent, made] = world.socket.pulled("rows")?;
+    let [answered, now, spent, made] = world.socket.pulled("open")?;
     Ok(Answered {
         answers: answered - answers,
         read: now - read,
