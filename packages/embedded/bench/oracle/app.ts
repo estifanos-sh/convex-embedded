@@ -238,6 +238,7 @@ const schema = defineEmbeddedSchema({
   tallies: replicatedTable({
     room: e.audience(v.id("rooms")),
     n: v.number(),
+    // oxlint-disable-next-line unicorn/no-thenable -- docs/spec/sync/peers.yaml, Superseded: a field named `then` reads as any other
     then: v.optional(v.number()),
   }),
 });
@@ -1880,6 +1881,7 @@ const notes = {
     handler: async (ctx, { id }) => {
       const tally = await ctx.db.get("tallies", id);
       const then = tally !== null && "then" in tally ? (tally.then ?? 0) : 0;
+      // oxlint-disable-next-line unicorn/no-thenable -- docs/spec/sync/peers.yaml, Superseded: a field named `then` reads as any other
       await ctx.db.patch("tallies", id, { then: then + 1 });
       return null;
     },
@@ -1892,6 +1894,7 @@ const notes = {
       let iterated = 0;
       for await (const tally of ctx.db.query("tallies")) if (tally._id === id) iterated += 1;
       if ((await ctx.db.get("tallies", id)) !== null && first !== null && iterated === 1)
+        // oxlint-disable-next-line unicorn/no-thenable -- docs/spec/sync/peers.yaml, Superseded: a field named `then` reads as any other
         await ctx.db.patch("tallies", id, { then: 7 });
       return null;
     },

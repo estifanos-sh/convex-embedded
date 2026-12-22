@@ -2085,6 +2085,7 @@ export class Replay {
             async (ctx) => await ctx.app.insert(App.ROOMS, { kind: "shared" }),
           );
           const id = await this.#store.write(
+            // oxlint-disable-next-line unicorn/no-thenable -- docs/spec/sync/peers.yaml, Superseded: a field named `then` reads as any other
             async (ctx) => await ctx.app.insert(App.TALLIES, { room, n: 1, then: 1 }),
           );
           const probes = LIMITS.arrayItems + 1;

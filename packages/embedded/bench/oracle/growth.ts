@@ -1071,11 +1071,19 @@ export class Growth {
       ["define", (row) => String(Reflect.defineProperty(row, "body", { value: "new" }))],
       ["defineSame", (row) => String(Reflect.defineProperty(row, "body", { value: "old" }))],
       ["getter", (row) => String(Reflect.defineProperty(row, "body", { get: () => "mine" }))],
-      ["setter", (row) => String(Reflect.defineProperty(row, "body", { set: () => undefined }))],
+      [
+        "setter",
+        (row) => String(Reflect.defineProperty(row, "body", { set: (_value: unknown) => {} })),
+      ],
       [
         "accessor",
         (row) =>
-          String(Reflect.defineProperty(row, "body", { get: () => "both", set: () => undefined })),
+          String(
+            Reflect.defineProperty(row, "body", {
+              get: () => "both",
+              set: (_value: unknown) => {},
+            }),
+          ),
       ],
       ["hide", (row) => String(Reflect.defineProperty(row, "body", { enumerable: false }))],
       ["writable", (row) => String(Reflect.defineProperty(row, "body", { writable: true }))],
@@ -1335,7 +1343,11 @@ export class Growth {
     const handing: [string, (row: GenericDocument) => void, boolean][] = [
       ["an assigned", (row) => Reflect.set(row, "body", "new"), false],
       ["a sealed", (row) => Object.seal(row), true],
-      ["a re-set", (row) => Object.defineProperty(row, "body", { set: () => undefined }), false],
+      [
+        "a re-set",
+        (row) => Object.defineProperty(row, "body", { set: (_value: unknown) => {} }),
+        false,
+      ],
       [
         "a redefined",
         (row) => {
@@ -1432,9 +1444,9 @@ export class Growth {
       [
         "a saved getter called after an assignment",
         (lent) => {
-          const get = Object.getOwnPropertyDescriptor(lent.row, "body")?.get;
+          const saved = Object.getOwnPropertyDescriptor(lent.row, "body");
           lent.row["body"] = "new";
-          get?.call(lent.row);
+          saved?.get?.call(lent.row);
           return lent.row["body"] === "new"
             ? undefined
             : `left ${JSON.stringify(lent.row["body"])}, not "new"`;
@@ -1730,7 +1742,7 @@ export class Growth {
       for (const read of ["units", "named", "sourced"] as const) {
         let refused = false;
         try {
-          void doubled[read];
+          Reflect.get(doubled, read);
         } catch {
           refused = true;
         }
@@ -1976,32 +1988,30 @@ export class Growth {
     const { push, splice, slice } = prototype;
     const iterated = prototype[Symbol.iterator];
     let moved = 0;
-    const counted = {
-      push(this: unknown[], ...items: unknown[]): number {
-        moved += items.length;
-        return Reflect.apply(push, this, items);
-      },
-      splice(this: unknown[], ...args: unknown[]): unknown[] {
-        const out: unknown[] = Reflect.apply(splice, this, args);
-        moved += out.length + Math.max(0, args.length - 2);
-        return out;
-      },
-      slice(this: unknown[], ...args: unknown[]): unknown[] {
-        const out: unknown[] = Reflect.apply(slice, this, args);
-        moved += out.length;
-        return out;
-      },
-      iterate(this: unknown[]): Iterator<unknown> {
-        moved += this.length;
-        return Reflect.apply(iterated, this, []);
-      },
+    const countedPush = function (this: unknown[], ...items: unknown[]): number {
+      moved += items.length;
+      return Reflect.apply(push, this, items);
+    };
+    const countedSplice = function (this: unknown[], ...args: unknown[]): unknown[] {
+      const out: unknown[] = Reflect.apply(splice, this, args);
+      moved += out.length + Math.max(0, args.length - 2);
+      return out;
+    };
+    const countedSlice = function (this: unknown[], ...args: unknown[]): unknown[] {
+      const out: unknown[] = Reflect.apply(slice, this, args);
+      moved += out.length;
+      return out;
+    };
+    const countedIterate = function (this: unknown[]): Iterator<unknown> {
+      moved += this.length;
+      return Reflect.apply(iterated, this, []);
     };
     for (let at = 0; at < calls; at += 1) {
       const place = readings.nested();
-      Reflect.set(prototype, "push", counted.push);
-      Reflect.set(prototype, "splice", counted.splice);
-      Reflect.set(prototype, "slice", counted.slice);
-      Reflect.set(prototype, Symbol.iterator, counted.iterate);
+      Reflect.set(prototype, "push", countedPush);
+      Reflect.set(prototype, "splice", countedSplice);
+      Reflect.set(prototype, "slice", countedSlice);
+      Reflect.set(prototype, Symbol.iterator, countedIterate);
       try {
         readings.took([0], place.at);
       } finally {

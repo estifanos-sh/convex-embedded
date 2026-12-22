@@ -77,6 +77,7 @@ export function extracted(
   const text = (read: { value: unknown } | undefined, absent: string): string => {
     if (read === undefined || read.value === undefined) return absent;
     try {
+      // oxlint-disable-next-line typescript/no-base-to-string -- docs/spec/errors/codes.yaml, Forged
       return typeof read.value === "symbol" ? absent : String(read.value);
     } catch {
       return absent;
