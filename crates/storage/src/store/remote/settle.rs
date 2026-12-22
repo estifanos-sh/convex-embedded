@@ -525,22 +525,26 @@ impl Txn<'_> {
                 && !collaborative.is_empty()
             {
                 let (table, row_id) = (*table, row_id.as_str());
+                let compared = |same: bool| {
+                    #[cfg(feature = "counters")]
+                    crate::COMPARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    same
+                };
                 let named = envelope
                     .fields
                     .iter()
-                    .any(|field| field.table == table && field.row_id == row_id)
+                    .any(|field| compared(field.table == table && field.row_id == row_id))
                     || envelope
                         .held
                         .iter()
-                        .any(|held| held.table == table && held.row_id == row_id)
-                    || envelope
-                        .unset
-                        .iter()
-                        .any(|unset| usize::try_from(unset.image).is_ok_and(|image| image == at));
+                        .any(|held| compared(held.table == table && held.row_id == row_id))
+                    || envelope.unset.iter().any(|unset| {
+                        compared(usize::try_from(unset.image).is_ok_and(|image| image == at))
+                    });
                 let inserted = envelope
                     .inserts
                     .iter()
-                    .any(|insert| insert.table == table && insert.local_id == row_id);
+                    .any(|insert| compared(insert.table == table && insert.local_id == row_id));
                 if inserted && !named {
                     continue;
                 }

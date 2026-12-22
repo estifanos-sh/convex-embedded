@@ -13,12 +13,17 @@ use std::sync::atomic::Ordering;
 use storage::{
     ColumnDef, EmbeddedStore, Holds, IndexDef, MergeFieldDef, MergeFieldKind, Rejected,
     RemoteSettlementOutcome, RemoteSettlementWrite, RemoteVerdicts, RunEffects, RunFinish, RunPush,
-    RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement, Value,
+    RunStart, RunWrite, SettledRows, StorageError, StoreSchema, TableDef, TablePlacement, Value,
 };
 use value::Object;
 
 use super::{Meter, Probe, Sample, spend};
 use crate::scale::store::{NOTES, mutate, note, open_with};
+
+/// The share of the axis's rows the archived answer's push edits: one push's record holds at most
+/// 256 commands (docs/spec/fields/kinds.yaml, Commands), so its held lists' edits stay within it at
+/// `10n` while still growing tenfold.
+const EDITED: usize = 10;
 
 /// The subject the rows axis names where the other axes name a kind.
 pub(super) const STORE: &str = "store";
@@ -147,16 +152,19 @@ fn granted(store: &EmbeddedStore, n: usize) -> Result<Vec<String>, StorageError>
     store.fields().prepare(&rows)
 }
 
-/// The born push's answer, its verdicts naming each held list `names`.
+/// The answer of the push `mutation`, its verdicts naming each held list `names`, archiving each
+/// row it wrote when `rows` says so (docs/spec/mutations/revisions.yaml, When).
 fn answered(
     store: &EmbeddedStore,
+    mutation: &str,
     names: Vec<String>,
     commit_seq: i64,
+    rows: Option<SettledRows>,
 ) -> Result<(), StorageError> {
     store.remote().settlement().answer(
         &RemoteSettlementWrite {
-            rows: None,
-            mutation_id: "born",
+            rows,
+            mutation_id: mutation,
             expected_commit_seq: commit_seq,
             now_ms: 1,
             outcome: RemoteSettlementOutcome::Applied {
@@ -186,6 +194,35 @@ fn inserting(store: &EmbeddedStore, n: usize) -> Result<i64, StorageError> {
             &RunWrite::Insert {
                 table: NOTES.to_owned(),
                 id: note(at),
+                root: true,
+            },
+            ROOM,
+            &Value::Object(row).encode(),
+        )?;
+    }
+    finish(store)
+}
+
+/// One pushed mutation appending an item to each of the `n` born rows' held lists.
+fn editing(store: &EmbeddedStore, n: usize) -> Result<i64, StorageError> {
+    push(store, "edited")?;
+    for at in 0..n {
+        let item = |title: String| {
+            let mut item = Object::new();
+            item.insert("title", Value::String(title));
+            Value::Object(item)
+        };
+        let mut row = Object::new();
+        row.insert(
+            "items",
+            Value::Array(vec![item(format!("item {at}")), item(format!("edit {at}"))]),
+        );
+        store.run().write(
+            &RunWrite::Patch {
+                table: NOTES.to_owned(),
+                id: note(at),
+                unset: Vec::new(),
+                time: None,
                 root: true,
             },
             ROOM,
@@ -240,6 +277,7 @@ pub(super) fn probe(n: usize) -> Result<BTreeMap<&'static str, Vec<Sample>>, Str
             Some("insert commit"),
             Some("patch commit"),
             Some("held answer"),
+            Some("archived answer"),
         ],
         samples: BTreeMap::new(),
     };
@@ -255,7 +293,36 @@ pub(super) fn probe(n: usize) -> Result<BTreeMap<&'static str, Vec<Sample>>, Str
     }
     let mut names = Some(names);
     sampled(&mut meter, 3, &store, n as u64, &mut || {
-        answered(&store, names.take().unwrap_or_default(), commit_seq)
+        answered(
+            &store,
+            "born",
+            names.take().unwrap_or_default(),
+            commit_seq,
+            None,
+        )
+    })?;
+    let mut schema = listed();
+    schema.tables.push(crate::fixture::device::revisions());
+    let edited = open_with(&dir, &format!("archived-{n}"), &schema).map_err(held)?;
+    let edits = n / EDITED;
+    let born = inserting(&edited, edits).map_err(held)?;
+    let names = granted(&edited, edits).map_err(held)?;
+    let commit_seq = editing(&edited, edits).map_err(held)?;
+    answered(&edited, "born", names.clone(), born, None).map_err(held)?;
+    let mut names = Some(names);
+    let mut verdict = Some(SettledRows::Stamped {
+        stamp: 0,
+        refused: Vec::new(),
+        archives: true,
+    });
+    sampled(&mut meter, 4, &edited, edits as u64, &mut || {
+        answered(
+            &edited,
+            "edited",
+            names.take().unwrap_or_default(),
+            commit_seq,
+            verdict.take(),
+        )
     })?;
     for (at, insert) in [(1, true), (2, false)] {
         let store = open_with(&dir, &format!("commit-{n}-{insert}"), &indexed()).map_err(held)?;
