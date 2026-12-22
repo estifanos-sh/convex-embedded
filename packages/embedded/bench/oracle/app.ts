@@ -359,6 +359,10 @@ const NAMES = [
   "absorb",
   "seated",
   "bumped",
+  "repointed",
+  "orphaned",
+  "dropped",
+  "adopted",
   "isolated",
   "save",
   "restore",
@@ -442,6 +446,10 @@ const QUERIES: ReadonlySet<string> = new Set([
 ]);
 const memoed = makeFunctionReference<"mutation", { tallies: string[] }, null>("notes:memoed");
 const unmemoed = makeFunctionReference<"mutation", { tallies: string[] }, null>("notes:unmemoed");
+const droppedRef = makeFunctionReference<"mutation", { id: string }, null>("notes:dropped");
+const adoptedRef = makeFunctionReference<"mutation", { parent: string; key: string }, null>(
+  "notes:adopted",
+);
 const childed = makeFunctionReference<"mutation", { parent: string; key: string }, null>(
   "notes:child",
 );
@@ -2115,6 +2123,58 @@ const notes = {
     handler: async (ctx, { room }) => {
       for await (const tally of ctx.db.query("tallies"))
         if (tally.room === room) await ctx.db.patch("tallies", tally._id, { n: tally.n + 1 });
+      return null;
+    },
+  }),
+  /** docs/spec/fields/lineage.yaml, Inline: each tally of `from` names `into` instead, as the
+   * notes demo's merge points each child at its new parent. */
+  repointed: replicated.mutation({
+    args: { from: v.id("rooms"), into: v.id("rooms"), touched: v.boolean() },
+    handler: async (ctx, { from, into, touched }) => {
+      let at = 0;
+      for await (const tally of ctx.db.query("tallies")) {
+        if (tally.room !== from) continue;
+        if (touched && at === 1) await ctx.db.delete("rooms", into);
+        await ctx.db.patch("tallies", tally._id, { room: into });
+        at += 1;
+      }
+      return null;
+    },
+  }),
+  /** docs/spec/fields/lineage.yaml, Inline: `parent`, named by `before`, deleted here or by a
+   * nested call, then named by `after`, written here or by a nested call, which names a row no
+   * longer there; `spelled`, the parent's minted id behind one `~`, is what the nested writer is
+   * passed, so its run binds that spelling itself. */
+  orphaned: replicated.mutation({
+    args: {
+      parent: v.id("parents"),
+      key: v.string(),
+      nested: v.boolean(),
+      adopts: v.boolean(),
+      spelled: v.optional(v.string()),
+    },
+    handler: async (ctx, { parent, key, nested, adopts, spelled }) => {
+      await ctx.db.insert("parents", { key, n: 1, up: parent });
+      if (nested) await ctx.runMutation(droppedRef, { id: parent });
+      else await ctx.db.delete("parents", parent);
+      if (adopts) await ctx.runMutation(adoptedRef, { parent: spelled?.slice(1) ?? parent, key });
+      else await ctx.db.insert("parents", { key, n: 2, up: parent });
+      return null;
+    },
+  }),
+  /** docs/spec/fields/lineage.yaml, Inline: the nested write {@link orphaned} calls. */
+  adopted: replicated.mutation({
+    args: { parent: v.id("parents"), key: v.string() },
+    handler: async (ctx, { parent, key }) => {
+      await ctx.db.insert("parents", { key, n: 2, up: parent });
+      return null;
+    },
+  }),
+  /** docs/spec/fields/lineage.yaml, Inline: the nested deletion {@link orphaned} calls. */
+  dropped: replicated.mutation({
+    args: { id: v.id("parents") },
+    handler: async (ctx, { id }) => {
+      await ctx.db.delete("parents", id);
       return null;
     },
   }),

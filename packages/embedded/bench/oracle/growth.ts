@@ -1269,10 +1269,26 @@ export class Growth {
 
   /** docs/spec/principles.yaml, Cost ({@link Replay.checked}): a hosted patch of a roomed row's
    * plain field, which names no id and leaves its room, runs at most one refs or room check a row,
-   * and one a plain write moved is placed in the room it moved to. */
+   * and one a plain write moved is placed in the room it moved to; tallies pointed at one room
+   * look its lineage up once and, after the run deletes it, name it as written with no lookup
+   * beside the delete's own; a deleted parent is named before by its lineage, after by its id. */
   static async checked(this: void, print: (line: string) => void): Promise<{ failed: number }> {
-    const { counted, moved } = await new Replay(SEED).checked([100, 1000]);
-    let failed = moved ? 0 : 1;
+    const { counted, moved, resolved, orphaned } = await new Replay(SEED).checked([100, 1000]);
+    let failed = (moved ? 0 : 1) + orphaned.length;
+    for (const line of orphaned)
+      print(`growth: RED deployment checked: ${line}; replay: sweep checked`);
+    if (orphaned.length === 0)
+      print(
+        "growth: deployment checked a deleted parent: named before by its lineage, after by its id",
+      );
+    for (const { rows, touched, calls } of resolved) {
+      const want = touched ? 2 : 1;
+      const red = calls !== want;
+      if (red) failed += 1;
+      print(
+        `growth: ${red ? "RED " : ""}deployment checked ${rows} tallies pointed at one room${touched ? " the run deletes after the first" : ""}: ${calls} lineage lookups, want ${want}${red ? "; replay: sweep checked" : ""}`,
+      );
+    }
     print(
       `growth: ${moved ? "" : "RED "}deployment checked a tally a plain write moved: ${moved ? "placed in its new room" : "kept its old room"}${moved ? "" : "; replay: sweep checked"}`,
     );

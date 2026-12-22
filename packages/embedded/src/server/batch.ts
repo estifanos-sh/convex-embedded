@@ -858,6 +858,8 @@ export const joinValidator = () =>
     watched: v.optional(v.literal(true)),
     /** docs/spec/runtime/meta.yaml, Nested */
     budget: v.optional(budgetValidator()),
+    /** docs/spec/fields/lineage.yaml, Inline */
+    deleted: v.optional(v.array(rowValidator())),
     /** docs/spec/errors/codes.yaml, Forged */
     token: v.string(),
   });

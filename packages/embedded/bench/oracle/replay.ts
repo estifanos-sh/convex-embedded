@@ -60,7 +60,7 @@ import { Packed } from "../../src/server/packed";
 import { Lineages } from "../../src/server/lineage";
 import { Installation } from "../../src/server/installation";
 import { UnitRow } from "../../src/component/unitrow";
-import { Embedded } from "../../src/schema/embedded";
+import { EMBEDDED, Embedded } from "../../src/schema/embedded";
 import { Paged } from "../../src/server/paged";
 import { Transport } from "../../src/server/transport";
 import { Op as Asked } from "../../src/runtime/context/port";
@@ -857,9 +857,12 @@ export class Replay {
   /** docs/spec/principles.yaml, Cost: a hosted run patching only the plain `n` of each of `size`
    * roomed tallies its run did not insert: the refs and room checks it runs, a row; and `moved`,
    * whether such a patch of a tally a plain write moved to another room places it in that room. */
-  async checked(
-    sizes: readonly number[],
-  ): Promise<{ counted: { rows: number; checks: number }[]; moved: boolean }> {
+  async checked(sizes: readonly number[]): Promise<{
+    counted: { rows: number; checks: number }[];
+    moved: boolean;
+    resolved: { rows: number; touched: boolean; calls: number }[];
+    orphaned: string[];
+  }> {
     return await this.#quiet(async () => {
       const counted: { rows: number; checks: number }[] = [];
       const refs: unknown = Reflect.get(Lineages.prototype, "refs");
@@ -895,6 +898,29 @@ export class Replay {
         await this.#registry.drain(JOBS);
         counted.push({ rows, checks });
       }
+      const resolved: { rows: number; touched: boolean; calls: number }[] = [];
+      const lineage: unknown = Reflect.get(Lineages.prototype, "lineage");
+      if (typeof lineage !== "function") throw new TypeError("Lineages.lineage is gone");
+      for (const [rows, touched] of [
+        ...sizes.map((each) => [each, false] as const),
+        [sizes[0] ?? 1, true] as const,
+      ]) {
+        const away = await this.#registry.mutation("notes:seated", { count: rows });
+        const target = await this.#registry.mutation("notes:seated", { count: 0 });
+        await this.#registry.drain(JOBS);
+        let calls = 0;
+        Reflect.set(Lineages.prototype, "lineage", function (this: Lineages, ...args: unknown[]) {
+          calls += 1;
+          return Reflect.apply(lineage, this, args);
+        });
+        try {
+          await this.#registry.mutation("notes:repointed", { from: away, into: target, touched });
+        } finally {
+          Reflect.set(Lineages.prototype, "lineage", lineage);
+        }
+        await this.#registry.drain(JOBS);
+        resolved.push({ rows, touched, calls });
+      }
       const from = await this.#registry.mutation("notes:seated", { count: 1 });
       const into = await this.#registry.mutation("notes:seated", { count: 0 });
       await this.#registry.drain(JOBS);
@@ -918,7 +944,66 @@ export class Replay {
         kept !== undefined &&
         kept.byteLength === want.length &&
         new Uint8Array(kept).every((byte, at) => byte === want[at]);
-      return { counted, moved };
+      const orphaned: string[] = [];
+      for (const [nested, adopts, by] of [
+        [false, false, "hosted"],
+        [true, false, "hosted"],
+        [false, false, "minted"],
+        [false, true, "hosted"],
+        [false, true, "minted"],
+      ] as const) {
+        this.#counter += 1;
+        const key = this.#key();
+        const minted = Replay.#minted(App.PARENTS, "e4".repeat(16), this.#counter);
+        const split = Minted.split(minted);
+        const parent = await this.#store.write(async (ctx) => {
+          const id = await ctx.app.insert(App.PARENTS, {
+            key,
+            n: 0,
+            [EMBEDDED]: { lineage: minted },
+          });
+          await ctx.db.insert("mints", {
+            table: App.PARENTS,
+            prefix: minted.slice(0, split + 17),
+            counter: Number.parseInt(minted.slice(split + 17, split + 33), 16),
+            rowId: id,
+          });
+          return id;
+        });
+        await this.#registry.mutation("notes:orphaned", {
+          parent: by === "hosted" ? parent : minted,
+          key,
+          nested,
+          adopts,
+          ...(by === "minted" ? { spelled: `~${minted}` } : {}),
+        });
+        await this.#registry.drain(JOBS);
+        const [before, after] = await this.#store.read(this.#store.now, async (ctx) => {
+          const rows = (await ctx.app.query(App.PARENTS).collect()).filter(
+            (row) => row["key"] === key,
+          );
+          const at = async (n: number) => {
+            const row = rows.find((each) => each["n"] === n);
+            return row === undefined
+              ? undefined
+              : {
+                  up: row["up"],
+                  refs: Embedded.decode(await ctx.app.get(App.PARENTS, row._id)).refs,
+                };
+          };
+          return [await at(1), await at(2)];
+        });
+        const how = `${nested ? "a nested call" : "its run"} deleted its parent, named by its ${by} id, and ${adopts ? "a nested call" : "it"} wrote`;
+        if (before?.up !== parent || before.refs["/up"] !== minted)
+          orphaned.push(
+            `the row named before ${how} holds up ${String(before?.up)} refs ${String(before?.refs["/up"])}, not ${parent} by its minted lineage ${minted}`,
+          );
+        if (after?.up !== parent || after.refs["/up"] !== undefined)
+          orphaned.push(
+            `the row named after ${how} holds up ${String(after?.up)} refs ${String(after?.refs["/up"])}, not ${parent} as written`,
+          );
+      }
+      return { counted, moved, resolved, orphaned };
     });
   }
 

@@ -131,7 +131,7 @@ export class Run {
         this.source.rows.map(({ table, rowId }) => ({ table, id: rowId })),
       );
     this.#handed = joining?.named ?? [];
-    this.capture.lineages.hand(this.#handed, joining?.numbers ?? []);
+    this.capture.lineages.hand(this.#handed, joining?.numbers ?? [], joining?.deleted);
     const pushed = replay?.pushed;
     const inserts = pushed?.inserts ?? joined?.inserts;
     if (inserts !== undefined) this.capture.lineages.mint(inserts);
@@ -534,7 +534,7 @@ export class Run {
           ...(replay === undefined ? {} : { replay }),
           ...(entropy === undefined ? {} : { entropy }),
           unmetered: handed === undefined ? standing : Meter.budgeted(standing, metrics, handed),
-          named: this.capture.lineages.given(args),
+          ...this.capture.lineages.given(args),
           numbers: this.capture.lineages.numbers,
           ...(this.#carried ? { carried: true as const } : {}),
         },
@@ -577,6 +577,8 @@ export class Run {
     this.capture.defers(roots ?? [], cancelled ?? []);
     this.capture.watched(read ?? []);
     this.capture.lineages.hand(named, []);
+    for (const { table, rowId, deleted } of rows)
+      if (deleted === true) this.capture.lineages.deleted(table, rowId);
     this.capture.clearMaterialized([...rows, ...fields]);
     this.capture.ledger.absorb(rows, fields, embeddedJoined);
     this.capture.took(fields, restored ?? []);

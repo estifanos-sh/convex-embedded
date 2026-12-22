@@ -72,6 +72,8 @@ export class Lineages {
   #took: readonly { table: string; id: string; localId?: string }[] = [];
   /** {@link Inline} */
   readonly #ids = new Map<string, Map<string, Known>>();
+  /** {@link Inline} */
+  readonly #deleted = new Map<string, Set<string>>();
   /** {@link Uninserted} */
   readonly #unknowns = new Map<string, Set<string>>();
   readonly #numbers = new Map<string, number | undefined>();
@@ -149,10 +151,19 @@ export class Lineages {
     for (const { path, tables, id } of walk.references(value)) {
       const owner = this.#owner(tables, id);
       if (owner === undefined || !names.includes(owner)) continue;
-      const lineage = kept(path, id) ?? this.#known(owner, id) ?? (await this.lineage(owner, id));
+      const lineage =
+        kept(path, id) ??
+        (this.#deleted.get(owner)?.has(id) === true
+          ? id
+          : (this.#known(owner, id) ?? (await this.lineage(owner, id))));
       if (lineage !== id) refs[path] = lineage;
     }
     return refs;
+  }
+
+  /** {@link Inline} */
+  deleted(table: string, id: string): void {
+    Lineages.#add(this.#deleted, table, id);
   }
 
   /** {@link Inline} */
@@ -532,8 +543,8 @@ export class Lineages {
     }
   }
 
-  /** {@link Shared} */
-  given(values: unknown): Named[] {
+  /** {@link Shared}, {@link Inline} */
+  given(values: unknown): { named: Named[]; deleted?: { table: string; rowId: string }[] } {
     const ids = new Set<string>();
     const walk = (held: unknown): void => {
       if (typeof held === "string") ids.add(held);
@@ -559,7 +570,11 @@ export class Lineages {
         if (typeof found === "string") minted(table, found, id);
       }
     }
-    return [...out.values()].flatMap((tabled) => [...tabled.values()]);
+    const named = [...out.values()].flatMap((tabled) => [...tabled.values()]);
+    const deleted = named.flatMap(({ table, id }) =>
+      this.#deleted.get(table)?.has(id) === true ? [{ table, rowId: id }] : [],
+    );
+    return deleted.length === 0 ? { named } : { named, deleted };
   }
 
   /** {@link Shared} */
@@ -582,8 +597,13 @@ export class Lineages {
   }
 
   /** {@link Shared} */
-  hand(pairs: readonly Named[], numbers: readonly { table: string; number: number }[]): void {
+  hand(
+    pairs: readonly Named[],
+    numbers: readonly { table: string; number: number }[],
+    deleted: readonly { table: string; rowId: string }[] = [],
+  ): void {
     for (const { table, number } of numbers) this.#learn(table, number);
+    for (const { table, rowId } of deleted) Lineages.#add(this.#deleted, table, rowId);
     for (const { table, id, lineage } of pairs) {
       if (lineage === id) {
         if (this.#of(table, id)?.lineage === undefined) this.#lineage(table, id, null);
@@ -665,9 +685,9 @@ export class Lineages {
     return known;
   }
 
-  #unknownAt(table: string, id: string): void {
-    const ids = this.#unknowns.get(table) ?? new Set<string>();
-    this.#unknowns.set(table, ids);
+  static #add(this: void, tables: Map<string, Set<string>>, table: string, id: string): void {
+    const ids = tables.get(table) ?? new Set<string>();
+    tables.set(table, ids);
     ids.add(id);
   }
 
@@ -677,12 +697,12 @@ export class Lineages {
 
   #find(table: string, lineage: string, id: string | null): void {
     this.#at(table, lineage).hosted = id;
-    if (id === null) this.#unknownAt(table, lineage);
+    if (id === null) Lineages.#add(this.#unknowns, table, lineage);
   }
 
   #lineage(table: string, id: string, lineage: string | null): void {
     this.#at(table, id).lineage = lineage;
-    if (lineage === null) this.#unknownAt(table, id);
+    if (lineage === null) Lineages.#add(this.#unknowns, table, id);
   }
 
   /** {@link Behind} */

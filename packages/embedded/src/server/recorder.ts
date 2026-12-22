@@ -333,9 +333,14 @@ export class Recorder extends Capture implements HostedWriter {
       for (const path in found) same &&= embedded.refs[path] === found[path];
       if (same) return undefined;
     }
-    const refs = Object.fromEntries(
-      [...kept, ...Object.entries(found)].sort(([left], [right]) => left.localeCompare(right)),
-    );
+    const refs =
+      kept.length === 0
+        ? found
+        : Object.fromEntries(
+            [...kept, ...Object.entries(found)].sort(([left], [right]) =>
+              left.localeCompare(right),
+            ),
+          );
     const held = Object.keys(embedded.refs);
     if (
       held.length === Object.keys(refs).length &&

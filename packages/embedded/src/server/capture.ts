@@ -436,6 +436,7 @@ export class Capture implements HostedReader {
 
   protected wrote(table: string, id: string, row: GenericDocument | null | undefined): void {
     this.inserted.delete(id);
+    if (row === null) this.lineages.deleted(table, id);
     if (row === undefined) this.source?.forget([{ table, rowId: id }]);
     this.#rows.wrote(table, id, row);
   }
