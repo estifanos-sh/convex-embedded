@@ -608,7 +608,7 @@ impl Keys {
         &mut self,
         root: Digest,
         id: [u8; KEY_ID],
-        handle: [u8; HANDLE],
+        handle: Option<[u8; HANDLE]>,
         value: &Value,
     ) -> bool {
         let Value::Array(records) = value else {
@@ -662,6 +662,9 @@ impl Keys {
             audience.arrived.insert((at, sender));
             moved = true;
         }
+        let Some(handle) = handle else {
+            return moved;
+        };
         let waiting = audience
             .missing
             .get(&at)

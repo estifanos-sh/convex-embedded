@@ -22,15 +22,25 @@ fn minted(table: &str, at: u8) -> String {
     value::Minted { table, bits }.text()
 }
 
-/// The deployment's answer to each row find `device` asks: no root.
+/// The deployment's answer to each row find or ring `device` asks: no root.
 fn unrooted(device: &Sealing) -> Vec<remote::KeyringAnswer> {
     device
         .reads()
         .into_keys()
-        .filter(|key| key.starts_with("find:"))
-        .map(|key| remote::KeyringAnswer::Read {
-            key,
-            result: Ok(Value::Array(Vec::new())),
+        .filter_map(|key| {
+            let result = if key.starts_with("find:") {
+                Value::Array(Vec::new())
+            } else if key.starts_with("ring:") {
+                let mut ring = value::Object::with_capacity(1);
+                ring.insert("roots", Value::Array(Vec::new()));
+                Value::Object(ring)
+            } else {
+                return None;
+            };
+            Some(remote::KeyringAnswer::Read {
+                key,
+                result: Ok(result),
+            })
         })
         .collect()
 }

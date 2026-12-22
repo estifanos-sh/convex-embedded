@@ -2075,7 +2075,16 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   kind: "find";
                 }
               | { args: { name: string }; kind: "published" }
-              | { args: { token: string }; kind: "escrow" };
+              | { args: { token: string }; kind: "escrow" }
+              | {
+                  args: {
+                    count: number;
+                    from: number;
+                    member?: string;
+                    name: { row: string; table: string };
+                  };
+                  kind: "ring";
+                };
           }>;
         },
         Array<

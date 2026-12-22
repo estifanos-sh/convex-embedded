@@ -2965,42 +2965,56 @@
     "harness": "enterprise scale",
     "gate": "spaces cold: spaces:list first answer runsPerOp",
     "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the first answer opens its page's sealed names, and its keyring reads go one subscription a keyring, a read naming no keyring alone, so a write reruns only the reads it touched (docs/spec/sync/remote.yaml, Keyrings); each sealed name takes its reads in steps (its find, then its keyring's entries and wrap, then its senders and recipients), about 5 runs and 36 documents a space; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so runs (44 and 334), documents (359 and 2,512), bytes (225k and 1.61M) and the room rows written (2 and 7.7) grow with the page's rows, flat a space and no larger past a full page"
+    "cause": "the first answer opens its page's sealed names; a name whose log is not held is one ring read, its root, entries, wrap and newest Key's first page of recipients and sender records answered in one run (docs/spec/sync/sealer.yaml, Asked), and its senders and member logs follow; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so runs (22 and 74), documents (356 and 1,850), bytes (223k and 1.22M) and the room rows written (1 and 4) grow with the page's rows, flat a space and no larger past a full page"
   },
   {
     "side": "scale",
     "harness": "enterprise scale",
     "gate": "spaces cold: spaces:list first answer docsReadPerOp",
     "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the first answer opens its page's sealed names, and its keyring reads go one subscription a keyring, a read naming no keyring alone, so a write reruns only the reads it touched (docs/spec/sync/remote.yaml, Keyrings); each sealed name takes its reads in steps (its find, then its keyring's entries and wrap, then its senders and recipients), about 5 runs and 36 documents a space; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so runs (44 and 334), documents (359 and 2,512), bytes (225k and 1.61M) and the room rows written (2 and 7.7) grow with the page's rows, flat a space and no larger past a full page"
+    "cause": "the first answer opens its page's sealed names; a name whose log is not held is one ring read, its root, entries, wrap and newest Key's first page of recipients and sender records answered in one run (docs/spec/sync/sealer.yaml, Asked), and its senders and member logs follow; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so runs (22 and 74), documents (356 and 1,850), bytes (223k and 1.22M) and the room rows written (1 and 4) grow with the page's rows, flat a space and no larger past a full page"
   },
   {
     "side": "scale",
     "harness": "enterprise scale",
     "gate": "spaces cold: spaces:list first answer docsWrittenPerOp",
     "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the first answer opens its page's sealed names, and its keyring reads go one subscription a keyring, a read naming no keyring alone, so a write reruns only the reads it touched (docs/spec/sync/remote.yaml, Keyrings); each sealed name takes its reads in steps (its find, then its keyring's entries and wrap, then its senders and recipients), about 5 runs and 36 documents a space; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so runs (44 and 334), documents (359 and 2,512), bytes (225k and 1.61M) and the room rows written (2 and 7.7) grow with the page's rows, flat a space and no larger past a full page"
+    "cause": "the first answer opens its page's sealed names; a name whose log is not held is one ring read, its root, entries, wrap and newest Key's first page of recipients and sender records answered in one run (docs/spec/sync/sealer.yaml, Asked), and its senders and member logs follow; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so runs (22 and 74), documents (356 and 1,850), bytes (223k and 1.22M) and the room rows written (1 and 4) grow with the page's rows, flat a space and no larger past a full page"
   },
   {
     "side": "scale",
     "harness": "enterprise scale",
     "gate": "spaces cold: spaces:list first answer bytesReadPerOp",
     "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the first answer opens its page's sealed names, and its keyring reads go one subscription a keyring, a read naming no keyring alone, so a write reruns only the reads it touched (docs/spec/sync/remote.yaml, Keyrings); each sealed name takes its reads in steps (its find, then its keyring's entries and wrap, then its senders and recipients), about 5 runs and 36 documents a space; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so runs (44 and 334), documents (359 and 2,512), bytes (225k and 1.61M) and the room rows written (2 and 7.7) grow with the page's rows, flat a space and no larger past a full page"
+    "cause": "the first answer opens its page's sealed names; a name whose log is not held is one ring read, its root, entries, wrap and newest Key's first page of recipients and sender records answered in one run (docs/spec/sync/sealer.yaml, Asked), and its senders and member logs follow; the page holds 10 spaces at N=10 and 64 (PAGE) at 1,000, so runs (22 and 74), documents (356 and 1,850), bytes (223k and 1.22M) and the room rows written (1 and 4) grow with the page's rows, flat a space and no larger past a full page"
+  },
+  {
+    "side": "scale",
+    "harness": "enterprise scale",
+    "gate": "spaces warm reopen: spaces:list first answer runsPerOp",
+    "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "the reopen marks every space the kept answer names needed and reads each held log's entries from its tip, one keyring subscription a space, before the first answer (docs/spec/sync/sealer.yaml, Needed), so at 10 and 1,000 spaces runs (22 and 119), documents (140 and 887), bytes (62k and 464k) and room rows written (8 and 18) grow with the spaces held, not the page; main c3d093bd without the ring read measures the same"
   },
   {
     "side": "scale",
     "harness": "enterprise scale",
     "gate": "spaces warm reopen: spaces:list first answer docsReadPerOp",
     "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the reopened first answer reads its page again, 10 spaces at N=10 and 64 (PAGE) at 1,000 (spaces:list's handler reads 58 and 166 ranges), so its documents (75 and 266) and bytes (25.8k and 115k) grow with the page's rows, not past a full page"
+    "cause": "the reopen marks every space the kept answer names needed and reads each held log's entries from its tip, one keyring subscription a space, before the first answer (docs/spec/sync/sealer.yaml, Needed), so at 10 and 1,000 spaces runs (22 and 119), documents (140 and 887), bytes (62k and 464k) and room rows written (8 and 18) grow with the spaces held, not the page; main c3d093bd without the ring read measures the same"
+  },
+  {
+    "side": "scale",
+    "harness": "enterprise scale",
+    "gate": "spaces warm reopen: spaces:list first answer docsWrittenPerOp",
+    "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "the reopen marks every space the kept answer names needed and reads each held log's entries from its tip, one keyring subscription a space, before the first answer (docs/spec/sync/sealer.yaml, Needed), so at 10 and 1,000 spaces runs (22 and 119), documents (140 and 887), bytes (62k and 464k) and room rows written (8 and 18) grow with the spaces held, not the page; main c3d093bd without the ring read measures the same"
   },
   {
     "side": "scale",
     "harness": "enterprise scale",
     "gate": "spaces warm reopen: spaces:list first answer bytesReadPerOp",
     "owner": "homes-page (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "the reopened first answer reads its page again, 10 spaces at N=10 and 64 (PAGE) at 1,000 (spaces:list's handler reads 58 and 166 ranges), so its documents (75 and 266) and bytes (25.8k and 115k) grow with the page's rows, not past a full page"
+    "cause": "the reopen marks every space the kept answer names needed and reads each held log's entries from its tip, one keyring subscription a space, before the first answer (docs/spec/sync/sealer.yaml, Needed), so at 10 and 1,000 spaces runs (22 and 119), documents (140 and 887), bytes (62k and 464k) and room rows written (8 and 18) grow with the spaces held, not the page; main c3d093bd without the ring read measures the same"
   },
   {
     "side": "planted",

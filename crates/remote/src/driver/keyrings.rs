@@ -67,6 +67,19 @@ impl KeyringRefusal {
         }
     }
 
+    /// docs/spec/sync/remote.yaml, Keyrings
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    #[must_use]
+    pub fn decode(refused: &Value) -> Option<Self> {
+        let message = refused.get("message")?.as_str()?;
+        Some(match refused.get("data") {
+            Some(data) => Self::thrown(message, data),
+            None => Self::plain(message.to_owned()),
+        })
+    }
+
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -214,13 +227,7 @@ fn answer(item: &Value) -> Option<(String, Result<Value, KeyringRefusal>)> {
     if let Some(value) = item.get("value") {
         return Some((key, Ok(value.clone())));
     }
-    let refused = item.get("refused")?;
-    let message = refused.get("message")?.as_str()?;
-    let refusal = match refused.get("data") {
-        Some(data) => KeyringRefusal::thrown(message, data),
-        None => KeyringRefusal::plain(message.to_owned()),
-    };
-    Some((key, Err(refusal)))
+    Some((key, Err(KeyringRefusal::decode(item.get("refused")?)?)))
 }
 
 impl Keyrings {

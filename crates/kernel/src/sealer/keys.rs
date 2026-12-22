@@ -47,6 +47,7 @@ const WRAP: &str = "_embedded/keyrings:wrap";
 const SENDERS: &str = "_embedded/keyrings:senders";
 const RECIPIENTS: &str = "_embedded/keyrings:recipients";
 const FIND: &str = "_embedded/keyrings:find";
+const RING: &str = "_embedded/keyrings:ring";
 const PUBLISHED: &str = "_embedded/keyrings:published";
 /// docs/spec/sync/sealer.yaml, Asked
 const PAGE: i64 = 256;
@@ -850,6 +851,8 @@ struct Audience {
     prior: Option<Box<Self>>,
     /// docs/spec/sync/keys.yaml, Reappended
     reappending: (u64, u64),
+    /// docs/spec/sync/sealer.yaml, Asked
+    asked: Option<u64>,
 }
 
 impl Audience {
@@ -884,6 +887,7 @@ impl Audience {
             next: Successor::Unsigned,
             prior: None,
             reappending: (0, 0),
+            asked: None,
         }
     }
 

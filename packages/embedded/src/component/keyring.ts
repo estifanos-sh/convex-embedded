@@ -1,4 +1,4 @@
-import { v, type Infer, type Value } from "convex/values";
+import { ConvexError, v, type Infer, type Value } from "convex/values";
 
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
@@ -167,6 +167,15 @@ export const keyringReadValidator = () =>
     }),
     v.object({ kind: v.literal("published"), args: v.object({ name: v.string() }) }),
     v.object({ kind: v.literal("escrow"), args: v.object({ token: v.string() }) }),
+    v.object({
+      kind: v.literal("ring"),
+      args: v.object({
+        name: v.object({ table: v.string(), row: v.string() }),
+        from: v.number(),
+        count: v.number(),
+        member: v.optional(v.string()),
+      }),
+    }),
   );
 
 /** docs/spec/sync/remote.yaml, Keyrings */
@@ -612,7 +621,43 @@ export class Keyrings {
         return await this.published(key, read.args.name);
       case "escrow":
         return await this.escrow(principal, read.args.token);
+      case "ring": {
+        const { name, from, count, member } = read.args;
+        return await this.ring(principal, name, from, count, member);
+      }
     }
+  }
+
+  /** docs/spec/sync/sealer.yaml, Asked */
+  async ring(
+    principal: string,
+    name: { table: string; row: string },
+    from: number,
+    count: number,
+    member: string | undefined,
+  ): Promise<Value> {
+    const roots = await this.find(principal, name, undefined);
+    const [root] = roots;
+    if (root === undefined) return { roots };
+    const refusal = (error: unknown) => {
+      if (!(error instanceof ConvexError)) throw error;
+      return { message: error.message, data: error.data };
+    };
+    let entries: Value;
+    try {
+      entries = await this.entries(principal, root, from, count, undefined);
+    } catch (error) {
+      return { roots, from, refused: refusal(error) };
+    }
+    const head = await this.#head(root);
+    const key = head === null ? undefined : Keyrings.key(head);
+    const ring: Record<string, Value> = { roots, from, entries };
+    if (member !== undefined) ring["wrap"] = await this.wrap(principal, root, member);
+    if (key !== undefined) {
+      ring["recipients"] = { key, ...(await this.recipients(principal, root, key, "", count)) };
+      ring["senders"] = { key, records: await this.senders(principal, root, key, "", count) };
+    }
+    return ring;
   }
 
   /** {@link Requested} */

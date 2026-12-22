@@ -587,16 +587,19 @@ impl Deployment {
 
     /// The log's entries from where each read `keys` holds of it starts, answered.
     fn served(&self, keys: &mut Sealing) {
-        let key = format!("entries:{}", Hex::encode(&self.root));
-        let Some(from) = keys
-            .reads()
-            .get(&key)
-            .and_then(|read| read.args.get("from"))
-            .and_then(|from| match from {
-                Value::Float64(from) => Some(*from),
-                _ => None,
-            })
+        let hex = Hex::encode(&self.root);
+        let reads = keys.reads();
+        let logged = format!("entries:{hex}");
+        let Some((key, read)) = reads
+            .get_key_value(&logged)
+            .or_else(|| reads.iter().find(|(key, _)| key.starts_with("ring:")))
         else {
+            return;
+        };
+        let Some(from) = read.args.get("from").and_then(|from| match from {
+            Value::Float64(from) => Some(*from),
+            _ => None,
+        }) else {
             return;
         };
         let mut entries = Vec::new();
@@ -608,9 +611,18 @@ impl Deployment {
         let mut answer = value::Object::with_capacity(2);
         answer.insert("length", number(self.entries.len()));
         answer.insert("entries", Value::Array(entries));
+        let mut answer = Value::Object(answer);
+        // docs/spec/sync/sealer.yaml, Asked
+        if *key != logged {
+            let mut ring = value::Object::with_capacity(3);
+            ring.insert("roots", Value::Array(vec![Value::String(hex)]));
+            ring.insert("from", Value::Float64(from));
+            ring.insert("entries", answer);
+            answer = Value::Object(ring);
+        }
         keys.answer(vec![remote::KeyringAnswer::Read {
-            key,
-            result: Ok(Value::Object(answer)),
+            key: key.clone(),
+            result: Ok(answer),
         }]);
     }
 }

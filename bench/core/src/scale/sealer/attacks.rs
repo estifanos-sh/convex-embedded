@@ -280,6 +280,26 @@ impl Directory {
                 ))
             }
             "user" => Some(listed(self.users.get(rest)?)),
+            // docs/spec/sync/sealer.yaml, Asked
+            "ring" => {
+                let (_, row) = rest.split_once(':')?;
+                let mut ring = value::Object::with_capacity(4);
+                let Some(root) = self.rows.get(row) else {
+                    ring.insert("roots", listed(&[]));
+                    return Some(Value::Object(ring));
+                };
+                let hex = Hex::encode(root);
+                ring.insert("roots", listed(&[*root]));
+                ring.insert("from", read.args.get("from")?.clone());
+                ring.insert(
+                    "entries",
+                    self.answer(&format!("entries:{hex}"), read, user)?,
+                );
+                if let Some(wrap) = self.answer(&format!("wrap:{hex}"), read, user) {
+                    ring.insert("wrap", wrap);
+                }
+                Some(Value::Object(ring))
+            }
             "entries" => {
                 let held = self.logs.get(&root?)?;
                 let from = match read.args.get("from") {
@@ -578,10 +598,17 @@ fn unverified(seed: Digest, n: usize) -> Result<u64, String> {
     vault.deployment.served(&mut device);
     let from = device
         .reads()
-        .get(&format!("entries:{}", Hex::encode(&vault.deployment.root)))
-        .and_then(|read| read.args.get("from").cloned());
-    // docs/spec/sync/keys.yaml, Ordered: a read starts at the last entry held, which it checks
-    if from != Some(number(vault.deployment.entries.len() - 1)) {
+        .iter()
+        .find(|(key, _)| {
+            **key == format!("entries:{}", Hex::encode(&vault.deployment.root))
+                || key.starts_with("ring:")
+        })
+        .and_then(|(_, read)| match read.args.get("from") {
+            Some(Value::Float64(from)) => Some(*from),
+            _ => None,
+        });
+    // docs/spec/sync/sealer.yaml, Holdings
+    if from.is_none_or(|from| from > super::ordinal(vault.deployment.entries.len() - 1)) {
         return Err(format!(
             "N4: the deployment's tail never reached the device ({from:?})"
         ));

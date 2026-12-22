@@ -663,9 +663,18 @@ impl Bench {
                 remote::KeyringAnswer::Read {
                     key,
                     result: Ok(value),
-                } => key
-                    .strip_prefix("entries:")
-                    .map(|root| (root.to_owned(), value.clone())),
+                } => match key.strip_prefix("entries:") {
+                    Some(root) => Some((root.to_owned(), value.clone())),
+                    // docs/spec/sync/sealer.yaml, Asked
+                    None if key.starts_with("ring:") => value
+                        .get("roots")
+                        .and_then(Value::as_array)
+                        .and_then(<[Value]>::first)
+                        .and_then(Value::as_str)
+                        .zip(value.get("entries"))
+                        .map(|(root, entries)| (root.to_owned(), entries.clone())),
+                    None => None,
+                },
                 _ => None,
             };
             answered.push(answer);
