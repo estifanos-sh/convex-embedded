@@ -335,22 +335,18 @@ Run:
 
 Readers:
   rule: >-
-    The watches file each reader under the tables, rows, scan equalities and windows of index keys
-    it read, each entry carrying what decides a hit (a row's disclosed collaborative fields, a
-    scan's bounds converted once when filed, a window in an interval treap ordered by lower end,
-    each node knowing its subtree's highest upper end, priorities mixed from ids so its shape is a
-    function of them), so a change reaches exactly the readers its write set hits in a logarithmic
-    factor of their number plus those it reaches, each written document's columns decoded once a
-    write. A change to collaborative fields alone moves no key, so only the readers of those fields
-    see it. Tables and fields are interned, numbered at their first read, and each row a watch
-    holds is one record, numbered at its first hold and freed once nothing names it: the readers
-    filed under it, the watches that hear it (queries/watches.yaml, Unreturned) and the edits a
-    run asked of the store name it by that number, never by a copy of its id, so a write reaches
-    every one of them by one lookup of its id. A record is keyed by a value's key bytes, a row's
-    id keyed as its text, so a scan's equality value is the record of that value and a scan equal
-    to a held row's id files in that row's record; a write reaches a table's scans by one lookup of
-    each scanned field's value. A rerun refiles only what differs from its last
-    read set, and a copy's shown rows stay filed until the next copy.
+    The watches file each reader under the tables it reads whole, the rows it reads by id, the
+    collaborative fields it discloses, and the scans and windows of index keys it covered, each
+    entry holding what decides a hit: a row's disclosed collaborative fields, or a scan's or
+    window's range (Ends). A write hits the readers of its row by id, the scans and windows whose
+    range holds its after image, and the readers of its table read whole (Tracked). A change reaches
+    exactly the readers it hits, at a cost of a logarithmic factor of the readers filed plus those it
+    reaches, and each written document's columns are decoded once per write. A change to
+    collaborative fields alone moves no key, so only the readers of those fields see it. A row a
+    watch holds is filed under one record from its first hold until nothing names it: the readers
+    filed under it, the watches that hear it (queries/watches.yaml, Unreturned) and the edits a run
+    asked of the store. A rerun files and unfiles only what differs from its last read set, and a
+    copy's shown rows stay filed until the next copy.
   from: [Tracked, Ends, queries/watches.Unreturned, principles.Cost]
 
 Reach:

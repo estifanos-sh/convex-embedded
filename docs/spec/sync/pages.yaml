@@ -49,16 +49,12 @@ Nested:
 
 Watch:
   rule: >-
-    One change costs the deployment at most plain Convex's rerun of each query it touches, once for
-    every device holding the same read, and never grows with what a device holds that the change did
-    not touch, beside the one crossing a read makes (Reduced): a page's rerun is its query's own run
-    in the read's transaction. That crossing is the price of the secret staying in the component,
-    paid once a call: on Convex's local backend (`precompiled-2026-12-17-eff3605`) with 5 devices,
-    a read making it twice instead of once shows an edit on every peer device about 6 ms later (p50
-    207 to 212 ms) and a remote change about 3 ms later (p50 114 to 117 ms), the estimated cost of
-    one crossing; with 50 devices rerunning one change, the whole Embedded rerun's median execution
-    is 1.49 times plain Convex's of the same query (269.8 against 181.6 ms), the crossing a part of
-    it. So a page's watch
+    One change runs each subscription it invalidates once, and a page's subscriptions are its open
+    and each of its chunks (Chunked): a page of n chunks costs n + 1 runs, however many devices hold
+    the same read (Caller), and the cost never grows with what a device holds that the change did not
+    touch. A page's run is its query's own run in the read's transaction, in addition to the one
+    crossing a read makes (Reduced). That crossing is the price of the secret staying in the
+    component, paid once a call. So a page's watch
     is its open (its query's read, kind `open`, Transport), whose arguments are its query's own and
     name nothing of the device: no answer changes them, so a device subscribes a page once, with
     its open, and Convex runs it again only when a document or range its run read changes, never
@@ -625,8 +621,8 @@ CatchUp:
 Cost:
   rule: >-
     A watch costs what the page returns, within a log factor, once for every device holding the
-    same read, and a change costs one run of each watch whose read it touched, as it costs plain
-    Convex one rerun of each such query (Watch), once a chunk (Chunked). An answer carries the rows
+    same read, and a change costs one run of each subscription it invalidates, the open and each
+    chunk (Watch, Chunked), so a page of n chunks costs n + 1 runs. An answer carries the rows
     it returns once, the part (the result with each returned row cut out, Projected), and 8 bytes a
     returned row of fingerprint; a result object holding a row with keys beyond the row's leaves
     only those keys in the part, so a join costs its result once. An open writes nothing on the
