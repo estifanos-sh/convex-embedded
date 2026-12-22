@@ -357,6 +357,7 @@ impl Outbox {
         call: CallId,
         answer: CoreAnswer,
     ) {
+        let answer = self.unkept(call, answer);
         let Some(Withheld::Settle { answer, .. }) = self
             .sealer
             .deliver((store, &mut *broken), Withheld::Settle { call, answer })
@@ -364,6 +365,21 @@ impl Outbox {
             return;
         };
         self.delivered(call, answer);
+    }
+
+    /// docs/spec/errors/codes.yaml, Store
+    fn unkept(&self, call: CallId, answer: CoreAnswer) -> CoreAnswer {
+        let ended = matches!(&answer, CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure }
+            if failure.code.as_deref() == Some("EMBEDDED_STORE_ENDED"));
+        match self.tracked.get(&call) {
+            Some(Tracked::Forwarded(_) | Tracked::Reopened(_)) if ended => {
+                crate::hosted::indeterminate()
+            }
+            Some(Tracked::Parked { .. } | Tracked::Reparked { .. }) if ended => {
+                crate::failed(&crate::indeterminate().into())
+            }
+            _ => answer,
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Released, Stored

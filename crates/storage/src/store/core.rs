@@ -585,6 +585,12 @@ impl EmbeddedStore {
         self.driver.outbox.lock().fail(fault);
     }
 
+    /// docs/spec/storage/outbox.md, Damaged
+    #[cfg(feature = "counters")]
+    pub fn rot(&self) -> Result<(), StorageError> {
+        self.driver.outbox.lock().rot()
+    }
+
     /// docs/spec/storage/end.md, Sync
     #[cfg(feature = "counters")]
     pub fn faulting(&self) -> bool {

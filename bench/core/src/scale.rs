@@ -159,7 +159,10 @@ fn urls() -> Result<Vec<String>, String> {
 }
 
 /// docs/spec/runtime/tabs.yaml, Suspended; docs/spec/mutations/online.yaml, Offline: the receipts
-/// `n` and `10n` relaunched calls' replays read to join them.
+/// `n` and `10n` relaunched calls' replays read to join them; docs/spec/storage/end.md, Corrupt: the
+/// barriers and deferred calls placing `n` and `10n` kept forwards a corrupt end carried rebuilds,
+/// behind as many calls deferred since and all at one barrier, in the two batches an emptying
+/// places (the requeue's waiting forwards, then the replays'), and whether each finds its own call.
 fn rejoins() -> ExitCode {
     let (n, m) = (100, 1_000);
     let (small, joined) = kernel::Rejoined::new(n).rejoin();
@@ -185,7 +188,30 @@ fn rejoins() -> ExitCode {
             all,
         )
     );
-    if read && all {
+    let (small, kept) = kernel::Kept::new(n).relaunch();
+    let (large, kept_m) = kernel::Kept::new(m).relaunch();
+    let looked = linear(
+        "S2",
+        "kept forwards rejoin",
+        "barriers and deferred calls the placements rebuilt",
+        u64::from(n),
+        small,
+        large,
+    );
+    let own = kept == n && kept_m == m;
+    println!(
+        "{}",
+        gate(
+            "S2",
+            "kept forwards rejoin their call",
+            "kept forwards a corrupt end carried placed under their own call",
+            (u64::from(n), u64::from(m)),
+            (kept, kept_m),
+            "= n",
+            own,
+        )
+    );
+    if read && all && looked && own {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

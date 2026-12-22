@@ -368,6 +368,12 @@ pub(super) enum Act {
         #[serde(default)]
         room: bool,
     },
+    /// Each reaction device `at`'s callers heard `EMBEDDED_STORE_ENDED` for made again, as that
+    /// code tells an app to (docs/spec/errors/codes.yaml, Store): the same user action, so it
+    /// counts no new reaction, and one the end kept would count twice.
+    Reissue {
+        at: usize,
+    },
     /// Device `at`'s visit (`pages:visit`) to `page`, which the sharded counter the deployment
     /// installs counts: a call the deployment decides (docs/spec/mutations/replay.yaml, Deployment).
     Visit {
@@ -623,7 +629,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 84;
+    pub(super) const KINDS: usize = 85;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -712,6 +718,7 @@ impl Act {
             Self::Cell { .. } => 81,
             Self::Uncut { .. } => 82,
             Self::Resign { .. } => 83,
+            Self::Reissue { .. } => 84,
         }
     }
 }
@@ -1276,9 +1283,6 @@ const ENDED: &[Refused] = &[
     Refused::Code("EMBEDDED_HOSTED_INDETERMINATE"),
     Refused::Code("EMBEDDED_STORE_ENDED"),
 ];
-/// A deferred mutation an ending store could not place, answered as the end answers every unanswered
-/// call (docs/spec/mutations/online.yaml, Offline).
-const UNPLACED: &[Refused] = &[Refused::Code("EMBEDDED_STORE_ENDED")];
 const SIGNED_OUT: &[Refused] = &[Refused::Thrown, Refused::Code("EMBEDDED_UNHELD")];
 /// A laid call whose account signed out before it ran (docs/spec/runtime/kernel.yaml, Gated;
 /// docs/spec/errors/codes.yaml, Rejected).
@@ -1516,6 +1520,9 @@ pub(super) struct Rooms {
     /// The first comment the deployment holds outside the room and in it, by `room`, with its
     /// reactions, as the count beside it showed at the last step: what a reaction offers.
     comments: [Option<(String, i64)>; 2],
+    /// The reactions whose callers heard `EMBEDDED_STORE_ENDED`, by device and comment, until
+    /// [`Act::Reissue`] makes them again.
+    ended: Vec<(usize, String)>,
     /// The watch of `_embedded/keys:state` each device's app holds, which its locked screen
     /// shows (docs/spec/sync/keys.yaml, Unlocked).
     keyed: [u32; DEVICES],
@@ -1530,8 +1537,9 @@ pub(super) struct Rooms {
     /// The join pages open, each `(device, its invites:get watch, the token)`: the page runs
     /// `spaces:join` once it shows the invite, as every app's Join button does.
     joining: Vec<(usize, u32, Value)>,
-    /// The room's page creations whose app went, or whose store ended, before they settled
-    /// (docs/spec/storage/end.md, Sync), which this world never learns the pages of, each `(device, own)`: its device, and whether that device stood in
+    /// The room's page creations whose app went, or whose store ended keeping them, before they
+    /// settled (docs/spec/storage/end.md, Sync), which this world never learns the pages of, each
+    /// `(device, own)`: its device, and whether that device stood in
     /// its own account's partition then. Each lands once or is refused
     /// (docs/spec/storage/outbox.md, Twice), or, made in another account's partition or one its
     /// device has left since, waits laid for that partition's keys or next session
@@ -1701,6 +1709,7 @@ impl Rooms {
             sheets: [0; DEVICES],
             asked: Default::default(),
             comments: Default::default(),
+            ended: Vec::new(),
             keyed: [0; DEVICES],
             unsaved: [0; DEVICES],
             shared: Default::default(),
@@ -2120,6 +2129,13 @@ impl Rooms {
         }
     }
 
+    /// A reaction whose caller heard `EMBEDDED_STORE_ENDED`, which [`Act::Reissue`] makes again.
+    fn heard_ended(&mut self, at: usize, then: &Then, ended: bool) {
+        if let (Then::Reacted { comment: id }, true) = (then, ended) {
+            self.ended.push((at, id.clone()));
+        }
+    }
+
     fn answered(
         &mut self,
         (at, call): (usize, u32),
@@ -2174,20 +2190,24 @@ impl Rooms {
             .and_then(|data| data.get("code")?.as_str());
         let code = failure.code.as_deref().or(thrown);
         // A refused reaction or visit counts nothing at the deployment, but one an ending store
-        // answered as it ended stays laid and may run yet (docs/spec/mutations/online.yaml,
-        // Offline). One a stop finds laid waits unanswered (docs/spec/runtime/kernel.yaml,
+        // answered indeterminate stays laid and may run yet; `EMBEDDED_STORE_ENDED` answers only a
+        // call nothing kept (docs/spec/mutations/online.yaml, Offline; docs/spec/errors/codes.yaml,
+        // Store). One a stop finds laid waits unanswered (docs/spec/runtime/kernel.yaml,
         // Admitted), so an offline answer is a refusal and its later run a twice.
-        let laid = ENDED
-            .iter()
-            .any(|ended| matches!(*ended, Refused::Code(ended) if code == Some(ended)))
+        let ended = code == Some("EMBEDDED_STORE_ENDED");
+        let laid = !ended
+            && ENDED
+                .iter()
+                .any(|e| matches!(*e, Refused::Code(e) if code == Some(e)))
             && self.own(at);
+        self.heard_ended(at, &then, ended);
         if let Then::Reacted { comment: ref id } | Then::Visited { page: ref id } = then
             && laid
         {
             *self.unrun.entry(id.clone()).or_default() += 1;
         } else if let Then::Page { ref space, .. } = then
             && laid
-            && code == Some("EMBEDDED_STORE_ENDED")
+            && unsynced
             && *space == self.space
         {
             self.orphaned.push((at, true));
@@ -5059,6 +5079,24 @@ impl Rooms {
                 )?;
             }
             Act::Visit { at, page } => self.visit(act, at, page)?,
+            Act::Reissue { at } => {
+                let (ended, kept) = std::mem::take(&mut self.ended)
+                    .into_iter()
+                    .partition(|(device, _)| *device == at);
+                self.ended = kept;
+                for (_, id) in ended {
+                    self.call(
+                        at,
+                        "comments:react",
+                        &object(&[
+                            ("id", Value::String(id.clone())),
+                            ("delta", Value::Float64(1.0)),
+                        ]),
+                        false,
+                        Then::Reacted { comment: id },
+                    )?;
+                }
+            }
             Act::Take { at } => {
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                 let inbox = std::mem::take(&mut peer.inbox);
@@ -5159,16 +5197,6 @@ impl Rooms {
                 } else {
                     peer.driven.corrupted();
                     self.admissions[at] = Admission::Unadmitted(Stands::SignedOut);
-                    // An ending store whose reads all fail names no barrier: each mutation it
-                    // deferred to the deployment hears the end and stays laid, its reopen sending it
-                    // (docs/spec/sync/reset.md, Carried; docs/spec/mutations/online.yaml, Offline).
-                    for (device, .., excuse, then) in &mut self.pending {
-                        if *device == at
-                            && matches!(then, Then::Reacted { .. } | Then::Visited { .. })
-                        {
-                            excuse.widen(UNPLACED, "docs/spec/mutations/online.yaml, Offline");
-                        }
-                    }
                 }
                 peer.driven.drive(Vec::new())?;
                 // A corrupt end keeps only what the outbox holds: a block its views listed from a
@@ -6645,6 +6673,9 @@ impl Rooms {
             }
             if self.comments[1].is_some() {
                 choices.push((Act::React { at, room: true }, 1));
+            }
+            if self.ended.iter().any(|(device, _)| *device == at) {
+                choices.push((Act::Reissue { at }, 1));
             }
             if self.busy(at) {
                 choices.push((Act::Serve { at }, 4));

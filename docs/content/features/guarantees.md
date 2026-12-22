@@ -447,14 +447,17 @@ deleted.
 
 Two error codes describe the failure:
 
-| Code                            | Raised by                                                        | Meaning                                                            |
-| ------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `EMBEDDED_COMMIT_INDETERMINATE` | The commit whose sync failed                                     | The commit may or may not have landed. The reopened store decides. |
-| `EMBEDDED_STORE_ENDED`          | Every later call on the ended instance: reads, mutations, fences | The call did nothing. Issue it again once the store has reopened.  |
+| Code                            | Raised by                                                                         | Meaning                                                                                            |
+| ------------------------------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `EMBEDDED_COMMIT_INDETERMINATE` | The commit whose sync failed, and a mutation the outbox keeps when the store ends | The commit may or may not have landed. The reopened store decides, and sends a kept one later.     |
+| `EMBEDDED_STORE_ENDED`          | Every later call on the ended instance: reads, mutations, fences                  | The call did nothing and the store kept nothing of it. Issue it again once the store has reopened. |
 
-A call answered `EMBEDDED_STORE_ENDED` did nothing and can be issued again once the store has
-reopened. One answered `EMBEDDED_COMMIT_INDETERMINATE` may have committed: read what it wrote from
-the reopened store before issuing it again. Any end that leaves a mutation unanswered (a panic of
+A call answered `EMBEDDED_STORE_ENDED` did nothing, the store kept nothing of it, and it can be issued
+again once the store has reopened. A mutation the outbox keeps never answers `EMBEDDED_STORE_ENDED`:
+the store sends it later, so an end answers it `EMBEDDED_COMMIT_INDETERMINATE`, or
+`EMBEDDED_HOSTED_INDETERMINATE` where the deployment decides it, and a deferred mutation a corrupt
+end carries waits for the deployment's answer. One answered `EMBEDDED_COMMIT_INDETERMINATE` may have
+committed or may yet: read what it wrote from the reopened store before issuing it again. Any end that leaves a mutation unanswered (a panic of
 the host's thread, a trapped browser module) answers it `EMBEDDED_COMMIT_INDETERMINATE`, never a code
 a retry reads as nothing done.
 
@@ -476,7 +479,7 @@ try {
   await client.mutation(api.documents.write, args);
 } catch (error) {
   if (error instanceof EmbeddedError && error.data.code === "EMBEDDED_STORE_ENDED") {
-    // The store is reopening; this call did not run.
+    // The store is reopening; this call did not run and nothing kept it, so it can be issued again.
   }
 }
 ```

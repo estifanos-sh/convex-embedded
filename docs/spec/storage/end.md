@@ -40,13 +40,17 @@ first, its outbox kept and replayed (storage/outbox.md, Recovery); its unreadabl
 nothing beyond what the outbox already holds, its local rows and `rejected` revisions restored
 (storage/outbox.md, Kept, Restored). The calls in flight and those
 taken after are carried to the reopened instance as an emptying reset carries them (sync/reset.md,
-Carried), a scheduled job's run excepted.
+Carried), a scheduled job's run excepted; a mutation it deferred to the deployment, whose barrier the
+unreadable store cannot name, waits until the reopened outbox places its kept forward and answers
+as that forward does (mutations/online.yaml, Offline).
 Once: damage met again in an instance whose open emptied the store refuses the next open
 `EMBEDDED_STORE_ENDED`. The refusal lasts as long as the path is held: a launch that meets
 damage again empties once more, since a refusal kept across launches would need an event to end it
 and would leave a device with one bad write unusable. A call carried into a reopen that fails is
 answered as a close answers it: `EMBEDDED_HOSTED_INDETERMINATE` once it left the device for the
-deployment, `EMBEDDED_STORE_ENDED` when it never did (storage/close.md, Settled).
+deployment or while the outbox keeps it for the deployment, `EMBEDDED_COMMIT_INDETERMINATE` while
+the outbox keeps it to run on the device, and `EMBEDDED_STORE_ENDED` when nothing kept it
+(errors/codes.yaml, Store).
 
 ## Failed
 

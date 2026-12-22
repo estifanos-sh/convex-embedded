@@ -162,7 +162,10 @@ Store:
     outbox of unsent writes it cannot read (storage/outbox.md, Incompatible), refused until the
     app calls `reset()`; any other unreadable store, or corrupt bytes the engine meets
     (storage/end.md, Corrupt), is `EMBEDDED_STORE_ENDED`, the core reopening it emptied with its
-    outbox kept, so the app issues the call again.
+    outbox kept. That code answers only a call the end did nothing of and kept nothing of, so the
+    app issues it again; an end's answer to a call the outbox keeps, which the store sends later,
+    is `EMBEDDED_COMMIT_INDETERMINATE`, or `EMBEDDED_HOSTED_INDETERMINATE` for one the deployment
+    decides.
   from: [Typed, principles.NoLoss]
 
 Storage:

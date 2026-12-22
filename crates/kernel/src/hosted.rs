@@ -294,6 +294,75 @@ impl Abandoned {
     }
 }
 
+/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/storage/end.md, Corrupt
+#[cfg(feature = "counters")]
+pub struct Kept {
+    calls: u32,
+}
+
+#[cfg(feature = "counters")]
+impl Kept {
+    #[must_use]
+    pub const fn new(calls: u32) -> Self {
+        Self { calls }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/storage/end.md, Corrupt
+    #[must_use]
+    pub fn relaunch(&self) -> (u64, u32) {
+        let mutation = |at: u32| format!("m{at:08}");
+        let mut hosted = Hosted::default();
+        for at in 0..self.calls {
+            let asked = Asked::new(
+                CallId::Made(at),
+                "reads:claim".to_owned(),
+                Value::Null,
+                None,
+            )
+            .forwarded(remote::Forward {
+                mutation: mutation(at),
+                replica: [0; 16],
+                partition: String::new(),
+            });
+            hosted.rejoining.insert(mutation(at), asked);
+            let since = Asked::new(
+                CallId::Made(self.calls + at),
+                "reads:claim".to_owned(),
+                Value::Null,
+                None,
+            );
+            hosted.mutate(since, 0);
+        }
+        let forward = storage::Forward {
+            replica: [0; 16],
+            receipt: None,
+        };
+        let placed = |at: u32| {
+            let carried = Carried {
+                id: mutation(at),
+                path: "reads:claim".to_owned(),
+                args: Value::Null,
+                inserts: Vec::new(),
+                images: Vec::new(),
+                sealed: Vec::new(),
+                allocated: storage::outbox::Allocated::default(),
+                outcome: storage::Outcome::Forwarded(forward.clone()),
+            };
+            (carried, forward.clone(), storage::Forwarded { barrier: 0 })
+        };
+        let half = self.calls / 2;
+        let mut joined = 0;
+        for batch in [0..half, half..self.calls] {
+            for (call, durable, _) in hosted.relaunch("", batch.map(placed).collect()) {
+                if matches!(call, CallId::Made(at) if mutation(at) == durable) {
+                    joined += 1;
+                }
+            }
+        }
+        (hosted.visits, joined)
+    }
+}
+
 /// docs/spec/runtime/kernel.yaml, Sessioned
 #[derive(Default)]
 pub(crate) struct Hosted {
@@ -310,6 +379,8 @@ pub(crate) struct Hosted {
     barred: BTreeSet<CallId>,
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
     placing: Vec<(Option<String>, Anchored)>,
+    /// docs/spec/storage/end.md, Corrupt
+    rejoining: BTreeMap<String, Asked>,
     /// docs/spec/mutations/online.yaml, Offline
     relaunches: u64,
     queries: BTreeMap<u32, Query>,
@@ -380,7 +451,10 @@ impl Hosted {
         let mut placed: Vec<(Asked, i64)> = Vec::with_capacity(waiting.len());
         let mut requests = Vec::with_capacity(waiting.len());
         for (carried, forward, forwarded) in waiting {
-            let call = self.relaunched();
+            let call = match self.rejoining.remove(&carried.id) {
+                Some(asked) => asked.call,
+                None => self.relaunched(),
+            };
             let receipt = forward.receipt;
             requests.push((
                 call,
@@ -438,8 +512,41 @@ impl Hosted {
         self.deferred.append(&mut placed);
         self.deferred.sort_by_key(|(_, barrier)| *barrier);
         self.deferred.extend(since);
+        #[cfg(feature = "counters")]
+        {
+            self.visits += (self.barriers.len() + self.deferred.len()) as u64;
+        }
         self.stirred = true;
         requests
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    pub(crate) fn rejoins(&self, durable: &str) -> bool {
+        self.rejoining.contains_key(durable)
+    }
+
+    /// docs/spec/storage/end.md, Corrupt; docs/spec/storage/outbox.md, Damaged
+    pub(crate) fn unread(&mut self, partition: &str) -> Vec<CallId> {
+        let mut unread = Vec::new();
+        self.rejoining.retain(|_, asked| {
+            let elsewhere = asked
+                .forward
+                .as_ref()
+                .is_some_and(|forward| forward.partition != partition);
+            if !elsewhere {
+                unread.push(asked.call);
+            }
+            elsewhere
+        });
+        unread
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    pub(crate) fn unjoin(&mut self) -> Vec<CallId> {
+        std::mem::take(&mut self.rejoining)
+            .into_values()
+            .map(|asked| asked.call)
+            .collect()
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred
@@ -604,6 +711,7 @@ impl Hosted {
             .extend(ended.placing.iter().map(|(_, placing)| placing.call()));
         self.placing.append(&mut ended.placing);
         self.deferred.append(&mut ended.deferred);
+        self.rejoining.append(&mut ended.rejoining);
         for parked in ended.awaiting.drain() {
             match parked {
                 Parked::Action(asked) => {
@@ -631,6 +739,8 @@ impl Hosted {
             Anchored::Deferred(asked) => asked.stays(partition, &mut left),
             Anchored::Sent { .. } => true,
         });
+        self.rejoining
+            .retain(|_, asked| asked.stays(partition, &mut left));
         self.awaiting.parked.retain(|_, row| {
             row.mutations
                 .retain(|asked| asked.stays(partition, &mut left));
@@ -660,6 +770,7 @@ impl Hosted {
             && self.awaiting.is_empty()
             && self.mutations.is_empty()
             && self.deferred.is_empty()
+            && self.rejoining.is_empty()
             && !self.unplaced()
     }
 
@@ -979,16 +1090,25 @@ impl Core {
         Ok(())
     }
 
-    /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
+    /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried;
+    /// docs/spec/storage/end.md, Corrupt
     pub(super) fn unanchored(&mut self) {
-        let calls: Vec<CallId> = std::mem::take(&mut self.hosted.deferred)
-            .into_iter()
-            .map(|(asked, _)| asked.call)
-            .collect();
-        let answer = CoreAnswer::Failed {
-            failure: Failure::from(StorageError::Ended),
-        };
-        self.refuse_unsent(&calls, &answer);
+        let (mut kept, mut unkept) = (Vec::new(), Vec::new());
+        for (asked, _) in std::mem::take(&mut self.hosted.deferred) {
+            match asked
+                .forward
+                .as_ref()
+                .map(|forward| forward.mutation.clone())
+            {
+                Some(mutation) => {
+                    kept.push(asked.call);
+                    self.hosted.rejoining.insert(mutation, asked);
+                }
+                None => unkept.push(asked.call),
+            }
+        }
+        self.unsend(&kept);
+        self.refuse_unsent(&unkept, &ended());
     }
 
     /// docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md, Carried
@@ -1023,11 +1143,21 @@ impl Core {
         if calls.is_empty() {
             return;
         }
+        for call in calls {
+            self.outbox
+                .settle((&self.store, &mut self.broken), *call, answer.clone());
+        }
+        self.unsend(calls);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Barred
+    fn unsend(&mut self, calls: &[CallId]) {
+        if calls.is_empty() {
+            return;
+        }
         let refused: BTreeSet<CallId> = calls.iter().copied().collect();
         for call in calls {
             self.calls.sent(*call);
-            self.outbox
-                .settle((&self.store, &mut self.broken), *call, answer.clone());
         }
         self.deferred.retain(|(call, ..)| !refused.contains(call));
         self.hosted
@@ -1413,4 +1543,14 @@ pub(crate) fn lost() -> Failure {
 
 pub(crate) fn kept(replay: &binding::Replay) -> (String, String) {
     (replay.mutation_id.clone(), replay.owner.clone())
+}
+
+/// docs/spec/storage/end.md, Corrupt
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn ended() -> CoreAnswer {
+    CoreAnswer::Failed {
+        failure: Failure::from(StorageError::Ended),
+    }
 }

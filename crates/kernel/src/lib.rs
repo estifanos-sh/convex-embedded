@@ -59,6 +59,8 @@ use crate::handlers::Handlers;
 #[cfg(feature = "counters")]
 pub use crate::hosted::Abandoned;
 use crate::hosted::Hosted;
+#[cfg(feature = "counters")]
+pub use crate::hosted::Kept;
 use crate::identity::{Identity, Stage};
 use crate::journal::Journal;
 pub use crate::outbox::Outbox;

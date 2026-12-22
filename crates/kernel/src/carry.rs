@@ -44,6 +44,8 @@ pub(super) enum Carry {
 /// docs/spec/storage/outbox.md, Reconcile, Replay
 pub(super) struct Replays {
     left: VecDeque<Carried>,
+    /// docs/spec/mutations/online.yaml, Offline
+    placed: Vec<(Carried, storage::Forward, storage::Forwarded)>,
 }
 
 enum Landed {
@@ -345,7 +347,9 @@ impl Core {
             if let Some(replay) = &request.replay {
                 self.scope.relaunched(call, crate::hosted::kept(replay));
             }
-            self.outbox.reopen(call, durable);
+            if matches!(call, CallId::Relaunched(_)) {
+                self.outbox.reopen(call, durable);
+            }
             self.calls.carried(call, request, None);
         }
     }
@@ -400,6 +404,23 @@ impl Core {
         self.renamed();
     }
 
+    /// docs/spec/storage/outbox.md, Reconcile, Replay
+    fn replays_left(&mut self, replaying: Replays) -> Carry {
+        if !replaying.left.is_empty() {
+            return Carry::Replay(replaying);
+        }
+        self.relaunched(replaying.placed);
+        self.unrejoined();
+        Carry::Land
+    }
+
+    /// docs/spec/storage/end.md, Corrupt; docs/spec/storage/outbox.md, Damaged
+    fn unrejoined(&mut self) {
+        for call in self.hosted.unread(self.calls.partition()) {
+            self.settle(call, crate::hosted::indeterminate());
+        }
+    }
+
     /// docs/spec/storage/outbox.md, Reconcile
     fn carry_landed(&mut self, carry: Carry, landed: Landed) -> Option<Carry> {
         Some(match (carry, landed) {
@@ -408,6 +429,7 @@ impl Core {
                 self.relaunched(requeued.waiting);
                 self.reload(requeued.loading);
                 if requeued.replays.is_empty() {
+                    self.unrejoined();
                     Carry::Land
                 } else {
                     for replay in &requeued.replays {
@@ -426,28 +448,20 @@ impl Core {
                     self.replication.owe();
                     Carry::Replay(Replays {
                         left: requeued.replays.into(),
+                        placed: Vec::new(),
                     })
                 }
             }
             (Carry::Replay(mut replaying), Landed::Placed(forward, forwarded)) => {
-                let placed = (replaying.left)
-                    .pop_front()
-                    .map(|call| (call, forward, forwarded));
-                self.relaunched(placed.into_iter().collect());
-                if replaying.left.is_empty() {
-                    Carry::Land
-                } else {
-                    Carry::Replay(replaying)
+                if let Some(call) = replaying.left.pop_front() {
+                    replaying.placed.push((call, forward, forwarded));
                 }
+                self.replays_left(replaying)
             }
             (Carry::Replay(mut replaying), Landed::Done) => {
                 self.replication.owe();
                 replaying.left.pop_front();
-                if replaying.left.is_empty() {
-                    Carry::Land
-                } else {
-                    Carry::Replay(replaying)
-                }
+                self.replays_left(replaying)
             }
             (Carry::Land, Landed::Done) => {
                 // docs/spec/sync/keys.yaml, Borne
@@ -700,7 +714,14 @@ fn carried(
 ) -> Result<Landed, StorageError> {
     let outbox = step.outbox();
     match carry {
-        Carry::Requeue => outbox.carry(&waiting.durable()).map(Landed::Carried),
+        Carry::Requeue => {
+            let live: Vec<&str> = waiting
+                .durable()
+                .into_iter()
+                .filter(|durable| !hosted.rejoins(durable))
+                .collect();
+            outbox.carry(&live).map(Landed::Carried)
+        }
         Carry::Replay(replaying) => {
             let (Some(handlers), Some(call)) = (handlers, replaying.left.front()) else {
                 return Ok(Landed::Done);

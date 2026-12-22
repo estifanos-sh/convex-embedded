@@ -5194,5 +5194,35 @@
     "entropy": 0,
     "owner": "durable-calls (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
     "cause": "a trash made offline schedules its page's cascade and expiry; a corrupt end empties the store and the frozen outbox replays the call with no scheduled functions, for its call frame carried none, so the deployment's run allocates two its record never named and Allocations refuses it EMBEDDED_INVALID_ARGUMENT (docs/spec/mutations/scheduler.yaml, Allocated; docs/spec/storage/outbox.md, Replay): the page stays out of the trash with no caller left"
+  },
+  {
+    "side": "planted",
+    "class": "twice | the deployment counts # reactions to a comment of the # made",
+    "steps": [
+      {
+        "op": "clear",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "react",
+        "at": 0,
+        "room": false
+      },
+      {
+        "op": "corrupt",
+        "at": 0
+      },
+      {
+        "op": "reissue",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 169,
+    "owner": "oracle-reds (T-01a29b7a-90d2)",
+    "cause": "a corrupt end answered a reaction it kept EMBEDDED_STORE_ENDED, which tells the app to call again, and its reopen sent it too (docs/spec/storage/end.md, Corrupt; docs/spec/errors/codes.yaml, Store)"
   }
 ]

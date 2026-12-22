@@ -390,7 +390,9 @@ the close. A call naming a scheduled job
 (`job`) is not run: the emptying took its job's row, and Convex runs no job whose row is gone; it
 answers `EMBEDDED_STORE_ENDED`. The ending instance closes in one unit, so no call of the host's
 meets it closing. A host's close ends them as it ends every other call, and a reopen that fails ends
-them as the instance's end does, `EMBEDDED_STORE_ENDED`, as it refuses every call after.
+them as the instance's end does (storage/end.md, Corrupt): `EMBEDDED_STORE_ENDED` for a call nothing
+kept, as it refuses every call after, and an indeterminate code for one the outbox keeps
+(errors/codes.yaml, Store).
 
 ## Left
 

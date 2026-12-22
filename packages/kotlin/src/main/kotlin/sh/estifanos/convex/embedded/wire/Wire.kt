@@ -130,9 +130,9 @@ data class Schema(val hash: String, val tables: List<sh.estifanos.convex.embedde
 
 data class IdentityState(val identityKey: String, val identity: sh.estifanos.convex.embedded.wire.Value? = null)
 
-data class FileMetadata(val storageId: String, val sha256: String, val size: Long, val createdTime: Long, val updatedTime: Long, val contentType: String? = null, val source: String? = null)
+data class FileMetadata(val storageId: String, val sha256: String, val size: Long, val createdTime: Long, val updatedTime: Long, val contentType: String? = null, val url: String? = null)
 
-data class FileStoreInput(val storageId: String, val createdTime: Long, val updatedTime: Long, val contentType: String? = null, val source: String? = null, val sha256: String? = null)
+data class FileStoreInput(val storageId: String, val createdTime: Long, val updatedTime: Long, val contentType: String? = null, val sha256: String? = null)
 
 data class Transfer(val op: Long, val size: Long, val chunk: Long, val contentType: String? = null)
 
@@ -1143,7 +1143,7 @@ internal fun writeFileMetadata(out: Writer, value: FileMetadata) {
   out.str(value.sha256)
   out.i64(value.size)
   out.option(value.contentType) { o0 -> out.str(o0) }
-  out.option(value.source) { o0 -> out.str(o0) }
+  out.option(value.url) { o0 -> out.str(o0) }
   out.i64(value.createdTime)
   out.i64(value.updatedTime)
 }
@@ -1153,16 +1153,15 @@ internal fun readFileMetadata(input: Reader): FileMetadata {
   val f_sha256 = input.str()
   val f_size = input.i64()
   val f_contentType = input.option { input.str() }
-  val f_source = input.option { input.str() }
+  val f_url = input.option { input.str() }
   val f_createdTime = input.i64()
   val f_updatedTime = input.i64()
-  return FileMetadata(storageId = f_storageId, sha256 = f_sha256, size = f_size, contentType = f_contentType, source = f_source, createdTime = f_createdTime, updatedTime = f_updatedTime)
+  return FileMetadata(storageId = f_storageId, sha256 = f_sha256, size = f_size, contentType = f_contentType, url = f_url, createdTime = f_createdTime, updatedTime = f_updatedTime)
 }
 
 internal fun writeFileStoreInput(out: Writer, value: FileStoreInput) {
   out.str(value.storageId)
   out.option(value.contentType) { o0 -> out.str(o0) }
-  out.option(value.source) { o0 -> out.str(o0) }
   out.option(value.sha256) { o0 -> out.str(o0) }
   out.i64(value.createdTime)
   out.i64(value.updatedTime)
@@ -1171,11 +1170,10 @@ internal fun writeFileStoreInput(out: Writer, value: FileStoreInput) {
 internal fun readFileStoreInput(input: Reader): FileStoreInput {
   val f_storageId = input.str()
   val f_contentType = input.option { input.str() }
-  val f_source = input.option { input.str() }
   val f_sha256 = input.option { input.str() }
   val f_createdTime = input.i64()
   val f_updatedTime = input.i64()
-  return FileStoreInput(storageId = f_storageId, contentType = f_contentType, source = f_source, sha256 = f_sha256, createdTime = f_createdTime, updatedTime = f_updatedTime)
+  return FileStoreInput(storageId = f_storageId, contentType = f_contentType, sha256 = f_sha256, createdTime = f_createdTime, updatedTime = f_updatedTime)
 }
 
 internal fun writeTransfer(out: Writer, value: Transfer) {

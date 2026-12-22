@@ -126,6 +126,9 @@ impl Core {
         for (call, ..) in std::mem::take(&mut self.deferred) {
             self.refuse(call);
         }
+        for call in self.hosted.unjoin() {
+            self.settle(call, crate::hosted::indeterminate());
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Reopened

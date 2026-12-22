@@ -3497,6 +3497,27 @@ impl Outbox {
         self.fault = fault;
     }
 
+    /// docs/spec/storage/outbox.md, Damaged
+    #[cfg(feature = "counters")]
+    pub(crate) fn rot(&mut self) -> Result<(), StorageError> {
+        let Some(spot) = self
+            .rows()?
+            .calls
+            .iter()
+            .flatten()
+            .map(|call| call.spot)
+            .max_by_key(|spot| spot.at)
+        else {
+            return Ok(());
+        };
+        let file = self.files[self.current].as_ref();
+        let at = spot.at + HEAD as u64 + 8;
+        let mut byte = [0];
+        file.read(at, &mut byte).map_err(io)?;
+        file.write(at, &[byte[0] ^ 0x40]).map_err(io)?;
+        file.sync().map_err(io)
+    }
+
     /// docs/spec/storage/end.md, Sync
     #[cfg(feature = "counters")]
     pub(crate) fn faulting(&self) -> bool {

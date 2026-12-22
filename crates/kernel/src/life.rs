@@ -82,6 +82,12 @@ impl Core {
         self.store.fail_sync(fault);
     }
 
+    /// docs/spec/storage/outbox.md, Damaged
+    #[cfg(feature = "counters")]
+    pub fn rot(&self) -> Result<(), StorageError> {
+        self.store.rot()
+    }
+
     /// docs/spec/storage/end.md, Sync
     #[cfg(feature = "counters")]
     pub fn faulting(&self) -> bool {

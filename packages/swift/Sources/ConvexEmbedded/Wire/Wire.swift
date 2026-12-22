@@ -320,16 +320,16 @@ extension Wire {
     var sha256: String
     var size: Int64
     var contentType: String?
-    var source: String?
+    var url: String?
     var createdTime: Int64
     var updatedTime: Int64
 
-    init(storageId: String, sha256: String, size: Int64, contentType: String? = nil, source: String? = nil, createdTime: Int64, updatedTime: Int64) {
+    init(storageId: String, sha256: String, size: Int64, contentType: String? = nil, url: String? = nil, createdTime: Int64, updatedTime: Int64) {
       self.storageId = storageId
       self.sha256 = sha256
       self.size = size
       self.contentType = contentType
-      self.source = source
+      self.url = url
       self.createdTime = createdTime
       self.updatedTime = updatedTime
     }
@@ -338,15 +338,13 @@ extension Wire {
   struct FileStoreInput {
     var storageId: String
     var contentType: String?
-    var source: String?
     var sha256: String?
     var createdTime: Int64
     var updatedTime: Int64
 
-    init(storageId: String, contentType: String? = nil, source: String? = nil, sha256: String? = nil, createdTime: Int64, updatedTime: Int64) {
+    init(storageId: String, contentType: String? = nil, sha256: String? = nil, createdTime: Int64, updatedTime: Int64) {
       self.storageId = storageId
       self.contentType = contentType
-      self.source = source
       self.sha256 = sha256
       self.createdTime = createdTime
       self.updatedTime = updatedTime
@@ -1835,7 +1833,7 @@ extension Wire {
     out.str(value.sha256)
     out.i64(value.size)
     try out.option(value.contentType) { o0 in out.str(o0) }
-    try out.option(value.source) { o0 in out.str(o0) }
+    try out.option(value.url) { o0 in out.str(o0) }
     out.i64(value.createdTime)
     out.i64(value.updatedTime)
   }
@@ -1845,16 +1843,15 @@ extension Wire {
     let f_sha256 = try input.str()
     let f_size = try input.i64()
     let f_contentType = try input.option { try input.str() }
-    let f_source = try input.option { try input.str() }
+    let f_url = try input.option { try input.str() }
     let f_createdTime = try input.i64()
     let f_updatedTime = try input.i64()
-    return FileMetadata(storageId: f_storageId, sha256: f_sha256, size: f_size, contentType: f_contentType, source: f_source, createdTime: f_createdTime, updatedTime: f_updatedTime)
+    return FileMetadata(storageId: f_storageId, sha256: f_sha256, size: f_size, contentType: f_contentType, url: f_url, createdTime: f_createdTime, updatedTime: f_updatedTime)
   }
 
   static func writeFileStoreInput(_ out: Writer, _ value: FileStoreInput) throws {
     out.str(value.storageId)
     try out.option(value.contentType) { o0 in out.str(o0) }
-    try out.option(value.source) { o0 in out.str(o0) }
     try out.option(value.sha256) { o0 in out.str(o0) }
     out.i64(value.createdTime)
     out.i64(value.updatedTime)
@@ -1863,11 +1860,10 @@ extension Wire {
   static func readFileStoreInput(_ input: Reader) throws -> FileStoreInput {
     let f_storageId = try input.str()
     let f_contentType = try input.option { try input.str() }
-    let f_source = try input.option { try input.str() }
     let f_sha256 = try input.option { try input.str() }
     let f_createdTime = try input.i64()
     let f_updatedTime = try input.i64()
-    return FileStoreInput(storageId: f_storageId, contentType: f_contentType, source: f_source, sha256: f_sha256, createdTime: f_createdTime, updatedTime: f_updatedTime)
+    return FileStoreInput(storageId: f_storageId, contentType: f_contentType, sha256: f_sha256, createdTime: f_createdTime, updatedTime: f_updatedTime)
   }
 
   static func writeTransfer(_ out: Writer, _ value: Transfer) throws {

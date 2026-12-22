@@ -4,10 +4,15 @@
 //! offline, so its push waits unsent, then claims the row again, refused where it is taken: her
 //! device's run throws, so the deployment decides the call and it waits at the barrier of the push
 //! before it (docs/spec/mutations/online.yaml, Offline). Her store's engine ends corrupt, and the
-//! core empties it and reopens it in place (docs/spec/storage/end.md, Corrupt). The ended store
-//! cannot name the call's barrier, a failure that ends the store, so the call is refused unsent and
-//! the deployment never runs it (docs/spec/runtime/kernel.yaml, Barred; docs/spec/sync/reset.md,
-//! Carried).
+//! core empties it and reopens it in place (docs/spec/storage/end.md, Corrupt). The outbox keeps the
+//! call's forward, so the call waits for the reopened outbox to place it and answers as it does:
+//! once she is online, the deployment runs it once and refuses it as taken. Four variants: the
+//! reopen fails, or the reopened store ends corrupt again before she is online, which ends it for
+//! good, and the call answers `EMBEDDED_HOSTED_INDETERMINATE` (docs/spec/storage/end.md, Corrupt);
+//! the forward's outbox item rots first, so the reopened outbox reads past it
+//! (docs/spec/storage/outbox.md, Damaged), and the call answers the same, never sent;
+//! she signs in before she is online, and the call answers `left` and is never run in her account
+//! (docs/spec/sync/auth/switch.yaml, `PartitionedLane`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -21,6 +26,27 @@ use super::{Driven, Peer, Socket, World, object, request};
 
 const RUN: &str = "reopened";
 
+/// The deployment's refusal of the second claim (`reads:claim`).
+const TAKEN: &str = "uncoded";
+
+const INDETERMINATE: &str = "EMBEDDED_HOSTED_INDETERMINATE";
+
+/// What happens between the store's end and the device coming back online.
+#[derive(Clone, Copy)]
+enum Case {
+    /// Nothing.
+    Carried,
+    /// The reopened store ends corrupt again, which ends it for good.
+    Twice,
+    /// The reopen fails.
+    Failed,
+    /// She signs in, so her store leaves the signed-out partition.
+    Signed,
+    /// The kept forward's outbox item rots before the store ends, so the reopened outbox reads
+    /// past it.
+    Rotted,
+}
+
 /// What the device and the deployment showed once the store reopened and the device came back
 /// online.
 struct Reopened {
@@ -30,6 +56,21 @@ struct Reopened {
     sent: usize,
     /// Whether the core said its store ended for good.
     ended: bool,
+}
+
+impl Reopened {
+    fn shown(&self) -> serde_json::Value {
+        serde_json::json!({ "answered": self.answered, "sent": self.sent, "ended": self.ended })
+    }
+
+    /// Whether the call answered a failure whose code and message start with `answer`.
+    fn answers(&self, answer: &str) -> u64 {
+        u64::from(
+            self.answered
+                .as_deref()
+                .is_some_and(|answered| answered.starts_with(answer)),
+        )
+    }
 }
 
 /// The forwards of `reads:claim` the deployment ran and refused.
@@ -50,7 +91,7 @@ fn claim(body: &str, refuse: bool) -> Value {
     ])
 }
 
-fn measured(pack: &str, program: &str, dir: &Path) -> Result<Reopened, String> {
+fn measured(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Reopened, String> {
     let mut world = World {
         socket: Socket::open(program)?,
         peers: Vec::new(),
@@ -70,7 +111,7 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Reopened, String> {
     world.peers.push(alice);
     world.settle()?;
     let peer = world.peers.first_mut().ok_or("no device")?;
-    peer.token.clear();
+    let signed_in = std::mem::take(&mut peer.token);
     let provider = peer.provider;
     let auth = peer.driven.next_call();
     peer.driven.drive(vec![CoreInput::Auth {
@@ -105,8 +146,32 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Reopened, String> {
             kind(&answer)
         ));
     }
+    if matches!(case, Case::Failed) {
+        peer.driven.core.reend(kernel::Reend::Unopened);
+    }
+    if matches!(case, Case::Rotted) {
+        peer.driven.core.rot().map_err(|error| error.to_string())?;
+    }
     peer.driven.corrupted();
     peer.driven.drive(Vec::new())?;
+    match case {
+        Case::Carried | Case::Failed | Case::Rotted => {}
+        Case::Twice => {
+            peer.driven.corrupted();
+            peer.driven.drive(Vec::new())?;
+        }
+        Case::Signed => {
+            peer.token = signed_in;
+            let auth = peer.driven.next_call();
+            peer.driven.drive(vec![CoreInput::Auth {
+                call: auth,
+                provider,
+                source: true,
+                fresh: true,
+            }])?;
+        }
+    }
+    let peer = world.peers.first_mut().ok_or("no device")?;
     peer.online = true;
     peer.driven
         .drive(vec![CoreInput::Network { online: true }])?;
@@ -136,6 +201,25 @@ fn kind(answer: &CoreAnswer) -> String {
     }
 }
 
+/// Every case, each in its own directory under `dir`.
+fn measured_all(pack: &str, program: &str, dir: &Path) -> Result<Vec<Reopened>, String> {
+    let cases = [
+        ("carried", Case::Carried),
+        ("twice", Case::Twice),
+        ("failed", Case::Failed),
+        ("signed", Case::Signed),
+        ("rotted", Case::Rotted),
+    ];
+    let mut shown = Vec::new();
+    for (name, case) in cases {
+        let measured = measured(pack, program, &dir.join(name), case);
+        std::fs::remove_dir_all(dir.join(name)).ok();
+        shown.push(measured.map_err(|error| format!("{name}: {error}"))?);
+    }
+    std::fs::remove_dir_all(dir).ok();
+    Ok(shown)
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale reopened <pack> <socket> [dir]");
@@ -145,36 +229,65 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness").join("reopened"),
         PathBuf::from,
     );
-    let measured = measured(pack, program, &dir);
-    std::fs::remove_dir_all(&dir).ok();
-    let reopened = match measured {
-        Ok(reopened) => reopened,
+    let shown = match measured_all(pack, program, &dir) {
+        Ok(shown) => shown,
         Err(error) => {
-            eprintln!("reopened: {error}");
+            eprintln!("reopened {error}");
             return ExitCode::FAILURE;
         }
+    };
+    let [carried, twice, failed, signed, rotted] = shown.as_slice() else {
+        return ExitCode::FAILURE;
     };
     println!(
         "reopened {}",
         serde_json::json!({
-            "answered": reopened.answered,
-            "sent": reopened.sent,
-            "ended": reopened.ended,
+            "carried": carried.shown(),
+            "twice": twice.shown(),
+            "failed": failed.shown(),
+            "signed": signed.shown(),
+            "rotted": rotted.shown(),
         })
     );
-    let refused = reopened
-        .answered
-        .as_deref()
-        .is_some_and(|answer| answer.starts_with("EMBEDDED_STORE_ENDED"));
     let passes = [
         (
-            "forwarded calls at their barrier when their store ends corrupt that are refused unsent",
-            u64::from(refused),
+            "forwarded calls at their barrier when their store ends corrupt that answer as their kept forward does",
+            carried.answers(TAKEN),
             1,
         ),
         (
             "forwarded calls at their barrier when their store ends corrupt the deployment runs",
-            reopened.sent as u64,
+            carried.sent as u64,
+            1,
+        ),
+        (
+            "forwarded calls at their barrier whose corrupt store ends corrupt again that answer hosted indeterminate",
+            twice.answers(INDETERMINATE),
+            1,
+        ),
+        (
+            "forwarded calls at their barrier whose corrupt store's reopen fails that answer hosted indeterminate",
+            failed.answers(INDETERMINATE),
+            1,
+        ),
+        (
+            "forwarded calls at their barrier whose kept forward rots before their store ends corrupt that answer hosted indeterminate",
+            rotted.answers(INDETERMINATE),
+            1,
+        ),
+        (
+            "forwarded calls at their barrier whose kept forward rots before their store ends corrupt the deployment runs",
+            rotted.sent as u64,
+            0,
+        ),
+        (
+            "forwarded calls at their barrier when their store ends corrupt that answer left once it signs in",
+            u64::from(signed.answered.as_deref() == Some("left")),
+            1,
+        ),
+        (
+            "forwarded calls at their barrier when their store ends corrupt the deployment runs once it signs in",
+            signed.sent as u64,
             0,
         ),
     ]
