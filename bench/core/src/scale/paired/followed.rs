@@ -36,6 +36,11 @@
 //! are within 2x of those at 300, and the documents a retitle's follow reads against those the page
 //! query's own rerun reads stay within 2x of that ratio at 300: O(page) is Convex's cost, a growing
 //! ratio is ours.
+//!
+//! Alice creates 20, 200 and 1000 pages in a shared space offline, retitling each, and reconnects:
+//! a retitled row is followed while its write waits, and its follow names it by the id its fields'
+//! references hash, the minted one until its write settles and the hosted one after. Gated: no follow run fails, and the follow runs a page at
+//! 1000 pages are within 2x of those at 20.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -61,6 +66,11 @@ const STEPPED: [usize; 3] = [300, 1000, 3000];
 const WRITTEN: usize = 100;
 /// The rows of the held page retitled once its first follow settled.
 const RETITLED: usize = 20;
+
+/// The pages created and retitled offline in a shared space before the device reconnects.
+const OFFLINE: [usize; 3] = [20, 200, 1000];
+/// The rounds a reconnect's drain of [`OFFLINE`]'s largest backlog may take.
+const DRAIN: usize = 1_000_000;
 
 /// Bob's edits of the first block after the two are typed together.
 const EDITS: usize = 3;
@@ -716,6 +726,60 @@ fn typing(space: &Value, block: &Value, base: &str, typed: &str) -> Value {
     ])
 }
 
+/// The follow runs and the failed ones once `n` pages created and retitled offline in a shared
+/// space drained.
+fn offline(pack: &str, program: &str, dir: &Path, n: usize) -> Result<[u64; 2], String> {
+    let mut world = alone(pack, program, &dir.join(format!("offline-{n}")))?;
+    world.call(
+        0,
+        CallKind::Mutation,
+        "spaces:create",
+        &object(&[
+            ("kind", Value::String("shared".to_owned())),
+            ("name", Value::String("Offline".to_owned())),
+        ]),
+    )?;
+    let space = id(&mut world.socket, "spaces", 0)?;
+    world.network(0, false)?;
+    for at in 0..n {
+        let page = world.call(
+            0,
+            CallKind::Mutation,
+            "pages:create",
+            &object(&[
+                ("space", space.clone()),
+                ("parent", Value::Null),
+                ("after", Value::Null),
+                ("title", Value::String(format!("Note {at}"))),
+            ]),
+        )?;
+        world.call(
+            0,
+            CallKind::Mutation,
+            "pages:editTitle",
+            &object(&[
+                ("space", space.clone()),
+                ("id", page),
+                ("title", Value::String(format!("Note {at} edited"))),
+            ]),
+        )?;
+    }
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    peer.online = true;
+    peer.driven
+        .drive(vec![CoreInput::Network { online: true }])?;
+    world.settle_within(DRAIN)?;
+    let follow = world.socket.pulls("follow")?;
+    let count = |key: &str| follow[key].as_u64().unwrap_or(0);
+    if count("failed") > 0 {
+        eprintln!(
+            "followed offline {n}: the first failed follow {}",
+            follow["error"]
+        );
+    }
+    Ok([count("runs"), count("failed")])
+}
+
 fn create(world: &mut World, space: &Value, title: &str) -> Result<(), String> {
     world.call(
         0,
@@ -757,6 +821,10 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
                 .chain(STEPPED.iter().map(|n| (*n, false)))
                 .map(|step| stepped(pack, program, &dir, step))
                 .collect::<Result<Vec<_>, String>>()?,
+            OFFLINE
+                .iter()
+                .map(|n| Ok((*n, offline(pack, program, &dir, *n)?)))
+                .collect::<Result<Vec<_>, String>>()?,
         ))
     });
     std::fs::remove_dir_all(&dir).ok();
@@ -767,6 +835,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         ([renews, asked, carried], landed),
         (following, reshown),
         steps,
+        drained,
     ) = match outcome {
         Ok(counted) => counted,
         Err(error) => {
@@ -831,17 +900,36 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
                 && many.read * few.paged.max(1) <= 2 * few.read * many.paged.max(1)
         })
     });
-    let pass = steady && reopened && single && alone && renewal && unfollowed && whole && linear;
+    for (created, [runs, failed]) in &drained {
+        println!(
+            "followed {}",
+            serde_json::json!({ "part": "created offline", "pages": created, "follow runs": runs, "follow runs failed": failed })
+        );
+    }
+    let reconnected = drained.first().is_some_and(|(few, [runs, _])| {
+        drained.iter().all(|(many, [more, failed])| {
+            *failed == 0 && *more * *few as u64 <= 2 * runs * *many as u64
+        })
+    });
+    let pass = steady
+        && reopened
+        && single
+        && alone
+        && renewal
+        && unfollowed
+        && whole
+        && linear
+        && reconnected;
     println!(
         "gate {}",
-        serde_json::json!({ "gate": "the follow reads a device holds open track the rows its held queries return, not the rows it created, a reopened device follows none of the rows its lists return, a re-followed row leaves its page's read, one row's refused capability refuses that row alone, a follow a write renewed asks again under the page's later capability and lands the write, a closed page's rows are followed no more and show whole when it reopens, a page's first follow answers every row of a page whose every title was written in bounded steps of one crossing each whose work a row stays within 2x from 300 to 1000 rows, a follow's work a write stays within 2x from 300 to 3000 rows, and a retitle's follow documents read keep within 2x their ratio to the documents the page query's own rerun reads (sync/driver.yaml, Follow; sync/pages.yaml, Closed; fields/feeds.yaml, CapabilityRefused, Renewed)", "pass": pass })
+        serde_json::json!({ "gate": "the follow reads a device holds open track the rows its held queries return, not the rows it created, a reopened device follows none of the rows its lists return, a re-followed row leaves its page's read, one row's refused capability refuses that row alone, a follow a write renewed asks again under the page's later capability and lands the write, a closed page's rows are followed no more and show whole when it reopens, a page's first follow answers every row of a page whose every title was written in bounded steps of one crossing each whose work a row stays within 2x from 300 to 1000 rows, a follow's work a write stays within 2x from 300 to 3000 rows, a retitle's follow documents read keep within 2x their ratio to the documents the page query's own rerun reads, and pages created offline drain with no follow run failed and follow runs a page within 2x from 20 to 1000 pages (sync/driver.yaml, Follow; sync/pages.yaml, Closed; fields/feeds.yaml, CapabilityRefused, Renewed)", "pass": pass })
     );
     if pass {
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RED followed: open follows stayed steady with creates: {steady}; a reopen followed no returned row: {reopened}; a shared read formed ({widest} rows) and no row two open follows named after its edits ({doubled}): {single}; a forged row refused alone ({failed} failed whole, {refused} refused, {beside} answered beside): {alone}; a renewed follow asked again and landed bob's text ({renews} renewed, {asked} asked after, {carried} carried state, shown {landed}): {renewal}; a closed page's block followed by no read ({following} open) and shown whole reopened ({reshown}): {unfollowed}; every row of a whole page's first follow answered, no run failed, each run one crossing, its work a row within 2x from {} to {} rows: {whole}; a follow's work a write, and a retitle's follow documents read against its page query's rerun's, within 2x from {} to {} rows, no run failed, each run one crossing: {linear}",
-            WHOLE[0], WHOLE[1], STEPPED[0], STEPPED[2]
+            "RED followed: open follows stayed steady with creates: {steady}; a reopen followed no returned row: {reopened}; a shared read formed ({widest} rows) and no row two open follows named after its edits ({doubled}): {single}; a forged row refused alone ({failed} failed whole, {refused} refused, {beside} answered beside): {alone}; a renewed follow asked again and landed bob's text ({renews} renewed, {asked} asked after, {carried} carried state, shown {landed}): {renewal}; a closed page's block followed by no read ({following} open) and shown whole reopened ({reshown}): {unfollowed}; every row of a whole page's first follow answered, no run failed, each run one crossing, its work a row within 2x from {} to {} rows: {whole}; a follow's work a write, and a retitle's follow documents read against its page query's rerun's, within 2x from {} to {} rows, no run failed, each run one crossing: {linear}; pages created offline drained with no follow run failed and follow runs a page within 2x from {} to {} pages: {reconnected}",
+            WHOLE[0], WHOLE[1], STEPPED[0], STEPPED[2], OFFLINE[0], OFFLINE[2]
         );
         ExitCode::FAILURE
     }

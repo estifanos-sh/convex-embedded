@@ -60,7 +60,7 @@
  * the subject it ran as (`{"frames": [], "applied": [{seat, path, subject}]}`, {@link
  * Socket.applied}); `{"pulls": true}` each query's runs
  * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, most, failed, gets,
- * named, read, components, invalidated, diverged}}, "handed": {seat: {kind: bytes}}}`, `diverged` the runs that
+ * named, read, components, invalidated, diverged, error}}, "handed": {seat: {kind: bytes}}}`, `diverged` the runs that
  * answered it, `handed` the bytes of the values each seated session was handed);
  * `{"rows": table}` the documents the table holds (`{"frames": [], "rows": [doc]}`);
  * `{"written": true}` the bytes every
@@ -437,7 +437,8 @@ class Socket {
    * it, its function and the subject it ran as, `null` signed out. */
   readonly applied: { seat: number; path: string; subject: string | null }[] = [];
   /** Each pull kind's runs, the index ranges and point reads they spent and their component
-   * calls, the rows its lookups named, the most index ranges one run spent and the runs that failed. */
+   * calls, the rows its lookups named, the most index ranges one run spent, the runs that failed
+   * and the first failure's message. */
   readonly pulls = new Map<
     string,
     {
@@ -451,6 +452,7 @@ class Socket {
       components: number;
       invalidated: number;
       diverged: number;
+      error?: string;
     }
   >();
   /** The bytes of the values each seated session was handed, by the request's kind. */
@@ -601,7 +603,10 @@ class Socket {
       };
       held.runs += 1;
       held.most = Math.max(held.most, this.#store.counted.ranges - before.ranges);
-      if (failed) held.failed += 1;
+      if (failed) {
+        held.failed += 1;
+        held.error ??= query.value;
+      }
       for (const calls of Object.values(this.#components(called))) held.components += calls;
       if (invalidated) held.invalidated += 1;
       if (diverged) held.diverged += 1;

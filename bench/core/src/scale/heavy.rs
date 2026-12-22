@@ -15,7 +15,7 @@ use super::device::Driven;
 type Late<'a> = (&'a dyn Fn(&str) -> bool, &'a mut Vec<CoreInput<'static>>);
 
 /// The exchanges the core and the socket may trade before the gate calls the run unquiet.
-const ROUNDS: usize = 10_000;
+const ROUNDS: usize = 1_000_000;
 /// The session [`Socket::read`] speaks for, no device core's.
 const READER: u32 = u32::MAX;
 

@@ -1631,6 +1631,7 @@ impl Watch {
         })?;
         let mut fields = Vec::with_capacity(versions.len());
         let mut grants = Vec::with_capacity(versions.len());
+        let mut asked_id = None;
         for ((name, asking), placement) in versions.iter().zip(placements) {
             let Some((place, hosted, grant, unwritten, origin)) = placement else {
                 self.deferred.insert(*name);
@@ -1647,6 +1648,7 @@ impl Watch {
                 },
             );
             let field = storage::reference(&place.table, &hosted, &place.name);
+            asked_id.get_or_insert_with(|| hosted.clone());
             self.wired.insert(*name, Name::decode(&field)?);
             let mut asked = Object::default()
                 .text("name", &place.name)
@@ -1680,7 +1682,7 @@ impl Watch {
         self.waiting.remove(&row);
         let asked = Object::default()
             .text("table", &row.0)
-            .text("rowId", &row.1)
+            .text("rowId", asked_id.as_deref().unwrap_or(&row.1))
             .value("fields", Value::Array(fields))
             .finish();
         Ok(Some(Ask {
