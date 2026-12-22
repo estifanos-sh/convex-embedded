@@ -102,7 +102,7 @@ export class Queried {
           rows,
           returned,
           ran.capture.minted,
-          transport.ask,
+          { ...transport.ask, withheld: await bounds.withheld(ctx, transport.ask.withheld) },
         );
       } catch (thrown) {
         ran = {

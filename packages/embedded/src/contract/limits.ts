@@ -57,9 +57,9 @@ export const LIMITS_DECLARATION = {
   staleIndexRanges: 3,
   callIndexRanges: 17,
   // docs/spec/runtime/limits/transactions.yaml, Page, Query
-  pageDocumentsRead: 2,
-  pageBytesRead: 512,
-  pageIndexRanges: 24,
+  pageDocumentsRead: 3,
+  pageBytesRead: 809,
+  pageIndexRanges: 25,
   // docs/spec/runtime/limits/transactions.yaml, Declared
   startIndexRanges: 17,
   stampIndexRanges: 31,

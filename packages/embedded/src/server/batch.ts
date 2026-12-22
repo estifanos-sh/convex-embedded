@@ -16,6 +16,7 @@ import {
   errorValidator,
   heldAnswerValidator,
 } from "../component/sequenced/answers";
+import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Envelope } from "../component/sequenced/claim";
 import { Judged } from "../component/sequenced/judged";
 import { Taken } from "../component/sequenced/taken";
@@ -375,8 +376,19 @@ const pushValidator = () =>
     /** {@link Hold}: the backlog the last `held` answer of the record of `counter` named,
      * which a resend's backlog must fall below. */
     waited: v.optional(v.object({ counter: v.number(), rows: v.number() })),
+    /** {@link Unreturned} */
+    asks: v.optional(
+      v.object({
+        written: v.array(slotAskValidator()),
+        released: v.array(v.string()),
+        sweep: v.optional(v.string()),
+      }),
+    ),
   });
 export type Push = Infer<ReturnType<typeof pushValidator>>;
+
+/** {@link Unreturned} */
+export const slotAskValidator = () => v.object({ slot: v.string(), digest: v.string() });
 
 /**
  * A push as its device sends it ({@link EnvelopeLaw}): its wire contract, its root only where it
@@ -572,6 +584,8 @@ export const pushAnswerValidator = () =>
     /** {@link Reasked} */
     grants: v.optional(pagedValidator(grantedValidator())),
     unbound: v.optional(v.literal(true)),
+    /** {@link Unreturned} */
+    asks: v.optional(v.object({ written: v.number(), released: v.number(), swept: v.boolean() })),
     /** {@link Hosted} */
     trace: v.object({
       segments: v.array(v.object({ name: v.string(), ms: v.number() })),
@@ -794,7 +808,12 @@ export const crossAnswerValidator = () =>
     segments: v.array(v.object({ name: v.string(), ms: v.number() })),
     final: finalValidator(),
     caps: v.optional(v.bytes()),
-    unbound: v.optional(v.literal(true)),
+    /** {@link Bound}, docs/spec/sync/pages.yaml, Unreturned */
+    bound: v.union(
+      v.object({ kind: v.literal("filed"), root: v.string() }),
+      v.object({ kind: v.literal("unfiled") }),
+      v.object({ kind: v.literal("unbound") }),
+    ),
   });
 export type CrossAnswer = Infer<ReturnType<typeof crossAnswerValidator>>;
 

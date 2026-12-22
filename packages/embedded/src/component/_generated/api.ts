@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as asks from "../asks.js";
 import type * as carried from "../carried.js";
 import type * as carrier from "../carrier.js";
 import type * as changer from "../changer.js";
@@ -152,6 +153,7 @@ import type {
 import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
+  asks: typeof asks;
   carried: typeof carried;
   carrier: typeof carrier;
   changer: typeof changer;

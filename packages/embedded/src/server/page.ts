@@ -41,6 +41,8 @@ export const readRequestValidator = () =>
   v.object({
     kind: v.literal("open"),
     ...askValidator().fields,
+    /** {@link Unreturned} */
+    slot: v.optional(v.string()),
     /** {@link Chunked} */
     chunk: v.optional(v.number()),
     /** {@link Chunked}, {@link Pass} */
@@ -92,7 +94,11 @@ export class Page {
     request: Request,
   ): Promise<Chunk> {
     const { page } = this.installation.component.rows;
-    const bounds = new Bounds(ctx, page, await ctx.runQuery(page, {}));
+    const { caps, ask } = await ctx.runQuery(
+      page,
+      request.slot === undefined ? {} : { slot: request.slot },
+    );
+    const bounds = new Bounds(ctx, page, { caps }, ask);
     const asked = request.drawn;
     if (
       asked !== undefined &&

@@ -38,6 +38,17 @@ export class Retirement {
       await db.delete("receipts", _id);
       if (await this.#spent()) return true;
     }
+    const filed = await db
+      .query("ancestry")
+      .withIndex("by_hex", (q) => q.eq("hex", writer))
+      .first();
+    if (filed !== null)
+      for await (const { _id } of db
+        .query("asks")
+        .withIndex("by_root_and_slot", (q) => q.eq("root", filed.root))) {
+        await db.delete("asks", _id);
+        if (await this.#spent()) return true;
+      }
     for await (const { _id } of db
       .query("denials")
       .withIndex("by_writer", (q) => q.eq("writer", writer))) {

@@ -59,6 +59,10 @@ struct Call {
     retired: bool,
     /// docs/spec/sync/reclaim.yaml, Sealed
     sealing: Vec<storage::Replica>,
+    /// docs/spec/sync/pages.yaml, Unreturned
+    asks: Option<super::asks::Carry>,
+    /// docs/spec/sync/pages.yaml, Unreturned
+    paid: Option<super::asks::Paid>,
 }
 
 /// docs/spec/sync/push.yaml, Batch; docs/spec/mutations/admission.yaml, Asked
@@ -122,6 +126,8 @@ impl Call {
             grants: Vec::new(),
             retired,
             sealing,
+            asks: None,
+            paid: None,
         }
     }
 }
@@ -1352,11 +1358,17 @@ impl PushLane {
     /// docs/spec/sync/remote.yaml, Settled
     fn ended(
         &mut self,
-        session: &Session,
+        session: &mut Session,
         tick: &mut RemoteTick,
         reclaimed: Option<u64>,
         committed_at: Option<Timestamp>,
     ) -> RemoteResult<()> {
+        // docs/spec/sync/pages.yaml, Unreturned
+        if let Some(call) = &self.call
+            && let (Some(carry), Some(paid)) = (&call.asks, call.paid)
+        {
+            session.asks.paid(carry, paid);
+        }
         if let Some(call) = &mut self.call
             && !call.grants.is_empty()
         {
@@ -1500,8 +1512,10 @@ impl PushLane {
             landed,
             grants,
             unbound,
+            asks,
             trace,
         } = RecordAnswer::decode_push(&value, call.sent.iter())?;
+        call.paid = asks;
         tick.hosted.push(trace);
         self.unbound |= unbound;
         call.landed = landed;
@@ -1716,6 +1730,7 @@ impl PushLane {
             record: Some(Json::Raw("")),
             replayed: retired,
             waited,
+            asks: None,
         }
         .measure();
         #[cfg(feature = "counters")]
@@ -1756,7 +1771,8 @@ impl PushLane {
             .transpose()?;
         tick.push_attempted += asked.len() + usize::from(record.is_some());
         let first = asked.first().or(record.as_ref());
-        let args = PushCall {
+        let waited = self.waited(first.map(|ready| ready.envelope.counter));
+        let pushed = |asks| PushCall {
             carried: false,
             epoch: &epoch,
             partition: partition.as_deref(),
@@ -1774,22 +1790,32 @@ impl PushLane {
             asked: (!asked.is_empty()).then(|| asked.iter().map(Ready::entry).collect()),
             record: record.as_ref().map(Ready::entry),
             replayed: retired,
-            waited: self.waited(first.map(|ready| ready.envelope.counter)),
+            waited,
+            asks,
+        };
+        // docs/spec/sync/pages.yaml, Unreturned
+        let carry = session
+            .asks
+            .carry(Limits::FUNCTION_ARGUMENT_BYTES.saturating_sub(pushed(None).measure()));
+        if let Some(carry) = &carry {
+            session.asks.handed(carry);
         }
-        .args();
+        let args = pushed(carry.as_ref()).args();
         let request = session.mutation_args(Waiter::Push, protocol::push_function()?, args)?;
         // docs/spec/sync/push.yaml, Resent
         session.base.carry(request);
         session
             .borne
             .fly(record.as_ref().map_or_default(Ready::borne));
-        self.call = Some(Call::new(
+        let mut call = Call::new(
             request,
             (asked, record),
             session.clock.monotonic_ms(),
             member.as_ref(),
             (retired, sealing),
-        ));
+        );
+        call.asks = carry;
+        self.call = Some(call);
         Ok(tick)
     }
 

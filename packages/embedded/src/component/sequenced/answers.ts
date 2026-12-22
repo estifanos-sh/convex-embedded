@@ -174,15 +174,16 @@ export const admittedValidator = () =>
     identity: v.optional(v.string()),
     /** docs/spec/fields/ids.yaml, Root */
     root: v.optional(v.string()),
-    readyThrough: v.number(),
+    /** docs/spec/mutations/admission.yaml, Counter */
+    readyThrough: v.optional(v.number()),
     /** docs/spec/fields/ids.yaml, Counter */
     clock: v.number(),
     /** docs/spec/mutations/admission.yaml, Retired */
     acked: v.optional(v.number()),
     /** docs/spec/mutations/admission.yaml, Retired */
     retiredThrough: v.optional(v.number()),
-    /** docs/spec/sync/reclaim.yaml, Sealed */
-    sealed: v.optional(v.literal(true)),
+    /** docs/spec/sync/reclaim.yaml, Sealed; docs/spec/sync/retention.yaml, Retired */
+    ended: v.optional(v.union(v.literal("sealed"), v.literal("retired"))),
   });
 
 /** {@link Held} */

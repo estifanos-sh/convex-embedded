@@ -14,7 +14,7 @@ import type { EmbeddedComponent } from "./define";
 import { referencePath } from "./hosted";
 import { Principal } from "./principal";
 import { GET_SESSION } from "./session";
-import type { Caller, Sealed } from "../../../../docs/spec/sync/pages.yaml";
+import type { Caller, Sealed, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 
 /** {@link Sealed} */
@@ -32,6 +32,8 @@ export class Bounds {
     private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "runQuery">,
     private readonly keys: EmbeddedComponent["rows"]["span" | "page"],
     ring?: Keyring,
+    /** {@link Unreturned} */
+    private readonly slotted?: { identity: string; digest: string },
   ) {
     this.#ring = ring === undefined ? undefined : Promise.resolve(ring);
   }
@@ -87,6 +89,18 @@ export class Bounds {
   ): Promise<string | undefined> {
     this.#observed = true;
     return (await Principal.open(ctx, this.#sessions))?.key;
+  }
+
+  /** {@link Unreturned}, {@link Caller} */
+  async withheld(
+    ctx: Pick<GenericQueryCtx<GenericDataModel>, "auth">,
+    argued: string | undefined,
+  ): Promise<string | undefined> {
+    const { slotted } = this;
+    if (slotted === undefined) return argued;
+    if (!this.observed) return slotted.digest;
+    const identity = Principal.token(await ctx.auth.getUserIdentity());
+    return slotted.identity === identity ? slotted.digest : argued;
   }
 
   ring(): Promise<Keyring> {

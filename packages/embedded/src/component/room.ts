@@ -266,7 +266,7 @@ export class Room {
     )
       return undefined;
     const admission = await Replicas.row(this.ctx.db, writer);
-    if (admission !== null && counter <= admission.readyThrough) return undefined;
+    if (admission !== null && counter <= (admission.readyThrough ?? -1)) return undefined;
     return verified.digest;
   }
 

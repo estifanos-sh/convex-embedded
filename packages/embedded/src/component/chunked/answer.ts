@@ -270,7 +270,7 @@ export class Answers {
   /** {@link Ahead} */
   async admitted(writer: string): Promise<{ ready: number; clock: number } | undefined> {
     const admission = await this.reads.admission(writer);
-    if (admission === null || admission.readyThrough < 0) return undefined;
+    if (admission === null || admission.readyThrough === undefined) return undefined;
     return { ready: admission.readyThrough, clock: admission.clock };
   }
 
@@ -279,16 +279,16 @@ export class Answers {
     const admission = await this.reads.admission(writer);
     if (admission === null) return {};
     return {
-      ...(admission.readyThrough < 0
+      ...(admission.readyThrough === undefined
         ? {}
         : { ready: admission.readyThrough, clock: admission.clock }),
-      ...(admission.sealed === true ? { sealed: true } : {}),
+      ...(admission.ended === undefined ? {} : { sealed: true }),
     };
   }
 
   /** {@link Sealed} */
   async sealed(writer: string): Promise<boolean> {
-    return (await this.reads.admission(writer))?.sealed === true;
+    return (await this.reads.admission(writer))?.ended !== undefined;
   }
 
   async index(field: string, writer: string): Promise<number | undefined> {

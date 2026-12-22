@@ -100,7 +100,7 @@ export class Replicas {
     const settled = this.#settled;
     const held = this.claimed;
     if (
-      settled === undefined ||
+      settled?.readyThrough === undefined ||
       claimed.root !== held.root ||
       claimed.identity !== held.identity ||
       claimed.epoch !== held.epoch ||
@@ -149,7 +149,9 @@ export class Replicas {
     root: string,
     identity: string | undefined,
   ): Promise<boolean> {
-    if (row !== null) return row.identity === identity && row.root === root;
+    // docs/spec/sync/retention.yaml, Retired
+    if (row !== null && !(row.ended === "retired" && row.root === undefined))
+      return row.identity === identity && row.root === root;
     const last = await db
       .query("ancestry")
       .withIndex("by_root", (q) => q.eq("root", root))
@@ -209,7 +211,7 @@ export class Replicas {
           Hex.encode(new Uint8Array(held.seed)) === Hex.encode(new TextEncoder().encode(seed))
             ? "receipted"
             : "taken",
-        { sealed: row?.sealed === true },
+        { sealed: row?.ended !== undefined },
       );
       return (
         Replicas.#answered(Outcome.admit({ kind: "asked" }, admit), readyThrough) ?? Replicas.#ran()
@@ -242,37 +244,60 @@ export class Replicas {
           writer,
           ...(identity === undefined ? {} : { identity }),
           root,
-          readyThrough: -1,
           clock: 0,
-          sealed: true,
+          ended: "sealed",
           collection: "started",
         });
         // docs/spec/storage/outbox.md, Twice
         await scheduler.runAfter(0, RETIRE, { writer, after: -1 });
         continue;
       }
-      if (row.sealed === true || row.root !== root || row.identity !== identity) continue;
-      const acked = Math.max(row.acked ?? -1, row.readyThrough);
-      await db.patch("admissions", row._id, { sealed: true, acked, collection: "started" });
+      if (row.ended !== undefined || row.root !== root || row.identity !== identity) continue;
+      const last = row.readyThrough;
+      const acked = last === undefined ? row.acked : Math.max(row.acked ?? last, last);
+      await db.patch("admissions", row._id, {
+        ended: "sealed",
+        ...(acked === undefined ? {} : { acked }),
+        collection: "started",
+      });
       if (row.collection === "idle")
         await scheduler.runAfter(0, RETIRE, { writer, after: row.retiredThrough ?? -1 });
     }
   }
 
+  /** docs/spec/sync/retention.yaml, Retired */
+  static async retire(this: void, db: MutationCtx["db"], writer: string): Promise<void> {
+    const row = await Replicas.row(db, writer);
+    if (row === null)
+      await db.insert("admissions", { writer, clock: 0, ended: "retired", collection: "idle" });
+    else await db.patch("admissions", row._id, { ended: "retired" });
+  }
+
+  /** docs/spec/sync/pages.yaml, Unreturned */
+  static filed(
+    this: void,
+    row: Pick<Doc<"admissions">, "root" | "readyThrough" | "ended"> | null | undefined,
+  ): string | undefined {
+    return row === null ||
+      row === undefined ||
+      row.ended === "retired" ||
+      row.readyThrough === undefined
+      ? undefined
+      : row.root;
+  }
+
   /** {@link Held} */
   static #held(this: void, row: Doc<"admissions">): NonNullable<Admission> {
-    const { _id, writer, identity, root, readyThrough, clock, acked, retiredThrough, sealed } = row;
-    return {
-      _id,
-      writer,
-      readyThrough,
-      clock,
-      ...(identity === undefined ? {} : { identity }),
-      ...(root === undefined ? {} : { root }),
-      ...(acked === undefined ? {} : { acked }),
-      ...(retiredThrough === undefined ? {} : { retiredThrough }),
-      ...(sealed === undefined ? {} : { sealed }),
-    };
+    const {
+      _creationTime: _created,
+      prefix: _prefix,
+      collection: _collection,
+      deployed: _deployed,
+      logged: _logged,
+      signer: _signer,
+      ...held
+    } = row;
+    return held;
   }
 
   /** {@link Bound} */
@@ -370,7 +395,7 @@ export class Replicas {
       });
     const counter = envelope.mutationId;
     const receipt =
-      !bound || row === null || counter > row.readyThrough
+      !bound || row === null || counter > (row.readyThrough ?? -1)
         ? null
         : await owner.receipts(row.writer).find(counter, row.acked);
     return new Replicas(db, row, writer, claimed, receipt, owner, !bound);
@@ -400,7 +425,7 @@ export class Replicas {
             : "other",
       {
         behind: clock < held,
-        sealed: this.row?.sealed === true,
+        sealed: this.row?.ended !== undefined,
         settled: replayed === true && first === true,
       },
     );

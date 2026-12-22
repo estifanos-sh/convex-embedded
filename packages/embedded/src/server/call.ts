@@ -12,6 +12,7 @@ import { type Entry as OutcomeEntry, Outcome } from "../component/outcome";
 import type { Dropped } from "../component/sequenced/collect";
 import { Lineage } from "../component/sequenced/lineage";
 import type { Refused } from "../component/sequenced/answers";
+import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import { digest } from "../component/chunked/version";
 import type { Place } from "../component/chunked/heads";
 import { Taken } from "../component/sequenced/taken";
@@ -93,6 +94,8 @@ export class Call {
   readonly #entered = new Rows<GenericDocument>();
   readonly #lineages: Lineages;
   #identity: string | undefined;
+  /** {@link Unreturned} */
+  #bound: CrossAnswer["bound"] = { kind: "unfiled" };
 
   constructor(
     private readonly ctx: Ctx,
@@ -108,6 +111,11 @@ export class Call {
     });
     for (const { table, localId } of Inserts.decode(request.record?.inserts ?? ""))
       this.#inserted.set(table, localId, true);
+  }
+
+  /** {@link Unreturned} */
+  get root(): string | undefined {
+    return this.#bound.kind === "filed" ? this.#bound.root : undefined;
   }
 
   async run(): Promise<PushAnswer> {
@@ -140,6 +148,7 @@ export class Call {
     });
     if (!("final" in crossed))
       throw hostedError("EMBEDDED_INVARIANT", "a batch's crossing answered a forwarded call's");
+    this.#bound = crossed.bound;
     await this.#enter(crossed.final);
     await new Settles(ctx.scheduler).rows(Paged.decode(crossed.final.woken));
     return await this.#answers(crossed);
@@ -534,7 +543,7 @@ export class Call {
         ? {}
         : { chunks: crossed.chunks }),
       ...(grants.length === 0 ? {} : { grants: Paged.encode(grants) }),
-      ...(crossed.unbound === true ? { unbound: true } : {}),
+      ...(crossed.bound.kind === "unbound" ? { unbound: true } : {}),
       trace,
     };
   }

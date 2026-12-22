@@ -155,7 +155,7 @@ export class Reset {
     ctx: MutationCtx,
     doc: Doc<(typeof CLEARED)[number] | (typeof SCRUBBED)[number]>,
   ): Promise<void> {
-    if ("readyThrough" in doc) {
+    if ("collection" in doc) {
       if (doc.logged !== undefined || doc.deployed !== undefined)
         await ctx.db.patch("admissions", doc._id, { logged: undefined, deployed: undefined });
       return;

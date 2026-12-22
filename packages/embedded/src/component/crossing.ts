@@ -16,7 +16,7 @@ import { decodeNamed } from "../sequence/room/scope";
 import type { Kind } from "../sequence/schema";
 import { equalValues } from "../sequence/values";
 import { Embedded } from "../schema/embedded";
-import { type Id, type MutationCtx, type QueryCtx } from "./server";
+import { type Doc, type Id, type MutationCtx, type QueryCtx } from "./server";
 import { DENIED, Keyrings } from "./keyring";
 import { Secret } from "./sequenced/secret";
 import { Carrier, type Decision } from "./carrier";
@@ -484,6 +484,8 @@ export class Cross {
   readonly #removed = new Cells();
   /** {@link Rooted} */
   #roots: Root[] = [];
+  /** docs/spec/sync/pages.yaml, Unreturned */
+  #named: Pick<Doc<"admissions">, "root" | "readyThrough" | "ended"> | null | undefined;
 
   constructor(
     private readonly ctx: MutationCtx,
@@ -558,6 +560,7 @@ export class Cross {
         !(await Replicas.binds(this.ctx.db, named, args.replicaRoot, args.identity))
       )
         return await this.#unbind();
+      this.#named = named;
       if (viewed !== undefined)
         this.#admitted = {
           kind: "viewed",
@@ -612,7 +615,15 @@ export class Cross {
     const { asked = [], record } = this.args;
     for (const _ of [...asked, ...(record === undefined ? [] : [record])])
       this.#answer(Cross.#unbound());
-    return { ...(await this.#finish(undefined)), unbound: true };
+    return { ...(await this.#finish(undefined)), bound: { kind: "unbound" } };
+  }
+
+  /** docs/spec/sync/pages.yaml, Unreturned */
+  get #filed(): CrossAnswer["bound"] {
+    const root = Replicas.filed(
+      this.#admitted.kind === "unread" ? this.#named : this.#admitted.admissions.admission,
+    );
+    return root === undefined ? { kind: "unfiled" } : { kind: "filed", root };
   }
 
   /** {@link Admitted} */
@@ -1195,6 +1206,7 @@ export class Cross {
       ...(landed.length === 0 ? {} : { chunks: Paged.encode(landed) }),
       ...(caps === undefined ? {} : { caps }),
       contexts: pending === undefined ? 0 : 1 + pending.ran.contexts,
+      bound: this.#filed,
       segments: Object.entries(this.#spent.wire.spent).map(([name, ms]) => ({ name, ms })),
       final: {
         owed,

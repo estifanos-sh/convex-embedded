@@ -2008,7 +2008,7 @@ export const unlogged = query({
       const replica = await Replicas.row(ctx.db, writer);
       if (replica === null || replica.identity !== identity) continue;
       const doc = await logDot(ctx.db, field, writer, counter);
-      if (doc === null && replica.readyThrough >= counter - 1) spent.push(at);
+      if (doc === null && (replica.readyThrough ?? -1) >= counter - 1) spent.push(at);
     }
     return spent;
   },

@@ -26,6 +26,7 @@ import {
   type SentPush,
   sentPushValidator,
 } from "./batch";
+import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Installation } from "./installation";
 import { Settles } from "./settles";
 import { ensureReplicated } from "./query";
@@ -33,6 +34,10 @@ import { Principal } from "./principal";
 import { Settle } from "./settle";
 import { Transport } from "./transport";
 import { Call } from "./call";
+import { Meter } from "../component/meter";
+import { LIMITS } from "../lib/limits";
+import { Partition } from "../lib/partition";
+import { DocumentSize } from "../lib/size";
 import { Unpushed } from "../component/chunked/unpushed";
 import type { Seeded } from "../../../../docs/spec/fields/log.yaml";
 import type { Begin } from "../../../../docs/spec/sync/reset.md";
@@ -188,7 +193,55 @@ export class Push {
     )
       throw replicaRefused();
     if (request.carried === true) Push.#carried(request);
-    return await new Call(ctx, request, this.installation, contractId).run();
+    const { asks, ...pushed } = request;
+    const call = new Call(ctx, pushed, this.installation, contractId);
+    const answer = await call.run();
+    if (asks === undefined) return answer;
+    const identity = Principal.token(await ctx.auth.getUserIdentity());
+    return { ...answer, asks: await this.#asked(ctx, call.root, identity, asks) };
+  }
+
+  /** {@link Unreturned} */
+  async #asked(
+    ctx: Ctx,
+    root: string | undefined,
+    identity: string,
+    asks: NonNullable<Pushing["asks"]>,
+  ): Promise<NonNullable<PushAnswer["asks"]>> {
+    const slot = /^[0-9a-f]{32}$/;
+    if (
+      asks.written.some((ask) => !slot.test(ask.slot) || !/^[0-9a-f]{64}$/.test(ask.digest)) ||
+      asks.released.some((released) => !slot.test(released)) ||
+      (asks.sweep !== undefined && !/^[0-9a-f]{16}$/.test(asks.sweep))
+    )
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A push's asks are not slots and digests.");
+    const unpaid = { written: 0, released: 0, swept: false };
+    if (root === undefined) return unpaid;
+    const row = DocumentSize.measure(
+      { slot: "0".repeat(32), root, identity: Partition.encode(""), digest: "0".repeat(64) },
+      LIMITS.longestId,
+    );
+    const meter = new Meter(ctx);
+    const call = Meter.plus(Meter.LOAD, Meter.CALL);
+    if (!(await meter.reserve(call))) return unpaid;
+    const fits = await meter.count(Meter.ask(row), call);
+    const written = asks.written.slice(0, fits);
+    const released = asks.released.slice(0, fits - written.length);
+    const paid = Meter.plus(call, Meter.times(Meter.ask(row), written.length + released.length));
+    const sweeping = Meter.plus(paid, Meter.sweep(row));
+    const rows =
+      asks.sweep === undefined || !(await meter.reserve(sweeping))
+        ? 0
+        : await meter.count(Meter.swept(row), sweeping);
+    if (written.length + released.length === 0 && rows === 0) return unpaid;
+    const swept = await ctx.runMutation(this.installation.component.asks.write, {
+      root,
+      identity,
+      written,
+      released,
+      ...(asks.sweep === undefined || rows === 0 ? {} : { sweep: { tag: asks.sweep, rows } }),
+    });
+    return { written: written.length, released: released.length, swept };
   }
 
   /** {@link Members} */

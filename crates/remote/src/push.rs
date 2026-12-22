@@ -790,6 +790,8 @@ pub(crate) struct PushCall<'a> {
     pub replayed: bool,
     /// docs/spec/fields/log.yaml, Hold
     pub waited: Option<(u64, u64)>,
+    /// docs/spec/sync/pages.yaml, Unreturned
+    pub asks: Option<&'a crate::driver::asks::Carry>,
 }
 
 impl<'a> PushCall<'a> {
@@ -857,6 +859,9 @@ impl<'a> PushCall<'a> {
                         .finish(),
                 ),
             ));
+        }
+        if let Some(asks) = self.asks {
+            request.push(("asks", asks.json()));
         }
         Json::Object(vec![("request", Json::Object(request))])
     }
@@ -1094,6 +1099,8 @@ pub(crate) struct PushAnswer {
     pub(crate) grants: Vec<RowGrant>,
     /// docs/spec/mutations/admission.yaml, Unbound
     pub(crate) unbound: bool,
+    /// docs/spec/sync/pages.yaml, Unreturned
+    pub(crate) asks: Option<crate::driver::asks::Paid>,
     pub(crate) trace: Hosted,
 }
 
@@ -1198,12 +1205,23 @@ impl RecordAnswer {
         let push = Spans::exact(
             shared.bytes(),
             "push answer",
-            &["answers", "chunks", "grants", "unbound", "trace"],
+            &["answers", "chunks", "grants", "unbound", "asks", "trace"],
         )?;
         let unbound = push
             .optional_boolean("unbound")?
             .is_some_and(|unbound| unbound);
         let trace = Hosted::decode(push.required("trace")?)?;
+        let asks = push
+            .present("asks")
+            .map(|bytes| {
+                let paid = Spans::exact(bytes, "push asks", &["written", "released", "swept"])?;
+                Ok::<_, RemoteError>(crate::driver::asks::Paid {
+                    written: usize::try_from(paid.count("written")?).unwrap_or(usize::MAX),
+                    released: usize::try_from(paid.count("released")?).unwrap_or(usize::MAX),
+                    swept: paid.boolean("swept")?,
+                })
+            })
+            .transpose()?;
         let mut answered = push.array("answers")?;
         let answers = sent
             .zip(answered.by_ref())
@@ -1236,6 +1254,7 @@ impl RecordAnswer {
             landed,
             grants,
             unbound,
+            asks,
             trace,
         })
     }

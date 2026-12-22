@@ -5,6 +5,7 @@ import { ReplicaName } from "./replicaname";
 import { Reference } from "../lib/reference";
 import type { internal } from "./_generated/api";
 import { Retirement } from "./retirement";
+import { Replicas } from "./sequenced/replicas";
 import { step } from "./server";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Superseded } from "../../../../docs/spec/sync/peers.yaml";
@@ -38,6 +39,7 @@ export const retire = step({
         .first()) === null
     )
       await ctx.db.insert("retired", { writer });
+    await Replicas.retire(ctx.db, writer);
     if (await new Retirement(ctx).step(writer, replica))
       await ctx.scheduler.runAfter(0, RELEASE, { writer, replica });
   },
