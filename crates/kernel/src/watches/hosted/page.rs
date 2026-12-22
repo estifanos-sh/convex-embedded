@@ -95,14 +95,13 @@ impl Watches {
             let budget = &mut self.budgets.bound;
             // docs/spec/queries/watches.yaml, Unreturned
             let key = stood(key, &named, &mut |id| {
-                let row = crate::broken::Broken::held(broken.own(
+                crate::broken::Broken::held(broken.own(
                     &store,
                     crate::broken::Asked::Somebody,
                     budget,
-                    |step| step.doc().row(&table, id),
+                    |step| stored_key(step.doc().row(&table, id)?, &named),
                 ))
-                .map_err(|error| error.unwrap_or(StorageError::Ended))?;
-                stored_key(row, &named)
+                .map_err(|error| error.unwrap_or(StorageError::Ended))
             })?;
             let Some(window) = set.windows.get_mut(at) else {
                 continue;
