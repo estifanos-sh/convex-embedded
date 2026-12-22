@@ -107,11 +107,11 @@ export class Page {
     const answer = await withEntropy(clock, EntropyStream.seeded(seed), () =>
       this.#answer(ctx, bounds, name, args, request),
     );
-    const chunk = Chunks.encode(answer, request.chunk ?? 0);
-    if (chunk.chunks === 1) return chunk;
     const caller = bounds.observed;
     if (asked !== undefined && asked.caller !== caller)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A read's seed or clock is not its open's.");
+    const chunk = Chunks.encode(answer, request.chunk ?? 0);
+    if (chunk.chunks === 1) return chunk;
     const drawn = asked ?? {
       seed,
       clock,

@@ -75,11 +75,15 @@ impl Chunk {
         if !(1..=Chunks::most()).contains(&chunks) {
             return Err(fields.invalid("chunks", "a count Convex's limits allow"));
         }
+        let drawn = fields.present("drawn").map(Drawn::decode).transpose()?;
+        if chunks > 1 && drawn.is_none() {
+            return Err(fields.invalid("drawn", "a seed and clock for more than one chunk"));
+        }
         Ok(Self {
             text: fields.string("text")?,
             chunks,
             digest: fields.string("digest")?,
-            drawn: fields.present("drawn").map(Drawn::decode).transpose()?,
+            drawn,
         })
     }
 }
