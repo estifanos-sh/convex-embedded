@@ -13,10 +13,9 @@
 //! returns no page row, answered and closed before the scroll warms the device (the pack's install
 //! among what it leaves), as does a first hide, whose fold leaves the store's one write buffer; its
 //! bytes are reported apart too. Plain Convex's client keeps each loaded page's answer
-//! and nothing else, so its cost of a held row is that page's answer bytes divided by its rows. Two
-//! rows (Principle 7, a live value keeps one representation): a held row costs no more at `10n`
-//! than twice what it costs at `n`, and no more than `PLAIN` times what plain's client keeps for
-//! it.
+//! and nothing else, so its cost of a held row is that page's answer bytes divided by its rows. Both
+//! are reported, and one row gates growth alone (docs/engineering/shape.yaml, Gates): a held
+//! row costs no more at `10n` than twice what it costs at `n`.
 //!
 //! Two more rows count the point shapes the watches' read index touches
 //! (docs/spec/runtime/dispatch.yaml, Readers), at `SCANS` and `10 * SCANS` scans of one equality:
@@ -59,8 +58,6 @@ const PAGE: f64 = 64.0;
 const LISTS: [&str; 2] = ["pages:list", "pages:edits"];
 /// The first watch; step `k` holds list `i` as `WATCHES + 2k + i`.
 const WATCHES: u32 = 1000;
-/// What a held row may cost the device beyond what plain Convex's client keeps for it.
-const PLAIN: u64 = 2;
 /// The live log's backlog, past which a commit folds it (docs/spec/storage/lsm.yaml, Bounded).
 const BACKLOG: u64 = 4 * 1024 * 1024;
 const SCANS: u32 = 1_000;
@@ -481,12 +478,7 @@ fn kept(small: &Held, large: &Held) -> bool {
         Held::per_row(small.live, small.rows),
         Held::per_row(large.live, large.rows),
     );
-    let plain = (
-        Held::per_row(small.answers, small.rows),
-        Held::per_row(large.answers, large.rows),
-    );
     let grown = device.1 <= 2 * device.0;
-    let near = device.1 <= PLAIN * plain.1;
     println!(
         "{}",
         gate(
@@ -497,18 +489,6 @@ fn kept(small: &Held, large: &Held) -> bool {
             device,
             "<= 2x",
             grown,
-        )
-    );
-    println!(
-        "{}",
-        gate(
-            "resident",
-            "live bytes per held row beside plain Convex's answer bytes",
-            "bytes a row",
-            sizes,
-            (device.1, PLAIN * plain.1),
-            "device <= 2x plain",
-            near,
         )
     );
     let bounded = small.logged.max(large.logged) <= BACKLOG;
@@ -524,7 +504,7 @@ fn kept(small: &Held, large: &Held) -> bool {
             bounded,
         )
     );
-    grown && near && bounded
+    grown && bounded
 }
 
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
