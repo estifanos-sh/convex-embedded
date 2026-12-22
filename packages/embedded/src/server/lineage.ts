@@ -82,8 +82,6 @@ export class Lineages {
   #inserting: { readonly text: string; ids?: ReadonlySet<string> } | undefined;
   /** {@link Inline} */
   #minting: ReadonlyMap<string, readonly string[]> = new Map();
-  /** {@link Inline} */
-  readonly #filed = new Map<string, string>();
 
   constructor(
     private readonly ctx: Ctx,
@@ -109,7 +107,7 @@ export class Lineages {
       if (localId !== undefined) this.inserted(table, id, localId);
   }
 
-  /** {@link Carried} */
+  /** {@link Carried}, {@link Inline} */
   inserted(table: string, hosted: string, lineage: string): void {
     this.#hold(table, lineage, { id: hosted, kind: "inserted" });
   }
@@ -135,11 +133,6 @@ export class Lineages {
   /** {@link Inline} */
   minted(table: string, place: number): string | undefined {
     return this.#minting.get(table)?.[place];
-  }
-
-  /** {@link Inline} */
-  filed(table: string, id: string, lineage: string): void {
-    this.#filed.set(`${table}\u0000${id}`, lineage);
   }
 
   /** {@link Inline} */
@@ -180,7 +173,6 @@ export class Lineages {
     const key = `${table}\u0000${id}`;
     const lineaged = this.#lineaged.get(key);
     return (
-      this.#filed.get(key) ??
       this.insertion(table, id) ??
       this.#read.get(key) ??
       (lineaged === undefined ? undefined : (lineaged ?? id))
@@ -249,8 +241,7 @@ export class Lineages {
       this.#unknown(references).map(({ table: owner, id }) => `${owner}\u0000${id}`),
     );
     const named = ({ table: owner, id }: { table: string; id: string }) => {
-      const key = `${owner}\u0000${id}`;
-      return this.insertion(owner, id) ?? this.#read.get(key) ?? this.#lineaged.get(key) ?? id;
+      return this.#known(owner, id) ?? id;
     };
     const moves = references.some((reference) => named(reference) !== reference.id);
     return {
@@ -361,8 +352,7 @@ export class Lineages {
       if (lineage !== undefined && lineage !== id) this.#find(`${owner}\u0000${lineage}`, id);
     });
     return ({ table: owner, id }) => {
-      const key = `${owner}\u0000${id}`;
-      return this.insertion(owner, id) ?? this.#read.get(key) ?? this.#lineaged.get(key) ?? id;
+      return this.#known(owner, id) ?? id;
     };
   }
 
@@ -563,8 +553,8 @@ export class Lineages {
       if (owner !== undefined && hosted !== undefined) minted(owner, hosted, id);
       for (const table of this.installation.walks.keys()) {
         const key = `${table}\u0000${id}`;
-        const lineage = this.insertion(table, id) ?? this.#read.get(key) ?? this.#lineaged.get(key);
-        if (lineage !== undefined) minted(table, id, lineage ?? id);
+        const lineage = this.#known(table, id);
+        if (lineage !== undefined) minted(table, id, lineage);
         const found = this.#found.get(key);
         if (typeof found === "string") minted(table, found, id);
       }

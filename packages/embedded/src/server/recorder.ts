@@ -149,7 +149,7 @@ export class Recorder extends Capture implements HostedWriter {
       }),
     );
     await this.#plain(table, value, null, id);
-    if (lineage !== undefined) this.lineages.filed(table, id, lineage);
+    if (lineage !== undefined) this.lineages.inserted(table, id, lineage);
     this.inserted.set(id, written);
     this.cell(table, id, Object.keys(value), null);
     this.ledger.insert(table, id);
