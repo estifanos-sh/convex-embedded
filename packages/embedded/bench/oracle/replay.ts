@@ -1732,6 +1732,32 @@ export class Replay {
               "refused",
               `padded drawing Math.random and crypto answered ${JSON.stringify(drawnChunks ?? null)} chunks of ${drawnPage.length} rows, not their two rows whole from more than one chunk of one evaluation`,
             );
+          const minted = record(
+            valueField(Registry.value(await this.#registry.query(drawnPath, drawnArgs)), "drawn"),
+          );
+          const forged = async (drawn: unknown, args: Record<string, unknown>) =>
+            await this.#registry
+              .query(drawnPath, { ...args, [Transport.READ]: { kind: "open", chunk: 1, drawn } })
+              .then(
+                () => "answered",
+                (error: unknown) =>
+                  String(record(error instanceof ConvexError ? error.data : undefined)?.code),
+              );
+          for (const [what, answered] of [
+            [
+              "a seed its open did not mint",
+              await forged({ ...minted, seed: "f".repeat(32) }, drawnArgs),
+            ],
+            [
+              "its open's pair under other arguments",
+              await forged(minted, opened({ drawn: true }, drawnPad - 1)),
+            ],
+          ] as const)
+            if (answered !== "EMBEDDED_INVALID_ARGUMENT")
+              this.#fail(
+                "refused",
+                `padded's chunk 1 asked with ${what} answered ${answered}, not EMBEDDED_INVALID_ARGUMENT`,
+              );
           const past = await this.#landed(
             `${Transport.READS}/notes:wrapped`,
             opened({}, Math.floor((LIMITS.functionResultBytes + 1024 - bare) / 2)),
