@@ -460,6 +460,26 @@ theorem follow_same (ap : S → Rec O → S) (g : Log S O) (held : Option Nat) (
       omega
     · simp [Log.follow, hf, Answer.land]
 
+/-- The records a fold applied, each as it applied it over the state before it: what a follow
+carries of a held text, an ahead delete as the delete it made and an insert an ahead span met
+followed by the delete of what the span consumed (`docs/spec/sync/peers.yaml`, `Ahead`). -/
+def applied {E : Type} (ap : S → Rec O → S) (eff : S → Rec O → E) : S → List (Rec O) → List E
+  | _, [] => []
+  | s, r :: rs => eff s r :: applied ap eff (ap s r) rs
+
+/-- **Records as applied land as the chunks do.** A device holding a view of the chunks applies
+each record as the fold applied it; where that, over the view of the state the fold applied it
+to, is the view of the state after it, the device lands the view of the chunks the records fold
+to, reading no chunk and holding no span the fold keeps ahead. -/
+theorem applied_same {V E : Type} (ap : S → Rec O → S) (eff : S → Rec O → E) (dp : V → E → V)
+    (view : S → V) (h : ∀ s r, dp (view s) (eff s r) = view (ap s r)) :
+    ∀ (s : S) (rs : List (Rec O)),
+      (applied ap eff s rs).foldl dp (view s) = view (refold ap s rs)
+  | _, [] => rfl
+  | s, r :: rs => by
+    simp only [applied, List.foldl_cons, h]
+    exact applied_same ap eff dp view h (ap s r) rs
+
 /-- The floor moved to `f`: the chunks there become the base and the records below it go. -/
 def Log.collect (ap : S → Rec O → S) (g : Log S O) (f : Nat) : Log S O :=
   { floor := f, base := g.chunks ap f, kept := g.kept.drop (f - g.floor) }

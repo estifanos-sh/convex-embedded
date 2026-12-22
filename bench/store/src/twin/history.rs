@@ -95,6 +95,12 @@ pub(super) enum Step {
         from: usize,
         to: usize,
     },
+    /// Another member deletes what a third places ahead of it, the deployment folding the delete
+    /// first, in one fold or, `split`, in two (docs/spec/sync/peers.yaml, Ahead): the twin's own,
+    /// as its `ahead` arm.
+    Ahead {
+        split: bool,
+    },
 }
 
 impl Step {
@@ -128,6 +134,7 @@ impl Step {
             Self::Ranked { d } => format!("ranked d{}", d + 1),
             Self::Unrelated { d } => format!("unrelated d{}", d + 1),
             Self::Copied { from, to } => format!("copied d{} to d{}", from + 1, to + 1),
+            Self::Ahead { split } => format!("ahead {}", if *split { "split" } else { "one" }),
         }
     }
 }

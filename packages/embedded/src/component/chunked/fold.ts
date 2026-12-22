@@ -489,7 +489,7 @@ export class Folder {
                 writer: row.writer,
                 index: own,
                 counter: record.counter,
-                ops,
+                ops: field.applied,
                 ...(rank === undefined ? {} : { rank }),
               });
           }
@@ -571,6 +571,11 @@ export class Folder {
             version,
             next: control.next,
             digest: starting ? field.digest(from) : control.digest,
+            entries: Folds.entries(
+              field.kind.kind === "text"
+                ? (folded.find((each) => each.address.length === 0)?.folded.chunks ?? [])
+                : [],
+            ),
           },
           this.#landed,
           { kept: control.kept ?? 0, weight },
@@ -663,7 +668,7 @@ export class Folder {
           writer: row.writer,
           index: own,
           counter: record.counter,
-          ops,
+          ops: field.applied,
           ...(rank === undefined ? {} : { rank }),
         });
     }

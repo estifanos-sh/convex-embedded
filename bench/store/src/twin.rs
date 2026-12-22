@@ -1005,7 +1005,7 @@ impl<'a> System<'a> {
             let index = first.saturating_add(u32::try_from(nth + past).unwrap_or(u32::MAX));
             let mut device = Device::new(&self.kind, &row, (d, index), &self.dir)?;
             device.at = self.deployment.version;
-            self.deployment.name(index, device.writer.tie());
+            self.deployment.name(index, device.writer);
             device.fence()?;
             self.devices.push(device);
             self.model.send(&format!("copy main at{d}"))?;
@@ -1036,6 +1036,10 @@ impl<'a> System<'a> {
             Step::Unrelated { d } => self.unrelated(d),
             Step::Copied { from, to } => self.copied(from, to),
             Step::Ranked { d } => self.ranked(d),
+            Step::Ahead { split } => {
+                let pair = self.deployment.ahead("ahead", split);
+                self.guard(pair.map_err(|error| format!("an ahead pair: {error}")))
+            }
         }
     }
 
@@ -1686,7 +1690,7 @@ impl<'a> System<'a> {
         let tie = call.writer.tie();
         let whom = if bare {
             let unnamed = self.deployment.unnamed();
-            self.deployment.name(unnamed, tie);
+            self.deployment.name(unnamed, call.writer);
             (unnamed, tie)
         } else {
             (device.index_of(call.writer), tie)
@@ -2034,7 +2038,7 @@ impl<'a> System<'a> {
         device.copied = 0;
         device.persist()?;
         device.fence()?;
-        self.deployment.name(index, fresh.tie());
+        self.deployment.name(index, fresh);
         self.sealed.insert(retired, self.deployment.version);
         self.model.send(&format!("copy at{d} fence{d}"))?;
         Ok(format!(
@@ -2061,7 +2065,7 @@ impl<'a> System<'a> {
             *rotations += 1;
             let index = FRESH + *rotations;
             let writer = Writer::replica(&format!("twin device {device} fresh {index}"));
-            deployment.name(index, writer.tie());
+            deployment.name(index, writer);
             (writer, index)
         };
         Ok(device.reopen(kind, close, &mut fresh))
@@ -2442,7 +2446,67 @@ fn copies(model: &mut Model) -> bool {
     held
 }
 
-/// `bench-store twin growth|tails|copies`: the device side of `--race oracle`'s growth sweep.
+/// `bench-store twin ahead`: a held text's follow over a fold where one member deletes what
+/// another places, ahead of it (docs/spec/sync/peers.yaml, Ahead; docs/spec/fields/log.yaml,
+/// Follow). The device writes, pushes and lands its write, so it holds a version a kept fold
+/// starts from; the deployment then folds the delete before the insert it names, `one` in one fold
+/// and `split` in two, so the insert meets the kept span in its fold or a later one and places
+/// nothing. The device has written and pushed again just before, so its sync waits on that write
+/// and follows the folds (Wait): its text is the deployment's, which neither changed.
+fn ahead(model: &mut Model) -> bool {
+    let mut held = true;
+    for split in [false, true] {
+        let history = History {
+            kind: Kind::Text,
+            size: 20,
+            devices: 2,
+            steps: vec![
+                Step::Write {
+                    d: 0,
+                    pick: 0.1,
+                    at: 0.5,
+                    run: 0.1,
+                },
+                Step::Push { d: 0, stale: 0 },
+                Step::Settle,
+                Step::Sync { d: 0 },
+                Step::Write {
+                    d: 0,
+                    pick: 0.2,
+                    at: 0.1,
+                    run: 0.1,
+                },
+                Step::Push { d: 0, stale: 0 },
+                Step::Ahead { split },
+                Step::Sync { d: 0 },
+                Step::Settle,
+                Step::Sync { d: 0 },
+            ],
+            unstarted: false,
+            named: false,
+            keys: values::KEYS.len(),
+            born: false,
+            writers: Writers::Each,
+        };
+        let order = if split { "split" } else { "one" };
+        let mut system = System::new(&history, Kind::Text.schema(), model, true);
+        let Some(failure) = system.run().failure else {
+            println!("ahead: {order}: the device follows the fold to the deployment's text");
+            continue;
+        };
+        held = false;
+        println!(
+            "ahead: RED {order}: {} at step {}: {}",
+            failure.check, failure.step, failure.message
+        );
+        for line in system.log.iter().flatten() {
+            println!("{line}");
+        }
+    }
+    held
+}
+
+/// `bench-store twin growth|tails|copies|ahead`: the device side of `--race oracle`'s growth sweep.
 pub fn run(args: &[String]) -> ExitCode {
     bench_trace::phased();
     if args.first().map(String::as_str) == Some("vectors") {
@@ -2468,6 +2532,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let ran = match args.first().map(String::as_str) {
         Some("growth") => growth::sweep(&mut model, kind, args.get(2).map(String::as_str)),
         Some("copies") => copies(&mut model),
+        Some("ahead") => ahead(&mut model),
         Some("tails") => growth::tails(
             &mut model,
             kind,
@@ -2475,7 +2540,7 @@ pub fn run(args: &[String]) -> ExitCode {
         ),
         _ => {
             eprintln!(
-                "usage: bench-store twin growth [kind] [axis] | tails [kind] [rounds] | copies | vectors [from] [count]"
+                "usage: bench-store twin growth [kind] [axis] | tails [kind] [rounds] | copies | ahead | vectors [from] [count]"
             );
             return ExitCode::FAILURE;
         }

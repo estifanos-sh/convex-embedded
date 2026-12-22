@@ -58,7 +58,7 @@ import type {
   Unwritten,
   Values as Plain,
 } from "../../../../../docs/spec/fields/kinds.yaml";
-import type { Paged, Valued as Held } from "../../../../../docs/spec/fields/log.yaml";
+import type { Follow, Paged, Valued as Held } from "../../../../../docs/spec/fields/log.yaml";
 import type { Ahead, Once } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 import { point } from "../point";
@@ -292,6 +292,7 @@ export class Fold {
   #named = new Counts();
   #kept = 0;
   #met = 0;
+  #applied: Op[] = [];
   /** {@link Framed} */
   #rank: Rank | undefined;
   #op = 0;
@@ -424,10 +425,12 @@ export class Fold {
   record(ops: readonly Op[], names: readonly number[]): EmbeddedInadmissibleError | undefined {
     this.#last = undefined;
     this.#owned.clear();
+    this.#applied = [];
     if (this.content === "text" || this.content === "marks") {
       for (const op of ops) this.step(op, names);
       return undefined;
     }
+    this.#applied = [...ops];
     this.#op = 0;
     const journal: Journal = {
       chunks: new Map(),
@@ -456,6 +459,11 @@ export class Fold {
     }
     this.#last = journal;
     return undefined;
+  }
+
+  /** {@link Follow} */
+  get applied(): readonly Op[] {
+    return this.#applied;
   }
 
   revert(): void {
@@ -531,6 +539,7 @@ export class Fold {
     if (this.content !== "text" && this.content !== "marks") unbuilt(this.content);
     switch (op.kind) {
       case "insert": {
+        const met: Span[] = [];
         let rest = op.text;
         for (const span of op.spans) {
           const cut = scalarUnit(rest, span.len);
@@ -542,16 +551,19 @@ export class Fold {
             from = from.slice(at);
             const chunk = this.chunk(incOf(piece.run));
             const ahead = chunk.ahead.chars;
-            chunk.place(this.router, textSeg(piece.run, piece.off, part));
+            met.push(...chunk.place(this.router, textSeg(piece.run, piece.off, part)));
             this.#met += ahead - chunk.ahead.chars;
           }
         }
+        this.#applied.push(op);
+        if (met.length > 0) this.#applied.push({ kind: "delete", spans: met });
         return;
       }
       case "delete":
         for (const span of op.spans)
           for (const piece of this.current(span, names))
             this.#walked += this.chunk(incOf(piece.run)).strike(this.router, piece);
+        this.#applied.push(op);
         return;
       case "mark": {
         if (this.content !== "marks")
@@ -560,6 +572,7 @@ export class Fold {
         const id = op.value === undefined ? undefined : this.#painted(op.key, op.value, pieces);
         for (const piece of pieces)
           this.#walked += this.chunk(incOf(piece.run)).paint(this.router, piece, op.key, id);
+        this.#applied.push(op);
         return;
       }
       case "ahead": {
@@ -578,6 +591,7 @@ export class Fold {
             this.#kept += kept;
           }
         }
+        this.#applied.push(op.op);
         return;
       }
       case "put":

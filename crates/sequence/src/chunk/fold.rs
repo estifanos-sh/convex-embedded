@@ -543,6 +543,8 @@ pub struct Fold<'a> {
     marked: usize,
     kept: usize,
     met: usize,
+    /// docs/spec/fields/log.yaml, Follow
+    applied: Vec<Op>,
     /// docs/spec/fields/conflicts.yaml, Framed
     rank: Option<Rank>,
     /// docs/spec/fields/held.yaml, Reranked
@@ -594,6 +596,7 @@ impl<'a> Fold<'a> {
             marked: 0,
             kept: 0,
             met: 0,
+            applied: Vec::new(),
             rank: None,
             blocked: 0,
             op: 0,

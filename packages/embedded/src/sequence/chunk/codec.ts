@@ -222,17 +222,27 @@ export class Chunk {
     return piece === undefined ? undefined : list[piece.at];
   }
 
-  place(router: Router, ins: Seg): boolean {
-    if (this.ahead.segs.length === 0) return this.#fitted(router, ins);
+  /** {@link Ahead} */
+  place(router: Router, ins: Seg): Span[] {
+    if (this.ahead.segs.length === 0) {
+      this.#fitted(router, ins);
+      return [];
+    }
     const span = { run: ins.run, off: ins.off, len: ins.len };
     const held = this.ahead.held(router, span);
-    if (held.pieces.length === 0) return this.#fitted(router, ins);
+    if (held.pieces.length === 0) {
+      this.#fitted(router, ins);
+      return [];
+    }
+    const met: Span[] = [];
+    for (const piece of held.pieces) {
+      const seg = this.ahead.segs[piece.index];
+      if (seg !== undefined) met.push({ run: ins.run, off: seg.off + piece.from, len: piece.len });
+    }
     const gaps = this.ahead.gaps(span, held);
     this.ahead.remove(held);
-    let placed = false;
-    for (const [lo, hi] of gaps)
-      placed = this.#fitted(router, ins.part(lo - ins.off, hi - ins.off)) || placed;
-    return placed;
+    for (const [lo, hi] of gaps) this.#fitted(router, ins.part(lo - ins.off, hi - ins.off));
+    return met;
   }
 
   #fitted(router: Router, ins: Seg): boolean {

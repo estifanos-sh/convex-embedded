@@ -2022,13 +2022,19 @@ fn unstarted(wire: &Spans<'_>) -> RemoteResult<Option<std::sync::Arc<Value>>> {
 fn folds(wire: &Spans<'_>) -> RemoteResult<Vec<Kept>> {
     let mut folds: Vec<Kept> = Vec::new();
     for fold in wire.array("folds")? {
-        let fold = Spans::exact(fold, "fold", &["counter", "nonce", "next", "records"])?;
+        let fold = Spans::exact(
+            fold,
+            "fold",
+            &["counter", "nonce", "next", "records", "entries"],
+        )?;
         let counter = u32::try_from(fold.count("counter")?).map_err(|_| undecoded("counter"))?;
         let records = fold.bytes("records")?;
         let followed = Followed::decode(&[records.as_slice()]).map_err(|_| undecoded("records"))?;
+        let entries = entries(&fold.bytes("entries")?).ok_or_else(|| undecoded("entries"))?;
         match folds.last_mut() {
             Some(last) if last.counter == counter => {
                 last.followed.records.extend(followed.records);
+                last.entries.extend(entries);
             }
             _ => folds.push(Kept {
                 counter,
@@ -2036,10 +2042,23 @@ fn folds(wire: &Spans<'_>) -> RemoteResult<Vec<Kept>> {
                     .map_err(|_| undecoded("nonce"))?,
                 next: u32::try_from(fold.count("next")?).map_err(|_| undecoded("next"))?,
                 followed,
+                entries,
             }),
         }
     }
     Ok(folds)
+}
+
+/// docs/spec/fields/log.yaml, Follow
+fn entries(bytes: &[u8]) -> Option<Vec<(Inc, u32)>> {
+    let mut reader = Reader::new(bytes);
+    let n = reader.count().ok()?;
+    let mut entries = Vec::with_capacity(n.min(bytes.len()));
+    for _ in 0..n {
+        entries.push((reader.u32().ok()?, reader.u32().ok()?));
+    }
+    reader.finish().ok()?;
+    Some(entries)
 }
 
 /// docs/spec/sync/remote.yaml, Transited

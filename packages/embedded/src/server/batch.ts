@@ -531,6 +531,7 @@ export const followedValidator = () =>
           nonce: v.string(),
           next: v.number(),
           records: v.bytes(),
+          entries: v.bytes(),
         }),
       ),
     });

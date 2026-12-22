@@ -164,10 +164,21 @@ impl Fold<'_> {
 
     pub fn record(&mut self, ops: &[Op], names: &[u32]) -> Result<Option<Error>, Error> {
         self.owned.clear();
+        self.applied.clear();
+        let text = matches!(self.content, Content::Text | Content::Marks);
         for (at, op) in ops.iter().enumerate() {
             self.op = u32::try_from(at).unwrap_or(u32::MAX);
             self.step(op, names)?;
+            if !text {
+                self.applied.push(op.clone());
+            }
         }
         Ok(None)
+    }
+
+    /// docs/spec/fields/log.yaml, Follow
+    #[must_use]
+    pub fn applied(&self) -> &[Op] {
+        &self.applied
     }
 }

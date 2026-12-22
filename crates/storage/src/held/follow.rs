@@ -52,9 +52,22 @@ impl Chars {
         &mut self,
         records: &[Landed],
         own: Option<u32>,
-        (router, chunks, maps): (Router, &[Chunk], Vec<Map>),
+        (entries, version): (&[(Inc, u32)], u32),
     ) -> Result<(), StorageError> {
-        self.name_ties(chunks)?;
+        for record in records {
+            self.named_as(record.writer, record.index)?;
+        }
+        let mut router = self.view.router.clone();
+        for (inc, chars) in entries {
+            if router.holds(*inc) {
+                router
+                    .entry(*inc, |entry| {
+                        entry.version = version;
+                        entry.chars = *chars;
+                    })
+                    .map_err(followed)?;
+            }
+        }
         let mine = own.or(self.own);
         let landed: Vec<(u32, Option<i64>, &[Op])> = records
             .iter()
@@ -66,7 +79,7 @@ impl Chars {
                     .map(move |edited| (record.index, counter, edited.ops.as_slice()))
             })
             .collect();
-        self.apply(&landed, maps, router, own)
+        self.apply(&landed, Vec::new(), router, own)
     }
 }
 

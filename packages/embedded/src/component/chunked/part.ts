@@ -19,7 +19,7 @@ import { scalarUnit } from "../../sequence/chunk/scalars";
 import type { Applied } from "../../sequence/chunk/valued";
 import { equalValues, valueObject } from "../../sequence/values";
 import { BOUND, type Container } from "./container";
-import type { Named } from "../../../../../docs/spec/fields/log.yaml";
+import type { Follow, Named } from "../../../../../docs/spec/fields/log.yaml";
 import type { Retracted } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 type Piece = { readonly chunk: Chunk } | { readonly from: number; readonly to: number };
@@ -79,6 +79,11 @@ export class Part {
     } finally {
       this.#fold.ranked(undefined);
     }
+  }
+
+  /** {@link Follow} */
+  get applied(): readonly Op[] {
+    return this.#fold.applied;
   }
 
   undo(): void {

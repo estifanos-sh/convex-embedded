@@ -1,15 +1,5 @@
 [
   {
-    "side": "device",
-    "kind": "text",
-    "axis": "writers",
-    "op": "sync",
-    "counter": "allocations",
-    "growth": 2.1,
-    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
-    "note": "a fold answer carrying one edit re-lays the whole chunk the edit lands in (crates/storage/src/held/follow.rs), and that chunk's segments grow with the writers, about 34 -> 190"
-  },
-  {
     "side": "planted",
     "class": "lost | the deployment holds no block # device # made by blocks:insert amid reauth, stall",
     "steps": [

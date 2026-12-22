@@ -10,7 +10,7 @@ use super::key::{Author, El, Inc, Minter, POSITIONS, Part, Run, Tie, Who};
 use super::marks::Marks;
 use super::pages::Weighed;
 use super::router::Router;
-use super::text::{Chars, Seg, Span, Text};
+use super::text::{Chars, Seg, Span, Text, count};
 
 fn element(out: &mut Bytes, element: &El, names: &mut Names) -> Result<(), crate::Error> {
     match element.part() {
@@ -464,10 +464,11 @@ impl Chunk {
         Ok(at.and_then(|at| list.update(at, change)))
     }
 
-    /// docs/spec/fields/conflicts.yaml, Marks
-    pub fn place(&mut self, router: &Router, ins: Seg) -> Result<bool, crate::Error> {
+    /// docs/spec/fields/conflicts.yaml, Marks; docs/spec/sync/peers.yaml, Ahead
+    pub fn place(&mut self, router: &Router, ins: Seg) -> Result<Vec<Span>, crate::Error> {
         if self.ahead.segs.is_empty() {
-            return self.fitted(router, ins);
+            self.fitted(router, ins)?;
+            return Ok(Vec::new());
         }
         let span = Span {
             run: Rc::clone(&ins.run),
@@ -476,17 +477,29 @@ impl Chunk {
         };
         let held = self.ahead.held(router, &span)?;
         if held.pieces.is_empty() {
-            return self.fitted(router, ins);
+            self.fitted(router, ins)?;
+            return Ok(Vec::new());
         }
+        let met = held
+            .pieces
+            .iter()
+            .filter_map(|piece| {
+                let seg = self.ahead.segs.get(piece.index)?;
+                Some(Span {
+                    run: Rc::clone(&span.run),
+                    off: seg.off + count(piece.from),
+                    len: piece.len,
+                })
+            })
+            .collect();
         let gaps = self.ahead.gaps(&span, &held);
         self.ahead.remove(&held);
-        let mut placed = false;
         for (lo, hi) in gaps {
             let from = usize::try_from(lo - ins.off).unwrap_or(0);
             let to = usize::try_from(hi - ins.off).unwrap_or(0);
-            placed |= self.fitted(router, ins.part(from, to))?;
+            self.fitted(router, ins.part(from, to))?;
         }
-        Ok(placed)
+        Ok(met)
     }
 
     fn fitted(&mut self, router: &Router, ins: Seg) -> Result<bool, crate::Error> {

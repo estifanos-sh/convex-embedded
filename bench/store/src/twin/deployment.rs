@@ -38,7 +38,7 @@ use sequence::chunk::items::Ids;
 use sequence::chunk::key::{Author, El, Inc, Run, Tie, Who};
 use sequence::chunk::keyed::Slots;
 use sequence::chunk::map::Map;
-use sequence::chunk::op::{Followed, Landed};
+use sequence::chunk::op::{Followed, Landed, Op};
 use sequence::chunk::rank::Rank;
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Seg, Text};
@@ -61,6 +61,10 @@ const BOUND: Bound = storage::held::BOUND;
 /// of more than `OUTSIDE` writers reaches.
 const OUTSIDE: u32 = 100;
 
+/// The dictionary indexes of the two members an ahead pair writes under, past every band a device's
+/// or an outside writer's is drawn from (docs/spec/sync/peers.yaml, Ahead).
+const AHEAD: u32 = 5_000;
+
 /// The dictionary index of the first re-seed's adoption, past every band another writer's index
 /// is drawn from (docs/spec/fields/log.yaml, Reseeded).
 const ADOPTED: u32 = 10_000;
@@ -76,6 +80,9 @@ pub(super) fn held(error: storage::StorageError) -> String {
 /// A record as a call carries it: its writer's index, its counter, its rows, and the rank its
 /// rows fold at, none for an unframed record.
 pub(super) type Record = (u32, i64, Vec<Edited>, Option<Rank>);
+
+/// One edit of a fold's record, by its record and edit position, as one container folds it.
+type Folding<'a> = ((usize, usize), u32, i64, &'a Edited, Option<Rank>);
 
 pub(super) struct Deployment {
     kind: Kind,
@@ -96,7 +103,8 @@ pub(super) struct Deployment {
     /// Commits: one a push or an outside write.
     pub version: u32,
     maps: Vec<Map>,
-    ties: BTreeMap<u32, Tie>,
+    /// The dictionary: each index's writer.
+    writers: BTreeMap<u32, Writer>,
     /// The writers a fold gave their index, which a chunk answer names.
     named: BTreeSet<u32>,
     /// Each record's verdict and seed, by its writer's tie and counter: the component keys
@@ -201,7 +209,7 @@ impl Deployment {
             next: 0,
             version: 0,
             maps: Vec::new(),
-            ties: BTreeMap::new(),
+            writers: BTreeMap::new(),
             named: BTreeSet::new(),
             receipts: BTreeMap::new(),
             born: None,
@@ -284,9 +292,9 @@ impl Deployment {
         hasher.value(&self.value);
         let digest = value::Hex::encode(&hasher.finish());
         let adopted = Writer::adopt((0, ""), digest.get(..32).unwrap_or(&digest));
-        self.ties.insert(
+        self.writers.insert(
             sequence::chunk::fold::reserve(&self.kind, &self.value),
-            adopted.tie(),
+            adopted,
         );
         self.started = true;
         self.version += 1;
@@ -360,9 +368,9 @@ impl Deployment {
         sequence::chunk::fold::reserve(&self.kind, &self.value) + 1
     }
 
-    /// The dictionary gives `index` to the writer of tie `tie`.
-    pub(super) fn name(&mut self, index: u32, tie: Tie) {
-        self.ties.insert(index, tie);
+    /// The dictionary gives `index` to `writer`.
+    pub(super) fn name(&mut self, index: u32, writer: Writer) {
+        self.writers.insert(index, writer);
     }
 
     /// A push of the writer of tie `tie` that carries no record of the field, run and answered
@@ -661,14 +669,14 @@ impl Deployment {
             digest.get(..32).unwrap_or(&digest),
         );
         let index = self
-            .ties
+            .writers
             .keys()
             .copied()
             .filter(|index| *index >= ADOPTED)
             .max()
             .map_or(ADOPTED, |index| index + 1)
             .max(sequence::chunk::fold::reserve(&self.kind, &self.value));
-        self.ties.insert(index, adopter.tie());
+        self.writers.insert(index, adopter);
         let laid = Containers::laid(
             self.kind.clone(),
             &self.value,
@@ -696,6 +704,53 @@ impl Deployment {
         Ok(())
     }
 
+    /// docs/spec/sync/peers.yaml, Ahead: a member deletes `text` another places at the text's end,
+    /// ahead of it, the delete folded first, with the insert in its fold or, `split`, the next.
+    pub(super) fn ahead(&mut self, text: &str, split: bool) -> Out<()> {
+        self.start()?;
+        let Value::String(shown) = &self.value else {
+            return Err("an ahead pair over a value that is no text".to_owned());
+        };
+        let next = Value::String(format!("{shown}{text}"));
+        let (striker, inserter) = (AHEAD, AHEAD + 1);
+        let writer = Writer::replica("twin ahead inserter");
+        self.writers
+            .insert(striker, Writer::replica("twin ahead striker"));
+        self.writers.insert(inserter, writer);
+        let mut offs = 1;
+        let author = (Author::deployment(Who::Index(inserter)), writer.tie());
+        let placed = self.correction(&next, author, &mut offs)?;
+        let deleted: Vec<Edited> = placed
+            .iter()
+            .map(|edited| Edited {
+                address: edited.address.clone(),
+                ops: edited
+                    .ops
+                    .iter()
+                    .filter_map(|op| match op {
+                        Op::Insert { spans, .. } => Some(Op::Ahead(Box::new(Op::Delete {
+                            spans: spans.clone(),
+                        }))),
+                        _ => None,
+                    })
+                    .collect(),
+            })
+            .collect();
+        let counter = i64::from(self.version);
+        let delete = (striker, counter, deleted, None);
+        let place = (inserter, counter, placed, None);
+        self.named.extend([striker, inserter]);
+        self.version += 1;
+        if split {
+            self.fold(&[delete], false)?;
+            self.version += 1;
+            self.fold(&[place], false)?;
+        } else {
+            self.fold(&[delete, place], false)?;
+        }
+        Ok(())
+    }
+
     /// A server mutation's write of the whole field, `write` drawn over the head's render: the
     /// component diffs the render to it under the outside writer's index and folds it, which ends
     /// a raw value, adopted from the containers as they stand.
@@ -703,12 +758,12 @@ impl Deployment {
         self.start()?;
         self.raw = None;
         self.outside += 1;
-        while self.ties.contains_key(&(OUTSIDE + self.outside)) {
+        while self.writers.contains_key(&(OUTSIDE + self.outside)) {
             self.outside += 1;
         }
         let index = OUTSIDE + self.outside;
         let outside = Writer::replica(&format!("twin outside {index}"));
-        self.ties.insert(index, outside.tie());
+        self.writers.insert(index, outside);
         let mut writer = Containers::empty(self.kind.clone()).map_err(held)?;
         writer.write_as(outside).map_err(held)?;
         writer.ack(0, 0);
@@ -989,12 +1044,14 @@ impl Deployment {
         let version = self.version;
         let next = self.next;
         self.hold_items(records)?;
+        let mut applied: BTreeMap<(usize, usize), Vec<Op>> = BTreeMap::new();
+        let mut entries = Vec::new();
         for (at, address) in self.addresses.iter().enumerate() {
-            let mut ops: Vec<(u32, i64, &Edited, Option<Rank>)> = Vec::new();
-            for (writer, counter, edits, rank) in records {
-                for edited in edits {
+            let mut ops: Vec<Folding<'_>> = Vec::new();
+            for (r, (writer, counter, edits, rank)) in records.iter().enumerate() {
+                for (e, edited) in edits.iter().enumerate() {
                     if named(*writer, edited)? == *address {
-                        ops.push((*writer, *counter, edited, *rank));
+                        ops.push(((r, e), *writer, *counter, edited, *rank));
                     }
                 }
             }
@@ -1009,19 +1066,23 @@ impl Deployment {
                 return Err("a container the field does not declare".to_owned());
             };
             let mut refused = None;
-            let ties = &self.ties;
+            let writers = &self.writers;
             let folded = &mut self.folded;
             let written = docs.fold(
                 (*content, kind),
                 (&BOUND, &mut self.next, version),
                 &mut |fold| {
-                    for (writer, counter, edited, rank) in &ops {
-                        if let Err(why) =
-                            admitted(fold, ties, (*writer, *counter, &edited.ops, *rank), admit)
-                        {
+                    for (at, writer, counter, edited, rank) in &ops {
+                        if let Err(why) = admitted(
+                            fold,
+                            writers,
+                            (*writer, *counter, &edited.ops, *rank),
+                            admit,
+                        ) {
                             refused = Some(why);
                             return Err(storage::StorageError::Invariant(String::new()));
                         }
+                        applied.insert(*at, fold.applied().to_vec());
                         *folded += 1;
                     }
                     Ok(())
@@ -1042,6 +1103,12 @@ impl Deployment {
                 self.maps.push(map);
             }
             for chunk in head.chunks {
+                if address.is_empty() && matches!(self.kind, Kind::Text) {
+                    entries.push((
+                        chunk.inc,
+                        u32::try_from(chunk.text.chars()).unwrap_or(u32::MAX),
+                    ));
+                }
                 docs.chunks.insert(chunk.inc, chunk);
             }
             for ids in head.ids {
@@ -1061,29 +1128,56 @@ impl Deployment {
                 self.kept.clear();
                 self.kept.push((version, Folded::Unkept));
             }
-            _ => self.kept.push((
-                version,
-                Folded::Kept(Kept {
-                    counter: version,
-                    nonce: u64::from(version) + 1,
-                    next,
-                    followed: Followed {
-                        records: records
-                            .iter()
-                            .map(|(index, counter, edits, rank)| Landed {
-                                writer: Writer([0; sequence::WRITER]),
-                                index: *index,
-                                counter: *counter,
-                                edits: edits.clone(),
-                                rank: *rank,
-                            })
-                            .collect(),
-                    },
-                }),
-            )),
+            _ => {
+                let kept = self.kept_fold(records, applied, (entries, next, version))?;
+                self.kept.push((version, Folded::Kept(kept)));
+            }
         }
         self.value = self.render()?;
         Ok(())
+    }
+
+    /// docs/spec/fields/log.yaml, Follow: the fold at `version` as a follow carries it, each
+    /// record's ops as the fold applied them, `applied` by record and edit, and the router entries
+    /// it gave a held text's chunks.
+    fn kept_fold(
+        &self,
+        records: &[Record],
+        mut applied: BTreeMap<(usize, usize), Vec<Op>>,
+        (entries, next, version): (Vec<(Inc, u32)>, Inc, u32),
+    ) -> Out<Kept> {
+        let records = records
+            .iter()
+            .enumerate()
+            .map(|(r, (index, counter, edits, rank))| {
+                Ok(Landed {
+                    writer: *self
+                        .writers
+                        .get(index)
+                        .ok_or_else(|| format!("index {index} names no writer"))?,
+                    index: *index,
+                    counter: *counter,
+                    edits: edits
+                        .iter()
+                        .enumerate()
+                        .map(|(e, edited)| Edited {
+                            address: edited.address.clone(),
+                            ops: applied
+                                .remove(&(r, e))
+                                .unwrap_or_else(|| edited.ops.clone()),
+                        })
+                        .collect(),
+                    rank: *rank,
+                })
+            })
+            .collect::<Out<_>>()?;
+        Ok(Kept {
+            counter: version,
+            nonce: u64::from(version) + 1,
+            next,
+            followed: Followed { records },
+            entries,
+        })
     }
 
     /// docs/spec/fields/kinds.yaml, Composed: each item's container `records` write that the
@@ -1140,13 +1234,13 @@ pub(super) type Judges<'a> = (
 /// unless the deployment authored them itself (a correction).
 fn admitted(
     fold: &mut Fold<'_>,
-    ties: &BTreeMap<u32, Tie>,
+    writers: &BTreeMap<u32, Writer>,
     (writer, counter, ops, rank): (u32, i64, &[sequence::chunk::op::Op], Option<Rank>),
     admit: bool,
 ) -> Out<()> {
     let refused =
         |why: &str| format!("EMBEDDED_INVARIANT: admission refused #{writer}.{counter}: {why}");
-    if let Some(why) = untied(ties, ops, writer) {
+    if let Some(why) = untied(writers, ops, writer) {
         return Err(refused(&why));
     }
     if admit && let Some(why) = unadmitted(fold, ops, writer)? {
@@ -1220,12 +1314,12 @@ fn unadmitted(
 /// whose tie is not the one the field's dictionary gives it, the pusher's own at its own index, a
 /// place under another index spelling the pusher's tie, or an index the dictionary gives no one.
 fn untied(
-    ties: &BTreeMap<u32, Tie>,
+    writers: &BTreeMap<u32, Writer>,
     ops: &[sequence::chunk::op::Op],
     writer: u32,
 ) -> Option<String> {
     use sequence::chunk::key::Who;
-    let own = ties.get(&writer);
+    let own = writers.get(&writer).map(Writer::tie);
     let mut unnamed = false;
     for el in ops
         .iter()
@@ -1238,9 +1332,9 @@ fn untied(
         let Who::Index(index) = author.who() else {
             continue;
         };
-        match ties.get(&index) {
+        match writers.get(&index).map(Writer::tie) {
             None => unnamed = true,
-            Some(held) if *held != spelled || (index != writer && Some(held) == own) => {
+            Some(held) if held != spelled || (index != writer && Some(held) == own) => {
                 return Some(format!(
                     "index {index} spells tie {spelled:016x}, held {held:016x}"
                 ));

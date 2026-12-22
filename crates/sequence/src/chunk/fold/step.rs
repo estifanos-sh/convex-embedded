@@ -30,6 +30,7 @@ impl Fold<'_> {
     fn text(&mut self, op: &Op, names: &[u32], pieces: &mut Vec<Span>) -> Result<(), Error> {
         match op {
             Op::Insert { spans, text } => {
+                let mut met = Vec::new();
                 let mut rest = text.as_str();
                 for span in spans {
                     let cut = super::super::text::byte(rest, span.len);
@@ -47,10 +48,14 @@ impl Fold<'_> {
                         let seg = Seg::new(piece.run, piece.off, part.to_owned());
                         if let Some(chunk) = chunk {
                             let ahead = chunk.ahead.chars();
-                            chunk.place(&self.router, seg)?;
+                            met.extend(chunk.place(&self.router, seg)?);
                             self.met += ahead - chunk.ahead.chars();
                         }
                     }
+                }
+                self.applied.push(op.clone());
+                if !met.is_empty() {
+                    self.applied.push(Op::Delete { spans: met });
                 }
                 Ok(())
             }
@@ -65,6 +70,7 @@ impl Fold<'_> {
                         }
                     }
                 }
+                self.applied.push(op.clone());
                 Ok(())
             }
             Op::Mark { key, value, spans } => {
@@ -85,31 +91,14 @@ impl Fold<'_> {
                         self.walked += chunk.paint(&self.router, &piece, key, id)?;
                     }
                 }
+                self.applied.push(op.clone());
                 Ok(())
             }
             Op::Ahead(inner) => {
                 let Op::Delete { spans } = &**inner else {
                     return Err(unkinded(self.content));
                 };
-                for span in spans {
-                    let writer = author(&resolve(&span.run, names)?);
-                    pieces.clear();
-                    self.current(span, names, pieces)?;
-                    for piece in pieces.drain(..) {
-                        self.held(&piece.run)?;
-                        let Some(chunk) = self.held.get_mut(inc_of(&piece.run)?) else {
-                            continue;
-                        };
-                        if writer.is_none() || author(&piece.run) != writer {
-                            self.walked += chunk.strike(&self.router, &piece)?;
-                            continue;
-                        }
-                        let (walked, kept) = chunk.defer(&self.router, &piece)?;
-                        self.walked += walked;
-                        self.kept += kept;
-                    }
-                }
-                Ok(())
+                self.ahead(spans, names, pieces)
             }
             Op::Put { .. }
             | Op::Drop { .. }
@@ -119,6 +108,37 @@ impl Fold<'_> {
             | Op::Hang { .. }
             | Op::Keyed { .. } => Err(unkinded(self.content)),
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Ahead
+    fn ahead(
+        &mut self,
+        spans: &[Span],
+        names: &[u32],
+        pieces: &mut Vec<Span>,
+    ) -> Result<(), Error> {
+        for span in spans {
+            let writer = author(&resolve(&span.run, names)?);
+            pieces.clear();
+            self.current(span, names, pieces)?;
+            for piece in pieces.drain(..) {
+                self.held(&piece.run)?;
+                let Some(chunk) = self.held.get_mut(inc_of(&piece.run)?) else {
+                    continue;
+                };
+                if writer.is_none() || author(&piece.run) != writer {
+                    self.walked += chunk.strike(&self.router, &piece)?;
+                    continue;
+                }
+                let (walked, kept) = chunk.defer(&self.router, &piece)?;
+                self.walked += walked;
+                self.kept += kept;
+            }
+        }
+        self.applied.push(Op::Delete {
+            spans: spans.to_vec(),
+        });
+        Ok(())
     }
 
     /// docs/spec/fields/merge.yaml, Last

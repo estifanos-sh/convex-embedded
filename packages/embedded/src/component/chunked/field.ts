@@ -54,6 +54,7 @@ import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml"
 import type {
   Adopted,
   Bounded,
+  Follow,
   Hold,
   Hosted,
   Intervals,
@@ -201,6 +202,7 @@ export class Field {
   /** {@link Reseeded} */
   #first: First | undefined;
   #chain: Adoption[] = [];
+  #applied: Edited[] = [];
   #reached: string | undefined;
   #digested: { readonly value: Value; readonly digest: string } | undefined;
   /** {@link Raw} */
@@ -1067,6 +1069,7 @@ export class Field {
   /** {@link Depth} */
   #record(edits: readonly Edited[], own: number, rank?: Rank): Error | undefined {
     const done: Part[] = [];
+    const applied: Edited[] = [];
     try {
       for (const edited of this.#ordered(edits)) {
         const part = this.#at(edited, own);
@@ -1077,12 +1080,19 @@ export class Field {
           return refused;
         }
         done.push(part);
+        applied.push({ address: edited.address, ops: part.applied });
       }
     } catch (error) {
       for (const each of done) each.undo();
       throw error;
     }
+    this.#applied = applied;
     return undefined;
+  }
+
+  /** {@link Follow} */
+  get applied(): readonly Edited[] {
+    return this.#applied;
   }
 
   /** {@link Composed} */

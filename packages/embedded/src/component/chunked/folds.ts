@@ -5,6 +5,7 @@ import { LIMITS } from "../../lib/limits";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { DocumentSize } from "../../lib/size";
+import type { Chunk } from "../../sequence/chunk/codec";
 import type { Edited } from "../../sequence/chunk/fold";
 import type { Op } from "../../sequence/chunk/op";
 import { Rank } from "../../sequence/chunk/rank";
@@ -36,6 +37,8 @@ export interface Folded {
   readonly nonce: string;
   readonly next: number;
   readonly records: Uint8Array;
+  /** {@link Follow} */
+  readonly entries: Uint8Array;
 }
 
 export class Folds {
@@ -49,7 +52,8 @@ export class Folds {
       version,
       next,
       digest,
-    }: { from: Version; version: Version; next: number; digest: string },
+      entries,
+    }: { from: Version; version: Version; next: number; digest: string; entries: Uint8Array },
     landed: readonly Landed[],
     { kept, weight }: { kept: number; weight: number },
   ): Promise<number> {
@@ -62,6 +66,7 @@ export class Folds {
       digest,
       next,
       records: stored(new Uint8Array(0)),
+      entries: stored(entries),
     };
     const room = LIMITS.documentBytes - DocumentSize.measure(shell, LIMITS.longestId);
     const encoded = landed.map(Folds.#record);
@@ -88,6 +93,7 @@ export class Folds {
         ...shell,
         part,
         records: stored(records),
+        ...(part === 0 ? {} : { entries: stored(Folds.entries([])) }),
       });
       part += 1;
       at = end;
@@ -148,7 +154,19 @@ export class Folds {
       nonce: doc.nonce,
       next: doc.next,
       records: new Uint8Array(doc.records),
+      entries: new Uint8Array(doc.entries),
     }));
+  }
+
+  /** {@link Follow} */
+  static entries(this: void, chunks: readonly Chunk[]): Uint8Array {
+    const out = new Bytes();
+    out.count(chunks.length);
+    for (const chunk of chunks) {
+      out.u32(chunk.inc);
+      out.u32(chunk.text.chars);
+    }
+    return out.finish();
   }
 
   /** {@link Follow} */

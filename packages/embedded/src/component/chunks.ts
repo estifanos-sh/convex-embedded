@@ -614,6 +614,7 @@ const wired = (answer: Chunks): Infer<ReturnType<typeof answered>> => {
         nonce: fold.nonce,
         next: fold.next,
         records: stored(fold.records),
+        entries: stored(fold.entries),
       })),
     };
   return { ...shipped(answer), adopted: answer.adopted };

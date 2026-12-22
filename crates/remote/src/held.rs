@@ -95,6 +95,8 @@ pub struct Kept {
     pub nonce: u64,
     pub next: Inc,
     pub followed: Followed,
+    /// docs/spec/fields/log.yaml, Follow
+    pub entries: Vec<(Inc, u32)>,
 }
 
 impl Chunks {
@@ -2375,15 +2377,15 @@ fn follow(
     let records = &kept.followed.records;
     let unkeyed = match field {
         Field::Text(chars) => {
-            let (router, chunks, maps) = chars.replay(records, (&mut next, kept.counter))?;
-            if next != kept.next {
-                return Err(broken("a followed fold that numbered a document"));
-            }
             if foreign {
+                let (router, chunks, maps) = chars.replay(records, (&mut next, kept.counter))?;
+                if next != kept.next {
+                    return Err(broken("a followed fold that numbered a document"));
+                }
                 chars.realign(&router, &chunks, seeded)?;
                 lay_text(chars, own, router, &chunks, maps)?;
             } else {
-                chars.followed(records, own, (router, &chunks, maps))?;
+                chars.followed(records, own, (&kept.entries, kept.counter))?;
             }
             Vec::new()
         }

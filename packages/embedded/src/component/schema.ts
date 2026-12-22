@@ -421,6 +421,8 @@ export default defineSchema({
     digest: v.string(),
     next: v.number(),
     records: v.bytes(),
+    /** docs/spec/fields/log.yaml, Follow */
+    entries: v.bytes(),
   }).index("by_counter", ["field", "counter", "part"]),
   /** docs/spec/fields/log.yaml, Parted */
   chunkBodies: defineTable({
