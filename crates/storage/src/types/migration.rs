@@ -26,10 +26,12 @@ pub(crate) enum OriginKind {
     PushAllocated = 24,
     /// docs/spec/mutations/revisions.yaml, Archive
     RemovedBase = 25,
+    /// docs/spec/sync/peers.yaml, Ranked
+    PushRooms = 26,
 }
 
 impl OriginKind {
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::PushEnvelope,
         Self::CandidatePolicy,
         Self::RemoteProjection,
@@ -43,6 +45,7 @@ impl OriginKind {
         Self::PushForwarded,
         Self::PushAllocated,
         Self::RemovedBase,
+        Self::PushRooms,
     ];
 
     /// docs/spec/storage/layout.md, `OriginLog`
@@ -52,12 +55,17 @@ impl OriginKind {
             Self::PushEnvelope
                 | Self::PushAuthor
                 | Self::PushReads
-                | Self::PushFrames
+                | Self::PushRooms
                 | Self::PushWritten
                 | Self::PushSealed
                 | Self::PushForwarded
                 | Self::PushAllocated
         )
+    }
+
+    /// docs/spec/storage/layout.md, `OriginLog`
+    pub(crate) const fn roomed(self) -> bool {
+        matches!(self, Self::PushFrames)
     }
 
     /// docs/spec/storage/layout.md, `OriginLog`
@@ -80,6 +88,7 @@ impl OriginKind {
             23 => Ok(Self::PushForwarded),
             24 => Ok(Self::PushAllocated),
             25 => Ok(Self::RemovedBase),
+            26 => Ok(Self::PushRooms),
             _ => Err(StorageError::corrupt(
                 "an origin record",
                 format!("unknown kind {value}"),
@@ -256,6 +265,7 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
         OriginKind::PushForwarded => "push-forwarded-barrier-record",
         OriginKind::PushAllocated => "push-allocated-record",
         OriginKind::RemovedBase => "removed-base-record",
+        OriginKind::PushRooms => "push-rooms-record",
     }
 }
 
@@ -267,7 +277,13 @@ fn origin_writer_manifest() -> Vec<String> {
                 "{}={}:{}",
                 kind as i64,
                 origin_structural_encoding(kind),
-                if kind.pushed() { "push" } else { "kind" }
+                if kind.pushed() {
+                    "push"
+                } else if kind.roomed() {
+                    "room"
+                } else {
+                    "kind"
+                }
             )
         })
         .collect()

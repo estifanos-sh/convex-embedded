@@ -32,6 +32,9 @@ const PUSHED: u64 = 0;
 /// docs/spec/storage/layout.md, `OriginLog`
 pub(crate) type Kinds<'v> = dyn FnMut(i64, &[u8]) -> Result<(), StorageError> + 'v;
 
+/// docs/spec/storage/layout.md, `OriginLog`
+pub(crate) type Frames<'v> = dyn FnMut(Vec<u8>, &[u8]) -> Result<(), StorageError> + 'v;
+
 /// docs/spec/storage/outbox.md, Base
 #[derive(Debug)]
 pub(crate) struct Stood {
@@ -110,13 +113,48 @@ fn record_spelled(key: Key, record_key: &[u8]) -> Key {
 }
 
 /// docs/spec/storage/layout.md, `OriginLog`
+pub(crate) fn framed_key(room: &str, mutation_id: &[u8]) -> Vec<u8> {
+    let mut key = Vec::with_capacity(room.len() + 1 + mutation_id.len());
+    key.extend_from_slice(room.as_bytes());
+    key.push(0);
+    key.extend_from_slice(mutation_id);
+    key
+}
+
+/// docs/spec/storage/layout.md, `OriginLog`
+fn framed_split(record_key: &[u8]) -> Result<(&str, &[u8]), StorageError> {
+    let at = record_key
+        .iter()
+        .position(|byte| *byte == 0)
+        .ok_or_else(unroomed)?;
+    let room = record_key
+        .get(..at)
+        .and_then(|room| std::str::from_utf8(room).ok())
+        .ok_or_else(unroomed)?;
+    Ok((room, record_key.get(at + 1..).unwrap_or_default()))
+}
+
+/// docs/spec/storage/layout.md, `OriginLog`
 fn kind_and_key(fields: &mut Fields<'_>) -> Result<(i64, Vec<u8>), StorageError> {
     let lead = fields.ordinal()?;
     if lead == PUSHED {
         let record_key = record_key(fields)?;
         return Ok((fields.ordinal()?.cast_signed(), record_key));
     }
-    Ok((lead.cast_signed(), record_key(fields)?))
+    let kind = lead.cast_signed();
+    if OriginKind::decode(kind).is_ok_and(OriginKind::roomed) {
+        let room = fields.packed()?;
+        return Ok((kind, framed_key(&room, &record_key(fields)?)));
+    }
+    Ok((kind, record_key(fields)?))
+}
+
+/// docs/spec/storage/layout.md, `OriginLog`
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unroomed() -> StorageError {
+    StorageError::Invariant("a push's frames record names no room".to_owned())
 }
 
 /// docs/spec/storage/layout.md, `OriginLog`
@@ -150,6 +188,12 @@ impl Keys<'_> {
         let identity = self.origin_identity(generation, identity)?;
         Ok(if OriginKind::pushes(kind) {
             record_spelled(identity.ordinal(PUSHED), record_key).ordinal(kind.cast_unsigned())
+        } else if OriginKind::decode(kind).is_ok_and(OriginKind::roomed) {
+            let (room, mutation_id) = framed_split(record_key)?;
+            record_spelled(
+                identity.ordinal(kind.cast_unsigned()).packed(room),
+                mutation_id,
+            )
         } else {
             record_spelled(identity.ordinal(kind.cast_unsigned()), record_key)
         })
@@ -397,19 +441,17 @@ impl Keys<'_> {
         visited
     }
 
-    pub(crate) fn origin_records(
+    /// docs/spec/storage/layout.md, `OriginLog`; docs/spec/sync/peers.yaml, Superseded
+    pub(crate) fn origin_room(
         &self,
         generation: i64,
         identity: &str,
-        kind: i64,
-    ) -> Result<Vec<OriginRecord>, StorageError> {
-        let pushed = OriginKind::pushes(kind);
-        let prefix = if pushed {
-            self.origin_pushed(generation, identity)?
-        } else {
-            self.origin_kind(generation, identity, kind)?
-        };
-        let mut out = Vec::new();
+        room: &str,
+        visit: &mut Frames<'_>,
+    ) -> Result<(), StorageError> {
+        let prefix = self
+            .origin_kind(generation, identity, OriginKind::PushFrames as i64)?
+            .packed(room);
         self.range(
             prefix,
             None,
@@ -418,14 +460,13 @@ impl Keys<'_> {
             &mut |mut fields, value| {
                 #[cfg(feature = "counters")]
                 crate::FRAMED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let record_key = record_key(&mut fields)?;
-                if !pushed || fields.ordinal()?.cast_signed() == kind {
-                    out.push(record_decode(identity.to_owned(), kind, record_key, value)?);
-                }
+                let mutation_id = record_key(&mut fields)?;
+                let mut values = Values::new(value);
+                values.int()?;
+                visit(mutation_id, values.bytes()?)?;
                 Ok(true)
             },
-        )?;
-        Ok(out)
+        )
     }
 
     pub(crate) fn origin_page(

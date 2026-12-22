@@ -98,8 +98,16 @@ pub static DECODED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 thread_local! {
     /// docs/spec/storage/layout.md, `OriginLog`
     pub static WALKED: std::cell::RefCell<Walked> = const {
-        std::cell::RefCell::new(Walked { walks: 0, most: 0, open: None })
+        std::cell::RefCell::new(Walked { walks: 0, most: 0, rooms: 0, open: None })
     };
+}
+
+/// docs/spec/storage/layout.md, `OriginLog`
+#[cfg(feature = "counters")]
+#[derive(Clone, Copy, Debug, Default)]
+struct Visit {
+    reads: u64,
+    rooms: u64,
 }
 
 /// docs/spec/storage/layout.md, `OriginLog`
@@ -107,38 +115,49 @@ thread_local! {
 pub struct Walked {
     pub walks: u64,
     pub most: u64,
-    open: Option<u64>,
+    pub rooms: u64,
+    open: Option<Visit>,
 }
 
 #[cfg(feature = "counters")]
 impl Walked {
     pub(crate) fn read() {
         WALKED.with_borrow_mut(|walked| {
-            if let Some(reads) = walked.open.as_mut() {
-                *reads += 1;
+            if let Some(walk) = walked.open.as_mut() {
+                walk.reads += 1;
+            }
+        });
+    }
+
+    pub(crate) fn room() {
+        WALKED.with_borrow_mut(|walked| {
+            if let Some(walk) = walked.open.as_mut() {
+                walk.rooms += 1;
             }
         });
     }
 
     pub(crate) fn enter() {
-        WALKED.with_borrow_mut(|walked| walked.open = Some(0));
+        WALKED.with_borrow_mut(|walked| walked.open = Some(Visit::default()));
     }
 
     pub(crate) fn leave() {
         WALKED.with_borrow_mut(|walked| {
-            if let Some(reads) = walked.open.take() {
+            if let Some(walk) = walked.open.take() {
                 walked.walks += 1;
-                walked.most = walked.most.max(reads);
+                walked.most = walked.most.max(walk.reads.saturating_sub(walk.rooms));
+                walked.rooms = walked.rooms.max(walk.rooms);
             }
         });
     }
 
     #[must_use]
-    pub fn take() -> (u64, u64) {
+    pub fn take() -> (u64, u64, u64) {
         WALKED.with_borrow_mut(|walked| {
-            let taken = (walked.walks, walked.most);
+            let taken = (walked.walks, walked.most, walked.rooms);
             walked.walks = 0;
             walked.most = 0;
+            walked.rooms = 0;
             taken
         })
     }

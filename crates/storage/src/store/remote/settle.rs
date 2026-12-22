@@ -677,7 +677,15 @@ impl Txn<'_> {
             Ok(())
         })?;
         drop(identity);
-        self.origin_delete(OriginKind::PushFrames, op_id.as_bytes())
+        let rooms: std::collections::BTreeSet<&str> =
+            frames.iter().map(|pushed| pushed.room.as_str()).collect();
+        for room in rooms {
+            self.origin_delete(
+                OriginKind::PushFrames,
+                &crate::keyspace::origin::framed_key(room, op_id.as_bytes()),
+            )?;
+        }
+        self.origin_delete(OriginKind::PushRooms, op_id.as_bytes())
     }
 
     /// docs/spec/sync/pages.yaml, Rejected

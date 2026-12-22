@@ -858,7 +858,7 @@ impl Draft<'_> {
     /// docs/spec/storage/durability.md, Savepoint; docs/spec/sync/peers.yaml, Room
     pub(super) fn seated(&mut self, event: &Event<'_, '_>) -> Result<(u64, Moved), StorageError> {
         let stored = event.stored(&self.name)?;
-        let queued = event.pushes()?;
+        let queued = event.pushes(&self.name)?;
         self.kept.clear();
         self.told.clear();
         let (handle, name) = (self.order, Arc::clone(&self.name));

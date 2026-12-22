@@ -506,6 +506,7 @@ impl Txn<'_> {
     ) -> Result<QueuedRecords, StorageError> {
         let identity = self.identity_key.read();
         let mut records = QueuedRecords::default();
+        let mut rooms_framed = Vec::new();
         self.driver.keys(&mut |keys| {
             keys.origin_push(
                 keys.generation,
@@ -524,11 +525,11 @@ impl Txn<'_> {
                                 records.reads = rows;
                             }
                         }
-                        OriginKind::PushFrames => {
-                            if let crate::types::Origin::PushFrames(frames) =
+                        OriginKind::PushRooms => {
+                            if let crate::types::Origin::PushRooms(rooms) =
                                 crate::types::Origin::decode(kind, payload)?
                             {
-                                records.frames = frames;
+                                rooms_framed = rooms;
                             }
                         }
                         OriginKind::PushSealed => {
@@ -544,6 +545,8 @@ impl Txn<'_> {
                 },
             )
         })?;
+        drop(identity);
+        records.frames = self.queued_roomed(mutation_id, &rooms_framed)?;
         Ok(records)
     }
 
@@ -552,44 +555,81 @@ impl Txn<'_> {
         &self,
         mutation_id: &str,
     ) -> Result<Vec<crate::room::Pushed>, StorageError> {
-        let identity = self.identity_key.read();
-        let record = self.driver.keys(&mut |keys| {
-            keys.origin_read(
-                keys.generation,
-                &identity,
-                OriginKind::PushFrames as i64,
-                mutation_id.as_bytes(),
-            )
-        })?;
-        match record
-            .map(|record| crate::types::Origin::decode(record.kind, &record.payload))
-            .transpose()?
-        {
-            Some(crate::types::Origin::PushFrames(frames)) => Ok(frames),
+        match self.queued_origin(OriginKind::PushRooms, mutation_id.as_bytes())? {
+            Some(crate::types::Origin::PushRooms(rooms)) => self.queued_roomed(mutation_id, &rooms),
             _ => Ok(Vec::new()),
         }
+    }
+
+    /// docs/spec/storage/layout.md, `OriginLog`
+    fn queued_roomed(
+        &self,
+        mutation_id: &str,
+        rooms: &[String],
+    ) -> Result<Vec<crate::room::Pushed>, StorageError> {
+        let mut frames = Vec::new();
+        for room in rooms {
+            #[cfg(feature = "counters")]
+            crate::Walked::room();
+            let key = crate::keyspace::origin::framed_key(room, mutation_id.as_bytes());
+            if let Some(crate::types::Origin::PushFrames(framed)) =
+                self.queued_origin(OriginKind::PushFrames, &key)?
+            {
+                frames.extend(framed);
+            }
+        }
+        Ok(frames)
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked
+    pub(in super::super) fn queued_framed_put(
+        &self,
+        mutation_id: &[u8],
+        frames: Vec<crate::room::Pushed>,
+    ) -> Result<(), StorageError> {
+        let mut roomed: std::collections::BTreeMap<String, Vec<crate::room::Pushed>> =
+            std::collections::BTreeMap::new();
+        for frame in frames {
+            roomed.entry(frame.room.clone()).or_default().push(frame);
+        }
+        let rooms = roomed.keys().cloned().collect();
+        for (room, framed) in roomed {
+            self.origin_record_put(
+                &crate::keyspace::origin::framed_key(&room, mutation_id),
+                &crate::types::Origin::PushFrames(framed),
+            )?;
+        }
+        self.origin_record_put(mutation_id, &crate::types::Origin::PushRooms(rooms))
     }
 
     /// docs/spec/sync/peers.yaml, Released, Superseded
     pub(in super::super) fn queued_framed(
         &self,
+        room: &str,
     ) -> Result<Vec<(String, Vec<crate::room::Pushed>)>, StorageError> {
         let identity = self.identity_key.read();
-        let records = self.driver.keys(&mut |keys| {
-            keys.origin_records(keys.generation, &identity, OriginKind::PushFrames as i64)
+        let mut framed = Vec::new();
+        self.driver.keys(&mut |keys| {
+            keys.origin_room(
+                keys.generation,
+                &identity,
+                room,
+                &mut |mutation_id, payload| {
+                    let mutation_id = String::from_utf8(mutation_id).map_err(|_| {
+                        StorageError::corrupt(
+                            "a push's frames",
+                            "its mutation id is not UTF-8".to_owned(),
+                        )
+                    })?;
+                    if let crate::types::Origin::PushFrames(frames) =
+                        crate::types::Origin::decode(OriginKind::PushFrames as i64, payload)?
+                    {
+                        framed.push((mutation_id, frames));
+                    }
+                    Ok(())
+                },
+            )
         })?;
-        drop(identity);
-        let mut framed = Vec::with_capacity(records.len());
-        for record in records {
-            let mutation_id = String::from_utf8(record.record_key).map_err(|_| {
-                StorageError::corrupt("a push's frames", "its mutation id is not UTF-8".to_owned())
-            })?;
-            if let crate::types::Origin::PushFrames(frames) =
-                crate::types::Origin::decode(record.kind, &record.payload)?
-            {
-                framed.push((mutation_id, frames));
-            }
-        }
         Ok(framed)
     }
 
@@ -598,7 +638,7 @@ impl Txn<'_> {
         &self,
         mutation_id: &str,
     ) -> Result<Vec<crate::types::SealedImage>, StorageError> {
-        match self.queued_origin(OriginKind::PushSealed, mutation_id)? {
+        match self.queued_origin(OriginKind::PushSealed, mutation_id.as_bytes())? {
             Some(crate::types::Origin::PushSealed(sealed)) => Ok(sealed),
             _ => Ok(Vec::new()),
         }
@@ -612,7 +652,7 @@ impl Txn<'_> {
         if push.local_schedules.is_empty() {
             return Ok(Vec::new());
         }
-        match self.queued_origin(OriginKind::PushAllocated, &push.mutation_id)? {
+        match self.queued_origin(OriginKind::PushAllocated, push.mutation_id.as_bytes())? {
             Some(crate::types::Origin::PushAllocated(jobs))
                 if jobs.len() == push.local_schedules.len() =>
             {
@@ -626,17 +666,12 @@ impl Txn<'_> {
     fn queued_origin(
         &self,
         kind: OriginKind,
-        mutation_id: &str,
+        record_key: &[u8],
     ) -> Result<Option<crate::types::Origin>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
             .keys(&mut |keys| {
-                keys.origin_read(
-                    keys.generation,
-                    &identity,
-                    kind as i64,
-                    mutation_id.as_bytes(),
-                )
+                keys.origin_read(keys.generation, &identity, kind as i64, record_key)
             })?
             .map(|record| crate::types::Origin::decode(record.kind, &record.payload))
             .transpose()
@@ -647,7 +682,7 @@ impl Txn<'_> {
         &self,
         mutation_id: &str,
     ) -> Result<Option<crate::types::Writes>, StorageError> {
-        match self.queued_origin(OriginKind::PushWritten, mutation_id)? {
+        match self.queued_origin(OriginKind::PushWritten, mutation_id.as_bytes())? {
             Some(crate::types::Origin::PushWritten(written)) => {
                 #[cfg(feature = "counters")]
                 crate::DECODED.fetch_add(

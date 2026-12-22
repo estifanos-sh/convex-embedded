@@ -125,6 +125,8 @@ pub(crate) enum Origin {
     PushAuthor(String),
     PushReads(Vec<(String, String)>),
     PushFrames(Vec<crate::room::Pushed>),
+    /// docs/spec/sync/peers.yaml, Ranked
+    PushRooms(Vec<String>),
     PushWritten(super::Writes),
     PushSealed(Vec<super::SealedImage>),
     /// docs/spec/mutations/online.yaml, Offline
@@ -145,6 +147,7 @@ impl Origin {
             Self::PushAuthor(_) => OriginKind::PushAuthor,
             Self::PushReads(_) => OriginKind::PushReads,
             Self::PushFrames(_) => OriginKind::PushFrames,
+            Self::PushRooms(_) => OriginKind::PushRooms,
             Self::PushWritten(_) => OriginKind::PushWritten,
             Self::PushSealed(_) => OriginKind::PushSealed,
             Self::PushForwarded(_) => OriginKind::PushForwarded,
@@ -206,6 +209,9 @@ impl Origin {
                             .bytes(&image.envelope)
                     })
             }
+            Self::PushRooms(rooms) => rooms
+                .iter()
+                .fold(record.count(rooms.len()), |record, room| record.text(room)),
             Self::PushReads(rows) => rows
                 .iter()
                 .fold(record.count(rows.len()), |record, (table, id)| {
@@ -365,6 +371,14 @@ impl Origin {
                 let barrier = values.int()?;
                 Self::PushForwarded(super::Forwarded { barrier })
             }
+            OriginKind::PushRooms => {
+                let count = values.count()?;
+                let mut rooms = Vec::with_capacity(count.min(values.remaining()));
+                for _ in 0..count {
+                    rooms.push(values.text()?);
+                }
+                Self::PushRooms(rooms)
+            }
             OriginKind::PushReads => {
                 let count = values.count()?;
                 let mut rows = Vec::with_capacity(count.min(values.remaining()));
@@ -373,54 +387,7 @@ impl Origin {
                 }
                 Self::PushReads(rows)
             }
-            OriginKind::PushFrames => {
-                let count = values.count()?;
-                let mut frames = Vec::with_capacity(count.min(values.remaining()));
-                for _ in 0..count {
-                    let room = values.text()?;
-                    let header = values.bytes()?.to_vec();
-                    let signature =
-                        <[u8; 64]>::try_from(values.bytes()?).map_err(|_| unframed())?;
-                    let arrived = values.count()?;
-                    let mut arrivals = Vec::with_capacity(arrived.min(values.remaining()));
-                    for _ in 0..arrived {
-                        arrivals.push((values.text()?, values.text()?));
-                    }
-                    let claimed = values.count()?;
-                    let mut claims = Vec::with_capacity(claimed.min(values.remaining()));
-                    for _ in 0..claimed {
-                        let writer =
-                            <[u8; 17]>::try_from(values.bytes()?).map_err(|_| unframed())?;
-                        let commit =
-                            <[u8; 32]>::try_from(values.bytes()?).map_err(|_| unframed())?;
-                        let counter = u64::try_from(values.int()?).map_err(|_| unframed())?;
-                        let header = values.bytes()?.to_vec();
-                        let signature =
-                            <[u8; 64]>::try_from(values.bytes()?).map_err(|_| unframed())?;
-                        let cells = values.count()?;
-                        let mut named = Vec::with_capacity(cells.min(values.remaining()));
-                        for _ in 0..cells {
-                            named.push((values.text()?, values.text()?, values.text()?));
-                        }
-                        claims.push(crate::room::Claimed {
-                            writer,
-                            commit,
-                            counter,
-                            header,
-                            signature,
-                            cells: named,
-                        });
-                    }
-                    frames.push(crate::room::Pushed {
-                        room,
-                        header,
-                        signature,
-                        claims,
-                        arrivals,
-                    });
-                }
-                Self::PushFrames(frames)
-            }
+            OriginKind::PushFrames => Self::PushFrames(pushed_frames(&mut values)?),
         };
         values.end()?;
         Ok(origin)
@@ -504,6 +471,52 @@ fn unwritten() -> StorageError {
         "an origin record",
         "a queued push's write set does not decode".to_owned(),
     )
+}
+
+/// docs/spec/sync/peers.yaml, Ranked
+fn pushed_frames(values: &mut Values<'_>) -> Result<Vec<crate::room::Pushed>, StorageError> {
+    let count = values.count()?;
+    let mut frames = Vec::with_capacity(count.min(values.remaining()));
+    for _ in 0..count {
+        let room = values.text()?;
+        let header = values.bytes()?.to_vec();
+        let signature = <[u8; 64]>::try_from(values.bytes()?).map_err(|_| unframed())?;
+        let arrived = values.count()?;
+        let mut arrivals = Vec::with_capacity(arrived.min(values.remaining()));
+        for _ in 0..arrived {
+            arrivals.push((values.text()?, values.text()?));
+        }
+        let claimed = values.count()?;
+        let mut claims = Vec::with_capacity(claimed.min(values.remaining()));
+        for _ in 0..claimed {
+            let writer = <[u8; 17]>::try_from(values.bytes()?).map_err(|_| unframed())?;
+            let commit = <[u8; 32]>::try_from(values.bytes()?).map_err(|_| unframed())?;
+            let counter = u64::try_from(values.int()?).map_err(|_| unframed())?;
+            let header = values.bytes()?.to_vec();
+            let signature = <[u8; 64]>::try_from(values.bytes()?).map_err(|_| unframed())?;
+            let cells = values.count()?;
+            let mut named = Vec::with_capacity(cells.min(values.remaining()));
+            for _ in 0..cells {
+                named.push((values.text()?, values.text()?, values.text()?));
+            }
+            claims.push(crate::room::Claimed {
+                writer,
+                commit,
+                counter,
+                header,
+                signature,
+                cells: named,
+            });
+        }
+        frames.push(crate::room::Pushed {
+            room,
+            header,
+            signature,
+            claims,
+            arrivals,
+        });
+    }
+    Ok(frames)
 }
 
 #[cold]

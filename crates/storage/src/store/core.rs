@@ -473,18 +473,23 @@ impl EmbeddedStore {
 
     /// docs/spec/storage/end.md, Corrupt
     #[cfg(feature = "counters")]
-    pub fn unframed(&self, mutation_id: &[u8], header: &[u8]) -> Result<(), StorageError> {
+    pub fn unframed(
+        &self,
+        room: &str,
+        mutation_id: &[u8],
+        header: &[u8],
+    ) -> Result<(), StorageError> {
         let txn = self.lock();
         txn.atomic(|| {
-            txn.origin_record_put(
+            txn.queued_framed_put(
                 mutation_id,
-                &crate::types::Origin::PushFrames(vec![crate::room::Pushed {
-                    room: "room".to_owned(),
+                vec![crate::room::Pushed {
+                    room: room.to_owned(),
                     header: header.to_vec(),
                     signature: [0; 64],
                     claims: Vec::new(),
                     arrivals: Vec::new(),
-                }]),
+                }],
             )
         })
     }

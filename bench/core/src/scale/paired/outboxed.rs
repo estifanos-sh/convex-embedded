@@ -119,7 +119,7 @@ struct Session {
     keyless: [u64; 4],
     /// The queue walks of the drain and the most Origin reads one made (docs/spec/storage/layout.md,
     /// `OriginLog`).
-    walked: (u64, u64),
+    walked: (u64, u64, u64),
     /// The stacks the deployment captured for its reads in the drain, which no check here names.
     sited: u64,
     /// The validators the deployment's functions built in the drain.
@@ -490,8 +490,8 @@ fn report(kind: &str, session: &Session) {
         keyless[3],
     );
     println!(
-        "  walks: {} queue walks, the most Origin reads one made {}",
-        walked.0, walked.1
+        "  walks: {} queue walks, the most Origin reads one made {} beside {} of the rooms it framed",
+        walked.0, walked.1, walked.2
     );
     println!(
         "  reconnect: {:.1} allocations, {:.0} bytes, {:.2} store operations, {:.1} deployment documents examined a write; {built} validators built; {sited} read stacks captured; {idled} idle folds; {pushes} pushes; drained in {} ms, plain Convex {}",
@@ -515,7 +515,7 @@ fn walked(kind: &str, small: &Session, large: &Session, red: &mut Vec<String>) {
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": format!("outboxed {kind}: Origin reads a queue walk makes, a push's records and the runtimes"),
+            "gate": format!("outboxed {kind}: Origin reads a queue walk makes beside one a room its push framed, a push's records and the runtimes"),
             "n": small.writes, "m": large.writes, "at": small.walked.1, "atM": large.walked.1,
             "bound": "<= 2", "pass": pass,
         })

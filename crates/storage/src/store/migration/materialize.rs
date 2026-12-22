@@ -135,6 +135,7 @@ impl Txn<'_> {
             | Origin::PushAuthor(_)
             | Origin::PushReads(_)
             | Origin::PushFrames(_)
+            | Origin::PushRooms(_)
             | Origin::PushWritten(_)
             | Origin::PushSealed(_)
             | Origin::PushAllocated(_)

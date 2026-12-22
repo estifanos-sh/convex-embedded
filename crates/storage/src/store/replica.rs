@@ -420,7 +420,11 @@ impl Txn<'_> {
                 entries.extend(keys.entries_under(&keys.scoped(table, identity)?)?);
             }
             entries.extend(keys.origin_pushes(generation, identity)?);
-            for kind in [OriginKind::QueuedBase, OriginKind::QueuedRuntimes] {
+            for kind in [
+                OriginKind::QueuedBase,
+                OriginKind::QueuedRuntimes,
+                OriginKind::PushFrames,
+            ] {
                 entries.extend(keys.origin_entries(generation, identity, kind as i64)?);
             }
             for (table, row, field) in &places {

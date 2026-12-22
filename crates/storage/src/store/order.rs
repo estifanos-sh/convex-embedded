@@ -550,8 +550,11 @@ impl<'e, 't> Event<'e, 't> {
     }
 
     /// docs/spec/sync/peers.yaml, Superseded
-    pub fn pushes(&self) -> Result<Vec<(String, Vec<crate::room::Pushed>)>, StorageError> {
-        self.txn.queued_framed()
+    pub fn pushes(
+        &self,
+        room: &str,
+    ) -> Result<Vec<(String, Vec<crate::room::Pushed>)>, StorageError> {
+        self.txn.queued_framed(room)
     }
 
     /// docs/spec/sync/peers.yaml, Effects
@@ -604,8 +607,7 @@ impl<'e, 't> Event<'e, 't> {
         if frames.is_empty() {
             return Ok(());
         }
-        let origin = crate::types::Origin::PushFrames(frames);
-        self.txn.origin_record_put(mutation_id.as_bytes(), &origin)
+        self.txn.queued_framed_put(mutation_id.as_bytes(), frames)
     }
 }
 

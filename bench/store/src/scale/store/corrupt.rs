@@ -632,15 +632,15 @@ fn meet(
         }
         Flaw::Unkeyed => {
             store.migration().prepare(&notes())?;
-            store.unframed(&[0xff], &[])?;
             let mut stream = room(store);
+            store.unframed(stream.name(), &[0xff], &[])?;
             store.step(&mut |_| stream.restore().map(drop)).err()
         }
         Flaw::Unheadered => {
             store.migration().prepare(&notes())?;
             let at = 1 << 20;
             let seq = put(store, "unheadered", at)?;
-            store.unframed(b"unheadered", &[0xff; 3])?;
+            store.unframed(AUDIENCE, b"unheadered", &[0xff; 3])?;
             store.step(&mut |_| applied(store, "unheadered", seq)).err()
         }
         Flaw::Untexted | Flaw::Unspelled => {

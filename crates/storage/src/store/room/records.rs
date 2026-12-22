@@ -410,9 +410,8 @@ impl Order<'_, '_> {
 
     /// docs/spec/sync/peers.yaml, Superseded
     pub fn reclaimed(&mut self, queued: &[(String, Vec<super::Pushed>)]) {
-        let name = self.facts.name().to_owned();
         for (push, frames) in queued {
-            for frame in frames.iter().filter(|frame| frame.room == name) {
+            for frame in frames {
                 for claim in &frame.claims {
                     self.reclaim(push, &claim.header, &claim.cells);
                 }

@@ -307,6 +307,26 @@ fn mapping(n: usize, mapping: IdMappingContent) -> IdMap {
     }
 }
 
+fn pushed_frames() -> Vec<Origin> {
+    vec![
+        Origin::PushFrames(Vec::new()),
+        Origin::PushFrames(vec![crate::room::Pushed {
+            room: "spaces:1".to_owned(),
+            header: vec![1, 2, 3],
+            signature: [9; 64],
+            claims: vec![crate::room::Claimed {
+                writer: [5; 17],
+                commit: [3; 32],
+                counter: 4,
+                header: vec![4, 5],
+                signature: [6; 64],
+                cells: vec![("notes".to_owned(), "n1".to_owned(), "title".to_owned())],
+            }],
+            arrivals: vec![("notes".to_owned(), "n2".to_owned())],
+        }]),
+    ]
+}
+
 fn origin(kind: OriginKind) -> Vec<Origin> {
     match kind {
         OriginKind::PushEnvelope => vec![Origin::PushEnvelope(vec![1, 2, 3])],
@@ -346,23 +366,11 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
             })
             .to_vec(),
         OriginKind::PushAuthor => vec![Origin::PushAuthor("runner:worker".to_owned())],
-        OriginKind::PushFrames => vec![
-            Origin::PushFrames(Vec::new()),
-            Origin::PushFrames(vec![crate::room::Pushed {
-                room: "spaces:1".to_owned(),
-                header: vec![1, 2, 3],
-                signature: [9; 64],
-                claims: vec![crate::room::Claimed {
-                    writer: [5; 17],
-                    commit: [3; 32],
-                    counter: 4,
-                    header: vec![4, 5],
-                    signature: [6; 64],
-                    cells: vec![("notes".to_owned(), "n1".to_owned(), "title".to_owned())],
-                }],
-                arrivals: vec![("notes".to_owned(), "n2".to_owned())],
-            }]),
+        OriginKind::PushRooms => vec![
+            Origin::PushRooms(Vec::new()),
+            Origin::PushRooms(vec!["spaces:1".to_owned(), "spaces:2".to_owned()]),
         ],
+        OriginKind::PushFrames => pushed_frames(),
         OriginKind::PushWritten => vec![
             Origin::PushWritten(crate::types::Writes::default()),
             Origin::PushWritten(crate::types::Writes {
@@ -821,7 +829,11 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     &OriginRecord {
                         identity_key: IDENTITY.to_owned(),
                         kind: kind as i64,
-                        record_key: vec![at],
+                        record_key: if kind.roomed() {
+                            crate::keyspace::origin::framed_key("spaces:1", &[at])
+                        } else {
+                            vec![at]
+                        },
                         flags,
                         payload,
                     },
