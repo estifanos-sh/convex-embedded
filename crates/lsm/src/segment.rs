@@ -134,8 +134,8 @@ impl Builder {
         file.truncate(0)?;
         let Scratch {
             mut out,
-            mut blocks,
-            mut parts,
+            blocks,
+            parts,
         } = scratch;
         out.clear();
         #[cfg(feature = "counters")]
@@ -143,8 +143,6 @@ impl Builder {
             crate::counted::RESERVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         out.reserve(WRITE + BLOCK + HEADER + TAG);
-        blocks.clear();
-        parts.clear();
         Ok(Self {
             id,
             file,
@@ -473,10 +471,13 @@ impl Sealed {
             table,
             cache: Arc::clone(cache),
         };
+        let (mut blocks, mut parts) = (this.blocks, this.parts);
+        blocks.clear();
+        parts.clear();
         let scratch = Scratch {
             out: this.out,
-            blocks: this.blocks,
-            parts: this.parts,
+            blocks,
+            parts,
         };
         #[cfg(feature = "counters")]
         crate::counted::RETAINED.fetch_max(
