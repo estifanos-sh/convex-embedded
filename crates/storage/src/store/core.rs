@@ -456,6 +456,15 @@ impl EmbeddedStore {
 
     /// docs/spec/storage/end.md, Corrupt
     #[cfg(feature = "counters")]
+    pub fn unclocked(&self, table: &str, id: &str) -> Result<bool, StorageError> {
+        let txn = self.lock();
+        let identity = txn.identity_key.read();
+        txn.driver
+            .keys(&mut |keys| keys.projection_unclock(&identity, table, id))
+    }
+
+    /// docs/spec/storage/end.md, Corrupt
+    #[cfg(feature = "counters")]
     pub fn uncounted(&self) -> Result<(), StorageError> {
         let txn = self.lock();
         let identity = txn.identity_key.read();

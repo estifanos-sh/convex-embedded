@@ -167,6 +167,9 @@ pub enum Flaw {
     /// A searched row's text turned to a float no canonical NaN spells, met as a staged row
     /// replaces it.
     Unspelled,
+    /// A synced row's head that keeps its mapping whole but holds its revision and nothing after
+    /// it, met as a result's unreturned read takes the row's hosted id.
+    Unclocked,
 }
 
 impl Flaw {
@@ -200,6 +203,7 @@ impl Flaw {
             Self::Untexted => "untexted",
             Self::Unvectored => "unvectored",
             Self::Unspelled => "unspelled",
+            Self::Unclocked => "unclocked",
         }
     }
 }
@@ -416,7 +420,8 @@ pub(super) fn damage(
         | Flaw::Unheadered
         | Flaw::Untexted
         | Flaw::Unvectored
-        | Flaw::Unspelled => {}
+        | Flaw::Unspelled
+        | Flaw::Unclocked => {}
     }
     Ok(path)
 }
@@ -694,6 +699,46 @@ fn meet(
             };
             store
                 .step(&mut |_| store.doc().vector().search(&spec).map(drop))
+                .err()
+        }
+        Flaw::Unclocked => {
+            store.migration().prepare(&notes())?;
+            let at = 1 << 20;
+            let seq = put(store, "unclocked", at)?;
+            let mut row = value::Object::new();
+            row.insert("_creationTime", storage::Value::Float64(1.0));
+            settle(
+                store,
+                "unclocked",
+                seq,
+                RemoteSettlementOutcome::Applied {
+                    ids: vec![storage::RemoteIdMap {
+                        table: NOTES.to_owned(),
+                        server_document_id: super::convex_id(at),
+                        local_document_id: note(at),
+                    }],
+                    dropped: Vec::new(),
+                    schedules: Vec::new(),
+                    projections: vec![storage::AuthoritativeRow {
+                        table: NOTES.to_owned(),
+                        local_document_id: Some(note(at)),
+                        server_document_id: super::convex_id(at),
+                        plain_hash: "h".to_owned(),
+                        row: Some(value::Shared::from(&storage::Value::Object(row))),
+                        logical_clock: Some(1),
+                        received_time: 1,
+                    }],
+                    revisions: Arc::from(Vec::new()),
+                    committed_at: Some(1),
+                },
+            )?;
+            if !store.unclocked(NOTES, &note(at))? {
+                return Err(StorageError::Invariant(
+                    "the settled row holds no head".to_owned(),
+                ));
+            }
+            store
+                .step(&mut |_| store.result().unreturned(&[(NOTES, &note(at))]).map(drop))
                 .err()
         }
         Flaw::Frame | Flaw::Tail | Flaw::Format | Flaw::Mixed => None,
