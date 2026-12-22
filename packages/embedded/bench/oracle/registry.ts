@@ -347,6 +347,9 @@ export class Registry {
         const given = crossed(args ?? {});
         const stale = options?.useStaleSnapshot === true;
         const limits = options?.transactionLimits;
+        // docs/spec/runtime/meta.yaml, Stale
+        if (stale && !writable)
+          throw new Error("`useStaleSnapshot` is only supported in mutations, not queries.");
         this.#crossing(name, called);
         const nested = async (): Promise<unknown> => {
           this.#start(ctx, called);
@@ -354,13 +357,17 @@ export class Registry {
             crossed(await run(this.ctx(ctx, called, false, job), given)),
           );
         };
-        // A stale query runs in a transaction of its own, which its context's reads apply to
-        // (convex-backend `run_udf`, `clone_for_snapshot_query`; docs/spec/runtime/meta.yaml, Uncharged).
+        // A stale query runs in a transaction of its own, which its context's reads and the call's
+        // limits apply to (convex-backend `run_udf`, `clone_for_snapshot_query`;
+        // docs/spec/runtime/meta.yaml, Nested, Uncharged).
         const reading = ctx.used.documentsRead;
         const answered = stale
           ? await this.store.read(ctx.version, async (read) => {
-              this.#start(read, called);
-              return crossed(await run(this.ctx(read, called, false, job), given));
+              const body = async (): Promise<unknown> => {
+                this.#start(read, called);
+                return crossed(await run(this.ctx(read, called, false, job), given));
+              };
+              return limits === undefined ? await body() : await read.bound(limits, body);
             })
           : limits === undefined
             ? await nested()
