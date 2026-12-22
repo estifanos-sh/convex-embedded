@@ -410,6 +410,169 @@ fn grown(pack: &str, program: &str, dir: &Path, watched: Option<bool>) -> Result
     Ok(grown)
 }
 
+/// The ids of `answer`'s page, in order.
+fn ids(answer: &Value) -> Vec<String> {
+    match answer.get("page") {
+        Some(Value::Array(rows)) => rows
+            .iter()
+            .filter_map(|row| match row.get("_id") {
+                Some(Value::String(id)) => Some(id.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Watches `opts`' page of `listed` on the device as `watch` and settles.
+fn opened(
+    world: &mut World,
+    watch: u32,
+    listed: &Listed,
+    opts: &[(&str, Value)],
+) -> Result<(), String> {
+    let provider = world.peers.first().ok_or("no device")?.provider;
+    let input = CoreInput::Watch {
+        watch,
+        provider,
+        request: listed.request(object(opts)),
+        hosted: true,
+    };
+    world
+        .peers
+        .first_mut()
+        .ok_or("no device")?
+        .driven
+        .drive(vec![input])?;
+    world.settle()
+}
+
+/// Two pages the faults of [`grown`] do not reach (docs/spec/sync/pages.yaml, Stand, Sealed), each a
+/// fault when it does not hold. `watch:shown` over a run whose first 100 rows are all `hidden`: its
+/// first page answers no row, so its `continueCursor` has no stand and stands at the read's start,
+/// never a split's no place; offline, the page starting there, which no copy answers, lists the
+/// shown rows another watch put in the store, and keeps listing them once its end pins and it runs
+/// again (queries/pagination.yaml, Complete). And `watch:paged` of 100, opened offline beside a page
+/// of 64 of the same start whose copy it answers until its own lands: back online, its
+/// `splitCursor` is its own copy's, so the half the hook opens at it starts past its middle row.
+fn placed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = alone(pack, program, "bench", &dir.join("placed"))?;
+    world.peers.first_mut().ok_or("no device")?.driven.published = Some(Vec::new());
+    let mut faults = Vec::new();
+    world.socket.write(
+        "watch:seed",
+        &serde_json::json!({ "run": RUN, "count": 200, "bytes": 16, "from": 0 }),
+    )?;
+    for n in 0..100 {
+        world.socket.write(
+            "watch:bump",
+            &serde_json::json!({ "run": RUN, "n": n, "body": "hidden" }),
+        )?;
+    }
+    world.settle()?;
+    let shown = Listed::Watched { filtered: true };
+    let page = || ("numItems", Value::Float64(f64::from(PAGE)));
+    opened(
+        &mut world,
+        2000,
+        &shown,
+        &[
+            page(),
+            ("cursor", Value::Null),
+            ("maximumRowsRead", Value::Float64(50.0)),
+        ],
+    )?;
+    let continued = answer(&world, 2000)
+        .filter(|first| ids(first).is_empty())
+        .and_then(|first| first.get("continueCursor").cloned())
+        .ok_or("the shown list's first page answered rows or no continueCursor")?;
+    let provider = world.peers.first().ok_or("no device")?.provider;
+    let held = request(
+        CallKind::Query,
+        "watch:gated",
+        &object(&[
+            ("run", Value::String(RUN.to_owned())),
+            ("lo", Value::Float64(0.0)),
+            ("hi", Value::Float64(200.0)),
+        ]),
+    );
+    world
+        .peers
+        .first_mut()
+        .ok_or("no device")?
+        .driven
+        .drive(vec![CoreInput::Watch {
+            watch: 1999,
+            provider,
+            request: held,
+            hosted: true,
+        }])?;
+    world.settle()?;
+    let mut expected: Vec<(f64, String)> = world
+        .socket
+        .rows("watch")?
+        .into_iter()
+        .filter(|row| row["run"].as_str() == Some(RUN) && row["body"].as_str() != Some("hidden"))
+        .filter_map(|row| Some((row["n"].as_f64()?, row["_id"].as_str()?.to_owned())))
+        .collect();
+    expected.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let expected: Vec<String> = expected
+        .into_iter()
+        .take(PAGE as usize)
+        .map(|(_, id)| id)
+        .collect();
+    world.network(0, false)?;
+    opened(&mut world, 2001, &shown, &[page(), ("cursor", continued)])?;
+    let listed = answer(&world, 2001).map(|next| ids(&next));
+    if listed.as_ref() != Some(&expected) {
+        faults.push(format!(
+            "offline, the shown page after an empty first page listed {:?} rows once its end pinned, where it lists the {} shown rows the store holds",
+            listed.map(|ids| ids.len()),
+            expected.len()
+        ));
+    }
+    world.network(0, true)?;
+    world.settle()?;
+    faults.extend(own(&mut world)?);
+    world.socket.close();
+    Ok(faults)
+}
+
+/// The page of 100 [`placed`] names, a fault when its split is not its own copy's.
+fn own(world: &mut World) -> Result<Option<String>, String> {
+    let page = || ("numItems", Value::Float64(f64::from(PAGE)));
+    let paged = Listed::Watched { filtered: false };
+    opened(world, 3000, &paged, &[page(), ("cursor", Value::Null)])?;
+    world.network(0, false)?;
+    let wide = || ("numItems", Value::Float64(100.0));
+    opened(world, 3001, &paged, &[wide(), ("cursor", Value::Null)])?;
+    world.network(0, true)?;
+    world.settle()?;
+    let own = answer(world, 3001).ok_or("the page of 100 answered nothing back online")?;
+    let rows = ids(&own);
+    let (Some(split @ Value::String(_)), Some(end @ Value::String(_))) = (
+        own.get("splitCursor").cloned(),
+        own.get("continueCursor").cloned(),
+    ) else {
+        return Err("the page of 100 answered no splitCursor back online".to_owned());
+    };
+    opened(
+        world,
+        3002,
+        &paged,
+        &[wide(), ("cursor", split), ("endCursor", end)],
+    )?;
+    let starts = answer(world, 3002).and_then(|half| ids(&half).first().cloned());
+    if starts.as_ref() == rows.get(rows.len() / 2 + 1) {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "back online, the half the page of 100 splits at starts at its row {:?}, where it starts past its middle row {}",
+        starts.and_then(|id| rows.iter().position(|row| *row == id)),
+        rows.len() / 2
+    )))
+}
+
 /// Holds one list, as [`grown`] names it, and reports it: whether it held.
 fn report(name: &str, pack: &str, program: &str, dir: &Path, watched: Option<bool>) -> bool {
     let outcome = grown(pack, program, dir, watched);
@@ -456,8 +619,24 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let notes = report("grown", notes, program, &dir, None);
     let paged = report("grown paged", bench, program, &dir, Some(false));
     let shown = report("grown filtered", bench, program, &dir, Some(true));
+    let placed = match placed(bench, program, &dir) {
+        Ok(faults) if faults.is_empty() => {
+            println!("grown placed: held");
+            true
+        }
+        Ok(faults) => {
+            for fault in faults {
+                eprintln!("RED grown placed: {fault}");
+            }
+            false
+        }
+        Err(error) => {
+            eprintln!("RED grown placed: {error}");
+            false
+        }
+    };
     std::fs::remove_dir_all(&dir).ok();
-    if notes && paged && shown {
+    if notes && paged && shown && placed {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
