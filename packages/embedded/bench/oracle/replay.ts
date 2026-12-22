@@ -2062,8 +2062,9 @@ export class Replay {
    * each left every room from past a call's load to none, applied or refused
    * `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text and its row untouched, never its
    * transaction lost though the refusal answers typed ({@link Versions.lost}); each applied at the
-   * widest room and refused at none; and a nested call of a module its caller loaded, or of its
-   * own, first applied at its context alone, the module's load spent before. */
+   * widest room and refused at none; and a nested call of a module its transaction loaded, by its
+   * caller, its own, a query beneath it or a first call beside it, first applied at its context
+   * alone, the module's load spent before. */
   async spent(): Promise<Failure[]> {
     return await this.#judged(async () => {
       await this.#registry.mutation(App.PUSH, {
@@ -2118,10 +2119,16 @@ export class Replay {
         if (!outcomes.has("refused"))
           this.#fail("refused", `spend ${body ?? "drop"} refused at no room`);
       }
-      for (const target of ["parent", "same"] as const) {
+      for (const [kind, name, args] of [
+        ["mutation", "notes:outer", { target: "parent" }],
+        ["mutation", "notes:outer", { target: "same" }],
+        ["mutation", "notes:chained", {}],
+        ["query", "notes:paired", {}],
+      ] as const) {
+        const target = "target" in args ? args.target : name;
         let fitted = widest + 1;
         for (let room = widest; room >= 0; room -= 1) {
-          const answered = await this.#registry.mutation("notes:outer", { room, target }).then(
+          const answered = await this.#registry[kind](name, { room, ...args }).then(
             () => "applied",
             (error: unknown) => {
               const data = record(error instanceof ConvexError ? error.data : undefined);
@@ -2282,6 +2289,17 @@ export class Replay {
     const before = bytes();
     await this.#registry.mutation("notes:fan", { calls });
     return (bytes() - before) / calls;
+  }
+
+  /** docs/spec/sync/pages.yaml, Nested: the bytes a nested query of a plain `null` crosses, its
+   * arguments and its answer. */
+  async queried(): Promise<number> {
+    const crossings = new Map<string, { calls: number; args: number; result: number }>();
+    this.#registry.crossings = crossings;
+    await this.#registry.mutation("notes:fan", { calls: 10, query: true });
+    this.#registry.crossings = undefined;
+    const held = crossings.get(`${Transport.MODULE}/notes:still`);
+    return held === undefined ? 0 : (held.args + held.result) / held.calls;
   }
 
   /** docs/spec/sync/pages.yaml, Chunked: an open of `padded` over two rows, whose value sits just

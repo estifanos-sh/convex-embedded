@@ -2080,6 +2080,9 @@ export class Growth {
     print(
       `growth: deployment nested calls 10 -> 100 over two modules: ${ten} -> ${hundred} bytes handed a call; loaded mask ${MASK} bytes (size)`,
     );
+    print(
+      `growth: deployment nested queries: ${await new Replay(SEED).queried()} bytes crossed a call, its arguments and answer (size)`,
+    );
     if (hundred > SLACK * ten) {
       print(
         `growth: RED deployment loaded: a run of 100 nested calls over two modules handed ${hundred} bytes a call, ${ten} at 10; replay: sweep ended`,

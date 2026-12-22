@@ -384,6 +384,10 @@ const NAMES = [
   "fit",
   "refit",
   "fan",
+  "chained",
+  "relay",
+  "paired",
+  "still",
   "thenned",
   "told",
   "untallied",
@@ -395,6 +399,9 @@ const NAMES = [
   "spelt",
 ] as const;
 const QUERIES: ReadonlySet<string> = new Set([
+  "relay",
+  "paired",
+  "still",
   "counted",
   "noted",
   "unspelt",
@@ -466,6 +473,9 @@ type Fit = { room: number; target: "parent" | "same" };
 const fit = makeFunctionReference<"mutation", Fit, null>("notes:fit");
 const inner = makeFunctionReference<"mutation", Record<string, never>, null>("notes:inner");
 const touch = makeFunctionReference<"mutation", Record<string, never>, null>("other:touch");
+const peek = makeFunctionReference<"query", Record<string, never>, null>("other:peek");
+const relay = makeFunctionReference<"query", Record<string, never>, null>("notes:relay");
+const still = makeFunctionReference<"query", Record<string, never>, null>("notes:still");
 const padListed = makeFunctionReference<"query", { pad: string }, unknown>("notes:listed");
 const childed = makeFunctionReference<"mutation", { parent: string; key: string }, null>(
   "notes:child",
@@ -929,7 +939,10 @@ const embedded = defineEmbedded({
   manifest: stampManifest(
     {
       notes: manifest.notes,
-      other: { touch: { kind: "mutation", placement: "replicated", visibility: "public" } },
+      other: {
+        touch: { kind: "mutation", placement: "replicated", visibility: "public" },
+        peek: { kind: "query", placement: "replicated", visibility: "public" },
+      },
     },
     encodeAnalysis(schema.analysis),
     CONTEXTS,
@@ -1083,6 +1096,7 @@ const plain = {
 /** docs/spec/runtime/limits/transactions.yaml, Guarded: a second replicated module. */
 const other = {
   touch: replicated.mutation({ args: {}, handler: async () => await Promise.resolve(null) }),
+  peek: replicated.query({ args: {}, handler: async () => await Promise.resolve(null) }),
 };
 
 /** docs/spec/runtime/meta.yaml, Nested: a module only `plain:gated` calls, so that call loads it. */
@@ -2632,14 +2646,63 @@ const notes = {
       return null;
     },
   }),
-  /** docs/spec/runtime/limits/transactions.yaml, Guarded: `calls` nested calls over two modules. */
+  /** docs/spec/runtime/limits/transactions.yaml, Guarded: `calls` nested calls over two modules,
+   * or of `still` where `query`. */
   fan: replicated.mutation({
-    args: { calls: v.number() },
-    handler: async (ctx, { calls }) => {
-      for (let at = 0; at < calls; at += 1) await ctx.runMutation(at % 2 === 0 ? inner : touch, {});
+    args: { calls: v.number(), query: v.optional(v.boolean()) },
+    handler: async (ctx, { calls, query }) => {
+      for (let at = 0; at < calls; at += 1)
+        if (query === true) await ctx.runQuery(still, {});
+        else await ctx.runMutation(at % 2 === 0 ? inner : touch, {});
       return null;
     },
   }),
+  /** docs/spec/runtime/limits/transactions.yaml, Guarded: `relay`, which calls `other:peek`, then
+   * reads until `room` is left and calls `other:peek`, its module loaded beneath `relay`. */
+  chained: replicated.mutation({
+    args: { room: v.number() },
+    handler: async (ctx, { room }) => {
+      await ctx.runQuery(relay, {});
+      for (
+        let at = 0;
+        (await ctx.meta.getTransactionMetrics()).databaseQueries.remaining > room;
+        at += 1
+      )
+        await ctx.db
+          .query("notes")
+          .withIndex("by_key", (q) => q.eq("key", `chained${at}`))
+          .first();
+      await ctx.runQuery(peek, {});
+      return null;
+    },
+  }),
+  relay: replicated.query({
+    args: {},
+    handler: async (ctx) => {
+      await ctx.runQuery(peek, {});
+      return null;
+    },
+  }),
+  /** docs/spec/runtime/limits/transactions.yaml, Guarded: `other:peek` and `still` started
+   * together, the run's first calls, then reads until `room` is left and calls `other:peek`. */
+  paired: replicated.query({
+    args: { room: v.number() },
+    handler: async (ctx, { room }) => {
+      await Promise.all([ctx.runQuery(peek, {}), ctx.runQuery(still, {})]);
+      for (
+        let at = 0;
+        (await ctx.meta.getTransactionMetrics()).databaseQueries.remaining > room;
+        at += 1
+      )
+        await ctx.db
+          .query("notes")
+          .withIndex("by_key", (q) => q.eq("key", `paired${at}`))
+          .first();
+      await ctx.runQuery(peek, {});
+      return null;
+    },
+  }),
+  still: replicated.query({ args: {}, handler: async () => await Promise.resolve(null) }),
   /** docs/spec/fields/sealed.yaml, Rooted: each of `tallies`'s memo cleared. */
   unmemoed: replicated.mutation({
     args: { tallies: v.array(v.id("tallies")) },
@@ -3083,8 +3146,9 @@ export class App {
       registry.add(`${Transport.MODULE}/${MODULE}:${name}`, registration);
     registry.add(App.RUN, moduleTransports.runs());
     registry.add("other:touch", other.touch);
+    registry.add("other:peek", other.peek);
     for (const [name, registration] of Object.entries(
-      new Transports(other, "other").register(["touch"]),
+      new Transports(other, "other").register(["touch", "peek"]),
     ))
       registry.add(`${Transport.MODULE}/other:${name}`, registration);
     const reads = moduleTransports.reads(
