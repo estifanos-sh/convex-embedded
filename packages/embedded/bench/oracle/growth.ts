@@ -22,6 +22,7 @@ import { Applies } from "./applies";
 import { Bundled } from "./bundled";
 import { Carry, type Stand } from "./carry";
 import { Replay } from "./replay";
+import { Builders } from "./builders";
 import { Transport } from "../../src/server/transport";
 import { FIELDED } from "./fielded";
 import reds from "./reds.json";
@@ -876,6 +877,14 @@ export class Growth {
     _found: (red: Red) => void,
     print: (line: string) => void,
   ): Promise<{ pairs: number; failed: number }> {
+    const builders = Builders.counted();
+    if (typeof builders === "string") {
+      print(`growth: RED deployment builders: ${builders}; replay: sweep ended`);
+      return { pairs: 0, failed: 1 };
+    }
+    print(
+      `growth: deployment builders: convex-js's range ${builders.bounds} bounds, search ${builders.filters} filters, filter ${builders.tree} terms decoded as built`,
+    );
     const failure =
       (await new Replay(SEED).spent()) ??
       (await new Replay(SEED).ended()) ??

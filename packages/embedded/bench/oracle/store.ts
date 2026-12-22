@@ -22,6 +22,8 @@ type Bound = {
   readonly field: string;
   readonly op: "eq" | "gt" | "gte" | "lt" | "lte";
   readonly value: unknown;
+  /** convex-js's `convexOrUndefinedToJson` of the operand, taken at the call. */
+  readonly json: unknown;
 };
 /** An index position: each of the index's fields, `undefined` where a document lacks it. */
 type Key = readonly unknown[];
@@ -166,17 +168,23 @@ class Scan implements AsyncIterable<Doc> {
     this.#index = index;
     const bounds = this.#bounds;
     const builder = {
-      eq: (field: string, value: unknown) => (bounds.push({ field, op: "eq", value }), builder),
-      gt: (field: string, value: unknown) => (bounds.push({ field, op: "gt", value }), builder),
-      gte: (field: string, value: unknown) => (bounds.push({ field, op: "gte", value }), builder),
-      lt: (field: string, value: unknown) => (bounds.push({ field, op: "lt", value }), builder),
-      lte: (field: string, value: unknown) => (bounds.push({ field, op: "lte", value }), builder),
+      eq: (field: string, value: unknown) => (bounds.push(Scan.bound(field, "eq", value)), builder),
+      gt: (field: string, value: unknown) => (bounds.push(Scan.bound(field, "gt", value)), builder),
+      gte: (field: string, value: unknown) => (
+        bounds.push(Scan.bound(field, "gte", value)),
+        builder
+      ),
+      lt: (field: string, value: unknown) => (bounds.push(Scan.bound(field, "lt", value)), builder),
+      lte: (field: string, value: unknown) => (
+        bounds.push(Scan.bound(field, "lte", value)),
+        builder
+      ),
       /** convex-js `IndexRangeBuilderImpl`'s record of the range it built. */
       get rangeExpressions() {
-        return bounds.map(({ field, op, value }) => ({
+        return bounds.map(({ field, op, json }) => ({
           type: `${op.charAt(0).toUpperCase()}${op.slice(1)}`,
           fieldPath: field,
-          value: Scan.json(value),
+          value: json,
         }));
       },
     };
@@ -192,7 +200,7 @@ class Scan implements AsyncIterable<Doc> {
     this.#index = index;
     const bounds = this.#bounds;
     const filters = {
-      eq: (field: string, value: unknown) => (bounds.push({ field, op: "eq", value }), filters),
+      eq: (field: string, value: unknown) => (bounds.push(Scan.bound(field, "eq", value)), filters),
       /** convex-js `SearchFilterBuilderImpl`'s record of the search it built. */
       get filters() {
         const search = searched();
@@ -200,11 +208,7 @@ class Scan implements AsyncIterable<Doc> {
           ...(search === undefined
             ? []
             : [{ type: "Search", fieldPath: search.field, value: search.query }]),
-          ...bounds.map(({ field, value }) => ({
-            type: "Eq",
-            fieldPath: field,
-            value: Scan.json(value),
-          })),
+          ...bounds.map(({ field, json }) => ({ type: "Eq", fieldPath: field, value: json })),
         ];
       },
     };
@@ -215,9 +219,11 @@ class Scan implements AsyncIterable<Doc> {
     return this;
   }
 
-  /** convex-js `convexOrUndefinedToJson`. */
-  static json(this: void, value: unknown): unknown {
-    return value === undefined ? { $undefined: null } : Value.convexJson(value);
+  /** A bound as convex-js's builders take it: its operand copied and encoded at the call. */
+  static bound(this: void, field: string, op: Bound["op"], value: unknown): Bound {
+    return value === undefined
+      ? { field, op, value, json: { $undefined: null } }
+      : { field, op, value: Value.check(value), json: Value.convexJson(value) };
   }
 
   /**

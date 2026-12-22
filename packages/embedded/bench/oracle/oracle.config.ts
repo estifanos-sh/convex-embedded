@@ -18,7 +18,18 @@ export default defineConfig({
     alias: EXPORTS.map(([exported, path]) => ({
       find: `@estifanos-sh/convex-embedded/${exported}`,
       replacement: source(path),
-    })),
+    })).concat(
+      // convex-js's own builders, which its exports leave out (`bench/oracle/builders.ts`).
+      ["index_range", "search_filter", "filter"].map((builder) => ({
+        find: `convex-js/${builder}`,
+        replacement: fileURLToPath(
+          new URL(
+            `../../node_modules/convex/dist/esm/server/impl/${builder}_builder_impl.js`,
+            import.meta.url,
+          ),
+        ),
+      })),
+    ),
   },
   ssr: { noExternal: true },
   build: {

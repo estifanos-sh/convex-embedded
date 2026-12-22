@@ -1,23 +1,18 @@
 import type { JSONValue } from "convex/values";
 
-import { EmbeddedInvalidArgumentError, errorMessage } from "../lib/error";
+import { Value } from "./value";
 import { record } from "../lib/record";
-import { Value as RuntimeValue } from "./value";
 import type { Filter as FilterLaw } from "../../../../docs/engineering/shape.yaml";
 
 /** {@link FilterLaw} */
 export class Filter {
   /** {@link FilterLaw} */
-  static decode(this: void, built: unknown): JSONValue {
-    const expression = record(built);
-    if (expression !== undefined && Object.hasOwn(expression, "_isExpression"))
-      return RuntimeValue.decodeJson(expression.inner);
+  static decode(this: void, built: unknown): JSONValue | undefined {
+    if (typeof built === "boolean") return { $literal: built };
     if (built === undefined) return { $literal: { $undefined: null } };
-    RuntimeValue.settled(built, "a filter value");
-    try {
-      return { $literal: RuntimeValue.convexJson(built) };
-    } catch (error) {
-      throw new EmbeddedInvalidArgumentError(errorMessage(error));
-    }
+    const expression = record(built);
+    return expression !== undefined && Object.hasOwn(expression, "_isExpression")
+      ? Value.decodeJson(expression.inner)
+      : undefined;
   }
 }

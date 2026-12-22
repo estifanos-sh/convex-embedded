@@ -144,7 +144,6 @@ const entries = {
     busy: { kind: "query", placement: "remote", visibility: "public" },
     control: { kind: "query", placement: "remote", visibility: "public" },
     kick: { kind: "mutation", placement: "remote", visibility: "public" },
-    tail: { kind: "query", placement: "remote", visibility: "public" },
   },
   folders: {
     list: { kind: "query", placement: "replicated", visibility: "public" },
@@ -594,7 +593,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "d0d1262b970738d5bc80c24b621f4e29df4c5af5d980fe4046022fe422cef311";
+export const moduleGraphHash = "73d3f8f7c94fe602b3e8be7ed041c0462c2f991558237853eca9a719b3581e02";
 
 export const schemaHash = "bc5aa7b1137d99823a298cdb6eee4cb9242b3e76b6670b67aea92499e15b0efb";
 
