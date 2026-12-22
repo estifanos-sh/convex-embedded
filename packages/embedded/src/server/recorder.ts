@@ -263,9 +263,12 @@ export class Recorder extends Capture implements HostedWriter {
     for (const [field, held] of Object.entries(plain))
       if (held === undefined) delete patched[field];
       else patched[field] = held;
-    const embedded = patched[EMBEDDED] === current?.[EMBEDDED] ? stored : Embedded.decode(patched);
+    const kept = patched[EMBEDDED] === current?.[EMBEDDED];
+    const embedded = kept ? stored : Embedded.decode(patched);
+    const walk = this.installation.walks.get(table);
     const filed =
-      current === null
+      current === null ||
+      (kept && (walk === undefined || !Object.keys(plain).some((field) => walk.names(field))))
         ? undefined
         : await this.#referenced(table, current, patched, embedded, Object.keys(plain));
     if (filed !== undefined) {

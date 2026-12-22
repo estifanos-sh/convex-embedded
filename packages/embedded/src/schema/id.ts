@@ -90,6 +90,11 @@ export class Walk {
     return walk.#found ? walk : undefined;
   }
 
+  /** docs/spec/fields/lineage.yaml, Inline */
+  names(field: string): boolean {
+    return this.#fields.has(field) || this.#values !== undefined;
+  }
+
   get #found(): boolean {
     return (
       this.#tables.length > 0 ||

@@ -57,6 +57,10 @@ import { Push } from "../../src/component/chunked/push";
 import { Seal } from "../../src/lib/seal";
 import { fieldValue } from "../../src/schema/field";
 import { Packed } from "../../src/server/packed";
+import { Lineages } from "../../src/server/lineage";
+import { Installation } from "../../src/server/installation";
+import { UnitRow } from "../../src/component/unitrow";
+import { Embedded } from "../../src/schema/embedded";
 import { Paged } from "../../src/server/paged";
 import { Transport } from "../../src/server/transport";
 import { Op as Asked } from "../../src/runtime/context/port";
@@ -828,6 +832,74 @@ export class Replay {
         if (error instanceof Stop) return { failure: error.failure, counted };
         throw error;
       }
+    });
+  }
+
+  /** docs/spec/principles.yaml, Cost: a hosted run patching only the plain `n` of each of `size`
+   * roomed tallies its run did not insert: the refs and room checks it runs, a row; and `moved`,
+   * whether such a patch of a tally a plain write moved to another room places it in that room. */
+  async checked(
+    sizes: readonly number[],
+  ): Promise<{ counted: { rows: number; checks: number }[]; moved: boolean }> {
+    return await this.#quiet(async () => {
+      const counted: { rows: number; checks: number }[] = [];
+      const refs: unknown = Reflect.get(Lineages.prototype, "refs");
+      const room: unknown = Reflect.get(Installation.prototype, "room");
+      if (typeof refs !== "function" || typeof room !== "function")
+        throw new TypeError("Lineages.refs or Installation.room is gone");
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      await this.#registry.drain(JOBS);
+      for (const rows of sizes) {
+        const seated = await this.#registry.mutation("notes:seated", { count: rows });
+        await this.#registry.drain(JOBS);
+        let checks = 0;
+        Reflect.set(Lineages.prototype, "refs", function (this: Lineages, ...args: unknown[]) {
+          checks += 1;
+          return Reflect.apply(refs, this, args);
+        });
+        Reflect.set(
+          Installation.prototype,
+          "room",
+          function (this: Installation, ...args: unknown[]) {
+            checks += 1;
+            return Reflect.apply(room, this, args);
+          },
+        );
+        try {
+          await this.#registry.mutation("notes:bumped", { room: seated });
+        } finally {
+          Reflect.set(Lineages.prototype, "refs", refs);
+          Reflect.set(Installation.prototype, "room", room);
+        }
+        await this.#registry.drain(JOBS);
+        counted.push({ rows, checks });
+      }
+      const from = await this.#registry.mutation("notes:seated", { count: 1 });
+      const into = await this.#registry.mutation("notes:seated", { count: 0 });
+      await this.#registry.drain(JOBS);
+      if (typeof into !== "string") throw new TypeError("notes:seated returned no room");
+      const tally = await this.#store.read(this.#store.now, async (ctx) =>
+        (await ctx.app.query(App.TALLIES).collect()).find((row) => row["room"] === from),
+      );
+      if (tally === undefined) throw new TypeError("notes:seated inserted no tally");
+      await this.#store.write(
+        async (ctx) => await ctx.app.patch(App.TALLIES, tally._id, { room: into }),
+      );
+      await this.#registry.mutation("notes:bumped", { room: into });
+      await this.#registry.drain(JOBS);
+      const placed = await this.#store.read(
+        this.#store.now,
+        async (ctx) => await ctx.app.get(App.TALLIES, tally._id),
+      );
+      const kept = Embedded.decode(placed).room;
+      const want = new Uint8Array(UnitRow.room(into));
+      const moved =
+        kept !== undefined &&
+        kept.byteLength === want.length &&
+        new Uint8Array(kept).every((byte, at) => byte === want[at]);
+      return { counted, moved };
     });
   }
 

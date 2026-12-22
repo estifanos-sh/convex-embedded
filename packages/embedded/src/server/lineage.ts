@@ -142,13 +142,14 @@ export class Lineages {
     value: Record<string, unknown>,
     kept: (path: string, id: string) => string | undefined = () => undefined,
   ): Promise<Record<string, string>> {
-    const walk = this.installation.walks.get(table);
-    const references = (walk === undefined ? [] : this.#typed(walk.references(value))).filter(
-      ({ table: owner }) => this.installation.tableNames.includes(owner),
-    );
     const refs: Record<string, string> = {};
-    for (const { path, table: owner, id } of references) {
-      const lineage = kept(path, id) ?? (await this.lineage(owner, id));
+    const walk = this.installation.walks.get(table);
+    if (walk === undefined) return refs;
+    const names = this.installation.tableNames;
+    for (const { path, tables, id } of walk.references(value)) {
+      const owner = this.#owner(tables, id);
+      if (owner === undefined || !names.includes(owner)) continue;
+      const lineage = kept(path, id) ?? this.#known(owner, id) ?? (await this.lineage(owner, id));
       if (lineage !== id) refs[path] = lineage;
     }
     return refs;
@@ -740,19 +741,20 @@ export class Lineages {
 
   #typed(references: readonly IdReference[]): { path: string; table: string; id: string }[] {
     return references.flatMap(({ path, tables, id }) => {
-      const minted = Minted.owner(id);
-      const table =
-        minted !== undefined && tables.includes(minted)
-          ? minted
-          : tables.length === 1
-            ? tables[0]
-            : tables.find((held) =>
-                held === "_storage" || held === "_scheduled_functions"
-                  ? this.ctx.db.system.normalizeId(held, id) !== null
-                  : this.ctx.db.normalizeId(held, id) !== null,
-              );
+      const table = this.#owner(tables, id);
       return table === undefined ? [] : [{ path, table, id }];
     });
+  }
+
+  #owner(tables: readonly string[], id: string): string | undefined {
+    if (tables.length === 1) return tables[0];
+    const minted = Minted.owner(id);
+    if (minted !== undefined && tables.includes(minted)) return minted;
+    return tables.find((held) =>
+      held === "_storage" || held === "_scheduled_functions"
+        ? this.ctx.db.system.normalizeId(held, id) !== null
+        : this.ctx.db.normalizeId(held, id) !== null,
+    );
   }
 
   static #rewrite<T>(

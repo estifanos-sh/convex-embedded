@@ -923,12 +923,17 @@ export class Capture implements HostedReader {
       !this.installation.roomed(table)
     )
       return undefined;
-    const room = this.installation.room(table, rowId, row, now);
     const { stored } = written;
-    let digest = typeof room === "string" ? this.#rooms.get(room) : undefined;
-    if (typeof room === "string" && digest === undefined)
-      this.#rooms.set(room, (digest = UnitRow.room(room)));
-    const moves = digest !== undefined && !Capture.#same(digest, stored.room);
+    const steady = stored.room !== undefined && this.installation.audiences[table] === undefined;
+    const digested = (): { room: unknown; digest: ArrayBuffer | undefined } => {
+      const room = this.installation.room(table, rowId, row, now);
+      let digest = typeof room === "string" ? this.#rooms.get(room) : undefined;
+      if (typeof room === "string" && digest === undefined)
+        this.#rooms.set(room, (digest = UnitRow.room(room)));
+      return { room, digest };
+    };
+    let held = steady ? undefined : digested();
+    const moves = held?.digest !== undefined && !Capture.#same(held.digest, stored.room);
     const cells: string[] = [];
     if (moves) cells.push(...written.cells);
     else {
@@ -946,6 +951,7 @@ export class Capture implements HostedReader {
         units: stored.held,
       };
     }
+    const { room, digest } = (held ??= digested());
     const key = [
       Capture.#spelled(stored.held),
       Capture.#spelled(stored.room),

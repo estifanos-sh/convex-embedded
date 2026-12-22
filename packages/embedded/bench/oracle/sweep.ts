@@ -36,6 +36,8 @@ if (kind === "stamping") {
   process.exitCode = red === 0 ? 0 : 1;
 } else if (kind === "viewed") {
   process.exitCode = Growth.viewed(found, say).failed === 0 ? 0 : 1;
+} else if (kind === "checked") {
+  process.exitCode = (await Growth.checked(say)).failed === 0 ? 0 : 1;
 } else if (kind === "absorbed") {
   process.exitCode = (await Growth.absorbed(found, say)).failed === 0 ? 0 : 1;
 } else if (kind === "moved") {

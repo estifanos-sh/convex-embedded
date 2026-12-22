@@ -356,6 +356,8 @@ const NAMES = [
   "spend",
   "fill",
   "absorb",
+  "seated",
+  "bumped",
   "isolated",
   "save",
   "restore",
@@ -1897,6 +1899,24 @@ const notes = {
         throw new ConvexError(
           `oracle: a replaced row read back detail ${JSON.stringify(read?.detail)} and ${symbols.length} symbol keys`,
         );
+      return null;
+    },
+  }),
+  /** docs/spec/principles.yaml, Cost: `count` tallies in one shared room, inserted by a hosted run. */
+  seated: replicated.mutation({
+    args: { count: v.number() },
+    handler: async (ctx, { count }) => {
+      const room = await ctx.db.insert("rooms", { kind: "shared" });
+      for (let at = 0; at < count; at += 1) await ctx.db.insert("tallies", { room, n: 0 });
+      return room;
+    },
+  }),
+  /** docs/spec/principles.yaml, Cost: each tally of `room` patched in its plain `n` alone. */
+  bumped: replicated.mutation({
+    args: { room: v.id("rooms") },
+    handler: async (ctx, { room }) => {
+      for await (const tally of ctx.db.query("tallies"))
+        if (tally.room === room) await ctx.db.patch("tallies", tally._id, { n: tally.n + 1 });
       return null;
     },
   }),

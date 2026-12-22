@@ -1267,6 +1267,26 @@ export class Growth {
     return failures;
   }
 
+  /** docs/spec/principles.yaml, Cost ({@link Replay.checked}): a hosted patch of a roomed row's
+   * plain field, which names no id and leaves its room, runs at most one refs or room check a row,
+   * and one a plain write moved is placed in the room it moved to. */
+  static async checked(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const { counted, moved } = await new Replay(SEED).checked([100, 1000]);
+    let failed = moved ? 0 : 1;
+    print(
+      `growth: ${moved ? "" : "RED "}deployment checked a tally a plain write moved: ${moved ? "placed in its new room" : "kept its old room"}${moved ? "" : "; replay: sweep checked"}`,
+    );
+    for (const { rows, checks } of counted) {
+      const each = checks / rows;
+      const red = each > 1;
+      if (red) failed += 1;
+      print(
+        `growth: ${red ? "RED " : ""}deployment checked ${rows} rows: ${checks} refs and room checks, ${each.toFixed(2)} a row patched in a plain field${red ? "; replay: sweep checked" : ""}`,
+      );
+    }
+    return { failed };
+  }
+
   /** docs/spec/mutations/replay.yaml, Owned: what a handler does to a lent row, through every way
    * it can reach a field, changes no stored value, and a viewed field it never held reads as its
    * view. */
