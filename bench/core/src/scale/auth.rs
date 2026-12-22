@@ -13,6 +13,11 @@
 //! `A4`: one turn admits `n` providers each holding one waiting call, made in the reverse of the
 //! providers' order: the calls judged grow with `n`, and the calls run in the order they arrived.
 //!
+//! `A5`: `n` calls made as one provider whose token names Alice wait on it beside `n` live
+//! providers naming other accounts; the provider is then cleared, or its token replaced with
+//! Bob's: the live providers the core examines rehoming, ending or unbinding those calls grow with
+//! `n`, never with `n` per call.
+//!
 //! `A2`: `n` and `10n` replicating clients attach in turn, each arriving and setting its source
 //! in its own inputs: the providers the core examines judging the session's holder and admitting
 //! them, and the allocations, grow with `n`, never with `n` per attach.
@@ -299,6 +304,100 @@ fn admissions(pack: &str, dir: &Path) -> Result<bool, String> {
     ))
 }
 
+/// `total` calls made as a provider whose token names Alice wait on it, beside `total` live
+/// providers each naming its own account; then that provider's source is cleared, or set again
+/// and its token names Bob: the live providers the core examined in that event
+/// (docs/spec/runtime/kernel.yaml, Gated).
+fn rehomes(pack: &str, dir: &Path, total: u32, cleared: bool) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("rehomes-{total}-{cleared}")))?;
+    let (alice, _) = arrive(&mut driven, true)?;
+    let mut sets = Vec::new();
+    for provider in std::iter::once(alice).chain(
+        (0..total)
+            .map(|_| arrive(&mut driven, true).map(|(provider, _)| provider))
+            .collect::<Result<Vec<_>, _>>()?,
+    ) {
+        let call = driven.next_call();
+        sets.push(CoreInput::Auth {
+            call,
+            provider,
+            source: true,
+            fresh: true,
+        });
+    }
+    let named = |reads: Vec<(u32, u32)>, user: &dyn Fn(u32) -> String| {
+        reads
+            .into_iter()
+            .map(|(op, provider)| CoreInput::Token {
+                op,
+                token: Some(super::paired::token(&user(provider))),
+                failure: None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let reads = held(&mut driven, sets)?;
+    held(
+        &mut driven,
+        named(reads, &|provider| {
+            if provider == alice {
+                "alice".to_owned()
+            } else {
+                format!("user{provider}")
+            }
+        }),
+    )?;
+    let mut calls = Vec::new();
+    for _ in 0..total {
+        let call = driven.next_call();
+        let mut asked = request(
+            CallKind::Mutation,
+            "notes:create",
+            &value::Value::Object(value::Object::new()),
+        );
+        asked.stand = Stand::Provider { provider: alice };
+        calls.push(CoreInput::Call {
+            call,
+            request: asked,
+        });
+    }
+    held(&mut driven, calls)?;
+    let before = driven.core.providers_examined();
+    let call = driven.next_call();
+    let reads = held(
+        &mut driven,
+        vec![CoreInput::Auth {
+            call,
+            provider: alice,
+            source: !cleared,
+            fresh: true,
+        }],
+    )?;
+    if !cleared {
+        held(&mut driven, named(reads, &|_| "bob".to_owned()))?;
+    }
+    Ok(driven.core.providers_examined() - before)
+}
+
+fn rehoming(pack: &str, dir: &Path) -> Result<bool, String> {
+    let n = 100;
+    let mut held = true;
+    for (cleared, row) in [(true, "rehomes cleared"), (false, "rehomes replaced")] {
+        let (small, large) = (
+            rehomes(pack, dir, n, cleared)?,
+            rehomes(pack, dir, 10 * n, cleared)?,
+        );
+        held &= super::linear(
+            "A5",
+            row,
+            "live providers examined as a provider's calls bound to its account move",
+            u64::from(n),
+            small,
+            large,
+        );
+    }
+    Ok(held)
+}
+
 /// Hands the core `inputs` and runs it until it idles, answering no token read: the reads' ops,
 /// by the provider they read for.
 fn held(driven: &mut Driven, mut inputs: Vec<CoreInput>) -> Result<Vec<(u32, u32)>, String> {
@@ -367,7 +466,7 @@ fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
         blocks,
         blocks_m,
     );
-    Ok(attached & rechecks(pack, dir)? & admissions(pack, dir)?)
+    Ok(attached & rechecks(pack, dir)? & admissions(pack, dir)? & rehoming(pack, dir)?)
 }
 
 /// `auth <pack> [dir]`: the auth switch counts alone.

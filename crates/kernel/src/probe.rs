@@ -256,6 +256,13 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Gauged, Gated
     #[cfg(feature = "counters")]
     #[must_use]
+    pub const fn providers_examined(&self) -> u64 {
+        self.calls.examined()
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gauged, Gated
+    #[cfg(feature = "counters")]
+    #[must_use]
     pub const fn unordered(&self) -> u64 {
         self.calls.unordered()
     }

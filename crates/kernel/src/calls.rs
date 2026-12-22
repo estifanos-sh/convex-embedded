@@ -336,6 +336,9 @@ pub(crate) struct Calls {
     ungranted: u64,
     /// docs/spec/runtime/kernel.yaml, Gauged, Gated
     #[cfg(feature = "counters")]
+    examined: u64,
+    /// docs/spec/runtime/kernel.yaml, Gauged, Gated
+    #[cfg(feature = "counters")]
     unordered: u64,
 }
 
@@ -365,6 +368,8 @@ impl Calls {
             recalls: 0,
             #[cfg(feature = "counters")]
             ungranted: 0,
+            #[cfg(feature = "counters")]
+            examined: 0,
             #[cfg(feature = "counters")]
             unordered: 0,
         }
@@ -801,6 +806,8 @@ impl Calls {
                     self.renamed.insert(waiting.call);
                 }
             }
+            #[cfg(feature = "counters")]
+            self.examine(live);
             let (gates, naming) = (&self.gates, naming(live, provider));
             let mut unbound = Vec::new();
             for mut waiting in std::mem::take(&mut self.loading) {
@@ -861,6 +868,8 @@ impl Calls {
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
+        #[cfg(feature = "counters")]
+        self.examine(live);
         let naming = naming(live, provider);
         let mut ended = Vec::new();
         for mut waiting in std::mem::take(&mut self.loading) {
@@ -931,6 +940,8 @@ impl Calls {
         let Some(waiting) = self.blocked.remove(call) else {
             return;
         };
+        #[cfg(feature = "counters")]
+        self.examine(live);
         if live
             .iter()
             .any(|(other, named)| *other != provider && named == subject)
@@ -950,6 +961,8 @@ impl Calls {
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
+        #[cfg(feature = "counters")]
+        self.examine(live);
         let to = live
             .iter()
             .find(|(other, named)| {
@@ -1200,6 +1213,8 @@ impl Calls {
         outbox: &mut Outbox,
     ) {
         self.end_unread(provider, (store, &mut *broken), outbox);
+        #[cfg(feature = "counters")]
+        self.examine(live);
         let naming = naming(live, provider);
         for waiting in &mut self.loading {
             if crate::provider_of(&waiting.request.stand) == Some(provider)
@@ -1258,6 +1273,16 @@ impl Calls {
     #[cfg(feature = "counters")]
     pub(crate) const fn ungranted(&self) -> u64 {
         self.ungranted
+    }
+
+    #[cfg(feature = "counters")]
+    pub(crate) const fn examined(&self) -> u64 {
+        self.examined
+    }
+
+    #[cfg(feature = "counters")]
+    fn examine(&mut self, live: &[(u32, Subject)]) {
+        self.examined += u64::try_from(live.len()).unwrap_or(u64::MAX);
     }
 
     #[cfg(feature = "counters")]
