@@ -12,11 +12,12 @@ impl Session<'_, '_> {
         if !self.state.mutation || !self.env.sealer.sealing() {
             return Ok(());
         }
+        let mut index = Vec::new();
         for row in rows.rows() {
             let places = self
                 .env
                 .sealer
-                .places(table, row)
+                .places(table, row, &mut index)
                 .map_err(|refusal| page_fault(&refusal))?;
             for (envelope, place) in places {
                 self.state.kept.place(&envelope, place);

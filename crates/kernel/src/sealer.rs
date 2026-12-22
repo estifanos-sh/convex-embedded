@@ -1519,10 +1519,11 @@ impl Sealer {
     }
 
     /// docs/spec/fields/sealed.yaml, Opened
-    pub(crate) fn places(
+    pub(crate) fn places<'r>(
         &self,
         table: &str,
-        row: &[u8],
+        row: &'r [u8],
+        index: &mut Vec<(&'r str, &'r [u8])>,
     ) -> Result<Vec<(Vec<u8>, Place)>, value::Refusal> {
         let mut placed = Vec::new();
         let mut fields = self
@@ -1535,16 +1536,16 @@ impl Sealer {
         if fields.peek().is_none() {
             return Ok(placed);
         }
-        let entries = value::Entries::new(row)?;
+        index.clear();
+        index.extend(value::Entries::new(row)?.inspect(|_| {
+            #[cfg(feature = "counters")]
+            self.placed.set(self.placed.get() + 1);
+        }));
         let get = |name: &str| {
-            entries
-                .clone()
-                .inspect(|_| {
-                    #[cfg(feature = "counters")]
-                    self.placed.set(self.placed.get() + 1);
-                })
-                .find(|(at, _)| *at == name)
-                .map(|(_, bytes)| bytes)
+            index
+                .binary_search_by(|(at, _)| (*at).cmp(name))
+                .ok()
+                .map(|at| index[at].1)
         };
         for field in fields {
             let Some(envelope) = get(&field.name) else {
@@ -3511,7 +3512,7 @@ impl Placer {
         let before = self.0.placed.get();
         let placed = self
             .0
-            .places(table, row)
+            .places(table, row, &mut Vec::new())
             .map_err(|refusal| refusal.to_string())?;
         Ok((placed.len(), self.0.placed.get() - before))
     }
