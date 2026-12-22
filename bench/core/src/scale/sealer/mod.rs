@@ -26,6 +26,7 @@ mod owing;
 mod queued;
 mod unrootable;
 mod withheld;
+mod woken;
 
 const TABLE: &str = "vaults";
 const FIELD: (&str, &str) = ("secrets", "salary");
@@ -944,6 +945,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     let owed = queued::run(&mut lines)?;
     let floored = withheld::run(&mut lines)?;
     let turned = owing::run(&mut lines)?;
+    let waking = woken::run(&mut lines)?;
     if needed::run(&mut lines)?
         && attacked
         && unrooted
@@ -952,6 +954,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         && owed
         && floored
         && turned
+        && waking
     {
         Ok(lines)
     } else {

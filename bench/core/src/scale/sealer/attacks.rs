@@ -1241,7 +1241,7 @@ fn removes(appends: &[remote::KeyringAppend]) -> Result<u64, String> {
     signed(appends, |op| matches!(op, Op::Remove { .. }))
 }
 
-fn adds(appends: &[remote::KeyringAppend]) -> Result<u64, String> {
+pub(super) fn adds(appends: &[remote::KeyringAppend]) -> Result<u64, String> {
     signed(appends, |op| matches!(op, Op::Add { .. }))
 }
 
