@@ -5,6 +5,8 @@ namespace Spec.sync.replication.Attach
 inductive State where
   | Detached
   | Asked
+  | Reopened
+  | Reasked
   | Attached (moves : (Option Nat))
   deriving DecidableEq, Repr
 
@@ -12,18 +14,35 @@ inductive Input where
   | Start
   | Accepted
   | Stop
+  | Reopen
   deriving DecidableEq, Repr
 
 inductive Step : State → Input → State → Prop where
   | Detached_Start_Asked :
       Step .Detached .Start .Asked
+  | Detached_Reopen_Reopened :
+      Step .Detached .Reopen .Reopened
   | Asked_Accepted_Attached {t_moves : (Option Nat)} :
       Step .Asked .Accepted (.Attached t_moves)
   | Asked_Stop_Detached :
       Step .Asked .Stop .Detached
+  | Asked_Reopen_Reopened :
+      Step .Asked .Reopen .Reopened
+  | Reopened_Start_Reasked :
+      Step .Reopened .Start .Reasked
+  | Reopened_Reopen_Reopened :
+      Step .Reopened .Reopen .Reopened
+  | Reasked_Accepted_Attached {t_moves : (Option Nat)} :
+      Step .Reasked .Accepted (.Attached t_moves)
+  | Reasked_Stop_Reopened :
+      Step .Reasked .Stop .Reopened
+  | Reasked_Reopen_Reopened :
+      Step .Reasked .Reopen .Reopened
   | Attached_Accepted_Attached {s_moves : (Option Nat)} {t_moves : (Option Nat)} :
       Step (.Attached s_moves) .Accepted (.Attached t_moves)
   | Attached_Stop_Detached {s_moves : (Option Nat)} :
       Step (.Attached s_moves) .Stop .Detached
+  | Attached_Reopen_Reopened {s_moves : (Option Nat)} :
+      Step (.Attached s_moves) .Reopen .Reopened
 
 end Spec.sync.replication.Attach

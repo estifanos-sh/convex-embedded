@@ -4871,5 +4871,69 @@
     "entropy": 1,
     "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
     "cause": "seed 1: a host's stop judges a provider awaiting while another account's tab holds the store offline, and its spaces:get view, refused as unadmitted, fell back to the landed copy of the store's partition, the other account's membership; red until a refused run publishes its refusal (docs/spec/runtime/kernel.yaml, Admitted; principles.yaml, Authorization)"
+  },
+  {
+    "side": "planted",
+    "class": "local | device # does not show a block device # made by blocks:split amid reconnect, refused out of the deployment's reach",
+    "steps": [
+      {
+        "op": "draft",
+        "at": 0
+      },
+      {
+        "op": "reconnect",
+        "at": 1
+      },
+      {
+        "op": "unmark",
+        "at": 0
+      },
+      {
+        "op": "split",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "entropy": 206,
+    "owner": "localreds (T-01a29b7a-81fd-7070-83c1-f10d7685d297)",
+    "cause": "a reopen after a refused marker write began with no session and read the deployment reachable, as a client that never attached does; watches waited on a copy no session would answer and the co-member's offline split never showed. The reopened instance's attachment is Reopened, then Reasked, reading offline until its session attaches (docs/spec/sync/status.yaml, States; docs/spec/runtime/dispatch.yaml, Reach)"
+  },
+  {
+    "side": "planted",
+    "class": "local | device # does not show a block device # made by blocks:insert amid cut, reauth, refused out of the deployment's reach",
+    "steps": [
+      {
+        "op": "unmark",
+        "at": 1
+      },
+      {
+        "op": "cut",
+        "at": 0
+      },
+      {
+        "op": "split",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "tab",
+        "at": 0,
+        "page": 0,
+        "other": false
+      },
+      {
+        "op": "reauth",
+        "at": 0
+      },
+      {
+        "op": "gather"
+      }
+    ],
+    "entropy": 62,
+    "owner": "localreds (T-01a29b7a-81fd-7070-83c1-f10d7685d297)",
+    "cause": "seed 206's reopen read reachable with no session, met from the co-member's side (docs/spec/sync/status.yaml, States; docs/spec/runtime/dispatch.yaml, Reach)"
   }
 ]

@@ -107,6 +107,10 @@ enum Attach {
     #[default]
     Detached,
     Asked(Hold),
+    /// docs/spec/sync/status.yaml, States
+    Reopened,
+    /// docs/spec/sync/status.yaml, States
+    Reasked(Hold),
     Attached {
         hold: Hold,
         moves: Option<u32>,
@@ -158,8 +162,8 @@ impl Hold {
 impl Attach {
     const fn hold(&mut self) -> Option<&mut Hold> {
         match self {
-            Self::Detached => None,
-            Self::Asked(hold) | Self::Attached { hold, .. } => Some(hold),
+            Self::Detached | Self::Reopened => None,
+            Self::Asked(hold) | Self::Reasked(hold) | Self::Attached { hold, .. } => Some(hold),
         }
     }
 }
@@ -256,12 +260,25 @@ impl Replication {
 
     fn held(&self) -> Option<&Failure> {
         match &self.attach {
-            Attach::Detached => None,
-            Attach::Asked(hold) | Attach::Attached { hold, .. } => match &hold.diagnostic {
-                Diagnostic::Held(failure) | Diagnostic::Once(failure) => Some(failure),
-                Diagnostic::Unset => hold.failing.as_ref(),
-            },
+            Attach::Detached | Attach::Reopened => None,
+            Attach::Asked(hold) | Attach::Reasked(hold) | Attach::Attached { hold, .. } => {
+                match &hold.diagnostic {
+                    Diagnostic::Held(failure) | Diagnostic::Once(failure) => Some(failure),
+                    Diagnostic::Unset => hold.failing.as_ref(),
+                }
+            }
         }
+    }
+
+    /// docs/spec/sync/status.yaml, States
+    const fn reopened(&self) -> bool {
+        matches!(self.attach, Attach::Reopened | Attach::Reasked(_))
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/status.yaml, States, Facts
+    pub(crate) fn follow(&mut self, ended: &Self) {
+        self.attach = Attach::Reopened;
+        self.connections = ended.connections;
     }
 
     fn fault(&self) -> Option<&Failure> {
@@ -442,7 +459,7 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) fn pulling(&self) -> bool {
         self.replication.owed
-            && !matches!(self.replication.attach, Attach::Detached)
+            && !matches!(self.replication.attach, Attach::Detached | Attach::Reopened)
             && matches!(&self.client, ClientState::Active(client) if client.running())
     }
 
@@ -485,7 +502,7 @@ impl Core {
         let ClientState::Active(client) = &mut self.client else {
             return;
         };
-        if !client.running() || matches!(replication.attach, Attach::Detached) {
+        if !client.running() || matches!(replication.attach, Attach::Detached | Attach::Reopened) {
             return;
         }
         if matches!(replication.attach, Attach::Attached { moves: Some(attached), .. } if attached != moves)
@@ -545,7 +562,12 @@ impl Core {
                     client.give(input);
                 }
                 self.client = ClientState::Active(client);
-                self.replication.attach = Attach::Asked(Hold::default());
+                self.replication.attach = match self.replication.attach {
+                    Attach::Reopened | Attach::Reasked(_) => Attach::Reasked(Hold::default()),
+                    Attach::Detached | Attach::Asked(_) | Attach::Attached { .. } => {
+                        Attach::Asked(Hold::default())
+                    }
+                };
                 #[cfg(feature = "counters")]
                 {
                     self.replication.sessions += 1;
@@ -569,7 +591,10 @@ impl Core {
         if let ClientState::Active(client) = std::mem::take(&mut self.client) {
             self.client = ClientState::Idle(client.retire());
         }
-        self.replication.attach = Attach::Detached;
+        self.replication.attach = match self.replication.attach {
+            Attach::Reopened | Attach::Reasked(_) => Attach::Reopened,
+            Attach::Detached | Attach::Asked(_) | Attach::Attached { .. } => Attach::Detached,
+        };
         self.down(now);
     }
 
@@ -767,7 +792,11 @@ impl Core {
                 let replication = &mut self.replication;
                 let hold = match std::mem::take(&mut replication.attach) {
                     Attach::Detached => return,
-                    Attach::Asked(hold) => {
+                    Attach::Reopened => {
+                        replication.attach = Attach::Reopened;
+                        return;
+                    }
+                    Attach::Asked(hold) | Attach::Reasked(hold) => {
                         replication.fault = None;
                         replication.owe();
                         hold
@@ -799,7 +828,10 @@ impl Core {
                 self.end(failure);
             }
         } else {
-            if matches!(self.replication.attach, Attach::Asked(_)) {
+            if matches!(
+                self.replication.attach,
+                Attach::Asked(_) | Attach::Reasked(_)
+            ) {
                 self.replication.fail(failure);
             }
             self.restart();
@@ -944,6 +976,9 @@ impl Core {
             (ReplicationPhase::Error, Some(fault.clone()), Reach::Failed)
         } else if let Some(unreached) = self.unreached(attached) {
             (ReplicationPhase::Error, Some(unreached), Reach::Lost)
+        } else if replication.reopened() {
+            // docs/spec/sync/status.yaml, States
+            (ReplicationPhase::Offline, None, Reach::Lost)
         } else {
             (ReplicationPhase::Unopened, None, Reach::Reachable)
         }

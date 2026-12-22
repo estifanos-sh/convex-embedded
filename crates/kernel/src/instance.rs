@@ -155,6 +155,7 @@ impl Core {
         std::mem::swap(&mut fresh.outbox, &mut self.outbox);
         fresh.outbox.sealer.unload();
         fresh.watches.follow(&self.watches, emptied);
+        fresh.replication.follow(&self.replication);
         std::mem::swap(&mut fresh.client, &mut self.client);
         fresh.store.session().follow(self.store.session().open());
         fresh.next_wait = self.next_wait;
