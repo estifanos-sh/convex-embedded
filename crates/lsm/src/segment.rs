@@ -910,7 +910,7 @@ pub(crate) fn rebuild(key: &mut Vec<u8>, entry: &Entry<'_>) -> Result<(), Error>
     Ok(())
 }
 
-fn past(key: &[u8], upper: Bound<&[u8]>) -> bool {
+pub(crate) fn past(key: &[u8], upper: Bound<&[u8]>) -> bool {
     match upper {
         Bound::Included(bound) => key > bound,
         Bound::Excluded(bound) => key >= bound,
@@ -930,7 +930,7 @@ fn reaches(key: &[u8], entry: &Entry<'_>, stop: &[u8]) -> Result<bool, Error> {
     })
 }
 
-fn short(key: &[u8], lower: Bound<&[u8]>) -> bool {
+pub(crate) fn short(key: &[u8], lower: Bound<&[u8]>) -> bool {
     match lower {
         Bound::Included(bound) => key < bound,
         Bound::Excluded(bound) => key <= bound,

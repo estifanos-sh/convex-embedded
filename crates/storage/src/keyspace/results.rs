@@ -423,24 +423,17 @@ impl Keys<'_> {
         identity: &str,
         key: &str,
         position: &str,
+        left: bool,
     ) -> Result<(), StorageError> {
         let entry = self
             .keyed(Table::ResultsLeft, identity, &[key, position])?
             .into_bytes();
-        self.write(entry, Vec::new());
-        Ok(())
-    }
-
-    pub(crate) fn result_left_delete(
-        &mut self,
-        identity: &str,
-        key: &str,
-        position: &str,
-    ) -> Result<(), StorageError> {
-        let entry = self
-            .keyed(Table::ResultsLeft, identity, &[key, position])?
-            .into_bytes();
-        self.delete_held(entry)
+        if left {
+            self.write(entry, Vec::new());
+            Ok(())
+        } else {
+            self.delete_held(entry)
+        }
     }
 
     pub(crate) fn results_left(

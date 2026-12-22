@@ -968,7 +968,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 )?;
             }
         }
-        Table::ResultsLeft => keys.result_left_write(IDENTITY, "result", "0001")?,
+        Table::ResultsLeft => keys.result_left_write(IDENTITY, "result", "0001", true)?,
         Table::ResultsKept => {
             keys.result_kept_write(IDENTITY, "result", "0001", &member("hosted"), true)?;
         }

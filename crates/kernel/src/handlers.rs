@@ -316,6 +316,20 @@ pub(crate) struct Commit {
     pub(crate) rendered: remote::link::room::Moved,
 }
 
+impl Commit {
+    /// docs/spec/runtime/kernel.yaml, Recorded
+    fn effect(change: WatchChange, scheduled: bool) -> Self {
+        Self {
+            change,
+            scheduled,
+            pushed: None,
+            removed: Vec::new(),
+            moved: Vec::new(),
+            rendered: remote::link::room::Moved::default(),
+        }
+    }
+}
+
 impl Ran {
     /// docs/spec/mutations/online.yaml, Unheld
     pub(crate) const fn unheld(&self) -> bool {
@@ -2701,17 +2715,13 @@ impl Handlers {
             (due, now),
         );
         cx.store.schedule().write(&job).map_err(authored)?;
-        out.commits.push(Commit {
-            change: WatchChange {
+        out.commits.push(Commit::effect(
+            WatchChange {
                 tables: Vec::new(),
                 rows: vec![system_row("_scheduled_jobs", job.job_id.clone())],
             },
-            scheduled: true,
-            pushed: None,
-            removed: Vec::new(),
-            moved: Vec::new(),
-            rendered: remote::link::room::Moved::default(),
-        });
+            true,
+        ));
         Ok(Value::String(job.job_id))
     }
 
@@ -2726,20 +2736,16 @@ impl Handlers {
             .schedule()
             .cancel(id, cx.now.now_ms(), true)
             .map_err(authored)?;
-        out.commits.push(Commit {
-            change: WatchChange {
+        out.commits.push(Commit::effect(
+            WatchChange {
                 tables: Vec::new(),
                 rows: canceled
                     .into_iter()
                     .map(|job| system_row("_scheduled_jobs", job.job_id))
                     .collect(),
             },
-            scheduled: true,
-            pushed: None,
-            removed: Vec::new(),
-            moved: Vec::new(),
-            rendered: remote::link::room::Moved::default(),
-        });
+            true,
+        ));
         Ok(Value::Null)
     }
 
@@ -2791,19 +2797,15 @@ impl Handlers {
                 return Err(authored(error));
             }
         };
-        out.commits.push(Commit {
-            change: WatchChange {
+        out.commits.push(Commit::effect(
+            WatchChange {
                 tables: ["_pending_uploads", "_id_mappings"]
                     .map(str::to_owned)
                     .to_vec(),
                 rows: vec![system_row("_storage", written.storage_id.clone())],
             },
-            scheduled: false,
-            pushed: None,
-            removed: Vec::new(),
-            moved: Vec::new(),
-            rendered: remote::link::room::Moved::default(),
-        });
+            false,
+        ));
         Ok(Value::String(written.storage_id))
     }
 

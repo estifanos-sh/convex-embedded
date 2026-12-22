@@ -383,7 +383,8 @@ impl Memtable {
     }
 
     /// docs/spec/storage/lsm.yaml, Listed
-    fn against(record: &[AtomicU32], key: &[u8]) -> Order {
+    #[inline]
+    fn spelled(record: &[AtomicU32]) -> (usize, &[AtomicU32]) {
         let shape = record
             .get(NODE_SHAPE)
             .map_or_default(|word| word.load(Ordering::Relaxed));
@@ -392,6 +393,12 @@ impl Memtable {
         let words = record
             .get(NODE_LINKS + height..NODE_LINKS + height + len.div_ceil(4))
             .unwrap_or_default();
+        (len, words)
+    }
+
+    /// docs/spec/storage/lsm.yaml, Listed
+    fn against(record: &[AtomicU32], key: &[u8]) -> Order {
+        let (len, words) = Self::spelled(record);
         let half = |at: usize| {
             words
                 .get(at)
@@ -626,14 +633,7 @@ impl Memtable {
 
     /// docs/spec/storage/lsm.yaml, Listed
     fn spell(record: &[AtomicU32], out: &mut Vec<u8>) {
-        let shape = record
-            .get(NODE_SHAPE)
-            .map_or_default(|word| word.load(Ordering::Relaxed));
-        let len = usize::try_from(shape >> 8).unwrap_or(0);
-        let height = usize::try_from(shape & 0xff).unwrap_or(0);
-        let words = record
-            .get(NODE_LINKS + height..NODE_LINKS + height + len.div_ceil(4))
-            .unwrap_or_default();
+        let (len, words) = Self::spelled(record);
         out.reserve(len);
         let whole = len / 4;
         for word in words.get(..whole).unwrap_or_default() {

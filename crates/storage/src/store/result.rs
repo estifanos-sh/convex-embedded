@@ -70,7 +70,7 @@ impl Txn<'_> {
                         (stamp, Stamp::new(landed, false)),
                     )?;
                 }
-                keys.result_left_delete(&identity, &entry.key, &entry.position)?;
+                keys.result_left_write(&identity, &entry.key, &entry.position, false)?;
                 for member in &kept {
                     keys.result_kept_write(&identity, &entry.key, &entry.position, member, false)?;
                     if !after.contains(member) {
@@ -100,7 +100,7 @@ impl Txn<'_> {
                 (record.take().unwrap_or_default(), &digest),
                 (before_stamp, stamp),
             )?;
-            keys.result_left_delete(&identity, &entry.key, &entry.position)?;
+            keys.result_left_write(&identity, &entry.key, &entry.position, false)?;
             for member in &kept {
                 keys.result_kept_write(&identity, &entry.key, &entry.position, member, false)?;
             }
@@ -261,7 +261,7 @@ impl Txn<'_> {
         }
         self.driver.keys(&mut |keys| {
             for position in keys.results_left(&identity, key)? {
-                keys.result_left_delete(&identity, key, &position)?;
+                keys.result_left_write(&identity, key, &position, false)?;
             }
             Ok(())
         })
@@ -274,7 +274,7 @@ impl Txn<'_> {
     ) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         let Some(stored) = self.driver.keys(&mut |keys| {
-            keys.result_left_delete(&identity, key, position)?;
+            keys.result_left_write(&identity, key, position, false)?;
             keys.result_part_stored(&identity, key, position)
         })?
         else {

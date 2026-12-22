@@ -7,7 +7,7 @@ use crate::Error;
 use crate::frame::{length, varint};
 use crate::memtable::Memtable;
 use crate::ranged::Ranged;
-use crate::segment::{RESTART, View, common, rebuild};
+use crate::segment::{RESTART, View, common, past, rebuild, short};
 
 /// docs/spec/storage/lsm.yaml, Slabs
 const BLOCK: usize = 4 * 1024;
@@ -552,22 +552,6 @@ impl Walk {
     const fn skip(&mut self) {
         self.block += 1;
         self.at = 0;
-    }
-}
-
-fn past(key: &[u8], upper: Bound<&[u8]>) -> bool {
-    match upper {
-        Bound::Included(bound) => key > bound,
-        Bound::Excluded(bound) => key >= bound,
-        Bound::Unbounded => false,
-    }
-}
-
-fn short(key: &[u8], lower: Bound<&[u8]>) -> bool {
-    match lower {
-        Bound::Included(bound) => key < bound,
-        Bound::Excluded(bound) => key <= bound,
-        Bound::Unbounded => false,
     }
 }
 

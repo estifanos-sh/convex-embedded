@@ -90,7 +90,7 @@ impl Subscription<'_> {
                             .result_part_digest(&identity, &held.result_key, &held.position)?
                             .is_some()
                     {
-                        keys.result_left_write(&identity, &held.result_key, &held.position)?;
+                        keys.result_left_write(&identity, &held.result_key, &held.position, true)?;
                     }
                     Ok(())
                 })?;
@@ -227,7 +227,7 @@ impl HeldPage<'_> {
                             .result_part_digest(&identity, &held.result_key, &held.position)?
                             .is_some()
                     {
-                        keys.result_left_write(&identity, &held.result_key, &held.position)?;
+                        keys.result_left_write(&identity, &held.result_key, &held.position, true)?;
                     }
                     Ok(())
                 })?;
