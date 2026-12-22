@@ -2951,7 +2951,9 @@ const openedRows = (events: readonly Record<string, unknown>[]): void => {
   }
 };
 
-/** Each absorb size's row: each side's user time a child and documents read, from `events`. */
+/** Each absorb size's row: each side's user time a child and documents read, from `events`; red
+ * where the merge is refused, or where its user time a child is above twice plain Convex's
+ * (docs/spec/principles.yaml, Cost). */
 const absorbedRows = (events: readonly Record<string, unknown>[]): void => {
   for (const { size, refused } of absorbed) {
     const run = (window: string, name: string) => {
@@ -2975,6 +2977,7 @@ const absorbedRows = (events: readonly Record<string, unknown>[]): void => {
       run(`absorb ${size} plain`, "plain:absorb"),
     ];
     const perChild = (seconds: number): number => Math.round((seconds * 1e6) / size) / 1000;
+    const sampled = Number.isFinite(merge.user) && Number.isFinite(plain.user);
     report({
       axis: "absorb",
       size,
@@ -2990,6 +2993,15 @@ const absorbedRows = (events: readonly Record<string, unknown>[]): void => {
         : {
             red: `refused after ${merge.user} s of user time and ${merge.reads} reads (${refused}), where plain Convex's walk ran in ${plain.user} s`,
           }),
+      ...(refused !== undefined
+        ? {}
+        : !sampled
+          ? { red: "the function log holds no user time for blocks:merge or plain:absorb" }
+          : merge.user > 2 * plain.user
+            ? {
+                red: `${perChild(merge.user)} ms of user time a child, above twice plain Convex's ${perChild(plain.user)} ms`,
+              }
+            : {}),
     });
   }
 };
