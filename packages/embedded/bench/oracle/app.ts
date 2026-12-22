@@ -1178,6 +1178,15 @@ const plain = {
       return caught;
     },
   }),
+  /** docs/spec/principles.yaml, Cost: `notes:absorb`'s walk as plain Convex runs it. */
+  absorb: mutationGeneric({
+    args: { key: v.string() },
+    handler: async (ctx, { key }) => {
+      for await (const row of ctx.db.query("notes").withIndex("by_key", (q) => q.eq("key", key)))
+        await ctx.db.patch("notes", row._id, { n: row.n + 1 });
+      return null;
+    },
+  }),
 };
 
 /** docs/spec/runtime/limits/transactions.yaml, Guarded: a second replicated module. */

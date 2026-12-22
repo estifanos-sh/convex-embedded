@@ -98,6 +98,8 @@ const CHUNKED = 100;
 const ROOMED = 100;
 /** {@link Growth.carried}'s rows, and fields of a row, one record names, at `s`. */
 const CARRIED = 100;
+/** {@link Growth.allocated}'s rows a merge walks, at `n`. */
+const ALLOCATED = 300;
 /** docs/spec/mutations/admission.yaml, Amended: the refused fields of one receipt. */
 const AMENDS = 100;
 /** docs/spec/mutations/admission.yaml, Amended: the bytes a live writer's slot holds. */
@@ -1533,6 +1535,22 @@ export class Growth {
       );
     }
     return { pairs: 0, failed };
+  }
+
+  /** docs/spec/principles.yaml, Cost ({@link Replay.allocated}): a merge at `n` and `10n` rows
+   * allocates a row at most twice what plain Convex's same walk does, and no more a row at `10n`
+   * than twice what it does at `n`. */
+  static async allocated(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const [small, big] = await new Replay(SEED).allocated([ALLOCATED, 10 * ALLOCATED]);
+    if (small === undefined || big === undefined) return { failed: 1 };
+    const rows = big.rows - small.rows;
+    const [merged, plain] = [(big.merged - small.merged) / rows, (big.plain - small.plain) / rows];
+    const grown = big.merged / big.rows / (small.merged / small.rows);
+    const red = merged > 2 * plain || grown > 2;
+    print(
+      `growth: ${red ? "RED " : ""}deployment allocated ${small.rows} -> ${big.rows} rows: merge ${Math.round(merged)} B a row, plain ${Math.round(plain)} B a row (${(merged / plain).toFixed(2)}x), ${grown.toFixed(2)}x a row from ${small.rows} to ${big.rows}${red ? "; replay: sweep allocated" : ""}`,
+    );
+    return { failed: red ? 1 : 0 };
   }
 
   /** docs/spec/mutations/replay.yaml, Owned; docs/spec/sync/pages.yaml, Unreturned: every sequence

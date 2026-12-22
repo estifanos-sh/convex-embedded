@@ -94,6 +94,7 @@ import {
 import type { RoomClaim } from "../../src/component/room";
 import { Called } from "./called";
 import { Registry } from "./registry";
+import { Allocations } from "./allocations";
 import reds from "./reds.json";
 import type { Applies } from "./applies";
 import { type Ctx, type Doc, Versions } from "./store";
@@ -919,6 +920,46 @@ export class Replay {
         if (error instanceof Stop) return { failure: error.failure, counted };
         throw error;
       }
+    });
+  }
+
+  /** docs/spec/principles.yaml, Cost: the bytes `notes:absorb` and plain Convex's same walk
+   * (`plain:absorb`) allocate, each over `rows` rows of its own, at each of `sizes`. */
+  async allocated(
+    sizes: readonly number[],
+  ): Promise<{ rows: number; merged: number; plain: number }[]> {
+    return await this.#quiet(async () => {
+      const counted: { rows: number; merged: number; plain: number }[] = [];
+      const allocations = await Allocations.open();
+      try {
+        await this.#registry.mutation(App.PUSH, {
+          request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+        });
+        await this.#registry.drain(JOBS);
+        for (const rows of sizes) {
+          const [merged, plain] = [this.#key(), this.#key()];
+          for (const key of [merged, plain])
+            for (let at = 0; at < rows; at += ABSORBED)
+              await this.#registry.mutation("notes:fill", {
+                key,
+                count: Math.min(ABSORBED, rows - at),
+              });
+          await this.#registry.drain(JOBS);
+          counted.push({
+            rows,
+            merged: await allocations.counted(
+              async () => await this.#registry.mutation("notes:absorb", { key: merged }),
+            ),
+            plain: await allocations.counted(
+              async () => await this.#registry.mutation(`${App.PLAIN}:absorb`, { key: plain }),
+            ),
+          });
+          await this.#registry.drain(JOBS);
+        }
+      } finally {
+        allocations.close();
+      }
+      return counted;
     });
   }
 
