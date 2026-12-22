@@ -6628,5 +6628,37 @@
       "spent-spent-18",
       "spent-spent-17"
     ]
+  },
+  {
+    "side": "planted",
+    "class": "online | device # shows no page # once the world is quiet",
+    "steps": [
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "slow",
+        "at": 0
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "unflush",
+        "at": 0,
+        "disk": "rotted"
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "owner": "localreds (T-01a29b7a-81fd-7070-83c1-f10d7685d297)",
+    "cause": "plant: a reopen whose open empties a store rot left unreadable installs no pack (crates/kernel/src/instance.rs, reopen)"
   }
 ]
