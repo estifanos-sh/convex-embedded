@@ -24,6 +24,7 @@ import { Carry, type Stand } from "./carry";
 import { Named } from "./named";
 import { Passed } from "./passed";
 import { Replay } from "./replay";
+import { MASK } from "./app";
 import { Builders } from "./builders";
 import { Transport } from "../../src/server/transport";
 import { FIELDED } from "./fielded";
@@ -2072,6 +2073,16 @@ export class Growth {
     if (many > SLACK * few) {
       print(
         `growth: RED deployment siblings: a run recording 1000 one-number nested calls moved ${many} tape words a call, ${few} at 100; replay: sweep ended`,
+      );
+      return { pairs: 1, failed: 1 };
+    }
+    const [ten, hundred] = [await new Replay(SEED).fanned(10), await new Replay(SEED).fanned(100)];
+    print(
+      `growth: deployment nested calls 10 -> 100 over two modules: ${ten} -> ${hundred} bytes handed a call; loaded mask ${MASK} bytes (size)`,
+    );
+    if (hundred > SLACK * ten) {
+      print(
+        `growth: RED deployment loaded: a run of 100 nested calls over two modules handed ${hundred} bytes a call, ${ten} at 10; replay: sweep ended`,
       );
       return { pairs: 1, failed: 1 };
     }

@@ -63,6 +63,7 @@ import { UnitRow } from "../../src/component/unitrow";
 import { EMBEDDED, Embedded } from "../../src/schema/embedded";
 import { Paged } from "../../src/server/paged";
 import { Transport } from "../../src/server/transport";
+import { Loads } from "../../src/component/loads";
 import { Op as Asked } from "../../src/runtime/context/port";
 import { Blob } from "../../src/runtime/globals/blobs/blob";
 import { mutationTransportCrossing } from "../../src/server/batch";
@@ -2143,6 +2144,29 @@ export class Replay {
             `fit ${target} first applied at room ${fitted}, not at ${LIMITS.callIndexRanges}, its module's context, the module loaded`,
           );
       }
+      {
+        const first = LIMITS.callIndexRanges + Loads.SHARED + 1;
+        let fitted = widest + 1;
+        for (let room = widest; room >= 0; room -= 1) {
+          const answered = await this.#registry.mutation("notes:refit", { room }).then(
+            () => "applied",
+            (error: unknown) => {
+              const data = record(error instanceof ConvexError ? error.data : undefined);
+              return data?.code === "EMBEDDED_INADMISSIBLE" && data.refusal === "limitExceeded"
+                ? "refused"
+                : `lost: ${error instanceof Error ? error.message : String(error)}`;
+            },
+          );
+          if (answered.startsWith("lost") || this.#store.lost !== undefined)
+            this.#fail("refused", `refit at room ${room} ${answered}`);
+          if (answered === "applied") fitted = room;
+        }
+        if (fitted !== first)
+          this.#fail(
+            "refused",
+            `refit first applied at room ${fitted}, not at ${first}: a query refused before it started loaded nothing`,
+          );
+      }
       if (keys.size > 0 && !lost)
         this.#red(
           "refused",
@@ -2247,6 +2271,17 @@ export class Replay {
           );
       }
     });
+  }
+
+  /** docs/spec/runtime/limits/transactions.yaml, Guarded: the bytes a run of `calls` nested
+   * calls over two modules hands each of them. */
+  async fanned(calls: number): Promise<number> {
+    const names = [`${Transport.MODULE}/notes:inner`, `${Transport.MODULE}/other:touch`];
+    const bytes = () =>
+      names.reduce((sum, name) => sum + (this.#registry.handed.get(name)?.bytes ?? 0), 0);
+    const before = bytes();
+    await this.#registry.mutation("notes:fan", { calls });
+    return (bytes() - before) / calls;
   }
 
   /** docs/spec/sync/pages.yaml, Chunked: an open of `padded` over two rows, whose value sits just

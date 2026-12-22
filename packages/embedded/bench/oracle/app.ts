@@ -73,6 +73,8 @@ import {
 import { ConvexError, type Value, v } from "convex/values";
 
 import { encodeAnalysis } from "../../src/schema/analysis";
+import { stampManifest } from "../../src/schema/stamp";
+import { Loads } from "../../src/component/loads";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
 import { e } from "../../src/values";
 import { type EmbeddedComponent, defineEmbedded } from "../../src/server/define";
@@ -380,6 +382,8 @@ const NAMES = [
   "outer",
   "inner",
   "fit",
+  "refit",
+  "fan",
   "thenned",
   "told",
   "untallied",
@@ -462,6 +466,7 @@ type Fit = { room: number; target: "parent" | "same" };
 const fit = makeFunctionReference<"mutation", Fit, null>("notes:fit");
 const inner = makeFunctionReference<"mutation", Record<string, never>, null>("notes:inner");
 const touch = makeFunctionReference<"mutation", Record<string, never>, null>("other:touch");
+const padListed = makeFunctionReference<"query", { pad: string }, unknown>("notes:listed");
 const childed = makeFunctionReference<"mutation", { parent: string; key: string }, null>(
   "notes:child",
 );
@@ -907,12 +912,28 @@ const manifest = {
     ]),
   ),
 };
+/** docs/spec/runtime/limits/transactions.yaml, Guarded: the modules the build lists, each at a
+ * call's load, as the registry charges them where its build counted none. */
+const CONTEXTS = Object.fromEntries(
+  [
+    ...["notes", "other", "_settle"].map((module) => `${Transport.MODULE}/${module}`),
+    ...["chunks", "contracts", "directory", "fields", "keyrings", "protocol", "rev", "rows"].map(
+      (module) => `_reference/childComponent/embedded/${module}`,
+    ),
+  ].map((module) => [module, LIMITS.callIndexRanges]),
+);
+/** docs/spec/runtime/limits/transactions.yaml, Guarded: the bytes a loaded mask holds. */
+export const MASK = new Loads(CONTEXTS).bytes;
 const embedded = defineEmbedded({
   component,
-  manifest: {
-    notes: manifest.notes,
-    other: { touch: { kind: "mutation", placement: "replicated", visibility: "public" } },
-  },
+  manifest: stampManifest(
+    {
+      notes: manifest.notes,
+      other: { touch: { kind: "mutation", placement: "replicated", visibility: "public" } },
+    },
+    encodeAnalysis(schema.analysis),
+    CONTEXTS,
+  ),
   schema,
 });
 const { replicated, revisions } = embedded;
@@ -2588,6 +2609,37 @@ const notes = {
     },
   }),
   inner: replicated.mutation({ args: {}, handler: async () => await Promise.resolve(null) }),
+  /** docs/spec/runtime/limits/transactions.yaml, Guarded: a nested query refused for its argument
+   * before it starts, then reads until `room` is left and calls `inner`, the run's first call to
+   * start. */
+  refit: replicated.mutation({
+    args: { room: v.number() },
+    handler: async (ctx, { room }) => {
+      await ctx.runQuery(padListed, { pad: "x".repeat(LIMITS.functionArgumentBytes) }).then(
+        () => undefined,
+        () => undefined,
+      );
+      for (
+        let at = 0;
+        (await ctx.meta.getTransactionMetrics()).databaseQueries.remaining > room;
+        at += 1
+      )
+        await ctx.db
+          .query("notes")
+          .withIndex("by_key", (q) => q.eq("key", `refit${at}`))
+          .first();
+      await ctx.runMutation(inner, {});
+      return null;
+    },
+  }),
+  /** docs/spec/runtime/limits/transactions.yaml, Guarded: `calls` nested calls over two modules. */
+  fan: replicated.mutation({
+    args: { calls: v.number() },
+    handler: async (ctx, { calls }) => {
+      for (let at = 0; at < calls; at += 1) await ctx.runMutation(at % 2 === 0 ? inner : touch, {});
+      return null;
+    },
+  }),
   /** docs/spec/fields/sealed.yaml, Rooted: each of `tallies`'s memo cleared. */
   unmemoed: replicated.mutation({
     args: { tallies: v.array(v.id("tallies")) },
