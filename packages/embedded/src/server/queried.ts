@@ -99,12 +99,12 @@ export class Queried {
     if (budget !== undefined) Meter.held(await metered(), {});
     if (ran.ran.kind === "thrown") throw ran.ran.error;
     const { value, capture } = ran.ran;
-    const { returns } = this.run.declared;
-    if (returns !== undefined) validateJson(value, returns, "return value", caller);
     const rows = capture.read(value);
     const returned = Queried.#crossed(value, LIMITS.functionResultBytes, (bytes) =>
       Limit.result(this.name, bytes),
     );
+    const { returns } = this.run.declared;
+    if (returns !== undefined) validateJson(returned, returns, "return value", caller);
     caller.add(rows);
     caller.minted.push(...capture.minted);
     return returned;

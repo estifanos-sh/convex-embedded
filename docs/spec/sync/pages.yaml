@@ -24,7 +24,8 @@ Transport:
 Nested:
   rule: >-
     A replicated query a run calls runs inline, in its caller's transaction, as Convex's `runQuery`
-    runs it: its arguments cross as Convex's JSON within Convex's argument limit and are held to its
+    runs it, one call at a time in its caller's turn (mutations/nested.yaml, Serial), so what each
+    call spends is its own: its arguments cross as Convex's JSON within Convex's argument limit and are held to its
     validator (runtime/client.yaml, Validated), `ctx.meta.getFunctionMetadata()` answers its own
     name and visibility, the metrics its `transactionLimits` name grow that much past the
     transaction's spend as it starts (runtime/meta.yaml, Nested), a `paginate` it reads spends its
@@ -39,6 +40,7 @@ Nested:
       Transport,
       runtime/client.Validated,
       runtime/meta.Nested,
+      mutations/nested.Serial,
       queries/pagination.Single,
       principles.Convex,
       principles.Typed,

@@ -478,7 +478,7 @@ export class Meter {
   static held(this: void, metrics: TransactionMetrics, reserve: Partial<Usage>): void {
     const message = Meter.short(metrics, reserve);
     if (message === undefined) return;
-    throw new ConvexError({ code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", message });
+    throw inadmissible("limitExceeded", message);
   }
 
   /** {@link Convex} */

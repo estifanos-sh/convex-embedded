@@ -54,6 +54,7 @@ import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/t
 import type { Hosted } from "../../../../docs/spec/sync/reset.md";
 import type { Replicas, Bound } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Serial } from "../../../../docs/spec/mutations/nested.yaml";
 
 export type TransactionLimits = {
   bytesRead: number;
@@ -274,12 +275,15 @@ export class QueryRun {
                   "EMBEDDED_INVARIANT",
                   `${name} is replicated but no read holds it.`,
                 );
-              return await target.nested(
-                ctx,
-                { ...carried.transport, stack: carried.stack },
-                args,
-                options.transactionLimits,
-                capture,
+              /** {@link Serial} */
+              return await capture.turn.queue(() =>
+                target.nested(
+                  ctx,
+                  { ...carried.transport, stack: carried.stack },
+                  args,
+                  options.transactionLimits,
+                  capture,
+                ),
               );
             },
       ),
