@@ -159,6 +159,17 @@ pub(super) struct History {
     /// The row inserted by device 1's first call, which holds the field bare
     /// (docs/spec/fields/log.yaml, Born): the twin's own, as its `fly` and born steps.
     pub born: bool,
+    pub writers: Writers,
+}
+
+/// Whose writer each device writes under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Writers {
+    /// Each its own.
+    Each,
+    /// One: every device opens a copy of one store closed clean (docs/spec/sync/reclaim.yaml,
+    /// Copies), the twin's own, as its `copies` arm.
+    Copied,
 }
 
 impl History {}

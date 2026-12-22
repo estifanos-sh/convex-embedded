@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::SKEW;
-use remote::held::{Admitted, Chunks, Code, Delivery, Kept, Page, Pair, Shape, Verdict, Version};
+use remote::held::{Chunks, Code, Delivery, Kept, Page, Pair, Shape, Verdict, Version};
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self as folds, Bound, Content, Edited, Fold, View};
 use sequence::chunk::items::Ids;
@@ -110,9 +110,9 @@ pub(super) struct Deployment {
     pub born: Option<(Tie, Vec<i64>, Chunks)>,
     /// The counter of the last call's record answered `taken`.
     pub taken: Option<i64>,
-    /// Each writer's last push logged, its admission a chunk answer names
-    /// (docs/spec/sync/reclaim.yaml, Wait): a record's push is its counter past `SKEW`.
-    admitted: BTreeMap<u32, i64>,
+    /// Each writer's newest record the field folded, which a chunk answer names
+    /// (docs/spec/sync/reclaim.yaml, Ahead).
+    newest: BTreeMap<u32, i64>,
     /// The same by writer, whichever index the judge logged it under (docs/spec/fields/log.yaml,
     /// Born): what a status of the writer shows admitted.
     written: BTreeMap<Tie, i64>,
@@ -208,7 +208,7 @@ impl Deployment {
             born: None,
             taken: None,
             reminted: 0,
-            admitted: BTreeMap::new(),
+            newest: BTreeMap::new(),
             written: BTreeMap::new(),
             outside: 0,
             corrected: BTreeMap::new(),
@@ -498,12 +498,7 @@ impl Deployment {
             own: self.named.contains(&index).then_some(index),
             members: Vec::new(),
             status: None,
-            admitted: self.admitted.get(&index).map(|counter| {
-                Box::new(Admitted {
-                    ready: u64::try_from(*counter).unwrap_or_default(),
-                    clock: 0,
-                })
-            }),
+            folded: self.newest.get(&index).copied(),
             landing,
         }
     }
@@ -871,8 +866,8 @@ impl Deployment {
             logged = true;
             let rank = None;
             let push = *counter + SKEW;
-            let admitted = self.admitted.entry(index).or_default();
-            *admitted = (*admitted).max(push);
+            let newest = self.newest.entry(index).or_default();
+            *newest = (*newest).max(*counter);
             let written = self.written.entry(tie).or_default();
             *written = (*written).max(push);
             if moved {

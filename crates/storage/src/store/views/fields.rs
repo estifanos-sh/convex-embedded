@@ -9,7 +9,7 @@ use crate::types::{CommitResult, RetainedRevision};
 type Unlogged = (Vec<CommitResult>, Vec<RetainedRevision>);
 type RowGrant = (String, String, Vec<(String, String, i64)>);
 /// docs/spec/sync/reclaim.yaml, Ahead
-type Transitioned<T> = (T, Option<(u64, u64)>, crate::store::Passed);
+type Transitioned<T> = (T, crate::store::Passed);
 
 scoped! {
     Fields
@@ -458,15 +458,11 @@ impl Fields<'_> {
             txn.atomic(|| {
                 let mut out = None;
                 let committed = txn.held_taken(names, ts, &mut |holds| {
-                    let (value, ahead, passed) = work(holds)?;
-                    out = Some((value, ahead));
+                    let (value, passed) = work(holds)?;
+                    out = Some(value);
                     Ok(passed)
                 })?;
-                let (out, ahead) = out.ok_or_else(unran)?;
-                if let Some((counter, clock)) = ahead {
-                    txn.fields_past(txn.fields_replica()?, counter.saturating_add(1), clock)?;
-                }
-                Ok((out, committed))
+                Ok((out.ok_or_else(unran)?, committed))
             })
         })
     }

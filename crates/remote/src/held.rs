@@ -67,8 +67,8 @@ pub enum Chunks {
         members: Vec<Named>,
         /// docs/spec/sync/link.yaml, Folded
         status: Option<Status>,
-        /// docs/spec/sync/link.yaml, Folded
-        admitted: Option<Box<Admitted>>,
+        /// docs/spec/sync/reclaim.yaml, Ahead
+        folded: Option<i64>,
         landing: Delivery,
     },
 }
@@ -761,7 +761,7 @@ impl Held {
     }
 
     /// docs/spec/fields/log.yaml, Unlanded; docs/spec/sync/reclaim.yaml, Wait
-    pub fn keys(&mut self, fields: &mut Fields, name: &str, push: Option<u64>) -> Out<bool> {
+    pub fn keys(&mut self, fields: &mut Fields, name: &str, counter: i64) -> Out<bool> {
         self.hold(name);
         let held = field(fields, name)?;
         let holding = self
@@ -773,10 +773,10 @@ impl Held {
             .get(name)
             .is_some_and(|(chunks, _)| match self.heard {
                 Some((front, _)) if front != self.writer => true,
-                _ => matches!(chunks, Chunks::Started { writer, admitted: Some(admitted), .. }
+                _ => matches!(chunks, Chunks::Started { writer, folded: Some(folded), .. }
                 if *writer == self.writer
                     && self.heard.is_some_and(|(current, _)| current == *writer)
-                    && push.is_some_and(|push| push <= admitted.ready)),
+                    && counter <= *folded),
             });
         let keyed = match holding.answered {
             _ if holding.refused || decided => true,
@@ -1424,26 +1424,27 @@ impl Held {
         }
         let Chunks::Started {
             writer,
-            admitted: Some(admitted),
+            folded: Some(folded),
             ..
         } = chunks
         else {
             return Admits::Own;
         };
-        let Some((current, heard)) = self.heard else {
-            return Admits::Own;
-        };
-        if *writer != self.writer || *writer != current || admitted.ready < heard {
+        if *writer != self.writer || self.heard.is_none_or(|(current, _)| current != *writer) {
             return Admits::Own;
         }
         let answered = self.fields.get(name).map(|holding| &holding.pending);
-        let unanswered = held.recorded().any(|record| {
-            answered.is_none_or(|answered| !answered.contains_key(&Dot::own(record.counter)))
-        });
-        if unanswered {
-            Admits::Wait
-        } else {
-            Admits::Any
+        let unanswered = held
+            .recorded()
+            .filter(|record| {
+                answered.is_none_or(|answered| !answered.contains_key(&Dot::own(record.counter)))
+            })
+            .map(|record| record.counter)
+            .min();
+        match unanswered {
+            Some(oldest) if *folded >= oldest => Admits::Wait,
+            None if *folded > held.counter() => Admits::Any,
+            _ => Admits::Own,
         }
     }
 

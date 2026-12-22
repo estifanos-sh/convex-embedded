@@ -674,6 +674,15 @@ impl Field {
             }
     }
 
+    /// docs/spec/sync/reclaim.yaml, Wait
+    #[must_use]
+    pub const fn counter(&self) -> i64 {
+        match self {
+            Self::Text(chars) => chars.counter,
+            Self::Kinds(containers) => containers.counter,
+        }
+    }
+
     pub fn recorded(&self) -> Box<dyn Iterator<Item = Recorded<'_>> + '_> {
         match self {
             Self::Text(chars) => Box::new(chars.records.iter().map(|(counter, record)| Recorded {

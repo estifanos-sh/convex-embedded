@@ -192,7 +192,14 @@ fn digest(value: &[u8]) -> u128 {
 enum Want {
     Chunks(Name, Option<(u64, u64)>, [u8; sequence::WRITER]),
     Status([u8; sequence::WRITER], Name, Option<u64>),
-    Markers([u8; sequence::WRITER]),
+    Markers([u8; sequence::WRITER], Of),
+}
+
+/// docs/spec/sync/reclaim.yaml, Ahead
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Of {
+    Current,
+    Member,
 }
 
 /// docs/spec/sync/remote.yaml, Transited
@@ -364,8 +371,7 @@ enum Response {
 #[derive(Default)]
 struct Plan<'a> {
     edits: Transition,
-    chunks: Vec<(Name, &'a [u8], Writer, Option<Admitted>)>,
-    ahead: Option<Admitted>,
+    chunks: Vec<(Name, &'a [u8], Writer)>,
 }
 
 impl Watch {
@@ -532,12 +538,12 @@ impl Watch {
         answered
             .iter()
             .filter(|(want, _)| match want {
-                Want::Chunks(_, _, writer) | Want::Status(writer, _, Some(_)) => {
+                Want::Status(writer, _, Some(_)) => {
                     !self.admitted.contains_key(writer)
                         && !changes.admissions.contains_key(&Writer(*writer))
-                        && self.open.contains_key(&Want::Markers(*writer))
+                        && self.open.contains_key(&Want::Markers(*writer, Of::Member))
                 }
-                Want::Status(_, _, None) | Want::Markers(_) => false,
+                Want::Chunks(..) | Want::Status(_, _, None) | Want::Markers(..) => false,
             })
             .map(|(_, subscriber)| *subscriber)
             .collect()
@@ -551,7 +557,7 @@ impl Watch {
     ) -> BTreeMap<SubscriberId, &'a FunctionResult> {
         let mut lifted = BTreeMap::new();
         for (want, subscriber) in answered {
-            if !matches!(want, Want::Markers(_))
+            if !matches!(want, Want::Markers(..))
                 && !blocked.contains(subscriber)
                 && !lifted.contains_key(subscriber)
                 && let Some(result) = session.base.latest_results().get(subscriber)
@@ -637,7 +643,7 @@ impl Watch {
             let Some(name) = self.wired.name(field) else {
                 continue;
             };
-            let chunks = chunks(value.bytes(), held.writer, None)?;
+            let chunks = chunks(value.bytes(), held.writer)?;
             if matches!(chunks, Chunks::Started { .. }) {
                 return Err(RemoteError::protocol(
                     "a push answered a held field's started chunks",
@@ -707,16 +713,14 @@ impl Watch {
     fn admit(
         &self,
         session: &Session,
-        held: &Held,
         answered: &mut BTreeMap<Want, SubscriberId>,
         transition: &mut Transition,
         changes: &mut Changes,
-    ) -> RemoteResult<(bool, Option<Admitted>)> {
+    ) -> RemoteResult<bool> {
         let mut moved = false;
-        let mut ahead = None;
         let mut members = Vec::new();
         for (want, subscriber) in answered.iter() {
-            let Want::Markers(writer) = want else {
+            let Want::Markers(writer, of) = want else {
                 continue;
             };
             changes.lifted.insert(*subscriber);
@@ -726,16 +730,13 @@ impl Watch {
             };
             let value = value.bytes();
             let (list, admission, sealed) = listed(value)?;
-            changes
-                .admissions
-                .insert(Writer(*writer), (admission, sealed));
-            if self.admitted.get(writer) != Some(&admission)
-                || self.sealed.contains(writer) != sealed
+            if *of == Of::Member
+                && (self.admitted.get(writer) != Some(&admission)
+                    || self.sealed.contains(writer) != sealed)
             {
-                if Writer(*writer) == held.writer {
-                    moved = true;
-                    ahead = admission;
-                }
+                changes
+                    .admissions
+                    .insert(Writer(*writer), (admission, sealed));
                 members.extend(
                     self.open
                         .iter()
@@ -757,7 +758,7 @@ impl Watch {
         for (want, subscriber) in members {
             answered.entry(want).or_insert(subscriber);
         }
-        Ok((moved, ahead))
+        Ok(moved)
     }
 
     /// docs/spec/sync/remote.yaml, Transited
@@ -776,7 +777,7 @@ impl Watch {
             .keys()
             .filter_map(|want| match want {
                 Want::Chunks(name, ..) => Some(name.owned()),
-                Want::Status(..) | Want::Markers(_) => None,
+                Want::Status(..) | Want::Markers(..) => None,
             })
             .collect();
         if names.is_empty() {
@@ -806,7 +807,7 @@ impl Watch {
                 withheld.insert(*name);
                 false
             }
-            Want::Chunks(..) | Want::Status(..) | Want::Markers(_) => true,
+            Want::Chunks(..) | Want::Status(..) | Want::Markers(..) => true,
         });
         Ok(())
     }
@@ -902,8 +903,7 @@ impl Watch {
             .collect();
         changes.seen = latest;
         Self::withhold(&mut changes, session, &mut answered, ts)?;
-        let (markers_moved, ahead) =
-            self.admit(session, held, &mut answered, &mut transition, &mut changes)?;
+        let markers_moved = self.admit(session, &mut answered, &mut transition, &mut changes)?;
         let mut moved = !transition.pages.is_empty() || markers_moved;
         let blocked = self.blocked(&answered, &changes);
         let lifted = Self::answers(session, &answered, &blocked);
@@ -919,13 +919,13 @@ impl Watch {
                 continue;
             }
             let admission = match want {
-                Want::Chunks(_, _, writer) | Want::Status(writer, _, Some(_)) => {
+                Want::Status(writer, _, Some(_)) => {
                     changes.admissions.get(&Writer(*writer)).map_or_else(
                         || self.admitted.get(writer).copied().flatten(),
                         |entry| entry.0,
                     )
                 }
-                Want::Status(_, _, None) | Want::Markers(_) => None,
+                Want::Chunks(..) | Want::Status(_, _, None) | Want::Markers(..) => None,
             };
             let value = match (lifted.get(subscriber), want) {
                 (Some(FunctionResult::Value(value)), _) => value,
@@ -947,7 +947,7 @@ impl Watch {
                     moved = true;
                     let answer = zipped.get(name).ok_or_else(|| undecoded("follow"))?;
                     if self.took(*name, answer, &mut changes, &mut transition)? {
-                        reads.push((*name, *answer, Writer(*writer), admission));
+                        reads.push((*name, *answer, Writer(*writer)));
                     }
                 }
                 Want::Status(writer, name, record) => {
@@ -964,7 +964,7 @@ impl Watch {
                         .status
                         .push((Writer(*writer), name.owned(), status, answer));
                 }
-                Want::Markers(_) => {}
+                Want::Markers(..) => {}
             }
         }
         moved |= self.unheld(session, &mut transition, &mut changes);
@@ -977,7 +977,6 @@ impl Watch {
             Some(Plan {
                 edits: transition,
                 chunks: reads,
-                ahead,
             }),
         ))
     }
@@ -1090,47 +1089,21 @@ impl Watch {
         session.store.step(Partition, |store| {
             let ((settled, delta), written) = store.fields().transition(&touched, ts, |holds| {
                 let mut transition = plan.edits.clone();
-                for (name, bytes, writer, admission) in &plan.chunks {
+                for (name, bytes, writer) in &plan.chunks {
                     transition
                         .chunks
-                        .push((name.owned(), chunks(bytes, *writer, *admission)?));
+                        .push((name.owned(), chunks(bytes, *writer)?));
                 }
-                let ahead =
-                    Self::ahead(heard, &transition, plan.ahead.map(|own| (held.writer, own)));
                 let (settled, delta) =
                     held.transition(&mut holds.fields, transition, &paged.values, heard)?;
                 let passed = storage::Passed {
                     rejected: rejected(&settled, None),
                     unborn: Held::unborn(&delta, &holds.fields),
                 };
-                Ok(((settled, delta), ahead, passed))
+                Ok(((settled, delta), passed))
             })?;
             Ok(((settled, written), delta))
         })
-    }
-
-    /// docs/spec/sync/reclaim.yaml, Ahead
-    fn ahead(
-        heard: Option<(Writer, u64)>,
-        transition: &Transition,
-        moved: Option<(Writer, Admitted)>,
-    ) -> Option<(u64, u64)> {
-        let (current, heard) = heard?;
-        transition
-            .chunks
-            .iter()
-            .filter_map(|(_, chunks)| match chunks {
-                Chunks::Started {
-                    writer,
-                    admitted: Some(admitted),
-                    ..
-                } => Some((*writer, **admitted)),
-                _ => None,
-            })
-            .chain(moved)
-            .filter(|(writer, admitted)| *writer == current && admitted.ready >= heard)
-            .map(|(_, admitted)| (admitted.ready, admitted.clock))
-            .reduce(|(ready, clock), (other, minted)| (ready.max(other), clock.max(minted)))
     }
 
     /// docs/spec/sync/remote.yaml, Transited
@@ -1152,7 +1125,7 @@ impl Watch {
             names.extend(self.asked.keys());
             writers.extend(self.reading.keys().copied());
             writers.extend(self.open.keys().filter_map(|want| match want {
-                Want::Markers(writer) => Some(Writer(*writer)),
+                Want::Markers(writer, _) => Some(Writer(*writer)),
                 _ => None,
             }));
             for name in held.names() {
@@ -1285,7 +1258,7 @@ impl Watch {
                         continue;
                     }
                     Want::Status(writer, _, record) => self.status_args(name, writer, *record),
-                    Want::Markers(_) => None,
+                    Want::Markers(..) => None,
                 };
                 match args {
                     Some(args) => {
@@ -1303,14 +1276,31 @@ impl Watch {
             }
         }
         for writer in writers {
-            let want = Want::Markers(writer.0);
+            // docs/spec/sync/reclaim.yaml, Ahead
+            let of = if writer == held.writer {
+                Of::Current
+            } else {
+                Of::Member
+            };
+            let other = match of {
+                Of::Current => Of::Member,
+                Of::Member => Of::Current,
+            };
+            if self.open.contains_key(&Want::Markers(writer.0, other)) {
+                self.close(session, &Want::Markers(writer.0, other));
+            }
+            let want = Want::Markers(writer.0, of);
             let wanted =
                 self.reading.contains_key(&writer) || (writer == held.writer && held.occupied());
             match (wanted, self.open.contains_key(&want)) {
                 (true, false) => {
-                    let args = Object::default()
-                        .text("kind", "markers")
-                        .text("writer", &Hex::encode(&writer.0));
+                    let args = Object::default().text("kind", "markers").text(
+                        match of {
+                            Of::Current => "current",
+                            Of::Member => "member",
+                        },
+                        &Hex::encode(&writer.0),
+                    );
                     self.subscribe(session, want, args, None)?;
                 }
                 (false, true) => self.close(session, &want),
@@ -1379,7 +1369,7 @@ impl Watch {
     }
 
     fn close(&mut self, session: &mut Session, want: &Want) {
-        if let Want::Markers(writer) = want {
+        if let Want::Markers(writer, _) = want {
             self.admitted.remove(writer);
             self.listed.remove(writer);
             self.sealed.remove(writer);
@@ -1398,7 +1388,7 @@ impl Watch {
                 }
                 let leaving = match want {
                     Want::Chunks(name, ..) => self.rows.get(name),
-                    Want::Status(..) | Want::Markers(_) => None,
+                    Want::Status(..) | Want::Markers(..) => None,
                 };
                 let rows = self.asks.get(&query).into_iter().flatten();
                 let siblings = rows.filter(|row| Some(*row) != leaving).cloned();
@@ -1820,7 +1810,7 @@ fn page(value: &[u8]) -> RemoteResult<Page> {
     Ok(Page { row, digest })
 }
 
-fn chunks(value: &[u8], writer: Writer, admitted: Option<Admitted>) -> RemoteResult<Chunks> {
+fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
     let wire = Spans::exact(
         value,
         "chunks answer",
@@ -1838,6 +1828,7 @@ fn chunks(value: &[u8], writer: Writer, admitted: Option<Admitted>) -> RemoteRes
             "retired",
             "members",
             "own",
+            "folded",
             "status",
             "raw",
             "folds",
@@ -1896,7 +1887,10 @@ fn chunks(value: &[u8], writer: Writer, admitted: Option<Admitted>) -> RemoteRes
         own,
         members: members(&wire)?,
         status: counted(wire.required("status")?)?,
-        admitted: admitted.map(Box::new),
+        folded: wire
+            .present("folded")
+            .map(|_| wire.integer("folded"))
+            .transpose()?,
         landing,
     })
 }

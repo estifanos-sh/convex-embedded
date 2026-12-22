@@ -505,6 +505,8 @@ export const startedValidator = () =>
     /** docs/spec/fields/merge.yaml, Floor */
     retired: v.optional(v.number()),
     own: v.optional(v.number()),
+    /** docs/spec/sync/reclaim.yaml, Ahead */
+    folded: v.optional(v.number()),
     members: v.optional(
       v.array(
         v.object({

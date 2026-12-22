@@ -1,5 +1,6 @@
 //! `bench-store twin growth [kind] [axis]` and `twin tails [kind] [rounds]`: the growth sweep's and
-//! the tail gate's device side (`twin/growth.rs`). A history (`twin/history.rs`) the sweep builds
+//! the tail gate's device side (`twin/growth.rs`); `twin copies`, two copies of one store
+//! (`copies`). A history (`twin/history.rs`) the sweep builds
 //! runs against the device's real held state: each device a held field of `crates/storage`
 //! (`storage::held::Field`: seeded from the row, written whole, keyed, landed, re-keyed) stored in
 //! its own store under `$TMPDIR/device-harness/twin/` after every step, and the replication
@@ -31,7 +32,7 @@ use storage::{EmbeddedStore, FieldAt, StoreSchema};
 use value::Value;
 
 use deployment::{Called, Deployment, Judge, Ran as Wrote, held};
-use history::{Handler, History, Step};
+use history::{Handler, History, Step, Writers};
 use model::Model;
 use values::{By, Intent, Tokens, hosted, observe, shown};
 
@@ -354,7 +355,12 @@ impl Device {
         }
     }
 
-    fn new(kind: &sequence::Kind, row: &Value, index: u32, dir: &std::path::Path) -> Out<Self> {
+    fn new(
+        kind: &sequence::Kind,
+        row: &Value,
+        (d, index): (usize, u32),
+        dir: &std::path::Path,
+    ) -> Out<Self> {
         let writer = Writer::replica(&format!("twin device {index}"));
         let mut field = Field::seed(kind, Some(row)).map_err(held)?;
         field.write_as(writer).map_err(held)?;
@@ -364,7 +370,7 @@ impl Device {
         fields.insert(NAME.to_owned(), field);
         std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
         let db = dir
-            .join(format!("device{index}.db"))
+            .join(format!("device{d}.db"))
             .to_string_lossy()
             .into_owned();
         let store = opened(&db, index, 0)?;
@@ -980,8 +986,13 @@ impl<'a> System<'a> {
         let first = sequence::chunk::fold::reserve(&self.kind, &seed);
         let past = if self.history.born { 4 } else { 1 };
         for d in 0..self.history.devices {
-            let index = first.saturating_add(u32::try_from(d + past).unwrap_or(u32::MAX));
-            let mut device = Device::new(&self.kind, &row, index, &self.dir)?;
+            let nth = if self.history.writers == Writers::Copied {
+                0
+            } else {
+                d
+            };
+            let index = first.saturating_add(u32::try_from(nth + past).unwrap_or(u32::MAX));
+            let mut device = Device::new(&self.kind, &row, (d, index), &self.dir)?;
             device.at = self.deployment.version;
             self.deployment.name(index, device.writer.tie());
             device.fence()?;
@@ -1342,19 +1353,12 @@ impl<'a> System<'a> {
     /// Whether the device holds unsent records keyed to go, landing its chunk answer first where
     /// its keys wait on one, or, with none, retired writers to name sealed.
     fn ready(&mut self, d: usize) -> Result<bool, Failure> {
-        if self.device(d)?.queue.is_empty() {
+        let Some(first) = self.device(d)?.queue.first().copied() else {
             let sealing = self.sealing(d);
             return Ok(!self.guard(sealing)?.is_empty());
-        }
+        };
         let device = self.device(d)?;
-        let keyed = device.held.keys(
-            &mut device.fields,
-            NAME,
-            device
-                .queue
-                .first()
-                .and_then(|counter| u64::try_from(*counter + SKEW).ok()),
-        );
+        let keyed = device.held.keys(&mut device.fields, NAME, first);
         if !self.guard(keyed.map_err(|error| error.to_string()))? {
             self.say(format!(
                 "d{} waits on its chunk answer: lands it first",
@@ -1363,18 +1367,11 @@ impl<'a> System<'a> {
             let landed = self.land(d);
             self.guard(landed)?;
             let device = self.device(d)?;
-            if device.queue.is_empty() {
+            let Some(first) = device.queue.first().copied() else {
                 self.hold(d, "view after its landing")?;
                 return Ok(false);
-            }
-            let keyed = device.held.keys(
-                &mut device.fields,
-                NAME,
-                device
-                    .queue
-                    .first()
-                    .and_then(|counter| u64::try_from(*counter + SKEW).ok()),
-            );
+            };
+            let keyed = device.held.keys(&mut device.fields, NAME, first);
             if !self.guard(keyed.map_err(|error| error.to_string()))? {
                 self.say(format!("d{} still waits", d + 1));
                 self.hold(d, "view while it waits")?;
@@ -1655,8 +1652,8 @@ impl<'a> System<'a> {
             self.deployment.chunks(call.writer, whom.0, since)?
         };
         let mut chunks = chunks;
-        if let Chunks::Started { admitted, .. } = &mut chunks {
-            *admitted = None;
+        if let Chunks::Started { folded, .. } = &mut chunks {
+            *folded = None;
         }
         let status = self.statuses(d);
         if let Chunks::Started { members, .. } = &mut chunks {
@@ -2155,7 +2152,66 @@ fn judged(
     Ok((said, fates))
 }
 
-/// `bench-store twin growth|tails`: the device side of `--race oracle`'s growth sweep.
+/// `bench-store twin copies`: two copies of one store closed clean, so one writer
+/// (docs/spec/sync/reclaim.yaml, Copies), in a field of each kind. Each writes its record 1 apart,
+/// with its own seed; the first pushes and the deployment folds it, then the second syncs while its
+/// own record 1 stands unsent. The chunk answer names that folded push (Ahead), so it waits on the
+/// second's record until its push is answered `taken` and the store rotates, and both writes stand
+/// once all settle (Wait, Taken). Landed at once as the second's own, the copy's record takes the
+/// ids of its record 1, and a list loses its item; waiting on every unanswered record, keys
+/// included, each device's first push waits on an answer that waits on it.
+fn copies(model: &mut Model) -> bool {
+    let write = |d: usize, at: f64| Step::Write {
+        d,
+        pick: 0.1,
+        at,
+        run: 0.1,
+    };
+    let mut held = true;
+    for kind in growth::KINDS {
+        let history = History {
+            kind,
+            size: 20,
+            devices: 2,
+            steps: vec![
+                write(0, 0.1),
+                write(1, 0.9),
+                Step::Push { d: 0, stale: 0 },
+                Step::Settle,
+                Step::Sync { d: 1 },
+                Step::Push { d: 1, stale: 0 },
+                Step::Settle,
+            ],
+            unstarted: false,
+            named: false,
+            keys: values::KEYS.len(),
+            born: false,
+            writers: Writers::Copied,
+        };
+        let mut system = System::new(&history, kind.schema(), model, true);
+        let Some(failure) = system.run().failure else {
+            println!(
+                "copies: {}: two copies of one store each wrote record 1, and both stand",
+                kind.name()
+            );
+            continue;
+        };
+        held = false;
+        println!(
+            "copies: RED {}: {} at step {}: {}",
+            kind.name(),
+            failure.check,
+            failure.step,
+            failure.message
+        );
+        for line in system.log.iter().flatten() {
+            println!("{line}");
+        }
+    }
+    held
+}
+
+/// `bench-store twin growth|tails|copies`: the device side of `--race oracle`'s growth sweep.
 pub fn run(args: &[String]) -> ExitCode {
     bench_trace::phased();
     if args.first().map(String::as_str) == Some("vectors") {
@@ -2180,6 +2236,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let kind = args.get(1).map(String::as_str);
     let ran = match args.first().map(String::as_str) {
         Some("growth") => growth::sweep(&mut model, kind, args.get(2).map(String::as_str)),
+        Some("copies") => copies(&mut model),
         Some("tails") => growth::tails(
             &mut model,
             kind,
@@ -2187,7 +2244,7 @@ pub fn run(args: &[String]) -> ExitCode {
         ),
         _ => {
             eprintln!(
-                "usage: bench-store twin growth [kind] [axis] | tails [kind] [rounds] | vectors [from] [count]"
+                "usage: bench-store twin growth [kind] [axis] | tails [kind] [rounds] | copies | vectors [from] [count]"
             );
             return ExitCode::FAILURE;
         }

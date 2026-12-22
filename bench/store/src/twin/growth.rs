@@ -24,7 +24,7 @@ use storage::EmbeddedStore;
 mod controls;
 mod rows;
 
-use super::history::{History, Random, Step};
+use super::history::{History, Random, Step, Writers};
 use super::values::KEYS;
 use super::{Kind, Model, System};
 
@@ -77,7 +77,7 @@ const fn held(kind: Kind) -> usize {
         _ => 400,
     }
 }
-const KINDS: [Kind; 7] = [
+pub(super) const KINDS: [Kind; 7] = [
     Kind::Text,
     Kind::List,
     Kind::Tree,
@@ -533,6 +533,7 @@ fn history(
         unstarted: false,
         named: false,
         born: false,
+        writers: Writers::Each,
         keys: if matches!(kind, Kind::Map) {
             items
         } else {

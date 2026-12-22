@@ -740,7 +740,9 @@ export const status = query({
 /** {@link Ahead}, {@link Wait}, {@link Released} */
 export const markers = query({
   get args() {
-    return { writer: v.string() };
+    return {
+      writer: v.union(v.object({ current: v.string() }), v.object({ member: v.string() })),
+    };
   },
   get returns() {
     return v.object({
@@ -758,11 +760,14 @@ export const markers = query({
   },
   handler: async (ctx, args) => {
     const answers = new Answers(new ConvexReads(ctx));
-    const markers = (await answers.markers(args.writer)).map((marker) => ({
+    const writer = "current" in args.writer ? args.writer.current : args.writer.member;
+    const markers = (await answers.markers(writer)).map((marker) => ({
       _id: marker._id,
       field: marker.field,
       flipped: marker.flipped,
     }));
-    return { markers, ...(await answers.standing(args.writer)) };
+    // docs/spec/sync/reclaim.yaml, Ahead
+    if ("current" in args.writer) return { markers };
+    return { markers, ...(await answers.standing(writer)) };
   },
 });

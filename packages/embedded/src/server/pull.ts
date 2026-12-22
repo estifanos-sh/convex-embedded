@@ -146,10 +146,9 @@ const pullRequestValidator = () =>
       field: v.string(),
       record: v.optional(v.number()),
     }),
-    v.object({
-      kind: v.literal("markers"),
-      writer: v.string(),
-    }),
+    /** {@link Ahead} */
+    v.object({ kind: v.literal("markers"), current: v.string() }),
+    v.object({ kind: v.literal("markers"), member: v.string() }),
     /** {@link Members} */
     v.object({ kind: v.literal("directory") }),
     /** {@link Homes} */
@@ -401,7 +400,7 @@ export class Pull {
       });
     }
     const { markers, ...admitted } = await ctx.runQuery(component.chunks.markers, {
-      writer: args.writer,
+      writer: "current" in args ? { current: args.current } : { member: args.member },
     });
     return {
       markers: markers.map(({ _id, field, flipped }) => ({ id: _id, field, flipped })),

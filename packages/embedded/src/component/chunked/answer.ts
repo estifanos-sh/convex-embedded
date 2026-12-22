@@ -33,6 +33,8 @@ interface Named {
   readonly seeded?: Version;
   readonly row: { readonly version?: Version; readonly digest: string };
   readonly own?: number;
+  /** {@link Ahead} */
+  readonly folded?: number;
   /** {@link Indexed} */
   readonly members?: readonly Member[];
   readonly status?: Status | null;
@@ -219,7 +221,9 @@ export class Answers {
     members: readonly Asked[],
     roomed: readonly string[],
   ): Promise<Named> {
-    const own = writer === undefined ? undefined : (await this.reads.name(field, writer))?.index;
+    const name = writer === undefined ? undefined : await this.reads.name(field, writer);
+    const own = name?.index;
+    const newest = name?.folded;
     const folded = new Map<string, number | undefined>();
     for (const member of roomed) {
       const name = await this.reads.name(field, member);
@@ -245,6 +249,7 @@ export class Answers {
       seed: control.seed,
       ...(control.seeded === undefined ? {} : { seeded: control.seeded }),
       ...(own === undefined ? {} : { own }),
+      ...(newest === undefined ? {} : { folded: newest }),
       ...(named.length === 0 ? {} : { members: named }),
       ...(status === undefined ? {} : { status }),
       row: { ...(entry === undefined ? {} : { version: entry }), digest },

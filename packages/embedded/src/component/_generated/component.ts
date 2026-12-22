@@ -154,6 +154,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
                   control: { counter: number; nonce: string };
                   directory?: ArrayBuffer;
+                  folded?: number;
                   kind: "started";
                   maps: Array<ArrayBuffer>;
                   members?: Array<{
@@ -192,6 +193,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 }
               | {
                   control: { counter: number; nonce: string };
+                  folded?: number;
                   folds: Array<{
                     counter: number;
                     next: number;
@@ -354,7 +356,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       markers: FunctionReference<
         "query",
         "internal",
-        { writer: string },
+        { writer: { current: string } | { member: string } },
         {
           clock?: number;
           markers: Array<{
@@ -1250,6 +1252,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                       chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
                       control: { counter: number; nonce: string };
                       directory?: ArrayBuffer;
+                      folded?: number;
                       kind: "started";
                       maps: Array<ArrayBuffer>;
                       members?: Array<{

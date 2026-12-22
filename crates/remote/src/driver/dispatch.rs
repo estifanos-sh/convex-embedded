@@ -173,7 +173,7 @@ impl Mints {
                     return Ok(true);
                 }
                 Ok(held
-                    .keys(&mut holds.fields, &entry.held, Some(envelope.counter))
+                    .keys(&mut holds.fields, &entry.held, entry.counter)
                     .map_err(storage::StorageError::from)?
                     && held
                         .named(&mut holds.fields, &entry.held, entry.counter)
