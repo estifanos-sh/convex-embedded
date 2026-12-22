@@ -14,17 +14,15 @@ export class Reference {
   ) {}
 
   static decode(this: void, input: Reader): Reference {
-    const word = (): number => {
-      const bytes = input.take(4);
-      return (bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0;
-    };
-    const author = { account: word(), device: word() };
-    const turn = word();
-    const digest = input.take(32).slice();
-    const era = { successions: word(), removals: word() };
-    const low = word();
-    const depth = (BigInt(word()) << 32n) | BigInt(low);
-    return new Reference(author, turn, digest, era, depth);
+    const bytes = input.take(60);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, 60);
+    return new Reference(
+      { account: view.getUint32(0, true), device: view.getUint32(4, true) },
+      view.getUint32(8, true),
+      bytes.slice(12, 44),
+      { successions: view.getUint32(44, true), removals: view.getUint32(48, true) },
+      view.getBigUint64(52, true),
+    );
   }
 
   rank(op: number): Rank {
