@@ -45,6 +45,7 @@ import { Mutation } from "../../src/server/mutation";
 import { Readings } from "../../src/server/readings";
 import { Views } from "../../src/server/views";
 import { Lent } from "../../src/server/lent";
+import { Clones } from "../../src/server/clones";
 import { Watched } from "../../src/server/watched";
 import { UnitRow } from "../../src/component/unitrow";
 import { Reference } from "../../src/sequence/room/reference";
@@ -946,7 +947,7 @@ export class Growth {
     _found: (red: Red) => void,
     print: (line: string) => void,
   ): Promise<{ pairs: number; failed: number }> {
-    const isolated = Growth.#isolated();
+    const isolated = [...Growth.#isolated(), ...Growth.#differential()];
     for (const line of isolated)
       print(`growth: RED deployment absorbed: ${line}; replay: sweep absorbed`);
     const { failure, counted } = await new Replay(SEED).absorbed([3000, 4000]);
@@ -965,6 +966,160 @@ export class Growth {
       );
     }
     return { pairs: 0, failed };
+  }
+
+  /** docs/spec/mutations/replay.yaml, Owned; docs/spec/sync/pages.yaml, Unreturned: every sequence
+   * of up to three operations on a lent query row answers as on the plain object, a field is noted
+   * once its held value reaches code (a get, or a descriptor read once it is data), and it stays
+   * handed until a value is written over it or it is deleted. */
+  static #differential(this: void): string[] {
+    const shown = (value: unknown): string => String(JSON.stringify(value));
+    const described = (row: object): string => {
+      const own = Reflect.getOwnPropertyDescriptor(row, "body");
+      if (own === undefined) return "absent";
+      const writable = "value" in own ? own.writable === true : own.set !== undefined;
+      return `${String(own.enumerable)}/${String(own.configurable)}/${String(writable)}`;
+    };
+    const cloned = (row: object): string => {
+      const clones = new Clones();
+      clones.open();
+      try {
+        return shown(structuredClone(row));
+      } finally {
+        clones.close();
+      }
+    };
+    type Op =
+      | "get"
+      | "set"
+      | "same"
+      | "define"
+      | "defineSame"
+      | "getter"
+      | "setter"
+      | "accessor"
+      | "hide"
+      | "writable"
+      | "readonly";
+    type Rest = "delete" | "seal" | "freeze" | "prevent" | "inspect" | "keys" | "entries";
+    type Named = Op | Rest | "json" | "clone" | "state";
+    const ops: [Named, (row: GenericDocument) => string][] = [
+      ["get", (row) => shown(row["body"])],
+      ["set", (row) => String(Reflect.set(row, "body", "new"))],
+      ["same", (row) => String(Reflect.set(row, "body", "old"))],
+      ["define", (row) => String(Reflect.defineProperty(row, "body", { value: "new" }))],
+      ["defineSame", (row) => String(Reflect.defineProperty(row, "body", { value: "old" }))],
+      ["getter", (row) => String(Reflect.defineProperty(row, "body", { get: () => "mine" }))],
+      ["setter", (row) => String(Reflect.defineProperty(row, "body", { set: () => undefined }))],
+      [
+        "accessor",
+        (row) =>
+          String(Reflect.defineProperty(row, "body", { get: () => "both", set: () => undefined })),
+      ],
+      ["hide", (row) => String(Reflect.defineProperty(row, "body", { enumerable: false }))],
+      ["writable", (row) => String(Reflect.defineProperty(row, "body", { writable: true }))],
+      ["readonly", (row) => String(Reflect.defineProperty(row, "body", { writable: false }))],
+      ["delete", (row) => String(Reflect.deleteProperty(row, "body"))],
+      ["seal", (row) => String(Object.isSealed(Object.seal(row)))],
+      ["freeze", (row) => String(Object.isFrozen(Object.freeze(row)))],
+      ["prevent", (row) => String(Reflect.preventExtensions(row))],
+      ["inspect", (row) => described(row)],
+      ["keys", (row) => Object.keys(row).join(",")],
+      ["entries", (row) => shown(Object.entries(row))],
+      ["json", (row) => JSON.stringify(row)],
+      ["clone", (row) => cloned(row)],
+      [
+        "state",
+        (row) =>
+          `${String(Object.isExtensible(row))}/${String(Object.isSealed(row))}/${String(Object.isFrozen(row))}`,
+      ],
+    ];
+    const writes = new Set<Named>([
+      "set",
+      "same",
+      "define",
+      "defineSame",
+      "getter",
+      "setter",
+      "accessor",
+      "delete",
+    ]);
+    const reads = new Set<Named>(["get", "entries", "json", "clone"]);
+    const inspects = new Set<Named>(["inspect", "keys", "entries", "json"]);
+    const fixes = new Set<Named>(["writable", "readonly", "seal", "freeze"]);
+    const failures: string[] = [];
+    let failed = 0;
+    const run = (sequence: [Named, (row: GenericDocument) => string][]): void => {
+      const plain: GenericDocument = { _id: "notes:1", body: "old" };
+      const noted: string[] = [];
+      const stored = { _id: "notes:1", body: "old" };
+      const lent = new Lent(undefined, "notes", stored, new Map(), stored, {
+        tops: new Set(["body"]),
+        note: (field) => noted.push(field),
+      });
+      let handed = true;
+      let data = false;
+      let reached = false;
+      const said: string[] = [];
+      for (const [name, act] of sequence) {
+        const present = Object.hasOwn(plain, "body");
+        const enumerable = Object.getOwnPropertyDescriptor(plain, "body")?.enumerable === true;
+        const settled = data || !Object.isExtensible(plain);
+        const fixed = Object.getOwnPropertyDescriptor(plain, "_id")?.configurable === false;
+        const exposed =
+          present &&
+          ((reads.has(name) && (name === "get" || enumerable)) ||
+            (inspects.has(name) && settled) ||
+            name === "freeze" ||
+            name === "seal" ||
+            (name === "state" && !Object.isExtensible(plain) && fixed));
+        if (handed && exposed) reached = true;
+        let mine: string;
+        let theirs: string;
+        try {
+          theirs = act(plain);
+        } catch (error) {
+          theirs = `threw ${error instanceof Error ? error.name : "?"}`;
+        }
+        try {
+          mine = act(lent.row);
+        } catch (error) {
+          mine = `threw ${error instanceof Error ? error.name : "?"}`;
+        }
+        if (mine !== theirs) said.push(`${name} answered ${mine}, not ${theirs}`);
+        if (writes.has(name) && theirs === "true") handed = false;
+        const got = name === "get" || (reads.has(name) && enumerable);
+        if (got || writes.has(name) || fixes.has(name) || exposed) data = true;
+      }
+      const expected = reached ? ["body"] : [];
+      if (noted.join() !== expected.join())
+        said.push(`noted [${noted.join()}], not [${expected.join()}]`);
+      if (lent.handed("body") !== handed)
+        said.push(`handed ${String(!handed)}, not ${String(handed)}`);
+      if (described(lent.row) !== described(plain))
+        said.push(`ends ${described(lent.row)}, not ${described(plain)}`);
+      const mine = shown(Reflect.get(lent.row, "body"));
+      const theirs = shown(Reflect.get(plain, "body"));
+      if (mine !== theirs) said.push(`ends holding ${mine}, not ${theirs}`);
+      if (said.length === 0) return;
+      failed += 1;
+      if (failures.length < 12)
+        failures.push(
+          `a lent row after ${sequence.map(([name]) => name).join(", ")}: ${said.join("; ")}`,
+        );
+    };
+    for (const first of ops) {
+      run([first]);
+      for (const second of ops) {
+        run([first, second]);
+        for (const third of ops) run([first, second, third]);
+      }
+    }
+    if (failed > failures.length)
+      failures.push(
+        `${failed - failures.length} more lent-row sequences differ from a plain object`,
+      );
+    return failures;
   }
 
   /** docs/spec/mutations/replay.yaml, Owned: what a handler does to a lent row, through every way
@@ -1119,7 +1274,7 @@ export class Growth {
     const handing: [string, (row: GenericDocument) => void, boolean][] = [
       ["an assigned", (row) => Reflect.set(row, "body", "new"), false],
       ["a sealed", (row) => Object.seal(row), true],
-      ["a re-set", (row) => Object.defineProperty(row, "body", { set: () => undefined }), true],
+      ["a re-set", (row) => Object.defineProperty(row, "body", { set: () => undefined }), false],
       [
         "a redefined",
         (row) => {
@@ -1128,7 +1283,7 @@ export class Growth {
         },
         true,
       ],
-      ["a made-writable", (row) => Object.defineProperty(row, "body", { writable: true }), false],
+      ["a made-writable", (row) => Object.defineProperty(row, "body", { writable: true }), true],
     ];
     for (const [name, act, handed] of handing) {
       const stored = { _id: "notes:1", body: "old" };
@@ -1139,6 +1294,183 @@ export class Growth {
       act(lent.row);
       if (lent.handed("body") !== handed)
         failures.push(`${name} query row's field ${handed ? "is no longer" : "is still"} handed`);
+    }
+    for (const read of [false, true]) {
+      const stored = { _id: "notes:1", body: "old" };
+      const lent = new Lent(undefined, "notes", stored, new Map(), stored, {
+        tops: new Set(["body"]),
+        note: () => undefined,
+      });
+      const name = `a sealed query row${read ? " read first" : ""}`;
+      if (read) Reflect.get(lent.row, "body");
+      Object.seal(lent.row);
+      try {
+        lent.row["body"] = "new";
+      } catch (error) {
+        failures.push(
+          `${name} refused an assignment: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        continue;
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(lent.row, "body");
+      if (descriptor?.value !== "new" || descriptor.writable !== true)
+        failures.push(
+          `${name} holds ${JSON.stringify(descriptor)} after an assignment, not a writable "new"`,
+        );
+      if (lent.handed("body")) failures.push(`${name}'s assigned field is still handed`);
+    }
+    {
+      const stored = { _id: "notes:1", body: "old" };
+      const lent = new Lent(undefined, "notes", stored, new Map(), stored, {
+        tops: new Set(["body"]),
+        note: () => undefined,
+      });
+      Reflect.get(lent.row, "body");
+      const descriptor = Object.getOwnPropertyDescriptor(lent.row, "body");
+      if (descriptor?.value !== "old" || descriptor.writable !== true)
+        failures.push(`a read query row field holds ${JSON.stringify(descriptor)}, not its data`);
+      if (!lent.handed("body")) failures.push("a read query row field is no longer handed");
+    }
+    const noting = (): { lent: Lent; noted: string[] } => {
+      const noted: string[] = [];
+      const stored = { _id: "notes:1", body: "old" };
+      const lent = new Lent(undefined, "notes", stored, new Map(), stored, {
+        tops: new Set(["body"]),
+        note: (field) => noted.push(field),
+      });
+      return { lent, noted };
+    };
+    const lending: [string, (lent: Lent, noted: string[]) => string | undefined][] = [
+      [
+        "a sealed query row's blind assignment",
+        (lent, noted) => {
+          Object.seal(lent.row);
+          lent.row["body"] = "new";
+          return noted.length > 0 ? `noted ${noted.join(", ")}` : undefined;
+        },
+      ],
+      [
+        "a deleted query row field",
+        (lent) => {
+          Reflect.deleteProperty(lent.row, "body");
+          return lent.handed("body") ? "is still handed" : undefined;
+        },
+      ],
+      [
+        "a hidden query row field",
+        (lent) => {
+          const held = Object.getOwnPropertyDescriptor(lent.row, "body");
+          if (held !== undefined)
+            Object.defineProperty(lent.row, "body", { ...held, enumerable: false });
+          Reflect.get(lent.row, "body");
+          return Object.getOwnPropertyDescriptor(lent.row, "body")?.enumerable === false
+            ? undefined
+            : "turned enumerable when read";
+        },
+      ],
+      [
+        "a saved getter called after an assignment",
+        (lent) => {
+          const get = Object.getOwnPropertyDescriptor(lent.row, "body")?.get;
+          lent.row["body"] = "new";
+          get?.call(lent.row);
+          return lent.row["body"] === "new"
+            ? undefined
+            : `left ${JSON.stringify(lent.row["body"])}, not "new"`;
+        },
+      ],
+      [
+        "a sealed query row's structured clone",
+        (lent, noted) => {
+          Object.seal(lent.row);
+          const clones = new Clones();
+          clones.open();
+          try {
+            structuredClone(lent.row);
+          } finally {
+            clones.close();
+          }
+          return noted.length === 1 ? undefined : `noted ${JSON.stringify(noted)}, not body once`;
+        },
+      ],
+      [
+        "a query row's structured clone",
+        (lent, noted) => {
+          const clones = new Clones();
+          clones.open();
+          try {
+            structuredClone(lent.row);
+          } finally {
+            clones.close();
+          }
+          return noted.length === 1 ? undefined : `noted ${JSON.stringify(noted)}, not body once`;
+        },
+      ],
+      [
+        "a frozen unread query row",
+        (lent) => {
+          Object.freeze(lent.row);
+          if (!Object.isFrozen(lent.row)) return "is not frozen";
+          return Reflect.set(lent.row, "body", "new") ? "took an assignment" : undefined;
+        },
+      ],
+      [
+        "a sealed query row assigned its own value",
+        (lent, noted) => {
+          Object.seal(lent.row);
+          lent.row["body"] = "old";
+          JSON.stringify(lent.row);
+          if (lent.handed("body")) return "is still handed";
+          return noted.length > 0 ? `noted ${noted.join(", ")}` : undefined;
+        },
+      ],
+      [
+        "an unextensible query row's blind assignment",
+        (lent, noted) => {
+          Object.preventExtensions(lent.row);
+          lent.row["body"] = "new";
+          return noted.length > 0 ? `noted ${noted.join(", ")}` : undefined;
+        },
+      ],
+      [
+        "an unextensible query row's replaced getter",
+        (lent) => {
+          let calls = 0;
+          Object.defineProperty(lent.row, "body", {
+            get: () => {
+              calls += 1;
+              return "mine";
+            },
+            enumerable: true,
+            configurable: true,
+          });
+          Object.preventExtensions(lent.row);
+          Object.getOwnPropertyDescriptor(lent.row, "body");
+          return calls === 0 ? undefined : `ran ${calls} times when inspected`;
+        },
+      ],
+      [
+        "a hidden query row field assigned",
+        (lent) => {
+          const held = Object.getOwnPropertyDescriptor(lent.row, "body");
+          if (held !== undefined)
+            Object.defineProperty(lent.row, "body", { ...held, enumerable: false });
+          lent.row["body"] = "new";
+          const after = Object.getOwnPropertyDescriptor(lent.row, "body");
+          return after?.value === "new" && after.enumerable === false
+            ? undefined
+            : `holds ${JSON.stringify(after)}, not a hidden "new"`;
+        },
+      ],
+    ];
+    for (const [name, act] of lending) {
+      const { lent, noted } = noting();
+      try {
+        const said = act(lent, noted);
+        if (said !== undefined) failures.push(`${name} ${said}`);
+      } catch (error) {
+        failures.push(`${name} threw ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
     const blind = new Watched();
     const written = blind.row(
