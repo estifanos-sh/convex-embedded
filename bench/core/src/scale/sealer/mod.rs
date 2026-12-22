@@ -24,6 +24,7 @@ mod needed;
 mod ops;
 mod owing;
 mod queued;
+mod unborne;
 mod unrootable;
 mod withheld;
 mod woken;
@@ -946,6 +947,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     let floored = withheld::run(&mut lines)?;
     let turned = owing::run(&mut lines)?;
     let waking = woken::run(&mut lines)?;
+    let borne = unborne::run(&mut lines)?;
     if needed::run(&mut lines)?
         && attacked
         && unrooted
@@ -955,6 +957,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         && floored
         && turned
         && waking
+        && borne
     {
         Ok(lines)
     } else {
