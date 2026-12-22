@@ -30,7 +30,16 @@ import { type History, Random, type Step } from "./history";
 import type { Kind } from "./model";
 import type { Kind as Shape } from "../../src/sequence/schema";
 import { type Metered, System } from "./system";
-import type { Versions } from "./store";
+import { Versions } from "./store";
+import { Capture } from "../../src/server/capture";
+import { Run } from "../../src/server/run";
+import { Installation } from "../../src/server/installation";
+import { Computed } from "../../src/server/computed";
+import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
+import { e } from "../../src/values";
+import { v } from "convex/values";
+import { componentsGeneric } from "convex/server";
+import type { EmbeddedComponent } from "../../src/server/define";
 import { Mutation } from "../../src/server/mutation";
 import { Views } from "../../src/server/views";
 import { UnitRow } from "../../src/component/unitrow";
@@ -557,6 +566,63 @@ export class Growth {
         seed: 0,
       });
     return judged;
+  }
+
+  /** {@link Replay}: a push's reserve of the row it writes after its handler, over one row
+   * holding {@link CARRIED} and `10s` held fields, each named once as a replay names its held
+   * entries (`server/replays.ts`, `run.owe`). `sized`: the bytes of the rows its reserve rebuilt,
+   * per field; the row is rebuilt once, never once a field. */
+  static async owed(this: void, found: (red: Red) => void): Promise<Judged> {
+    const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
+    const base: unknown = Reflect.get(Capture.prototype, "base");
+    if (typeof base !== "function") throw new TypeError("Capture.base is gone");
+    let sized = 0;
+    Reflect.set(Capture.prototype, "base", async function (this: Capture, ...args: unknown[]) {
+      const row: unknown = await Reflect.apply(base, this, args);
+      if (row !== null) sized += DocumentSize.value(row);
+      return row;
+    });
+    const counted = async (n: number): Promise<number> => {
+      const names = Array.from({ length: n }, (_, at) => `f${at}`);
+      const schema = defineEmbeddedSchema({
+        notes: replicatedTable(Object.fromEntries(names.map((name) => [name, e.list(v.number())]))),
+      });
+      const installation = new Installation({ component, schema: new Computed(schema) });
+      const rowId = "notes:1";
+      const store = new Versions((table, _, id) =>
+        table === "notes" && id === rowId
+          ? { _id: id, _creationTime: 0, ...Object.fromEntries(names.map((name) => [name, [0]])) }
+          : undefined,
+      );
+      sized = 0;
+      await store.write(async (ctx) => {
+        const run: Run = Reflect.construct(Run, [ctx, installation, undefined]);
+        await run.owe(names.map(() => ({ table: "notes", rowId })));
+      });
+      return sized;
+    };
+    try {
+      const judged = new Judged(
+        [[await counted(CARRIED), CARRIED]],
+        [[await counted(10 * CARRIED), 10 * CARRIED]],
+      );
+      if (judged.red)
+        found({
+          side: "deployment",
+          kind: "list",
+          axis: "fields",
+          op: "push owe",
+          counter: "sized",
+          small: judged.small,
+          big: judged.big,
+          growth: judged.growth,
+          units: judged.units,
+          seed: 0,
+        });
+      return judged;
+    } finally {
+      Reflect.set(Capture.prototype, "base", base);
+    }
   }
 
   /** {@link Respelled}, {@link Runs}: {@link ANSWERED} records, one a call, each inserting a block
@@ -1391,6 +1457,10 @@ export class Growth {
       const units = await Growth.units(report);
       print(
         `growth: deployment roomed rows a mutation ${ROOMED} -> ${10 * ROOMED} (units): reads ${units.small} -> ${units.big}, ${units.growth.toFixed(2)}x a row`,
+      );
+      const owed = await Growth.owed(report);
+      print(
+        `growth: deployment held fields a row ${CARRIED} -> ${10 * CARRIED} (push owe): sized ${owed.small} -> ${owed.big} B, ${owed.growth.toFixed(2)}x a field`,
       );
       const carried = await Growth.carried(report);
       print(

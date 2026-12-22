@@ -300,12 +300,14 @@ export class Run {
   /** {@link Hold}, {@link Snapshot} */
   async #rewritten(rows: readonly { table: string; rowId: string }[]): Promise<Partial<Usage>> {
     const stood = new Map<string, number>();
-    for (const { table, rowId } of rows) {
-      const row = await this.capture.base(table, rowId);
-      if (row !== null) stood.set(memberKey(table, rowId), DocumentSize.value(row));
-    }
     for (const { table, id, stood: bytes } of this.capture.owing)
       stood.set(memberKey(table, id), bytes);
+    const held = new Map(rows.map((row) => [memberKey(row.table, row.rowId), row] as const));
+    for (const [key, { table, rowId }] of held) {
+      if (stood.has(key)) continue;
+      const row = await this.capture.base(table, rowId);
+      if (row !== null) stood.set(key, DocumentSize.value(row));
+    }
     for (const { table, id, deleted } of this.capture.ledger.rows())
       if (deleted) stood.delete(memberKey(table, id));
     let bytesRead = 0;
