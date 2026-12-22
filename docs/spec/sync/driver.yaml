@@ -122,9 +122,10 @@ Seed:
     field holds; on the wire under the number it went with, current while the field holds the bound
     it was sent for, and holding whether a feed answered the field unseeded meanwhile, its answer
     ending the wait and one for another number stale; opened once an open answered the bound the
-    field holds or none is owed for it. A refused answer of an open a feed answered unseeded
-    meanwhile opens the field again at once under the capability it then holds, if it holds one
-    (fields/feeds.yaml, Unrevoked).
+    field holds or none is owed for it. An answer, applied or refused, applies only to the follow its
+    open was sent for: one for a field handed another capability since writes, drops and releases
+    nothing, and opens the field again at once under the capability it now holds where a feed
+    answered it unseeded meanwhile (fields/feeds.yaml, Unrevoked).
   from: [fields/log.Seeded, fields/feeds.Unrevoked, Ends]
   machine:
     states:

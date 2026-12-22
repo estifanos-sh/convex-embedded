@@ -507,42 +507,49 @@ impl Feeds {
         let Some(Open { name, grant }) = self.opens.remove(&number) else {
             return Ok(());
         };
-        let mut unseeded = false;
-        if let Some(held) = self.held.get_mut(&name)
-            && let Seed::Wire {
+        let (mut stale, mut unseeded) = (false, false);
+        if let Some(held) = self.held.get_mut(&name) {
+            stale = held.follow.cap.clone().zip(held.follow.up_to) != grant;
+            if let Seed::Wire {
                 open,
                 current,
                 unseeded: asked,
             } = held.seed
-            && open == number
-        {
-            unseeded = asked;
-            held.seed = if current {
-                Seed::Opened
-            } else {
-                Seed::Unopened
-            };
-        }
-        let value = match result {
-            FunctionResult::Value(value) => value,
-            refused => {
-                if let Some((refusal, _)) = capability_refused(&refused) {
-                    tick.notice(RemoteMutationCause::new(
-                        Some("EMBEDDED_INVALID_ARGUMENT"),
-                        refusal,
-                    ));
-                    self.ungrant(session, &name, grant)?;
-                    let reopens = unseeded
-                        && self.held.get(&name).is_some_and(|held| {
-                            held.follow.cap.is_some() && matches!(held.seed, Seed::Unopened)
-                        });
-                    if reopens {
-                        self.open(session, &name)?;
-                    }
-                    return Ok(());
-                }
-                return Err(function_result_error(WIRE_ENDPOINT_PUSH, &refused));
+                && open == number
+            {
+                unseeded = asked;
+                held.seed = if current && !stale {
+                    Seed::Opened
+                } else {
+                    Seed::Unopened
+                };
             }
+        }
+        match &result {
+            FunctionResult::Value(_) => {}
+            refused => {
+                let Some((refusal, _)) = capability_refused(refused) else {
+                    return Err(function_result_error(WIRE_ENDPOINT_PUSH, refused));
+                };
+                tick.notice(RemoteMutationCause::new(
+                    Some("EMBEDDED_INVALID_ARGUMENT"),
+                    refusal,
+                ));
+            }
+        }
+        // docs/spec/fields/feeds.yaml, Unrevoked
+        if stale {
+            let reopens = unseeded
+                && self.held.get(&name).is_some_and(|held| {
+                    held.follow.cap.is_some() && matches!(held.seed, Seed::Unopened)
+                });
+            if reopens {
+                self.open(session, &name)?;
+            }
+            return Ok(());
+        }
+        let FunctionResult::Value(value) = result else {
+            return self.ungrant(session, &name, grant);
         };
         let answer = Spans::exact(value.bytes(), "open answer", &["fields"])?;
         let mut grants = Vec::new();
@@ -581,13 +588,9 @@ impl Feeds {
         let Some(held) = self.held.get_mut(name) else {
             return Ok(());
         };
-        if held.follow.cap.clone().zip(held.follow.up_to) == refused {
-            held.follow.cap = None;
-            held.follow.up_to = None;
-            held.seed = Seed::Opened;
-        } else if !matches!(held.seed, Seed::Wire { .. }) {
-            held.seed = Seed::Unopened;
-        }
+        held.follow.cap = None;
+        held.follow.up_to = None;
+        held.seed = Seed::Opened;
         let at = place(&held.follow);
         session.store.step(Partition, move |store| {
             let refused = refused.as_ref().map(|(cap, up_to)| (cap.as_str(), *up_to));
