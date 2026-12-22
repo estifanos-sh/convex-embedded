@@ -46,3 +46,4 @@
 - b466 queue: kept-pin-id a1686eff (oracle-only, seed 11)
 - b466 queue += corrupt-invite-plant 583ba9e3 (on qw9; seed 135 planted, green on qw9)
 - gate script now landpar.sh (TS and Rust groups in parallel). joined: seeds 47/188/3. engine: latency p50/p99 baseline vs plain on main.
+- b467 queue: one-name-12 574d3da9 (11, E1 LAND, rebase). row 91 entry: sealing replays on e431b763 and deletes

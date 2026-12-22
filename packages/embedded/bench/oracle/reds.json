@@ -4370,5 +4370,31 @@
     "entropy": 204,
     "owner": "trust (T-01a29993-0724-72f2-a033-e5a854aa645a)",
     "cause": "red on rift/queued-written-6 84dac829 over main 24a0c8f0: a room-rowed row is an own write (d0003585, `|| txn.room_rowed(table, local_document_id)?` in crates/storage/src/store/views/remote.rs `changed()`), so after the unslot relaunch the copied watch over it stays owed from landing 7 for good, no deployment answer paying it, and Released holds every publication to its client behind it, page 0's pages:get answer included (docs/spec/runtime/kernel.yaml, Released; docs/spec/runtime/dispatch.yaml, Readback; Principle 4). Without that line the steps hold. Under it, queued-written's carried-root fix ends the resend loop this row planted (e204, docs/spec/sync/keys.yaml, Borne, Ordered); this row is deleted when the readback fix lands"
+  },
+  {
+    "side": "planted",
+    "class": "settled | device # _embedded/keys:invite never settled once the world is quiet",
+    "steps": [
+      {
+        "op": "type",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "invite",
+        "at": 1,
+        "sealed": false
+      },
+      {
+        "op": "corrupt",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 135,
+    "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
+    "cause": "seed 135: the corrupt empties the keyring store, and the reopen's owed rooting signs the keyless root of the device's own unpushed space again; bound to no carrier, as when it bound only a membership insert, the deployment refuses the root alone (\"a keyless root no push carries\"), the audience stands refused and the invite waits on it for good, where the root rides with the space's own insert (docs/spec/sync/keys.yaml, Borne)"
   }
 ]
