@@ -166,6 +166,7 @@ const STOOD: &str = "a device whose socket opens in the turn a peer frame reruns
 const LANDED: &str = "every keystroke of both members lands at depths 1, 19 and 1000";
 const ARGUED: &str = "S1: an insert carrying a sealed argument (comments:create, its body sealed to the space its space argument names) makes exactly one component call a push: the push names that audience's root by lineage, so the run asks none (fields/sealed.yaml, Rooted; mutations/replay.yaml, Admitted)";
 const COMMENTED: &str = "C1: a member's reaction to a comment, a write through the comments package, makes exactly one component call a push and a settle, as the same write inline does, and the deployment counts every member's; a draft kept offline through the package's device half survives a relaunch, pushes nothing, and its send pushes once with one component call and leaves none (storage/component/tables.md, Crossed; runtime/local.yaml, Device)";
+const NESTED: &str = "R1: a member's write to a block a removal the deployment ran dropped with its parent, after that removal ran on the device and left the block, is refused and kept as a rejected revision carrying the text it wrote, the removal's settlement taking none of the block's held field from it (mutations/revisions.yaml, Written; fields/log.yaml, Collected; principles.NoLoss)";
 const PLACED: &str = "P1: a member's write to a co-member's block waits for the block's held field, never pushed keyed on a seed while no answer reached it, and lands merged once one does (storage/ids.md, Settled; fields/log.yaml, Unlanded)";
 
 /// One depth's pushes and settles, summed.
@@ -1042,6 +1043,64 @@ fn placed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     ran
 }
 
+/// R1, in a fresh world: Bob goes offline and Alice moves her block under his on the deployment.
+/// Bob removes his block, which on his device drops it alone, and types into hers; once he returns,
+/// the deployment's run of his removal drops her block with his, so his keystroke is refused. His
+/// device keeps it as the block's `rejected` revision, carrying the text he typed: the removal's
+/// settlement, which deletes her block, leaves its held field to the write pending over it.
+fn nested(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let dir = dir.join("nested");
+    let (mut world, space, [hers, _]) = space(pack, program, &dir, 0)?;
+    let ran = (|| -> Result<bool, String> {
+        let page = within(&mut world.socket, "pages", "space", &space)?;
+        let bob = world.peers.get(1).ok_or("no bob")?.session;
+        world.network(1, false)?;
+        world.socket.stalled.insert(bob);
+        let alice = world.renewed(&world.peers.first().ok_or("no alice")?.token);
+        let moved = serde_json::json!({
+            "type": "Mutation",
+            "requestId": 0,
+            "udfPath": "blocks:move",
+            "args": [{ "block": "block-0", "parent": "block-1", "after": null }],
+        });
+        world.socket.read_as(Some(&alice), &moved.to_string())?;
+        world.loaded(
+            1,
+            CallKind::Mutation,
+            "blocks:remove",
+            &object(&[(
+                "blocks",
+                Value::Array(vec![Value::String("block-1".to_owned())]),
+            )]),
+        )?;
+        world.loaded(
+            1,
+            CallKind::Mutation,
+            "blocks:type",
+            &object(&[
+                ("space", space.clone()),
+                ("block", hers.clone()),
+                ("text", Value::String("nested".to_owned())),
+                ("base", Value::String(String::new())),
+            ]),
+        )?;
+        world.socket.stalled.remove(&bob);
+        world.network(1, true)?;
+        let newest = world.call(1, CallKind::Query, "rev:newest", &object(&[("id", page)]))?;
+        let kept = super::oracle::rejected(&newest).is_some()
+            && newest.get("table").and_then(Value::as_str) == Some("blocks")
+            && format!("{:?}", newest.get("value")).contains("nested");
+        println!(
+            "nested {}",
+            serde_json::json!({ "newest revision": format!("{newest:?}").chars().take(600).collect::<String>(), "kept with its text": kept })
+        );
+        Ok(kept)
+    })();
+    world.socket.close();
+    std::fs::remove_dir_all(&dir).ok();
+    ran
+}
+
 /// C1, in a fresh world: Alice comments on the room's page (`comments:create`, the package
 /// `demos/notes/comments` mounted), both members watch its comments as the demo's page view does
 /// (`comments:list`), go offline, each reacts to it (`comments:react`)
@@ -1663,6 +1722,13 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let nested = match nested(pack, program, &dir) {
+        Ok(nested) => nested,
+        Err(error) => {
+            eprintln!("nested: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let placed = match placed(pack, program, &dir) {
         Ok(placed) => placed,
         Err(error) => {
@@ -1738,6 +1804,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         (SEALED, sealed),
         (STOOD, stood),
         (PLACED, placed),
+        (NESTED, nested),
         (COMMENTED, commented),
         (ARGUED, argued),
     ] {
@@ -1751,6 +1818,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         && sealed
         && stood
         && placed
+        && nested
         && commented
         && argued
     {
