@@ -37,6 +37,12 @@
 //! query's own rerun reads stay within 2x of that ratio at 300: O(page) is Convex's cost, a growing
 //! ratio is ours.
 //!
+//! The settled part, at 30, 100 and 300 rows, writes every title of the held page as it stands in
+//! one turn and counts the follow reads the core adds and the rows they name while the writes
+//! settle push by push. Gated: both a settle stay within 2x from 30 to 300 rows, so a row leaving
+//! its page's follow as its write settles changes its own read alone, its siblings keeping theirs
+//! (principles.yaml, Cost). `followed settled` runs this part alone.
+//!
 //! Alice creates 20, 200 and 1000 pages in a shared space offline, retitling each, and reconnects:
 //! a retitled row is followed while its write waits, and its follow names it by the id its fields'
 //! references hash, the minted one until its write settles and the hosted one after. Gated: no follow run fails, and the follow runs a page at
@@ -62,6 +68,11 @@ const SAMPLES: [usize; 2] = [10, 100];
 const WHOLE: [usize; 2] = [300, 1000];
 /// The rows of the held page [`WRITTEN`] of its titles are written over.
 const STEPPED: [usize; 3] = [300, 1000, 3000];
+/// The rows of the held page whose every title is written in one turn and settles push by push.
+const SETTLED: [usize; 3] = [30, 100, 300];
+/// What the settled part holds: a row leaving its page's follow as its write settles changes only
+/// its own read, its siblings keeping theirs.
+const SETTLE_RED: &str = "a settle's follow reads and the rows they name within 2x from 30 to 300 rows, a settled row's leaving changing its own read alone";
 /// The rows of the held page written in one turn, spread across it, each title changed.
 const WRITTEN: usize = 100;
 /// The rows of the held page retitled once its first follow settled.
@@ -431,6 +442,76 @@ fn stepped(
         paged: spent(&listed, &relisted, "read"),
         bytes,
     })
+}
+
+/// The follow reads the core adds and the rows they name over the settles of `n` titles, one a
+/// row of a held page of `n` rows the deployment seeded, written in one turn: `[reads, rows]`.
+fn settled(pack: &str, program: &str, dir: &Path, n: usize) -> Result<[u64; 2], String> {
+    let mut world = alone(pack, program, &dir.join(format!("settled-{n}")))?;
+    let (space, pages) = seeded(&mut world, n)?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let provider = peer.provider;
+    let listed = u32::try_from(pages.len()).map_err(|_| "a page fits u32")?;
+    let opts = object(&[
+        ("numItems", Value::Float64(f64::from(listed))),
+        ("cursor", Value::Null),
+    ]);
+    peer.driven.drive(vec![CoreInput::Watch {
+        watch: LIST,
+        provider,
+        request: request(
+            CallKind::Query,
+            "pages:list",
+            &object(&[("space", space.clone()), ("paginationOpts", opts)]),
+        ),
+        hosted: true,
+    }])?;
+    world.settle()?;
+    let titles = pages
+        .iter()
+        .map(|page| {
+            let id = page["_id"].as_str().ok_or("a page without an id")?;
+            let text = page["text"].as_str().ok_or("a page without its text")?;
+            Ok((id.to_owned(), text.to_owned()))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let from = world.socket.heard.as_ref().map_or(0, Vec::len);
+    retitle(&mut world, &space, &titles)?;
+    let heard = world.socket.heard.as_deref().unwrap_or_default();
+    let mut counted = [0, 0];
+    for text in heard.get(from..).unwrap_or_default() {
+        let Ok(frame) = serde_json::from_str::<serde_json::Value>(text) else {
+            continue;
+        };
+        for change in frame["modifications"].as_array().into_iter().flatten() {
+            let request = &change["args"][0]["request"];
+            if change["type"] == "Add" && request["kind"] == "follow" {
+                counted[0] += 1;
+                counted[1] += request["rows"].as_array().map_or(0, Vec::len) as u64;
+            }
+        }
+    }
+    Ok(counted)
+}
+
+/// Whether the follow reads and the rows they name a settle at every size of [`SETTLED`] stay
+/// within 2x of those at its first; prints each size's line.
+fn settles(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let counted = SETTLED
+        .iter()
+        .map(|n| Ok((*n as u64, settled(pack, program, dir, *n)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    for (n, [reads, rows]) in &counted {
+        println!(
+            "followed {}",
+            serde_json::json!({ "part": "settled", "page rows": n, "settles": n, "follow reads added": reads, "rows they named": rows, "rows named a settle": rows / n })
+        );
+    }
+    Ok(counted.first().is_some_and(|(few, [reads, rows])| {
+        counted.iter().all(|(many, [more, named])| {
+            *more * few <= 2 * reads * many && *named * few <= 2 * rows * many
+        })
+    }))
 }
 
 /// The `follow` reads the core added over `heard` and the bytes of their requests.
@@ -835,14 +916,31 @@ fn create(world: &mut World, space: &Value, title: &str) -> Result<(), String> {
     reason = "one gate: each part's counts, verdicts and the line that names them"
 )]
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
+    let only = args.first().map(String::as_str) == Some("settled");
+    let args = args.get(usize::from(only)..).unwrap_or_default();
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: bench-core scale followed <notes pack> <socket.mjs> [dir]");
+        eprintln!("usage: bench-core scale followed [settled] <notes pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
     let dir = args.get(2).map_or_else(
         || std::env::temp_dir().join("device-harness/followed"),
         PathBuf::from,
     );
+    if only {
+        let settle = settles(pack, program, &dir);
+        std::fs::remove_dir_all(&dir).ok();
+        return match settle {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => {
+                eprintln!("RED followed settled: {SETTLE_RED}");
+                ExitCode::FAILURE
+            }
+            Err(error) => {
+                eprintln!("RED followed settled: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let outcome = followed(pack, program, &dir).and_then(|counted| {
         Ok((
             counted,
@@ -860,6 +958,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
                 .iter()
                 .map(|n| Ok((*n, offline(pack, program, &dir, *n)?)))
                 .collect::<Result<Vec<_>, String>>()?,
+            settles(pack, program, &dir)?,
         ))
     });
     std::fs::remove_dir_all(&dir).ok();
@@ -871,6 +970,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         (following, reshown),
         steps,
         drained,
+        settle,
     ) = match outcome {
         Ok(counted) => counted,
         Err(error) => {
@@ -954,16 +1054,17 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         && unfollowed
         && whole
         && linear
-        && reconnected;
+        && reconnected
+        && settle;
     println!(
         "gate {}",
-        serde_json::json!({ "gate": "the follow reads a device holds open track the rows its held queries return, not the rows it created, a reopened device follows none of the rows its lists return, a re-followed row leaves its page's read, one row's refused capability refuses that row alone, a follow a write renewed asks again under the page's later capability and lands the write, a closed page's rows are followed no more and show whole when it reopens, a page's first follow answers every row of a page whose every title was written in bounded steps of one crossing each whose work a row stays within 2x from 300 to 1000 rows, a follow's work a write stays within 2x from 300 to 3000 rows, a retitle's follow documents read keep within 2x their ratio to the documents the page query's own rerun reads, and pages created offline drain with no follow run failed and follow runs a page within 2x from 20 to 1000 pages (sync/driver.yaml, Follow; sync/pages.yaml, Closed; fields/feeds.yaml, CapabilityRefused, Renewed)", "pass": pass })
+        serde_json::json!({ "gate": "the follow reads a device holds open track the rows its held queries return, not the rows it created, a reopened device follows none of the rows its lists return, a re-followed row leaves its page's read, one row's refused capability refuses that row alone, a follow a write renewed asks again under the page's later capability and lands the write, a closed page's rows are followed no more and show whole when it reopens, a page's first follow answers every row of a page whose every title was written in bounded steps of one crossing each whose work a row stays within 2x from 300 to 1000 rows, a follow's work a write stays within 2x from 300 to 3000 rows, a retitle's follow documents read keep within 2x their ratio to the documents the page query's own rerun reads, pages created offline drain with no follow run failed and follow runs a page within 2x from 20 to 1000 pages, and a settle's follow reads and the rows they name stay within 2x from 30 to 300 rows (sync/driver.yaml, Follow; sync/pages.yaml, Closed; fields/feeds.yaml, CapabilityRefused, Renewed)", "pass": pass })
     );
     if pass {
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RED followed: open follows stayed steady with creates: {steady}; a reopen followed no returned row: {reopened}; a shared read formed ({widest} rows) and no row two open follows named after its edits ({doubled}): {single}; a forged row refused alone ({failed} failed whole, {refused} refused, {beside} answered beside): {alone}; a renewed follow asked again and landed bob's text ({renews} renewed, {asked} asked after, {carried} carried state, shown {landed}): {renewal}; a closed page's block followed by no read ({following} open) and shown whole reopened ({reshown}): {unfollowed}; every row of a whole page's first follow answered, no run failed, each run one crossing, its work a row within 2x from {} to {} rows: {whole}; a follow's work a write, and a retitle's follow documents read against its page query's rerun's, within 2x from {} to {} rows, no run failed, each run one crossing: {linear}; pages created offline drained with no follow run failed and follow runs a page within 2x from {} to {} pages: {reconnected}",
+            "RED followed: open follows stayed steady with creates: {steady}; a reopen followed no returned row: {reopened}; a shared read formed ({widest} rows) and no row two open follows named after its edits ({doubled}): {single}; a forged row refused alone ({failed} failed whole, {refused} refused, {beside} answered beside): {alone}; a renewed follow asked again and landed bob's text ({renews} renewed, {asked} asked after, {carried} carried state, shown {landed}): {renewal}; a closed page's block followed by no read ({following} open) and shown whole reopened ({reshown}): {unfollowed}; every row of a whole page's first follow answered, no run failed, each run one crossing, its work a row within 2x from {} to {} rows: {whole}; a follow's work a write, and a retitle's follow documents read against its page query's rerun's, within 2x from {} to {} rows, no run failed, each run one crossing: {linear}; pages created offline drained with no follow run failed and follow runs a page within 2x from {} to {} pages: {reconnected}; {SETTLE_RED}: {settle}",
             WHOLE[0], WHOLE[1], STEPPED[0], STEPPED[2], OFFLINE[0], OFFLINE[2]
         );
         ExitCode::FAILURE
