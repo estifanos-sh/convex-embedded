@@ -6,7 +6,7 @@ use super::Keys;
 use super::documents::{id_field, read_id};
 use super::hosted::Hosted;
 use super::key::Key;
-use super::record::{Record, Values};
+use super::record::{Record, Values, packed_corrupt};
 use super::table::Table;
 use crate::error::StorageError;
 use crate::types::{IdMap, IdMappingContent, RowHead};
@@ -148,19 +148,46 @@ fn head_encode(head: &RowHead) -> Vec<u8> {
         .into_bytes()
 }
 
+/// docs/spec/storage/end.md, Corrupt
+struct Head<'a> {
+    current_rev_id: &'a str,
+    held: bool,
+    born: bool,
+    server_base: Option<&'a [u8]>,
+    updated_time: i64,
+    logical_clock: i64,
+}
+
+impl<'a> Head<'a> {
+    fn read(bytes: &'a [u8]) -> Result<Self, StorageError> {
+        let mut values = Values::new(bytes);
+        Ok(Self {
+            current_rev_id: values.text_ref()?,
+            held: values.flag()?,
+            born: values.flag()?,
+            server_base: values.opt_packed_ref()?,
+            updated_time: values.int()?,
+            logical_clock: values.int()?,
+        })
+    }
+}
+
 fn head_decode(mapping: IdMap, bytes: &[u8]) -> Result<RowHead, StorageError> {
     let server_document_id = mapping.mapping.into_convex_id().ok_or_else(unmapped)?;
-    let mut values = Values::new(bytes);
+    let head = Head::read(bytes)?;
     Ok(RowHead {
         table: mapping.table,
         local_document_id: mapping.local_id,
-        current_rev_id: values.text()?,
+        current_rev_id: head.current_rev_id.to_owned(),
         server_document_id,
-        held: values.flag()?,
-        born: values.flag()?,
-        server_base: values.opt_packed()?,
-        updated_time: values.int()?,
-        logical_clock: values.int()?,
+        held: head.held,
+        born: head.born,
+        server_base: head
+            .server_base
+            .map(|base| Hosted::uncolumn(base).ok_or_else(packed_corrupt))
+            .transpose()?,
+        updated_time: head.updated_time,
+        logical_clock: head.logical_clock,
     })
 }
 
@@ -483,9 +510,13 @@ impl Keys<'_> {
             .decoded(key, |bytes| match decode(local_document_id, bytes)? {
                 Found::Mapped(Stored {
                     mapping,
-                    head: Some(_),
+                    head: Some(head),
                     ..
-                }) => mapping.into_convex_id().ok_or_else(unmapped).map(Some),
+                }) => {
+                    let hosted = mapping.into_convex_id().ok_or_else(unmapped)?;
+                    Head::read(head)?;
+                    Ok(Some(hosted))
+                }
                 Found::Mapped(_) | Found::Held(_) => Ok(None),
             })?
             .flatten())

@@ -1084,7 +1084,10 @@ export class Growth {
       lent({ _id: "notes:1", n: 1, details: { n: 1 } }),
     );
     written["n"] = 3;
-    if (blind.fields.size > 0) failures.push(`a blind write read ${[...blind.fields].join(", ")}`);
+    if (blind.fields.size > 0)
+      failures.push(
+        `a blind write read ${[...blind.fields.entries()].map(([, , name]) => name).join(", ")}`,
+      );
     const key = Symbol("s");
     Object.defineProperty(written, key, {
       set(this: Record<string, unknown>, n: unknown) {
@@ -1092,7 +1095,7 @@ export class Growth {
       },
     });
     Reflect.set(written, key, 2);
-    if (![...blind.fields].some((field) => field.endsWith("\u0000details")))
+    if (!blind.fields.has("notes", "notes:1", "details"))
       failures.push("a symbol setter's read of details went unread");
     return failures;
   }

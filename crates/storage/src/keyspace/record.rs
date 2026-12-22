@@ -195,7 +195,7 @@ impl Record {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn packed_corrupt() -> StorageError {
+pub(super) fn packed_corrupt() -> StorageError {
     StorageError::corrupt("a packed column", "a malformed packed column".to_owned())
 }
 
@@ -260,6 +260,16 @@ impl<'a> Values<'a> {
     pub(crate) fn opt_packed(&mut self) -> Result<Option<String>, StorageError> {
         if self.flag()? {
             self.packed().map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub(crate) fn opt_packed_ref(&mut self) -> Result<Option<&'a [u8]>, StorageError> {
+        if self.flag()? {
+            Hosted::columned(self.bytes()?)
+                .ok_or_else(packed_corrupt)
+                .map(Some)
         } else {
             Ok(None)
         }

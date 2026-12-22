@@ -109,6 +109,17 @@ impl Hosted {
         Some((bytes, 33))
     }
 
+    /// docs/spec/storage/end.md, Corrupt
+    pub(crate) fn columned(bytes: &[u8]) -> Option<&[u8]> {
+        let read = match bytes.split_first()? {
+            (&HOSTED, rest) => Self::unpacked(rest).is_some(),
+            (&DIGEST, rest) => rest.len() == 32,
+            (&TEXT, rest) => std::str::from_utf8(rest).is_ok(),
+            _ => false,
+        };
+        read.then_some(bytes)
+    }
+
     pub(crate) fn uncolumn(bytes: &[u8]) -> Option<String> {
         match bytes.split_first()? {
             (&HOSTED, rest) => Self::unpacked(rest).map(|hosted| hosted.text()),
