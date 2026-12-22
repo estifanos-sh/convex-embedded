@@ -516,7 +516,12 @@ impl<'e, 't> Event<'e, 't> {
     }
 
     /// docs/spec/sync/peers.yaml, Released
-    pub fn landed(&self, table: &str, id: &str, holds: bool) -> Result<bool, StorageError> {
+    pub fn landed(
+        &self,
+        table: &str,
+        id: &str,
+        holds: (bool, Option<&[String]>),
+    ) -> Result<bool, StorageError> {
         self.txn.room_landed(table, id, holds)
     }
 
@@ -540,8 +545,8 @@ impl<'e, 't> Event<'e, 't> {
     }
 
     /// docs/spec/sync/peers.yaml, Released
-    pub fn unswitch(&self) -> Result<Vec<(String, String)>, StorageError> {
-        self.txn.room_rows()
+    pub fn unswitch(&self, rooms: &[String]) -> Result<crate::room::Unswitched, StorageError> {
+        self.txn.room_rows(rooms)
     }
 
     /// docs/spec/sync/peers.yaml, Superseded

@@ -1214,6 +1214,10 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 entry: Some(vec![1, 2, 3]),
             },
         )?,
+        Table::RoomSwitched => {
+            keys.room_switch(IDENTITY, Some(ROW), (TABLE, ROW))?;
+            keys.room_switch(IDENTITY, None, (TABLE, ROW))?;
+        }
         Table::FileHoldersByFile
         | Table::DocumentCounts
         | Table::ResultDigests

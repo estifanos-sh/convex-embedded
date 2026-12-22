@@ -153,6 +153,47 @@ impl Keys<'_> {
         })
     }
 
+    /// docs/spec/storage/lsm.yaml, Point
+    pub(crate) fn origin_read_many(
+        &mut self,
+        (generation, identity, kind): (i64, &str, i64),
+        record_keys: &[Vec<u8>],
+        visit: &mut dyn FnMut(usize, OriginRecord) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        let mut keys = record_keys
+            .iter()
+            .enumerate()
+            .map(|(at, record_key)| {
+                self.origin_key(generation, identity, kind, record_key)
+                    .map(|key| (key, at))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        keys.sort_unstable_by(|(left, _), (right, _)| left.as_bytes().cmp(right.as_bytes()));
+        let spelled: Vec<&[u8]> = keys.iter().map(|(key, _)| key.as_bytes()).collect();
+        let mut failed = None;
+        self.read_many(&spelled, &mut |sorted, bytes| {
+            if failed.is_some() {
+                return;
+            }
+            let Some((at, record_key)) = keys
+                .get(sorted)
+                .and_then(|&(_, at)| Some((at, record_keys.get(at)?)))
+            else {
+                return;
+            };
+            let read = record_decode(identity.to_owned(), kind, record_key.clone(), bytes)
+                .and_then(|record| visit(at, record));
+            if let Err(error) = read {
+                failed = Some(error);
+            }
+        })?;
+        drop(spelled);
+        for (key, _) in keys {
+            self.done(key.into());
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
     pub(crate) fn origin_decoded<T>(
         &mut self,
         generation: i64,

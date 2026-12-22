@@ -328,6 +328,11 @@ row's:
 - facts: `[RoomFacts][identity][room][kind][key]` → one signed fact the room holds, overwritten in place
   and dropped as the fact goes: a membership delete by its statement's digest and an author's
   proof of least cut by the author.
+- switched: `[RoomSwitched][identity][0][room][table][row]` → nothing, each row whose Origin
+  `RemoteProjection` standing is switched, filed under each room claiming it as it switched, and
+  `[RoomSwitched][identity][1][table][row]` → nothing, once, for a row no room claimed. Going
+  offline reads them in one scan, re-renders each held room's own rows and every other row in every
+  held room (docs/spec/sync/peers.yaml, Released), and drops them all.
 
 How a room's render left each row is the row's Origin `RemoteProjection` record
 (`crate::types::Standing`), beside its landed copy (docs/spec/sync/peers.yaml, Released).

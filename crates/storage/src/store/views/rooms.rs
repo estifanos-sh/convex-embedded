@@ -115,17 +115,6 @@ impl Rooms<'_> {
         self.store.snapshot(|txn| txn.room_states(rows))
     }
 
-    /// docs/spec/sync/peers.yaml, Released
-    pub fn landed(&self, table: &str, id: &str, holds: bool) -> Result<bool, StorageError> {
-        self.store
-            .read(|txn| txn.atomic(|| txn.room_landed(table, id, holds)))
-    }
-
-    /// docs/spec/sync/peers.yaml, Released
-    pub fn unswitch(&self) -> Result<Vec<(String, String)>, StorageError> {
-        self.store.read(|txn| txn.atomic(|| txn.room_rows()))
-    }
-
     /// docs/spec/sync/peers.yaml, Room, Forked
     pub fn clear(
         &self,

@@ -7,12 +7,11 @@ use value::{Object, Value};
 use super::fields::Roomed;
 use super::origin::Projection;
 use super::{
-    CommitOptions, CommitSource, DeleteIn, DocWrite, OriginKind, Rendered, RowKey, StorageError,
-    Txn, WriteBatch,
+    CommitOptions, CommitSource, DeleteIn, DocWrite, Rendered, RowKey, StorageError, Txn,
+    WriteBatch,
 };
 use crate::keyspace::counts::Count;
-use crate::room::Shown;
-use crate::types::Origin;
+use crate::room::{Shown, Unswitched};
 use crate::types::{Locus, MergeFieldKind, Residue, Rowed};
 
 const CREATED: &str = "_creationTime";
@@ -399,7 +398,7 @@ impl Txn<'_> {
         &self,
         table: &str,
         id: &str,
-        holds: bool,
+        (holds, rooms): (bool, Option<&[String]>),
     ) -> Result<bool, StorageError> {
         let projection = if holds || self.rooms_rowed()? {
             self.origin_projection(table, id)?
@@ -428,65 +427,58 @@ impl Txn<'_> {
                 ..before
             },
         )?;
+        let identity = self.identity_key.read();
+        match rooms {
+            Some(rooms) => {
+                for room in rooms {
+                    self.driver
+                        .keys(&mut |keys| keys.room_switch(&identity, Some(room), (table, id)))?;
+                }
+            }
+            None => self
+                .driver
+                .keys(&mut |keys| keys.room_switch(&identity, None, (table, id)))?,
+        }
         Ok(true)
     }
 
-    pub(super) fn room_rows(&self) -> Result<Vec<(String, String)>, StorageError> {
+    /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/layout.md, `RoomKeys`
+    pub(super) fn room_rows(&self, rooms: &[String]) -> Result<Unswitched, StorageError> {
         if !self.rooms_rowed()? {
-            return Ok(Vec::new());
+            return Ok(Unswitched::default());
         }
         let identity = self.identity_key.read();
-        let records = self.driver.keys(&mut |keys| {
-            keys.origin_records(
-                keys.generation,
-                &identity,
-                OriginKind::RemoteProjection as i64,
-            )
-        })?;
+        let unswitched = self
+            .driver
+            .keys(&mut |keys| keys.room_unswitch(&identity, rooms))?;
         drop(identity);
-        let mut rows = Vec::new();
-        for record in records {
-            let Origin::RemoteProjection {
-                head,
-                row,
-                applied,
-                standing,
-                units,
-            } = Origin::decode(record.kind, &record.payload)?
-            else {
-                continue;
-            };
-            let (table, id) = origin_row(&record.record_key)?;
-            if !standing.switched {
-                continue;
+        let rows: std::collections::BTreeSet<(&str, &str)> = (unswitched.rooms.values().flatten())
+            .chain(&unswitched.every)
+            .map(|(table, id)| (table.as_str(), id.as_str()))
+            .collect();
+        let rows: Vec<(&str, &str)> = rows.into_iter().collect();
+        let mut switched = Vec::new();
+        self.origin_projections(&rows, &mut |at, projection| {
+            if projection.standing.switched {
+                switched.push((at, projection));
             }
-            let projection = Projection {
-                head,
-                row,
-                applied,
-                standing,
-                units,
+            Ok(())
+        })?;
+        for (at, projection) in switched {
+            let Some(&row) = rows.get(at) else {
+                continue;
             };
             self.origin_standing_write(
-                (&table, &id),
+                row,
                 Some(&projection),
                 Residue {
                     switched: false,
-                    ..standing
+                    ..projection.standing
                 },
             )?;
-            rows.push((table, id));
         }
-        Ok(rows)
+        Ok(unswitched)
     }
-}
-
-fn origin_row(key: &[u8]) -> Result<(String, String), StorageError> {
-    let mut reader = value::Reader::new(key);
-    let unread = |refusal| StorageError::unread("a projection's key", &refusal);
-    let table = reader.str().map_err(unread)?;
-    let id = reader.str().map_err(unread)?;
-    Ok((table, id))
 }
 
 /// docs/spec/mutations/admission.yaml, Empty

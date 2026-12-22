@@ -303,26 +303,34 @@ impl Txn<'_> {
             )
         })?;
         drop(identity);
-        let Some(record) = record else {
-            return Ok(None);
-        };
-        let Origin::RemoteProjection {
-            head,
-            row,
-            applied,
-            standing,
-            units,
-        } = Origin::decode(record.kind, &record.payload)?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(Projection {
-            head,
-            row,
-            applied,
-            standing,
-            units,
-        }))
+        record.map_or(Ok(None), |record| projected(&record))
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    pub(super) fn origin_projections(
+        &self,
+        rows: &[(&str, &str)],
+        visit: &mut dyn FnMut(usize, Projection) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        let record_keys: Vec<Vec<u8>> = rows
+            .iter()
+            .map(|(table, id)| origin_key(&[table.as_bytes(), id.as_bytes()]))
+            .collect();
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            keys.origin_read_many(
+                (
+                    keys.generation,
+                    &identity,
+                    OriginKind::RemoteProjection as i64,
+                ),
+                &record_keys,
+                &mut |at, record| match projected(&record)? {
+                    Some(projection) => visit(at, projection),
+                    None => Ok(()),
+                },
+            )
+        })
     }
 
     /// docs/spec/sync/peers.yaml, Released
@@ -1035,6 +1043,26 @@ fn encodes(value: &Value, bytes: &[u8], scratch: &mut Vec<u8>) -> bool {
     let mut out = value::Writer::filling(scratch);
     value.write(&mut out);
     out.filled().is_ok_and(|size| size == bytes.len()) && scratch.as_slice() == bytes
+}
+
+fn projected(record: &OriginRecord) -> Result<Option<Projection>, StorageError> {
+    let Origin::RemoteProjection {
+        head,
+        row,
+        applied,
+        standing,
+        units,
+    } = Origin::decode(record.kind, &record.payload)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Projection {
+        head,
+        row,
+        applied,
+        standing,
+        units,
+    }))
 }
 
 #[cold]

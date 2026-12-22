@@ -1,8 +1,8 @@
 //! docs/spec/sync/peers.yaml, Projected, Room, Keyrings
 
 use super::{
-    BTreeMap, BTreeSet, CoreEffect, Delta, Dial, Moved, Outbox, Principal, Reach, Rooms, Scope,
-    Seat, StorageError, Stream, Value, Writer, filed, frames, units,
+    BTreeSet, CoreEffect, Delta, Dial, Moved, Outbox, Principal, Reach, Rooms, Seat, StorageError,
+    Stream, Value, Writer, filed, frames, units,
 };
 
 impl Rooms {
@@ -245,6 +245,11 @@ impl Rooms {
             }
         }
         let every = claiming.is_empty();
+        let claimed: Vec<String> = claiming
+            .iter()
+            .map(|scope| remote::link::room::named(&scope.ordered()))
+            .collect();
+        let rooms = (!every).then_some(claimed.as_slice());
         self.event(store, |event, streams, _| {
             let mut holds = false;
             let mut moved = Moved::default();
@@ -262,7 +267,7 @@ impl Rooms {
                 holds |= held;
                 moved.join(shown);
             }
-            if event.landed(table, &id, holds)? {
+            if event.landed(table, &id, (holds, rooms))? {
                 for (_, stream) in streams {
                     moved.join(stream.again_in(event, &rows)?);
                 }
@@ -276,41 +281,26 @@ impl Rooms {
         if self.held.is_empty() {
             return Ok(Moved::default());
         }
-        let rules: Vec<_> = self
+        let rooms: Vec<String> = self
             .held
-            .iter()
-            .map(|(scope, room)| (scope.clone(), room.stream.rule()))
+            .keys()
+            .map(|scope| remote::link::room::named(&scope.ordered()))
             .collect();
         self.event(store, |event, streams, _| {
             // docs/spec/sync/peers.yaml, Released, Departed
-            let resolve =
-                once(|table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.filed()));
-            let mut again: BTreeMap<Scope, BTreeSet<(String, String)>> = BTreeMap::new();
-            for (table, row) in event.unswitch()? {
-                let image = super::stored(store, &table, &row)?;
-                let mut claimed = false;
-                for (scope, rule) in &rules {
-                    if rule(&resolve, &table, &row, image.as_ref())? {
-                        claimed = true;
-                        again
-                            .entry(scope.clone())
-                            .or_default()
-                            .insert((table.clone(), row.clone()));
-                    }
-                }
-                if !claimed {
-                    for (scope, _) in &rules {
-                        again
-                            .entry(scope.clone())
-                            .or_default()
-                            .insert((table.clone(), row.clone()));
-                    }
-                }
-            }
+            let mut unswitched = event.unswitch(&rooms)?;
             let mut moved = Moved::default();
-            for (scope, stream) in streams {
-                if let Some(rows) = again.get(scope) {
-                    moved.join(stream.again_in(event, rows)?);
+            for (scope, stream) in streams.iter_mut() {
+                let own = unswitched
+                    .rooms
+                    .remove(&remote::link::room::named(&scope.ordered()))
+                    .unwrap_or_default();
+                let rows: BTreeSet<(String, String)> = own
+                    .into_iter()
+                    .chain(unswitched.every.iter().cloned())
+                    .collect();
+                if !rows.is_empty() {
+                    moved.join(stream.again_in(event, &rows)?);
                 }
             }
             Ok(moved)

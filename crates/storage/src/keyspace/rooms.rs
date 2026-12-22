@@ -9,9 +9,13 @@ use super::names::Kind;
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
-use crate::room::{Fact, Keep, Kept, Stored, Verdict};
+use crate::room::{Fact, Keep, Kept, Stored, Unswitched, Verdict};
 
 const FRAMED: i64 = 1;
+/// docs/spec/storage/layout.md, `RoomKeys`
+const CLAIMED: u8 = 0;
+/// docs/spec/storage/layout.md, `RoomKeys`
+const UNCLAIMED: u8 = 1;
 /// docs/spec/sync/peers.yaml, Released
 const OWED: i64 = 2;
 
@@ -148,6 +152,66 @@ impl Keys<'_> {
             .bytes(&fact.key);
         self.room_entry(key, fact.entry.as_deref());
         Ok(())
+    }
+
+    /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/sync/peers.yaml, Released
+    pub(crate) fn room_switch(
+        &mut self,
+        identity: &str,
+        room: Option<&str>,
+        (table, row): (&str, &str),
+    ) -> Result<(), StorageError> {
+        let head = self.scoped(Table::RoomSwitched, identity)?;
+        let key = match room {
+            Some(room) => head.tag(CLAIMED).ordinal(self.ordinal(Kind::Room, room)?),
+            None => head.tag(UNCLAIMED),
+        };
+        self.write(key.text(table).text(row), Vec::new());
+        Ok(())
+    }
+
+    /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/sync/peers.yaml, Released
+    pub(crate) fn room_unswitch(
+        &mut self,
+        identity: &str,
+        rooms: &[String],
+    ) -> Result<Unswitched, StorageError> {
+        let mut held = std::collections::BTreeMap::new();
+        for room in rooms {
+            if let Some(ordinal) = self.name(Kind::Room, room)? {
+                held.insert(ordinal, room.as_str());
+            }
+        }
+        let mut unswitched = Unswitched::default();
+        let prefix = self.scoped(Table::RoomSwitched, identity)?;
+        let mut any = false;
+        self.range(
+            prefix.clone(),
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                any = true;
+                let room = match fields.tag()? {
+                    CLAIMED => held.get(&fields.ordinal()?).copied(),
+                    _ => None,
+                };
+                let row = (fields.text()?, fields.text()?);
+                match room {
+                    Some(room) => unswitched
+                        .rooms
+                        .entry(room.to_owned())
+                        .or_default()
+                        .push(row),
+                    None => unswitched.every.push(row),
+                }
+                Ok(true)
+            },
+        )?;
+        if any {
+            self.clear(&prefix);
+        }
+        Ok(unswitched)
     }
 
     fn room_entry(&mut self, key: Key, entry: Option<&[u8]>) {

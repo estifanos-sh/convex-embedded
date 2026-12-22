@@ -14,6 +14,8 @@
 //!   (`sized.rs`).
 //! - `exhausted <pack> [dir]`: a mutation whose handler holds past Convex's function memory limit
 //!   answers `limitExceeded` with Convex's text and writes nothing (`exhausted.rs`).
+//! - `downed <notes pack> <socket> [dir]`: what one link-down costs a device holding 30 and 300
+//!   rooms (`paired/downed.rs`).
 //! - `created <notes pack> <socket> [dir]`: a new page of the notes demo resolves on its device
 //!   and its view opens from it, before the deployment answers (`paired/created.rs`).
 //! - `spaced <notes pack> <socket> [dir]`: what one keystroke's push and settle cost the deployment
@@ -185,6 +187,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("inserts") => bounded::inserts(&args[1..]),
         Some("exhausted") => exhausted::run(&args[1..]),
         Some("spaced") => paired::spaced::run(&args[1..]),
+        Some("downed") => paired::downed::run(&args[1..]),
         Some("created") => paired::created::run(&args[1..]),
         Some("followed") => paired::followed::run(&args[1..]),
         Some("oracle") => paired::oracle::run(&args[1..]),
@@ -217,7 +220,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | layouts | rejoins | auth | sign | keystrokes | bounded | inserts | exhausted | grown | spaced | created | followed | scrolled | oracle | answers | left | parked | keyed | lost | stored | laid | closed | dormant | reopened | audiences | looked | recovered | restored | pushed | queried | answered | searched | sized | watched | withheld | revised | tick | host"
+                "usage: bench-core scale sealer | layouts | rejoins | auth | sign | keystrokes | bounded | inserts | exhausted | grown | spaced | downed | created | followed | scrolled | oracle | answers | left | parked | keyed | lost | stored | laid | closed | dormant | reopened | audiences | looked | recovered | restored | pushed | queried | answered | searched | sized | watched | withheld | revised | tick | host"
             );
             ExitCode::FAILURE
         }

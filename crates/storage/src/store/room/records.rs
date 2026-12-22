@@ -75,6 +75,13 @@ impl Keep {
     }
 }
 
+/// docs/spec/sync/peers.yaml, Released
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Unswitched {
+    pub rooms: std::collections::BTreeMap<String, Vec<(String, String)>>,
+    pub every: Vec<(String, String)>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stored {
     pub frames: Vec<Kept>,
