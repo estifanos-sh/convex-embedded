@@ -103,7 +103,69 @@ pub fn run(dir: &Path) -> Result<bool, StorageError> {
     pass &= read.whole("stored")?;
     pass &= read.paged()?;
     pass &= read.bounds(&pivots, "stored")?;
+    pass &= bench_trace::flat(
+        "order",
+        "a page read of one row a wide key orders, by page size",
+        "peak bytes",
+        WIDE_PAGE,
+        widened(dir, WIDE_PAGE)?,
+        widened(dir, 10 * WIDE_PAGE)?,
+    );
     Ok(pass)
+}
+
+/// The page sizes `widened` reads at, `n` and `10n`, the larger within the read cap.
+const WIDE_PAGE: u64 = 3_276;
+
+/// The peak bytes one page read of `page` rows holds over a table of one row whose indexed value
+/// is 4 KiB: a read pays for the rows it reached, not the page it may reach
+/// (docs/spec/queries/pagination.yaml, Budget; Principle 7).
+fn widened(dir: &Path, page: u64) -> Result<u64, StorageError> {
+    let path = fresh(dir, "scale-order-wide");
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
+    store.migration().prepare(&schema())?;
+    store.run().start(RunStart {
+        device: true,
+        args: None,
+        call: None,
+        push: None,
+    })?;
+    let mut row = Object::new();
+    row.insert(FIELD, Value::String("w".repeat(4096)));
+    let write = RunWrite::Insert {
+        table: TABLE.to_owned(),
+        id: crate::fixture::minted(TABLE, 0),
+        root: true,
+    };
+    store
+        .run()
+        .write(&write, ROOM, &Value::Object(row).encode())?;
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    let spec = storage::ReadSpec {
+        table: TABLE.to_owned(),
+        index: Some(INDEX.to_owned()),
+        bounds: None,
+        order: Order::Asc,
+        page_size: usize::try_from(page).ok(),
+        resume_after_key: None,
+    };
+    let (usage, read) =
+        crate::HEAP.measure(|| store.step(&mut |_| store.doc().page().read(&spec).map(drop)));
+    read?;
+    Ok(usage.peak)
 }
 
 /// The written rows and what the reference holds of them.
