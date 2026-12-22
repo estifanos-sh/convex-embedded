@@ -23,6 +23,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
   manifest: {
     reads: {
       all: "query",
+      any: "query",
       blocked: "query",
       bulk: "mutation",
       bump: "mutation",

@@ -30,6 +30,9 @@
 //! later `second`, and a proxy's 2 over its data property's 1. `notes:bytes` answers its bytes as
 //! they were when Convex's walk reached them, `[1]`, though a later getter rewrites them to `[2]`,
 //! and `notes:subclassed` the two bytes of an `ArrayBuffer` subclass whose own `slice` answers none.
+//! `reads:any` answers whether a run has a row and returns none: another client's row joining the
+//! run, the answer still `true`, hands the device no query update, and the rows removed, the
+//! answer `false`, hand it one, the control that the subscription runs again.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -43,6 +46,7 @@ use super::heavy::Socket;
 const RUN: &str = "withheld-exists";
 const BODY: &str = "withheld-body";
 const REWRITTEN: &str = "withheld-rewritten";
+const ANY: &str = "withheld-any";
 
 /// What the device was handed, none where the control failed: the query never answered `true`.
 struct Withheld {
@@ -58,6 +62,9 @@ struct Withheld {
     boxed: Boxed,
     /// Whether results Convex reads once were read once by both ends ([`once`]), by query.
     once: Once,
+    /// The query updates the device was handed once a row its boolean read and did not return
+    /// joined that read, none where the control failed ([`hidden`]).
+    hidden: Option<usize>,
 }
 
 /// Whether the answer of a result with getters held what Convex reads of it, online and over the
@@ -406,6 +413,51 @@ fn onced(pack: &str, program: &str, dir: &Path) -> Result<Once, String> {
     ])
 }
 
+/// docs/spec/sync/pages.yaml, Unreturned: another client's row joining what a boolean read and did
+/// not return, its answer unchanged, reaches the device in no query update; the control, the rows
+/// removed so the answer turns `false`, reaches it in one.
+fn hidden(pack: &str, program: &str, dir: &Path) -> Result<Option<usize>, String> {
+    let mut driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    socket.answer(&mut driven)?;
+    let row = |n: u32| serde_json::json!({ "run": ANY, "n": n, "body": BODY });
+    socket.write("reads:insert", &row(0))?;
+    let watch = 1;
+    driven.published = Some(Vec::new());
+    driven.drive(vec![CoreInput::Watch {
+        watch,
+        provider: 0,
+        request: request(
+            CallKind::Query,
+            "reads:any",
+            &object(&[("run", Value::String(ANY.to_owned()))]),
+        ),
+        hosted: true,
+    }])?;
+    socket.answer(&mut driven)?;
+    let first = answered_true(&driven, watch);
+    socket.heard = Some(Vec::new());
+    socket.write("reads:insert", &row(1))?;
+    socket.moved(&mut driven)?;
+    socket.answer(&mut driven)?;
+    let updated = socket
+        .heard
+        .take()
+        .unwrap_or_default()
+        .iter()
+        .map(|frame| frame.matches("QueryUpdated").count())
+        .sum();
+    let held = answered_true(&driven, watch);
+    for n in 0..2 {
+        socket.write("reads:remove", &serde_json::json!({ "run": ANY, "n": n }))?;
+    }
+    socket.moved(&mut driven)?;
+    socket.answer(&mut driven)?;
+    let emptied = last(&driven, watch) == Some(Value::Boolean(false));
+    socket.close();
+    Ok((first && held && emptied).then_some(updated))
+}
+
 fn measured(pack: &str, program: &str, dir: &Path) -> Result<Withheld, String> {
     let mut socket = Socket::open(program)?;
     let mut driven = Driven::opened(pack, &dir.join("exists"), true, &|_| Ok(()))?;
@@ -462,6 +514,7 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Withheld, String> {
     }
     Ok(Withheld {
         once: onced(pack, program, dir)?,
+        hidden: hidden(pack, program, &dir.join("hidden"))?,
         shown,
         redacted,
         moved: moved_by,
@@ -500,13 +553,14 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         && withheld.redacted
         && withheld.moved.iter().all(|(_, held)| *held)
         && withheld.boxed.iter().all(|(_, held)| *held)
-        && withheld.once.iter().all(|(_, held)| *held);
+        && withheld.once.iter().all(|(_, held)| *held)
+        && withheld.hidden == Some(0);
     println!(
         "gate {}",
         serde_json::json!({
             "gate": "a boolean over a row it never returns names the row in no frame, and a whole row's watch shows the device's own write that projects it, as a row with a replaced collaborative value's, or with an equal literal it never read, an assigned value or a deleted field, shows the device's own write (docs/spec/sync/pages.yaml, Unreturned; docs/spec/queries/watches.yaml, Unreturned)",
             "pass": pass,
-            "facts": { "named": withheld.named, "shown": withheld.shown, "redacted": withheld.redacted, "moved": withheld.moved.iter().copied().collect::<std::collections::BTreeMap<_, _>>(), "boxed": withheld.boxed.iter().copied().collect::<std::collections::BTreeMap<_, _>>(), "once": withheld.once.iter().copied().collect::<std::collections::BTreeMap<_, _>>() },
+            "facts": { "named": withheld.named, "shown": withheld.shown, "redacted": withheld.redacted, "moved": withheld.moved.iter().copied().collect::<std::collections::BTreeMap<_, _>>(), "boxed": withheld.boxed.iter().copied().collect::<std::collections::BTreeMap<_, _>>(), "once": withheld.once.iter().copied().collect::<std::collections::BTreeMap<_, _>>(), "hidden": withheld.hidden },
         })
     );
     if pass {

@@ -188,6 +188,18 @@ export const exists = replicated.query({
       .first()) !== null,
 });
 
+/** Whether `run` has a row among its first ten, none returned. */
+export const any = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    (
+      await ctx.db
+        .query("reads")
+        .withIndex("by_run", (q) => q.eq("run", run))
+        .take(10)
+    ).length > 0,
+});
+
 /** Row `n` of `run` whole, or only its `_id` and body once that body is `short`. */
 export const shaped = replicated.query({
   args: { run: v.string(), n: v.number() },

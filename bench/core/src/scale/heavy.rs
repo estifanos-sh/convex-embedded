@@ -398,6 +398,10 @@ impl Socket {
         let socket = self.current;
         let mut frames = self.exchange(r#"{"moved":true}"#)?;
         self.unstalled(&mut frames);
+        let hears = self.hearing.is_none_or(|session| session == self.session);
+        if let Some(heard) = self.heard.as_mut().filter(|_| hears) {
+            heard.extend(frames.iter().cloned());
+        }
         self.deliver(
             driven,
             frames
