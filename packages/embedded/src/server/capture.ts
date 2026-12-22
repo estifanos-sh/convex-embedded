@@ -264,6 +264,7 @@ export class Capture implements HostedReader {
     const deferred = this.deferrals.map(({ root }) => root);
     this.deferred.fields.clear();
     this.deferred.rows.clear();
+    this.deferred.cancelled.clear();
     return deferred;
   }
 
