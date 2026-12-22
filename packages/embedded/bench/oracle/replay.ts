@@ -963,17 +963,42 @@ export class Replay {
               "refused",
               `a resend's call naming filed keyring ${account.root} answered ${filedCall}, one naming none ${unfiledCall}`,
             );
+          // A keyed root rides only with the record that inserted its row, first sent or resent;
+          // a root no push carries, of a row no root names, is refused as an alias is.
           const taken = await send(resent, [row(plain)]);
-          if (!keyrooted(App.PARENTS, plain))
+          if (keyrooted(App.PARENTS, plain))
             this.#fail(
               "refused",
-              `a resend's root naming self-named row ${plain} was not taken: ${taken}`,
+              `a resend whose record did not insert self-named row ${plain} rooted it: ${taken}`,
             );
+          const parented = (fill: number): string =>
+            Minted.text(App.PARENTS, new Uint8Array(16).fill(0xe2, 0, 4).fill(fill, 15));
+          const stray = parented(5);
+          const straying = { c: 2, n: "parent", a: { key: "stray" }, i: stray };
+          await send(straying);
+          const strayed = await send(straying, [row(plain)]);
+          if (keyrooted(App.PARENTS, plain))
+            this.#fail(
+              "refused",
+              `a record inserting ${stray} rooted ${plain}, which it did not insert: ${strayed}`,
+            );
+          const direct = await append(row(plain), anchor);
+          if (direct.root !== undefined || direct.data !== aliased.data)
+            this.#fail(
+              "refused",
+              `a root of unrooted keyed row ${plain} no push carries answered ${direct.root ?? direct.data}, an alias ${aliased.data}`,
+            );
+          const born = parented(6);
+          const bearing = await send({ c: 3, n: "parent", a: { key: "born" }, i: born }, [
+            row(born),
+          ]);
+          if (!keyrooted(App.PARENTS, born))
+            this.#fail("refused", `a record inserting ${born} did not root it: ${bearing}`);
           // docs/spec/sync/keys.yaml, Paged: a root naming more members than one call holds goes
           // as its root's page of 1,024 entries, then its `Key` alone with every member's wrap.
-          const crowded = await this.#store.write(
-            async (ctx) => await ctx.app.insert(App.PARENTS, { key: "crowded", n: 0 }),
-          );
+          const crowded = parented(7);
+          const crowding = { c: 4, n: "parent", a: { key: "crowded" }, i: crowded };
+          await send(crowding);
           const members = [
             key,
             ...Array.from({ length: 1023 }, (_, at) =>
@@ -1015,7 +1040,7 @@ export class Replay {
           const [rootEntry] = chained;
           if (keyEntry === undefined || rootEntry === undefined)
             return this.#fail("threw", "no paged root");
-          const paged = await send(resent, [
+          const paged = await send(crowding, [
             { entries: chained },
             {
               root: Keyrings.entry(rootEntry).digest,
@@ -1046,7 +1071,7 @@ export class Replay {
           const room = await this.#store.write(
             async (ctx) => await ctx.app.insert(App.ROOMS, { kind: "shared" }),
           );
-          const seat = { c: 2, n: "seat", a: { room, user: principal }, i: joined };
+          const seat = { c: 5, n: "seat", a: { room, user: principal }, i: joined };
           await send(seat);
           const changed = await send({ ...seat, a: { room, user: "oracle|eve" }, replayed: true }, [
             keyless(room, App.ROOMS),
@@ -1070,12 +1095,16 @@ export class Replay {
               "refused",
               `a resend of the record that seated its caller in ${room} did not root it: ${reseated}`,
             );
-          const rooted = await append(row(lineage), anchor);
-          if (rooted.root === undefined)
-            return this.#fail(
-              "refused",
-              `the root naming ${lineage} was refused ${String(rooted.code)}: ${String(rooted.message)}`,
-            );
+          const rooted = {
+            root: this.#store
+              .docs("keyrings")
+              .find((doc) => doc.table === App.PARENTS && doc.row === born)?.root,
+          };
+          const bornHosted = this.#store
+            .docs(this.#store.scoped(App.PARENTS))
+            .find((doc) => record(doc.embedded)?.lineage === born)?._id;
+          if (typeof rooted.root !== "string" || typeof bornHosted !== "string")
+            return this.#fail("threw", `no keyring or row of ${born}`);
           const staged = this.#store.docs("keyrings").find((doc) => doc.root === rooted.root);
           if (staged === undefined) return this.#fail("threw", `no head of ${rooted.root}`);
           await this.#store.write(
@@ -1084,14 +1113,14 @@ export class Replay {
           );
           const looked = Registry.value(
             await this.#registry.query("embedded:pull", {
-              request: { kind: "lookup", rows: [{ table: App.PARENTS, rowId: hosted }] },
+              request: { kind: "lookup", rows: [{ table: App.PARENTS, rowId: bornHosted }] },
             }),
           );
           const [seated] = valueItems(valueField(looked, "looked"));
-          if (seated !== lineage)
+          if (seated !== born)
             this.#fail(
               "refused",
-              `a lookup of plain row ${hosted}, whose keyring seats its caller under ${lineage}, answered ${JSON.stringify(seated ?? null)}`,
+              `a lookup of row ${bornHosted}, whose keyring seats its caller under ${born}, answered ${JSON.stringify(seated ?? null)}`,
             );
           // A root stating it succeeds a root of its row, the newest, an older one, or one of
           // another row, tells a caller its row's keyring seats nothing of which.
@@ -1101,7 +1130,7 @@ export class Replay {
               await ctx.db.insert("keyrings", {
                 root: stale,
                 table: App.PARENTS,
-                row: lineage,
+                row: born,
                 members: 1,
                 head: stale,
                 length: 1,
@@ -1141,7 +1170,7 @@ export class Replay {
               [
                 {
                   op: "root",
-                  name: { kind: "row", table: App.PARENTS, row: lineage, keyed: true },
+                  name: { kind: "row", table: App.PARENTS, row: born, keyed: true },
                   member: theirs.member,
                 },
                 { op: "succeeds", root: at, length: 1, tip: at, successions: 1, generations: 0 },
@@ -1151,7 +1180,7 @@ export class Replay {
             if (answered.root !== undefined || answered.data !== unseated.data)
               this.#fail(
                 "refused",
-                `a non-member's root of ${lineage} succeeding ${succeeded} answered ${answered.root ?? answered.data}, an unauthorized root ${unseated.data}`,
+                `a non-member's root of ${born} succeeding ${succeeded} answered ${answered.root ?? answered.data}, an unauthorized root ${unseated.data}`,
               );
           }
           this.#registry.identity = {
