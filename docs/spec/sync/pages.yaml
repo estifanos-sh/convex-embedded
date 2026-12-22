@@ -132,15 +132,15 @@ Rewritten:
 
 Caller:
   rule: >-
-    A page's run reads the caller's identity only where its handler does or it renders a field,
-    whose capability seals the identity (fields/disclosure.yaml, Capability), so a run that does
-    neither answers every caller Convex would answer alike, and Convex caches it so; a query it
-    calls, at any depth, that reads the identity has its run read it, whether that call answers or
-    throws and whatever its caller takes of it, so a nested answer and a throw each say whether they
-    did: a watch of a page that renders no field is one run for every caller watching its span, and
-    one rendering a field is one run a caller. A plain call of a replicated query (a Convex
-    client's, or any function's `runQuery`) answers its handler's value alone, which holds no
-    capability, so it renders unsealed, reading no secret.
+    A page's run is shared across callers, as Convex caches it, only if neither its handler nor any
+    query it calls, at any depth, observed the caller's identity and no capability binds it
+    (fields/disclosure.yaml, Capability: a rendered field's capability seals the identity). An
+    observation in a call that then threw counts though its caller caught the throw,
+    so a nested answer and a nested throw each say whether they observed it: a watch of a page that
+    observes none and renders no field is one run for every caller watching its span, and any other
+    is one run a caller. A plain call of a replicated query (a Convex client's, or any function's
+    `runQuery`) answers its handler's value alone, which holds no capability, so it renders
+    unsealed, reading no secret.
   from: [principles.Cost, principles.Authorization]
   source:
     - name: Convex query cache

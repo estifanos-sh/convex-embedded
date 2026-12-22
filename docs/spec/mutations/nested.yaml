@@ -32,8 +32,9 @@ Framed:
   rule: >-
     Each revision checkpoint and stored file of a device's record names its frame: the nested calls
     of application mutations its run was inside as it made it, outermost first, each as its
-    caller's n-th call of that function, counted on both sides as the call is made, before anything
-    refuses it, so a call that threw counts and its frame holds nothing it rolled back. A nested call
+    caller's n-th call of that function, counted on both sides once its arguments serialize, before
+    anything else refuses it, so a call that later throws counts and its frame holds nothing it
+    rolled back, and one whose arguments do not serialize counts on neither side. A nested call
     carries only what its own frame and those below it hold, so a record's carried bytes are what it
     made times how deep it was made, never times the calls it made. A run whose calls of one
     function diverge from its device's, so that its n-th call of that function is not the device's,
