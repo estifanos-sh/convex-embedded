@@ -171,8 +171,12 @@ export class Installation {
   }
 
   /** {@link Projected}, {@link Inline} */
-  room(table: string, rowId: string, row: Record<string, unknown> | undefined): unknown {
-    const { lineage, refs } = Embedded.decode(row);
+  room(
+    table: string,
+    rowId: string,
+    row: Record<string, unknown> | undefined,
+    { lineage, refs }: Embedded = Embedded.decode(row),
+  ): unknown {
     const field = this.audiences[table];
     if (field !== undefined) return refs[`/${field}`] ?? row?.[field];
     return this.derived.audienced.has(table) ? (lineage ?? rowId) : undefined;

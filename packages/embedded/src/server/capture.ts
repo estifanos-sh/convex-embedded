@@ -142,7 +142,7 @@ export class Capture implements HostedReader {
   /** {@link Ranked} */
   #placing = false;
   /** {@link Ranked} */
-  #named: { units: Uint8Array; cells: ReadonlySet<string> } | undefined;
+  #named: { held: ArrayBuffer; cells: ReadonlySet<string> } | undefined;
   /** {@link Ranked} */
   readonly #rooms = new Map<string, ArrayBuffer>();
   /** {@link SupersededLaw} */
@@ -928,12 +928,12 @@ export class Capture implements HostedReader {
     if (views === undefined) return;
     for (const [name, kind] of viewing)
       Object.defineProperty(handed, name, {
-        get: () => {
+        get() {
           const read = Value.clone(views.read(table, stored, name, kind));
           assignField(handed, name, read);
           return read;
         },
-        set: (written: unknown) => {
+        set(written: unknown) {
           assignField(handed, name, written);
         },
         enumerable: true,
@@ -1005,17 +1005,12 @@ export class Capture implements HostedReader {
 
   /** {@link Ranked} */
   #sourced(stored: Embedded): ReadonlySet<string> {
-    if (stored.held === undefined) return new Set();
-    const units = new Uint8Array(stored.held);
+    const { held } = stored;
+    if (held === undefined) return new Set();
     const last = this.#named;
-    if (
-      last !== undefined &&
-      last.units.length === units.length &&
-      last.units.every((byte, at) => byte === units[at])
-    )
-      return last.cells;
+    if (last !== undefined && Capture.#same(last.held, held)) return last.cells;
     const cells = Embedded.cells(stored.named);
-    this.#named = { units, cells };
+    this.#named = { held, cells };
     return cells;
   }
 
@@ -1024,8 +1019,10 @@ export class Capture implements HostedReader {
     if (left === right) return true;
     if (left === undefined || right === undefined || left.byteLength !== right.byteLength)
       return false;
-    const [a, b] = [new Uint8Array(left), new Uint8Array(right)];
-    return a.every((byte, at) => byte === b[at]);
+    const a = new Uint8Array(left);
+    const b = new Uint8Array(right);
+    for (let at = 0; at < a.length; at++) if (a[at] !== b[at]) return false;
+    return true;
   }
 
   /** {@link Ranked} */
@@ -1054,7 +1051,7 @@ export class Capture implements HostedReader {
       !this.installation.roomed(table)
     )
       return undefined;
-    const room = this.installation.room(table, rowId, row);
+    const room = this.installation.room(table, rowId, row, now);
     const { stored } = written;
     let digest = typeof room === "string" ? this.#rooms.get(room) : undefined;
     if (typeof room === "string" && digest === undefined)
