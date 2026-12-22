@@ -1,6 +1,8 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite-plus";
 
+import { EXPORTS } from "./exports";
+
 const source = (path: string): string =>
   fileURLToPath(new URL(`../../src/${path}`, import.meta.url));
 
@@ -13,17 +15,7 @@ export default defineConfig({
   root: fileURLToPath(new URL("../../", import.meta.url)),
   logLevel: "warn",
   resolve: {
-    alias: [
-      ["convex.config", "component/convex.config.ts"],
-      ["internal/keyrings", "keyrings/keyrings.ts"],
-      ["internal/local", "local/generated.ts"],
-      ["internal/replicated", "server/module.ts"],
-      ["internal/settle", "server/settled.ts"],
-      ["internal/transport", "server/transported.ts"],
-      ["schema", "schema.ts"],
-      ["server", "server.ts"],
-      ["values", "values.ts"],
-    ].map(([exported = "", path = ""]) => ({
+    alias: EXPORTS.map(([exported, path]) => ({
       find: `@estifanos-sh/convex-embedded/${exported}`,
       replacement: source(path),
     })),
@@ -38,8 +30,9 @@ export default defineConfig({
     sourcemap: true,
     target: "node24",
     rollupOptions: {
-      // oxc-parser finds its native binding beside its own module, never inside a bundle.
-      external: ["virtual:convex-embedded", "oxc-parser"],
+      // oxc-parser and esbuild find their native binaries beside their own modules, never inside a
+      // bundle.
+      external: ["virtual:convex-embedded", "oxc-parser", "esbuild"],
       input: {
         sweep: fileURLToPath(new URL("./sweep.ts", import.meta.url)),
         socket: fileURLToPath(new URL("./socket.ts", import.meta.url)),

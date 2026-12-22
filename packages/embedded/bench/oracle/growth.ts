@@ -19,6 +19,7 @@ import type { Value } from "convex/values";
 
 import { DocumentSize } from "../../src/lib/size";
 import { Applies } from "./applies";
+import { Bundled } from "./bundled";
 import { Carry, type Stand } from "./carry";
 import { Replay } from "./replay";
 import { Transport } from "../../src/server/transport";
@@ -753,6 +754,22 @@ export class Growth {
     return { pairs: 0, failed: 1 };
   }
 
+  /** {@link Bundled}: the bytes a hosted function's module loads, reported. */
+  static async bundled(
+    this: void,
+    _found: (red: Red) => void,
+    print: (line: string) => void,
+  ): Promise<{ pairs: number; failed: number }> {
+    const { bytes, by } = await Bundled.measure();
+    print(
+      `growth: deployment bundled pages.ts ${bytes} B: ${by
+        .slice(0, 12)
+        .map(([place, size]) => `${place} ${size}`)
+        .join(", ")}`,
+    );
+    return { pairs: 0, failed: bytes === 0 ? 1 : 0 };
+  }
+
   /** docs/spec/fields/log.yaml, Hosted: a hosted run's view of a list not started whose item holds
    * a rich text with no marks renders it as the row holds it. */
   static viewed(
@@ -1038,6 +1055,8 @@ export class Growth {
       reds += rooted.failed;
       const hosted = await Growth.hosted(report, print);
       reds += hosted.failed;
+      const bundled = await Growth.bundled(report, print);
+      reds += bundled.failed;
       const ended = await Growth.ended(report, print);
       reds += ended.failed;
       const echoed = await Growth.echoed(report, print);
