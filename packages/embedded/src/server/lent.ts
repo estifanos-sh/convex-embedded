@@ -31,27 +31,29 @@ export class Lent implements ProxyHandler<GenericDocument> {
     this.row = new Proxy(copy, this);
   }
 
-  get(target: GenericDocument, key: string | symbol): unknown {
+  get(target: GenericDocument, key: string | symbol, receiver: unknown): unknown {
     if (key === PLAIN) {
       for (const field of Object.keys(target)) this.#take(target, field);
       return target;
     }
-    return typeof key === "string" && Object.hasOwn(target, key)
-      ? this.#take(target, key)
-      : Reflect.get(target, key);
+    if (typeof key === "string") this.#take(target, key);
+    return Reflect.get(target, key, receiver);
   }
 
   getOwnPropertyDescriptor(
     target: GenericDocument,
     key: string | symbol,
   ): PropertyDescriptor | undefined {
-    if (typeof key === "string" && Object.hasOwn(target, key)) this.#take(target, key);
+    if (typeof key === "string") this.#take(target, key);
     return Reflect.getOwnPropertyDescriptor(target, key);
   }
 
-  set(target: GenericDocument, key: string | symbol, value: unknown): boolean {
-    if (typeof key === "string") this.#own.add(key);
-    return Reflect.set(target, key, value);
+  set(target: GenericDocument, key: string | symbol, value: unknown, receiver: unknown): boolean {
+    if (typeof key === "string" && Reflect.getOwnPropertyDescriptor(target, key)?.set !== undefined)
+      return Reflect.set(target, key, value, receiver);
+    const set = Reflect.set(target, key, value);
+    if (set && typeof key === "string") this.#own.add(key);
+    return set;
   }
 
   defineProperty(
@@ -59,25 +61,21 @@ export class Lent implements ProxyHandler<GenericDocument> {
     key: string | symbol,
     descriptor: PropertyDescriptor,
   ): boolean {
-    if (typeof key === "string") this.#own.add(key);
-    return Reflect.defineProperty(target, key, descriptor);
+    if (typeof key === "string") this.#take(target, key);
+    const defined = Reflect.defineProperty(target, key, descriptor);
+    if (defined && typeof key === "string") this.#own.add(key);
+    return defined;
   }
 
   /** {@link Owned}, {@link Hosted} */
-  #take(target: GenericDocument, field: string): unknown {
-    if (this.#own.has(field)) return target[field];
-    this.#own.add(field);
+  #take(target: GenericDocument, field: string): void {
+    if (this.#own.has(field) || !Object.hasOwn(target, field)) return;
     const kind = this.viewing.get(field);
     const held: unknown =
       kind !== undefined && this.views !== undefined
         ? this.views.read(this.table, this.stored, field, kind)
         : target[field];
-    if (typeof held !== "object" || held === null) {
-      if (held !== target[field]) Value.put(target, field, held);
-      return held;
-    }
-    const copy = Value.clone(held);
-    Value.put(target, field, copy);
-    return copy;
+    Value.put(target, field, typeof held === "object" && held !== null ? Value.clone(held) : held);
+    this.#own.add(field);
   }
 }
