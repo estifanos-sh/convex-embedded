@@ -1,6 +1,5 @@
 //! docs/spec/runtime/dispatch.yaml, Readers
 
-use std::borrow::Borrow;
 use std::hash::BuildHasher;
 use std::sync::Arc;
 
@@ -8,7 +7,7 @@ use hashbrown::HashTable;
 use rustc_hash::FxBuildHasher;
 
 use super::heard::Filed;
-use super::readers::{Point, Reader, Scan};
+use super::readers::{Place, Placed, Reader, Scan, Within};
 use crate::few::Few;
 use crate::handlers::tracker::{Key, Probe, ReadSet};
 
@@ -45,38 +44,6 @@ impl PartialEq for Slot {
 
 impl Eq for Slot {}
 
-/// docs/spec/runtime/dispatch.yaml, Readers
-struct Scanned {
-    slot: Slot,
-    scans: Few<Scan>,
-}
-
-impl Borrow<Slot> for Box<Scanned> {
-    fn borrow(&self) -> &Slot {
-        &self.slot
-    }
-}
-
-impl Ord for Scanned {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.slot.cmp(&other.slot)
-    }
-}
-
-impl PartialOrd for Scanned {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl PartialEq for Scanned {
-    fn eq(&self, other: &Self) -> bool {
-        self.slot == other.slot
-    }
-}
-
-impl Eq for Scanned {}
-
 /// docs/spec/runtime/dispatch.yaml, Readers; docs/spec/queries/watches.yaml, Copied, Unreturned
 pub(super) struct Row {
     id: Key,
@@ -86,7 +53,7 @@ pub(super) struct Row {
     /// docs/spec/runtime/dispatch.yaml, Readers; docs/spec/queries/watches.yaml, Copied
     fields: Holders<Number>,
     /// docs/spec/runtime/dispatch.yaml, Readers
-    scans: Few<Box<Scanned>>,
+    scans: Few<Box<Scan>>,
     /// docs/spec/sync/pages.yaml, Fingerprint
     named: u32,
 }
@@ -267,34 +234,27 @@ impl Row {
     /// docs/spec/runtime/dispatch.yaml, Readers
     pub(super) fn scans(&self, slot: Slot) -> impl Iterator<Item = &Scan> {
         self.scans
-            .get(&slot)
-            .into_iter()
-            .flat_map(|scanned| &scanned.scans)
+            .range::<dyn Placed>(
+                &Place {
+                    slot,
+                    at: Within::First,
+                },
+                &Place {
+                    slot,
+                    at: Within::Last,
+                },
+            )
+            .map(|scan| &**scan)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
-    pub(super) fn scan(&mut self, slot: Slot, scan: Scan) -> bool {
-        let mut scanned = self.scans.take(&slot).unwrap_or_else(|| {
-            Box::new(Scanned {
-                slot,
-                scans: Few::Empty,
-            })
-        });
-        let filed = scanned.scans.insert(scan);
-        self.scans.insert(scanned);
-        filed
+    pub(super) fn scan(&mut self, scan: Scan) -> bool {
+        self.scans.insert(Box::new(scan))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
-    pub(super) fn unscan(&mut self, slot: Slot, point: &Point) -> bool {
-        let Some(mut scanned) = self.scans.take(&slot) else {
-            return false;
-        };
-        let removed = scanned.scans.remove(point);
-        if !scanned.scans.is_empty() {
-            self.scans.insert(scanned);
-        }
-        removed
+    pub(super) fn unscan(&mut self, place: &Place<'_>) -> bool {
+        self.scans.remove::<dyn Placed + '_>(place)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers; docs/spec/queries/watches.yaml, Copied

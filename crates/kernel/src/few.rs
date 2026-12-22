@@ -1,5 +1,6 @@
 use std::borrow::Borrow;
 use std::collections::{BTreeSet, btree_set};
+use std::ops::Bound;
 
 /// docs/spec/runtime/dispatch.yaml, Readers
 #[derive(Clone, PartialEq, Eq, Default)]
@@ -55,15 +56,23 @@ impl<T: Ord> Few<T> {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
-    pub(crate) fn range<'a>(&'a self, from: &T, to: &T) -> Iter<'a, T> {
-        let within = |one: &&'a T| *one >= from && *one <= to;
+    pub(crate) fn range<'a, Q: Ord + ?Sized>(&'a self, from: &Q, to: &Q) -> Iter<'a, T>
+    where
+        T: Borrow<Q>,
+    {
+        let within = |one: &&'a T| {
+            let one = <T as Borrow<Q>>::borrow(one);
+            one >= from && one <= to
+        };
         match self {
             Self::Empty => Iter::Inline(None, None),
             Self::One(one) => Iter::Inline(Some(one).filter(within), None),
             Self::Two(first, second) => {
                 Iter::Inline(Some(first).filter(within), Some(second).filter(within))
             }
-            Self::Many(many) => Iter::Range(many.range(from..=to)),
+            Self::Many(many) => {
+                Iter::Range(many.range((Bound::Included(from), Bound::Included(to))))
+            }
         }
     }
 

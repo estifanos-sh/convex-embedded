@@ -55,50 +55,87 @@ type Set = BTreeSet<Reader>;
 type Shapes = BTreeMap<usize, Arc<Matcher>>;
 
 /// docs/spec/runtime/dispatch.yaml, Readers
-pub(super) struct Point {
-    reader: Reader,
-    residual: Arc<ReadMatch>,
+#[derive(Clone, Copy)]
+pub(super) enum Within<'a> {
+    First,
+    At(Reader, &'a ReadMatch),
+    Last,
 }
 
-impl Ord for Point {
-    fn cmp(&self, other: &Self) -> Ordering {
-        #[cfg(feature = "counters")]
-        crate::SHAPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.reader
-            .cmp(&other.reader)
-            .then_with(|| match_order(&self.residual, &other.residual))
+/// docs/spec/runtime/dispatch.yaml, Readers
+#[derive(Clone, Copy)]
+pub(super) struct Place<'a> {
+    pub(super) slot: Slot,
+    pub(super) at: Within<'a>,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Readers
+pub(super) trait Placed {
+    fn place(&self) -> Place<'_>;
+}
+
+impl Placed for Place<'_> {
+    fn place(&self) -> Place<'_> {
+        *self
     }
 }
 
-impl PartialOrd for Point {
+impl Ord for dyn Placed + '_ {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let (left, right) = (self.place(), other.place());
+        left.slot
+            .cmp(&right.slot)
+            .then_with(|| match (left.at, right.at) {
+                (Within::At(left, residual), Within::At(right, other)) => {
+                    left.cmp(&right).then_with(|| match_order(residual, other))
+                }
+                (Within::First, Within::First) | (Within::Last, Within::Last) => Ordering::Equal,
+                (Within::First, _) | (_, Within::Last) => Ordering::Less,
+                (_, Within::First) | (Within::Last, _) => Ordering::Greater,
+            })
+    }
+}
+
+impl PartialOrd for dyn Placed + '_ {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl PartialEq for Point {
+impl PartialEq for dyn Placed + '_ {
     fn eq(&self, other: &Self) -> bool {
         self.cmp(other).is_eq()
     }
 }
 
-impl Eq for Point {}
+impl Eq for dyn Placed + '_ {}
 
 /// docs/spec/runtime/dispatch.yaml, Readers
 pub(super) struct Scan {
-    point: Point,
+    slot: Slot,
+    reader: Reader,
+    residual: Arc<ReadMatch>,
     matcher: Arc<Matcher>,
 }
 
-impl Borrow<Point> for Scan {
-    fn borrow(&self) -> &Point {
-        &self.point
+impl Placed for Scan {
+    fn place(&self) -> Place<'_> {
+        Place {
+            slot: self.slot,
+            at: Within::At(self.reader, &self.residual),
+        }
+    }
+}
+
+impl<'a> Borrow<dyn Placed + 'a> for Box<Scan> {
+    fn borrow(&self) -> &(dyn Placed + 'a) {
+        &**self
     }
 }
 
 impl Ord for Scan {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.point.cmp(&other.point)
+        (self as &dyn Placed).cmp(other)
     }
 }
 
@@ -110,7 +147,7 @@ impl PartialOrd for Scan {
 
 impl PartialEq for Scan {
     fn eq(&self, other: &Self) -> bool {
-        self.point == other.point
+        self.cmp(other).is_eq()
     }
 }
 
@@ -497,16 +534,12 @@ impl Readers {
         let field = self.field(&point.field);
         let mut filed = false;
         self.records.with_key(value, |row| {
-            filed = row.scan(
-                Slot { table, field },
-                Scan {
-                    point: Point {
-                        reader,
-                        residual: Arc::clone(&point.r#match),
-                    },
-                    matcher,
-                },
-            );
+            filed = row.scan(Scan {
+                slot: Slot { table, field },
+                reader,
+                residual: Arc::clone(&point.r#match),
+                matcher,
+            });
         });
         if filed {
             self.scanned
@@ -543,13 +576,10 @@ impl Readers {
         };
         let mut removed = false;
         self.records.held_by(value.probe(), |row| {
-            removed = row.unscan(
+            removed = row.unscan(&Place {
                 slot,
-                &Point {
-                    reader,
-                    residual: Arc::clone(&point.r#match),
-                },
-            );
+                at: Within::At(reader, &point.r#match),
+            });
         });
         if removed {
             counted.scans -= 1;
@@ -671,7 +701,7 @@ impl Readers {
             };
             let row = self.records.find(Valued::of(&value).probe());
             for scan in row.into_iter().flat_map(|row| row.scans(slot)) {
-                let reader = scan.point.reader;
+                let reader = scan.reader;
                 if !into.contains(&reader) && held.meets(&scan.matcher) {
                     into.insert(reader);
                 }
