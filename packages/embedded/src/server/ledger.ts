@@ -151,9 +151,12 @@ export class Ledger {
     return written;
   }
 
-  *written(table: string, id: string): Generator<[string, unknown]> {
-    for (const [field, entry] of this.#values.get(table, id)?.fields ?? [])
-      if (entry.known) yield [field, entry.value];
+  written(table: string, id: string): [string, unknown][] {
+    const fields = this.#values.get(table, id)?.fields;
+    if (fields === undefined) return [];
+    const known: [string, unknown][] = [];
+    for (const [field, entry] of fields) if (entry.known) known.push([field, entry.value]);
+    return known;
   }
 
   has(table: string, id: string, field: string): boolean {

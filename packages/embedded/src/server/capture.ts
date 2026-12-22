@@ -771,7 +771,8 @@ export class Capture implements HostedReader {
     const out: GenericDocument[] = [];
     const mergeFields = declared === undefined ? [] : [...declared.keys()];
     for (const value of values) {
-      const { rowId, row, viewing } = await this.overlaid(table, value, declared);
+      const { rowId, row: laid, viewing } = await this.overlaid(table, value, declared);
+      const row = laid === value ? { ...value } : laid;
       this.#view(row, table, value, viewing);
       const embedded = Embedded.decode(row);
       const fields = Capture.bare(row);
@@ -807,17 +808,22 @@ export class Capture implements HostedReader {
   ): Promise<{ rowId: string; row: GenericDocument; viewing: ReadonlyMap<string, Kind> }> {
     const rowId = typeof value._id === "string" ? value._id : "";
     this.lineages.learn(table, rowId);
-    const row: GenericDocument = declared === undefined ? value : { ...value };
+    let row = value;
     const held =
       declared === undefined || this.views === undefined
         ? new Map<string, Kind>()
         : this.views.held(table);
     if (declared === undefined) return { rowId, row, viewing: held };
-    for (const [field, overlay] of Object.entries((await this.source?.overlay(table, value)) ?? {}))
+    for (const [field, overlay] of Object.entries(
+      (await this.source?.overlay(table, value)) ?? {},
+    )) {
+      if (row === value) row = { ...value };
       assignField(row, field, overlay ?? DELETE_FIELD);
+    }
     let unwritten: Map<string, Kind> | undefined;
     for (const [field, written] of this.ledger.written(table, rowId)) {
       if (held.has(field)) (unwritten ??= new Map(held)).delete(field);
+      if (row === value) row = { ...value };
       assignField(row, field, written === null ? DELETE_FIELD : written);
     }
     return { rowId, row, viewing: unwritten ?? held };
