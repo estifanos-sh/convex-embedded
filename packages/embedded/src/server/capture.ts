@@ -747,10 +747,8 @@ export class Capture implements HostedReader {
 
   async visible(table: string, id: string): Promise<GenericDocument | null> {
     const row = await this.known(table, id);
-    return await this.#held(
-      table,
-      (await this.#stamp(table, id)) ? (this.#rows.get(memberKey(table, id)) ?? null) : row,
-    );
+    await this.#stamp(table, id);
+    return await this.#held(table, this.#rows.get(memberKey(table, id)) ?? row);
   }
 
   /** {@link Owned} */

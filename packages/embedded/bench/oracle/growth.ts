@@ -626,8 +626,8 @@ export class Growth {
     }
   }
 
-  /** {@link Inserted}: the first reads of a row the run inserted, a revision's alone, a get beside
-   * it and two gets at once, read the row once for the `_creationTime` Convex stamped, which each
+  /** {@link Inserted}: the first reads of a row the run inserted, a revision's alone, beside a get in
+   * either order and two gets at once, read the row once for the `_creationTime` Convex stamped, which each
    * answers. */
   static async stamped(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
@@ -642,6 +642,10 @@ export class Growth {
       {
         name: "a get beside a revision's read",
         read: (capture, id) => [capture.get("notes", id), capture.visible("notes", id)],
+      },
+      {
+        name: "a revision's read beside a get",
+        read: (capture, id) => [capture.visible("notes", id), capture.get("notes", id)],
       },
       {
         name: "two gets",
