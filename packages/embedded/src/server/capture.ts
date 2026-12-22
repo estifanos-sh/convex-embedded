@@ -592,7 +592,8 @@ export class Capture implements HostedWriter {
       if (value === undefined) delete patched[EMBEDDED];
       else patched[EMBEDDED] = value;
     }
-    if (this.#changes(table, id, current, patched)) this.ledger.track(table, id, true, true);
+    if (this.#changes(table, id, current, patched, Object.keys(plain)))
+      this.ledger.track(table, id, true, true);
     const placed = this.#placed(table, id, patched, filed ?? embedded);
     if (placed !== undefined) {
       plain[EMBEDDED] = placed;
@@ -613,9 +614,12 @@ export class Capture implements HostedWriter {
     id: string,
     current: GenericDocument | null,
     next: GenericDocument,
+    written?: readonly string[],
   ): boolean {
-    return (
-      current === null || this.#snapshot.has(memberKey(table, id)) || !Value.equal(current, next)
+    if (current === null || this.#snapshot.has(memberKey(table, id))) return true;
+    if (written === undefined) return !Value.equal(current, next);
+    return [...written.filter((field) => field !== EMBEDDED), EMBEDDED].some(
+      (field) => !Value.equal(current[field], next[field]),
     );
   }
 
