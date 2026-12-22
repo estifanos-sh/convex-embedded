@@ -1,4 +1,5 @@
 import type { GenericDataModel, GenericQueryCtx } from "convex/server";
+import { Loaded } from "../component/loaded";
 import { v, type Infer } from "convex/values";
 
 import { Meter } from "../component/meter";
@@ -68,7 +69,15 @@ export class Queried {
     { ran: Ran; ctx: GenericQueryCtx<GenericDataModel>; name: string } | "foreign" | "cycle"
   > {
     const { installation } = this.run;
-    const ctx = Transport.ctx(Meter.guard(called, installation.loads), this.visibility, this.name);
+    const ctx = Transport.ctx(
+      Meter.guard(
+        called,
+        installation.loads,
+        new Loaded(called.meta, { kind: "handed", modules: [] }),
+      ),
+      this.visibility,
+      this.name,
+    );
     const { name } = await ctx.meta.getFunctionMetadata();
     if (transport.stack.includes(name)) return "cycle";
     if (componentIdentity(installation.component) !== transport.installation) return "foreign";

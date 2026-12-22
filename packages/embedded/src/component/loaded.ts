@@ -9,29 +9,52 @@ type Meta = { getFunctionMetadata(): Promise<{ name: string }> };
 
 /** {@link Guarded}, {@link Nested} */
 export class Loaded {
+  static readonly #KEY = Symbol("embeddedLoaded");
+
   constructor(
+    private readonly meta: Meta,
     private state:
       | { kind: "unstarted" }
-      | { kind: "started" }
+      | { kind: "handed"; readonly modules: readonly string[] }
       | { kind: "loaded"; readonly modules: Set<string> },
   ) {}
 
-  async held(meta: Meta, loads: Loads, reference: unknown): Promise<Partial<Usage>> {
+  /** {@link Guarded} */
+  static decode(this: void, ctx: object): Loaded | undefined {
+    const held: unknown = Reflect.get(ctx, Loaded.#KEY);
+    return held instanceof Loaded ? held : undefined;
+  }
+
+  on<Ctx extends object>(ctx: Ctx): Ctx {
+    return Object.assign(ctx, { [Loaded.#KEY]: this });
+  }
+
+  async held(loads: Loads, reference: unknown): Promise<Partial<Usage>> {
     const context = loads.of(reference).databaseQueries ?? LIMITS.callIndexRanges;
     const shared = this.state.kind === "unstarted" ? Loads.SHARED : 0;
-    const loaded = await this.#loaded(meta);
+    const loaded = await this.#loaded();
     return { databaseQueries: context + shared + (loaded.has(Meter.module(reference)) ? 0 : 1) };
   }
 
-  async took(meta: Meta, reference: unknown): Promise<void> {
-    const modules = await this.#loaded(meta);
-    modules.add(Meter.module(reference));
-    this.state = { kind: "loaded", modules };
+  async took(reference: unknown): Promise<void> {
+    await this.learned([Meter.module(reference)]);
   }
 
-  async #loaded(meta: Meta): Promise<Set<string>> {
+  async learned(modules: readonly string[]): Promise<void> {
+    const loaded = await this.#loaded();
+    for (const module of modules) loaded.add(module);
+    this.state = { kind: "loaded", modules: loaded };
+  }
+
+  async modules(): Promise<string[]> {
+    return [...(await this.#loaded())];
+  }
+
+  async #loaded(): Promise<Set<string>> {
     if (this.state.kind === "loaded") return this.state.modules;
-    const { name } = await meta.getFunctionMetadata();
-    return new Set([Meter.module(name)]);
+    const { name } = await this.meta.getFunctionMetadata();
+    const modules = new Set(this.state.kind === "handed" ? this.state.modules : []);
+    modules.add(Meter.module(name));
+    return modules;
   }
 }

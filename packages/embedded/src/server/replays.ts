@@ -1,4 +1,5 @@
 import { Rows } from "../lib/rows";
+import { Loaded } from "../component/loaded";
 import { Cells } from "../lib/cells";
 import { Watched } from "./watched";
 import { Tagged } from "./tagged";
@@ -164,7 +165,16 @@ export class Replays {
     const { installation } = this.mutation;
     const opened: Opened = { count: 0, state: { kind: "open" } };
     const guarded = Transport.ctx(
-      Meter.guard(ctx, installation.loads, opened, []),
+      Meter.guard(
+        ctx,
+        installation.loads,
+        new Loaded(ctx.meta, {
+          kind: "handed",
+          modules: "join" in transport ? transport.join.loaded : [],
+        }),
+        opened,
+        [],
+      ),
       this.replayable ? "public" : "internal",
     );
     if ("join" in transport) return await this.joined(guarded, authored, transport.join, opened);
@@ -283,12 +293,13 @@ export class Replays {
       await Nest.within(metered, join.budget);
       return joined;
     } catch (error) {
+      const modules = (await Loaded.decode(metered)?.modules()) ?? [];
       try {
         await Nest.within(metered, join.budget);
       } catch (spent) {
-        throw Nest.thrown(spent, join.token, run.capture);
+        throw Nest.thrown(spent, join.token, run.capture, modules);
       }
-      throw await run.evaluated(() => Nest.thrown(error, join.token, run.capture));
+      throw await run.evaluated(() => Nest.thrown(error, join.token, run.capture, modules));
     }
   }
 

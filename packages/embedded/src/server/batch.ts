@@ -863,6 +863,9 @@ export const joinReplayValidator = () =>
   });
 export type JoinReplay = Infer<ReturnType<typeof joinReplayValidator>>;
 
+/** docs/spec/runtime/limits/transactions.yaml, Guarded */
+export const loadedValidator = () => v.array(v.string());
+
 /**
  * What a replicated mutation's nested call of another carries to the callee's transport: how far
  * its caller has gone, a device's record's replay, the state the nested call's generator starts
@@ -887,6 +890,8 @@ export const joinValidator = () =>
     deleted: v.optional(v.array(rowValidator())),
     /** docs/spec/errors/codes.yaml, Forged */
     token: v.string(),
+    /** docs/spec/runtime/limits/transactions.yaml, Guarded */
+    loaded: loadedValidator(),
   });
 export type Join = Infer<ReturnType<typeof joinValidator>>;
 
@@ -970,6 +975,8 @@ export const joinedValidator = () =>
     read: v.optional(v.array(cellValidator())),
     /** docs/spec/fields/sealed.yaml, Rooted */
     cancelled: v.optional(v.array(cancelValidator())),
+    /** docs/spec/runtime/limits/transactions.yaml, Guarded */
+    loaded: loadedValidator(),
     value: v.any(),
     refused: v.optional(v.string()),
   });

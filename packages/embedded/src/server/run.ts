@@ -1,4 +1,5 @@
 import { getFunctionName } from "convex/server";
+import { Loaded } from "../component/loaded";
 import type {
   GenericDataModel,
   GenericMutationCtx,
@@ -221,6 +222,7 @@ export class Run {
     this.#refuse();
     const { rows, fields } = this.capture.ledger.answer;
     const { restores, admitted, deferrals, cancels } = this.capture;
+    const loaded = (await Loaded.decode(this.ctx)?.modules()) ?? [];
     return {
       embeddedJoined: this.counters,
       named: this.capture.lineages.learned(this.#handed),
@@ -237,6 +239,7 @@ export class Run {
       ...(admitted.length === 0 ? {} : { admitted }),
       ...(deferrals.length === 0 ? {} : { roots: deferrals }),
       ...(cancels.length === 0 ? {} : { cancelled: cancels }),
+      loaded,
     };
   }
 
@@ -328,10 +331,11 @@ export class Run {
     const metrics = await this.ctx.meta.getTransactionMetrics();
     const spent = Meter.spent(metrics, this.#standing);
     const { loads } = this.installation;
-    const load = (await this.opened.loaded?.held(this.ctx.meta, loads, called)) ?? loads.of(called);
+    const loaded = Loaded.decode(this.ctx);
+    const load = (await loaded?.held(loads, called)) ?? loads.of(called);
     Meter.held(spent, Meter.plus(load, this.#owing()));
     this.opened.covered?.add(Meter.module(called));
-    await this.opened.loaded?.took(this.ctx.meta, called);
+    await loaded?.took(called);
     return metrics;
   }
 
@@ -524,6 +528,8 @@ export class Run {
     const standing = Meter.more(this.#standing, Run.#read(this.#owing()));
     const replay = this.#snapshot(key);
     const token = Nest.token();
+    const loaded = Loaded.decode(this.ctx);
+    const modules = (await loaded?.modules()) ?? [];
     const carried = {
       [Transport.ARGS]: args,
       [Transport.FIELD]: mutationTransportCrossing.encode({
@@ -538,6 +544,7 @@ export class Run {
           ...this.capture.lineages.given(args),
           numbers: this.capture.lineages.numbers,
           ...(this.#carried ? { carried: true as const } : {}),
+          loaded: modules,
         },
       }),
     };
@@ -554,6 +561,7 @@ export class Run {
             }),
       );
     } catch (error) {
+      await loaded?.learned(Nest.loads(error, token));
       throw Nest.answered(error, token, this.capture);
     }
     const {
@@ -568,6 +576,7 @@ export class Run {
       admitted,
       roots,
       cancelled,
+      loaded: learned,
       value,
       refused,
       unmetered,
@@ -575,6 +584,7 @@ export class Run {
     } = joined;
     this.capture.admit(admitted ?? []);
     this.capture.defers(roots ?? [], cancelled ?? []);
+    await loaded?.learned(learned);
     this.capture.watched(read ?? []);
     this.capture.lineages.hand(named, []);
     for (const { table, rowId, deleted } of rows)

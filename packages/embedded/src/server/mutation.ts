@@ -1,4 +1,5 @@
 import { Rows as Keyed } from "../lib/rows";
+import { Loaded } from "../component/loaded";
 import { asObjectValidator } from "convex/values";
 import type { GenericValidator, PropertyValidators, ValidatorJSON, Value } from "convex/values";
 import type {
@@ -73,7 +74,10 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
       return declared.returned;
     },
     handler: async (ctx: Ctx, authored: Record<string, unknown>) =>
-      await run.hosted(Meter.guard(ctx, installation.loads, undefined, [], "root"), authored),
+      await run.hosted(
+        Meter.guard(ctx, installation.loads, new Loaded(ctx.meta, { kind: "unstarted" })),
+        authored,
+      ),
   });
   const described = Object.assign(registered, {
     __embeddedHandler: definition.handler,

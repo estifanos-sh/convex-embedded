@@ -205,7 +205,9 @@ Guarded:
     its context passes every call through, starts only
     while the transaction holds back the reads loading its module (runtime/meta.yaml, Nested: 2
     the transaction's first nested call reads, and 1 a module the transaction has not loaded, the
-    caller's own loaded) and past them the context reads of the module it reaches, as the build
+    caller's own loaded, its module named as Convex runs it, a transport's its own; a nested call
+    is handed the modules its transaction loaded and hands back those it and its own calls
+    loaded, with its answer or its throw) and past them the context reads of the module it reaches, as the build
     counted them, or a call's load (`callIndexRanges`) where the build counted none, else it is
     refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed and catchable, since a call crossing a
     limit as its context's reads apply fails the transaction uncatchably; only the push's settles

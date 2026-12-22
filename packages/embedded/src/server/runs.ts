@@ -1,4 +1,5 @@
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
+import { Loaded } from "../component/loaded";
 
 import { Meter, type Opened } from "../component/meter";
 import type { Refused } from "../component/sequenced/answers";
@@ -27,7 +28,13 @@ export class Runs {
       throw hostedError("EMBEDDED_INVARIANT", `a push's step names ${step.functionName} unrun`);
     const opened: Opened = { count: 1, state: { kind: "open" } };
     const guarded = Transport.ctx(
-      Meter.guard(this.ctx, target.installation.loads, opened, []),
+      Meter.guard(
+        this.ctx,
+        target.installation.loads,
+        new Loaded(this.ctx.meta, { kind: "handed", modules: [] }),
+        opened,
+        [],
+      ),
       "public",
       new Transport(step.functionName).spelled,
     );

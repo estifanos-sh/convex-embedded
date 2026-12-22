@@ -1,3 +1,4 @@
+import { Loaded } from "../component/loaded";
 import {
   EMBEDDED_ERROR_CODES,
   EmbeddedDefinitionError,
@@ -185,7 +186,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
     ...(definition.returns === undefined ? {} : { returns: definition.returns }),
     handler: async (ctx: GenericQueryCtx<GenericDataModel>, authored: Record<string, unknown>) => {
       const ran = await run.hosted(
-        Meter.guard(ctx, installation.loads, undefined, [], "root"),
+        Meter.guard(ctx, installation.loads, new Loaded(ctx.meta, { kind: "unstarted" })),
         authored,
       );
       if (ran.kind === "thrown") throw ran.error;

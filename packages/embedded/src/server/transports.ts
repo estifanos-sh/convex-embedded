@@ -1,3 +1,4 @@
+import { Loaded } from "../component/loaded";
 import {
   internalMutationGeneric,
   internalQueryGeneric,
@@ -194,14 +195,21 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
         }: { [Transport.FIELD]: unknown; [Transport.ARGS]: Record<string, unknown> },
       ): Promise<unknown> => {
         const start = await ctx.meta.getTransactionMetrics();
-        const { token, watched, transport, budget, drawn, framed } =
+        const { token, watched, transport, budget, drawn, framed, loaded } =
           nestedQueryCrossing.decode(crossed);
         const { chunk, seen, tape, spare, stale } = framed ?? {};
         const evaluation = Evaluation.decode(drawn);
         const readings = new Readings(seen, tape);
         const base = Nest.anchored(ctx, seen, start, readings);
         const guarded = await Nest.metered(
-          Transport.ctx(Meter.guard(base, run.installation.loads), visibility),
+          Transport.ctx(
+            Meter.guard(
+              base,
+              run.installation.loads,
+              new Loaded(base.meta, { kind: "handed", modules: loaded }),
+            ),
+            visibility,
+          ),
           budget,
         );
         const { name } = await guarded.meta.getFunctionMetadata();
@@ -222,14 +230,15 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
                 evaluation,
                 readings,
               );
+        const modules = (await Loaded.decode(guarded)?.modules()) ?? [];
         try {
           await Nest.within(guarded, budget);
         } catch (error) {
-          throw Nest.thrown(error, token, ran.capture);
+          throw Nest.thrown(error, token, ran.capture, modules);
         }
         if (ran.kind === "thrown") {
           const { error, capture } = ran;
-          const spelled = () => Nest.thrown(error, token, capture);
+          const spelled = () => Nest.thrown(error, token, capture, modules);
           throw await (evaluation?.run(spelled) ?? spelled());
         }
         const paging = transport === undefined ? undefined : ran.capture.paging;
@@ -253,6 +262,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
             ...(paging === undefined ? {} : { paging }),
             ...(minted.length === 0 ? {} : { minted }),
             ...(ran.capture.bounds.observed ? { caller: true as const } : {}),
+            loaded: modules,
           });
           const reserve =
             DocumentSize.value({ tape: tapeCrossing.encode(readings.tape), past: 0 }) -
@@ -282,7 +292,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
               stale === true ? 1 : part.chunks,
             );
         } catch (error) {
-          throw Nest.thrown(error, token, ran.capture);
+          throw Nest.thrown(error, token, ran.capture, modules);
         }
         const { recorded, past } = readings;
         if ((chunk ?? 0) === 0)

@@ -1,3 +1,6 @@
+import { loadedValidator } from "./batch";
+import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import { Loaded } from "../component/loaded";
 import {
   getFunctionName,
   type FunctionReference,
@@ -55,6 +58,8 @@ export const nestedQueryValidator = () =>
     transport: v.optional(transportValidator()),
     budget: v.optional(budgetValidator()),
     framed: v.optional(framedValidator()),
+    /** docs/spec/runtime/limits/transactions.yaml, Guarded */
+    loaded: loadedValidator(),
   });
 export const nestedQueryCrossing = new Crossed(nestedQueryValidator);
 
@@ -89,6 +94,8 @@ export const nestedAnswerValidator = () =>
     minted: v.optional(v.array(mintedValidator())),
     /** docs/spec/sync/pages.yaml, Caller */
     caller: v.optional(v.literal(true)),
+    /** docs/spec/runtime/limits/transactions.yaml, Guarded */
+    loaded: loadedValidator(),
   });
 export const nestedAnswerCrossing = new Crossed(nestedAnswerValidator);
 
@@ -166,6 +173,8 @@ export class Nest {
             remaining: Nest.listed(Nest.#room(metrics)),
           };
     const place = framed ? this.capture.readings?.nested() : undefined;
+    const loaded = Loaded.decode(this.ctx);
+    const modules = (await loaded?.modules()) ?? [];
     const given = place?.tape;
     let taken: Tape | undefined = given;
     const carry = (chunk: number, tape: Tape | undefined, spare: number) => ({
@@ -187,6 +196,7 @@ export class Nest {
         ...(this.capture.watching ? { watched: true as const } : {}),
         ...(transport === undefined ? {} : { transport }),
         ...(handed === undefined ? {} : { budget: handed }),
+        loaded: modules,
       }),
     });
     const spare = LIMITS.functionArgumentBytes - DocumentSize.value([carry(0, given, 0)]);
@@ -217,6 +227,7 @@ export class Nest {
             own && typeof data.past === "number" ? data.past : undefined,
           );
         }
+        await loaded?.learned(Nest.loads(error, token));
         throw Nest.answered(error, token, this.capture);
       }
     };
@@ -231,9 +242,10 @@ export class Nest {
         throw hostedError("EMBEDDED_INVARIANT", `${name}'s chunk ${at} named another answer.`);
       text += next.text;
     }
-    const { value, read, rows, paging, minted, caller } = nestedAnswerCrossing.decode(
+    const { value, read, rows, paging, minted, caller, ...learned } = nestedAnswerCrossing.decode(
       Value.convex(Value.parse(text)),
     );
+    await loaded?.learned(learned.loaded);
     this.capture.bounds.absorb(caller === true);
     this.capture.watched(read ?? []);
     if (paging !== undefined) this.capture.carry(paging);
@@ -338,7 +350,13 @@ export class Nest {
   }
 
   /** {@link Forged}, {@link SupersededLaw} */
-  static thrown(this: void, error: unknown, token: string, capture: Capture | undefined): unknown {
+  static thrown(
+    this: void,
+    error: unknown,
+    token: string,
+    capture: Capture | undefined,
+    loaded: readonly string[],
+  ): unknown {
     const spelled = Nest.#spelled(error);
     const tape = capture?.readings?.recorded;
     const past = capture?.readings?.past;
@@ -348,6 +366,7 @@ export class Nest {
       ...(tape === undefined || tape.length === 0 ? {} : { tape: tapeCrossing.encode(tape) }),
       ...(past === undefined ? {} : { past }),
       ...(capture?.bounds.observed === true ? { caller: true } : {}),
+      ...(loaded.length === 0 ? {} : { loaded: [...loaded] }),
     };
     if ("built" in spelled)
       return new ConvexError(Value.check({ ...carried, built: spelled.built }));
@@ -377,6 +396,15 @@ export class Nest {
   }
 
   /** {@link Forged}, {@link SupersededLaw} */
+  /** {@link Guarded} */
+  static loads(this: void, error: unknown, token: string): string[] {
+    const data = error instanceof ConvexError ? record(error.data) : undefined;
+    const loaded = data?.[Nest.TOKEN] === token ? data.loaded : undefined;
+    return Array.isArray(loaded)
+      ? loaded.flatMap((module: unknown) => (typeof module === "string" ? [module] : []))
+      : [];
+  }
+
   static answered(this: void, error: unknown, token: string, capture: Capture): unknown {
     if (!(error instanceof ConvexError)) return error;
     const data = record(error.data);

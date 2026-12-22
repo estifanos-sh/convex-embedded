@@ -18,7 +18,7 @@ import { inadmissible } from "../lib/error";
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { Overrun } from "./overrun";
-import { Loaded } from "./loaded";
+import type { Loaded } from "./loaded";
 import type { Loads } from "./loads";
 import type {
   Born,
@@ -74,8 +74,6 @@ export interface Opened {
   state: { kind: "open" } | { kind: "failed"; error: Error };
   /** {@link Guarded} */
   covered?: Set<string>;
-  /** {@link Guarded} */
-  loaded?: Loaded;
 }
 
 /** {@link Line} */
@@ -408,31 +406,27 @@ export class Meter {
     this: void,
     ctx: Ctx,
     loads: Loads,
+    loaded: Loaded,
     opened?: Opened,
     settles?: readonly unknown[],
-    phase?: "root" | "nested",
   ): Ctx;
   static guard(
     this: void,
     ctx: Reader,
     loads: Loads,
+    loaded: Loaded,
     opened?: Opened,
     settles?: readonly unknown[],
-    phase?: "root" | "nested",
   ): Reader;
   static guard(
     this: void,
     ctx: Ctx | Reader,
     loads: Loads,
+    loaded: Loaded,
     opened?: Opened,
     settles: readonly unknown[] = [],
-    phase: "root" | "nested" = "nested",
   ): Ctx | Reader {
     const meter = new Meter(ctx);
-    const started =
-      phase === "root" ? { kind: "unstarted" as const } : { kind: "started" as const };
-    const loaded =
-      opened === undefined ? new Loaded(started) : (opened.loaded ??= new Loaded(started));
     const covered = opened === undefined ? new Set<string>() : (opened.covered ??= new Set());
     const free = new Set(settles.map((reference) => Meter.#path(reference)));
     const runQuery = async <
@@ -448,7 +442,7 @@ export class Meter {
       Meter.#open(opened);
       return await ctx.runQuery(query, ...args);
     };
-    if (!("runMutation" in ctx)) return { ...ctx, runQuery };
+    if (!("runMutation" in ctx)) return loaded.on({ ...ctx, runQuery });
     const runMutation = async <
       Mutation extends
         | FunctionReference<"mutation", "public" | "internal">
@@ -461,7 +455,7 @@ export class Meter {
       Meter.#open(opened);
       return await ctx.runMutation(mutation, ...args);
     };
-    return { ...ctx, runQuery, runMutation };
+    return loaded.on({ ...ctx, runQuery, runMutation });
   }
 
   /** {@link System} */
@@ -477,8 +471,8 @@ export class Meter {
     called: unknown,
   ): Promise<void> {
     if (!covered.delete(Meter.module(called)) && !free.has(Meter.#path(called)))
-      await this.hold(await loaded.held(this.ctx.meta, loads, called));
-    await loaded.took(this.ctx.meta, called);
+      await this.hold(await loaded.held(loads, called));
+    await loaded.took(called);
   }
 
   static #path(this: void, reference: unknown): string {
