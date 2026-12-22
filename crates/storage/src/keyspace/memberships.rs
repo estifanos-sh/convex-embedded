@@ -283,20 +283,7 @@ impl Keys<'_> {
         table: &str,
         server_document_id: &str,
     ) -> Result<Vec<String>, StorageError> {
-        let prefix = self
-            .tabled(Table::MembershipsByRow, identity, table)?
-            .packed(server_document_id);
-        let mut pages = Vec::new();
-        self.range(
-            prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, _| {
-                pages.push(fields.ordinal()?);
-                Ok(true)
-            },
-        )?;
+        let pages = self.membership_row_pages(identity, table, server_document_id)?;
         let mut out = Vec::with_capacity(pages.len());
         for page in pages {
             let key = self.subscription_ordinal_key(identity, page)?;

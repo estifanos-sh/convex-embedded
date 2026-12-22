@@ -593,19 +593,34 @@ export class Core {
     }
     const object = Core.receiver(item);
     if (object === undefined) throw Core.type("Time-like argument must be object or string");
-    const own = PlainTime.brand.value(item);
-    if (own !== undefined) {
-      Core.overflow(options, method);
-      return own;
-    }
-    const from = PlainDateTime.brand.value(item) ?? ZonedDateTime.brand.value(item);
-    if (from !== undefined) {
-      Core.overflow(options, method);
-      return this.object(this.natives.temporalCall("toPlainTime", from, undefined, undefined, {}));
-    }
+    const held =
+      Core.#branded(PlainTime.brand.value(item), options, method) ??
+      this.#converted(
+        "toPlainTime",
+        PlainDateTime.brand.value(item) ?? ZonedDateTime.brand.value(item),
+        options,
+        method,
+      );
+    if (held !== undefined) return held;
     const record = Core.time(object, false);
     record.overflow = Core.overflow(options, method);
     return this.natives.temporalMake("TimePartial", record);
+  }
+
+  static #branded(own: object | undefined, options: unknown, method: string): object | undefined {
+    if (own !== undefined) Core.overflow(options, method);
+    return own;
+  }
+
+  #converted(
+    convert: string,
+    from: object | undefined,
+    options: unknown,
+    method: string,
+  ): object | undefined {
+    if (from === undefined) return undefined;
+    Core.overflow(options, method);
+    return this.object(this.natives.temporalCall(convert, from, undefined, undefined, {}));
   }
 
   #parsed(kind: string, item: string, options: unknown, method: string): object {
@@ -625,16 +640,15 @@ export class Core {
     if (typeof item === "string") return this.#parsed("PlainDate", item, options, method);
     const object = Core.receiver(item);
     if (object === undefined) throw Core.type("Date argument must be object or string.");
-    const own = PlainDate.brand.value(item);
-    if (own !== undefined) {
-      Core.overflow(options, method);
-      return own;
-    }
-    const from = ZonedDateTime.brand.value(item) ?? PlainDateTime.brand.value(item);
-    if (from !== undefined) {
-      Core.overflow(options, method);
-      return this.object(this.natives.temporalCall("toPlainDate", from, undefined, undefined, {}));
-    }
+    const held =
+      Core.#branded(PlainDate.brand.value(item), options, method) ??
+      this.#converted(
+        "toPlainDate",
+        ZonedDateTime.brand.value(item) ?? PlainDateTime.brand.value(item),
+        options,
+        method,
+      );
+    if (held !== undefined) return held;
     return this.#partial(
       "DatePartial",
       object,
@@ -649,25 +663,15 @@ export class Core {
     if (typeof item === "string") return this.#parsed("PlainDateTime", item, options, method);
     const object = Core.receiver(item);
     if (object === undefined) throw Core.type("DateTime argument must be object or string.");
-    const own = PlainDateTime.brand.value(item);
-    if (own !== undefined) {
-      Core.overflow(options, method);
-      return own;
-    }
-    const from = ZonedDateTime.brand.value(item);
-    if (from !== undefined) {
-      Core.overflow(options, method);
-      return this.object(
-        this.natives.temporalCall("toPlainDateTime", from, undefined, undefined, {}),
+    const held =
+      Core.#branded(PlainDateTime.brand.value(item), options, method) ??
+      this.#converted(
+        "toPlainDateTime",
+        ZonedDateTime.brand.value(item) ?? PlainDate.brand.value(item),
+        options,
+        method,
       );
-    }
-    const date = PlainDate.brand.value(item);
-    if (date !== undefined) {
-      Core.overflow(options, method);
-      return this.object(
-        this.natives.temporalCall("toPlainDateTime", date, undefined, undefined, {}),
-      );
-    }
+    if (held !== undefined) return held;
     const wanted = { day: true, month: true, year: true, time: true };
     return this.#partial("DateTimePartial", object, wanted, options, method);
   }
@@ -677,11 +681,8 @@ export class Core {
     if (typeof item === "string") return this.#parsed("PlainYearMonth", item, options, method);
     const object = Core.receiver(item);
     if (object === undefined) throw Core.type("YearMonth argument must be object or string.");
-    const own = PlainYearMonth.brand.value(item);
-    if (own !== undefined) {
-      Core.overflow(options, method);
-      return own;
-    }
+    const held = Core.#branded(PlainYearMonth.brand.value(item), options, method);
+    if (held !== undefined) return held;
     return this.#partial("YearMonthPartial", object, { month: true, year: true }, options, method);
   }
 
@@ -690,11 +691,8 @@ export class Core {
     if (typeof item === "string") return this.#parsed("PlainMonthDay", item, options, method);
     const object = Core.receiver(item);
     if (object === undefined) throw Core.type("MonthDay argument must be object or string.");
-    const own = PlainMonthDay.brand.value(item);
-    if (own !== undefined) {
-      Core.overflow(options, method);
-      return own;
-    }
+    const held = Core.#branded(PlainMonthDay.brand.value(item), options, method);
+    if (held !== undefined) return held;
     return this.#partial(
       "MonthDayPartial",
       object,

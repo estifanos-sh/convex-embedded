@@ -213,6 +213,15 @@ export class Draft extends ConvexReads implements Store {
     return keyed.map(({ doc }) => doc);
   }
 
+  #one<T extends Chunked>(
+    table: T,
+    found: Document<T> | null,
+    kept: (doc: Document<T>) => boolean,
+    order: (doc: Document<T>) => readonly unknown[],
+  ): Document<T> | null {
+    return this.#over(table, found === null ? [] : [found], kept, order)[0] ?? null;
+  }
+
   #touched(table: Chunked): number {
     let count = 0;
     for (const written of this.#written.values()) if (written.table === table) count += 1;
@@ -237,13 +246,12 @@ export class Draft extends ConvexReads implements Store {
 
   override async head(field: string): Promise<Doc<"chunkHeads"> | null> {
     const found = await super.head(field);
-    const [head] = this.#over(
+    return this.#one(
       "chunkHeads",
-      found === null ? [] : [found],
+      found,
       (doc) => doc.field === field,
       (doc) => [doc.field],
     );
-    return head ?? null;
   }
 
   override async parts(
@@ -268,35 +276,32 @@ export class Draft extends ConvexReads implements Store {
     address?: Address,
   ): Promise<Doc<"chunkMaps"> | null> {
     const found = await super.map(field, inc, address);
-    const [map] = this.#over(
+    return this.#one(
       "chunkMaps",
-      found === null ? [] : [found],
+      found,
       (doc) => doc.field === field && sameAddress(doc.address, address) && doc.inc === inc,
       (doc) => [doc.field, doc.address, doc.inc],
     );
-    return map ?? null;
   }
 
   override async name(field: string, writer: string): Promise<Doc<"chunkNames"> | null> {
     const found = await super.name(field, writer);
-    const [name] = this.#over(
+    return this.#one(
       "chunkNames",
-      found === null ? [] : [found],
+      found,
       (doc) => doc.field === field && doc.writer === writer,
       (doc) => [doc.field, doc.writer],
     );
-    return name ?? null;
   }
 
   override async named(field: string, index: number): Promise<Doc<"chunkNames"> | null> {
     const found = await super.named(field, index);
-    const [name] = this.#over(
+    return this.#one(
       "chunkNames",
-      found === null ? [] : [found],
+      found,
       (doc) => doc.field === field && doc.index === index,
       (doc) => [doc.field, doc.index],
     );
-    return name ?? null;
   }
 
   override async bodies(field: string): Promise<Doc<"chunkBodies">[]> {
@@ -369,13 +374,12 @@ export class Draft extends ConvexReads implements Store {
 
   override async row(id: Id<"chunkRows">): Promise<Doc<"chunkRows"> | null> {
     const found = await super.row(id);
-    const [row] = this.#over(
+    return this.#one(
       "chunkRows",
-      found === null ? [] : [found],
+      found,
       (doc) => doc._id === id,
       () => [],
     );
-    return row ?? null;
   }
 
   override async markers(writer: string): Promise<Doc<"chunkMarkers">[]> {
@@ -389,35 +393,32 @@ export class Draft extends ConvexReads implements Store {
 
   override async marker(id: Id<"chunkMarkers">): Promise<Doc<"chunkMarkers"> | null> {
     const found = await super.marker(id);
-    const [marker] = this.#over(
+    return this.#one(
       "chunkMarkers",
-      found === null ? [] : [found],
+      found,
       (doc) => doc._id === id,
       () => [],
     );
-    return marker ?? null;
   }
 
   override async hosted(field: string): Promise<Doc<"chunkHosted"> | null> {
     const found = await super.hosted(field);
-    const [hosted] = this.#over(
+    return this.#one(
       "chunkHosted",
-      found === null ? [] : [found],
+      found,
       (doc) => doc.field === field,
       (doc) => [doc.field],
     );
-    return hosted ?? null;
   }
 
   override async admission(writer: string): Promise<Doc<"admissions"> | null> {
     const found = await super.admission(writer);
-    const [admission] = this.#over(
+    return this.#one(
       "admissions",
-      found === null ? [] : [found],
+      found,
       (doc) => doc.writer === writer,
       (doc) => [doc.writer],
     );
-    return admission ?? null;
   }
 
   override async folds(field: string, after: number): Promise<Doc<"chunkFolds">[]> {

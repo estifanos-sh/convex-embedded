@@ -810,24 +810,10 @@ impl Txn<'_> {
             at
         };
         push.runtime_at = u32::try_from(at).map_err(|_| unheld())?;
-        let minted = Insert::minted(&push.inserts);
         let mut unset = Vec::new();
         let mut held = Vec::new();
         let mut scratch = Vec::new();
-        for (at, image) in push.after_images.iter_mut().enumerate() {
-            let Image::Value {
-                table,
-                row_id,
-                value,
-                ..
-            } = image
-            else {
-                continue;
-            };
-            if minted.contains(&(table.as_str(), row_id.as_str())) {
-                continue;
-            }
-            let key = origin_key(&[table.as_bytes(), row_id.as_bytes()]);
+        for (at, key, value) in unminted(&mut push.after_images, &push.inserts) {
             let mut whole = Some(std::mem::replace(value, Value::Object(Object::new())));
             let mut compared = None;
             self.driver.keys(&mut |keys| {
@@ -899,22 +885,8 @@ impl Txn<'_> {
         identity: &str,
         push: &mut Push,
     ) -> Result<(), StorageError> {
-        let minted = Insert::minted(&push.inserts);
         let mut unset = std::mem::take(&mut push.unset).into_iter().peekable();
-        for (at, image) in push.after_images.iter_mut().enumerate() {
-            let Image::Value {
-                table,
-                row_id,
-                value,
-                ..
-            } = image
-            else {
-                continue;
-            };
-            if minted.contains(&(table.as_str(), row_id.as_str())) {
-                continue;
-            }
-            let key = origin_key(&[table.as_bytes(), row_id.as_bytes()]);
+        for (at, key, value) in unminted(&mut push.after_images, &push.inserts) {
             let record = self.driver.keys(&mut |keys| {
                 keys.origin_read(generation, identity, OriginKind::QueuedBase as i64, &key)
             })?;
@@ -1073,4 +1045,27 @@ fn unheld() -> StorageError {
         "a queued push",
         "names a runtime past what the queue can hold".to_owned(),
     )
+}
+
+fn unminted<'a>(
+    images: &'a mut [Image],
+    inserts: &'a [Insert],
+) -> impl Iterator<Item = (usize, Vec<u8>, &'a mut Value)> {
+    let minted = Insert::minted(inserts);
+    images
+        .iter_mut()
+        .enumerate()
+        .filter_map(move |(at, image)| match image {
+            Image::Value {
+                table,
+                row_id,
+                value,
+                ..
+            } if !minted.contains(&(table.as_str(), row_id.as_str())) => Some((
+                at,
+                origin_key(&[table.as_bytes(), row_id.as_bytes()]),
+                value,
+            )),
+            _ => None,
+        })
 }

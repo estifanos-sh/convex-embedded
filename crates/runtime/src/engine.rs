@@ -1856,24 +1856,36 @@ enum Verb {
     Sync,
 }
 
-/// docs/spec/runtime/engine.yaml, Port, Batched
-fn call(ctx: *mut JSContext, count: c_int, values: *mut JSValue, verb: Verb) -> JSValue {
+/// docs/spec/runtime/engine.yaml, Port
+fn ported(
+    ctx: *mut JSContext,
+    count: c_int,
+    values: *mut JSValue,
+) -> Result<(u32, NonNull<dyn Port>, Encoder), JSValue> {
     let mut op = 0;
     // SAFETY: docs/spec/runtime/engine.yaml, Freed
     if unsafe { sys::JS_ToInt32(ctx, &raw mut op, argument(values, count, 0)) } < 0 {
-        return JSValue::EXCEPTION;
+        return Err(JSValue::EXCEPTION);
     }
     let Some(port) = live(ctx) else {
-        return throw(ctx, "the port is called outside a run");
+        return Err(throw(ctx, "the port is called outside a run"));
     };
     let (encoder, written) = encode(ctx, argument(values, count, 1));
     if let Err(unencodable) = written {
         state(ctx).encoder = encoder;
-        return throw(ctx, unencodable.message());
+        return Err(throw(ctx, unencodable.message()));
     }
+    Ok((op.cast_unsigned(), port, encoder))
+}
+
+/// docs/spec/runtime/engine.yaml, Port, Batched
+fn call(ctx: *mut JSContext, count: c_int, values: *mut JSValue, verb: Verb) -> JSValue {
+    let (op, port, encoder) = match ported(ctx, count, values) {
+        Ok(ported) => ported,
+        Err(thrown) => return thrown,
+    };
     // SAFETY: docs/spec/runtime/engine.yaml, Entered
     let port = unsafe { &mut *port.as_ptr() };
-    let op = op.cast_unsigned();
     let answer = match verb {
         Verb::Read | Verb::Sync => port.read(op, &encoder.out),
         Verb::Write => port.write(op, &encoder.out),
@@ -2015,19 +2027,10 @@ unsafe extern "C" fn effect(
     count: c_int,
     values: *mut JSValue,
 ) -> JSValue {
-    let mut op = 0;
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    if unsafe { sys::JS_ToInt32(ctx, &raw mut op, argument(values, count, 0)) } < 0 {
-        return JSValue::EXCEPTION;
-    }
-    let Some(port) = live(ctx) else {
-        return throw(ctx, "the port is called outside a run");
+    let (op, port, encoder) = match ported(ctx, count, values) {
+        Ok(ported) => ported,
+        Err(thrown) => return thrown,
     };
-    let (encoder, written) = encode(ctx, argument(values, count, 1));
-    if let Err(unencodable) = written {
-        state(ctx).encoder = encoder;
-        return throw(ctx, unencodable.message());
-    }
     let state = state(ctx);
     state.encoder = encoder;
     let mut funcs = [JSValue::UNDEFINED; 2];
@@ -2040,7 +2043,7 @@ unsafe extern "C" fn effect(
     state.next_effect += 1;
     // SAFETY: docs/spec/runtime/engine.yaml, Entered
     let port = unsafe { &mut *port.as_ptr() };
-    match port.effect(op.cast_unsigned(), &state.encoder.out, id) {
+    match port.effect(op, &state.encoder.out, id) {
         Ok(()) => {
             let run = state.segment.run;
             state.effects.insert(id.0, Awaited { run, settle: funcs });

@@ -1708,9 +1708,7 @@ impl Draft {
     pub fn encode(&self) -> Result<Vec<u8>, StorageError> {
         let mut out = Bytes::new();
         out.i64(self.counter);
-        out.str(&self.mutation.id);
-        out.u64(self.mutation.time.to_bits());
-        out.option(self.mutation.push.as_ref(), &mut |out, push| out.u64(*push));
+        self.mutation.encode(&mut out);
         out.byte(self.emptied.flags(self.stage.retracted()));
         out.option(self.author.as_ref(), &mut |out, author| out.u32(*author));
         if self.author.is_some() {
@@ -1754,11 +1752,7 @@ impl Draft {
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
         let counter = reader.i64()?;
-        let mutation = Mutation {
-            id: reader.str()?,
-            time: f64::from_bits(reader.u64()?),
-            push: reader.option(&mut |reader| reader.u64())?,
-        };
+        let mutation = Mutation::decode(&mut reader)?;
         let at = reader.at();
         let (emptied, retracted) = Emptied::unflag(reader.byte()?)
             .ok_or_else(|| reader.refusal_at(at, "a record's removal"))?;

@@ -11,6 +11,7 @@ import { RuntimeIdentityMismatchError } from "../../worker/mismatch";
 import { RELEASE } from "../../contract/wire";
 import {
   deserializeError,
+  encodeResult,
   serializeError,
   type Held,
   type InitRequest,
@@ -253,7 +254,7 @@ export class Coordinator {
         this.acknowledge(request.acknowledged);
         return this.close(request.id);
       case "init":
-        return this.refuse(
+        return this.result(
           request.id,
           new EmbeddedInvariantError("Convex embedded worker is already initialized."),
         );
@@ -267,7 +268,7 @@ export class Coordinator {
     }
     const { state } = this;
     if (state.kind === "fenced" || state.kind === "closed")
-      return this.refuse(request.id, new EmbeddedClosedError());
+      return this.result(request.id, new EmbeddedClosedError());
     if (
       request.op === "reset" &&
       ((state.kind === "promoted" && state.erase) || state.kind === "leader")
@@ -300,7 +301,7 @@ export class Coordinator {
     this.pending.delete(id);
     void this.erase().then(
       () => this.post({ id, op: "result" }),
-      (error: unknown) => this.refuse(id, asError(error)),
+      (error: unknown) => this.result(id, asError(error)),
     );
   }
 
@@ -357,10 +358,6 @@ export class Coordinator {
 
   private post(response: WorkerResponse): void {
     this.global.postMessage?.(response);
-  }
-
-  private refuse(id: number, error: Error): void {
-    this.post({ error: serializeError(error), id, op: "result" });
   }
 
   private answer(response: WorkerResponse): void {
@@ -833,11 +830,7 @@ export class Coordinator {
   }
 
   private result(id: number, error: unknown): void {
-    this.post(
-      error === undefined
-        ? { id, op: "result" }
-        : { error: serializeError(error), id, op: "result" },
-    );
+    this.post(encodeResult(id, error));
   }
 
   /** {@link Leave} */

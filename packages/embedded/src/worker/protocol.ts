@@ -221,6 +221,12 @@ export function deserializeError(error: SerializedError): Error {
   return out;
 }
 
+export function encodeResult(id: number, error: unknown): WorkerResponse {
+  return error === undefined
+    ? { id, op: "result" }
+    : { error: serializeError(error), id, op: "result" };
+}
+
 export function serializeError(error: unknown): SerializedError {
   if (error instanceof EmbeddedError) {
     return {

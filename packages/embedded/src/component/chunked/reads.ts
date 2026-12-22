@@ -240,34 +240,30 @@ export class ConvexReads implements Reads {
     );
   }
 
+  #owner(field: string, writer: string) {
+    return this.ctx.db
+      .query("chunkRows")
+      .withIndex("by_own", (q) => q.eq("field", field).eq("writer", writer));
+  }
+
   async own(field: string, writer: string): Promise<Doc<"chunkRows">[]> {
     const rowed = await this.#owned(field, writer);
     if (rowed !== undefined) return rowed;
-    return await this.ctx.db
-      .query("chunkRows")
-      .withIndex("by_own", (q) => q.eq("field", field).eq("writer", writer))
-      .collect();
+    return await this.#owner(field, writer).collect();
   }
 
   /** {@link Hold} */
   async status(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
     const held = await this.#held(field, writer);
     if (held !== undefined) return held[0] ?? null;
-    return await this.ctx.db
-      .query("chunkRows")
-      .withIndex("by_own", (q) => q.eq("field", field).eq("writer", writer))
-      .first();
+    return await this.#owner(field, writer).first();
   }
 
   /** {@link Hold} */
   async newest(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
     const held = await this.#held(field, writer);
     if (held !== undefined) return held[held.length - 1] ?? null;
-    return await this.ctx.db
-      .query("chunkRows")
-      .withIndex("by_own", (q) => q.eq("field", field).eq("writer", writer))
-      .order("desc")
-      .first();
+    return await this.#owner(field, writer).order("desc").first();
   }
 
   /** {@link Hold} */

@@ -13,6 +13,7 @@ import { fence as canonicalFence } from "../browser/coordinator/protocol";
 import { Leader, type RunnerState } from "../worker/leader";
 import { Signal } from "../lib/signal";
 import {
+  encodeResult,
   serializeError,
   type Held,
   type InitRequest,
@@ -88,7 +89,7 @@ export class Thread {
     switch (request.op) {
       case "init":
         if (this.state.kind !== "parked")
-          return this.refuse(
+          return this.answer(
             request.id,
             new EmbeddedInvariantError("Convex embedded worker is already initialized."),
           );
@@ -98,7 +99,7 @@ export class Thread {
       case "keep":
       case "depart":
       case "program":
-        return this.refuse(
+        return this.answer(
           request.id,
           new EmbeddedInvariantError(`A Node or Bun worker never handles ${request.op}.`),
         );
@@ -130,7 +131,7 @@ export class Thread {
           void this.erase(request.id);
           return;
         }
-        return this.refuse(
+        return this.answer(
           request.id,
           new EmbeddedInvariantError(
             `Convex embedded worker has not been initialized for ${request.op}.`,
@@ -141,10 +142,10 @@ export class Thread {
         return;
       case "failed":
         if (request.op === "reset") return this.reset(request, state);
-        return this.refuse(request.id, state.error);
+        return this.answer(request.id, state.error);
       case "fenced":
       case "closed":
-        return this.refuse(request.id, new EmbeddedClosedError());
+        return this.answer(request.id, new EmbeddedClosedError());
       case "live":
         if (request.op === "reset") return this.reset(request, state);
         state.leader.handle(state.runner, request);
@@ -277,7 +278,7 @@ export class Thread {
     const opened = this.renew(state).then(
       () => this.post({ id: request.id, op: "result" }),
       (error: unknown) => {
-        this.refuse(request.id, asError(error));
+        this.answer(request.id, asError(error));
         if (this.state.kind === "asked") this.dead(asError(error));
       },
     );
@@ -301,7 +302,7 @@ export class Thread {
     try {
       await this.host.delete(this.host.path);
     } catch (error) {
-      return this.refuse(id, asError(error));
+      return this.answer(id, asError(error));
     }
     this.post({ id, op: "result" });
   }
@@ -355,15 +356,7 @@ export class Thread {
   }
 
   private answer(id: number, error: unknown): void {
-    this.post(
-      error === undefined
-        ? { id, op: "result" }
-        : { error: serializeError(error), id, op: "result" },
-    );
-  }
-
-  private refuse(id: number, error: Error): void {
-    this.post({ error: serializeError(error), id, op: "result" });
+    this.post(encodeResult(id, error));
   }
 
   private post(response: WorkerResponse): void {

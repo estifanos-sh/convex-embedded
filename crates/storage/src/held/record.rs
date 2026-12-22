@@ -267,6 +267,22 @@ pub struct Mutation {
     pub push: Option<u64>,
 }
 
+impl Mutation {
+    pub fn encode(&self, out: &mut value::Writer) {
+        out.str(&self.id);
+        out.u64(self.time.to_bits());
+        out.option(self.push.as_ref(), &mut |out, push| out.u64(*push));
+    }
+
+    pub fn decode(reader: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
+        Ok(Self {
+            id: reader.str()?,
+            time: f64::from_bits(reader.u64()?),
+            push: reader.option(&mut |reader| reader.u64())?,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Pushed {
     pub mutation: Mutation,
