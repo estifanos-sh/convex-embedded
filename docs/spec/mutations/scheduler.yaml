@@ -78,8 +78,8 @@ Retention:
     A finished job (succeeded, failed, canceled) stays as long as Convex keeps it
     (`SCHEDULED_JOB_RETENTION`, one week from its completion, Convex's `completed_ts`, which is a
     finished job's `updated_time` here, since a finished job changes no more), then is deleted with its id
-    mapping, the get answering `null` and the query omitting it; a pending or running job never
-    expires. Expiry is the store's deadline wake, and finding the expired jobs reads only them.
+    mapping, the get answering `null` and the query omitting it, and a settlement naming it maps
+    nothing; a pending or running job never expires. Expiry is the store's deadline wake, and finding the expired jobs reads only them.
   from: [principles.Convex, principles.Events, principles.Cost]
 
 Allocated:
@@ -93,7 +93,9 @@ Allocated:
 Ended:
   rule: >-
     A job its device cancels, completes or fails while the replicated call that scheduled it waits
-    in the outbox is kept there in the state it ended in until that call settles
-    (storage/outbox.md, Kept), so an emptying restores it in that state and never pending, and a
-    replay neither shows it pending nor runs it again.
-  from: [Once, Unreplicated, principles.NoLoss]
+    in the outbox, or in the commit that queues that call, is kept there in the state it ended in
+    until that call settles (storage/outbox.md, Kept), so an emptying restores it in that state and
+    never pending, and a replay neither shows it pending nor runs it again. The settlement retires
+    the kept end of each job the call scheduled whose row ended or expired, and a kept end past
+    Retention restores no job and removes the pending one the replay wrote.
+  from: [Once, Unreplicated, Retention, principles.NoLoss]

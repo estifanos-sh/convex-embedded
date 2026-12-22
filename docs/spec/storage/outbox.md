@@ -652,8 +652,9 @@ from a keep before an emptying of a store this build reads.
 A commit that writes a local table's row carries the row's item, its values as the commit left
 them, one that leaves a revision `rejected` its `rejected` item, one that deletes such a row its
 `gone`, one that moves a revision out of `rejected` or removes it its `retracted`, one that cancels,
-completes or fails a job whose scheduling call the outbox holds its `job`, the job as it ended
-and the call it names, and the settlement of that call the job's `gone`, each a record
+completes or fails a job whose scheduling call the outbox holds or the commit queues its `job`,
+the job as it ended and the call it names, and the settlement of that call the `gone` of each job
+it scheduled whose row ended or expired, each a record
 in the commit's one record of them (Records, `0x09`), a key's last alone, so a power cut keeps an item exactly when it keeps
 the commit (Order) and no commit pays a sync of its own. A clear (sync/auth/partitions.yaml, Clear)
 carries one `cleared` item of its partition instead of an item a row. A schema change that drops a
@@ -778,7 +779,8 @@ the store neither files a row under nor holds an entry of is filed as its lineag
 its other id is a device id too (storage/ids.md, Reset), in the transaction of the rows read beside
 it; a pair of a table the schema no longer replicates stays kept, as such a row does. A row the
 store holds stands over every item, an earlier restore's write or the application's since, but for a
-job it holds pending, over which a `job` item stands (mutations/scheduler.yaml, Ended). Only
+job it holds pending, over which a `job` item stands, writing it as it ended or, past its retention (mutations/scheduler.yaml, Retention),
+deleting it (mutations/scheduler.yaml, Ended). Only
 once a fence made those writes durable does a kept index without each file and pair of the
 partition the store holds land, synced before any later write: an index a power cut kept ahead of
 its write would drop the item, and a write a power cut kept ahead of its index finds it held. A
