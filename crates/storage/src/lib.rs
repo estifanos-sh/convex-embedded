@@ -189,6 +189,8 @@ pub fn operated(
 }
 #[cfg(feature = "counters")]
 pub use store::Samples;
+#[cfg(feature = "counters")]
+pub use store::archived_nested;
 pub use store::views::deployment::Epoch;
 pub use store::views::fields::Fields;
 pub use store::views::file::{CHUNK_BYTES, CHUNK_ROOM, FileBody};

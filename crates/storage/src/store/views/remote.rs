@@ -723,6 +723,20 @@ impl RemoteDoc<'_> {
             .read(|txn| txn.origin_deleted(table, local_document_id))
     }
 
+    /// docs/spec/mutations/revisions.yaml, Archive
+    #[cfg(feature = "counters")]
+    pub fn removed_landed(
+        &self,
+        table: &str,
+        local_document_id: &str,
+    ) -> Result<Option<value::Value>, StorageError> {
+        self.store.read(|txn| {
+            Ok(txn
+                .origin_removed(table, local_document_id)?
+                .and_then(|(landed, _)| landed))
+        })
+    }
+
     pub fn base(
         &self,
         table: &str,

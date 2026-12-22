@@ -499,6 +499,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["memtable scale", store, ["scale", "memtable"], "store"],
     ["outbox scale", store, ["scale", "outbox"], "store"],
     ["asks forgotten", store, ["scale", "asks"], "store"],
+    ["archived removed", store, ["scale", "archived"], "store"],
     ["outbox elsewhere", store, ["scale", "outbox", "elsewhere"], "store"],
     ["outbox doubled", store, ["scale", "outbox", "doubled"], "store"],
     ["seal scale", store, ["scale", "seal"], "crypto"],

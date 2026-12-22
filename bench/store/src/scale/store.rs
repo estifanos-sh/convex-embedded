@@ -13,6 +13,7 @@ mod idled;
 pub mod ingest;
 mod kept;
 pub(crate) mod notes;
+mod removed;
 #[cfg(feature = "device")]
 pub use bench_trace::fixture::numbered_id;
 pub use corrupt::{Flaw, Recovery, corrupt, undecodable};
@@ -31,6 +32,7 @@ use kept::{DRAFTS, keeper, keeping};
 pub(crate) use notes::{NOTES, mutate, note, open_with};
 pub use notes::{convex_id, files, held, notes};
 use notes::{settle, upload};
+pub use removed::{Removed, removed};
 
 const ITEMS: &str = "items";
 

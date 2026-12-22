@@ -70,6 +70,8 @@ pub use migration::target::Target;
 #[cfg(feature = "counters")]
 pub use records::Samples;
 pub(crate) use revision::REVISIONS;
+#[cfg(feature = "counters")]
+pub use revision::archived_nested;
 pub(crate) use txn::Txn;
 pub use views::{FieldAt, doc::Builds, doc::Built, doc::Documents, maintenance::MaintenanceStep};
 

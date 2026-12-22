@@ -618,14 +618,13 @@ impl Txn<'_> {
             // docs/spec/mutations/revisions.yaml, Named
             let mut value = value.clone();
             if let value::Value::Object(fields) = &mut value {
-                for field in collaborative {
-                    let left = archive.left.iter().find(|((held, row, named), _)| {
-                        held == table && row == local_id && named == field
-                    });
-                    if let Some((_, image)) = left {
-                        fields.insert(field.clone(), image.clone());
-                    }
-                }
+                let left: Vec<(&str, &value::Value)> = archive
+                    .left
+                    .iter()
+                    .filter(|((held, row, _), _)| held == table && row == local_id)
+                    .map(|((_, _, named), image)| (named.as_str(), image))
+                    .collect();
+                archive_left(fields, collaborative, &left);
                 // docs/spec/storage/ids.md, Reached
                 self.local_bind(table, fields)?;
                 let held = self.doc_before(table, local_id)?;
@@ -638,14 +637,11 @@ impl Txn<'_> {
                 {
                     row.insert("scope".to_owned(), value::Value::String(scope.clone()));
                 }
-                for field in &def.merge_fields {
-                    if !fields.contains_key(&field.field)
-                        && let Some(value) =
-                            held.as_ref().and_then(|doc| doc.get(field.field.as_str()))
-                    {
-                        fields.insert(field.field.clone(), value.clone());
-                    }
-                }
+                archive_held(
+                    fields,
+                    def.merge_fields.iter().map(|field| field.field.as_str()),
+                    held.as_ref(),
+                );
             }
             row.insert("value".to_owned(), value::Value::Bytes(value.encode()));
         }
@@ -819,4 +815,92 @@ impl Txn<'_> {
             projection.updated_time,
         )?))
     }
+}
+
+/// docs/spec/mutations/revisions.yaml, Named;
+/// docs/spec/mutations/revisions.yaml, Shown
+pub(super) fn archive_collaborative(
+    row: &mut value::Object,
+    merge: &[String],
+    plain: bool,
+    own: Option<&value::Object>,
+    left: &[(&str, &value::Value)],
+) -> Vec<String> {
+    let mut collaborative = Vec::new();
+    for field in merge {
+        if plain {
+            row.remove(field.as_str());
+        }
+        if let Some(image) = own.and_then(|own| own.get(field.as_str())) {
+            row.insert(field.as_str(), image.clone());
+            collaborative.push(field.clone());
+        }
+    }
+    for (field, image) in left {
+        row.insert(*field, (*image).clone());
+        collaborative.push((*field).to_owned());
+    }
+    collaborative
+}
+
+/// docs/spec/mutations/revisions.yaml, Named
+fn archive_left(fields: &mut value::Object, named: &[String], left: &[(&str, &value::Value)]) {
+    for field in named {
+        if let Some((_, image)) = left.iter().find(|(at, _)| at == field) {
+            fields.insert(field.clone(), (*image).clone());
+        }
+    }
+}
+
+/// docs/spec/mutations/revisions.yaml, `AfterImage`
+fn archive_held<'f>(
+    fields: &mut value::Object,
+    merge: impl IntoIterator<Item = &'f str>,
+    held: Option<&value::Object>,
+) {
+    for field in merge {
+        if !fields.contains_key(field)
+            && let Some(value) = held.and_then(|doc| doc.get(field))
+        {
+            fields.insert(field, value.clone());
+        }
+    }
+}
+
+/// docs/spec/mutations/revisions.yaml, Archive;
+/// docs/spec/mutations/revisions.yaml, Named
+#[cfg(feature = "counters")]
+#[must_use]
+pub fn archived_nested() -> (bool, bool) {
+    use value::{Object, Value};
+    let text = |text: &str| Value::String(text.to_owned());
+    let meta = |fields: &[(&str, &str)]| {
+        let mut meta = Object::new();
+        for (name, value) in fields {
+            meta.insert(*name, text(value));
+        }
+        Value::Object(meta)
+    };
+    let nested = |fields: &Object, at: &str| match fields.get("meta") {
+        Some(Value::Object(meta)) => meta.get(at).cloned(),
+        _ => None,
+    };
+    let path = "meta.title".to_owned();
+    let mut landed = Object::new();
+    landed.insert("meta", meta(&[("title", "landed"), ("m", "kept")]));
+    let mut own = Object::new();
+    own.insert("meta", meta(&[("title", "own")]));
+    archive_collaborative(&mut landed, std::slice::from_ref(&path), true, Some(&own), &[]);
+    let roomed = nested(&landed, "title") == Some(text("own"))
+        && nested(&landed, "m") == Some(text("kept"))
+        && !landed.contains_key("meta.title");
+    let mut refused = Object::new();
+    refused.insert("meta", meta(&[("m", "kept")]));
+    let mut held = Object::new();
+    held.insert("meta", meta(&[("title", "held")]));
+    let shown = text("mine");
+    archive_left(&mut refused, std::slice::from_ref(&path), &[("meta.title", &shown)]);
+    archive_held(&mut refused, [path.as_str()], Some(&held));
+    let kept = nested(&refused, "title") == Some(shown) && !refused.contains_key("meta.title");
+    (roomed, kept)
 }

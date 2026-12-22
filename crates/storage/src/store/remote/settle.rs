@@ -784,27 +784,32 @@ impl Txn<'_> {
         }
         // docs/spec/mutations/revisions.yaml, Named;
         // docs/spec/mutations/revisions.yaml, Shown
-        let mut collaborative = Vec::new();
-        for def in &self.store().def(table)?.merge_fields {
-            if removed.is_some() {
-                row.remove(def.field.as_str());
-            }
-            if let Some(Image::Value {
+        let merge: Vec<String> = self
+            .store()
+            .def(table)?
+            .merge_fields
+            .iter()
+            .map(|def| def.field.clone())
+            .collect();
+        let own = match own {
+            Some(Image::Value {
                 value: value::Value::Object(own),
                 ..
-            }) = own
-                && let Some(image) = own.get(def.field.as_str())
-            {
-                row.insert(def.field.as_str(), image.clone());
-                collaborative.push(def.field.clone());
-            }
-        }
-        for ((at, row_id, field), image) in left {
-            if at == table && row_id == local_id {
-                row.insert(field.as_str(), image.clone());
-                collaborative.push(field.clone());
-            }
-        }
+            }) => Some(own),
+            _ => None,
+        };
+        let left: Vec<(&str, &value::Value)> = left
+            .iter()
+            .filter(|((at, row_id, _), _)| at == table && row_id == local_id)
+            .map(|((_, _, field), image)| (field.as_str(), image))
+            .collect();
+        let collaborative = super::super::revision::archive_collaborative(
+            &mut row,
+            &merge,
+            removed.is_some(),
+            own,
+            &left,
+        );
         Ok(Image::Value {
             table: table.to_owned(),
             row_id: local_id.to_owned(),
