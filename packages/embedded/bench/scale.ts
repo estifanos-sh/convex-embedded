@@ -3191,19 +3191,23 @@ const openedRows = (events: readonly Record<string, unknown>[]): void => {
   for (const size of opened) {
     const found = windows.find((one) => one.name === `devices ${size} first change`);
     if (found === undefined) continue;
-    const reads = events.filter(
+    const runs = events.filter(
       (each) =>
         text(each.identifier) === "_embedded/read/pages:list" &&
         typeof each.timestamp === "number" &&
         found.first <= each.timestamp &&
         each.timestamp < found.last,
-    ).length;
+    );
+    // Devices of one account send the same read, so Convex's query cache may answer one with
+    // another's result: that run reads nothing and is no read of the page.
+    const cached = runs.filter((each) => each.cachedResult === true).length;
+    const reads = runs.length - cached;
     const perDevice = Math.round((reads / size) * 100) / 100;
     report({
       axis: "devices",
       size,
       operation: "first change after open: page reads a device",
-      counted: { reads, perDevice },
+      counted: { reads, cached, perDevice },
       ...(perDevice > 1
         ? { red: `${perDevice} reads a device, where its open is its one watch` }
         : {}),
