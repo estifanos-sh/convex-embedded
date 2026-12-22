@@ -28,11 +28,11 @@ export class Bundled {
       .sort();
   }
 
-  /** `module`'s bytes, whole and by where each input lives, largest first. */
+  /** `module`'s bytes, whole, by where each input lives and by input file, largest first. */
   static async measure(
     this: void,
     module: string,
-  ): Promise<{ bytes: number; by: [string, number][] }> {
+  ): Promise<{ bytes: number; by: [string, number][]; files: [string, number][] }> {
     const exported = new Map(EXPORTS);
     const sources: Plugin = {
       name: "sources",
@@ -67,7 +67,8 @@ export class Bundled {
     });
     const [output] = Object.values(metafile.outputs);
     const by = new Map<string, number>();
-    for (const [path, { bytesInOutput }] of Object.entries(output?.inputs ?? {})) {
+    const inputs = Object.entries(output?.inputs ?? {});
+    for (const [path, { bytesInOutput }] of inputs) {
       const place = path.startsWith("src/")
         ? dirname(path)
         : path.includes("node_modules")
@@ -75,6 +76,15 @@ export class Bundled {
           : "the demo";
       by.set(place, (by.get(place) ?? 0) + bytesInOutput);
     }
-    return { bytes: output?.bytes ?? 0, by: [...by].sort(([, a], [, b]) => b - a) };
+    return {
+      bytes: output?.bytes ?? 0,
+      by: [...by].sort(([, a], [, b]) => b - a),
+      files: inputs
+        .map(([path, { bytesInOutput }]): [string, number] => [
+          path.replace(/^.*\/node_modules\//, ""),
+          bytesInOutput,
+        ])
+        .sort(([, a], [, b]) => b - a),
+    };
   }
 }

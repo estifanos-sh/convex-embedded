@@ -772,12 +772,15 @@ export class Growth {
   ): Promise<{ pairs: number; failed: number }> {
     let failed = 0;
     for (const module of Bundled.modules()) {
-      const { bytes, by } = await Bundled.measure(module);
+      const { bytes, by, files } = await Bundled.measure(module);
       if (bytes === 0) failed += 1;
       print(
         `growth: deployment bundled ${module} ${bytes} B: ${by
           .slice(0, 12)
           .map(([place, size]) => `${place} ${size}`)
+          .join(", ")}; largest ${files
+          .slice(0, 10)
+          .map(([file, size]) => `${file} ${size}`)
           .join(", ")}`,
       );
     }
