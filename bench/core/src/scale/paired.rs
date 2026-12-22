@@ -438,6 +438,18 @@ struct World {
 }
 
 impl World {
+    fn peer(&self, at: usize) -> Result<&Peer, String> {
+        self.peers
+            .get(at)
+            .ok_or_else(|| "no such device".to_owned())
+    }
+
+    fn peer_mut(&mut self, at: usize) -> Result<&mut Peer, String> {
+        self.peers
+            .get_mut(at)
+            .ok_or_else(|| "no such device".to_owned())
+    }
+
     /// A world of no device over the deployment `program` plays.
     fn open(program: &str) -> Result<Self, String> {
         Ok(Self {
