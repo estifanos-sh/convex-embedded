@@ -38,12 +38,13 @@ import { Computed } from "../../src/server/computed";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
 import { e } from "../../src/values";
 import { v } from "convex/values";
-import { componentsGeneric } from "convex/server";
+import { componentsGeneric, type GenericDocument } from "convex/server";
 import type { GenericId } from "convex/values";
 import type { EmbeddedComponent } from "../../src/server/define";
 import { Mutation } from "../../src/server/mutation";
 import { Views } from "../../src/server/views";
 import { Lent } from "../../src/server/lent";
+import { Watched } from "../../src/server/watched";
 import { UnitRow } from "../../src/component/unitrow";
 import { Reference } from "../../src/sequence/room/reference";
 import { Hex } from "../../src/lib/hex";
@@ -1056,22 +1057,43 @@ export class Growth {
       ],
     ];
     const failures: string[] = [];
-    for (const [name, act] of cases) {
-      const stored = { _id: "notes:1", n: 1, details: { n: 1 } };
-      const viewing = new Map([["props", kind]]);
-      const row = new Lent(new Views({ kinds }), "notes", stored, viewing, stored).row;
-      try {
-        const said = act(row);
-        if (typeof said === "string") failures.push(`${name} ${said}`);
-      } catch (error) {
-        failures.push(`${name} threw ${error instanceof Error ? error.message : String(error)}`);
-        continue;
+    const lent = (stored: GenericDocument): GenericDocument =>
+      new Lent(new Views({ kinds }), "notes", stored, new Map([["props", kind]]), stored).row;
+    for (const watched of [undefined, new Watched()])
+      for (const [named, act] of cases) {
+        const name = watched === undefined ? named : `${named} (watched)`;
+        const stored = { _id: "notes:1", n: 1, details: { n: 1 } };
+        const row =
+          watched === undefined ? lent(stored) : watched.row("notes", "notes:1", lent(stored));
+        try {
+          const said = act(row);
+          if (typeof said === "string") failures.push(`${name} ${said}`);
+        } catch (error) {
+          failures.push(`${name} threw ${error instanceof Error ? error.message : String(error)}`);
+          continue;
+        }
+        if (stored.details.n !== 1)
+          failures.push(`${name} changed the stored row to ${stored.details.n}`);
+        const props = JSON.stringify(row["props"]);
+        if (props !== view) failures.push(`${name} left the viewed field ${props}, not ${view}`);
       }
-      if (stored.details.n !== 1)
-        failures.push(`${name} changed the stored row to ${stored.details.n}`);
-      const props = JSON.stringify(row["props"]);
-      if (props !== view) failures.push(`${name} left the viewed field ${props}, not ${view}`);
-    }
+    const blind = new Watched();
+    const written = blind.row(
+      "notes",
+      "notes:1",
+      lent({ _id: "notes:1", n: 1, details: { n: 1 } }),
+    );
+    written["n"] = 3;
+    if (blind.fields.size > 0) failures.push(`a blind write read ${[...blind.fields].join(", ")}`);
+    const key = Symbol("s");
+    Object.defineProperty(written, key, {
+      set(this: Record<string, unknown>, n: unknown) {
+        Reflect.set(Object(this["details"]), "n", n);
+      },
+    });
+    Reflect.set(written, key, 2);
+    if (![...blind.fields].some((field) => field.endsWith("\u0000details")))
+      failures.push("a symbol setter's read of details went unread");
     return failures;
   }
 
