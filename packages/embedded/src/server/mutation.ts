@@ -73,7 +73,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
       return declared.returned;
     },
     handler: async (ctx: Ctx, authored: Record<string, unknown>) =>
-      await run.hosted(Meter.guard(ctx, installation.loads), authored),
+      await run.hosted(Meter.guard(ctx, installation.loads, undefined, [], "root"), authored),
   });
   const described = Object.assign(registered, {
     __embeddedHandler: definition.handler,

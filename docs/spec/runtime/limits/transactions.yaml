@@ -203,7 +203,9 @@ Guarded:
     Every nested call of a replicated run, the handler's and the run's own crossings of the
     component alike (Overhead), its first of a module and each later one, through the one guard
     its context passes every call through, starts only
-    while the transaction holds back the context reads of the module it reaches, as the build
+    while the transaction holds back the reads loading its module (runtime/meta.yaml, Nested: 2
+    the transaction's first nested call reads, and 1 a module the transaction has not loaded, the
+    caller's own loaded) and past them the context reads of the module it reaches, as the build
     counted them, or a call's load (`callIndexRanges`) where the build counted none, else it is
     refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed and catchable, since a call crossing a
     limit as its context's reads apply fails the transaction uncatchably; only the push's settles

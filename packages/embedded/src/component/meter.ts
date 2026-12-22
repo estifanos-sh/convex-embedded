@@ -18,6 +18,7 @@ import { inadmissible } from "../lib/error";
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { Overrun } from "./overrun";
+import { Loaded } from "./loaded";
 import type { Loads } from "./loads";
 import type {
   Born,
@@ -73,6 +74,8 @@ export interface Opened {
   state: { kind: "open" } | { kind: "failed"; error: Error };
   /** {@link Guarded} */
   covered?: Set<string>;
+  /** {@link Guarded} */
+  loaded?: Loaded;
 }
 
 /** {@link Line} */
@@ -407,6 +410,7 @@ export class Meter {
     loads: Loads,
     opened?: Opened,
     settles?: readonly unknown[],
+    phase?: "root" | "nested",
   ): Ctx;
   static guard(
     this: void,
@@ -414,6 +418,7 @@ export class Meter {
     loads: Loads,
     opened?: Opened,
     settles?: readonly unknown[],
+    phase?: "root" | "nested",
   ): Reader;
   static guard(
     this: void,
@@ -421,8 +426,13 @@ export class Meter {
     loads: Loads,
     opened?: Opened,
     settles: readonly unknown[] = [],
+    phase: "root" | "nested" = "nested",
   ): Ctx | Reader {
     const meter = new Meter(ctx);
+    const started =
+      phase === "root" ? { kind: "unstarted" as const } : { kind: "started" as const };
+    const loaded =
+      opened === undefined ? new Loaded(started) : (opened.loaded ??= new Loaded(started));
     const covered = opened === undefined ? new Set<string>() : (opened.covered ??= new Set());
     const free = new Set(settles.map((reference) => Meter.#path(reference)));
     const runQuery = async <
@@ -434,7 +444,7 @@ export class Meter {
       ...args: ArgsAndOptions<Query, AdvancedRunQueryOptions>
     ): Promise<FunctionReturnType<Query>> => {
       if (Reflect.get(Object(args[1]), "useStaleSnapshot") !== true)
-        await meter.#call(loads, covered, free, query);
+        await meter.#call(loads, loaded, covered, free, query);
       Meter.#open(opened);
       return await ctx.runQuery(query, ...args);
     };
@@ -447,7 +457,7 @@ export class Meter {
       mutation: Mutation,
       ...args: ArgsAndOptions<Mutation, { transactionLimits?: TransactionLimits }>
     ): Promise<FunctionReturnType<Mutation>> => {
-      await meter.#call(loads, covered, free, mutation);
+      await meter.#call(loads, loaded, covered, free, mutation);
       Meter.#open(opened);
       return await ctx.runMutation(mutation, ...args);
     };
@@ -461,12 +471,14 @@ export class Meter {
 
   async #call(
     loads: Loads,
+    loaded: Loaded,
     covered: Set<string>,
     free: ReadonlySet<string>,
     called: unknown,
   ): Promise<void> {
-    if (covered.delete(Meter.module(called)) || free.has(Meter.#path(called))) return;
-    await this.hold(loads.of(called));
+    if (!covered.delete(Meter.module(called)) && !free.has(Meter.#path(called)))
+      await this.hold(await loaded.held(this.ctx.meta, loads, called));
+    await loaded.took(this.ctx.meta, called);
   }
 
   static #path(this: void, reference: unknown): string {

@@ -327,9 +327,11 @@ export class Run {
   async #guard(called: unknown): Promise<TransactionMetrics> {
     const metrics = await this.ctx.meta.getTransactionMetrics();
     const spent = Meter.spent(metrics, this.#standing);
-    const load = this.installation.loads.of(called);
+    const { loads } = this.installation;
+    const load = (await this.opened.loaded?.held(this.ctx.meta, loads, called)) ?? loads.of(called);
     Meter.held(spent, Meter.plus(load, this.#owing()));
     this.opened.covered?.add(Meter.module(called));
+    await this.opened.loaded?.took(this.ctx.meta, called);
     return metrics;
   }
 

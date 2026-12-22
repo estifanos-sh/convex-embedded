@@ -6,6 +6,8 @@ import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.
 /** {@link Guarded} */
 export class Loads {
   static readonly NONE: Loads = new Loads({});
+  /** {@link Guarded} */
+  static readonly SHARED = 2;
 
   constructor(private readonly reads: Readonly<Record<string, number>>) {}
 
