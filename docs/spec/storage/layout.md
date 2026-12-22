@@ -342,6 +342,10 @@ row's:
   `[RoomSwitched][identity][1][table][row]` → nothing, once, for a row no room claimed. Going
   offline reads them in one scan, re-renders each held room's own rows and every other row in every
   held room (docs/spec/sync/peers.yaml, Released), and drops them all.
+- rowed: `[RoomRowed][identity][table][row][room]` → nothing, each room whose render left the row
+  standing, put by that render and dropped by the one that clears the row's standing, so a landing
+  reads the rooms a row stands in by the row, its document or none (docs/spec/sync/peers.yaml,
+  Released).
 
 How a room's render left each row is the row's Origin `RemoteProjection` record
 (`crate::types::Standing`), beside its landed copy (docs/spec/sync/peers.yaml, Released).

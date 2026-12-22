@@ -599,7 +599,12 @@ Released:
     those queries return online, the deployment's answer ruling (Projected): a row such a query returns lands and switches, and a row none of them returns any longer
     is withheld (fields/disclosure.yaml, Withheld), its foreign cells leaving with that answer, so
     each row a shown foreign cell is on switches at the first answer after it
-    (`lean/Embedded/RoomSwitch.lean`, `read_lands_all`). Reaching the deployment moves nothing, nor
+    (`lean/Embedded/RoomSwitch.lean`, `read_lands_all`). A page owes that landing from the
+    reconnect to its first answer after it, changed or not, and at no other answer, so a page whose
+    answers change nothing between reconnects lands no row and costs nothing; a landed row goes to
+    the rooms its own scope names (Scope) and the rooms whose render stands on it, which the store
+    keeps by row as each render leaves it, so a row with no document left still finds its room,
+    never to every room (principles.Cost). Reaching the deployment moves nothing, nor
     does an answer read before the reconnect, so a row never renders an answer older than what it
     showed, and moves once, from the room's value to the copy, under this end's own pending writes
     (`reconnect_holds`, `switch_lands`, `switch_once`); a row whose answer so landed takes no

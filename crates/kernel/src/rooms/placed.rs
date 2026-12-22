@@ -244,7 +244,7 @@ impl Rooms {
             };
             // docs/spec/sync/peers.yaml, Departed
             let image = super::stored(store, table, row)?;
-            let claiming = self.claiming(store, &resolve, (table, row), image.as_ref())?;
+            let claiming = self.claiming(store, &resolve, (table, row, &id), image.as_ref())?;
             every |= claiming.is_empty();
             scopes.extend(claiming.iter().cloned());
             lands.push((table, row, id, released, claiming));
@@ -307,7 +307,7 @@ impl Rooms {
         &self,
         store: &storage::Step<'_>,
         resolve: &remote::link::room::Resolve<'_>,
-        (table, row): (&str, &str),
+        (table, row, id): (&str, &str, &str),
         image: Option<&Value>,
     ) -> Result<BTreeSet<Scope>, StorageError> {
         let mut claiming = BTreeSet::new();
@@ -351,6 +351,21 @@ impl Rooms {
             #[cfg(feature = "counters")]
             LANDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if (room.stream.rule())(resolve, table, row, image)? {
+                claiming.insert(scope);
+            }
+        }
+        // docs/spec/sync/peers.yaml, Departed
+        for room in store.rooms().rowing(table, id)? {
+            let Some(named) = value::RowId::decode(&room) else {
+                continue;
+            };
+            let Some(owner) = store.id().owner(named)? else {
+                continue;
+            };
+            let scope = Scope::Audience {
+                audience: (owner, room),
+            };
+            if self.held.contains_key(&scope) {
                 claiming.insert(scope);
             }
         }

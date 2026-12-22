@@ -171,6 +171,54 @@ impl Keys<'_> {
     }
 
     /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/sync/peers.yaml, Released
+    pub(crate) fn room_rowed(
+        &mut self,
+        identity: &str,
+        room: &str,
+        (table, row): (&str, &str),
+        rowed: bool,
+    ) -> Result<(), StorageError> {
+        let key = self
+            .scoped(Table::RoomRowed, identity)?
+            .text(table)
+            .text(row)
+            .ordinal(self.ordinal(Kind::Room, room)?);
+        if rowed {
+            self.write(key, Vec::new());
+        } else {
+            self.delete(key);
+        }
+        Ok(())
+    }
+
+    /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/sync/peers.yaml, Released, Scope
+    pub(crate) fn room_rowing(
+        &self,
+        identity: &str,
+        (table, row): (&str, &str),
+    ) -> Result<Vec<String>, StorageError> {
+        let prefix = self
+            .scoped(Table::RoomRowed, identity)?
+            .text(table)
+            .text(row);
+        let mut ordinals = Vec::new();
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                ordinals.push(fields.ordinal()?);
+                Ok(true)
+            },
+        )?;
+        ordinals
+            .into_iter()
+            .map(|ordinal| self.named(Kind::Room, ordinal))
+            .collect()
+    }
+
+    /// docs/spec/storage/layout.md, `RoomKeys`; docs/spec/sync/peers.yaml, Released
     pub(crate) fn room_unswitch(
         &mut self,
         identity: &str,

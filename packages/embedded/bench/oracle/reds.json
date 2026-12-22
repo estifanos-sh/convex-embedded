@@ -6638,12 +6638,5 @@
     "gate": "runtime:returnsLongDeep",
     "owner": "long-return (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
     "cause": "the value encoder (crates/runtime/src/walk.rs, object) refuses a value nested past Convex's 64 levels as it writes it, before the core names the function, so the refusal reads `a value nested deeper than Convex admits`, where Convex's reads `Function ... return value invalid: Value is too nested`"
-  },
-  {
-    "side": "scale",
-    "harness": "core rooms down",
-    "gate": "P7 rooms: a deleted page's landing visits only the room its space names",
-    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
-    "cause": "a row whose own delete is pending has no document, so its audience field cannot name its room and Rooms::landed walks every held room for it (crates/kernel/src/rooms/placed.rs, landed; sealer.rs, rule): N pages deleted offline across N rooms visit 5,940 rooms at 30 and 545,400 at 300 (91.8x) as their earlier updates settle"
   }
 ]

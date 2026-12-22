@@ -108,6 +108,11 @@ impl Rooms<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Scope, Released
+    pub fn rowing(&self, table: &str, id: &str) -> Result<Vec<String>, StorageError> {
+        self.store.read(|txn| txn.room_rowing(table, id))
+    }
+
+    /// docs/spec/sync/peers.yaml, Scope, Released
     pub fn stands(&self, table: &str, row: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| txn.room_stands(table, row))
     }

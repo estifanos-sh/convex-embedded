@@ -363,7 +363,7 @@ impl Facts<'_, '_> {
         if rows.is_empty() {
             return Some((Vec::new(), super::Rendered::default()));
         }
-        self.held(self.txn.room_render(rows))
+        self.held(self.txn.room_render(self.room, rows))
     }
 }
 

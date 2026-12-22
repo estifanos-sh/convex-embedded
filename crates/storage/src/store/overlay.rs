@@ -32,13 +32,14 @@ impl Txn<'_> {
     /// docs/spec/sync/peers.yaml, Released
     pub(super) fn room_render(
         &self,
+        room: &str,
         rows: &[crate::room::Render],
     ) -> Result<(Vec<(String, String)>, Rendered), StorageError> {
         let mut written = Vec::new();
         let mut moved = Vec::new();
         let mut rendered = Rendered::default();
         for row in rows {
-            let shown = self.room_show(&row.table, &row.id, &row.cells, &mut written)?;
+            let shown = self.room_show(room, (&row.table, &row.id), &row.cells, &mut written)?;
             rendered.placed.extend(shown.placed);
             rendered.left.extend(shown.left);
             rendered.unlanded.extend(shown.unlanded);
@@ -91,8 +92,8 @@ impl Txn<'_> {
     /// docs/spec/sync/peers.yaml, Released
     fn room_show(
         &self,
-        table: &str,
-        id: &str,
+        room: &str,
+        (table, id): (&str, &str),
         cells: &[(String, Shown)],
         written: &mut Vec<RowKey>,
     ) -> Result<Rendered, StorageError> {
@@ -124,7 +125,7 @@ impl Txn<'_> {
             .and_then(|projection| projection.standing.rowed);
         let landing = if layered || rowed.is_some() {
             self.room_row(
-                (table, id),
+                (room, table, id),
                 own,
                 &plain,
                 (layered, projection.as_ref()),
@@ -197,7 +198,7 @@ impl Txn<'_> {
 
     fn room_row(
         &self,
-        (table, id): (&str, &str),
+        (room, table, id): (&str, &str, &str),
         own: &Shown,
         plain: &[(&str, &Shown)],
         (layered, projection): (bool, Option<&Projection>),
@@ -274,6 +275,12 @@ impl Txn<'_> {
             self.origin_standing_count(before, standing)?;
         } else {
             self.origin_standing_write((table, id), projection, standing)?;
+        }
+        if standing.rowed.is_some() || before.rowed.is_some() {
+            let identity = self.identity_key.read();
+            self.driver.keys(&mut |keys| {
+                keys.room_rowed(&identity, room, (table, id), standing.rowed.is_some())
+            })?;
         }
         if !layered && !self.row_has_pending_edit(table, id)? {
             self.origin_base_forget(table, id)?;
@@ -372,6 +379,13 @@ impl Txn<'_> {
             }
         }
         Ok(projected)
+    }
+
+    /// docs/spec/sync/peers.yaml, Scope, Released
+    pub(super) fn room_rowing(&self, table: &str, id: &str) -> Result<Vec<String>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.room_rowing(&identity, (table, id)))
     }
 
     /// docs/spec/sync/peers.yaml, Scope, Released
