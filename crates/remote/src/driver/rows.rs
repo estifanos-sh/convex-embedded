@@ -3436,7 +3436,7 @@ impl RowsLane {
             self.retails.extend(self.tails.naming(&place));
         }
         for (page_id, tails) in answers.tails {
-            let (tails, again) = self.tails.taken(tails);
+            let (tails, again) = self.tails.taken(&page_id, tails);
             if tails.is_empty() {
                 continue;
             }

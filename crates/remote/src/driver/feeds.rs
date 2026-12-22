@@ -32,8 +32,12 @@ struct Open {
 enum Seed {
     /// docs/spec/sync/driver.yaml, Seed
     Unopened,
-    /// docs/spec/sync/driver.yaml, Seed
-    Wire { open: u32, current: bool },
+    /// docs/spec/sync/driver.yaml, Seed; docs/spec/fields/feeds.yaml, Unrevoked
+    Wire {
+        open: u32,
+        current: bool,
+        unseeded: bool,
+    },
     /// docs/spec/sync/driver.yaml, Seed
     Opened,
 }
@@ -47,9 +51,10 @@ impl Seed {
     const fn settle(&mut self) {
         *self = match *self {
             Self::Unopened | Self::Opened => Self::Opened,
-            Self::Wire { open, .. } => Self::Wire {
+            Self::Wire { open, unseeded, .. } => Self::Wire {
                 open,
                 current: true,
+                unseeded,
             },
         };
     }
@@ -58,9 +63,10 @@ impl Seed {
     const fn stale(&mut self) {
         *self = match *self {
             Self::Unopened | Self::Opened => Self::Unopened,
-            Self::Wire { open, .. } => Self::Wire {
+            Self::Wire { open, unseeded, .. } => Self::Wire {
                 open,
                 current: false,
+                unseeded,
             },
         };
     }
@@ -117,6 +123,7 @@ impl Feeds {
                 held.seed = Seed::Wire {
                     open: *open,
                     current: true,
+                    unseeded: false,
                 };
             }
         }
@@ -412,11 +419,21 @@ impl Feeds {
             return Ok(());
         }
         let name = storage::reference(&at.0, &at.1, &at.2);
-        let owed = self.held.get(&name).is_some_and(|held| match held.seed {
-            Seed::Unopened => true,
-            Seed::Opened => held.follow.stand.unlanded(),
-            Seed::Wire { .. } => false,
-        });
+        let owed = self
+            .held
+            .get_mut(&name)
+            .is_some_and(|held| match held.seed {
+                Seed::Unopened => true,
+                Seed::Opened => held.follow.stand.unlanded(),
+                Seed::Wire { open, current, .. } => {
+                    held.seed = Seed::Wire {
+                        open,
+                        current,
+                        unseeded: true,
+                    };
+                    false
+                }
+            });
         if owed {
             self.open(session, &name)?;
         }
@@ -461,6 +478,7 @@ impl Feeds {
         held.seed = Seed::Wire {
             open: number,
             current: true,
+            unseeded: false,
         };
         let grant = held.follow.cap.clone().zip(held.follow.up_to);
         self.opens.insert(
@@ -489,10 +507,16 @@ impl Feeds {
         let Some(Open { name, grant }) = self.opens.remove(&number) else {
             return Ok(());
         };
+        let mut unseeded = false;
         if let Some(held) = self.held.get_mut(&name)
-            && let Seed::Wire { open, current } = held.seed
+            && let Seed::Wire {
+                open,
+                current,
+                unseeded: asked,
+            } = held.seed
             && open == number
         {
+            unseeded = asked;
             held.seed = if current {
                 Seed::Opened
             } else {
@@ -507,7 +531,15 @@ impl Feeds {
                         Some("EMBEDDED_INVALID_ARGUMENT"),
                         refusal,
                     ));
-                    return self.ungrant(session, &name, grant);
+                    self.ungrant(session, &name, grant)?;
+                    let reopens = unseeded
+                        && self.held.get(&name).is_some_and(|held| {
+                            held.follow.cap.is_some() && matches!(held.seed, Seed::Unopened)
+                        });
+                    if reopens {
+                        self.open(session, &name)?;
+                    }
+                    return Ok(());
                 }
                 return Err(function_result_error(WIRE_ENDPOINT_PUSH, &refused));
             }

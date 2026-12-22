@@ -107,7 +107,7 @@ pub(crate) struct Tails {
     parked: BTreeSet<String>,
     dropped: Vec<Place>,
     relisted: Vec<Place>,
-    read: BTreeSet<String>,
+    read: BTreeMap<String, Option<(String, i64)>>,
     behind: BTreeSet<String>,
     shown: Vec<(Place, u64, bool)>,
     #[cfg(feature = "counters")]
@@ -278,8 +278,8 @@ impl Tails {
         for (field, own) in followed.into_iter().zip(own) {
             let (table, name) = (field.place.0.clone(), field.place.2.clone());
             named.insert(field.reference.clone());
-            let behind =
-                !self.read.contains(&field.reference) || self.behind.contains(&field.reference);
+            let behind = self.read.get(&field.reference) != Some(&field.grant)
+                || self.behind.contains(&field.reference);
             self.pages
                 .entry(field.reference.clone())
                 .or_default()
@@ -336,7 +336,7 @@ impl Tails {
                 format!(
                     "{} tails={tails} last[rows={rows} more={more} upTo={up_to}] read={} behind={}",
                     &field[..field.len().min(12)],
-                    self.read.contains(field),
+                    self.read.contains_key(field),
                     self.behind.contains(field)
                 )
             })
@@ -345,7 +345,11 @@ impl Tails {
     }
 
     /// docs/spec/fields/feeds.yaml, Walked
-    pub(crate) fn taken(&mut self, tails: Vec<PullTail>) -> (Vec<PageTail>, bool) {
+    pub(crate) fn taken(
+        &mut self,
+        page_id: &Arc<str>,
+        tails: Vec<PullTail>,
+    ) -> (Vec<PageTail>, bool) {
         let mut taken = Vec::with_capacity(tails.len());
         let mut again = false;
         let walked = tails
@@ -367,8 +371,13 @@ impl Tails {
             let Some(place) = self.places.get(&field).cloned() else {
                 continue;
             };
-            let asked = !self.read.contains(&field) || self.behind.contains(&field);
-            self.read.insert(field.clone());
+            let grant = self
+                .reads
+                .get(page_id)
+                .and_then(|read| read.asked.get(&field))
+                .and_then(|follows| follows.grant.clone());
+            let asked = self.read.get(&field) != Some(&grant) || self.behind.contains(&field);
+            self.read.insert(field.clone(), grant);
             again |= !tail.rows.is_empty() || (tail.more && !asked);
             if tail.more {
                 self.behind.insert(field.clone());

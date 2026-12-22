@@ -4,7 +4,7 @@ namespace Spec.sync.driver.Seed
 
 inductive State where
   | Unopened
-  | Wire («open» : Nat) (current : Bool)
+  | Wire («open» : Nat) (current : Bool) (unseeded : Bool)
   | Opened
   deriving DecidableEq, Repr
 
@@ -14,11 +14,12 @@ inductive Input where
   | Moved
   | Settled
   | Ungranted
+  | Unseeded
   deriving DecidableEq, Repr
 
 inductive Step : State → Input → State → Prop where
-  | Unopened_Sent_Wire {t_open : Nat} {t_current : Bool} :
-      Step .Unopened .Sent (.Wire t_open t_current)
+  | Unopened_Sent_Wire {t_open : Nat} {t_current : Bool} {t_unseeded : Bool} :
+      Step .Unopened .Sent (.Wire t_open t_current t_unseeded)
   | Unopened_Sent_Unopened :
       Step .Unopened .Sent .Unopened
   | Unopened_Moved_Unopened :
@@ -27,18 +28,26 @@ inductive Step : State → Input → State → Prop where
       Step .Unopened .Settled .Opened
   | Unopened_Ungranted_Opened :
       Step .Unopened .Ungranted .Opened
-  | Wire_Answered_Opened {s_open : Nat} {s_current : Bool} {i_open : Nat} (h : s_open = i_open) :
-      Step (.Wire s_open s_current) (.Answered i_open) .Opened
-  | Wire_Answered_Unopened {s_open : Nat} {s_current : Bool} {i_open : Nat} (h : s_open = i_open) :
-      Step (.Wire s_open s_current) (.Answered i_open) .Unopened
-  | Wire_Moved_Wire {s_open : Nat} {s_current : Bool} {t_open : Nat} {t_current : Bool} :
-      Step (.Wire s_open s_current) .Moved (.Wire t_open t_current)
-  | Wire_Settled_Wire {s_open : Nat} {s_current : Bool} {t_open : Nat} {t_current : Bool} :
-      Step (.Wire s_open s_current) .Settled (.Wire t_open t_current)
-  | Wire_Ungranted_Opened {s_open : Nat} {s_current : Bool} :
-      Step (.Wire s_open s_current) .Ungranted .Opened
-  | Opened_Sent_Wire {t_open : Nat} {t_current : Bool} :
-      Step .Opened .Sent (.Wire t_open t_current)
+  | Unopened_Unseeded_Wire {t_open : Nat} {t_current : Bool} {t_unseeded : Bool} :
+      Step .Unopened .Unseeded (.Wire t_open t_current t_unseeded)
+  | Unopened_Unseeded_Unopened :
+      Step .Unopened .Unseeded .Unopened
+  | Wire_Answered_Opened {s_open : Nat} {s_current : Bool} {s_unseeded : Bool} {i_open : Nat} (h : s_open = i_open) :
+      Step (.Wire s_open s_current s_unseeded) (.Answered i_open) .Opened
+  | Wire_Answered_Unopened {s_open : Nat} {s_current : Bool} {s_unseeded : Bool} {i_open : Nat} (h : s_open = i_open) :
+      Step (.Wire s_open s_current s_unseeded) (.Answered i_open) .Unopened
+  | Wire_Answered_Wire {s_open : Nat} {s_current : Bool} {s_unseeded : Bool} {i_open : Nat} {t_open : Nat} {t_current : Bool} {t_unseeded : Bool} (h : s_open = i_open) :
+      Step (.Wire s_open s_current s_unseeded) (.Answered i_open) (.Wire t_open t_current t_unseeded)
+  | Wire_Moved_Wire {s_open : Nat} {s_current : Bool} {s_unseeded : Bool} {t_open : Nat} {t_current : Bool} {t_unseeded : Bool} :
+      Step (.Wire s_open s_current s_unseeded) .Moved (.Wire t_open t_current t_unseeded)
+  | Wire_Settled_Wire {s_open : Nat} {s_current : Bool} {s_unseeded : Bool} {t_open : Nat} {t_current : Bool} {t_unseeded : Bool} :
+      Step (.Wire s_open s_current s_unseeded) .Settled (.Wire t_open t_current t_unseeded)
+  | Wire_Ungranted_Opened {s_open : Nat} {s_current : Bool} {s_unseeded : Bool} :
+      Step (.Wire s_open s_current s_unseeded) .Ungranted .Opened
+  | Wire_Unseeded_Wire {s_open : Nat} {s_current : Bool} {s_unseeded : Bool} {t_open : Nat} {t_current : Bool} {t_unseeded : Bool} :
+      Step (.Wire s_open s_current s_unseeded) .Unseeded (.Wire t_open t_current t_unseeded)
+  | Opened_Sent_Wire {t_open : Nat} {t_current : Bool} {t_unseeded : Bool} :
+      Step .Opened .Sent (.Wire t_open t_current t_unseeded)
   | Opened_Sent_Unopened :
       Step .Opened .Sent .Unopened
   | Opened_Moved_Unopened :
@@ -47,7 +56,11 @@ inductive Step : State → Input → State → Prop where
       Step .Opened .Settled .Opened
   | Opened_Ungranted_Opened :
       Step .Opened .Ungranted .Opened
-  | Wire_Answered_stale {s_open : Nat} {s_current : Bool} {i_open : Nat} (h : s_open ≠ i_open) :
-      Step (.Wire s_open s_current) (.Answered i_open) (.Wire s_open s_current)
+  | Opened_Unseeded_Wire {t_open : Nat} {t_current : Bool} {t_unseeded : Bool} :
+      Step .Opened .Unseeded (.Wire t_open t_current t_unseeded)
+  | Opened_Unseeded_Opened :
+      Step .Opened .Unseeded .Opened
+  | Wire_Answered_stale {s_open : Nat} {s_current : Bool} {s_unseeded : Bool} {i_open : Nat} (h : s_open ≠ i_open) :
+      Step (.Wire s_open s_current s_unseeded) (.Answered i_open) (.Wire s_open s_current s_unseeded)
 
 end Spec.sync.driver.Seed
