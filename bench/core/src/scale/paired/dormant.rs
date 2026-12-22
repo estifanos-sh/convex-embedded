@@ -178,6 +178,56 @@ fn url(answer: &CoreAnswer) -> Option<String> {
 /// the list's answers once the deployment moved the row only the dormant page keeps, and the URL
 /// its last answer names (docs/spec/fields/sealed.yaml, Served).
 fn opened(pack: &str, program: &str, dir: &Path) -> Result<(Listed, Option<String>), String> {
+    let (world, _) = filed(pack, program, dir, true)?;
+    let answers: Vec<&CoreAnswer> = world
+        .peers
+        .first()
+        .and_then(|peer| peer.driven.published.as_ref())
+        .into_iter()
+        .flatten()
+        .filter(|publication| publication.subscribers.contains(&LIST))
+        .filter_map(|publication| publication.answer.as_ref())
+        .collect();
+    let last = answers.last().and_then(|answer| rows(answer));
+    let named = answers.last().and_then(|answer| url(answer));
+    let listed = Listed {
+        stale: u64::from(last.iter().flatten().any(|(_, body)| body == "x")),
+        last,
+    };
+    world.socket.close();
+    Ok((listed, named))
+}
+
+/// As [`opened`], over a file a plain row names; Alice deletes the file offline: whether the list's
+/// answer then still names its URL, which her own delete ends (docs/spec/queries/watches.yaml,
+/// `OwnWrites`; docs/spec/files/storage.yaml, Delete).
+fn unlinked(pack: &str, program: &str, dir: &Path) -> Result<u64, String> {
+    let (mut world, file) = filed(pack, program, dir, false)?;
+    world.network(0, false)?;
+    world.loaded(
+        0,
+        CallKind::Mutation,
+        "vaults:unlink",
+        &object(&[("id", file)]),
+    )?;
+    let named = world
+        .peers
+        .first()
+        .and_then(|peer| peer.driven.published.as_ref())
+        .into_iter()
+        .flatten()
+        .filter(|publication| publication.subscribers.contains(&LIST))
+        .filter_map(|publication| publication.answer.as_ref())
+        .next_back()
+        .and_then(url);
+    world.network(0, true)?;
+    world.socket.close();
+    Ok(u64::from(named.is_some()))
+}
+
+/// A world where Alice uploaded a file, filed `sealed` in a vault, and lists its URL with a run
+/// whose row only a dormant page keeps, once quiet: the world and the file.
+fn filed(pack: &str, program: &str, dir: &Path, sealed: bool) -> Result<(World, Value), String> {
     let mut world = World::open(program)?;
     let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
     alice.token = token("alice");
@@ -212,18 +262,17 @@ fn opened(pack: &str, program: &str, dir: &Path) -> Result<(Listed, Option<Strin
     )?;
     let upload = upload.as_str().ok_or("no upload URL")?.to_owned();
     let peer = world.peers.first_mut().ok_or("no device")?;
-    let file = peer
-        .driven
-        .uploaded(&upload, b"a sealed file", "text/plain")?;
+    let file = Value::String(peer.driven.uploaded(&upload, b"a file", "text/plain")?);
+    let (named, owner) = if sealed {
+        ("vaults:file", ("vault", vault.clone()))
+    } else {
+        ("vaults:attach", ("run", run()))
+    };
     world.call(
         0,
         CallKind::Mutation,
-        "vaults:file",
-        &object(&[
-            ("vault", vault.clone()),
-            ("n", Value::Float64(0.0)),
-            ("file", Value::String(file)),
-        ]),
+        named,
+        &object(&[owner, ("n", Value::Float64(0.0)), ("file", file.clone())]),
     )?;
     let stale = world.socket.write(
         "reads:insert",
@@ -237,40 +286,28 @@ fn opened(pack: &str, program: &str, dir: &Path) -> Result<(Listed, Option<Strin
         .as_str()
         .ok_or("the insert returned no id")?
         .to_owned();
-    let listing = || {
+    let listing = if sealed {
         (
             LIST,
             "vaults:files",
-            object(&[("vault", vault.clone()), ("run", run())]),
+            object(&[("vault", vault), ("run", run())]),
+        )
+    } else {
+        (
+            LIST,
+            "vaults:linked",
+            object(&[("id", file.clone()), ("run", run())]),
         )
     };
     let viewing = (VIEW, "reads:row", object(&[("id", Value::String(stale))]));
-    watched(&mut world, vec![listing(), viewing])?;
+    watched(&mut world, vec![listing, viewing])?;
     world.settle()?;
     let peer = world.peers.first_mut().ok_or("no device")?;
     peer.driven
         .drive(vec![CoreInput::Unwatch { watch: VIEW }])?;
     world.settle()?;
     shifted(&mut world, 1, 50)?;
-    world.socket.close();
-    let answers: Vec<&CoreAnswer> = world
-        .peers
-        .first()
-        .and_then(|peer| peer.driven.published.as_ref())
-        .into_iter()
-        .flatten()
-        .filter(|publication| publication.subscribers.contains(&LIST))
-        .filter_map(|publication| publication.answer.as_ref())
-        .collect();
-    let last = answers.last().and_then(|answer| rows(answer));
-    let named = answers.last().and_then(|answer| url(answer));
-    Ok((
-        Listed {
-            stale: u64::from(last.iter().flatten().any(|(_, body)| body == "x")),
-            last,
-        },
-        named,
-    ))
+    Ok((world, file))
 }
 
 /// The gates of the list `name` answered `listed`, whose deployment's answer is the one row 2
@@ -353,6 +390,34 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         serde_json::json!({ "row": "opened", "stale": listed.stale, "last": listed.last, "url": named })
     );
     passes.extend(gated("opened", &listed, "y"));
+    let at = dir.join("unlinked");
+    let measured = unlinked(pack, program, &at);
+    std::fs::remove_dir_all(&at).ok();
+    let named = match measured {
+        Ok(named) => named,
+        Err(error) => {
+            eprintln!("dormant unlinked: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "dormant {}",
+        serde_json::json!({ "row": "unlinked", "named": named })
+    );
+    let pass = named == 0;
+    println!(
+        "{}",
+        gate(
+            "core dormant unlinked",
+            "lists naming the URL of a file the device deleted",
+            "answers",
+            (1, 1),
+            (named, named),
+            "= 0",
+            pass
+        )
+    );
+    passes.push(pass);
     if passes.into_iter().all(|pass| pass) {
         ExitCode::SUCCESS
     } else {

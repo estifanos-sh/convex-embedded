@@ -295,7 +295,7 @@ export class Registry {
         getUrl: async (id: string) =>
           (await ctx.db.system.get("_storage", id)) === null ? null : `${Registry.FILES}/${id}`,
         generateUploadUrl: async () => `${Registry.FILES}/upload`,
-        delete: async () => undefined,
+        delete: async (id: string) => await ctx.db.delete("_storage", id),
       },
       ...(writable
         ? {

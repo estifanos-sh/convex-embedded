@@ -8,18 +8,33 @@ import * as $app from "../../vaults.js";
 export const experimental_reuseContext = true;
 
 const $transports = new Transports($app, "vaults").register([
+  "attach",
   "called",
   "create",
   "file",
   "files",
   "generateUploadUrl",
   "history",
+  "linked",
   "paid",
   "remove",
   "repay",
+  "unlink",
 ]);
 
-export const { called, create, file, files, generateUploadUrl, history, paid, remove, repay } =
-  $transports;
+export const {
+  attach,
+  called,
+  create,
+  file,
+  files,
+  generateUploadUrl,
+  history,
+  linked,
+  paid,
+  remove,
+  repay,
+  unlink,
+} = $transports;
 
 export const embeddedRun = new Transports($app, "vaults").runs();

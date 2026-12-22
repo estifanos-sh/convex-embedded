@@ -95,6 +95,37 @@ export const file = replicated.mutation({
 });
 
 /**
+ * The URL of the stored file `id` beside the rows of `run` below `n` 10, as {@link files} reads,
+ * and `run`'s attachments, whose page holds the files they name.
+ */
+export const linked = replicated.query({
+  args: { id: v.id("_storage"), run: v.string() },
+  handler: async (ctx, { id, run }) => {
+    const rows = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run).lt("n", 10))
+      .collect();
+    const named = await ctx.db
+      .query("attachments")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    return { url: await ctx.storage.getUrl(id), rows, named };
+  },
+});
+
+/** Row `n` of `run`'s attachments, naming the stored file `file`. */
+export const attach = replicated.mutation({
+  args: { run: v.string(), n: v.number(), file: v.id("_storage") },
+  handler: async (ctx, { run, n, file }) => await ctx.db.insert("attachments", { run, n, file }),
+});
+
+/** The stored file `id` deleted (docs/spec/files/storage.yaml, Delete). */
+export const unlink = replicated.mutation({
+  args: { id: v.id("_storage") },
+  handler: async (ctx, { id }) => await ctx.storage.delete(id),
+});
+
+/**
  * The URL of `vault`'s first file beside the rows of `run` below `n` 10: a run that reads a sealed
  * file's URL and rows besides (docs/spec/fields/sealed.yaml, Served).
  */

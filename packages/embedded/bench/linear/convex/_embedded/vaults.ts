@@ -22,15 +22,18 @@ export const { replicated, revisions } = new Module<typeof schema>({
   contexts,
   manifest: {
     vaults: {
+      attach: "mutation",
       called: "query",
       create: "mutation",
       file: "mutation",
       files: "query",
       generateUploadUrl: "mutation",
       history: "query",
+      linked: "query",
       paid: "query",
       remove: "mutation",
       repay: "mutation",
+      unlink: "mutation",
     },
   },
 });
