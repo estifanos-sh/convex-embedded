@@ -184,14 +184,12 @@ enum Pace {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Again {
     since: i64,
-    rows: Vec<(String, String)>,
+    rows: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Again {
-    fn names(&self, print: &storage::RemotePrint) -> bool {
-        self.rows
-            .iter()
-            .any(|(table, id)| **table == *print.table && **id == *print.id)
+    fn names(&self, table: &str, id: &str) -> bool {
+        self.rows.get(table).is_some_and(|ids| ids.contains(id))
     }
 }
 
@@ -559,24 +557,15 @@ impl HeldPage {
                 .binary_search_by(|held| held.print.cmp(print))
                 .is_ok()
         };
-        let again = self.again.as_ref().map(|again| {
-            let mut rows = again
-                .rows
-                .iter()
-                .map(|(table, id)| (table.as_str(), id.as_str()))
-                .collect::<Vec<_>>();
-            rows.sort_unstable();
-            rows
-        });
         // docs/spec/fields/disclosure.yaml, Capability; docs/spec/sync/peers.yaml, Ranked
         page.changes.retain(|change| {
             !held(&change.fingerprint.print)
                 || !change.caps.is_empty()
                 || change.units.is_some()
-                || again.as_ref().is_some_and(|rows| {
-                    rows.binary_search(&(change.row.table.as_str(), change.row.id.as_str()))
-                        .is_ok()
-                })
+                || self
+                    .again
+                    .as_ref()
+                    .is_some_and(|again| again.names(&change.row.table, &change.row.id))
         });
         (Arc::clone(&self.prints), Arc::clone(prints))
     }
@@ -585,7 +574,12 @@ impl HeldPage {
     fn printed(&self) -> Vec<u8> {
         self.prints
             .iter()
-            .filter(|print| !self.again.as_ref().is_some_and(|again| again.names(print)))
+            .filter(|print| {
+                !self
+                    .again
+                    .as_ref()
+                    .is_some_and(|again| again.names(&print.table, &print.id))
+            })
             .flat_map(|print| print.print)
             .collect()
     }
@@ -3620,11 +3614,11 @@ impl RowsLane {
         let again = page.again.get_or_insert_with(|| {
             Box::new(Again {
                 since,
-                rows: Vec::new(),
+                rows: BTreeMap::new(),
             })
         });
         again.since = since;
-        again.rows.push((table, row));
+        again.rows.entry(table).or_default().insert(row);
         self.unheld.insert(Arc::clone(&page_id));
         self.unwatched.insert(page_id);
         self.watched(session)?;
@@ -4412,10 +4406,10 @@ impl RowsLane {
             },
             _ => 0.0,
         };
-        if !required || asked < 2.0 {
+        if !required {
             return Ok(Some((answer, held)));
         }
-        self.halve(session, answer, held, split, (asked / 2.0).floor())?;
+        self.halve(session, answer, held, split, (asked / 2.0).floor().max(1.0))?;
         Ok(None)
     }
 
@@ -4521,7 +4515,32 @@ impl RowsLane {
                 self.halve(session, answer, held, split, (count / 2.0).floor())?;
                 return Ok(RemoteTick::default());
             }
-            _ => {}
+            // docs/spec/queries/pagination.yaml, Grown
+            Some(_) => {
+                let refused = PageAnswer::Refused {
+                    page_id: answer.page_id().to_owned(),
+                    refused: "a page of one row is past Convex's return limit".to_owned(),
+                    code: Some("EMBEDDED_INADMISSIBLE".to_owned()),
+                    refusal: Some("limitExceeded".to_owned()),
+                    data: None,
+                    seam: None,
+                };
+                return self.apply(
+                    session,
+                    pulls,
+                    vec![(refused, held)],
+                    split.then(BTreeMap::new),
+                );
+            }
+            None => {
+                let page_id = self.page_key(answer.page_id());
+                if self.pages.contains_key(&page_id) {
+                    self.untake(&page_id);
+                } else {
+                    self.reopen(held.scope);
+                }
+                return Ok(RemoteTick::default());
+            }
         }
         self.apply(
             session,
