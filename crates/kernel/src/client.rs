@@ -344,6 +344,10 @@ impl Client {
         self.driver.awake(key)
     }
 
+    pub(crate) fn current(&self, key: &str) -> bool {
+        self.driver.current(key)
+    }
+
     pub(crate) fn ended(&self) -> bool {
         matches!(self.state, State::Ended { .. } | State::Stopped { .. })
     }

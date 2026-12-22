@@ -913,6 +913,12 @@ impl RemoteDriver {
         self.rows.awake(key)
     }
 
+    /// docs/spec/queries/watches.yaml, Upgraded
+    #[must_use]
+    pub fn current(&self, key: &str) -> bool {
+        self.rows.current(key)
+    }
+
     /// docs/spec/sync/remote.yaml, Turn; docs/spec/sync/frames.yaml, Credit
     #[must_use]
     pub fn credit(&self, socket: u32) -> bool {

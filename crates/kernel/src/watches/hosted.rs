@@ -280,6 +280,14 @@ impl View {
         }
     }
 
+    /// docs/spec/queries/watches.yaml, Upgraded
+    pub(super) fn unprove(&mut self, watch: Watch, heard: &mut Records) {
+        heard.results(watch, &mut self.heard, &[]);
+        if let Some(kept) = self.retained.as_mut() {
+            kept.reading = None;
+        }
+    }
+
     pub(super) fn unhear(&mut self, watch: Watch, heard: &mut Records) {
         heard.unfile(watch, &mut self.heard, self.edits.heard());
     }
@@ -604,6 +612,12 @@ impl Watches {
                 }
                 TickEvent::Result(key) => {
                     self.hosts.scope.land(key);
+                    let holders: Vec<Watch> = self.hosts.scope.holders(key).collect();
+                    for watch in holders {
+                        if let Some(entry) = self.watched.get_mut(&watch) {
+                            entry.view.unprove(watch, &mut self.readers.records);
+                        }
+                    }
                     self.hosts.results.insert(key.clone());
                 }
                 TickEvent::Refusal(refusal) => {

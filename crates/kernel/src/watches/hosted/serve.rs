@@ -23,6 +23,26 @@ impl Watches {
         }
     }
 
+    /// docs/spec/queries/watches.yaml, Upgraded
+    fn returned(
+        &self,
+        id: &str,
+        client: &crate::client::Client,
+        counted: &mut rustc_hash::FxHashMap<Watch, bool>,
+    ) -> bool {
+        self.readers.records.returned(id).is_some_and(|watch| {
+            *counted.entry(watch).or_insert_with(|| {
+                self.watched
+                    .get(&watch)
+                    .and_then(|entry| entry.view.retained.as_ref())
+                    .is_some_and(|kept| {
+                        let key = kept.held.key();
+                        self.hosts.scope.landed(key) && client.current(key)
+                    })
+            })
+        })
+    }
+
     /// docs/spec/queries/watches.yaml, Unreturned, Upgraded; docs/spec/mutations/revisions.yaml, Own
     pub(super) fn unreturned(
         &mut self,
@@ -35,12 +55,12 @@ impl Watches {
         let spans = (!online).then_some(self.hosts.turns);
         let awake = |page: &str| lens.client.is_some_and(|client| client.awake(page));
         let live: Option<&dyn Fn(&str) -> bool> = (online && !archived).then_some(&awake);
-        let read: Vec<(&str, &str)> = if live.is_some() && lens.client.is_some() {
+        let mut counted = rustc_hash::FxHashMap::default();
+        let read: Vec<(&str, &str)> = if let (Some(_), Some(client)) = (live, lens.client) {
             reads
                 .set
-                .docs
-                .iter()
-                .flat_map(|(table, ids)| ids.iter().map(move |id| (table.as_str(), &**id)))
+                .rows()
+                .filter(|(_, id)| !self.returned(id, client, &mut counted))
                 .collect()
         } else {
             Vec::new()
@@ -443,9 +463,7 @@ impl Watches {
 fn digest(step: &storage::Step<'_>, reads: &Reads) -> Result<Option<value::Digest>, StorageError> {
     let read: Vec<(&str, &str)> = reads
         .set
-        .docs
-        .iter()
-        .flat_map(|(table, ids)| ids.iter().map(move |id| (table.as_str(), &**id)))
+        .rows()
         .filter(|(_, id)| {
             reads
                 .returned

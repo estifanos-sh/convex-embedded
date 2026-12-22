@@ -829,7 +829,7 @@ pub(crate) struct RowsLane {
     /// docs/spec/sync/remote.yaml, Refusals
     rereading: BTreeSet<(Key, String)>,
     /// docs/spec/sync/remote.yaml, Restored
-    filed: BTreeMap<ResultKey, u32>,
+    filed: BTreeMap<ResultKey, BTreeSet<Arc<str>>>,
     unread: BTreeSet<String>,
     /// docs/spec/sync/remote.yaml, Opened
     asking: Option<Ask>,
@@ -998,15 +998,15 @@ impl RowsLane {
             page.landed = held.landed;
             page.currency = held.currency;
             self.unmark(&page_id, held);
-            self.unfile(held.result_key());
+            self.unfile(held.result_key(), &page_id);
         } else {
             page.currency = Currency::Unread;
             self.tally(false, page.landed);
         }
-        *self
-            .filed
+        self.filed
             .entry(ResultKey(Arc::clone(&page.query)))
-            .or_default() += 1;
+            .or_default()
+            .insert(Arc::clone(&page_id));
         self.opening.remove(&page.scope);
         self.orphans.remove(&page.scope);
         self.mark(&page.scope, Mark::Orphaned, false);
@@ -1086,10 +1086,10 @@ impl RowsLane {
     }
 
     /// docs/spec/sync/remote.yaml, Restored
-    fn unfile(&mut self, key: &str) {
-        if let Some(count) = self.filed.get_mut(key) {
-            *count -= 1;
-            if *count == 0 {
+    fn unfile(&mut self, key: &str, page_id: &str) {
+        if let Some(pages) = self.filed.get_mut(key) {
+            pages.remove(page_id);
+            if pages.is_empty() {
                 self.filed.remove(key);
                 self.unread.insert(key.to_owned());
             }
@@ -1261,7 +1261,7 @@ impl RowsLane {
         held.currency = Currency::Unread;
         self.tails.left(page_id);
         self.retails.insert(Arc::clone(page_id));
-        self.unfile(held.result_key());
+        self.unfile(held.result_key(), page_id);
         self.unwatched.remove(page_id);
         if self.watches.contains_key(page_id) {
             self.unheld.insert(Arc::clone(page_id));
@@ -1397,13 +1397,22 @@ impl RowsLane {
 
     /// docs/spec/sync/pages.yaml, `CatchUp`
     pub(crate) fn awake(&self, key: &str) -> bool {
-        Self::page_id(key).is_some_and(|page_id| {
-            !self.dormant.contains(page_id)
-                && self
-                    .pages
-                    .get(page_id)
-                    .is_some_and(|page| page.currency.current())
-        })
+        Self::page_id(key).is_some_and(|page_id| self.counts(page_id))
+    }
+
+    /// docs/spec/queries/watches.yaml, Upgraded
+    pub(crate) fn current(&self, key: &str) -> bool {
+        self.filed
+            .get(key)
+            .is_some_and(|pages| pages.iter().all(|page_id| self.counts(page_id)))
+    }
+
+    fn counts(&self, page_id: &str) -> bool {
+        !self.dormant.contains(page_id)
+            && self
+                .pages
+                .get(page_id)
+                .is_some_and(|page| page.currency.current())
     }
 
     /// docs/spec/sync/remote.yaml, Opened

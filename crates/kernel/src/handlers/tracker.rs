@@ -27,6 +27,13 @@ pub(crate) struct ReadSet {
 }
 
 impl ReadSet {
+    /// docs/spec/queries/watches.yaml, Unreturned
+    pub(crate) fn rows(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.docs
+            .iter()
+            .flat_map(|(table, ids)| ids.iter().map(move |id| (table.as_str(), &**id)))
+    }
+
     pub(crate) const fn empty() -> Self {
         Self {
             whole: Vec::new(),

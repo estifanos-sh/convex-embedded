@@ -491,6 +491,11 @@ impl Records {
         self.results(watch, filed, &[]);
     }
 
+    /// docs/spec/queries/watches.yaml, Upgraded
+    pub(super) fn returned(&self, id: &str) -> Option<Reader> {
+        self.get(id)?.results.first().copied()
+    }
+
     /// docs/spec/queries/watches.yaml, Unreturned
     pub(super) fn heard(&self, id: &str) -> impl Iterator<Item = Reader> + use<'_> {
         self.get(id)
