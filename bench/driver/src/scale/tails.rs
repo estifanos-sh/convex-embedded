@@ -23,6 +23,8 @@
 //! - `crowded`: `n` and `10n` pages listing one row of as many fields, each page having handed
 //!   `B`, every field refused under `A` in one answer. Gated: one page read for both, each field
 //!   holding `B`, and the pages listing the row read once each to choose it.
+//! - `left`: one transition answers a page, one row changed and its sibling equal, and refuses the
+//!   sibling's tail; the page then answers without the sibling. Gated: the page holds it no more.
 //! - `failed`: a tail read the deployment fails whole. Gated: the driver reports it.
 //! - `rotated`: two pages of two fields each; each round answers every tail `more` with its cursor
 //!   moved, then both pages again in one transition. Gated: each tail read a page sends over the
@@ -552,6 +554,61 @@ fn crowded(dir: &Path, n: usize) -> Result<[u64; 3], String> {
     ])
 }
 
+/// A page's answer changing its first row, its second equal, and the refusal of the second's tail
+/// come in one transition, so the refusal drops a print the answer waiting to land still names
+/// (docs/spec/sync/pages.yaml, Rewritten); the page then answers its first row alone. The rows the
+/// page's membership holds after each.
+fn left(dir: &Path) -> Result<[usize; 2], String> {
+    let store = settled(dir, "left", 2)?;
+    let mut deployment = held(Arc::clone(&store), 1, "A")?;
+    let subscription = store
+        .remote()
+        .held()
+        .list()
+        .map_err(failed)?
+        .first()
+        .map(|page| page.subscription.clone())
+        .ok_or("the store holds no page")?;
+    let row = hosted(1);
+    let mut updates: Vec<(u64, String)> = tails(&deployment)
+        .into_iter()
+        .map(|(query, follows)| {
+            let tails: Vec<serde_json::Value> = follows
+                .iter()
+                .map(|follow| {
+                    if follow["rowId"] == row.as_str() {
+                        serde_json::json!({ "field": follow["field"], "refusal": "capabilityForeign" })
+                    } else {
+                        unread(follow)
+                    }
+                })
+                .collect();
+            (query, serde_json::json!({ "tails": tails }).to_string())
+        })
+        .collect();
+    let mut held = [0; 2];
+    for (page, held) in [
+        page_titled(0, ("A", 1), "g", "z"),
+        page_of(0..1, 0, ("A", 1), "k", "z"),
+    ]
+    .into_iter()
+    .zip(&mut held)
+    {
+        deployment.hold_page(0, &page);
+        updates.push((watched(&deployment, 0)?, page));
+        let set = deployment.version.0;
+        deployment.transition(set, &std::mem::take(&mut updates));
+        deployment.drain()?;
+        *held = store
+            .remote()
+            .held()
+            .members(&subscription)
+            .map_err(failed)?
+            .len();
+    }
+    Ok(held)
+}
+
 /// A page's row nothing follows is handed `A`, then `B` equal; a write of the device follows its
 /// field, whose tail under the stored `A` is refused. The tails refused, and whether the store
 /// then holds `B`.
@@ -957,6 +1014,7 @@ fn gates(dir: &Path) -> Result<bool, String> {
     let before = restarted(dir, Refusing::Before)?;
     let after = restarted(dir, Refusing::After)?;
     let (bare, followed) = unfollowed(dir)?;
+    let members = left(dir)?;
     let reports = failing(dir)?;
     let [judged, starts] = rotated(dir)?;
     let (stood, opened, pushed) = raced(dir)?;
@@ -997,6 +1055,11 @@ fn gates(dir: &Path) -> Result<bool, String> {
             "a row handed a newer capability while nothing followed its field, then followed and refused under the older: tails refused, the newer held",
             format!("{bare}, {followed}"),
             bare > 0 && followed,
+        ),
+        (
+            "a row refused in the transition that answers its page, then left out of the page's next answer: rows the page holds after each",
+            format!("{members:?}"),
+            members == [2, 1],
         ),
         (
             "a tail read the deployment failed: diagnostics reported",
