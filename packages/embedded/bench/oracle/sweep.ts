@@ -29,6 +29,10 @@ if (kind === "stamping") {
   say(
     `growth: deployment held fields a row (push owe): sized ${owed.small} -> ${owed.big} B, ${owed.growth.toFixed(2)}x a field`,
   );
+  const unwritten = await Growth.unwritten(found);
+  say(
+    `growth: deployment held fields a row (written read): copied ${unwritten.small} -> ${unwritten.big}, ${unwritten.growth.toFixed(2)}x a field`,
+  );
   process.exitCode = red === 0 ? 0 : 1;
 } else if (kind === "viewed") {
   process.exitCode = Growth.viewed(found, say).failed === 0 ? 0 : 1;

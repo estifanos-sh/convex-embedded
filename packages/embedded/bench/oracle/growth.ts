@@ -709,6 +709,71 @@ export class Growth {
     return { failed: red ? 1 : 0 };
   }
 
+  /** docs/spec/fields/log.yaml, Hosted: a read of a row whose {@link CARRIED} and `10s` held fields its run wrote
+   * before reading it. `copied`: the map entries its read walks, per field; the fields its ledger wrote leave one copy, never one a field. */
+  static async unwritten(this: void, found: (red: Red) => void): Promise<Judged> {
+    const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
+    const iterate = Map.prototype[Symbol.iterator];
+    const entries: unknown = Reflect.get(Map.prototype, "entries");
+    if (typeof entries !== "function") throw new TypeError("Map.prototype.entries is gone");
+    let copied = 0;
+    const counting = function* (this: Map<unknown, unknown>): MapIterator<[unknown, unknown]> {
+      for (const entry of Reflect.apply(entries, this, [])) {
+        copied += 1;
+        yield entry;
+      }
+    };
+    const counted = async (n: number): Promise<number> => {
+      const names = Array.from({ length: n }, (_, at) => `f${at}`);
+      const schema = defineEmbeddedSchema({
+        notes: replicatedTable(Object.fromEntries(names.map((name) => [name, e.list(v.number())]))),
+      });
+      const installation = new Installation({ component, schema: new Computed(schema) });
+      const store = new Versions();
+      let read: unknown;
+      await store.write(async (ctx) => {
+        const run: Run = Reflect.construct(Run, [ctx, installation, undefined]);
+        const id = await run.capture.insert(
+          "notes",
+          Object.fromEntries(names.map((name) => [name, [0]])),
+        );
+        await run.capture.patch("notes", id, Object.fromEntries(names.map((name) => [name, [1]])));
+        copied = 0;
+        Reflect.set(Map.prototype, Symbol.iterator, counting);
+        try {
+          read = await run.capture.get("notes", id);
+        } finally {
+          Reflect.set(Map.prototype, Symbol.iterator, iterate);
+        }
+      });
+      if (Reflect.get(Object(read), "f0")?.[0] !== 1)
+        throw new TypeError(`unwritten read ${JSON.stringify(read)}, not its written fields`);
+      return copied;
+    };
+    try {
+      const judged = new Judged(
+        [[await counted(CARRIED), CARRIED]],
+        [[await counted(10 * CARRIED), 10 * CARRIED]],
+      );
+      if (judged.red)
+        found({
+          side: "deployment",
+          kind: "list",
+          axis: "fields",
+          op: "written read",
+          counter: "copied",
+          small: judged.small,
+          big: judged.big,
+          growth: judged.growth,
+          units: judged.units,
+          seed: 0,
+        });
+      return judged;
+    } finally {
+      Reflect.set(Map.prototype, Symbol.iterator, iterate);
+    }
+  }
+
   /** {@link Inserted}: the first reads of a row the run inserted, a revision's alone, beside a get in
    * either order, two gets and a hundred reads at once and beside a delete, read the row once for the `_creationTime` Convex stamped, which each
    * answers. */
@@ -2269,6 +2334,10 @@ export class Growth {
       const owed = await Growth.owed(report);
       print(
         `growth: deployment held fields a row ${CARRIED} -> ${10 * CARRIED} (push owe): sized ${owed.small} -> ${owed.big} B, ${owed.growth.toFixed(2)}x a field`,
+      );
+      const unwritten = await Growth.unwritten(report);
+      print(
+        `growth: deployment held fields a row ${CARRIED} -> ${10 * CARRIED} (written read): copied ${unwritten.small} -> ${unwritten.big}, ${unwritten.growth.toFixed(2)}x a field`,
       );
       const carried = await Growth.carried(report);
       print(

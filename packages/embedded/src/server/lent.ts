@@ -1,10 +1,10 @@
 import type { GenericDocument } from "convex/server";
 
 import { Value } from "../client/value";
-import { EMBEDDED } from "../schema/embedded";
+import { EMBEDDED, Embedded } from "../schema/embedded";
 import type { Kind } from "../sequence/schema";
 import { PLAIN } from "./clones";
-import type { Views } from "./views";
+import { Views } from "./views";
 import type { Owned } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Hosted } from "../../../../docs/spec/fields/log.yaml";
 import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
@@ -25,6 +25,7 @@ export class Lent implements ProxyHandler<GenericDocument> {
   /** {@link Unreturned} */
   readonly #handed = new Set<string>();
   #noted: Noted | undefined;
+  #embedded: Embedded | undefined;
   readonly #target: GenericDocument;
 
   /** {@link Owned} */
@@ -41,7 +42,7 @@ export class Lent implements ProxyHandler<GenericDocument> {
     const { [EMBEDDED]: _held, ...copy }: GenericDocument = lent;
     if (views !== undefined)
       for (const name of viewing.keys())
-        if (!Object.hasOwn(copy, name)) Value.put(copy, name, undefined);
+        if (!Object.hasOwn(copy, name) && this.#viewed(name)) Value.put(copy, name, undefined);
     if (noted !== undefined)
       for (const top of noted.tops) if (Object.hasOwn(copy, top)) this.#noting(copy, top, noted);
     this.#target = copy;
@@ -186,12 +187,17 @@ export class Lent implements ProxyHandler<GenericDocument> {
     this.#own.add(top);
   }
 
+  /** {@link Hosted} */
+  #viewed(field: string): boolean {
+    return Views.viewed(this.stored, (this.#embedded ??= Embedded.decode(this.stored)), field);
+  }
+
   /** {@link Owned}, {@link Hosted} */
   #take(target: GenericDocument, field: string): void {
     if (this.#own.has(field) || !Object.hasOwn(target, field)) return;
     const kind = this.viewing.get(field);
     const held: unknown =
-      kind !== undefined && this.views !== undefined
+      kind !== undefined && this.views !== undefined && this.#viewed(field)
         ? this.views.read(this.table, this.stored, field, kind)
         : target[field];
     Value.put(target, field, typeof held === "object" && held !== null ? Value.clone(held) : held);

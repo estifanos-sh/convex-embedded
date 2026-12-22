@@ -13,26 +13,28 @@ import type { Hosted } from "../../../../docs/spec/fields/log.yaml";
 
 /** {@link Hosted} */
 export class Views {
-  readonly #held = new Map<string, readonly { readonly name: string; readonly kind: Kind }[]>();
+  readonly #held = new Map<string, ReadonlyMap<string, Kind>>();
   readonly #viewed = new Map<string, Value>();
 
   constructor(private readonly installation: Pick<Installation, "kinds">) {}
 
-  held(table: string, row: GenericDocument): Map<string, Kind> {
+  held(table: string): ReadonlyMap<string, Kind> {
     let held = this.#held.get(table);
     if (held === undefined) {
-      held = [...(this.installation.kinds.get(table) ?? [])].flatMap(([name, declared]) => {
-        const kind = HeldKind.decode(declared);
-        return kind === undefined || kind.kind === "text" ? [] : [{ name, kind }];
-      });
+      held = new Map(
+        [...(this.installation.kinds.get(table) ?? [])].flatMap(([name, declared]) => {
+          const kind = HeldKind.decode(declared);
+          return kind === undefined || kind.kind === "text" ? [] : [[name, kind] as const];
+        }),
+      );
       this.#held.set(table, held);
     }
-    const out = new Map<string, Kind>();
-    const embedded = Embedded.decode(row);
-    for (const { name, kind } of held)
-      if (Veiled.decode(row[name]) === undefined && embedded.version(name) === undefined)
-        out.set(name, kind);
-    return out;
+    return held;
+  }
+
+  /** {@link Hosted} */
+  static viewed(this: void, row: GenericDocument, embedded: Embedded, name: string): boolean {
+    return Veiled.decode(row[name]) === undefined && embedded.version(name) === undefined;
   }
 
   read(table: string, row: GenericDocument, name: string, kind: Kind): Value {

@@ -40,7 +40,7 @@ import { type Kind } from "../sequence/schema";
 import { Veiled } from "./veiled";
 import { Turn } from "./turn";
 import { Cached } from "./cached";
-import type { Views } from "./views";
+import { Views } from "./views";
 import { Lent } from "./lent";
 import type {
   Collected,
@@ -741,29 +741,34 @@ export class Capture implements HostedReader {
     table: string,
     value: GenericDocument,
     declared: ReadonlyMap<string, unknown> | undefined,
-  ): Promise<{ rowId: string; row: GenericDocument; viewing: Map<string, Kind> }> {
+  ): Promise<{ rowId: string; row: GenericDocument; viewing: ReadonlyMap<string, Kind> }> {
     const rowId = typeof value._id === "string" ? value._id : "";
     this.lineages.learn(table, rowId);
     const row: GenericDocument = declared === undefined ? value : { ...value };
-    const viewing =
+    const held =
       declared === undefined || this.views === undefined
         ? new Map<string, Kind>()
-        : this.views.held(table, value);
-    if (declared === undefined) return { rowId, row, viewing };
-    for (const [field, held] of Object.entries((await this.source?.overlay(table, value)) ?? {}))
-      assignField(row, field, held ?? DELETE_FIELD);
+        : this.views.held(table);
+    if (declared === undefined) return { rowId, row, viewing: held };
+    for (const [field, overlay] of Object.entries((await this.source?.overlay(table, value)) ?? {}))
+      assignField(row, field, overlay ?? DELETE_FIELD);
+    let unwritten: Map<string, Kind> | undefined;
     for (const [field, written] of this.ledger.written(table, rowId)) {
-      viewing.delete(field);
+      if (held.has(field)) (unwritten ??= new Map(held)).delete(field);
       assignField(row, field, written === null ? DELETE_FIELD : written);
     }
-    return { rowId, row, viewing };
+    return { rowId, row, viewing: unwritten ?? held };
   }
 
   /** {@link Hold}, {@link SupersededLaw} */
   protected entered(
     table: string,
     stored: GenericDocument,
-    { rowId, row, viewing }: { rowId: string; row: GenericDocument; viewing: Map<string, Kind> },
+    {
+      rowId,
+      row,
+      viewing,
+    }: { rowId: string; row: GenericDocument; viewing: ReadonlyMap<string, Kind> },
     queried: boolean,
     met: readonly string[],
   ): GenericDocument {
@@ -788,19 +793,21 @@ export class Capture implements HostedReader {
   ): void {
     const views = this.views;
     if (views === undefined) return;
+    const embedded = Embedded.decode(stored);
     for (const [name, kind] of viewing)
-      Object.defineProperty(handed, name, {
-        get() {
-          const read = Value.clone(views.read(table, stored, name, kind));
-          assignField(handed, name, read);
-          return read;
-        },
-        set(written: unknown) {
-          assignField(handed, name, written);
-        },
-        enumerable: true,
-        configurable: true,
-      });
+      if (Views.viewed(stored, embedded, name))
+        Object.defineProperty(handed, name, {
+          get() {
+            const read = Value.clone(views.read(table, stored, name, kind));
+            assignField(handed, name, read);
+            return read;
+          },
+          set(written: unknown) {
+            assignField(handed, name, written);
+          },
+          enumerable: true,
+          configurable: true,
+        });
   }
 
   /** {@link Versioned} */
