@@ -478,6 +478,11 @@ impl Sealed {
             blocks: this.blocks,
             parts: this.parts,
         };
+        #[cfg(feature = "counters")]
+        crate::counted::RETAINED.fetch_max(
+            (scratch.blocks.held() + scratch.parts.held()) as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         (segment, scratch)
     }
 }

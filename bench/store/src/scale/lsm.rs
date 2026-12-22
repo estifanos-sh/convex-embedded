@@ -34,7 +34,8 @@
 //!   bytes refused, never `Indeterminate`.
 //! - A builder's scratch (docs/spec/storage/lsm.yaml, Built): its write buffer and index pages are
 //!   reserved once a store, so at `n` and `10n` writes each folded into a segment alone, the scratch
-//!   reserved, and the bytes allocated a write, stay within twice.
+//!   reserved, and the bytes allocated a write, stay within twice; after a fold of `n` rows of 1 KiB
+//!   keys into one segment of many partitions, the scratch keeps one index page a list.
 //! - A close (docs/spec/storage/close.md, Steps): its syncs, time and every cut of it, and every
 //!   cut of a clear's fold and merge, each `Scripted` one, its commits in a spool the cuts
 //!   tear as they tear the outbox (docs/spec/storage/outbox.md, Tail).
@@ -228,7 +229,47 @@ pub fn built(n: u32) -> Result<bool, Error> {
         small.1,
         large.1,
     );
-    Ok(reserved & allocated)
+    let kept = retained(n)?;
+    let reusable = kept <= LISTS;
+    println!(
+        "{}",
+        super::gate(
+            "built",
+            "index pages a sealed builder's scratch keeps",
+            "pages",
+            (u64::from(n), u64::from(n)),
+            (kept, kept),
+            &format!("<= {LISTS}: one page a list"),
+            reusable,
+        )
+    );
+    Ok(reserved & allocated & reusable)
+}
+
+/// The page lists a builder's scratch keeps: each `Closed` list's places, its first keys' places
+/// and their bytes, for blocks and for partitions.
+const LISTS: u64 = 6;
+
+/// The index pages a builder's scratch keeps once its segment is sealed: `n` rows of 1 KiB keys
+/// written and folded into one segment of many partitions, whose first keys fill many pages.
+fn retained(n: u32) -> Result<u64, Error> {
+    let engine = Arc::new(Engine::spooled(
+        Arc::new(MemoryIo::new()),
+        "retained",
+        Options::default(),
+    )?);
+    lsm::counted::RETAINED.store(0, Ordering::Relaxed);
+    for start in (0..n).step_by(BATCH as usize) {
+        let mut txn = engine.transaction();
+        for at in start..(start + BATCH).min(n) {
+            let mut wide = key(at);
+            wide.resize(1024, b'x');
+            txn.write(wide, vec![(at % 251) as u8; VALUE]);
+        }
+        txn.commit(false)?;
+    }
+    host(&engine, Wake::Idle)?;
+    Ok(lsm::counted::RETAINED.load(Ordering::Relaxed))
 }
 
 /// The churn gates at `n` and `10n`: segment bytes within twice the live work at both, and bytes
