@@ -14,12 +14,6 @@ export class Retirement {
   /** {@link Retired} */
   async step(writer: string, replica: string): Promise<boolean> {
     const { db } = this.ctx;
-    // docs/spec/mutations/admission.yaml, Slot
-    const row = await db
-      .query("admissions")
-      .withIndex("by_writer", (q) => q.eq("writer", writer))
-      .unique();
-    if (row?.slot !== undefined) await db.patch("admissions", row._id, { slot: undefined });
     for await (const { _id } of db
       .query("superseded")
       .withIndex("by_claimed", (q) => q.eq("claimed", writer))) {

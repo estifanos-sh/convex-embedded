@@ -74,11 +74,4 @@ export const LIMITS = {
   heldFieldBytesWritten: 2048,
   recordCommands: 256,
   settleContexts: 2,
-  sequencerBatch: 32,
-  sequencerRelay: 2000,
-  sequencerRunning: 8,
-  snapshotPages: 256,
-  snapshotBytes: 131072,
-  copyRebase: 4096,
-  copySpan: 16,
 } as const;

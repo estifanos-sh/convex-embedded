@@ -455,22 +455,6 @@ Record:
     fields.
   from: [principles.OnePath]
 
-Sequencer:
-  rule: >-
-    `sequencerBatch`: The sequencer's declared bounds, which no transaction metric decides: Convex's
-    one-second execution limit and an action's life are not in `getTransactionMetrics`.
-    `sequencerBatch`: records one batch mutation places at most, so a batch stays inside the
-    execution limit. `sequencerRelay`: batches one driver action starts before it hands over to a
-    fresh one, so a driver stays inside an action's life. `sequencerRunning`: batches one driver
-    runs at once, Convex's own `SCHEDULED_JOB_EXECUTION_PARALLELISM` (convex-backend
-    `crates/common/src/knobs.rs`), half its function concurrency. `snapshotPages` and
-    `snapshotBytes`: what one snapshot answer page carries, so a device stages a bounded page
-    whatever the field's size. `copyRebase`: span bytes the text copy holds before it writes a new
-    base, however short the text, so a short text is not rewritten whole every few batches.
-    `copySpan`: level L−1 spans one level-L span composes, so a cover reads fewer than `copySpan`
-    spans a level.
-  from: [principles.OnePath]
-
 Text:
   rule: >-
     Each limit is named as `ctx.meta.getTransactionMetrics` reports it (convex-js `TransactionMetrics`)

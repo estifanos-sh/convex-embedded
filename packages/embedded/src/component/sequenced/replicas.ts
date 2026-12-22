@@ -274,13 +274,9 @@ export class Replicas {
         continue;
       }
       if (row.ended !== undefined || row.root !== root || row.identity !== identity) continue;
-      const last = row.readyThrough;
-      const acked = last === undefined ? row.acked : Math.max(row.acked ?? last, last);
       await db.patch("admissions", row._id, {
-        ended: "sealed",
-        ...(acked === undefined ? {} : { acked }),
+        ...Replicas.#ended(row, "sealed"),
         collection: "started",
-        slot: undefined,
       });
       if (row.collection === "idle")
         await scheduler.runAfter(0, RETIRE, { writer, after: row.retiredThrough ?? -1 });
@@ -292,7 +288,18 @@ export class Replicas {
     const row = await Replicas.row(db, writer);
     if (row === null)
       await db.insert("admissions", { writer, clock: 0, ended: "retired", collection: "idle" });
-    else await db.patch("admissions", row._id, { ended: "retired" });
+    else await db.patch("admissions", row._id, Replicas.#ended(row, "retired"));
+  }
+
+  /** {@link Sealed} {@link Retired} */
+  static #ended(
+    this: void,
+    row: Doc<"admissions">,
+    ended: "sealed" | "retired",
+  ): Partial<Doc<"admissions">> {
+    const last = row.readyThrough;
+    const acked = last === undefined ? row.acked : Math.max(row.acked ?? last, last);
+    return { ended, ...(acked === undefined ? {} : { acked }), slot: undefined };
   }
 
   /** docs/spec/sync/pages.yaml, Unreturned; docs/spec/mutations/admission.yaml, Bound */

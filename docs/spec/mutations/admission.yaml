@@ -234,8 +234,8 @@ Retired:
     as its record settles, in the settle's own component call, and the same call deletes at most one receipt page (Resend) and at most one amend (Amended) at or below it, the first past the admission row's `retiredThrough` that acknowledgement covers whole, with the held rows its receipts keep (Reminted), and advances `retiredThrough` past it, so a call's retirement is bounded whatever its acknowledgement jumped, and the pages it leaves go one a call after; a page the acknowledgement covers in part stays whole, and a counter at or below `acked` answers `acked` whatever pages remain. Every settle reads and writes the row,
     so Convex commits a writer's acknowledgements one after another, each past the one before; a
     carried push names no `acked` and drops none, so the receipts it filed wait for its author's
-    own `acked`. A writer sealed (sync/reclaim.yaml, Sealed), which no push of it follows, is acknowledged through its last admitted counter, and its receipt pages and amends go by a collection pass, bounded a step as Collected's are (fields/log.yaml, Collected). A writer has one pass at a time: its admission row holds its collection, `idle` or `collecting`, a settle or a seal starts a pass only from `idle`, each step collects through the `acked` the row holds as the step reads it, and the step that finds nothing left sets it `idle` again, so settles that commit together start no second chain. `replicas:retire` is one fact: a retired row of the
-    replica's writer and of the key its directory row named, which replaces that row, and its writer's admission row ending `retired` as a seal ends it `sealed`, a writer with none given one that names no root and admitted no record, so neither the
+    own `acked`. A writer sealed (sync/reclaim.yaml, Sealed), which no push of it follows, is acknowledged through its last admitted counter, and its receipt pages and amends go by a collection pass, bounded a step as Collected's are (fields/log.yaml, Collected). A writer has one pass at a time: its admission row holds its collection, `idle` or `collecting`, a settle or a seal starts a pass only from `idle`, each step collects through the `acked` the row holds as the step reads it, a step its meter stops resuming past the counter it began past, so no part of a parted receipt is left behind, and the step that finds nothing left sets it `idle` again, so settles that commit together start no second chain. `replicas:retire` is one fact: a retired row of the
+    replica's writer and of the key its directory row named, which replaces that row, and its writer's admission row ending `retired` as a seal ends it `sealed`, acknowledged through its last admitted counter in the same patch, so no receipt page a release step has yet to delete answers a resend, a writer with none given one that names no root and admitted no record, so neither the
     replica nor that key lists again, under any replica, and no member wants its device again
     (sync/peers.yaml, Members); no reset clears it, as none clears the directory, and its own pushes
     stay its own. What its writer leaves goes after that fact in metered steps (sync/retention.yaml,
@@ -246,17 +246,19 @@ Retired:
 Slot:
   rule: >-
     A writer's admission row, which names its next counter and which every call of it reads and
-    patches, holds the receipts of its two newest settled records that its `acked` has not covered,
-    two being what sync/push.yaml, Durable, leaves unacknowledged while fences keep up: a call names
-    an answer only once a fence begun after it ended, so a record's answer is first named by the
-    call after next. A call settling a record moves out the receipts that drop below the two:
-    dropped where `acked` covers them, and otherwise into the writer's pages, whoever pushed them
-    (a carried push names no `acked`, Carried); a receipt the row cannot hold beside its fields goes
-    to a page with every older one. So a device's own push writes its receipt with the admission
-    row and pages none while fences keep up, a burst that outruns them pages one receipt a record,
-    and no push rewrites more than two receipts (sync/push.yaml, Batch). A change to Durable's lag
-    changes the two. A seal (sync/reclaim.yaml, Sealed) and a retirement's step (Retired) empty the
-    slot in the transaction that ends the writer, so no receipt of an ended writer answers a resend.
+    patches, holds the newest two receipts of its settled records that its `acked` has not covered,
+    or as many of them as the row holds beside its fields, newest last, so a call rewrites at most
+    two receipts on the row whatever the writer's backlog. A call settling a record drops the
+    receipts `acked` covers and moves into the writer's pages, oldest first, every other one, whoever
+    pushed them (a carried push names no `acked`, Carried); a change of a held receipt's verdicts is
+    fitted the same way, and a receipt paged in parts reserves its first part's count of parts
+    (Resend). Durable names an answer only once a fence begun after its settlement returned
+    (storage/durability.md, Asked), however many calls go while a fence is out, so the receipts a
+    writer has paged are those of answers no returned fence has yet named, each answerable to a
+    resend until one does (sync/push.yaml, Batch). A seal (sync/reclaim.yaml, Sealed) and a
+    retirement (Retired) empty the slot and acknowledge every answer the writer settled in the patch
+    that names it ended, so the row never holds both and no receipt of an ended writer, in its slot
+    or its pages, answers a resend.
   from: [Resend, Retired, sync/push.Durable, sync/push.Batch, principles.Cost, principles.OnePath]
 
 Amended:

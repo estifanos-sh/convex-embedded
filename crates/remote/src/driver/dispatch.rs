@@ -1633,7 +1633,7 @@ impl PushLane {
             .step(Partition, |store| Ok(store.wal().fences()?))?;
         self.answers.fence(fences);
         self.acked = self.answers.fenced;
-        if self.answers.unnamed(self.acked) >= Limits::SEQUENCER_BATCH as u64 {
+        if self.answers.unnamed(self.acked) > 0 {
             session
                 .store
                 .step(Partition, |store| Ok(store.wal().fence_ask()?))?;

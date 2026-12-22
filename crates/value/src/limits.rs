@@ -78,13 +78,6 @@ impl Limits {
     pub const HELD_FIELD_BYTES_WRITTEN: usize = 2_048;
     pub const RECORD_COMMANDS: usize = 256;
     pub const SETTLE_CONTEXTS: usize = 2;
-    pub const SEQUENCER_BATCH: usize = 32;
-    pub const SEQUENCER_RELAY: usize = 2_000;
-    pub const SEQUENCER_RUNNING: usize = 8;
-    pub const SNAPSHOT_PAGES: usize = 256;
-    pub const SNAPSHOT_BYTES: usize = 131_072;
-    pub const COPY_REBASE: usize = 4_096;
-    pub const COPY_SPAN: usize = 16;
 }
 
 /// Convex's clocks, declared once (`packages/embedded/src/contract/limits.ts`).

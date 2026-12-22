@@ -78,11 +78,4 @@ internal object Limits {
   const val heldFieldBytesWritten: Long = 2048L
   const val recordCommands: Long = 256L
   const val settleContexts: Long = 2L
-  const val sequencerBatch: Long = 32L
-  const val sequencerRelay: Long = 2000L
-  const val sequencerRunning: Long = 8L
-  const val snapshotPages: Long = 256L
-  const val snapshotBytes: Long = 131072L
-  const val copyRebase: Long = 4096L
-  const val copySpan: Long = 16L
 }

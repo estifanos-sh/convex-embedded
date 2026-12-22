@@ -98,14 +98,6 @@ export const LIMITS_DECLARATION = {
   recordCommands: 256,
   // docs/spec/runtime/limits/transactions.yaml, Started
   settleContexts: 2,
-  // docs/spec/runtime/limits/transactions.yaml, Sequencer
-  sequencerBatch: 32,
-  sequencerRelay: 2000,
-  sequencerRunning: 8,
-  snapshotPages: 256,
-  snapshotBytes: 131_072,
-  copyRebase: 4096,
-  copySpan: 16,
 } as const;
 
 /** {@link Clocked} */

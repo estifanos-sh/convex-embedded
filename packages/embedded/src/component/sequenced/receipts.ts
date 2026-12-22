@@ -1,5 +1,6 @@
 import { ConvexError, convexToJson, jsonToConvex, type Value } from "convex/values";
 
+import { hostedError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
 import { Meter } from "../meter";
@@ -275,19 +276,22 @@ export class Receipts {
     row: Fields<"admissions"> | null,
     acked: number,
   ): Promise<{ slot: Receipt[] | undefined } | undefined> {
-    if (this.#filed.length === 0)
-      return this.#moved
-        ? { slot: this.#slot.length === 0 ? undefined : [...this.#slot] }
-        : undefined;
+    if (this.#filed.length === 0 && !this.#moved) return undefined;
     const held = [...this.#slot, ...this.#filed].filter(({ counter }) => counter > acked);
-    let at = Math.max(0, held.length - SLOT);
-    while (
-      at < held.length &&
-      (row === null ||
-        DocumentSize.measure({ ...row, slot: held.slice(at) }, LIMITS.longestId) >
-          LIMITS.documentBytes)
-    )
+    let at = row === null ? held.length : Math.max(0, held.length - SLOT);
+    let bytes =
+      row === null ? 0 : DocumentSize.measure({ ...row, slot: held.slice(at) }, LIMITS.longestId);
+    while (at < held.length && bytes > LIMITS.documentBytes) {
+      bytes -= DocumentSize.value(held[at]);
       at += 1;
+    }
+    if (
+      row !== null &&
+      at < held.length &&
+      DocumentSize.measure({ ...row, slot: held.slice(at) }, LIMITS.longestId) >
+        LIMITS.documentBytes
+    )
+      throw hostedError("EMBEDDED_INVARIANT", "an admission row's slot outgrew its measure");
     for (const receipt of held.slice(0, at)) await this.#page(receipt);
     await this.#flush();
     this.#filed = [];
@@ -379,7 +383,14 @@ export class Receipts {
             }),
       };
       const room =
-        LIMITS.documentBytes - DocumentSize.measure(Receipts.alone(writer, part), LIMITS.longestId);
+        LIMITS.documentBytes -
+        DocumentSize.measure(
+          {
+            ...Receipts.alone(writer, part),
+            ...(first ? { parts: Number.MAX_SAFE_INTEGER } : {}),
+          },
+          LIMITS.longestId,
+        );
       let left = room;
       const text = (from: string): [string, string] => {
         const taken = from.slice(0, Math.max(0, left));
@@ -618,9 +629,8 @@ export class Receipts {
     for await (const doc of ctx.db
       .query("receipts")
       .withIndex(INDEX, (q) => q.eq("writer", writer).gt("through", after).lte("through", acked))) {
-      const { _id, through } = Receipts.#batched(doc);
-      await ctx.db.delete("receipts", _id);
-      if ((await meter.shortfall(line)) !== undefined) return through;
+      await ctx.db.delete("receipts", Receipts.#batched(doc)._id);
+      if ((await meter.shortfall(line)) !== undefined) return after;
     }
     return undefined;
   }
