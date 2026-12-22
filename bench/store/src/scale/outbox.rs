@@ -105,12 +105,12 @@ use super::store::{
     Carry, Ended, Unpaid, carry_failing, cleared as probe_cleared, cut as probe_cut,
     cut_held as probe_cut_held, cut_sent as probe_cut_sent, doubled as probe_doubled,
     doubled_full as probe_doubled_full, elsewhere as probe_elsewhere, emptied as probe_emptied,
-    expired as probe_expired, faulted as probe_faulted, filed as probe_filed,
-    foreign as probe_foreign, parked as probe_parked, relocated as probe_relocated,
-    retyping as probe_retyping, revived as probe_revived, rotted as probe_rotted,
-    scheduled as probe_scheduled, stranded as probe_stranded, uncarried as probe_uncarried,
-    unheaded as probe_unheaded, unkept as probe_unkept, unpaid as probe_unpaid,
-    unwritten as probe_unwritten, wiped as probe_wiped,
+    expired as probe_expired, expired_rot as probe_expired_rot, faulted as probe_faulted,
+    filed as probe_filed, foreign as probe_foreign, parked as probe_parked,
+    relocated as probe_relocated, retyping as probe_retyping, revived as probe_revived,
+    rotted as probe_rotted, scheduled as probe_scheduled, stranded as probe_stranded,
+    uncarried as probe_uncarried, unheaded as probe_unheaded, unkept as probe_unkept,
+    unpaid as probe_unpaid, unwritten as probe_unwritten, wiped as probe_wiped,
 };
 
 /// docs/spec/sync/pages.yaml, Rejected
@@ -1578,6 +1578,14 @@ fn scheduled(n: usize) -> Result<bool, String> {
             probe_expired(&dir, 10 * n, applied).map_err(fail)?,
         );
     }
+    pass &= super::none(
+        "F69",
+        "outbox jobs expired, then rot took their calls from a whole store: ordinals not replayed",
+        "calls",
+        n as u64,
+        probe_expired_rot(&dir, n).map_err(fail)?,
+        probe_expired_rot(&dir, 10 * n).map_err(fail)?,
+    );
     Ok(pass)
 }
 

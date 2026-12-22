@@ -200,6 +200,110 @@ pub fn expired(dir: &Path, n: usize, applied: Option<bool>) -> Result<u64, Stora
     Ok(failed + back)
 }
 
+/// docs/spec/storage/outbox.md, Version, Frame: the current file of calls of the store at `path`,
+/// and the offsets of the frames it holds.
+fn framed(path: &str) -> Result<(String, Vec<usize>), StorageError> {
+    let mut current: Option<(u64, String)> = None;
+    for name in [format!("{path}-outbox-0"), format!("{path}-outbox-1")] {
+        let Ok(bytes) = std::fs::read(&name) else {
+            continue;
+        };
+        if bytes.len() < 20 || &bytes[..8] != b"CEOUTBOX" {
+            continue;
+        }
+        let epoch = u64::from_be_bytes(bytes[12..20].try_into().unwrap_or_default());
+        if current.as_ref().is_none_or(|(held, _)| epoch > *held) {
+            current = Some((epoch, name));
+        }
+    }
+    let (_, name) = current
+        .ok_or_else(|| StorageError::Invariant("the probe's store has no outbox".to_owned()))?;
+    let bytes = std::fs::read(&name).map_err(|error| io(&error))?;
+    let (mut at, mut frames) = (16_472, Vec::new());
+    while let Some(head) = bytes.get(at..at + 4) {
+        let length = u32::from_be_bytes(head.try_into().unwrap_or_default()) as usize;
+        let next = at + 4 + lsm::NONCE + length + lsm::TAG;
+        if length == 0 || next > bytes.len() {
+            break;
+        }
+        frames.push(at);
+        at = next;
+    }
+    Ok((name, frames))
+}
+
+/// docs/spec/storage/outbox.md, Rot; docs/spec/mutations/scheduler.yaml, Retention, Ended: `n`
+/// queued mutations each scheduling one job its device then cancels; a week passes and the jobs
+/// expire; rot takes every frame laid since, the calls with them, of a store whole on its own;
+/// the store emptied. The calls whose replay does not carry their job's ordinal.
+pub fn expired_rot(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let (path, store, _) = unanswered(dir, &format!("scale-expired-rot-{n}"), 0)?;
+    store.close()?;
+    drop(store);
+    let (file, before) = framed(&path)?;
+    let store = reopen(&path, false)?;
+    store.migration().prepare(&notes())?;
+    store.outbox().carried()?;
+    let job = |at: usize| crate::fixture::minted("_scheduled_functions", at);
+    for at in 0..n {
+        let effects = RunEffects {
+            schedules: vec![ScheduledJob::pending(
+                job(at),
+                (ScheduledFunctionKind::Mutation, "notes:put"),
+                Value::Object(Object::new()),
+                (0, 1),
+            )],
+            ..RunEffects::default()
+        };
+        put_effects(&store, &format!("expiring{at}"), at, effects)?;
+    }
+    let now = crate::fixture::inputs::Inputs::open(&path)?.now.now_ms();
+    for at in 0..n {
+        store.schedule().cancel(&job(at), now, false)?;
+    }
+    store
+        .schedule()
+        .expire(now + 1 + storage::SCHEDULED_JOB_RETENTION_MS)?;
+    store.wal().fence_write()?;
+    let due = store.maintenance().due();
+    if due > 0 {
+        store.maintenance().step(due)?;
+    }
+    store.close()?;
+    drop(store);
+    let (after, frames) = framed(&path)?;
+    if after != file {
+        return Err(StorageError::Invariant(
+            "the probe's reopen moved the current file of calls".to_owned(),
+        ));
+    }
+    let mut bytes = std::fs::read(&file).map_err(|error| io(&error))?;
+    let from = before.last().copied().unwrap_or(0);
+    for &at in frames.iter().filter(|&&at| at > from).rev().skip(1) {
+        bytes[at + 4 + lsm::NONCE] ^= 0x40;
+    }
+    std::fs::write(&file, bytes).map_err(|error| io(&error))?;
+    let store = reopen(&path, false)?;
+    store.migration().prepare(&notes())?;
+    let carried = store.outbox().carry(&[]).is_ok();
+    store.close()?;
+    drop(store);
+    if !carried {
+        return Ok(n as u64);
+    }
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&notes())?;
+    let kept = store
+        .outbox()
+        .carry(&[])?
+        .replays
+        .iter()
+        .filter(|call| call.id.starts_with("expiring") && call.allocated.schedules.len() == 1)
+        .count();
+    store.close()?;
+    Ok((n - kept.min(n)) as u64)
+}
+
 /// docs/spec/sync/pages.yaml, Rejected: `n` rows each inserted, then deleted, by two queued
 /// mutations; the insert settles applied with no answer naming its row, and the delete is refused.
 /// The rows whose refusal settles showing the plain field the insert wrote, the deployment's
