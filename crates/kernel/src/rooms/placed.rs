@@ -253,11 +253,6 @@ impl Rooms {
             return Ok(Moved::default());
         }
         self.event(store, (!every).then_some(&scopes), |event, streams, _| {
-            #[cfg(feature = "counters")]
-            LANDED.fetch_add(
-                u64::try_from(streams.len()).unwrap_or(u64::MAX),
-                std::sync::atomic::Ordering::Relaxed,
-            );
             let mut moved = Moved::default();
             for (table, row, id, released, claiming) in &lands {
                 let rows = BTreeSet::from([
@@ -279,6 +274,8 @@ impl Rooms {
                     let Some((_, stream)) = streams.get_mut(at) else {
                         continue;
                     };
+                    #[cfg(feature = "counters")]
+                    LANDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     if *released {
                         for (table, row) in &rows {
                             moved.join(stream.released_in(event, table, row)?);
