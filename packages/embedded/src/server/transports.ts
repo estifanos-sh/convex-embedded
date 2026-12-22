@@ -13,17 +13,16 @@ import { EmbeddedDefinitionError, hostedError, inadmissible } from "../lib/error
 import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
-import { steppedValidator, stepValidator } from "./batch";
-import { Crossed } from "./crossed";
+import { stepCrossing, steppedCrossing } from "./batch";
 import { Evaluation } from "./evaluation";
 import { Meter } from "../component/meter";
 import { validateJson } from "../client/validate";
 import { Value } from "../client/value";
 import { Mutation } from "./mutation";
 import { Chunks, chunkValidator, type Chunk } from "./chunks";
-import { Readings, tapeValidator } from "./readings";
+import { Readings, tapeCrossing } from "./readings";
 import { Watched } from "./watched";
-import { Nest, nestedAnswerValidator, nestedQueryValidator } from "./nest";
+import { Nest, nestedAnswerCrossing, nestedQueryCrossing } from "./nest";
 import { Page, readRequestValidator } from "./page";
 import { Queries } from "./queries";
 import { componentIdentity, QueryRun } from "./query";
@@ -156,10 +155,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
         return { [Transport.FIELD]: v.any() };
       },
       handler: async (ctx: Ctx, { [Transport.FIELD]: step }: Record<string, unknown>) =>
-        Crossed.encode(
-          steppedValidator(),
-          await new Runs(ctx, replaying).run(Crossed.decode(stepValidator(), step)),
-        ),
+        steppedCrossing.encode(await new Runs(ctx, replaying).run(stepCrossing.decode(step))),
     });
   }
 
@@ -198,10 +194,8 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
         }: { [Transport.FIELD]: unknown; [Transport.ARGS]: Record<string, unknown> },
       ): Promise<unknown> => {
         const start = await ctx.meta.getTransactionMetrics();
-        const { token, watched, transport, budget, drawn, framed } = Crossed.decode(
-          nestedQueryValidator(),
-          crossed,
-        );
+        const { token, watched, transport, budget, drawn, framed } =
+          nestedQueryCrossing.decode(crossed);
         const { chunk, seen, tape, spare, stale } = framed ?? {};
         const evaluation = Evaluation.decode(drawn);
         const readings = new Readings(seen, tape);
@@ -252,7 +246,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
           const rows = transport === undefined ? [] : ran.capture.read(value);
           const read = Watched.listed(ran.capture.fields);
           const minted = transport === undefined ? [] : ran.capture.minted;
-          const answer = Crossed.encode(nestedAnswerValidator(), {
+          const answer = nestedAnswerCrossing.encode({
             value: Value.convex(json),
             ...(read.length === 0 ? {} : { read }),
             ...(rows.length === 0 ? {} : { rows }),
@@ -261,11 +255,11 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
             ...(ran.capture.bounds.observed ? { caller: true as const } : {}),
           });
           const reserve =
-            DocumentSize.value({ tape: Crossed.encode(tapeValidator(), readings.tape), past: 0 }) -
+            DocumentSize.value({ tape: tapeCrossing.encode(readings.tape), past: 0 }) -
             DocumentSize.value({});
           part = Chunks.encode(answer, chunk ?? 0, reserve);
           const crossing =
-            DocumentSize.value({ tape: Crossed.encode(tapeValidator(), readings.tape) }) -
+            DocumentSize.value({ tape: tapeCrossing.encode(readings.tape) }) -
             DocumentSize.value({});
           if (
             spare !== undefined &&
@@ -294,7 +288,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
         if ((chunk ?? 0) === 0)
           return {
             ...part,
-            ...(recorded === undefined ? {} : { tape: Crossed.encode(tapeValidator(), recorded) }),
+            ...(recorded === undefined ? {} : { tape: tapeCrossing.encode(recorded) }),
             ...(past === undefined ? {} : { past }),
           };
         throw Nest.part(token, part);

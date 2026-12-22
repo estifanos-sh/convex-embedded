@@ -119,6 +119,8 @@ struct Session {
     keyless: [u64; 4],
     /// The stacks the deployment captured for its reads in the drain, which no check here names.
     sited: u64,
+    /// The validators the deployment's functions built in the drain.
+    built: u64,
     pushes: usize,
     /// The device's work in the drain by phase of the store: entries, allocations, bytes.
     phases: Vec<(&'static str, [u64; 3])>,
@@ -233,9 +235,10 @@ fn session(
     });
     peer.driven.heard = Some(Vec::new());
     let before = world.socket.pushes()?.len();
-    let (examined, sited) = (
+    let (examined, sited, built) = (
         world.socket.counted("examined")?,
         world.socket.counted("sited")?,
+        world.socket.counted("built")?,
     );
     phases::clear();
     let started = Instant::now();
@@ -263,6 +266,7 @@ fn session(
     });
     let examined = world.socket.counted("examined")? - examined;
     let sited = world.socket.counted("sited")? - sited;
+    let built = world.socket.counted("built")? - built;
     let pushed = world.socket.pushes()?.split_off(before);
     let answered: u64 = pushed
         .iter()
@@ -314,6 +318,7 @@ fn session(
         replaced,
         keyless,
         sited,
+        built,
         pushes: pushed.len(),
         phases,
         drained: drained_in,
@@ -340,6 +345,7 @@ fn report(kind: &str, session: &Session) {
         drained,
         plain,
         sited,
+        built,
     } = session;
     let writes = *writes;
     println!(
@@ -384,7 +390,7 @@ fn report(kind: &str, session: &Session) {
         keyless[3],
     );
     println!(
-        "  reconnect: {:.1} allocations, {:.0} bytes, {:.2} store operations, {:.1} deployment documents examined a write; {sited} read stacks captured; {idled} idle folds; {pushes} pushes; drained in {} ms, plain Convex {}",
+        "  reconnect: {:.1} allocations, {:.0} bytes, {:.2} store operations, {:.1} deployment documents examined a write; {built} validators built; {sited} read stacks captured; {idled} idle folds; {pushes} pushes; drained in {} ms, plain Convex {}",
         per(work[0], writes),
         per(work[1], writes),
         per(work[2], writes),
@@ -426,65 +432,53 @@ fn paired(kind: &str, small: &Session, large: &Session, red: &mut Vec<String>) {
             ));
         }
     }
-    let pass = small.sited == 0 && large.sited == 0;
-    println!(
-        "gate {}",
-        serde_json::json!({
-            "gate": format!("outboxed {kind}: read stacks the deployment captured in a drain no check names"),
-            "n": small.writes, "m": large.writes, "at": small.sited, "atM": large.sited,
-            "bound": "= 0", "pass": pass,
-        })
-    );
-    if !pass {
-        red.push(format!(
-            "{kind}: a drain captured {} read stacks at {} writes, {} at {}",
-            large.sited, large.writes, small.sited, small.writes
-        ));
-    }
-    let pass = small.idled <= 1 && large.idled <= 1;
-    println!(
-        "gate {}",
-        serde_json::json!({
-            "gate": format!("outboxed {kind}: folds of the live log an idle wake calls a drain"),
-            "n": small.writes, "m": large.writes, "at": small.idled, "atM": large.idled,
-            "bound": "<= 1", "pass": pass,
-        })
-    );
-    if !pass {
-        red.push(format!(
-            "{kind}: a drain's idle wakes folded the live log {} times at {} writes, {} at {}",
-            large.idled, large.writes, small.idled, small.writes
-        ));
-    }
-    let pass = small.keyless[2] == 0 && large.keyless[2] == 0;
-    println!(
-        "gate {}",
-        serde_json::json!({
-            "gate": format!("outboxed {kind}: dispatches a keys wait runs again with no event that could key it"),
-            "n": small.writes, "m": large.writes, "at": small.keyless[2], "atM": large.keyless[2],
-            "bound": "= 0", "pass": pass,
-        })
-    );
-    if !pass {
-        red.push(format!(
-            "{kind}: a drain's keys waits ran dispatch again {} times at {} writes",
-            large.keyless[2], large.writes
-        ));
-    }
-    let pass = small.replaced == 0 && large.replaced == 0;
-    println!(
-        "gate {}",
-        serde_json::json!({
-            "gate": format!("outboxed {kind}: field places and grants a held turn reads again in a drain"),
-            "n": small.writes, "m": large.writes, "at": small.replaced, "atM": large.replaced,
-            "bound": "= 0", "pass": pass,
-        })
-    );
-    if !pass {
-        red.push(format!(
-            "{kind}: a drain's held turns read a field's place or grant again {} times at {} writes",
-            large.replaced, large.writes
-        ));
+    let counts = [
+        (
+            "read stacks the deployment captured in a drain no check names",
+            [small.sited, large.sited],
+            "= 0",
+            small.sited == 0 && large.sited == 0,
+        ),
+        (
+            "validators the deployment built a drain, each crossing's once",
+            [small.built, large.built],
+            "atM <= at",
+            large.built <= small.built,
+        ),
+        (
+            "folds of the live log an idle wake calls a drain",
+            [small.idled, large.idled],
+            "<= 1",
+            small.idled <= 1 && large.idled <= 1,
+        ),
+        (
+            "dispatches a keys wait runs again with no event that could key it",
+            [small.keyless[2], large.keyless[2]],
+            "= 0",
+            small.keyless[2] == 0 && large.keyless[2] == 0,
+        ),
+        (
+            "field places and grants a held turn reads again in a drain",
+            [small.replaced, large.replaced],
+            "= 0",
+            small.replaced == 0 && large.replaced == 0,
+        ),
+    ];
+    for (gate, [at, at_m], bound, pass) in counts {
+        println!(
+            "gate {}",
+            serde_json::json!({
+                "gate": format!("outboxed {kind}: {gate}"),
+                "n": small.writes, "m": large.writes, "at": at, "atM": at_m,
+                "bound": bound, "pass": pass,
+            })
+        );
+        if !pass {
+            red.push(format!(
+                "{kind}: {gate}: {at_m} at {} writes, {at} at {}",
+                large.writes, small.writes
+            ));
+        }
     }
 }
 

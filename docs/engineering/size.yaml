@@ -147,8 +147,10 @@ Analysis:
     `exportReturns`), never while the function runs, so a context's load builds none of them and
     places no table: a registration declares `args` and `returns` as getters, a module's validator
     is a function that builds it, and what a registration derives from its validators (`Declared`)
-    is built at its first read. A module the bundler generates (`_embedded/<module>`, `_settle`)
-    reads what its schema places where, and the device store's tables, from `_embedded/schema.ts`:
+    and the validator a nested call's value crosses along (`Crossed`) are built at their first read
+    and kept by the context Convex reuses (docs/engineering/shape.yaml, State), not at each call. A module the
+    bundler generates (`_embedded/<module>`, `_settle`) reads what its schema places where, and the
+    device store's tables, from `_embedded/schema.ts`:
     the schema's analysis as the JSON text the bundler writes, the placements and each store table
     apart, each parsed at its first read, the tables the placements place decoded apart from their
     indexes, and imports `schema.ts` for its type alone. A nested context would otherwise build

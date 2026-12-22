@@ -2,16 +2,26 @@ import type { GenericValidator, Infer } from "convex/values";
 
 import { record } from "../lib/record";
 import { Paged } from "./paged";
+import type { Analysis } from "../../../../docs/engineering/size.yaml";
 import type { Transport } from "../../../../docs/spec/mutations/replay.yaml";
 
-/** {@link Transport} */
-export class Crossed {
-  static encode(this: void, validator: GenericValidator, value: unknown): unknown {
-    return Crossed.#walk(validator, value, true);
+/** {@link Transport}, {@link Analysis} */
+export class Crossed<V extends GenericValidator> {
+  #validator: V | undefined;
+
+  constructor(private readonly validated: () => V) {}
+
+  encode(value: unknown): unknown {
+    return Crossed.#walk(this.#built, value, true);
   }
 
-  static decode<V extends GenericValidator>(this: void, validator: V, value: unknown): Infer<V> {
-    return Crossed.#walk(validator, value, false) as Infer<V>;
+  decode(value: unknown): Infer<V> {
+    return Crossed.#walk(this.#built, value, false) as Infer<V>;
+  }
+
+  get #built(): V {
+    this.#validator ??= this.validated();
+    return this.#validator;
   }
 
   static #walk(this: void, validator: GenericValidator, value: unknown, encode: boolean): unknown {

@@ -24,7 +24,14 @@ import { Crossed } from "./crossed";
 import { Watched, cellValidator } from "./watched";
 import { Cells } from "../lib/cells";
 import { chunkValidator } from "./chunks";
-import { sampleValidator, tapeValidator, type Sample, type Readings, type Tape } from "./readings";
+import {
+  sampleValidator,
+  tapeCrossing,
+  tapeValidator,
+  type Sample,
+  type Readings,
+  type Tape,
+} from "./readings";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { Transport } from "./transport";
@@ -49,6 +56,7 @@ export const nestedQueryValidator = () =>
     budget: v.optional(budgetValidator()),
     framed: v.optional(framedValidator()),
   });
+export const nestedQueryCrossing = new Crossed(nestedQueryValidator);
 
 /** {@link Nested}, {@link Uncharged} */
 export const framedValidator = () =>
@@ -67,6 +75,9 @@ export const openedValidator = () =>
     tape: v.optional(tapeValidator()),
     past: v.optional(v.number()),
   });
+const openedCrossing = new Crossed(openedValidator);
+const chunkCrossing = new Crossed(chunkValidator);
+const cellsCrossing = new Crossed(() => v.array(cellValidator()));
 
 /** {@link Nested} */
 export const nestedAnswerValidator = () =>
@@ -79,6 +90,7 @@ export const nestedAnswerValidator = () =>
     /** docs/spec/sync/pages.yaml, Caller */
     caller: v.optional(v.literal(true)),
   });
+export const nestedAnswerCrossing = new Crossed(nestedAnswerValidator);
 
 /** {@link NestedLimits} */
 export const budgetValidator = () => v.record(v.string(), v.number());
@@ -158,7 +170,7 @@ export class Nest {
     let taken: Tape | undefined = given;
     const carry = (chunk: number, tape: Tape | undefined, spare: number) => ({
       [Transport.ARGS]: args,
-      [Transport.FIELD]: Crossed.encode(nestedQueryValidator(), {
+      [Transport.FIELD]: nestedQueryCrossing.encode({
         token,
         ...(drawn === undefined ? {} : { drawn }),
         ...(seen === undefined
@@ -201,7 +213,7 @@ export class Nest {
         if (chunk === 0) {
           const own = data?.[Nest.TOKEN] === token;
           take(
-            own ? Crossed.decode(tapeValidator(), data.tape ?? []) : [],
+            own ? tapeCrossing.decode(data.tape ?? []) : [],
             own && typeof data.past === "number" ? data.past : undefined,
           );
         }
@@ -209,18 +221,17 @@ export class Nest {
       }
     };
     if (!framed) return await asked(0);
-    const first = Crossed.decode(openedValidator(), await asked(0));
+    const first = openedCrossing.decode(await asked(0));
     taken ??= first.tape ?? [];
     take(first.tape ?? [], first.past);
     let text = first.text;
     for (let at = 1; at < first.chunks; at += 1) {
-      const next = Crossed.decode(chunkValidator(), await asked(at));
+      const next = chunkCrossing.decode(await asked(at));
       if (next.digest !== first.digest || next.chunks !== first.chunks)
         throw hostedError("EMBEDDED_INVARIANT", `${name}'s chunk ${at} named another answer.`);
       text += next.text;
     }
-    const { value, read, rows, paging, minted, caller } = Crossed.decode(
-      nestedAnswerValidator(),
+    const { value, read, rows, paging, minted, caller } = nestedAnswerCrossing.decode(
       Value.convex(Value.parse(text)),
     );
     this.capture.bounds.absorb(caller === true);
@@ -333,13 +344,8 @@ export class Nest {
     const past = capture?.readings?.past;
     const carried = {
       [Nest.TOKEN]: token,
-      read: Crossed.encode(
-        v.array(cellValidator()),
-        Watched.listed(capture?.fields ?? new Cells()),
-      ),
-      ...(tape === undefined || tape.length === 0
-        ? {}
-        : { tape: Crossed.encode(tapeValidator(), tape) }),
+      read: cellsCrossing.encode(Watched.listed(capture?.fields ?? new Cells())),
+      ...(tape === undefined || tape.length === 0 ? {} : { tape: tapeCrossing.encode(tape) }),
       ...(past === undefined ? {} : { past }),
       ...(capture?.bounds.observed === true ? { caller: true } : {}),
     };
@@ -376,7 +382,7 @@ export class Nest {
     const data = record(error.data);
     if (data?.[Nest.TOKEN] !== token) return error;
     capture.bounds.absorb(data.caller === true);
-    capture.watched(Crossed.decode(v.array(cellValidator()), data.read ?? []));
+    capture.watched(cellsCrossing.decode(data.read ?? []));
     if (data.built !== undefined) return vouched(new ConvexError(Value.check(data.built)));
     if (data.data === undefined) return new ApplicationError(error.message);
     const rethrown = new ConvexError(Value.check(data.data));

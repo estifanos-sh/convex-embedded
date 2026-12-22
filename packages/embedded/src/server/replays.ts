@@ -36,16 +36,16 @@ import {
   type Forwarded,
   type Join,
   type Joined,
-  mutationTransportValidator,
+  mutationTransportCrossing,
+  type mutationTransportValidator,
   type Pushed,
   type PushedField,
   type HeldValue,
   type HostedRow,
   type Step,
   type Stepped,
-  transportedValidator,
+  transportedCrossing,
 } from "./batch";
-import { Crossed } from "./crossed";
 import type { HeldLeft } from "../component/chunked/heads";
 import { type Expected, Matched } from "./matched";
 import { Lineage } from "../component/sequenced/lineage";
@@ -150,9 +150,8 @@ export class Replays {
           [Transport.ARGS]: authored,
         }: { [Transport.FIELD]: unknown; [Transport.ARGS]: Record<string, unknown> },
       ): Promise<unknown> =>
-        Crossed.encode(
-          transportedValidator(),
-          await this.#handle(ctx, Crossed.decode(mutationTransportValidator(), crossed), authored),
+        transportedCrossing.encode(
+          await this.#handle(ctx, mutationTransportCrossing.decode(crossed), authored),
         ),
     });
   }

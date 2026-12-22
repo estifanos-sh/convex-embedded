@@ -48,7 +48,7 @@
  * `table.index[fields]` (`{"frames": [], "pushes": [{calls, components, reads, read, bytes,
  * written, tabled, sent, answered, segments, replica, push, settle}]}`, {@link Socket.pushes});
  * `{"counted": true}` what the store's transactions counted (`{"frames": [], "counted": {ranges,
- * gets, read, examined}}`, {@link Socket.counted}); `{"settles": true}` each scheduled job run, its calls and
+ * gets, read, examined, sited, built}}`, {@link Socket.counted}); `{"settles": true}` each scheduled job run, its calls and
  * documents (`{"frames": [], "settles": [{name, calls, components, reads, read, written,
  * tabled}]}`); `{"chains": true}` each writer a retire step ran for while another of its writer
  * waited (`{"frames": [], "chains": [writer]}`); `{"refused": true}` each forward the deployment
@@ -194,6 +194,7 @@ import notesSchema from "../../../../demos/notes/convex/schema";
 import { pull as notesPull, push as notesPush } from "../../../../demos/notes/convex/embedded";
 import * as counterPublic from "../../../../node_modules/@convex-dev/sharded-counter/dist/component/public.js";
 import counterSchema from "../../../../node_modules/@convex-dev/sharded-counter/dist/component/schema.js";
+import { Built } from "./built";
 import { Registry } from "./registry";
 import { type Read, type Tabled, type Tables, Versions } from "./store";
 
@@ -375,6 +376,7 @@ type Ran = Omit<Counted, "sent" | "answered" | "refusals" | "segments" | "steppe
 
 class Socket {
   readonly #store: Versions;
+  readonly #built = new Built();
   readonly #registry: Registry;
   readonly #sessions = new Map<number, Session>();
   #session: Session = this.#seated(0);
@@ -888,8 +890,8 @@ class Socket {
   }
 
   /** What the store's transactions counted so far (`Versions.counted`). */
-  get counted(): Readonly<Versions["counted"]> {
-    return { ...this.#store.counted, sited: Versions.sited };
+  get counted(): Readonly<Versions["counted"] & { built: number }> {
+    return { ...this.#store.counted, sited: Versions.sited, built: this.#built.count };
   }
 
   /** Each push counted, its conflicts found only when asked, outside every answer. */

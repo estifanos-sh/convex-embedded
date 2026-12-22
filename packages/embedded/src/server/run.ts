@@ -26,12 +26,11 @@ import {
   type Filed,
   type Join,
   type Joined,
-  joinedValidator,
+  joinedCrossing,
   type JoinReplay,
-  mutationTransportValidator,
+  mutationTransportCrossing,
   type Step,
 } from "./batch";
-import { Crossed } from "./crossed";
 import { Rows as Keyed } from "../lib/rows";
 import { type Owed, Recorder } from "./recorder";
 import { Inserts } from "./inserts";
@@ -525,7 +524,7 @@ export class Run {
     const token = Nest.token();
     const carried = {
       [Transport.ARGS]: args,
-      [Transport.FIELD]: Crossed.encode(mutationTransportValidator(), {
+      [Transport.FIELD]: mutationTransportCrossing.encode({
         join: {
           token,
           ...(handed === undefined ? {} : { budget: handed }),
@@ -545,8 +544,7 @@ export class Run {
       throw this.#fail(inadmissible("limitExceeded", Limit.arguments(name, size)));
     let joined: Joined;
     try {
-      joined = Crossed.decode(
-        joinedValidator(),
+      joined = joinedCrossing.decode(
         handed === undefined
           ? await this.ctx.runMutation(transport, carried)
           : await this.ctx.runMutation(transport, carried, {

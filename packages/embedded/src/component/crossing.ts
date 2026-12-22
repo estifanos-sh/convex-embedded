@@ -72,10 +72,9 @@ import {
   type Pushed as Sent,
   type Step,
   type Stepped,
-  stepValidator,
-  steppedValidator,
+  stepCrossing,
+  steppedCrossing,
 } from "../server/batch";
-import { Crossed } from "../server/crossed";
 import { Inserts } from "../server/inserts";
 import { Cells } from "../lib/cells";
 import { Rows } from "../lib/rows";
@@ -751,7 +750,7 @@ export class Cross {
     const request: Step = {
       ...bare,
       roots: new AudienceReads(this.#roots).within(
-        DocumentSize.value([{ [Transport.FIELD]: Crossed.encode(stepValidator(), bare) }]),
+        DocumentSize.value([{ [Transport.FIELD]: stepCrossing.encode(bare) }]),
       ),
     };
     const stepping = this.#spent.now();
@@ -759,14 +758,14 @@ export class Cross {
     try {
       answered = await ctx.runMutation(
         Cross.#handle(handle),
-        { [Transport.FIELD]: Crossed.encode(stepValidator(), request) },
+        { [Transport.FIELD]: stepCrossing.encode(request) },
         { transactionLimits: await this.#meter.residual(Meter.SETTLE) },
       );
     } catch (error) {
       return await this.#failed(error);
     }
     this.#spent.add("step", stepping);
-    return { kind: "ran", ran: Crossed.decode(steppedValidator(), answered) };
+    return { kind: "ran", ran: steppedCrossing.decode(answered) };
   }
 
   /** {@link Rooted}, {@link Snapshot} */

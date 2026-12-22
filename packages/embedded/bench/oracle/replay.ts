@@ -65,8 +65,7 @@ import { Paged } from "../../src/server/paged";
 import { Transport } from "../../src/server/transport";
 import { Op as Asked } from "../../src/runtime/context/port";
 import { Blob } from "../../src/runtime/globals/blobs/blob";
-import { Crossed } from "../../src/server/crossed";
-import { mutationTransportValidator } from "../../src/server/batch";
+import { mutationTransportCrossing } from "../../src/server/batch";
 import { Nested } from "../walker/nested";
 import {
   App,
@@ -2867,7 +2866,7 @@ export class Replay {
       );
       await this.#registry.mutation("notes:aliased", { parent, key: this.#key() });
       const given = record(this.#registry.handed.get(`${Transport.MODULE}/notes:child`)?.given);
-      const crossed = Crossed.decode(mutationTransportValidator(), given?.[Transport.FIELD]);
+      const crossed = mutationTransportCrossing.decode(given?.[Transport.FIELD]);
       const named = "join" in crossed ? crossed.join.named : [];
       const tables = named.filter(({ id }) => id === parent).map(({ table }) => table);
       if (!tables.includes(App.PARENTS) || !tables.includes(App.BLOCKS))

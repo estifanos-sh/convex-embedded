@@ -3,6 +3,7 @@ import { v, type Infer } from "convex/values";
 
 import { hostedError } from "../lib/error";
 import { Limit } from "../lib/limit";
+import { Crossed } from "./crossed";
 import type { Nested } from "../../../../docs/spec/sync/pages.yaml";
 
 /** {@link Nested} */
@@ -12,6 +13,7 @@ export type Sample = Infer<ReturnType<typeof sampleValidator>>;
 
 /** {@link Nested} */
 export const tapeValidator = () => v.array(v.number());
+export const tapeCrossing = new Crossed(tapeValidator);
 export type Tape = number[];
 
 /** {@link Nested} */

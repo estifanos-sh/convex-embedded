@@ -8,6 +8,7 @@ import { Minted } from "../lib/minted";
 import { Inserts } from "./inserts";
 import { Packed } from "./packed";
 import { Paged, pagedValidator } from "./paged";
+import { Crossed } from "./crossed";
 import {
   answeredEffectsValidator,
   answerValidator,
@@ -673,6 +674,8 @@ export const stepValidator = () =>
     roots: v.array(rootValidator()),
   });
 export type Step = Infer<ReturnType<typeof stepValidator>>;
+/** {@link Hold} */
+export const stepCrossing = new Crossed(stepValidator);
 
 /** A held field's value its record's run left in a row the record inserted ({@link Born}). */
 const heldValueValidator = () =>
@@ -719,6 +722,8 @@ export const steppedValidator = () =>
     born: v.array(bornValidator()),
   });
 export type Stepped = Infer<ReturnType<typeof steppedValidator>>;
+/** {@link Hold} */
+export const steppedCrossing = new Crossed(steppedValidator);
 /** docs/spec/fields/merge.yaml, Cut */
 export type HostedRow = NonNullable<NonNullable<Stepped["held"]>["hosted"]>[number];
 
@@ -949,10 +954,12 @@ export const joinedValidator = () =>
     refused: v.optional(v.string()),
   });
 export type Joined = Infer<ReturnType<typeof joinedValidator>>;
+export const joinedCrossing = new Crossed(joinedValidator);
 
 /** What a replicated mutation's transport answers: a record's replay, deferred or not, a nested
  * call's, or a forwarded call's value. */
 export const transportedValidator = () => v.union(joinedValidator(), forwardedValidator());
+export const transportedCrossing = new Crossed(transportedValidator);
 
 export const forwardedValidator = () => v.object({ value: v.any() });
 export type Forwarded = Infer<ReturnType<typeof forwardedValidator>>;
@@ -964,6 +971,7 @@ export const mutationTransportValidator = () =>
     /** {@link ForwardLaw}; docs/spec/storage/outbox.md, Twice */
     v.object({ forward: v.object({ replicaId: v.string(), mutationId: v.string() }) }),
   );
+export const mutationTransportCrossing = new Crossed(mutationTransportValidator);
 
 /** {@link Claim} */
 export class Envelopes {
