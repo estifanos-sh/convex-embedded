@@ -741,9 +741,11 @@ enum Then {
     Dismissed {
         mutation: String,
     },
-    /// A pin toggled on `page`: its answer whether the page is pinned now.
+    /// A pin toggled on `page`, named `id` as its device named it: its answer whether the page
+    /// is pinned now.
     Pinned {
         page: usize,
+        id: Value,
     },
     /// A call naming a row no keyring seating the device roots: refused `EMBEDDED_UNHELD`
     /// (docs/spec/fields/sealed.yaml, Looked).
@@ -1452,7 +1454,10 @@ pub(super) struct Rooms {
     /// What only each device's store holds, read at the last quiet: the `rejected` revisions of
     /// each page, and each page whose pin it toggled, whether its answer left it pinned (**kept**).
     kept: [BTreeMap<usize, Kept>; DEVICES],
-    pins: [BTreeMap<usize, bool>; DEVICES],
+    /// Beside each pin, the id its toggle named the page by, its `_id` on that device: a store
+    /// emptied unreadable loses the pair that reaches it by the deployment's id
+    /// (docs/spec/storage/outbox.md, Kept; docs/spec/storage/ids.md, Reached).
+    pins: [BTreeMap<usize, (bool, Value)>; DEVICES],
     /// Each savepoint taken that returned: the device that took it, its page and its `revId`.
     savepoints: Vec<(usize, usize, String)>,
     /// Each revert made, landed or not: its page and the savepoint's `revId`.
@@ -2672,9 +2677,9 @@ impl Rooms {
                     self.savepoints.push((at, page, rev.clone()));
                 }
             }
-            Then::Pinned { page } => {
+            Then::Pinned { page, id } => {
                 if let (Some(pins), Value::Boolean(pinned)) = (self.pins.get_mut(at), value) {
-                    pins.insert(page, pinned);
+                    pins.insert(page, (pinned, id));
                 }
             }
             Then::Role { role } => {
@@ -4897,16 +4902,16 @@ impl Rooms {
                     return Ok(());
                 };
                 if let Some(pins) = self.pins.get_mut(at)
-                    && pins.get(&page) == Some(&false)
+                    && pins.get(&page).is_some_and(|(pinned, _)| !pinned)
                 {
                     pins.remove(&page);
                 }
                 self.call(
                     at,
                     "local/pins:toggle",
-                    &object(&[("page", id)]),
+                    &object(&[("page", id.clone())]),
                     false,
-                    Then::Pinned { page },
+                    Then::Pinned { page, id },
                 )?;
             }
             Act::Refuse { at, refused } => self.refuse(at, refused)?,
@@ -5667,10 +5672,7 @@ impl Rooms {
     /// Each pin device `at` made, still held, and each it deleted, still gone (**kept**;
     /// docs/spec/storage/outbox.md, Restored).
     fn pinned(&mut self, at: usize) {
-        for (page, pinned) in self.pins[at].clone() {
-            let Some(id) = self.pages.get(page).map(|made| made.id.clone()) else {
-                continue;
-            };
+        for (page, (pinned, id)) in self.pins[at].clone() {
             if let Ok(Some(Value::Boolean(holds))) = self.world.loaded(
                 at,
                 CallKind::Query,
