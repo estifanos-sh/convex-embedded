@@ -241,6 +241,14 @@ const NAMES = [
   "shadows",
   "deep",
   "deeper",
+  "fallen",
+  "fell",
+  "wide",
+  "widened",
+  "nothing",
+  "several",
+  "siblings",
+  "overran",
   "retried",
   "thrown",
   "caught",
@@ -310,6 +318,14 @@ const QUERIES: ReadonlySet<string> = new Set([
   "shadows",
   "deep",
   "deeper",
+  "fallen",
+  "fell",
+  "wide",
+  "widened",
+  "nothing",
+  "several",
+  "siblings",
+  "overran",
   "retried",
   "thrown",
   "caught",
@@ -332,6 +348,10 @@ const padded = makeFunctionReference<"query", Record<string, Value>, unknown>("n
 const bulky = makeFunctionReference<"query", Record<string, Value>, { pad: string }>("notes:bulky");
 const shadowed = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:shadowed");
 const deep = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:deep");
+const fallen = makeFunctionReference<"query", Record<string, never>, null>("notes:fallen");
+const wide = makeFunctionReference<"query", Record<string, never>, unknown>("notes:wide");
+const nothing = makeFunctionReference<"query", Record<string, never>, number>("notes:nothing");
+const several = makeFunctionReference<"query", Record<string, never>, number>("notes:several");
 const thrown = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:thrown");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
 const write = makeFunctionReference<"mutation", { key: string; field: string; value: Value }, null>(
@@ -521,6 +541,68 @@ const notes = {
       await ctx.runQuery(deep, args);
       return 1;
     },
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: falls through its `returns: v.null()`. */
+  fallen: replicated.query({
+    args: {},
+    returns: v.null(),
+    handler: async () => {
+      await Promise.resolve();
+    },
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: `fallen`'s value, compared to null. */
+  fell: replicated.query({
+    args: {},
+    handler: async (ctx) => (await ctx.runQuery(fallen, {})) === null,
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: one item past Convex's array length, under `v.any()`. */
+  wide: replicated.query({
+    args: {},
+    returns: v.any(),
+    handler: async () => await Promise.resolve(Array.from({ length: 8193 }, () => 0)),
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: `wide`'s value read. */
+  widened: replicated.query({
+    args: {},
+    handler: async (ctx) => {
+      await ctx.runQuery(wide, {});
+      return 1;
+    },
+  }),
+  /** docs/spec/sync/pages.yaml, Nested: reads nothing. */
+  nothing: replicated.query({ args: {}, handler: async () => await Promise.resolve(0) }),
+  /** docs/spec/sync/pages.yaml, Nested: three index ranges. */
+  several: replicated.query({
+    args: {},
+    handler: async (ctx) => {
+      let found = 0;
+      for (let at = 0; at < 3; at += 1)
+        if (
+          (await ctx.db
+            .query("notes")
+            .withIndex("by_key", (q) => q.eq("key", `several${at}`))
+            .first()) === null
+        )
+          found += 1;
+      return found;
+    },
+  }),
+  /** docs/spec/mutations/nested.yaml, Serial: `nothing` under one index range beside `several`. */
+  siblings: replicated.query({
+    args: {},
+    handler: async (ctx) => {
+      const [none, some] = await Promise.all([
+        ctx.runQuery(nothing, {}, { transactionLimits: { databaseQueries: 1 } }),
+        ctx.runQuery(several, {}),
+      ]);
+      return none + some;
+    },
+  }),
+  /** docs/spec/runtime/meta.yaml, Nested: `several` under one index range. */
+  overran: replicated.query({
+    args: {},
+    handler: async (ctx) =>
+      await ctx.runQuery(several, {}, { transactionLimits: { databaseQueries: 1 } }),
   }),
   /** docs/spec/queries/pagination.yaml, Single: a page read, then a throw. */
   thrown: replicated.query({

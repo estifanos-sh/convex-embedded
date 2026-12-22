@@ -1967,6 +1967,40 @@ export class Replay {
               "refused",
               `deeper's nested value ${LIMITS.valueNesting} deep, which Convex carries, answered ${JSON.stringify(deeper, int64s).slice(0, 300)}`,
             );
+          const opened = async (name: string) =>
+            Registry.value(
+              await this.#registry.query(`${Transport.READS}/notes:${name}`, {
+                [Transport.READ]: { kind: "open" },
+                [Transport.ARGS]: {},
+              }),
+            );
+          const fell = await opened("fell");
+          if (valueField(fell, "result") !== true)
+            this.#fail(
+              "refused",
+              `fell's nested query falling through returns v.null() answered ${JSON.stringify(fell, int64s).slice(0, 300)}, not true as Convex's null`,
+            );
+          const widened = await opened("widened");
+          if (valueText(valueField(widened, "refusal") ?? null) !== "limitExceeded")
+            this.#fail(
+              "refused",
+              `widened's nested value of 8,193 items under v.any() answered ${JSON.stringify(widened, int64s).slice(0, 300)}, not limitExceeded`,
+            );
+          const siblings = await opened("siblings");
+          if (valueField(siblings, "refused") !== undefined)
+            this.#fail(
+              "refused",
+              `siblings' nested query reading nothing within one index range beside one reading three answered ${JSON.stringify(siblings, int64s).slice(0, 300)}, refused`,
+            );
+          const overran = await opened("overran");
+          if (
+            valueText(valueField(overran, "code") ?? null) !== "EMBEDDED_INADMISSIBLE" ||
+            valueText(valueField(overran, "refusal") ?? null) !== "limitExceeded"
+          )
+            this.#fail(
+              "refused",
+              `overran's nested query reading three index ranges within one answered ${JSON.stringify(overran, int64s).slice(0, 300)}, not EMBEDDED_INADMISSIBLE limitExceeded`,
+            );
           await this.#registry.mutation("notes:label", { id, label: "x".repeat(900 * 1024) });
           await this.#registry.mutation(App.PUSH, {
             request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
