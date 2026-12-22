@@ -94,7 +94,7 @@ export class Embedded {
 
   /** {@link Ranked} */
   get units(): Unit[] {
-    this.#units ??= this.held === undefined ? [] : Embedded.#decoded(this.held);
+    this.#units ??= this.held === undefined ? [] : Embedded.#decoded(this.held, true).units;
     return this.#units;
   }
 
@@ -105,23 +105,7 @@ export class Embedded {
 
   /** {@link Ranked} */
   get named(): Uint8Array {
-    if (this.held === undefined) return new Uint8Array(0);
-    const all = new Uint8Array(this.held);
-    const input = new Reader(all);
-    for (let left = input.count(); left > 0; left -= 1) {
-      const plain = input.bytes().length === 0;
-      input.bytes();
-      input.bytes();
-      const from = input.offset;
-      for (let cells = input.count(); cells > 0; cells -= 1) {
-        input.bytes();
-        input.u32();
-      }
-      const to = input.offset;
-      if (input.bool()) input.take(REFERENCE);
-      if (plain) return all.subarray(from, to);
-    }
-    return new Uint8Array(0);
+    return this.held === undefined ? new Uint8Array(0) : Embedded.#decoded(this.held, false).named;
   }
 
   /** {@link Ranked} */
@@ -212,29 +196,42 @@ export class Embedded {
     }).slice().buffer;
   }
 
-  static #decoded(this: void, bytes: ArrayBuffer): Unit[] {
-    const input = new Reader(new Uint8Array(bytes));
-    const units = Array.from({ length: input.count() }, (): Unit => {
+  /** {@link Ranked} */
+  static #decoded(
+    this: void,
+    bytes: ArrayBuffer,
+    whole: boolean,
+  ): { units: Unit[]; named: Uint8Array } {
+    const all = new Uint8Array(bytes);
+    const input = new Reader(all);
+    const units: Unit[] = [];
+    let named = new Uint8Array(0);
+    for (let left = input.count(); left > 0; left -= 1) {
       const unit = input.name();
-      const marks = input.bytes().slice().buffer;
-      const sources = input.bytes().slice().buffer;
-      const kept = new Reader(new Uint8Array(sources)).count();
-      const cells = Array.from({ length: input.count() }, () => {
-        const cell = input.name();
+      const marks = input.bytes();
+      const sources = input.bytes();
+      const kept = new Reader(sources).count();
+      const from = input.offset;
+      const cells: Unit["cells"] = [];
+      for (let count = input.count(); count > 0; count -= 1) {
+        const cell = whole ? input.name() : undefined;
+        if (cell === undefined) input.bytes();
         const source = input.u32();
         if (source >= kept) input.refuse("a source the unit keeps");
-        return { cell, source };
-      });
+        if (cell !== undefined) cells.push({ cell, source });
+      }
+      if (unit === "") named = all.subarray(from, input.offset);
       const epoch = input.bool() ? input.take(REFERENCE).slice().buffer : undefined;
-      return {
-        unit,
-        marks,
-        sources,
-        cells,
-        ...(epoch === undefined ? {} : { epoch }),
-      };
-    });
+      if (whole)
+        units.push({
+          unit,
+          marks: marks.slice().buffer,
+          sources: sources.slice().buffer,
+          cells,
+          ...(epoch === undefined ? {} : { epoch }),
+        });
+    }
     input.finish();
-    return units;
+    return { units, named };
   }
 }
