@@ -10,7 +10,7 @@ use super::{
     session::{Session, capability_refused, function_result_error},
 };
 use crate::{
-    RemoteResult,
+    RemoteMutationCause, RemoteResult, RemoteTick,
     codec::Object,
     fields::Spans,
     protocol,
@@ -19,6 +19,12 @@ use crate::{
 };
 
 type Place = (String, String, String);
+
+/// docs/spec/sync/driver.yaml, Seed; docs/spec/fields/feeds.yaml, Unrevoked
+struct Open {
+    name: String,
+    grant: Option<(String, i64)>,
+}
 
 /// docs/spec/fields/log.yaml, Seeded
 #[derive(Clone, Copy)]
@@ -73,7 +79,7 @@ pub(crate) struct Feeds {
     held: BTreeMap<String, Held>,
     restored: bool,
     /// docs/spec/sync/driver.yaml, Seed
-    opens: BTreeMap<u32, String>,
+    opens: BTreeMap<u32, Open>,
     next: u32,
     /// docs/spec/fields/sequencer.yaml, Lag
     landing: BTreeSet<String>,
@@ -106,8 +112,8 @@ impl Feeds {
             }
             self.track(follow);
         }
-        for (open, name) in &self.opens {
-            if let Some(held) = self.held.get_mut(name) {
+        for (open, opening) in &self.opens {
+            if let Some(held) = self.held.get_mut(&opening.name) {
                 held.seed = Seed::Wire {
                     open: *open,
                     current: true,
@@ -456,7 +462,14 @@ impl Feeds {
             open: number,
             current: true,
         };
-        self.opens.insert(number, name.to_owned());
+        let grant = held.follow.cap.clone().zip(held.follow.up_to);
+        self.opens.insert(
+            number,
+            Open {
+                name: name.to_owned(),
+                grant,
+            },
+        );
         session.mutation(
             Waiter::Seed { open: number },
             protocol::push_function()?,
@@ -471,8 +484,9 @@ impl Feeds {
         session: &mut Session,
         number: u32,
         result: FunctionResult,
+        tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
-        let Some(name) = self.opens.remove(&number) else {
+        let Some(Open { name, grant }) = self.opens.remove(&number) else {
             return Ok(());
         };
         if let Some(held) = self.held.get_mut(&name)
@@ -488,8 +502,12 @@ impl Feeds {
         let value = match result {
             FunctionResult::Value(value) => value,
             refused => {
-                if capability_refused(&refused).is_some() {
-                    return self.ungrant(session, &name);
+                if let Some((refusal, _)) = capability_refused(&refused) {
+                    tick.notice(RemoteMutationCause::new(
+                        Some("EMBEDDED_INVALID_ARGUMENT"),
+                        refusal,
+                    ));
+                    return self.ungrant(session, &name, grant);
                 }
                 return Err(function_result_error(WIRE_ENDPOINT_PUSH, &refused));
             }
@@ -522,12 +540,22 @@ impl Feeds {
     }
 
     /// docs/spec/fields/feeds.yaml, Unrevoked
-    fn ungrant(&mut self, session: &mut Session, name: &str) -> RemoteResult<()> {
+    fn ungrant(
+        &mut self,
+        session: &mut Session,
+        name: &str,
+        refused: Option<(String, i64)>,
+    ) -> RemoteResult<()> {
         let Some(held) = self.held.get_mut(name) else {
             return Ok(());
         };
-        let refused = held.follow.cap.take().zip(held.follow.up_to.take());
-        held.seed = Seed::Opened;
+        if held.follow.cap.clone().zip(held.follow.up_to) == refused {
+            held.follow.cap = None;
+            held.follow.up_to = None;
+            held.seed = Seed::Opened;
+        } else if !matches!(held.seed, Seed::Wire { .. }) {
+            held.seed = Seed::Unopened;
+        }
         let at = place(&held.follow);
         session.store.step(Partition, move |store| {
             let refused = refused.as_ref().map(|(cap, up_to)| (cap.as_str(), *up_to));

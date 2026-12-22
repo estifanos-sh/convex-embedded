@@ -94,9 +94,10 @@ CapabilityRefused:
 
 Unrevoked:
   rule: >-
-    The device reports such a refusal, drops the capability the refused call named, never one a page
-    handed since, until a page discloses the field under another, its writes waiting under it
-    waiting on it no more (fields/log.yaml, Unlanded), and stays online, the deployment being
+    The device reports such a refusal and drops the capability the refused call named, its writes
+    waiting under it waiting on it no more (fields/log.yaml, Unlanded), until a page discloses the
+    field under another; a field the device was handed another capability for since keeps that one
+    and is opened under it again, whatever its `upTo`. The device stays online, the deployment being
     reachable; a page handing back the refused capability costs one refused `open` or tail per
     handing, never a loop of reads.
   from: [CapabilityRefused, principles.Events]

@@ -2138,7 +2138,9 @@ impl RemoteDriver {
                 )?);
             }
             Waiter::Seed { open } => {
-                self.pulls.feeds.opened(&mut self.session, open, result)?;
+                self.pulls
+                    .feeds
+                    .opened(&mut self.session, open, result, tick)?;
             }
             Waiter::Halve { open } => {
                 tick.merge(
