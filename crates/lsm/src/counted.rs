@@ -404,11 +404,101 @@ pub enum Touch {
 pub static CACHE: AtomicU64 = AtomicU64::new(0);
 
 /// docs/spec/storage/lsm.yaml, Counted
-pub static SPANNED: AtomicU64 = AtomicU64::new(0);
+pub static SPANS: Spans = Spans::new();
 
 /// docs/spec/storage/lsm.yaml, Counted
-pub(crate) fn spanned(units: usize) {
-    SPANNED.fetch_add(units as u64, Ordering::Relaxed);
+const SLOTS: usize = 1 << 16;
+
+/// docs/spec/storage/lsm.yaml, Counted
+pub(crate) const PARTITION: u64 = 1 << 32;
+/// docs/spec/storage/lsm.yaml, Counted
+pub(crate) const FILTER: u64 = 2 << 32;
+/// docs/spec/storage/lsm.yaml, Counted
+pub(crate) const TABLE: u64 = 3 << 32;
+
+/// docs/spec/storage/lsm.yaml, Counted
+struct Slot {
+    owner: AtomicU64,
+    unit: AtomicU64,
+    epoch: AtomicU64,
+}
+
+/// docs/spec/storage/lsm.yaml, Counted
+static SLOTS_HELD: [Slot; SLOTS] = [const {
+    Slot {
+        owner: AtomicU64::new(0),
+        unit: AtomicU64::new(0),
+        epoch: AtomicU64::new(0),
+    }
+}; SLOTS];
+
+/// docs/spec/storage/lsm.yaml, Counted
+pub struct Spans {
+    epoch: AtomicU64,
+    caches: AtomicU64,
+    reached: AtomicU64,
+    full: std::sync::atomic::AtomicBool,
+}
+
+impl Spans {
+    const fn new() -> Self {
+        Self {
+            epoch: AtomicU64::new(1),
+            caches: AtomicU64::new(0),
+            reached: AtomicU64::new(0),
+            full: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// docs/spec/storage/lsm.yaml, Counted
+    pub fn begin(&self) {
+        self.epoch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// docs/spec/storage/lsm.yaml, Counted
+    #[must_use]
+    pub fn reached(&self) -> u64 {
+        self.reached.load(Ordering::Relaxed)
+    }
+
+    /// docs/spec/storage/lsm.yaml, Counted
+    #[must_use]
+    pub fn full(&self) -> bool {
+        self.full.load(Ordering::Relaxed)
+    }
+
+    /// docs/spec/storage/lsm.yaml, Counted
+    pub fn cache(&self) -> u64 {
+        self.caches.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// docs/spec/storage/lsm.yaml, Counted
+    pub fn reach(&self, cache: u64, segment: u64, unit: u64) {
+        let slots = &SLOTS_HELD;
+        let owner = cache << 40 | segment;
+        let epoch = self.epoch.load(Ordering::Relaxed);
+        let hash = (owner ^ unit.rotate_left(29)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut at = usize::try_from(hash >> 48).unwrap_or(0);
+        for _ in 0..SLOTS {
+            let Some(slot) = slots.get(at) else {
+                break;
+            };
+            if slot.epoch.load(Ordering::Relaxed) != epoch {
+                slot.owner.store(owner, Ordering::Relaxed);
+                slot.unit.store(unit, Ordering::Relaxed);
+                slot.epoch.store(epoch, Ordering::Relaxed);
+                self.reached.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            if slot.owner.load(Ordering::Relaxed) == owner
+                && slot.unit.load(Ordering::Relaxed) == unit
+            {
+                return;
+            }
+            at = (at + 1) % SLOTS;
+        }
+        self.full.store(true, Ordering::Relaxed);
+    }
 }
 
 /// docs/spec/storage/lsm.yaml, Counted

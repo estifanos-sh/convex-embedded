@@ -329,7 +329,7 @@ impl Device {
             if due == 0 {
                 break;
             }
-            let probe = growth::Probe::now(Some(store));
+            let probe = growth::Probe::apart(Some(store));
             maintenance.step(due).map_err(held)?;
             probe.stepped(Some(store), growth::MAINTAIN);
         }
@@ -345,7 +345,7 @@ impl Device {
         };
         let maintenance = store.maintenance();
         loop {
-            let probe = growth::Probe::now(Some(store));
+            let probe = growth::Probe::apart(Some(store));
             let owes = maintenance.idle().map_err(held)?;
             probe.stepped(Some(store), growth::IDLE);
             if !owes {

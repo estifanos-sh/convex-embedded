@@ -4,15 +4,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use lsm::counted::Counted;
-use lsm::{Engine, Error, Io, MemoryIo};
+use lsm::counted::{Counted, SPANS};
+use lsm::{Engine, Error, File, Io, MemoryIo};
 
-use super::{COUNTERS, Probe, SEGMENT, SPANNED, Sample, judge, spans};
+use super::{COUNTERS, Probe, SEGMENT, SPANNED, Sample, judge, overspent, reached};
 
 /// The operation the controls' samples are judged as.
 const CONTROL: &str = "control";
 
-/// Answers whether every control was red, printing each one that was not.
+/// Answers whether every control held, printing each one that did not.
 pub(super) fn held() -> bool {
     let mut held = true;
     if !zeroed() {
@@ -21,16 +21,22 @@ pub(super) fn held() -> bool {
         );
         held = false;
     }
-    match repeated() {
+    if !distinct() {
+        println!(
+            "growth: RED control: a unit reached twice in one operation is not reached once, or once in each of two"
+        );
+        held = false;
+    }
+    match doubled() {
         Ok(true) => {}
         Ok(false) => {
             println!(
-                "growth: RED control: a key read twice from its segment in one writing transaction is within its span"
+                "growth: RED control: a unit read twice from its file for one reach is within its span"
             );
             held = false;
         }
         Err(error) => {
-            println!("growth: RED control: the repeated read failed: {error}");
+            println!("growth: RED control: the doubled read failed: {error}");
             held = false;
         }
     }
@@ -67,11 +73,25 @@ fn zeroed() -> bool {
     red
 }
 
-/// One key folded into a segment, then read twice by one writing transaction, which admits no
-/// block (docs/spec/storage/segments.md, Admission): the second read fetches a unit the first
-/// already reached, a redundant read (docs/spec/principles.yaml, Cost), so its round is red.
-fn repeated() -> Result<bool, Error> {
-    let io: Arc<dyn Io> = Arc::new(Counted::new(Arc::new(MemoryIo::new()), &storage::FILES));
+/// One unit reached twice in an operation counts once, and again in the next operation.
+fn distinct() -> bool {
+    let cache = SPANS.cache();
+    SPANS.begin();
+    let before = SPANS.reached();
+    SPANS.reach(cache, 1, 7);
+    SPANS.reach(cache, 1, 7);
+    let once = SPANS.reached() - before;
+    SPANS.begin();
+    SPANS.reach(cache, 1, 7);
+    once == 1 && SPANS.reached() - before == 2
+}
+
+/// One key folded into a segment and read once over files that read every request twice: each
+/// unit the read reaches is fetched twice, a redundant read (docs/spec/principles.yaml, Cost),
+/// whatever the engine caches, so its round is red.
+fn doubled() -> Result<bool, Error> {
+    let counted: Arc<dyn Io> = Arc::new(Counted::new(Arc::new(MemoryIo::new()), &storage::FILES));
+    let io: Arc<dyn Io> = Arc::new(Twice(counted));
     let reopen = || Engine::open(Arc::clone(&io), CONTROL).map(Arc::new);
     let engine = reopen()?;
     let mut txn = engine.transaction();
@@ -80,11 +100,8 @@ fn repeated() -> Result<bool, Error> {
     engine.close()?;
     drop(engine);
     let engine = reopen()?;
-    let probe = Probe::now(None);
-    let txn = engine.writing();
-    for _ in 0..2 {
-        txn.read(b"k")?;
-    }
+    let probe = Probe::apart(None);
+    engine.snapshot()?.read(b"k")?;
     let mut counts = [0; COUNTERS.len()];
     for (at, count) in probe.since(None) {
         counts[at] = count;
@@ -94,5 +111,67 @@ fn repeated() -> Result<bool, Error> {
         bytes: 1,
         records: 1,
     };
-    Ok(spans(CONTROL, "repeated read", &[sample(0, 0), read]))
+    Ok(overspent(&reached([read].iter())) > 0)
+}
+
+/// Files that read every request twice.
+struct Twice(Arc<dyn Io>);
+
+struct TwiceFile(Arc<dyn File>);
+
+impl Io for Twice {
+    fn open(&self, name: &str) -> Result<Arc<dyn File>, Error> {
+        Ok(Arc::new(TwiceFile(self.0.open(name)?)))
+    }
+
+    fn delete(&self, name: &str) -> Result<(), Error> {
+        self.0.delete(name)
+    }
+
+    fn retire(&self, name: &str) -> Result<(), Error> {
+        self.0.retire(name)
+    }
+
+    fn has(&self, name: &str) -> Result<bool, Error> {
+        self.0.has(name)
+    }
+
+    fn names(&self) -> Result<Vec<String>, Error> {
+        self.0.names()
+    }
+
+    fn capacity(&self) -> Option<usize> {
+        self.0.capacity()
+    }
+}
+
+impl File for TwiceFile {
+    fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, Error> {
+        self.0.read(at, buffer)?;
+        self.0.read(at, buffer)
+    }
+
+    fn write(&self, at: u64, bytes: &[u8]) -> Result<(), Error> {
+        self.0.write(at, bytes)
+    }
+
+    fn sync(&self) -> Result<(), Error> {
+        self.0.sync()
+    }
+
+    fn order(&self) -> Result<(), Error> {
+        self.0.order()
+    }
+
+    fn start(&self, at: u64, len: u64) -> Result<(), Error> {
+        self.0.start(at, len)
+    }
+
+    fn size(&self) -> Result<u64, Error> {
+        self.0.size()
+    }
+
+    fn truncate(&self, size: u64) -> Result<(), Error> {
+        self.0.truncate(size)
+    }
 }

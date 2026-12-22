@@ -161,7 +161,7 @@ const COUNTERS: [&str; 16] = [
 /// [`SPANNED`], the units its keys reach (docs/spec/principles.yaml, Cost).
 const SEGMENT: &str = "segment reads";
 /// The segment units an operation's lookups and scans reach, cached or read
-/// (`lsm::counted::SPANNED`; docs/spec/storage/lsm.yaml, Counted): the bound of its
+/// (`lsm::counted::SPANS`; docs/spec/storage/lsm.yaml, Counted), each counted once an operation: the bound of its
 /// [`SEGMENT`] reads, reported, never judged by its growth.
 const SPANNED: &str = "blocks spanned";
 
@@ -238,7 +238,7 @@ impl Probe {
     }
 
     fn spanned() -> u64 {
-        lsm::counted::SPANNED.load(std::sync::atomic::Ordering::Relaxed)
+        lsm::counted::SPANS.reached()
     }
 
     pub(super) fn now(store: Option<&EmbeddedStore>) -> Self {
@@ -277,6 +277,13 @@ impl Probe {
     /// The work since [`Self::now`], `store` the same store or none.
     pub(super) fn add(self, store: Option<&EmbeddedStore>) {
         spend(&self.since(store));
+    }
+
+    /// [`Self::now`] for a maintenance step, an operation of its own: the units the operation
+    /// before it reached count again.
+    pub(super) fn apart(store: Option<&EmbeddedStore>) -> Self {
+        lsm::counted::SPANS.begin();
+        Self::now(store)
     }
 
     /// A maintenance step's work since [`Self::now`], `store` the same store, set aside for the
@@ -324,6 +331,7 @@ pub(super) struct Meter {
 
 impl Meter {
     pub(super) fn begin() -> Spent {
+        lsm::counted::SPANS.begin();
         SPENT.with(Cell::get)
     }
 
@@ -641,7 +649,7 @@ fn judge(
             } else {
                 judged
             };
-            if judged.small == 0.0 && judged.big == 0.0 {
+            if judged.small == 0.0 && judged.big == 0.0 && !judged.red() {
                 continue;
             }
             pairs += 1;
@@ -688,11 +696,14 @@ struct Listed {
 }
 
 /// What a listed red stands within: its growth, or, for a red from none, the count a op at the
-/// larger size (`most`), since a growth from none is no number.
+/// larger size (`most`), since a growth from none is no number, or, for a red judged by its bound,
+/// the most it may stand past it (`within`): a growth sweep's segment reads a unit reached, a
+/// tail's rounds reading more segment units than they reach.
 #[derive(Clone, Copy)]
 enum Bound {
     Growth(f64),
     Most(f64),
+    Within(f64),
 }
 
 /// The listed reds: growth rows, and the twin's failure classes (rows naming a `class`).
@@ -722,9 +733,10 @@ impl Baseline {
                     axis: text(row, "axis")?,
                     op: text(row, "op")?,
                     counter: text(row, "counter")?,
-                    bound: match row.get("most") {
-                        Some(most) => Bound::Most(most.as_f64()?),
-                        None => Bound::Growth(row.get("growth")?.as_f64()?),
+                    bound: match (row.get("most"), row.get("within")) {
+                        (Some(most), _) => Bound::Most(most.as_f64()?),
+                        (None, Some(within)) => Bound::Within(within.as_f64()?),
+                        (None, None) => Bound::Growth(row.get("growth")?.as_f64()?),
                     },
                     owner: text(row, "owner")?,
                 })
@@ -753,6 +765,7 @@ impl Baseline {
         self.listed.get(at).filter(|row| match row.bound {
             Bound::Growth(growth) => (judged.growth * 10.0).round() / 10.0 <= growth,
             Bound::Most(most) => judged.growth.is_infinite() && judged.big <= most,
+            Bound::Within(within) => judged.bound.is_some_and(|(most, _)| most <= within),
         })
     }
 
@@ -785,6 +798,7 @@ impl Baseline {
             match row.bound {
                 Bound::Growth(growth) => format!("{growth}x"),
                 Bound::Most(most) => format!("at most {most} a op from none"),
+                Bound::Within(within) => format!("at most {within} past its bound"),
             }
         )
     }
@@ -820,7 +834,7 @@ fn report(
         fixed(judged.big),
         match judged.bound {
             Some((most, bound)) =>
-                format!("at most {most:.1} a placed unit past its bound {bound}"),
+                format!("at most {most:.2} a placed unit past its bound {bound}"),
             None if judged.growth.is_finite() => format!("{:.1}x", judged.growth),
             None => "from 0".to_owned(),
         },
@@ -923,7 +937,7 @@ pub(super) fn sweep(model: &mut Model, kind: Option<&str>, axis: Option<&str>) -
             )
         );
     }
-    reds += baseline.stale(&swept, &failed);
+    reds += baseline.stale(&swept, &failed) + usize::from(full());
     println!(
         "growth: device {}, {known} listed",
         if reds == 0 {
@@ -966,27 +980,67 @@ fn reached<'s>(samples: impl Iterator<Item = &'s Sample>) -> Vec<(f64, f64)> {
 /// An operation's [`SEGMENT`] reads against the [`SPANNED`] units its keys reached
 /// (`twin tails`): a round that read more segment units than its keys reach is red, whether or
 /// not a fold before it left those keys in a segment. Answers whether one did.
-fn spans(kind: &str, op: &str, at: &[Sample]) -> bool {
+fn spans(baseline: &mut Baseline, kind: &str, op: &str, at: &[Sample]) -> bool {
     let rounds = reached(at.iter().skip(1));
     if rounds.iter().all(|(reads, _)| *reads == 0.0) {
         return false;
     }
-    let over = rounds
-        .iter()
-        .filter(|(reads, spanned)| reads > spanned)
-        .count();
+    let over = overspent(&rounds);
     let (reads, spanned) = rounds
         .iter()
         .copied()
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .unwrap_or_default();
+    #[expect(clippy::cast_precision_loss, reason = "rounds far below 2^52")]
+    let judged = Judged {
+        small: 0.0,
+        big: 0.0,
+        units: [1.0, 1.0],
+        growth: 1.0,
+        bound: Some((over as f64, 0.0)),
+    };
+    let within = (over > 0)
+        .then(|| {
+            baseline
+                .within([kind, TAILS, op, SEGMENT], &judged)
+                .map(Baseline::line)
+        })
+        .flatten();
+    let red = over > 0 && within.is_none();
     println!(
-        "tails: {}{kind} {op} {SEGMENT} within {SPANNED}: {over} over, most {} of {}",
-        if over > 0 { "RED " } else { "" },
+        "tails: {}{kind} {op} {SEGMENT} within {SPANNED}: {over} over, most {} of {}{}",
+        match (red, &within) {
+            (true, _) => "RED ",
+            (false, Some(_)) => "listed ",
+            (false, None) => "",
+        },
         fixed(reads),
         fixed(spanned),
+        within.map_or_else(String::new, |row| format!("; {row}")),
     );
-    over > 0
+    red
+}
+/// Answers whether an operation reached more segment units than `lsm::counted::SPANS` holds,
+/// which leaves its [`SPANNED`] count no measure, printing it if so.
+fn full() -> bool {
+    let full = lsm::counted::SPANS.full();
+    if full {
+        println!(
+            "growth: RED device: an operation reached more segment units than lsm::counted::SPANS holds, so its span is no measure"
+        );
+    }
+    full
+}
+
+/// The axis a listed tail's row names in bench/oracle/reds.json.
+const TAILS: &str = "tails";
+
+/// The rounds whose [`SEGMENT`] reads exceed the [`SPANNED`] units their keys reached.
+fn overspent(rounds: &[(f64, f64)]) -> usize {
+    rounds
+        .iter()
+        .filter(|(reads, spanned)| reads > spanned)
+        .count()
 }
 
 /// A step's or a reopen's written bytes against their bound (`twin tails`): a step's one
@@ -1043,6 +1097,11 @@ fn bounded(kind: &str, op: &str, at: &[Sample]) -> bool {
 /// Answers whether none was.
 #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
 pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> bool {
+    let Some(mut baseline) = Baseline::decode(REDS) else {
+        println!("tails: RED device: bench/oracle/reds.json does not decode");
+        return false;
+    };
+    let (mut swept, mut failed) = (Vec::new(), Vec::new());
     let mut reds = usize::from(!controls::held());
     for kind in KINDS
         .into_iter()
@@ -1053,17 +1112,19 @@ pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> boo
             Kind::Map => KEYED,
             _ => 400,
         };
+        swept.push((kind.name().to_owned(), TAILS.to_owned()));
         let samples = match run(model, kind, Axis::Items, sized, rounds) {
             Ok(samples) => samples,
             Err(failure) => {
                 reds += 1;
+                failed.push((kind.name().to_owned(), TAILS.to_owned()));
                 println!("tails: RED {} failed its checks: {failure}", kind.name());
                 continue;
             }
         };
         for (op, at) in &samples {
             reds += usize::from(bounded(kind.name(), op, at));
-            reds += usize::from(spans(kind.name(), op, at));
+            reds += usize::from(spans(&mut baseline, kind.name(), op, at));
             for (index, counter) in COUNTERS.iter().enumerate() {
                 let mut units: Vec<(f64, usize)> = at
                     .iter()
@@ -1118,6 +1179,7 @@ pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> boo
             }
         }
     }
+    reds += baseline.stale(&swept, &failed) + usize::from(full());
     println!(
         "tails: device {}, max within {TAIL}x of p50 on {}",
         if reds == 0 {

@@ -1612,6 +1612,66 @@
     "owner": "engine-rekey (T-01a291cd-debc-75cf-8d45-9fa9e3ef3f85): 0, 2, 0 reads at history 100, 1000, 10000, a step across the store's flush bound, at SLACK"
   },
   {
+    "side": "device",
+    "kind": "text",
+    "axis": "records",
+    "op": "close:held",
+    "counter": "segment reads",
+    "within": 1.25,
+    "owner": "twin-growth-2 (T-01a29b7a-81fd-7070-83c1-f10d7685d297)",
+    "note": "a write's or a merge's reads admit no block (docs/spec/storage/segments.md, Admission), so it reads a unit it already read again"
+  },
+  {
+    "side": "device",
+    "kind": "list",
+    "axis": "tails",
+    "op": "step:idle",
+    "counter": "segment reads",
+    "within": 14,
+    "owner": "twin-growth-2 (T-01a29b7a-81fd-7070-83c1-f10d7685d297)",
+    "note": "a write's or a merge's reads admit no block (docs/spec/storage/segments.md, Admission), so it reads a unit it already read again"
+  },
+  {
+    "side": "device",
+    "kind": "tree",
+    "axis": "tails",
+    "op": "step:idle",
+    "counter": "segment reads",
+    "within": 5,
+    "owner": "twin-growth-2 (T-01a29b7a-81fd-7070-83c1-f10d7685d297)",
+    "note": "a write's or a merge's reads admit no block (docs/spec/storage/segments.md, Admission), so it reads a unit it already read again"
+  },
+  {
+    "side": "device",
+    "kind": "object",
+    "axis": "tails",
+    "op": "step:idle",
+    "counter": "segment reads",
+    "within": 68,
+    "owner": "twin-growth-2 (T-01a29b7a-81fd-7070-83c1-f10d7685d297)",
+    "note": "a write's or a merge's reads admit no block (docs/spec/storage/segments.md, Admission), so it reads a unit it already read again"
+  },
+  {
+    "side": "device",
+    "kind": "object",
+    "axis": "tails",
+    "op": "refuse",
+    "counter": "segment reads",
+    "within": 68,
+    "owner": "twin-growth-2 (T-01a29b7a-81fd-7070-83c1-f10d7685d297)",
+    "note": "a write's or a merge's reads admit no block (docs/spec/storage/segments.md, Admission), so it reads a unit it already read again"
+  },
+  {
+    "side": "device",
+    "kind": "paper",
+    "axis": "tails",
+    "op": "refuse",
+    "counter": "segment reads",
+    "within": 16,
+    "owner": "twin-growth-2 (T-01a29b7a-81fd-7070-83c1-f10d7685d297)",
+    "note": "a write's or a merge's reads admit no block (docs/spec/storage/segments.md, Admission), so it reads a unit it already read again"
+  },
+  {
     "side": "planted",
     "class": "online | device # shows no page # once the world is quiet",
     "steps": [

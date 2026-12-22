@@ -20,6 +20,9 @@ pub(crate) struct Cache {
     misses: AtomicU64,
     /// docs/spec/storage/reads.md, Counts
     decoded: AtomicU64,
+    /// docs/spec/storage/lsm.yaml, Counted
+    #[cfg(feature = "counters")]
+    pub(crate) reach: u64,
 }
 
 /// docs/spec/storage/lsm.yaml, Clock
@@ -212,6 +215,8 @@ impl Cache {
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
             decoded: AtomicU64::new(0),
+            #[cfg(feature = "counters")]
+            reach: crate::counted::SPANS.cache(),
         }
     }
 
