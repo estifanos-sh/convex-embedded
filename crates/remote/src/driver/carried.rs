@@ -90,7 +90,7 @@ impl Carries {
 
     /// docs/spec/sync/remote.yaml, Relayed
     pub(crate) fn turn(&mut self, session: &mut Session) -> RemoteResult<()> {
-        if self.call.is_some() || !session.open() {
+        if self.call.is_some() || !session.open() || self.queued.is_empty() {
             return Ok(());
         }
         let Some(epoch) = session.epoch()? else {
@@ -116,7 +116,11 @@ impl Carries {
             return Ok(());
         };
         let queued = self.queued.entry(author).or_default();
-        let taken = Self::take(session, (&epoch, low), queued)?;
+        let taken = Self::take(session, (&epoch, low), queued);
+        if queued.is_empty() {
+            self.queued.remove(&author);
+        }
+        let taken = taken?;
         self.returned(&taken.returned);
         let Some((sent, args)) = taken.sent else {
             return Ok(());

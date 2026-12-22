@@ -96,6 +96,8 @@ pub(crate) struct Replication {
     wire: Lane,
     connections: u32,
     status: Option<Status>,
+    /// docs/spec/sync/push.yaml, Queued; docs/spec/storage/lsm.yaml, Versioned
+    queued: Option<(([u8; 16], u64), Queued)>,
     #[cfg(feature = "counters")]
     sessions: u64,
 }
@@ -994,10 +996,18 @@ impl Core {
         if matches!(self.replication.config, Config::Unset) {
             return;
         }
+        let read = self.replication.queued;
         let queued = (self.broken).read(&self.store, &mut self.budgets.counted, |step| {
-            step.remote().pending().queued()
+            let version = step.remote().envelope().version()?;
+            if let Some((at, queued)) = read
+                && version == Some(at)
+            {
+                return Ok((version, queued));
+            }
+            Ok((version, step.remote().pending().queued()?))
         });
-        if let Some(queued) = queued {
+        if let Some((version, queued)) = queued {
+            self.replication.queued = version.map(|at| (at, queued));
             self.status(queued, reach);
         }
     }
