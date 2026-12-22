@@ -141,6 +141,64 @@ pub fn windows(base: &[char], written: &[char]) -> Vec<Window> {
     out
 }
 
+/// docs/spec/fields/kinds.yaml, Diff; docs/spec/principles.yaml, Cost
+#[must_use]
+pub fn streamed<'b>(
+    base: &dyn Fn() -> Box<dyn Iterator<Item = char> + 'b>,
+    written: &str,
+) -> (Vec<Window>, usize, usize) {
+    let (n, m) = (base().count(), written.chars().count());
+    let prefix = base()
+        .zip(written.chars())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let most = n.min(m) - prefix;
+    let suffix = base()
+        .skip(n - most)
+        .zip(written.chars().skip(m - most))
+        .fold(0, |run, (a, b)| if a == b { run + 1 } else { 0 });
+    let old: Vec<char> = base().skip(prefix).take(n - prefix - suffix).collect();
+    let now: Vec<char> = written
+        .chars()
+        .skip(prefix)
+        .take(m - prefix - suffix)
+        .collect();
+    let cuts = windows(&old, &now)
+        .into_iter()
+        .map(|window| Window {
+            from: window.from + prefix,
+            to: window.to + prefix,
+            at: window.at + prefix,
+            len: window.len,
+        })
+        .collect();
+    (cuts, n, m)
+}
+
+/// docs/spec/fields/kinds.yaml, Diff
+#[must_use]
+pub fn texts<'w>(written: &'w str, cuts: &[Window]) -> Vec<&'w str> {
+    let mut offsets = written
+        .char_indices()
+        .map(|(byte, _)| byte)
+        .chain(std::iter::once(written.len()));
+    let (mut at, mut byte) = (0, offsets.next().unwrap_or(written.len()));
+    let mut seek = |to: usize| {
+        while at < to {
+            byte = offsets.next().unwrap_or(written.len());
+            at += 1;
+        }
+        byte
+    };
+    cuts.iter()
+        .map(|window| {
+            let start = seek(window.at);
+            let end = seek(window.end());
+            written.get(start..end).unwrap_or_default()
+        })
+        .collect()
+}
+
 fn trim(base: &[char], written: &[char]) -> (usize, usize) {
     let prefix = base.iter().zip(written).take_while(|(a, b)| a == b).count();
     let most = base.len().min(written.len()) - prefix;

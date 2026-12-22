@@ -17,14 +17,18 @@ use crate::leaf::{Leaf, Set};
 use crate::op::{Change, Edit, Step};
 use crate::schema::Kind;
 use crate::values::Values;
-use crate::windows::{Piece, Window, Windows, windows};
+use crate::windows::{Piece, Window, Windows, streamed, texts};
 
 /// docs/spec/fields/kinds.yaml, Diff
-fn cut(base: &[char], written: &str) -> (Windows<u64>, Vec<Change>) {
-    let now: Vec<char> = written.chars().collect();
+fn cut<'b>(
+    base: &dyn Fn() -> Box<dyn Iterator<Item = char> + 'b>,
+    written: &str,
+) -> (Windows<u64>, Vec<Change>) {
+    let (windows, old, new) = streamed(base, written);
+    let inserted = texts(written, &windows);
     let rank = |at: usize| u32::try_from(at).unwrap_or(u32::MAX);
     let (mut changes, mut cuts, mut minted) = (Vec::new(), Vec::new(), 0);
-    for window in windows(base, &now) {
+    for (window, text) in windows.into_iter().zip(inserted) {
         if window.to > window.from {
             changes.push(Change::Delete {
                 rank: rank(window.at),
@@ -34,22 +38,14 @@ fn cut(base: &[char], written: &str) -> (Windows<u64>, Vec<Change>) {
         if window.len > 0 {
             changes.push(Change::Insert {
                 rank: rank(window.at),
-                text: now
-                    .get(window.at..window.end())
-                    .unwrap_or_default()
-                    .iter()
-                    .collect(),
+                text: text.to_owned(),
             });
         }
         let first = minted;
         minted += window.len as u64;
         cuts.push((window, first));
     }
-    let cut = Windows {
-        old: base.len(),
-        new: now.len(),
-        cuts,
-    };
+    let cut = Windows { old, new, cuts };
     (cut, changes)
 }
 
@@ -453,14 +449,12 @@ impl<'a> Diff<'a> {
     }
 
     /// docs/spec/fields/kinds.yaml, Diff
-    pub fn text_windows<'t>(
-        base: impl Iterator<Item = &'t str>,
+    pub fn text_windows<'b>(
+        base: &dyn Fn() -> Box<dyn Iterator<Item = char> + 'b>,
         written: &str,
     ) -> Result<Vec<Window>, Error> {
         Fits::text(written)?;
-        let base: Vec<char> = base.flat_map(str::chars).collect();
-        let now: Vec<char> = written.chars().collect();
-        Ok(windows(&base, &now))
+        Ok(streamed(base, written).0)
     }
 
     /// docs/spec/fields/kinds.yaml, Diff
@@ -774,7 +768,12 @@ impl<'a> Diff<'a> {
     }
 
     fn cut(text: Option<&dyn Prose>, written: &str) -> (Windows<u64>, Vec<Change>) {
-        let base: Vec<char> = text.map_or_default(|text| text.ahead().collect());
+        let base = || -> Box<dyn Iterator<Item = char> + '_> {
+            match text {
+                Some(text) => text.ahead(),
+                None => Box::new(std::iter::empty()),
+            }
+        };
         cut(&base, written)
     }
 

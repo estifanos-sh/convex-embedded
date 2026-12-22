@@ -225,7 +225,7 @@ impl<'a> Held<'a> {
                 let (start, end) = (base + stretch.start as usize, base + stretch.end() as usize);
                 frame.kept(start, end, &mut |from, to| pieces.push((from, to, stretch)));
             }
-            pieces.sort_by_key(|piece| piece.0);
+            pieces.sort_unstable_by_key(|piece| piece.0);
         }
     }
 

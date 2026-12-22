@@ -1516,10 +1516,13 @@ fn text_diff(
     counter: &mut i64,
     router: &Router,
 ) -> Result<(Vec<Op>, Frame), Error> {
-    let base: Vec<char> = view.segs.iter().flat_map(|seg| seg.text.chars()).collect();
-    let now: Vec<char> = written.chars().collect();
+    let base = || -> Box<dyn Iterator<Item = char> + '_> {
+        Box::new(view.segs.iter().flat_map(|seg| seg.text.chars()))
+    };
+    let (windows, old, new) = crate::windows::streamed(&base, written);
+    let texts = crate::windows::texts(written, &windows);
     let (mut spans, mut inserts, mut cuts) = (Vec::new(), Vec::new(), Vec::new());
-    for window in crate::windows::windows(&base, &now) {
+    for (window, text) in windows.into_iter().zip(texts) {
         spans.extend(view.spans(window.from, window.to));
         let mut inserted = None;
         if window.len > 0 {
@@ -1542,11 +1545,7 @@ fn text_diff(
             };
             inserts.push(Op::Insert {
                 spans: vec![span.clone()],
-                text: now
-                    .get(window.at..window.end())
-                    .unwrap_or_default()
-                    .iter()
-                    .collect(),
+                text: text.to_owned(),
             });
             inserted = Some(span);
         }
@@ -1557,10 +1556,6 @@ fn text_diff(
         ops.push(Op::Delete { spans });
     }
     ops.extend(inserts);
-    let frame = Frame {
-        old: base.len(),
-        new: now.len(),
-        cuts,
-    };
+    let frame = Frame { old, new, cuts };
     Ok((ops, frame))
 }

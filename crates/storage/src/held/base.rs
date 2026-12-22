@@ -257,19 +257,16 @@ impl Chars {
     /// docs/spec/fields/kinds.yaml, Diff
     fn edits(&self, argument: &str, version: u64, client: u32) -> Result<Vec<Edit>, StorageError> {
         let unseen = self.unseen(version, client);
-        let windows = Diff::text_windows(self.runs(&unseen, false).map(|(text, _)| text), argument)
-            .map_err(crate::fields::engine)?;
-        let written: Vec<char> = argument.chars().collect();
-        let mut edits: Vec<Edit> = windows
-            .iter()
-            .map(|window| Edit {
+        let base = || -> Box<dyn Iterator<Item = char> + '_> {
+            Box::new(self.runs(&unseen, false).flat_map(|(text, _)| text.chars()))
+        };
+        let windows = Diff::text_windows(&base, argument).map_err(crate::fields::engine)?;
+        let mut edits: Vec<Edit> = sequence::windows::texts(argument, &windows)
+            .into_iter()
+            .map(|text| Edit {
                 after: None,
                 struck: Vec::new(),
-                text: written
-                    .get(window.at..window.end())
-                    .unwrap_or_default()
-                    .iter()
-                    .collect(),
+                text: text.to_owned(),
             })
             .collect();
         let (mut rank, mut open) = (0, 0);
