@@ -276,6 +276,9 @@ const NAMES = [
   "copied",
   "copies",
   "copiesPaged",
+  "gauged",
+  "staler",
+  "staled",
   "draw",
   "brims",
   "zeros",
@@ -399,6 +402,7 @@ const QUERIES: ReadonlySet<string> = new Set([
   "drawingThrown",
   "drawings",
   "copied",
+  "gauged",
   "draw",
   "brims",
   "zeros",
@@ -464,6 +468,8 @@ const fallen = makeFunctionReference<"query", Record<string, never>, null>("note
 const wide = makeFunctionReference<"query", Record<string, never>, unknown>("notes:wide");
 const nothing = makeFunctionReference<"query", Record<string, never>, number>("notes:nothing");
 const several = makeFunctionReference<"query", { s?: string }, number>("notes:several");
+const gauged = makeFunctionReference<"query", { id: string }, number[]>("notes:gauged");
+const staler = makeFunctionReference<"mutation", { id: string }, number[]>("notes:staler");
 const idle = makeFunctionReference<"mutation", Record<string, never>, number>("notes:idle");
 const thrown = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:thrown");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -1341,6 +1347,58 @@ const notes = {
       asked.numItems = 2;
       await Promise.all(calls);
       return (await paged).page.length;
+    },
+  }),
+  /** docs/spec/runtime/meta.yaml, Uncharged: the documents its transaction read as it starts and
+   * once it read `id`, and the limit both count to. */
+  gauged: replicated.query({
+    args: { id: v.id("notes") },
+    handler: async (ctx, { id }) => {
+      const before = (await ctx.meta.getTransactionMetrics()).documentsRead;
+      await ctx.db.get(id);
+      const after = (await ctx.meta.getTransactionMetrics()).documentsRead;
+      return [before.used, after.used, after.used + after.remaining];
+    },
+  }),
+  /** docs/spec/runtime/meta.yaml, Stale: what `gauged` answers on the stale snapshot once this run
+   * spent the three index ranges it is handed. */
+  staler: replicated.mutation({
+    args: { id: v.id("notes") },
+    handler: async (ctx, { id }) => {
+      for (const key of ["one", "two", "three"])
+        await ctx.db
+          .query("notes")
+          .withIndex("by_key", (q) => q.eq("key", key))
+          .first();
+      return await ctx.runQuery(gauged, { id }, { useStaleSnapshot: true });
+    },
+  }),
+  /** docs/spec/runtime/meta.yaml, Stale: past a read of each of `ids`, a row's label set to
+   * the limit its own reads count to, what `gauged` answers on the stale snapshot, what `staler`
+   * answers under three index ranges, and whether `counted` answers there in several chunks past
+   * reads of `ids` its caller has no room to repeat. */
+  staled: replicated.mutation({
+    args: { id: v.id("notes"), tally: v.id("tallies"), ids: v.array(v.id("notes")) },
+    handler: async (ctx, { id, tally, ids }) => {
+      const caught = (error: unknown) =>
+        error instanceof ConvexError ? String(record(error.data)?.refusal) : "untyped";
+      const { used, remaining } = (await ctx.meta.getTransactionMetrics()).documentsRead;
+      for (const each of ids) await ctx.db.get(each);
+      const own = await ctx.runQuery(gauged, { id }, { useStaleSnapshot: true });
+      const spent = await ctx
+        .runMutation(staler, { id }, { transactionLimits: { databaseQueries: 3 } })
+        .catch(caught);
+      const chunked = await ctx
+        .runQuery(
+          counted,
+          { id: tally, brim: LIMITS.functionResultBytes - 2, heavy: ids },
+          { useStaleSnapshot: true },
+        )
+        .then(() => "answered", caught);
+      await ctx.db.patch("notes", id, {
+        label: JSON.stringify([used + remaining, own, spent, chunked]),
+      });
+      return null;
     },
   }),
   /** docs/spec/sync/pages.yaml, Nested: a `Math.random` draw. */

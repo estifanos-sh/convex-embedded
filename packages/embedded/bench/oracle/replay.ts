@@ -194,7 +194,8 @@ interface Sent {
     | "retally"
     | "recount"
     | "drew"
-    | "drewLate";
+    | "drewLate"
+    | "staled";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -251,7 +252,7 @@ interface Viewed {
 }
 
 /** The claimed calls of `tallied`'s check. */
-type Claimed = "tally" | "thenned" | "told" | "retally" | "recount";
+type Claimed = "tally" | "thenned" | "told" | "retally" | "recount" | "staled";
 
 class Stop {
   constructor(readonly failure: Failure) {}
@@ -2327,6 +2328,41 @@ export class Replay {
     });
   }
 
+  /** A tally of one in a keyless room. */
+  async #tally(): Promise<{ room: string; id: string }> {
+    const room = await this.#store.write(
+      async (ctx) => await ctx.app.insert(App.ROOMS, { kind: "shared" }),
+    );
+    const id = await this.#store.write(
+      // oxlint-disable-next-line unicorn/no-thenable -- docs/spec/sync/peers.yaml, Superseded: a field named `then` reads as any other
+      async (ctx) => await ctx.app.insert(App.TALLIES, { room, n: 1, then: 1 }),
+    );
+    return { room, id };
+  }
+
+  /** docs/spec/runtime/meta.yaml, Stale, Uncharged: a watched `staled`'s stale calls each count
+   * from none to their caller's limits, which the run's hold a settle's reserve below Convex's,
+   * whatever their caller read or has left. */
+  async staled(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      const key = this.#key();
+      await this.#registry.mutation("notes:insert", { key });
+      const ids = await this.#heavy();
+      const { room, id: tally } = await this.#tally();
+      const { _id: id } = this.#row(key);
+      await this.#claimed("staled", { id, tally, ids }, tally, room, "n");
+      const { label } = this.#row(key);
+      const limit = Number(valueItems(Values.parse(valueText(Registry.value(label ?? "[]"))))[0]);
+      const own = [0, 1, limit];
+      const expect = JSON.stringify([limit, own, own, "answered"]);
+      if (label !== expect)
+        this.#red(
+          "refused",
+          `a pushed staled (${this.#answers.get(this.#counter)}), its stale calls made past ${ids.length} reads, past the index ranges it was handed and in chunks, wrote ${JSON.stringify(label)}, where plain Convex writes ${expect}`,
+        );
+    });
+  }
+
   /** docs/spec/sync/pages.yaml, Chunked: the chunks of an open of `padded` over `rows` rows, padded
    * so its value sits just within Convex's return limit, or why it did not land whole. */
   async chunked(rows: number): Promise<number | Failure> {
@@ -2446,13 +2482,7 @@ export class Replay {
     return await this.#quiet(async () => {
       try {
         await this.#guard(async () => {
-          const room = await this.#store.write(
-            async (ctx) => await ctx.app.insert(App.ROOMS, { kind: "shared" }),
-          );
-          const id = await this.#store.write(
-            // oxlint-disable-next-line unicorn/no-thenable -- docs/spec/sync/peers.yaml, Superseded: a field named `then` reads as any other
-            async (ctx) => await ctx.app.insert(App.TALLIES, { room, n: 1, then: 1 }),
-          );
+          const { room, id } = await this.#tally();
           const probes = LIMITS.arrayItems + 1;
           const checks: [Claimed, Record<string, Value>, string, boolean][] = [
             ["tally", { id }, "n", true],
