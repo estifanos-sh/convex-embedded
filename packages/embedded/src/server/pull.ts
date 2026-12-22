@@ -47,7 +47,6 @@ import type { Homes, Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Echo, Watch } from "../../../../docs/spec/sync/pages.yaml";
 import type { Looked } from "../../../../docs/spec/fields/sealed.yaml";
-import type { Named } from "../../../../docs/spec/storage/outbox.md";
 import type {
   Collected,
   Hold,
@@ -66,7 +65,7 @@ import type {
 
 /**
  * {@link Watch}, {@link Split}, {@link Diverged}, {@link Echo}, {@link Owed}, {@link Spent},
- * {@link Members}, {@link Homes}, {@link Said}, {@link Envelope}, {@link Named}
+ * {@link Members}, {@link Homes}, {@link Said}, {@link Envelope}
  */
 const pullRequestValidator = () =>
   v.union(
@@ -155,8 +154,6 @@ const pullRequestValidator = () =>
     v.object({ kind: v.literal("directory") }),
     /** {@link Homes} */
     v.object({ kind: v.literal("homes"), root: v.string(), keys: v.array(v.string()) }),
-    /** {@link Named} */
-    v.object({ kind: v.literal("admitted"), replicas: v.array(v.string()) }),
   );
 
 /** {@link ResetIdentity}, {@link Epoch}, {@link Denied}, {@link PrincipalRule} */
@@ -209,16 +206,6 @@ const pullReturnsValidator = () =>
       row: v.optional(v.union(v.literal("through"), v.literal("gone"), v.literal("wedged"))),
     }),
     v.object({ unlogged: v.array(v.number()) }),
-    /** {@link Named} */
-    v.object({
-      admitted: v.array(
-        v.union(
-          v.null(),
-          v.object({ key: v.union(v.null(), v.string()) }),
-          v.object({ other: v.literal(true) }),
-        ),
-      ),
-    }),
     /** {@link Tail} */
     v.object({ tails: tailsValidator() }),
     v.object({
@@ -398,16 +385,6 @@ export class Pull {
         unlogged: await ctx.runQuery(component.fields.unlogged, {
           ...(identity === undefined ? {} : { identity }),
           rows: args.rows,
-        }),
-      };
-    }
-    /** {@link Named} */
-    if (args.kind === "admitted") {
-      const identity = (await Principal.open(ctx))?.key;
-      return {
-        admitted: await ctx.runQuery(component.replicas.admitted, {
-          ...(identity === undefined ? {} : { identity }),
-          replicas: args.replicas,
         }),
       };
     }

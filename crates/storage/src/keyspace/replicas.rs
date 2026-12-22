@@ -3,7 +3,7 @@
 use super::Keys;
 use super::table::Table;
 use crate::error::StorageError;
-use crate::store::views::replica::{Admitted, Replica};
+use crate::store::views::replica::Replica;
 
 /// docs/spec/storage/durability.md, Marker; docs/spec/sync/reclaim.yaml, Fresh, Sealed
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,15 +14,6 @@ pub(crate) struct ReplicaRecord {
     /// docs/spec/fields/ids.yaml, Owner
     pub(crate) key: Option<[u8; 32]>,
     pub(crate) retired: Vec<Retired>,
-    /// docs/spec/storage/outbox.md, Named
-    pub(crate) named: Vec<Named>,
-}
-
-/// docs/spec/storage/outbox.md, Named
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Named {
-    pub(crate) id: [u8; 16],
-    pub(crate) admitted: Admitted,
 }
 
 /// docs/spec/sync/reclaim.yaml, Sealed; docs/spec/sync/peers.yaml, Stamp
@@ -38,9 +29,8 @@ pub(crate) struct Retired {
 }
 
 const KEY: usize = 33;
-const HEAD: usize = 37 + KEY;
+const HEAD: usize = 33 + KEY;
 const RETIRED: usize = 41 + KEY;
-const NAMED: usize = 17 + KEY;
 
 fn key_write(out: &mut Vec<u8>, key: Option<&[u8; 32]>) {
     out.push(u8::from(key.is_some()));
@@ -75,7 +65,6 @@ impl ReplicaRecord {
             marker: false,
             key: None,
             retired: Vec::new(),
-            named: Vec::new(),
         }
     }
 
@@ -98,17 +87,11 @@ impl ReplicaRecord {
     }
 
     pub(crate) fn encode(&self) -> Vec<u8> {
-        let mut out =
-            Vec::with_capacity(HEAD + RETIRED * self.retired.len() + NAMED * self.named.len());
+        let mut out = Vec::with_capacity(HEAD + RETIRED * self.retired.len());
         out.extend_from_slice(&self.id);
         out.extend_from_slice(&self.root);
         out.push(u8::from(self.marker));
         key_write(&mut out, self.key.as_ref());
-        out.extend_from_slice(
-            &u32::try_from(self.retired.len())
-                .unwrap_or(u32::MAX)
-                .to_be_bytes(),
-        );
         for retired in &self.retired {
             out.extend_from_slice(&retired.id);
             out.extend_from_slice(&retired.through.to_be_bytes());
@@ -117,15 +100,6 @@ impl ReplicaRecord {
             out.extend_from_slice(&retired.from.to_be_bytes());
             key_write(&mut out, retired.key.as_ref());
         }
-        for named in &self.named {
-            out.extend_from_slice(&named.id);
-            let (admitted, key) = match named.admitted {
-                Admitted::Never => (0, None),
-                Admitted::Under(key) => (1, key),
-            };
-            out.push(admitted);
-            key_write(&mut out, key.as_ref());
-        }
         out
     }
 
@@ -133,12 +107,11 @@ impl ReplicaRecord {
         let (Some(head), Some(rest)) = (bytes.get(..HEAD), bytes.get(HEAD..)) else {
             return Err(Self::refused(&format!("has invalid width {}", bytes.len())));
         };
-        let (Ok(id), Ok(root), Some(&marker), Some(key), Ok(count)) = (
+        let (Ok(id), Ok(root), Some(&marker), Some(key)) = (
             <[u8; 16]>::try_from(head.get(..16).unwrap_or_default()),
             <[u8; 16]>::try_from(head.get(16..32).unwrap_or_default()),
             head.get(32),
-            head.get(33..33 + KEY),
-            <[u8; 4]>::try_from(head.get(33 + KEY..).unwrap_or_default()),
+            head.get(33..),
         ) else {
             return Err(Self::refused(&format!("has invalid width {}", bytes.len())));
         };
@@ -149,14 +122,7 @@ impl ReplicaRecord {
             return Err(Self::refused("holds an unknown marker"));
         }
         let key = key_read(key)?;
-        let (retiring, naming) = usize::try_from(u32::from_be_bytes(count))
-            .ok()
-            .and_then(|count| count.checked_mul(RETIRED))
-            .and_then(|width| rest.split_at_checked(width))
-            .ok_or_else(|| Self::refused(&format!("has invalid width {}", bytes.len())))?;
-        let ((entries, []), (entered, [])) =
-            (retiring.as_chunks::<RETIRED>(), naming.as_chunks::<NAMED>())
-        else {
+        let (entries, []) = rest.as_chunks::<RETIRED>() else {
             return Err(Self::refused(&format!("has invalid width {}", bytes.len())));
         };
         let mut retired = Vec::with_capacity(entries.len());
@@ -182,29 +148,12 @@ impl ReplicaRecord {
                 key: key_read(entry.get(41..).unwrap_or_default())?,
             });
         }
-        let mut named = Vec::with_capacity(entered.len());
-        for entry in entered {
-            let (Ok(id), Some(&admitted)) = (
-                <[u8; 16]>::try_from(entry.get(..16).unwrap_or_default()),
-                entry.get(16),
-            ) else {
-                return Err(Self::refused("names a replica of invalid width"));
-            };
-            let key = key_read(entry.get(17..).unwrap_or_default())?;
-            let admitted = match (admitted, key) {
-                (0, None) => Admitted::Never,
-                (1, key) => Admitted::Under(key),
-                _ => return Err(Self::refused("names a replica of an unknown admission")),
-            };
-            named.push(Named { id, admitted });
-        }
         Ok(Self {
             id,
             root,
             marker: marker == 1,
             key,
             retired,
-            named,
         })
     }
 

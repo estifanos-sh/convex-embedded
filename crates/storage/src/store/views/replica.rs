@@ -28,13 +28,6 @@ impl Replica {
     }
 }
 
-/// docs/spec/storage/outbox.md, Named
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Admitted {
-    Never,
-    Under(Option<[u8; 32]>),
-}
-
 /// docs/spec/sync/reclaim.yaml, Rotate; docs/spec/principles.yaml, `NoLoss`
 pub struct Rotated {
     pub replica: Replica,
@@ -48,22 +41,6 @@ impl Replicas<'_> {
     #[doc(hidden)]
     pub fn id(&self) -> Result<[u8; 16], StorageError> {
         self.store.lock().replica_id()
-    }
-
-    /// docs/spec/fields/ids.yaml, Owner
-    pub fn keyed(&self, id: [u8; 16]) -> Result<Replica, StorageError> {
-        self.store.lock().replica_keyed(id)
-    }
-
-    /// docs/spec/storage/outbox.md, Named
-    pub fn unnamed(&self, ids: &[[u8; 16]]) -> Result<Vec<[u8; 16]>, StorageError> {
-        self.store.lock().replica_unnamed(ids)
-    }
-
-    /// docs/spec/storage/outbox.md, Named
-    pub fn admitted(&self, named: &[([u8; 16], Admitted)]) -> Result<(), StorageError> {
-        self.store
-            .read(|txn| txn.atomic(|| txn.replica_admitted(named)))
     }
 
     /// docs/spec/fields/ids.yaml, Owner

@@ -107,10 +107,11 @@ use super::store::{
     doubled_full as probe_doubled_full, elsewhere as probe_elsewhere, emptied as probe_emptied,
     expired as probe_expired, expired_rot as probe_expired_rot, faulted as probe_faulted,
     filed as probe_filed, foreign as probe_foreign, parked as probe_parked,
-    relocated as probe_relocated, retyping as probe_retyping, revived as probe_revived,
-    rotted as probe_rotted, scheduled as probe_scheduled, stranded as probe_stranded,
-    uncarried as probe_uncarried, unheaded as probe_unheaded, unkept as probe_unkept,
-    unpaid as probe_unpaid, unwritten as probe_unwritten, wiped as probe_wiped,
+    reforwarded as probe_reforwarded, relocated as probe_relocated, retyping as probe_retyping,
+    revived as probe_revived, rotted as probe_rotted, scheduled as probe_scheduled,
+    stranded as probe_stranded, uncarried as probe_uncarried, unheaded as probe_unheaded,
+    unkept as probe_unkept, unpaid as probe_unpaid, unwritten as probe_unwritten,
+    wiped as probe_wiped,
 };
 
 /// docs/spec/sync/pages.yaml, Rejected
@@ -1342,7 +1343,8 @@ fn moves(n: usize) -> Result<bool, String> {
         n as u64,
         crate::probe::rebased(n).map_err(fail)?,
         crate::probe::rebased(10 * n).map_err(fail)?,
-    ) & renamed(n)?)
+    ) & renamed(n)?
+        & reforwarded()?)
 }
 
 /// docs/spec/storage/outbox.md, Base, Named, Compact
@@ -1634,6 +1636,27 @@ fn unread_page(n: usize) -> Result<bool, String> {
         small.2,
         large.2,
     );
+    Ok(pass)
+}
+
+/// docs/spec/storage/outbox.md, Named, Twice
+fn reforwarded() -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    let mut pass = true;
+    for (preceded, order) in [(false, "alone"), (true, "before a call it ran")] {
+        let kept = probe_reforwarded(&dir, preceded).map_err(fail)?;
+        pass &= super::none(
+            "F22",
+            &format!(
+                "outbox a forward {order}, emptied before it was answered: forwards sent under another name than they ran under"
+            ),
+            "forwards",
+            1,
+            u64::from(!kept),
+            u64::from(!kept),
+        );
+    }
     Ok(pass)
 }
 

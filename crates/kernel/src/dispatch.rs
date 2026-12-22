@@ -392,7 +392,7 @@ impl Core {
         let stored = self.stored(&mut |step| {
             let (_, high) = step.remote().envelope().span()?;
             let forward = storage::Forward {
-                replica: step.replica().id()?,
+                replica: step.replica().own()?,
                 receipt: receipt.clone(),
             };
             let forwarded = storage::Forwarded { barrier: high };

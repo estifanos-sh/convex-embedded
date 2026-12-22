@@ -20,9 +20,9 @@ pub use corrupt::{Flaw, Recovery, corrupt, undecodable};
 pub use cut::{cut_held, cut_sent, foreign, resumed};
 pub use damage::{
     Ended, Unpaid, carry_failing, cleared, cut, expired, expired_rot, image, parked, put,
-    scheduled, stranded, uncarried, unheaded, unpaid, wiped,
+    reforwarded, scheduled, stranded, uncarried, unheaded, unpaid, wiped,
 };
-use damage::{applied, io, local, named, newer, reopen, requeued, unanswered};
+use damage::{applied, io, local, newer, reopen, requeued, unanswered};
 pub use idled::run as idle;
 pub use kept::{
     Carry, Fault, KEPT_FILE, Unwritten, doubled, doubled_full, elsewhere, emptied, faulted, filed,

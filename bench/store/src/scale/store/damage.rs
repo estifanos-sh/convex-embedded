@@ -663,9 +663,7 @@ pub struct Fault {
 }
 
 pub(super) fn carrying(store: &EmbeddedStore) -> Result<usize, StorageError> {
-    let replays = store.outbox().carry(&[])?.replays;
-    named(store, &replays)?;
-    for call in replays {
+    for call in store.outbox().carry(&[])?.replays {
         store.outbox().replay(storage::Replayed {
             id: call.id,
             id_paths: Vec::new(),
@@ -680,30 +678,43 @@ pub(super) fn carrying(store: &EmbeddedStore) -> Result<usize, StorageError> {
         .map(|restored| restored.written)
 }
 
-/// docs/spec/storage/outbox.md, Named: the carry asks the deployment the name each writer
-/// `replays` claim was admitted under, as the core's Name step does, and files its answer; the
-/// probes' calls were never sent, so it admitted none.
-pub(super) fn named(
-    store: &EmbeddedStore,
-    replays: &[storage::Carried],
-) -> Result<(), StorageError> {
-    let writers: Vec<[u8; 16]> = replays
+/// docs/spec/storage/outbox.md, Named, Twice: a store forwards a call under its own writer and,
+/// when `preceded`, then runs one; it is emptied before either was answered. Whether the carry
+/// hands the forward on under the name it ran under, by which the deployment filed its receipt.
+pub fn reforwarded(dir: &Path, preceded: bool) -> Result<bool, StorageError> {
+    let name = if preceded {
+        "scale-reforwarded-preceded"
+    } else {
+        "scale-reforwarded-lone"
+    };
+    let (path, store, _) = unanswered(dir, name, 0)?;
+    let own = store.replica().own()?;
+    let args = Value::Object(Object::new());
+    store.outbox().forward(
+        ("forward", None),
+        ("notes:put", &args),
+        &storage::Forward {
+            replica: own,
+            receipt: None,
+        },
+        storage::Forwarded { barrier: 0 },
+    )?;
+    if preceded {
+        put(&store, "held0", 0)?;
+    }
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&notes())?;
+    let carry = store.outbox().carry(&[])?;
+    store.close()?;
+    Ok(carry
+        .replays
         .iter()
-        .filter_map(|call| match &call.outcome {
-            storage::Outcome::Run(claim) | storage::Outcome::Answered(_, claim) => {
-                Some(claim.writer)
-            }
-            storage::Outcome::Forwarded(forward) => Some(forward.replica),
-            storage::Outcome::Parked(_) | storage::Outcome::Gated { .. } => None,
-        })
-        .collect();
-    let answers: Vec<([u8; 16], storage::Admitted)> = store
-        .replica()
-        .unnamed(&writers)?
-        .into_iter()
-        .map(|id| (id, storage::Admitted::Never))
-        .collect();
-    store.replica().admitted(&answers)
+        .chain(carry.waiting.iter().map(|(call, _, _)| call))
+        .any(|call| {
+            matches!(&call.outcome, storage::Outcome::Forwarded(forward) if forward.replica == own)
+        }))
 }
 
 /// docs/spec/storage/maintenance.md, Backpressure; docs/spec/storage/end.md, Failed

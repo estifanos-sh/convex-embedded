@@ -33,11 +33,6 @@ pub(super) enum Reconcile {
 /// docs/spec/storage/outbox.md, Reconcile
 pub(super) enum Carry {
     Requeue,
-    /// docs/spec/storage/outbox.md, Named
-    Name {
-        requeued: Box<Requeued>,
-        unnamed: Vec<[u8; 16]>,
-    },
     Replay(Replays),
     Land,
     Open,
@@ -55,8 +50,6 @@ pub(super) struct Replays {
 
 enum Landed {
     Carried(Requeued),
-    /// docs/spec/storage/outbox.md, Named
-    Unnamed(Vec<[u8; 16]>),
     Done,
     /// docs/spec/storage/outbox.md, Forwarded, Reconcile
     Placed(storage::Forward, storage::Forwarded),
@@ -319,16 +312,6 @@ impl Core {
                 },
             );
             let next = match took {
-                // docs/spec/storage/outbox.md, Named
-                Took::Landed(Carry::Name { requeued, .. }, Landed::Unnamed(unnamed))
-                    if !unnamed.is_empty() =>
-                {
-                    self.reconcile = Reconcile::Owed {
-                        partition,
-                        step: Owed::Fresh(Carry::Name { requeued, unnamed }),
-                    };
-                    return;
-                }
                 Took::Landed(carry, landed) => match self.carry_landed(carry, landed) {
                     Some(next) => next,
                     None => return,
@@ -438,12 +421,7 @@ impl Core {
     /// docs/spec/storage/outbox.md, Reconcile
     fn carry_landed(&mut self, carry: Carry, landed: Landed) -> Option<Carry> {
         Some(match (carry, landed) {
-            (Carry::Requeue, Landed::Carried(requeued)) => Carry::Name {
-                unnamed: named(&requeued),
-                requeued: Box::new(requeued),
-            },
-            (Carry::Name { requeued, .. }, Landed::Unnamed(_)) => {
-                let requeued = *requeued;
+            (Carry::Requeue, Landed::Carried(requeued)) => {
                 // docs/spec/mutations/online.yaml, Offline
                 self.relaunched(requeued.waiting);
                 self.reload(requeued.loading);
@@ -512,17 +490,6 @@ impl Core {
             }
             _ => return None,
         })
-    }
-
-    /// docs/spec/storage/outbox.md, Named
-    pub(super) fn naming(&self) -> Option<&[[u8; 16]]> {
-        match &self.reconcile {
-            Reconcile::Owed { step, .. } => match step.input() {
-                Carry::Name { unnamed, .. } if !unnamed.is_empty() => Some(unnamed),
-                _ => None,
-            },
-            Reconcile::Idle => None,
-        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Stored, Owes
@@ -752,10 +719,6 @@ fn carried(
                 .collect();
             outbox.carry(&live).map(Landed::Carried)
         }
-        Carry::Name { requeued, .. } => step
-            .replica()
-            .unnamed(&named(requeued))
-            .map(Landed::Unnamed),
         Carry::Replay(replaying) => {
             let (Some(handlers), Some(call)) = (handlers, replaying.left.front()) else {
                 return Ok(Landed::Done);
@@ -782,20 +745,4 @@ fn carried(
         Carry::Shelve(restoring) => outbox.shelve(restoring).map(Landed::Shelved),
         Carry::Place => Core::place_hosted(hosted, step).map(|()| Landed::Done),
     }
-}
-
-/// docs/spec/storage/outbox.md, Named
-fn named(requeued: &Requeued) -> Vec<[u8; 16]> {
-    requeued
-        .replays
-        .iter()
-        .chain(requeued.waiting.iter().map(|(call, _, _)| call))
-        .filter_map(|call| match &call.outcome {
-            storage::Outcome::Forwarded(forward) => Some(forward.replica),
-            storage::Outcome::Run(_)
-            | storage::Outcome::Answered(..)
-            | storage::Outcome::Parked(_)
-            | storage::Outcome::Gated { .. } => None,
-        })
-        .collect()
 }

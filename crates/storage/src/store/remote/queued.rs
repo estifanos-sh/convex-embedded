@@ -361,41 +361,6 @@ impl Txn<'_> {
         ))
     }
 
-    /// docs/spec/storage/outbox.md, Named, Twice
-    pub(in super::super) fn forward_named(
-        &self,
-        id: &str,
-        replica: [u8; 16],
-    ) -> Result<crate::Replica, StorageError> {
-        let Some(call) = self.driver.outbox_read(&mut |outbox| outbox.read(id))? else {
-            return self.replica_keyed(replica);
-        };
-        let crate::outbox::Outcome::Forwarded(forward) = &call.outcome else {
-            return self.replica_keyed(replica);
-        };
-        let chosen = self.replica_keyed(forward.replica)?;
-        if chosen.id == forward.replica {
-            return Ok(chosen);
-        }
-        self.driver
-            .outbox_stage(crate::outbox::Frame::Settled(id.to_owned()))?;
-        self.driver.outbox_stage(crate::outbox::Frame::patched(
-            id.to_owned(),
-            self.identity_key.read().as_ref().to_owned(),
-            &call.path,
-            &call.args,
-            &[],
-            &[],
-            &[],
-            &[],
-            &crate::outbox::Outcome::Forwarded(crate::outbox::Forward {
-                replica: chosen.id,
-                receipt: forward.receipt.clone(),
-            }),
-        ))?;
-        Ok(chosen)
-    }
-
     /// docs/spec/mutations/online.yaml, Offline
     pub(in super::super) fn forward_read(
         &self,

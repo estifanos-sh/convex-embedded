@@ -3,9 +3,9 @@
 //! whose replica is keyed by its slot (docs/spec/fields/ids.yaml, Owner). The deployment runs the
 //! call and the socket dies before the device hears anything of it; the app relaunches over a store
 //! its layout cannot read, so the open empties it and the outbox replays the call
-//! (docs/spec/storage/outbox.md, Recovery, Reconcile) under the name its replica was admitted
-//! under, which the deployment names (docs/spec/storage/outbox.md, Named), so the deployment
-//! answers it from the receipt it filed (docs/spec/storage/outbox.md, Twice;
+//! (docs/spec/storage/outbox.md, Recovery, Reconcile) under the name it ran under, which its claim
+//! or forward carries (docs/spec/storage/outbox.md, Named), so the deployment answers it from the
+//! receipt it filed (docs/spec/storage/outbox.md, Twice;
 //! docs/spec/mutations/admission.yaml, Resend).
 //!
 //! - `core lost answer`: a call its device ran (`attachments:attach`), replayed under its claim:
@@ -27,12 +27,6 @@
 //!   admitted, then a call the deployment decides that reads its row, forwarded offline, the store
 //!   emptied twice before either was sent: the call replays before the forward, which the
 //!   deployment refuses over the call's row (docs/spec/storage/outbox.md, Reconcile).
-//! - `core lost unnamed`: a call the deployment decides, forwarded offline, its store emptied, whose
-//!   forward asks the name its replica was admitted under of a deployment that fails every such
-//!   pull: the device's replication ends `EMBEDDED_REPLICATION`, and nothing stands under a name
-//!   the deployment never gave.
-//! - `core lost foreign`: the same, the deployment answering that another identity was admitted
-//!   under the replica: replication ends `EMBEDDED_REPLICATION` and the forward is never renamed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -408,78 +402,6 @@ fn reordered(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
     ])
 }
 
-/// A call the deployment decides, forwarded offline over a row the deployment removed, `then` run
-/// on the deployment, and the store emptied before the forward was sent: the typed failures that
-/// ended the device's replication, and the rows the forward stands as.
-fn forwarded_then(
-    pack: &str,
-    program: &str,
-    dir: &Path,
-    then: &mut dyn FnMut(&mut Socket) -> Result<(), String>,
-) -> Result<Counted, String> {
-    let mut world = world(program)?;
-    alice(&mut world, pack, dir)?;
-    world.call(0, CallKind::Mutation, "reads:claim", &claim("first", false))?;
-    world
-        .socket
-        .write("reads:remove", &serde_json::json!({ "run": RUN, "n": 0.0 }))?;
-    world.network(0, false)?;
-    let peer = world.peers.first_mut().ok_or("no device")?;
-    let call = peer.driven.next_call();
-    let stand = Stand::Provider {
-        provider: peer.provider,
-    };
-    peer.driven.drive(vec![CoreInput::Call {
-        call,
-        request: CallRequest {
-            stand,
-            ..request(CallKind::Mutation, "reads:claim", &claim("second", true))
-        },
-    }])?;
-    then(&mut world.socket)?;
-    emptied(&mut world)?;
-    world.settle()?;
-    let ended = world.peers.first().map_or(0, |peer| {
-        peer.ended
-            .iter()
-            .filter(|ended| ended.starts_with("EMBEDDED_REPLICATION "))
-            .count() as u64
-    });
-    let stood = world
-        .socket
-        .rows("reads")?
-        .iter()
-        .filter(|row| row["run"] == RUN && row["body"] == "second")
-        .count() as u64;
-    world.socket.close();
-    Ok(vec![
-        (
-            "typed failures that ended the device's replication",
-            "failures",
-            ended,
-            1,
-        ),
-        (
-            "rows the forward stands as under a name the deployment never gave",
-            "rows",
-            stood,
-            0,
-        ),
-    ])
-}
-
-/// `core lost unnamed`
-fn unnamed(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
-    forwarded_then(pack, program, dir, &mut |socket| {
-        socket.fail(Some("admitted"))
-    })
-}
-
-/// `core lost foreign`
-fn foreign(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
-    forwarded_then(pack, program, dir, &mut Socket::foreign)
-}
-
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale lost <pack> <socket> [dir]");
@@ -489,15 +411,13 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness").join("lost"),
         PathBuf::from,
     );
-    let cases: [Case; 8] = [
+    let cases: [Case; 6] = [
         ("core lost answer", answer),
         ("core lost forward", forward),
         ("core lost relaunched", relaunched),
         ("core lost renamed", renamed),
         ("core lost reforwarded", reforwarded),
         ("core lost reordered", reordered),
-        ("core lost unnamed", unnamed),
-        ("core lost foreign", foreign),
     ];
     let mut pass = true;
     for (item, case) in cases {

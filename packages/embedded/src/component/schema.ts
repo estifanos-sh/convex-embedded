@@ -3,7 +3,7 @@ import { v } from "convex/values";
 
 import { handlesValidator } from "./handles";
 import { workValidator } from "./pass";
-import { receiptValidator } from "./sequenced/answers";
+import { admittedValidator, receiptValidator } from "./sequenced/answers";
 import { containerValidator, entryValidator } from "./sequenced/tree";
 import { keptValidator } from "./chunked/applied";
 import { cursorValidator, pairValidator, versionValidator } from "./chunked/version";
@@ -221,51 +221,33 @@ export default defineSchema({
     .index("by_hex", ["hex"])
     .index("by_succeeds", ["succeeds"]),
   /** docs/spec/sync/drift.yaml, Diverged */
-  admissions: defineTable({
-    writer: v.string(),
-    /** docs/spec/sync/auth/partitions.yaml, Partition */
-    identity: v.optional(v.string()),
-    /** docs/spec/fields/ids.yaml, Root */
-    root: v.optional(v.string()),
-    /** docs/spec/fields/ids.yaml, Prefix */
-    prefix: v.optional(v.string()),
-    /** docs/spec/storage/outbox.md, Named */
-    replica: v.optional(v.string()),
-    /** docs/spec/storage/outbox.md, Named */
-    key: v.optional(v.string()),
-    readyThrough: v.number(),
-    /** docs/spec/fields/ids.yaml, Counter */
-    clock: v.number(),
-    /** docs/spec/mutations/admission.yaml, Retired */
-    acked: v.optional(v.number()),
-    /** docs/spec/mutations/admission.yaml, Retired */
-    retiredThrough: v.optional(v.number()),
-    /** docs/spec/mutations/admission.yaml, Retired */
-    collection: v.union(v.literal("idle"), v.literal("started")),
-    /** docs/spec/fields/ids.yaml, Deployed */
-    deployed: v.optional(v.number()),
-    /** docs/spec/fields/log.yaml, Snapshot */
-    logged: v.optional(v.number()),
-    /** {@link Sealed} */
-    sealed: v.optional(v.literal(true)),
-    /** docs/spec/sync/peers.yaml, Ranked */
-    signer: v.optional(
-      v.object({
-        room: v.string(),
-        anchor: v.number(),
-        log: v.string(),
-        account: v.number(),
-        device: v.number(),
-        key: v.bytes(),
-        era: v.object({ successions: v.number(), removals: v.number() }),
-      }),
-    ),
-  })
+  admissions: defineTable(
+    admittedValidator().extend({
+      /** docs/spec/fields/ids.yaml, Prefix */
+      prefix: v.optional(v.string()),
+      /** docs/spec/mutations/admission.yaml, Retired */
+      collection: v.union(v.literal("idle"), v.literal("started")),
+      /** docs/spec/fields/ids.yaml, Deployed */
+      deployed: v.optional(v.number()),
+      /** docs/spec/fields/log.yaml, Snapshot */
+      logged: v.optional(v.number()),
+      /** docs/spec/sync/peers.yaml, Ranked */
+      signer: v.optional(
+        v.object({
+          room: v.string(),
+          anchor: v.number(),
+          log: v.string(),
+          account: v.number(),
+          device: v.number(),
+          key: v.bytes(),
+          era: v.object({ successions: v.number(), removals: v.number() }),
+        }),
+      ),
+    }),
+  )
     .index("by_writer", ["writer", "readyThrough"])
     /** docs/spec/fields/ids.yaml, Prefix */
-    .index("by_root_and_prefix", ["root", "prefix"])
-    /** docs/spec/storage/outbox.md, Named */
-    .index("by_replica", ["replica"]),
+    .index("by_root_and_prefix", ["root", "prefix"]),
   /** {@link Resend}, docs/spec/mutations/admission.yaml, Retired */
   receipts: defineTable(
     v.union(

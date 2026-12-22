@@ -2160,15 +2160,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
     };
-    replicas: {
-      admitted: FunctionReference<
-        "query",
-        "internal",
-        { identity?: string; replicas: Array<string> },
-        Array<null | { key: null | string } | { other: true }>,
-        Name
-      >;
-    };
     rev: {
       calls: FunctionReference<
         "query",

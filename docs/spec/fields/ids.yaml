@@ -21,8 +21,8 @@ Owner:
     derives a pushed writer from the key the push names and never asks whose key it is: a writer
     derived from another device's key under a replica id that device never sent is none of that
     device's writers, and a frame's writer is checked against the key that signed it, so naming
-    another's key forges nothing. The replica record keeps each writer's key, so a claim or a
-    forwarded call names its writer by replica id alone (storage/outbox.md, Claim).
+    another's key forges nothing. A claim and a forward each carry the key their call ran under
+    (storage/outbox.md, Claim, Named).
   from: [Writer]
 
 Counter:

@@ -867,7 +867,10 @@ impl Called {
                 account: input.option(&mut |input| Ok((input.str()?, input.str()?)))?,
             },
             kept => Outcome::Forwarded(Forward {
-                replica: input.array()?,
+                replica: crate::Replica {
+                    id: input.array()?,
+                    key: input.option(&mut |input| input.array())?,
+                },
                 receipt: if kept == 3 {
                     Some((input.str()?, input.str()?))
                 } else {
@@ -6420,7 +6423,8 @@ impl Outcome {
             }
             Outcome::Forwarded(forward) => {
                 out.u64(if forward.receipt.is_some() { 3 } else { 2 });
-                out.raw(&forward.replica);
+                out.raw(&forward.replica.id);
+                out.option(forward.replica.key.as_ref(), &mut |out, key| out.raw(key));
                 if let Some((mutation, owner)) = &forward.receipt {
                     out.str(mutation);
                     out.str(owner);
@@ -6455,8 +6459,8 @@ impl Claim {
 /// docs/spec/storage/outbox.md, Forwarded; docs/spec/mutations/online.yaml, Offline
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Forward {
-    /// docs/spec/storage/outbox.md, Twice
-    pub replica: [u8; 16],
+    /// docs/spec/storage/outbox.md, Named, Twice
+    pub replica: crate::Replica,
     /// docs/spec/runtime/tabs.yaml, Receipt
     pub receipt: Option<(String, String)>,
 }

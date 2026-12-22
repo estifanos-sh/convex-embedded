@@ -167,18 +167,26 @@ export type Answered = Infer<ReturnType<typeof answerValidator>>;
 export const admissionValidator = () => v.union(v.null(), admissionRowValidator());
 
 /** {@link Held} */
-export const admissionRowValidator = () =>
+export const admittedValidator = () =>
   v.object({
-    _id: v.id("admissions"),
     writer: v.string(),
+    /** docs/spec/sync/auth/partitions.yaml, Partition */
     identity: v.optional(v.string()),
+    /** docs/spec/fields/ids.yaml, Root */
     root: v.optional(v.string()),
     readyThrough: v.number(),
+    /** docs/spec/fields/ids.yaml, Counter */
     clock: v.number(),
+    /** docs/spec/mutations/admission.yaml, Retired */
     acked: v.optional(v.number()),
+    /** docs/spec/mutations/admission.yaml, Retired */
     retiredThrough: v.optional(v.number()),
+    /** docs/spec/sync/reclaim.yaml, Sealed */
     sealed: v.optional(v.literal(true)),
   });
+
+/** {@link Held} */
+export const admissionRowValidator = () => admittedValidator().extend({ _id: v.id("admissions") });
 export type Admission = Infer<ReturnType<typeof admissionValidator>>;
 
 export const cursorValidator = () => v.object({ ts: v.int64(), seq: v.number() });

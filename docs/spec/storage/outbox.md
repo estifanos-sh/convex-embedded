@@ -77,7 +77,7 @@ call names the one record the deployment can have run of it (Reconcile, Twice).
 
 A replicated mutation the deployment decides waits at its barrier (mutations/online.yaml, Offline)
 as a call in the outbox: the transaction that defers it lays its call under a mutation id of its
-own, marked forwarded with the replica it waits under and its client's receipt key (Coded), and the
+own, marked forwarded with the replica it waits under, named whole (Named), and its client's receipt key (Coded), and the
 store keeps beside it, in an Origin record of kind `PushForwarded` under that id, the barrier it
 waits at. The call and its record are settled and placed again as mutations/online.yaml, Offline
 states.
@@ -216,7 +216,8 @@ each followed by its claim (Claim), the root's 16 bytes, the writer's 16 bytes, 
 option of 32 bytes, the counter, and
 the clock and the minted count, each a zigzag varint, and
 `1` then by the receipt's client, its mutation id and its result as a value (Call), for a call the deployment decides `2` with the 16
-bytes of its replica, or `3` with them and its receipt's mutation id and client (Forwarded), and
+bytes of its replica and its key as an option of 32 bytes (Named), or `3` with them and its
+receipt's mutation id and client (Forwarded), and
 for a call that waits to run on its device `4`, or `5` with its receipt's mutation id and client,
 and for one that waits for its provider's admission `6`, or `7` with them, then its account as
 an option of the issuer and subject (Parked). An
@@ -813,11 +814,6 @@ across the gap its writer's settled counters leave (mutations/admission.yaml, Re
 would have read the one the store lost (runtime/tabs.yaml, Suspended); a call the deployment answered
 before the store was emptied is not live, and its receipt went with the store.
 
-A carry whose calls forward under a replica id the store neither writes under, retired nor holds
-the deployment's name of waits for that name before it replays any call (Named), and
-no later call or hosted send passes it: a store emptied offline runs no mutation until it first
-reaches the deployment, and that answer ends the wait.
-
 A carry interrupted between calls is run again from the partition's live calls: each call is queued
 exactly once. The test for its queued push, its new ids and renames, its receipt and its push are
 one transaction. A failed transaction leaves none of them; a committed one is skipped by every
@@ -838,23 +834,15 @@ placed against the complete queue.
 ## Named
 
 A replica's id alone does not give its writer, which derives under its device's key
-(fields/ids.yaml, Owner), and an emptied store no longer holds the key its calls ran under. A
-claim carries its key (Claim); a forward names only its replica. So the deployment records on each
-admission the replica id and key it admitted, and a carry asks it, by `embedded:pull`'s
-`admitted`, the name each unheld forwarded id was admitted under within the caller's identity. The
-store files each answer on its replica record, durably, and every forward naming that id reads it
-there, so the deployment answers it from the receipt it filed (Twice). An id the deployment never
-admitted had nothing land under it, so no receipt waits: its forward goes under the store's own
-replica, and the forward's frame takes that name in the step that sends it, so a store emptied
-again sends it under the name it ran under. That frame settles
-the call and lays it again under its id, and a call so laid whose outcome still names a writer or
-replica keeps its place among the calls, in the index an append builds, an open scans and a
-compaction copies, so it replays and reaches its barrier before every call made after it
-(Reconcile); a waiting call that runs goes after them (Parked). The carry asks once the identity's holder stands,
-which a wait for a name never holds back (runtime/kernel.yaml, Supervised). An answer the deployment
-fails, one naming no admission for each id it was asked, or one naming an id another identity was
-admitted under, which is never named again (principles.yaml, Authorization), ends replication
-`EMBEDDED_REPLICATION`, for no call can go under a name the store cannot learn.
+(fields/ids.yaml, Owner), and an emptied store no longer holds the key its calls ran under. So a
+call names whole the replica it ran under: a claim its writer's id and key (Claim), and a forward
+its replica's id and key, laid by the transaction that defers it. Whatever empties the store, a call
+goes again under the name it ran under, asking the deployment nothing, and the deployment answers it
+from the receipt it filed under that name (Twice), which it files for a forward whether or not it
+ever admitted the replica. A call laid again in the frame that settles it, whose outcome still names
+a writer or replica, keeps its place among the calls, in the index an append builds, an open scans
+and a compaction copies, so it replays and reaches its barrier before every call made after it
+(Reconcile); a waiting call that runs goes after them (Parked).
 
 ## Replay
 

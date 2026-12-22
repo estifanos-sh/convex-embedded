@@ -154,8 +154,7 @@ impl Core {
             self.then(|core| core.supervise(now));
             self.then(|core| core.send_hosted(now));
             self.then(|core| {
-                // docs/spec/storage/outbox.md, Named
-                if core.reconciling() && core.naming().is_none() {
+                if core.reconciling() {
                     core.keep(frames);
                 } else if matches!(core.client, ClientState::Active(_)) {
                     core.online(now, frames);
@@ -181,13 +180,12 @@ impl Core {
         self.then(|core| {
             core.decide(|owing| &mut owing.admit, Self::admit);
         });
-        // docs/spec/storage/outbox.md, Named
-        self.then(Self::hold);
         self.then(Self::reconcile);
         if self.reconciling() {
             return;
         }
         self.then(Self::stand_keys);
+        self.then(Self::hold);
         self.then(|core| core.serve_calls(now));
         self.then(|core| core.run_watches(now));
         self.then(|core| core.wake_actions(now));
@@ -308,7 +306,6 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Turn
     #[inline(never)]
     fn online(&mut self, now: Time, frames: Vec<Arrived<'_>>) {
-        let naming = self.naming().map_or_else(Vec::new, <[_]>::to_vec);
         let ClientState::Active(client) = &mut self.client else {
             return;
         };
@@ -318,7 +315,6 @@ impl Core {
         client.list(now, self.peers.listing());
         client.home(now, self.peers.rooms.asks());
         client.keyed(now, self.slot.told());
-        client.named(now, naming);
         let sealer = &mut self.outbox.sealer;
         let shared = (self.broken).read(&self.store, &mut self.budgets.withheld, |step| {
             sealer.withheld(step)
@@ -432,10 +428,6 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Turn
     #[inline(never)]
     fn conclude(&mut self, now: Time) -> Step {
-        // docs/spec/storage/outbox.md, Named
-        if self.naming().is_some() {
-            self.then(Self::reconcile);
-        }
         self.then(|core| {
             core.decide(|owing| &mut owing.admit, Self::admit);
         });
@@ -743,13 +735,10 @@ impl Core {
             }
         }
         // docs/spec/runtime/kernel.yaml, Owes
-        // docs/spec/storage/outbox.md, Named
-        let named = self.naming().is_none();
-        let unwritten = named
-            && (self.watches.owing() && !self.ending()
-                || self.phase == Phase::Open && (self.reconciling() || !self.landings.is_empty())
-                || self.calls.owed()
-                || self.hosted.owes(self.calls.changes()) && (self.is_open() || !self.carrying()))
+        let unwritten = self.watches.owing() && !self.ending()
+            || self.phase == Phase::Open && (self.reconciling() || !self.landings.is_empty())
+            || self.calls.owed()
+            || self.hosted.owes(self.calls.changes()) && (self.is_open() || !self.carrying())
             || matches!(&self.client, ClientState::Active(client) if client.owed() || !client.ended()
                 && self.watches.unwritten())
             || self.startable(now)

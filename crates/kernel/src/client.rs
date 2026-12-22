@@ -274,11 +274,6 @@ impl Client {
         self.driver.key(now, key);
     }
 
-    /// docs/spec/storage/outbox.md, Named
-    pub(crate) fn named(&mut self, now: Time, replicas: Vec<[u8; 16]>) {
-        self.driver.name(now, replicas);
-    }
-
     /// docs/spec/sync/peers.yaml, Return; docs/spec/sync/keys.yaml, Ordered
     pub(crate) fn share(
         &mut self,
@@ -467,7 +462,7 @@ impl Client {
             args: object.clone(),
             request: asked.request(),
             receipt: asked.receipt().cloned(),
-            forward: asked.forward().cloned(),
+            forward: asked.forward().cloned().map(Box::new),
         };
         self.mutations.insert(call, asked);
         self.wait(Input::Call {

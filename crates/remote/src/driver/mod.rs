@@ -28,7 +28,6 @@ mod front;
 mod held;
 mod hosted;
 mod keyrings;
-mod named;
 mod ops;
 pub mod outcome;
 mod owed;
@@ -51,7 +50,6 @@ use dispatch::PushLane;
 use downloads::Downloads;
 use hosted::Hosted;
 pub use keyrings::{KeyringAnswer, KeyringAppend, KeyringRead, KeyringRefusal};
-use named::Names;
 use ops::{Completion, Host, OpId, Retry, Waiter};
 pub use ops::{Lent, Operations};
 use owed::Owed;
@@ -147,7 +145,8 @@ pub enum Part {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Forward {
     pub mutation: String,
-    pub replica: [u8; 16],
+    /// docs/spec/storage/outbox.md, Named
+    pub replica: storage::Replica,
     /// docs/spec/sync/auth/switch.yaml, `PartitionedLane`
     pub partition: String,
 }
@@ -169,7 +168,7 @@ pub enum Command {
         args: ConvexArgs,
         request: Option<SessionRequestSeqNumber>,
         receipt: Option<(String, String)>,
-        forward: Option<Forward>,
+        forward: Option<Box<Forward>>,
     },
     /// docs/spec/fields/sealed.yaml, Looked
     Lookup { rows: Vec<(String, String)> },
@@ -516,7 +515,6 @@ pub struct RemoteDriver {
     owed: Owed,
     unlogged: Unlogged,
     /// docs/spec/storage/outbox.md, Named
-    named: Names,
     directory: Directory,
     keyrings: keyrings::Keyrings,
     carries: carried::Carries,
@@ -561,7 +559,6 @@ impl RemoteDriver {
             hosted: Hosted::default(),
             owed: Owed::default(),
             unlogged: Unlogged::default(),
-            named: Names::default(),
             directory: Directory::default(),
             keyrings: keyrings::Keyrings::default(),
             carries: carried::Carries::default(),
@@ -644,13 +641,6 @@ impl RemoteDriver {
             if key.is_some() {
                 self.event(now, Event::Listed);
             }
-        }
-    }
-
-    /// docs/spec/storage/outbox.md, Named
-    pub fn name(&mut self, now: value::Time, replicas: Vec<[u8; 16]>) {
-        if self.named.ask(replicas) {
-            self.event(now, Event::Listed);
         }
     }
 
@@ -1689,12 +1679,7 @@ impl RemoteDriver {
         forwarding: &Forward,
     ) -> RemoteResult<(UdfPath, ConvexArgs)> {
         let session = &self.session;
-        let replica = session.store.step(Partition, |store| {
-            Ok(store
-                .outbox()
-                .reforward(&forwarding.mutation, forwarding.replica)?)
-        })?;
-        let replica = crate::push::ReplicaId::held(replica)?;
+        let replica = crate::push::ReplicaId::held(forwarding.replica)?;
         let args = crate::push::Forward {
             partition: &forwarding.partition,
             replica: &replica,
@@ -2719,7 +2704,6 @@ impl RemoteDriver {
             tick.merge(self.pushes.dispatch(&mut self.session)?);
         }
         tick.merge(self.unlogged.turn(&mut self.session)?);
-        self.named.turn(&mut self.session)?;
         let reached = self.rows.reaches(&self.session);
         self.owed.turn(&mut self.session, reached)
     }

@@ -34,7 +34,7 @@ pub(crate) struct Asked {
     /// docs/spec/runtime/kernel.yaml, Sessioned; docs/spec/storage/end.md, Corrupt
     request: Option<Numbered>,
     receipt: Option<(String, String)>,
-    forward: Option<remote::Forward>,
+    forward: Option<Box<remote::Forward>>,
     /// docs/spec/runtime/kernel.yaml, Sessioned
     provider: Option<u32>,
     /// docs/spec/mutations/online.yaml, Offline; docs/spec/storage/outbox.md, Reconcile
@@ -73,7 +73,7 @@ impl Asked {
     /// docs/spec/mutations/online.yaml, Offline
     pub(crate) fn forwarded(self, forwarding: remote::Forward) -> Self {
         Self {
-            forward: Some(forwarding),
+            forward: Some(Box::new(forwarding)),
             ..self
         }
     }
@@ -137,8 +137,8 @@ impl Asked {
         self.receipt.as_ref()
     }
 
-    pub(crate) const fn forward(&self) -> Option<&remote::Forward> {
-        self.forward.as_ref()
+    pub(crate) fn forward(&self) -> Option<&remote::Forward> {
+        self.forward.as_deref()
     }
 
     pub(crate) const fn provider(&self) -> Option<u32> {
@@ -321,7 +321,10 @@ impl Kept {
             )
             .forwarded(remote::Forward {
                 mutation: mutation(at),
-                replica: [0; 16],
+                replica: storage::Replica {
+                    id: [0; 16],
+                    key: None,
+                },
                 partition: String::new(),
             });
             hosted.rejoining.insert(mutation(at), asked);
@@ -334,7 +337,10 @@ impl Kept {
             hosted.mutate(since, 0);
         }
         let forward = storage::Forward {
-            replica: [0; 16],
+            replica: storage::Replica {
+                id: [0; 16],
+                key: None,
+            },
             receipt: None,
         };
         let placed = |at: u32| {
