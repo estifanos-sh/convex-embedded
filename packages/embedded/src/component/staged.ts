@@ -7,6 +7,7 @@ import { type Entry, readWrap } from "../lib/sealed";
 import { Suite } from "../lib/suite";
 import type { wrapValidator } from "./keyring";
 import type { Named } from "./named";
+import type { Standings } from "./standings";
 import type { Doc, MutationCtx } from "./server";
 import type { Paged, Sealer, Staged as Rule } from "../../../../docs/spec/sync/keys.yaml";
 
@@ -32,6 +33,7 @@ export class Staged {
     private readonly ctx: MutationCtx,
     private readonly keyring: Doc<"keyrings">,
     private readonly named: Named,
+    private readonly standings: Standings,
   ) {}
 
   /** docs/spec/sync/keys.yaml, Retained */
@@ -140,6 +142,11 @@ export class Staged {
         removed: true,
         staged: head.key,
         run: head.run,
+      });
+      await this.standings.stage(this.named, member, head.from, {
+        key: head.key,
+        run: head.run,
+        at: head.from + head.count,
       });
       head.count += 1;
       head.tip = digest;

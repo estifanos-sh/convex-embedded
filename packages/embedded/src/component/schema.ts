@@ -615,13 +615,31 @@ export default defineSchema({
     run: v.optional(v.number()),
     /** docs/spec/sync/keys.yaml, Staged */
     after: v.optional(v.object({ staged: v.string(), run: v.number() })),
+    /** docs/spec/sync/keys.yaml, Paged */
+    joined: v.optional(v.literal(true)),
   })
     .index("by_keyring_and_at", ["keyring", "at"])
-    .index("by_keyring_and_member_and_at", ["keyring", "member", "at"])
+    .index("by_keyring_and_member_and_staged_and_at", ["keyring", "member", "staged", "at"])
+    .index("by_keyring_and_member_and_joined_and_at", ["keyring", "member", "joined", "at"])
     .index("by_keyring_and_key", ["keyring", "key"])
     .index("by_keyring_and_staged_and_run", ["keyring", "staged", "run", "at"])
     .index("by_keyring_and_staged_and_at", ["keyring", "staged", "at"])
     .index("by_keyring_and_removed_and_at", ["keyring", "removed", "at"]),
+  /** docs/spec/sync/keys.yaml, Paged, Staged */
+  standings: defineTable({
+    keyring: v.id("keyrings"),
+    member: v.string(),
+    appended: v.union(
+      v.object({ at: v.number(), seat: v.union(v.literal("member"), v.literal("sealer")) }),
+      v.object({ at: v.number(), seat: v.literal("removed"), seated: v.optional(v.number()) }),
+    ),
+    pending: v.optional(
+      v.object({
+        from: v.number(),
+        runs: v.array(v.object({ key: v.string(), run: v.number(), at: v.number() })),
+      }),
+    ),
+  }).index("by_keyring_and_member", ["keyring", "member"]),
   /** {@link Staged}, {@link Sealer} */
   stagings: defineTable({
     keyring: v.id("keyrings"),

@@ -6,7 +6,7 @@ import type { Author, Era } from "../sequence/room/rank";
 import { decodeNamed } from "../sequence/room/scope";
 import { Named as Logged } from "./named";
 import type { Signer } from "./sequenced/admissions";
-import type { Doc, Id, QueryCtx } from "./server";
+import type { Doc, QueryCtx } from "./server";
 import type { Staged, Succeeded } from "../../../../docs/spec/sync/keys.yaml";
 import type {
   Ranked,
@@ -36,9 +36,9 @@ export class Signers {
       .query("keyrings")
       .withIndex("by_row", (q) => q.eq("row", room))) {
       if (audience.user !== undefined || anchor > audience.length) continue;
-      const tip = await this.#entry(audience._id, anchor - 1);
+      const tip = await this.#entry(audience, anchor - 1);
       if (tip === undefined || Signers.#chained(tip) !== log) continue;
-      const admitted = Signers.#op(await this.#entry(audience._id, author.account - 1));
+      const admitted = Signers.#op(await this.#beside(tip, audience, author.account - 1));
       const account =
         (admitted?.op === "root" || admitted?.op === "add") && admitted.member.kind === "account"
           ? admitted.member.key
@@ -51,7 +51,7 @@ export class Signers {
         .withIndex("by_root", (q) => q.eq("root", Hex.encode(account)))
         .unique();
       if (head?.user === undefined) return undefined;
-      const key = Signers.#seated(await this.#entry(head._id, author.device - 1));
+      const key = Signers.#seated(await this.#entry(head, author.device - 1));
       return key === undefined ? undefined : { key, era: await this.#era(audience, tip) };
     }
     return undefined;
@@ -70,16 +70,18 @@ export class Signers {
       .withIndex("by_root", (q) => q.eq("root", room))
       .unique();
     if (head?.user === undefined || anchor > head.length) return undefined;
-    const tip = await this.#entry(head._id, anchor - 1);
+    const tip = await this.#entry(head, anchor - 1);
     if (tip === undefined || Signers.#chained(tip) !== log) return undefined;
-    const key = Signers.#seated(await this.#entry(head._id, author.account - 1));
+    const key = Signers.#seated(await this.#beside(tip, head, author.account - 1));
     return key === undefined ? undefined : { key, era: await this.#era(head, tip) };
   }
 
   /** {@link Ranked}, {@link Succeeded}, {@link Staged} */
   async #era(audience: Doc<"keyrings">, tip: Doc<"entries">): Promise<Era> {
     const stated =
-      audience.succeeds === undefined ? undefined : Signers.#op(await this.#entry(audience._id, 1));
+      audience.succeeds === undefined
+        ? undefined
+        : Signers.#op(await this.#beside(tip, audience, 1));
     return {
       successions: stated?.op === "succeeds" ? stated.successions : 0,
       removals: tip.removals,
@@ -87,8 +89,17 @@ export class Signers {
   }
 
   /** {@link Staged} */
-  async #entry(keyring: Id<"keyrings">, at: number): Promise<Doc<"entries"> | undefined> {
+  async #entry(keyring: Doc<"keyrings">, at: number): Promise<Doc<"entries"> | undefined> {
     return await new Logged(this.ctx, keyring, false).row(at);
+  }
+
+  /** {@link Staged} */
+  async #beside(
+    tip: Doc<"entries">,
+    keyring: Doc<"keyrings">,
+    at: number,
+  ): Promise<Doc<"entries"> | undefined> {
+    return at === tip.at ? tip : await this.#entry(keyring, at);
   }
 
   static #chained(this: void, tip: Doc<"entries">): string {

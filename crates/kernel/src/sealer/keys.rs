@@ -52,7 +52,7 @@ const PUBLISHED: &str = "_embedded/keyrings:published";
 /// docs/spec/sync/sealer.yaml, Asked
 const PAGE: i64 = 256;
 /// docs/spec/sync/keys.yaml, Paged
-const STAGED: usize = Limits::INDEX_RANGES / 4;
+const STAGED: usize = Limits::INDEX_RANGES / 8;
 
 /// docs/spec/fields/sealed.yaml, Unkeyed
 pub(crate) enum Unopened {

@@ -7,6 +7,7 @@ import { Reader } from "../lib/reader";
 import { Suite, SUITES } from "../lib/suite";
 import type { Decision } from "./carrier";
 import { Joined } from "./joined";
+import { Standings } from "./standings";
 import { Named, type Seat } from "./named";
 import { Reaper } from "./reaper";
 import { Lineage } from "./sequenced/lineage";
@@ -228,6 +229,9 @@ export class Keyrings {
   /** {@link Rooted} */
   static readonly ROOTED = 2;
 
+  /** {@link Succeeded} */
+  readonly #prefixes = new Map<Id<"keyrings">, { old: Head; length: number; logged: Named }>();
+
   constructor(private readonly ctx: QueryCtx) {}
 
   /** docs/spec/sync/reset.md, Kept */
@@ -299,8 +303,9 @@ export class Keyrings {
     if (!rooting && head.status.kind === "succeeded" && entries.length > 0)
       throw refused(`keyring ${head.root} is succeeded by ${head.status.successor}`);
     const audience = head.user === undefined;
-    const named = new Named(ctx, head._id, rooting);
-    const staged = new Staged(ctx, head, named);
+    const named = new Named(ctx, head, rooting);
+    const standings = new Standings(ctx);
+    const staged = new Staged(ctx, head, named, standings);
     let { length, generations, removals } = head;
     let key = Keyrings.key(head);
     let reappended = head.reappended ?? 0;
@@ -357,7 +362,10 @@ export class Keyrings {
       }
       known.members.set(member, false);
     };
-    for (const { entry, bytes, digest } of entries) {
+    const voids = entries.findLastIndex(
+      ({ entry: { body } }) => body.op.op === "remove" && body.op.member.kind === "account",
+    );
+    for (const [at, { entry, bytes, digest }] of entries.entries()) {
       if (Hex.encode(entry.body.prev) !== tip)
         throw refused(`an entry whose prev is not the head of keyring ${head.root}`);
       const { op } = entry.body;
@@ -433,10 +441,10 @@ export class Keyrings {
           key === undefined &&
           entry.body.from === undefined
         ) {
-          const { old, length } = await this.#prefix(head);
-          if (!(await this.#named(old, hex, length)))
+          const prefix = await this.#prefix(head);
+          if (!(await this.#named(prefix, hex)))
             throw refused(
-              `an \`Add\` of ${hex} to a successor of ${old.root}, which it did not name at ${length}`,
+              `an \`Add\` of ${hex} to a successor of ${prefix.old.root}, which it did not name at ${prefix.length}`,
             );
         }
         fields = { member: hex };
@@ -444,7 +452,7 @@ export class Keyrings {
         known.members.set(hex, true);
       } else if (hex !== undefined && audience && op.op === "remove") {
         fields = { member: hex, removed: true };
-        if (op.member.kind === "account") await this.#void(ctx, head._id);
+        if (at === voids) await this.#void(ctx, head._id);
         if (readded.has(hex) && (await named.holds(hex))) deferred.set(hex, key);
         else await release(hex, key);
       } else if (hex !== undefined) {
@@ -492,6 +500,9 @@ export class Keyrings {
         ...fields,
         ...(generation === undefined ? {} : { key: generation, ...committed }),
       });
+      named.appended(length);
+      if (fields.member !== undefined)
+        await standings.append(named, head._id, fields.member, length, Named.seated(fields));
       const moved = op.op === "invite" ? entry.body.from : undefined;
       if (moved !== undefined) await this.#moved(ctx, head, Hex.encode(moved.tip), length);
       else if (op.op === "invite")
@@ -771,24 +782,30 @@ export class Keyrings {
     if (succeeds?.op !== "succeeds" || from.length <= succeeds.length || from.length <= reappended)
       throw refused(`a re-append of entry ${from.length} of ${old.root} out of place`);
     const cursor = Math.max(succeeds.length, reappended);
-    const logged = new Named(this.ctx, old._id, false);
-    for await (const row of this.ctx.db
-      .query("entries")
-      .withIndex("by_keyring_and_removed_and_at", (q) =>
-        q
-          .eq("keyring", old._id)
-          .eq("removed", true)
-          .gte("at", cursor)
-          .lt("at", from.length - 1),
-      ))
+    const logged = new Named(this.ctx, old, false);
+    for (let at = cursor; ;) {
+      const candidate = await this.ctx.db
+        .query("entries")
+        .withIndex("by_keyring_and_removed_and_at", (q) =>
+          q
+            .eq("keyring", old._id)
+            .eq("removed", true)
+            .gte("at", at)
+            .lt("at", from.length - 1),
+        )
+        .first();
+      if (candidate === null) break;
+      const row = candidate.staged === undefined ? candidate : await logged.row(candidate.at);
       if (
+        row?.removed === true &&
         row.member !== undefined &&
-        (await logged.logged(row)) &&
         (await named.seat(row.member)) !== undefined
       )
         throw refused(
           `a re-append of entry ${from.length} of ${old.root} past its \`Remove\` of ${row.member} at ${row.at + 1}, which ${head.root} names`,
         );
+      at = candidate.at + 1;
+    }
     const held = await this.#logged(old, from.length - 1);
     const original = held === undefined ? undefined : Keyrings.entry(held.bytes);
     if (original === undefined || original.digest !== Hex.encode(from.tip))
@@ -1028,7 +1045,7 @@ export class Keyrings {
     return {
       length: head.length,
       ...(head.status.kind === "succeeded" ? { successor: head.status.successor } : {}),
-      entries: await this.#page(new Named(this.ctx, head._id, false), { from, count }, head.length),
+      entries: await this.#page(new Named(this.ctx, head, false), { from, count }, head.length),
     };
   }
 
@@ -1143,7 +1160,7 @@ export class Keyrings {
   ): Promise<Array<{ key: string; relay?: string }>> {
     const { head, seat } = await this.#admitted(principal, root);
     if (head.user !== undefined || seat !== "member") throw refused(DENIED);
-    const named = new Named(this.ctx, head._id, false);
+    const named = new Named(this.ctx, head, false);
     const homes: Array<{ key: string; relay?: string }> = [];
     for (const key of new Set(keys)) {
       const listed = await this.ctx.db
@@ -1291,50 +1308,46 @@ export class Keyrings {
   }
 
   /** {@link Succeeded} */
-  async #prefix(head: Head): Promise<{ old: Head; length: number }> {
+  async #prefix(head: Head): Promise<{ old: Head; length: number; logged: Named }> {
+    const held = this.#prefixes.get(head._id);
+    if (held !== undefined) return held;
     const old = head.succeeds === undefined ? null : await this.#head(head.succeeds);
     const stated = await this.#logged(head, 1);
     const op = stated === undefined ? undefined : Keyrings.entry(stated.bytes).entry.body.op;
     if (old === null || op?.op !== "succeeds")
       throw refused(`keyring ${head.root} states no log it succeeds`);
-    return { old, length: op.length };
+    const prefix = { old, length: op.length, logged: new Named(this.ctx, old, false) };
+    this.#prefixes.set(head._id, prefix);
+    return prefix;
   }
 
   /** {@link Succeeded} */
-  async #named(old: Head, member: string, length: number): Promise<boolean> {
-    const logged = new Named(this.ctx, old._id, false);
-    for await (const row of this.ctx.db
-      .query("entries")
-      .withIndex("by_keyring_and_member_and_at", (q) =>
-        q.eq("keyring", old._id).eq("member", member).lt("at", length),
-      )
-      .order("desc"))
-      if (await logged.logged(row)) return row.removed !== true && row.sealer !== true;
-    return false;
+  async #named(
+    { logged, length }: { logged: Named; length: number },
+    member: string,
+  ): Promise<boolean> {
+    return (await logged.standing(member, length))?.seat === "member";
   }
 
   /** {@link Succeeded} */
   async #derived(head: Head, named: Named, members: number): Promise<void> {
-    const { old, length } = await this.#prefix(head);
+    const prefix = await this.#prefix(head);
+    const { old, length, logged } = prefix;
     const rooted = await this.#logged(head, 0);
     const root = rooted === undefined ? undefined : Keyrings.entry(rooted.bytes).entry.body.op;
-    if (root?.op !== "root" || !(await this.#named(old, Hex.encode(root.member.key), length)))
+    if (root?.op !== "root" || !(await this.#named(prefix, Hex.encode(root.member.key))))
       throw refused(`a successor of ${old.root} rooted by an account it did not name at ${length}`);
-    const logged = new Named(this.ctx, old._id, false);
     const touched = new Set<string>();
     const signers = new Set<string>();
-    for await (const row of this.ctx.db
-      .query("entries")
-      .withIndex("by_keyring_and_at", (q) => q.eq("keyring", old._id).gte("at", length)))
-      if (await logged.logged(row)) {
-        const { op, signer } = Keyrings.entry(row.bytes).entry.body;
-        signers.add(Hex.encode(signer));
-        const sealer = row.sealer === true || (op.op === "remove" && op.member.kind === "sealer");
-        if (row.member !== undefined && !sealer) touched.add(row.member);
-      }
+    for await (const row of logged.rows(length, old.length)) {
+      const { op, signer } = Keyrings.entry(row.bytes).entry.body;
+      signers.add(Hex.encode(signer));
+      const sealer = row.sealer === true || (op.op === "remove" && op.member.kind === "sealer");
+      if (row.member !== undefined && !sealer) touched.add(row.member);
+    }
     let count = old.members ?? 0;
     for (const member of touched) {
-      if (await this.#named(old, member, length)) count += 1;
+      if (await this.#named(prefix, member)) count += 1;
       if (await logged.holds(member)) count -= 1;
     }
     const left = new Set<string>();
@@ -1343,7 +1356,7 @@ export class Keyrings {
         if (
           !left.has(account.root) &&
           !(await named.holds(account.root)) &&
-          (await this.#named(old, account.root, length))
+          (await this.#named(prefix, account.root))
         )
           left.add(account.root);
       }
@@ -1355,7 +1368,7 @@ export class Keyrings {
 
   /** {@link Staging} */
   async #logged(head: Head, at: number): Promise<Doc<"entries"> | undefined> {
-    return await new Named(this.ctx, head._id, false).row(at);
+    return await new Named(this.ctx, head, false).row(at);
   }
 
   async #member(principal: string, root: string | undefined): Promise<Head> {
@@ -1385,8 +1398,9 @@ export class Keyrings {
       const head = await this.#head(root);
       if (head !== null && head.user !== undefined) return head;
       if (head === null || token !== undefined) return this.#readable(principal, root, token);
-      if ((await this.#seat(principal, head)) === undefined)
-        throw await this.#departed(principal, head, page);
+      const named = new Named(this.ctx, head, false);
+      if ((await this.#seat(principal, head, named)) === undefined)
+        throw await this.#departed(principal, named, page);
       return head;
     }
     const audience =
@@ -1399,8 +1413,8 @@ export class Keyrings {
         ? null
         : await this.ctx.db
             .query("entries")
-            .withIndex("by_keyring_and_member_and_at", (q) =>
-              q.eq("keyring", audience._id).eq("member", root),
+            .withIndex("by_keyring_and_member_and_staged_and_at", (q) =>
+              q.eq("keyring", audience._id).eq("member", root).eq("staged", undefined),
             )
             .first();
     if (head === null || named === null)
@@ -1411,43 +1425,33 @@ export class Keyrings {
   /** {@link Appended} */
   async #through(principal: string, via: string): Promise<Head> {
     const head = await this.#head(via);
+    if (head === null) throw refused(DENIED);
+    const named = new Named(this.ctx, head, false);
     if (
-      head === null ||
-      ((await this.#seat(principal, head)) === undefined &&
-        (await this.#removal(principal, head, new Named(this.ctx, head._id, false))) === undefined)
+      (await this.#seat(principal, head, named)) === undefined &&
+      (await this.#removal(principal, named)) === undefined
     )
       throw refused(DENIED);
     return head;
   }
 
   /** {@link Appended} */
-  async #removal(principal: string, head: Head, named: Named): Promise<number | undefined> {
+  async #removal(principal: string, named: Named): Promise<number | undefined> {
     let removal: number | undefined;
     for await (const account of this.#accounts(principal)) {
-      let removed: number | undefined;
-      for await (const row of this.ctx.db
-        .query("entries")
-        .withIndex("by_keyring_and_member_and_at", (q) =>
-          q.eq("keyring", head._id).eq("member", account.root),
-        )
-        .order("desc")) {
-        if (!(await named.logged(row))) continue;
-        if (removed === undefined) {
-          if (row.removed !== true) break;
-          removed = row.at;
-        } else if (row.removed !== true) {
-          removal = Math.max(removal ?? removed, removed);
-          break;
-        }
-      }
+      const departed = await named.departed(account.root);
+      if (departed !== undefined) removal = Math.max(removal ?? departed, departed);
     }
     return removal;
   }
 
   /** {@link Appended} */
-  async #departed(principal: string, head: Head, { from, count }: { from: number; count: number }) {
-    const named = new Named(this.ctx, head._id, false);
-    const removal = await this.#removal(principal, head, named);
+  async #departed(
+    principal: string,
+    named: Named,
+    { from, count }: { from: number; count: number },
+  ) {
+    const removal = await this.#removal(principal, named);
     if (removal === undefined) return refused(DENIED);
     const entries = await this.#page(named, { from, count }, removal + 1);
     return removedRefused(DENIED, { length: removal + 1, entries });
@@ -1484,9 +1488,12 @@ export class Keyrings {
   }
 
   /** {@link Sealer} */
-  async #seat(principal: string, head: Head): Promise<Seat | undefined> {
+  async #seat(
+    principal: string,
+    head: Head,
+    named = new Named(this.ctx, head, false),
+  ): Promise<Seat | undefined> {
     if (head.user !== undefined) return head.user === principal ? "member" : undefined;
-    const named = new Named(this.ctx, head._id, false);
     let seat: Seat | undefined;
     for await (const account of this.#accounts(principal)) {
       const held = await named.seat(account.root);

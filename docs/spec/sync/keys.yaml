@@ -1063,18 +1063,36 @@ Paged:
   rule: >-
     An audience has no bound on its members but Convex's own on each call: every write an audience
     of any size needs lands in calls those bounds hold, each costing what it touches, never what the
-    audience holds. The component reads whether the log names a member by one indexed read of
-    that member's newest entries, once a call, and never a range of every member, so an `Add`, a
+    audience holds. The component reads whether the log names a member by one read of that
+    member's standing, once a call, and never a range of every member: a row of the component the
+    deployment alone writes, in the transaction of each entry appended naming the member, each
+    staged `Remove` of it and each reap of one (principles.Explicit), holding the member's newest
+    appended entry, once that is a `Remove` the position of the member's last seat before it, and
+    the staged `Remove`s of it staged while the log's head stood where the newest of them was, each
+    in a run starting at that length, since only a run staged at the head joins; a departure needs
+    that seat. Of those at most one joined, named by the first entry
+    appended at or past their start, which a call reads once a start, so a staging another
+    generation's `Key` outran costs no read however many the reaper has not yet deleted, and a
+    staged `Remove` at a later head replaces them; the entry next appended naming the member marks
+    the staged `Remove` of it that joined, which an old log's seat below that entry reads (Succeeded).
+    A standing holds at most one index range's share of the bytes a call reads, Convex's 16 MiB a
+    call reads over its 4,096 index ranges (`bytesRead / indexRanges`, 4 KiB), so a call its
+    ranges bound reads within Convex's bytes, and a staged
+    `Remove` past it is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, writing nothing. So an
+    `Add`, a
     `Remove`, a staged wrap, a staged `Remove` or a `Key` costs index ranges only for each member it
     touches, whatever the audience's size, and a `Remove` for each staging that wraps its member,
     whatever other stagings are live. A device sizes what it sends
-    by the ranges each row spends: a staged wrap or a staged `Remove` two (its member's newest
-    entries and the wrap already filed), so a page carries at most 1,024 of them
-    (`indexRanges / 4`), the rest of the budget the call's own; a generation's wraps past one page
+    by the intervals each row spends: a staged wrap, a staged `Remove` or a `Remove` its `Key`'s call
+    carries at most four (its member's standing, read once a call, the start its staged runs
+    share, the wrap filed or the stagings that wrap it, and the standing's `_id`, which Convex reads
+    again to rewrite it), so a page carries at most 512 of them (`indexRanges /
+    8`): 512 × 4 = 2,048, half of Convex's 4,096 index ranges, the rest the call's own; a generation's wraps past one page
     are staged ahead of the `Key` in pages of their own, and a re-key's `Remove`s, when they and
     the wraps the `Key`'s call carries are more than one page holds, as a run ahead of them
     (Staged), and an audience's
-    root naming more members than one call holds files its root and `Add`s 1,024 entries a call,
+    root naming more members than one call holds files its root and `Add`s 512 entries a call
+    (`indexRanges / 8`),
     the root's first, and stages its first generation on the keyring they make, its `Key` alone in
     the last call (Succeeded). A device sends a proposal's calls at once and the deployment runs one
     client's calls in order, so a page lands before the call it stages; a page refused leaves its
@@ -1535,7 +1553,8 @@ Gone:
     collaborative field, and the pass, before it deletes any other document of its rows, marks
     every keyring whose root names the row reaped and starts each one's reap pass (Retained), one
     index range a row and as many rows a step as its transaction has room for. The reap deletes
-    the keyring whole, its entries, members' seats, wraps, sender records, stagings and invites,
+    the keyring whole, its entries, members' seats and standings, wraps, sender records, stagings
+    and invites,
     then its head, so no member's device and no deployment table holds a log, wrap or sender
     record of an audience whose row no query can disclose (principles.Authorization); an append to
     a reaped keyring is refused `EMBEDDED_INVALID_ARGUMENT`, as one to a root another root outran

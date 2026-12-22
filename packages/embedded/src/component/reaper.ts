@@ -3,6 +3,7 @@ import type { TableNamesInDataModel } from "convex/server";
 import type { internal } from "./_generated/api";
 import { Reference } from "../lib/reference";
 import { Meter } from "./meter";
+import { Standings } from "./standings";
 import type { Work } from "./pass";
 import type { DataModel, Doc, Id, MutationCtx } from "./server";
 import type { Gone, Retained, Staged } from "../../../../docs/spec/sync/keys.yaml";
@@ -92,14 +93,19 @@ export class Reaper {
     { keyring, key }: Doc<"stagings">,
     run: readonly ["lt" | "gt", number] | undefined,
   ): Promise<boolean> {
-    return await this.#delete(
-      "entries",
-      this.ctx.db.query("entries").withIndex("by_keyring_and_staged_and_run", (q) => {
+    const standings = new Standings(this.ctx);
+    for await (const row of this.ctx.db
+      .query("entries")
+      .withIndex("by_keyring_and_staged_and_run", (q) => {
         const staged = q.eq("keyring", keyring).eq("staged", key);
         if (run === undefined) return staged;
         return run[0] === "lt" ? staged.lt("run", run[1]) : staged.gt("run", run[1]);
-      }),
-    );
+      })) {
+      await this.ctx.db.delete("entries", row._id);
+      await standings.prune(row);
+      if (await this.#spent()) return true;
+    }
+    return false;
   }
 
   /** {@link Retained} */
@@ -142,6 +148,10 @@ export class Reaper {
       (await this.#delete(
         "entries",
         db.query("entries").withIndex("by_keyring_and_at", (q) => q.eq("keyring", keyring)),
+      )) ||
+      (await this.#delete(
+        "standings",
+        db.query("standings").withIndex("by_keyring_and_member", (q) => q.eq("keyring", keyring)),
       )) ||
       (await this.#delete(
         "seats",
