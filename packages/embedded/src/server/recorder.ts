@@ -456,7 +456,6 @@ export class Recorder extends Capture implements HostedWriter {
       if (id === null) continue;
       const at = `${memberKey(table, id)}\u0000${field}`;
       this.stored.add(at);
-      this.stands?.stands.take(table, id, field);
       fieldsOf(rows, table, id).set(field, value);
       if (known === undefined) compared.delete(at);
       else compared.set(at, known);
@@ -468,7 +467,6 @@ export class Recorder extends Capture implements HostedWriter {
     rows: Rows,
     holding: boolean,
     compared: ReadonlyMap<string, Compared> = new Map(),
-    stood: ReadonlySet<string> = new Set(),
   ): Promise<number> {
     const located = [...rows.values()].map(({ table, id, fields }) => ({
       table,
@@ -484,17 +482,12 @@ export class Recorder extends Capture implements HostedWriter {
       if (id === null || current === null) continue;
       const key = memberKey(table, id);
       const held = this.before.get(key) ?? new Map<string, ConvexValue | undefined>();
-      const own = [...fields.keys()].some((field) => !stood.has(`${key}\u0000${field}`));
-      if (holding && own) this.before.set(key, held);
+      if (holding) this.before.set(key, held);
       const stored: GenericDocument = { ...current };
       const tops = new Set<string>();
       for (const [field, value] of fields) {
         const before = fieldValue(current, field);
-        const seat = stood.has(`${key}\u0000${field}`);
-        if (holding && !seat && !held.has(field)) {
-          const run = this.stands?.stands.take(table, id, field);
-          held.set(field, run === undefined ? before : run.before);
-        }
+        if (holding && !held.has(field)) held.set(field, before);
         const known = compared.get(`${key}\u0000${field}`);
         if (
           known !== undefined && known.held === before
@@ -502,7 +495,6 @@ export class Recorder extends Capture implements HostedWriter {
             : Value.equal(before ?? null, value ?? null)
         )
           continue;
-        if (holding && seat) this.stands?.stands.seat(table, id, field, before, value);
         assignField(stored, field, value === undefined ? DELETE_FIELD : value);
         tops.add(root(field));
       }
@@ -549,33 +541,9 @@ export class Recorder extends Capture implements HostedWriter {
         fieldsOf(rows, table, id).set(field, named);
       }
     for (const { table, id } of rows.values()) this.ledger.seated(table, id);
-    const stood = inserted ? new Set<string>() : this.#stood(rows);
-    const put = await this.#put(rows, true, new Map(), stood);
+    const put = await this.#put(rows, true);
     const lifted = inserted ? 0 : await this.#lift();
     return put + lifted;
-  }
-
-  /** {@link Seated} */
-  #stood(rows: Rows): Set<string> {
-    const out = new Set<string>();
-    const stands = this.stands;
-    if (stands === undefined) return out;
-    for (const { table, rowId, fields } of stands.stands.read(stands.rows)) {
-      const key = memberKey(table, rowId);
-      const heads = this.heads.get(key);
-      const seats = stands.stands.seats(table, rowId);
-      for (const [field, read] of fields) {
-        const at = `${key}\u0000${field}`;
-        if (this.forgotten.has(at) || heads?.has(field) === true) continue;
-        if (this.ledger.has(table, rowId, field)) continue;
-        const seat = seats?.get(field);
-        if (seat !== undefined && Value.equal(seat.value ?? null, read)) continue;
-        fieldsOf(rows, table, rowId).set(field, read);
-        out.add(at);
-        this.forgotten.add(at);
-      }
-    }
-    return out;
   }
 
   /** {@link Seated} */
@@ -587,7 +555,6 @@ export class Recorder extends Capture implements HostedWriter {
         if (this.ledger.has(table, rowId, field)) continue;
         fieldsOf(rows, table, rowId).set(field, read);
         this.raised.add(`${key}\u0000${field}`);
-        this.stands?.stands.take(table, rowId, field);
         fields.delete(field);
       }
       if (fields.size === 0) this.heads.delete(key);

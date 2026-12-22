@@ -26,8 +26,7 @@ import type { Minted, Paginated, QueryRow } from "./query";
 import { Bounds, type Keyring } from "./bounds";
 import { Ledger } from "./ledger";
 import type { Change, Digests } from "./digests";
-import type { Root, Seat } from "./batch";
-import { Folds } from "./folds";
+import type { Root } from "./batch";
 import { digest } from "../component/chunked/version";
 import { Meter } from "../component/meter";
 import { UnitRow } from "../component/unitrow";
@@ -51,8 +50,6 @@ import type {
   Hold,
   Hosted,
   Inserted,
-  Prepared,
-  Reads as Needed,
   Removed,
   Rendered,
   Snapshot,
@@ -67,8 +64,6 @@ import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.y
 import type { Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Grown, Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
-import type { Stands } from "./stands";
-import type { Miss } from "./missed";
 import type { Document } from "../../../../docs/spec/runtime/limits/documents.yaml";
 import type { Versioned } from "../../../../docs/spec/runtime/schema.yaml";
 import type { Page } from "../../../../docs/spec/runtime/limits/transactions.yaml";
@@ -108,15 +103,9 @@ export class Capture implements HostedReader {
   });
   protected readonly heads = new Map<string, Map<string, ConvexValue>>();
   /** {@link Seated} */
-  protected readonly forgotten = new Set<string>();
-  /** {@link Seated} */
   protected readonly raised = new Set<string>();
   /** {@link Born} */
   protected readonly born = new Set<string>();
-  protected stands: { readonly stands: Stands; readonly rows: ReadonlySet<string> } | undefined;
-  /** {@link Needed} */
-  #need: { readonly tables: ReadonlySet<string>; readonly rows: ReadonlySet<string> } | undefined;
-  readonly #missed = new Map<string, Miss>();
   /** {@link Seated} */
   protected readonly before = new Map<string, Map<string, ConvexValue | undefined>>();
   /** {@link Removed} */
@@ -417,9 +406,7 @@ export class Capture implements HostedReader {
       const key = memberKey(table, rowId);
       const fields = this.before.get(key) ?? new Map<string, ConvexValue | undefined>();
       this.before.set(key, fields);
-      if (fields.has(field)) continue;
-      const run = this.stands?.stands.take(table, rowId, field);
-      fields.set(field, run === undefined ? value : run.before);
+      if (!fields.has(field)) fields.set(field, value);
     }
   }
 
@@ -468,7 +455,6 @@ export class Capture implements HostedReader {
       const before = held.get(name);
       if (before === undefined || current[name] === undefined) continue;
       this.departed.add(at);
-      this.stands?.stands.leave(table, rowId, name, before);
     }
   }
 
@@ -481,26 +467,6 @@ export class Capture implements HostedReader {
     return hashed;
   }
 
-  /** {@link Seated} */
-  get seats(): Map<string, Seat> {
-    const out = new Map<string, Seat>();
-    for (const at of this.departed) {
-      const [table = "", rowId = "", name = ""] = at.split("\u0000");
-      const held = this.#rows.value(memberKey(table, rowId));
-      const current =
-        held === undefined || held === null ? held : this.#unstood(table, rowId, held);
-      const value: unknown = current?.[name];
-      if (current === undefined || current === null || value === undefined) continue;
-      out.set(at, {
-        digest: this.digest(table, rowId, name, value),
-        rest: Folds.rest(current, name),
-        ...Capture.#entries(current),
-        bytes: DocumentSize.value(current),
-      });
-    }
-    return out;
-  }
-
   /** {@link Snapshot} */
   async again(rows: readonly { table: string; rowId: string }[]): Promise<void> {
     for (const { table, rowId } of rows) {
@@ -508,34 +474,6 @@ export class Capture implements HostedReader {
       if (id === null) this.#rows.read(memberKey(table, rowId), null);
       else await this.row(table, id);
     }
-  }
-
-  /** {@link Prepared} */
-  stand(stands: Stands, rows: ReadonlySet<string>): void {
-    this.stands = { stands, rows };
-  }
-
-  /** {@link Needed} */
-  need(tables: ReadonlySet<string>, rows: ReadonlySet<string>): void {
-    this.#need = { tables, rows };
-  }
-
-  /** {@link Needed} */
-  get missed(): readonly Miss[] {
-    return [...this.#missed.values()];
-  }
-
-  #miss(table: string, rowId: string, key: string): void {
-    const need = this.#need;
-    if (
-      need === undefined ||
-      !need.tables.has(table) ||
-      need.rows.has(key) ||
-      this.stands?.rows.has(key) === true ||
-      this.ledger.place(rowId) !== undefined
-    )
-      return;
-    this.#missed.set(key, { table, rowId });
   }
 
   /** {@link Patch} */
@@ -565,10 +503,6 @@ export class Capture implements HostedReader {
       this.#restores.delete(`${memberKey(table, rowId)}\u0000${field}`);
     for (const { table, rowId, field } of restored)
       this.#restores.add(`${memberKey(table, rowId)}\u0000${field}`);
-  }
-
-  stood(table: string, rowId: string): ReadonlyMap<string, ConvexValue> | undefined {
-    return this.stands?.stands.get(table, rowId, this.stands.rows);
   }
 
   head(table: string, rowId: string, field: string, read: ConvexValue, born = false): void {
@@ -607,7 +541,6 @@ export class Capture implements HostedReader {
   forget(fields: readonly { table: string; rowId: string; field: string }[]): void {
     for (const { table, rowId, field } of fields) {
       const key = memberKey(table, rowId);
-      this.forgotten.add(`${key}\u0000${field}`);
       const held = this.heads.get(key);
       held?.delete(field);
       if (held?.size === 0) this.heads.delete(key);
@@ -718,20 +651,10 @@ export class Capture implements HostedReader {
     const row = await this.known(table, id);
     const held = this.before.get(memberKey(table, id));
     if (row === null) return row;
-    const unstood = this.#unstood(table, id, row);
-    if (held === undefined) return unstood;
-    const based: GenericDocument = { ...unstood };
+    if (held === undefined) return row;
+    const based: GenericDocument = { ...row };
     for (const [field, value] of held) assignField(based, field, value ?? DELETE_FIELD);
     return based;
-  }
-
-  /** {@link Seated} */
-  #unstood(table: string, id: string, row: GenericDocument): GenericDocument {
-    const seats = this.stands?.stands.seats(table, id);
-    if (seats === undefined) return row;
-    const out: GenericDocument = { ...row };
-    for (const [field, { before }] of seats) assignField(out, field, before ?? DELETE_FIELD);
-    return out;
   }
 
   async visible(table: string, id: string): Promise<GenericDocument | null> {
@@ -882,14 +805,8 @@ export class Capture implements HostedReader {
         : this.views.held(table, value);
     if (declared === undefined) return { rowId, row, viewing };
     const key = memberKey(table, rowId);
-    this.#miss(table, rowId, key);
     for (const [field, held] of Object.entries((await this.source?.overlay(table, value)) ?? {}))
       assignField(row, field, held ?? DELETE_FIELD);
-    for (const [field, read] of this.stood(table, rowId) ?? [])
-      if (!this.forgotten.has(`${key}\u0000${field}`)) {
-        viewing.delete(field);
-        assignField(row, field, read);
-      }
     for (const [field, read] of this.heads.get(key) ?? []) {
       viewing.delete(field);
       assignField(row, field, read);
@@ -949,12 +866,6 @@ export class Capture implements HostedReader {
     if (!Object.hasOwn(row, EMBEDDED)) return row;
     const { [EMBEDDED]: _held, ...rest } = row;
     return rest;
-  }
-
-  /** {@link Versioned} */
-  static #entries(this: void, row: GenericDocument): { entries?: Record<string, unknown> } {
-    const entries = Embedded.decode(row).shown;
-    return entries === undefined ? {} : { entries };
   }
 
   add(rows: QueryRow[]): void {
@@ -1104,11 +1015,6 @@ export class Capture implements HostedReader {
   }
 
   /** {@link SupersededLaw} */
-  get seen(): ReadonlySet<string> {
-    return this.#read;
-  }
-
-  /** {@link SupersededLaw} */
   watch(): void {
     this.#watched ??= new Watched();
   }
@@ -1242,8 +1148,7 @@ export class Capture implements HostedReader {
     const changes = [];
     for (const { table, id, inserted } of this.ledger.rows()) {
       const known = this.inserted.get(id) ?? (await this.known(table, id));
-      const stood = known === null ? null : this.#unstood(table, id, known);
-      const current = stood === null ? null : Capture.bare(stood);
+      const current = known === null ? null : Capture.bare(known);
       if (
         current === null
           ? inserted
@@ -1257,7 +1162,7 @@ export class Capture implements HostedReader {
         id,
         current,
         inserted,
-        stood === null ? {} : Embedded.inline({ refs: Embedded.decode(stood).refs }),
+        known === null ? {} : Embedded.inline({ refs: Embedded.decode(known).refs }),
       );
       if (change !== undefined) changes.push(change);
     }

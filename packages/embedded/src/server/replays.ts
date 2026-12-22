@@ -49,7 +49,6 @@ import { Crossed } from "./crossed";
 import type { HeldLeft } from "../component/chunked/heads";
 import { type Expected, Matched } from "./matched";
 import { Lineage } from "../component/sequenced/lineage";
-import { Missed } from "./missed";
 import { Bases } from "./bases";
 import { memberKey, memberOf } from "./capture";
 import type { Recorder, Render } from "./recorder";
@@ -414,13 +413,7 @@ export class Replays {
     validateJson(handed, this.mutation.args, "args", run.capture);
     run.opens.argue(this.mutation.declaration.sealed.envelopes(handed));
     await new Tagged(pushed.randomSeed).run(async () => {
-      try {
-        await run.handle(this.mutation.handler, handed);
-      } catch (error) {
-        Replays.#unmissed(run.capture, opened);
-        throw error;
-      }
-      Replays.#unmissed(run.capture, opened);
+      await run.handle(this.mutation.handler, handed);
       await run.settle(false);
     });
     const inserts = Inserts.match(
@@ -465,8 +458,6 @@ export class Replays {
     for (const entry of entries) {
       const { table, rowId, field, ref, kind, value, inserted } = entry;
       if (HeldKind.decode(kind) === undefined || holding.has(ref)) continue;
-      const stood = capture.stood(table, rowId)?.get(field);
-      if (stood !== undefined && equalValues(value, stood)) continue;
       const found = inserted ? null : await capture.base(table, rowId);
       // docs/spec/mutations/revisions.yaml, Patch
       if (found !== null && capture.restored(table, rowId, field)) {
@@ -872,13 +863,6 @@ export class Replays {
       // A value too short to spell a header and a handle names no sender.
       return undefined;
     }
-  }
-
-  /** {@link Needed}: a handler that read a row outside those it was handed ends its replay, with
-   * every such row, whatever it did with the reads, for they read as the row holds it. */
-  static #unmissed(this: void, capture: Recorder, opened: Opened): void {
-    const rows = capture.missed;
-    if (rows.length > 0) throw Missed.encode(rows, opened.count);
   }
 
   /** {@link Settled}: a field's whole tail where the record compiles it, else what its write reads. */
