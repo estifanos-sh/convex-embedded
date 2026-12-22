@@ -217,6 +217,12 @@ export class Meter {
   ) {}
 
   /** {@link Guarded} */
+  #admitted: Partial<Usage> = {};
+
+  /** {@link Guarded} */
+  readonly #dispatched: Partial<Usage>[] = [{}];
+
+  /** {@link Guarded} */
   async residual(reserve: Partial<Usage> = {}): Promise<Usage> {
     return this.#hand(await this.ctx.meta.getTransactionMetrics(), reserve);
   }
@@ -433,10 +439,11 @@ export class Meter {
       query: Query,
       ...args: ArgsAndOptions<Query, AdvancedRunQueryOptions>
     ): Promise<FunctionReturnType<Query>> => {
-      if (Reflect.get(Object(args[1]), "useStaleSnapshot") !== true)
-        await meter.#call(loaded, covered, free, query);
-      Meter.#open(opened);
-      return await ctx.runQuery(query, ...args);
+      const held =
+        Reflect.get(Object(args[1]), "useStaleSnapshot") === true
+          ? undefined
+          : await meter.#call(loaded, covered, free, query);
+      return await meter.#dispatch(held, opened, async () => await ctx.runQuery(query, ...args));
     };
     if (!("runMutation" in ctx)) return loaded.on({ ...ctx, runQuery });
     const runMutation = async <
@@ -447,9 +454,12 @@ export class Meter {
       mutation: Mutation,
       ...args: ArgsAndOptions<Mutation, { transactionLimits?: TransactionLimits }>
     ): Promise<FunctionReturnType<Mutation>> => {
-      await meter.#call(loaded, covered, free, mutation);
-      Meter.#open(opened);
-      return await ctx.runMutation(mutation, ...args);
+      const held = await meter.#call(loaded, covered, free, mutation);
+      return await meter.#dispatch(
+        held,
+        opened,
+        async () => await ctx.runMutation(mutation, ...args),
+      );
     };
     return loaded.on({ ...ctx, runQuery, runMutation });
   }
@@ -459,15 +469,41 @@ export class Meter {
     if (opened !== undefined) opened.count += 1;
   }
 
+  /** {@link Guarded} */
   async #call(
     loaded: Loaded,
     covered: Set<string>,
     free: ReadonlySet<string>,
     called: unknown,
-  ): Promise<void> {
-    if (!covered.delete(Meter.module(called)) && !free.has(Meter.#path(called)))
-      await this.hold(await loaded.held(called));
-    await loaded.took(called);
+  ): Promise<Partial<Usage> | undefined> {
+    const checked = !covered.delete(Meter.module(called)) && !free.has(Meter.#path(called));
+    const shown = this.#dispatched.length - 1;
+    const metrics = checked ? await this.ctx.meta.getTransactionMetrics() : undefined;
+    let held: Partial<Usage> | undefined;
+    await loaded.admit(called, (reserve) => {
+      if (metrics === undefined) return;
+      const unshown = Meter.plus(this.#admitted, Meter.#negated(this.#dispatched[shown] ?? {}));
+      Meter.held(Meter.less(metrics, unshown), reserve);
+      held = reserve;
+      this.#admitted = Meter.plus(this.#admitted, reserve);
+    });
+    return held;
+  }
+
+  /** {@link Guarded} */
+  async #dispatch<T>(
+    held: Partial<Usage> | undefined,
+    opened: Opened | undefined,
+    call: () => Promise<T>,
+  ): Promise<T> {
+    Meter.#open(opened);
+    const answer = call();
+    if (held !== undefined) this.#dispatched.push(Meter.plus(this.#dispatched.at(-1) ?? {}, held));
+    return await answer;
+  }
+
+  static #negated(this: void, usage: Partial<Usage>): Partial<Usage> {
+    return Object.fromEntries(Limit.METRICS.map((metric) => [metric, -(usage[metric] ?? 0)]));
   }
 
   static #path(this: void, reference: unknown): string {

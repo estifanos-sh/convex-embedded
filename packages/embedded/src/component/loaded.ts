@@ -35,25 +35,28 @@ export class Loaded {
   }
 
   async held(reference: unknown): Promise<Partial<Usage>> {
-    const context = this.loads.of(reference).databaseQueries ?? LIMITS.callIndexRanges;
     const { kind } = this.state;
-    const shared = kind === "unstarted" || kind === "opened" ? Loads.SHARED : 0;
-    const { bits } = await this.#masks();
-    const at = this.loads.at(Meter.module(reference));
-    const loaded = at !== undefined && Loaded.#has(bits, at);
-    return { databaseQueries: context + shared + (loaded ? 0 : 1) };
+    return this.#held(reference, kind === "unstarted" || kind === "opened", await this.#masks());
   }
 
   /** {@link Guarded} */
-  async took(reference: unknown): Promise<void> {
-    const masks = this.#masks();
-    this.state = { kind: "loaded", masks };
-    const { bits, learned } = await masks;
+  async admit(reference: unknown, hold: (reserve: Partial<Usage>) => void): Promise<void> {
+    const masks = await this.#masks();
+    const state = this.state;
+    hold(this.#held(reference, state.kind === "opened", masks));
+    if (state.kind === "opened") this.state = { kind: "loaded", masks: state.masks };
     const at = this.loads.at(Meter.module(reference));
-    if (at !== undefined && !Loaded.#has(bits, at)) {
-      Loaded.#set(bits, at);
-      Loaded.#set(learned, at);
+    if (at !== undefined && !Loaded.#has(masks.bits, at)) {
+      Loaded.#set(masks.bits, at);
+      Loaded.#set(masks.learned, at);
     }
+  }
+
+  #held(reference: unknown, first: boolean, { bits }: Masks): Partial<Usage> {
+    const context = this.loads.of(reference).databaseQueries ?? LIMITS.callIndexRanges;
+    const at = this.loads.at(Meter.module(reference));
+    const loaded = at !== undefined && Loaded.#has(bits, at);
+    return { databaseQueries: context + (first ? Loads.SHARED : 0) + (loaded ? 0 : 1) };
   }
 
   /** {@link Guarded} */

@@ -213,7 +213,14 @@ Guarded:
     call dispatched or answer learned adds to, read once however many calls start together) and past them the context reads of the module it reaches, as the build
     counted them, or a call's load (`callIndexRanges`) where the build counted none, else it is
     refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed and catchable, since a call crossing a
-    limit as its context's reads apply fails the transaction uncatchably; only the push's settles
+    limit as its context's reads apply fails the transaction uncatchably; it holds them back from
+    the room the transaction has left past what the calls it started hold that the metrics it read
+    do not yet show, checked, held and its module marked loaded in one step, so calls started
+    together never each pass against the one room; Convex charges a nested call whole before it
+    answers a metrics read issued after the call was dispatched, so a check holds back what the
+    calls admitted and not yet dispatched hold and what those dispatched after its read was issued
+    hold, each a running sum by dispatch order, never a call the metrics show and never a scan of
+    the calls outstanding; only the push's settles
     and births (Replay; fields/log.yaml, Born) start on what the push holds back for them instead,
     their start spent within it, as every call a run hands limits does (a fold's settle and check,
     a page's query): Convex sets a call's limits before its context runs, so a call loading its
