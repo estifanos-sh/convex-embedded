@@ -27,6 +27,8 @@ mod retire;
 mod scope;
 mod serve;
 
+pub(super) use retire::Answered;
+
 /// docs/spec/runtime/dispatch.yaml, Scoped
 const SPAN: usize = 32;
 

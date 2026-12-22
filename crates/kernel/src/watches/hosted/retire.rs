@@ -1,5 +1,7 @@
 //! docs/spec/runtime/dispatch.yaml, Scoped
 
+use std::collections::BTreeMap;
+
 use super::super::Watches;
 use super::super::scope::Watch;
 use crate::handlers::Ends;
@@ -7,6 +9,10 @@ use crate::outbox::Outbox;
 use value::Domain;
 
 use super::{Last, Shown, following, withheld};
+
+/// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/queries/watches.yaml, Holds
+#[derive(Default)]
+pub(crate) struct Answered(BTreeMap<Watch, Last>);
 
 impl Watches {
     /// docs/spec/sync/pages.yaml, Stand
@@ -182,8 +188,29 @@ impl Watches {
                 })
     }
 
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/queries/watches.yaml, Holds
+    pub(in super::super) fn answered(&self) -> Answered {
+        Answered(
+            self.watched
+                .iter()
+                .map(|(watch, entry)| (*watch, entry.view.last))
+                .collect(),
+        )
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/queries/watches.yaml, Holds
+    pub(in super::super) fn reopened(&mut self, watch: Watch) {
+        let Some(last) = self.answered.0.remove(&watch) else {
+            return;
+        };
+        if let Some(entry) = self.watched.get_mut(&watch) {
+            entry.view.last = last;
+        }
+    }
+
     /// docs/spec/sync/auth/partitions.yaml, Clear
     pub(crate) fn cleared(&mut self, outbox: &mut Outbox) -> u64 {
+        self.answered = Answered::default();
         for entry in self.watched.values_mut() {
             entry.view.last = Last::None;
         }

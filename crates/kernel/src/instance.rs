@@ -164,7 +164,7 @@ impl Core {
         // docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Watches
         std::mem::swap(&mut fresh.outbox, &mut self.outbox);
         fresh.outbox.sealer.unload();
-        fresh.watches.follow(&self.watches);
+        fresh.watches.follow(&self.watches, emptied);
         std::mem::swap(&mut fresh.client, &mut self.client);
         fresh.store.session().follow(self.store.session().open());
         fresh.next_wait = self.next_wait;

@@ -21,7 +21,7 @@ use crate::handlers::{Done, Pins, ReadSet, Reads};
 use crate::outbox::Outbox;
 
 use self::heard::Heard;
-use self::hosted::{Hosts, View};
+use self::hosted::{Answered, Hosts, View};
 use self::readers::{Reader, Readers};
 use self::scope::Watch;
 
@@ -98,6 +98,8 @@ pub(crate) struct Watches {
     behind: BTreeMap<RowKey, Vec<String>>,
     /// docs/spec/queries/watches.yaml, Late
     late: BTreeSet<Watch>,
+    /// docs/spec/runtime/kernel.yaml, Reopened
+    answered: Answered,
     budgets: Budgets,
     #[cfg(feature = "counters")]
     kept_visits: u64,
@@ -144,6 +146,7 @@ impl Watches {
             runs: 0,
             behind: BTreeMap::new(),
             late: BTreeSet::new(),
+            answered: Answered::default(),
             budgets: Budgets::default(),
             #[cfg(feature = "counters")]
             kept_visits: 0,
@@ -195,6 +198,7 @@ impl Watches {
                 kept: None,
             }),
         );
+        self.reopened(watch);
         self.trail(watch);
         self.rescope(watch, outbox);
         #[cfg(feature = "counters")]
@@ -212,6 +216,7 @@ impl Watches {
     /// docs/spec/sync/pages.yaml, Held, Closed
     pub(crate) fn unwatch(&mut self, watch: Watch, (outbox, broken): (&mut Outbox, &mut Broken)) {
         self.retire(watch, outbox);
+        self.reopened(watch);
         let Some(mut gone) = self.watched.remove(&watch) else {
             return;
         };
@@ -243,8 +248,11 @@ impl Watches {
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched, Reopened
-    pub(crate) const fn follow(&mut self, ended: &Self) {
+    pub(crate) fn follow(&mut self, ended: &Self, emptied: bool) {
         self.version = ended.version;
+        if !emptied {
+            self.answered = ended.answered();
+        }
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched

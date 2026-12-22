@@ -486,7 +486,7 @@ impl Watches {
                 (None, Some(key)) => kept(step, view, key, spans)?,
                 (None, None) => false,
             },
-            Hold::Archived | Hold::Free => false,
+            Hold::Archived | Hold::Free | Hold::Rendered(_) => false,
         };
         let ranging: Vec<String> = match refused {
             Some(Some(at)) => {

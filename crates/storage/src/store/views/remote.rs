@@ -675,14 +675,21 @@ impl RemoteDoc<'_> {
         })
     }
 
-    /// docs/spec/queries/watches.yaml, Unsettled; docs/spec/runtime/dispatch.yaml, Readback
+    /// docs/spec/queries/watches.yaml, Unsettled
     pub fn changed(&self, table: &str, local_document_id: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| {
             Ident::decode(table)?;
             Ok(txn.row_has_pending_edit(table, local_document_id)?
-                || txn.room_rowed(table, local_document_id)?
                 || (txn.remote_doc_read(table, local_document_id)?.is_none()
                     && txn.doc_has(table, local_document_id)?))
+        })
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readback; docs/spec/sync/peers.yaml, Released
+    pub fn rendered(&self, table: &str, local_document_id: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            Ident::decode(table)?;
+            txn.room_rowed(table, local_document_id)
         })
     }
 

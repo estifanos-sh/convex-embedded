@@ -377,9 +377,9 @@ impl Edits {
                         held = Hold::Edit;
                         break 'reads;
                     }
-                    Hold::Applied(at) => held = held.newest(at),
+                    Hold::Applied(at) | Hold::Rendered(Some(at)) => held = held.newest(at),
                     Hold::Archived => archived = true,
-                    Hold::Free => {}
+                    Hold::Rendered(None) | Hold::Free => {}
                 }
             }
         }
@@ -808,6 +808,8 @@ pub(super) enum Hold {
     /// docs/spec/mutations/revisions.yaml, Listed
     Archived,
     Edit,
+    /// docs/spec/runtime/dispatch.yaml, Readback; docs/spec/sync/peers.yaml, Released
+    Rendered(Option<i64>),
 }
 
 impl Hold {
@@ -848,10 +850,14 @@ fn hold(store: &storage::Step<'_>, id: &str) -> Result<Hold, StorageError> {
             if store.remote().doc().changed(table, filing.id())? {
                 return Ok(Hold::Edit);
             }
+            let rendered = store.remote().doc().rendered(table, filing.id())?;
             let applied = match filing.hosted() {
                 Some(hosted) => store.remote().settled().at(table, &hosted)?,
                 None => None,
             };
+            if rendered {
+                return Ok(Hold::Rendered(applied));
+            }
             Ok(applied.map_or(Hold::Free, Hold::Applied))
         }
     }
