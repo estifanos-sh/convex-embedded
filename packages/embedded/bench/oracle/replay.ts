@@ -2061,7 +2061,8 @@ export class Replay {
    * each left every room from past a call's load to none, applied or refused
    * `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text and its row untouched, never its
    * transaction lost though the refusal answers typed ({@link Versions.lost}); each applied at the
-   * widest room and refused at none. */
+   * widest room and refused at none; and a nested call of a module its caller loaded, or of its
+   * own, first applied at its context alone, the module's load spent before. */
   async spent(): Promise<Failure[]> {
     return await this.#judged(async () => {
       await this.#registry.mutation(App.PUSH, {
@@ -2115,6 +2116,32 @@ export class Replay {
         }
         if (!outcomes.has("refused"))
           this.#fail("refused", `spend ${body ?? "drop"} refused at no room`);
+      }
+      for (const target of ["parent", "same"] as const) {
+        let fitted = widest + 1;
+        for (let room = widest; room >= 0; room -= 1) {
+          const answered = await this.#registry.mutation("notes:outer", { room, target }).then(
+            () => "applied",
+            (error: unknown) => {
+              const data = record(error instanceof ConvexError ? error.data : undefined);
+              return data?.code === "EMBEDDED_INADMISSIBLE" && data.refusal === "limitExceeded"
+                ? "refused"
+                : `lost: ${error instanceof Error ? error.message : String(error)}`;
+            },
+          );
+          if (answered.startsWith("lost") || this.#store.lost !== undefined)
+            this.#fail("refused", `fit ${target} at room ${room} ${answered}`);
+          if (answered === "applied") {
+            if (fitted !== room + 1)
+              this.#fail("refused", `fit ${target} applied at room ${room}, refused above it`);
+            fitted = room;
+          }
+        }
+        if (fitted !== LIMITS.callIndexRanges)
+          this.#fail(
+            "refused",
+            `fit ${target} first applied at room ${fitted}, not at ${LIMITS.callIndexRanges}, its module's context, the module loaded`,
+          );
       }
       if (keys.size > 0 && !lost)
         this.#red(

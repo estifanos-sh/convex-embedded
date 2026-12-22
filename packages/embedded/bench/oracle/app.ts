@@ -377,6 +377,9 @@ const NAMES = [
   "planted",
   "unmemoed",
   "replanted",
+  "outer",
+  "inner",
+  "fit",
   "thenned",
   "told",
   "untallied",
@@ -455,6 +458,10 @@ const droppedRef = makeFunctionReference<"mutation", { id: string }, null>("note
 const adoptedRef = makeFunctionReference<"mutation", { parent: string; key: string }, null>(
   "notes:adopted",
 );
+type Fit = { room: number; target: "parent" | "same" };
+const fit = makeFunctionReference<"mutation", Fit, null>("notes:fit");
+const inner = makeFunctionReference<"mutation", Record<string, never>, null>("notes:inner");
+const touch = makeFunctionReference<"mutation", Record<string, never>, null>("other:touch");
 const childed = makeFunctionReference<"mutation", { parent: string; key: string }, null>(
   "notes:child",
 );
@@ -902,7 +909,10 @@ const manifest = {
 };
 const embedded = defineEmbedded({
   component,
-  manifest: { notes: manifest.notes },
+  manifest: {
+    notes: manifest.notes,
+    other: { touch: { kind: "mutation", placement: "replicated", visibility: "public" } },
+  },
   schema,
 });
 const { replicated, revisions } = embedded;
@@ -1047,6 +1057,11 @@ const plain = {
       return caught;
     },
   }),
+};
+
+/** docs/spec/runtime/limits/transactions.yaml, Guarded: a second replicated module. */
+const other = {
+  touch: replicated.mutation({ args: {}, handler: async () => await Promise.resolve(null) }),
 };
 
 /** docs/spec/runtime/meta.yaml, Nested: a module only `plain:gated` calls, so that call loads it. */
@@ -2544,6 +2559,35 @@ const notes = {
       return null;
     },
   }),
+  /** docs/spec/runtime/limits/transactions.yaml, Guarded: `fit` nested, after `other:touch` where
+   * `target` is the parent's, so the module `fit` calls stands loaded before it. */
+  outer: replicated.mutation({
+    args: { room: v.number(), target: v.union(v.literal("parent"), v.literal("same")) },
+    handler: async (ctx, args) => {
+      if (args.target === "parent") await ctx.runMutation(touch, {});
+      await ctx.runMutation(fit, args);
+      return null;
+    },
+  }),
+  /** docs/spec/runtime/limits/transactions.yaml, Guarded: reads until `room` is left, then calls
+   * `other:touch`, which its caller loaded, or `inner`, of its own module. */
+  fit: replicated.mutation({
+    args: { room: v.number(), target: v.union(v.literal("parent"), v.literal("same")) },
+    handler: async (ctx, { room, target }) => {
+      for (
+        let at = 0;
+        (await ctx.meta.getTransactionMetrics()).databaseQueries.remaining > room;
+        at += 1
+      )
+        await ctx.db
+          .query("notes")
+          .withIndex("by_key", (q) => q.eq("key", `fit${at}`))
+          .first();
+      await ctx.runMutation(target === "parent" ? touch : inner, {});
+      return null;
+    },
+  }),
+  inner: replicated.mutation({ args: {}, handler: async () => await Promise.resolve(null) }),
   /** docs/spec/fields/sealed.yaml, Rooted: each of `tallies`'s memo cleared. */
   unmemoed: replicated.mutation({
     args: { tallies: v.array(v.id("tallies")) },
@@ -2986,6 +3030,11 @@ export class App {
     for (const [name, registration] of Object.entries(transports))
       registry.add(`${Transport.MODULE}/${MODULE}:${name}`, registration);
     registry.add(App.RUN, moduleTransports.runs());
+    registry.add("other:touch", other.touch);
+    for (const [name, registration] of Object.entries(
+      new Transports(other, "other").register(["touch"]),
+    ))
+      registry.add(`${Transport.MODULE}/other:${name}`, registration);
     const reads = moduleTransports.reads(
       NAMES.filter((name) => manifest.notes[name].kind === "query"),
     );
