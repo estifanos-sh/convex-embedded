@@ -1,8 +1,9 @@
-import { type Infer, v } from "convex/values";
+import { type Infer, v, type Value as ConvexValue } from "convex/values";
 
 import { versionValidator } from "../component/chunked/version";
 import { Reader } from "../lib/reader";
 import { record } from "../lib/record";
+import { decodeValue } from "../runtime/context/values";
 import { Writer } from "../lib/writer";
 import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 import type { Versioned } from "../../../../docs/spec/runtime/schema.yaml";
@@ -98,11 +99,14 @@ export class Embedded {
   }
 
   /** {@link Versioned} */
-  get value(): Record<string, unknown> | undefined {
-    const versions = Object.keys(this.versions).length === 0 ? {} : { versions: this.versions };
-    const units = this.held === undefined ? {} : { units: this.held };
-    const room = this.room === undefined ? {} : { room: this.room };
-    const value = { ...versions, ...units, ...room, ...Embedded.inline(this) };
+  get value(): Record<string, ConvexValue> | undefined {
+    const value: Record<string, ConvexValue> = {};
+    if (Object.keys(this.versions).length > 0) value["versions"] = decodeValue(this.versions) ?? {};
+    if (this.held !== undefined) value["units"] = this.held;
+    if (this.room !== undefined) value["room"] = this.room;
+    const { lineage, refs } = Embedded.inline(this);
+    if (lineage !== undefined) value["lineage"] = lineage;
+    if (refs !== undefined) value["refs"] = refs;
     return Object.keys(value).length === 0 ? undefined : value;
   }
 

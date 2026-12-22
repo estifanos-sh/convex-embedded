@@ -10,6 +10,7 @@ import { hostedError } from "../lib/error";
 import { ensureReplicatedTable } from "../schema/define";
 import { fieldValue } from "../schema/field";
 import { EMBEDDED, Embedded } from "../schema/embedded";
+import { pointerPart } from "../schema/id";
 import { root } from "../schema/disclosure";
 import { DocumentSize } from "../lib/size";
 import { decodeValue } from "../runtime/context/values";
@@ -257,7 +258,9 @@ export class Recorder extends Capture implements HostedWriter {
       else patched[field] = held;
     const embedded = Embedded.decode(patched);
     const filed =
-      current === null ? undefined : await this.#referenced(table, current, patched, embedded);
+      current === null
+        ? undefined
+        : await this.#referenced(table, current, patched, embedded, Object.keys(plain));
     if (filed !== undefined) {
       const value = decodeValue(filed.value);
       plain[EMBEDDED] = value;
@@ -271,9 +274,13 @@ export class Recorder extends Capture implements HostedWriter {
       plain[EMBEDDED] = placed;
       patched[EMBEDDED] = placed;
     }
+    const fresh = new Set(
+      [...Object.keys(plain), ...(this.heads.get(memberKey(table, id))?.keys() ?? [])].map(root),
+    );
     bounded(
       this.headed(table, id, patched, (field) => Object.hasOwn(plain, root(field))),
       id.length,
+      new Set(Object.keys(current ?? {}).filter((field) => !fresh.has(field))),
     );
     this.move(table, current, patched);
     await this.#write(table, id, plain, patched);
@@ -286,10 +293,26 @@ export class Recorder extends Capture implements HostedWriter {
     current: GenericDocument,
     next: GenericDocument,
     embedded: Embedded,
+    written?: readonly string[],
   ): Promise<Embedded | undefined> {
     const was = current[EMBEDDED] === next[EMBEDDED] ? embedded : Embedded.decode(current);
-    const refs = await this.lineages.refs(table, next, (path, id) =>
-      new Pointer(path).read(current) === id ? (was.refs[path] ?? id) : undefined,
+    const roots = written?.map((field) => `/${pointerPart(field)}`);
+    const touched = (path: string): boolean =>
+      roots === undefined || roots.some((root) => path === root || path.startsWith(`${root}/`));
+    const found = await this.lineages.refs(
+      table,
+      written === undefined
+        ? next
+        : Object.fromEntries(
+            written.flatMap((field) => (Object.hasOwn(next, field) ? [[field, next[field]]] : [])),
+          ),
+      (path, id) => (new Pointer(path).read(current) === id ? (was.refs[path] ?? id) : undefined),
+    );
+    const refs = Object.fromEntries(
+      [
+        ...Object.entries(was.refs).filter(([path]) => !touched(path)),
+        ...Object.entries(found),
+      ].sort(([left], [right]) => left.localeCompare(right)),
     );
     const held = Object.keys(embedded.refs);
     if (

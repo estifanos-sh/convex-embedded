@@ -15,7 +15,6 @@ import { EMBEDDED, Embedded, type Placement, type Written as Placed } from "../s
 import { root } from "../schema/disclosure";
 import { ProjectedQuery } from "./hosted";
 import { DocumentSize } from "../lib/size";
-import { decodeValue } from "../runtime/context/values";
 import { Lineages } from "./lineage";
 import { Reads } from "./reads";
 import { Watched } from "./watched";
@@ -31,7 +30,6 @@ import { Folds } from "./folds";
 import { digest } from "../component/chunked/version";
 import { Meter } from "../component/meter";
 import { UnitRow } from "../component/unitrow";
-import { Hex } from "../lib/hex";
 import { compare } from "../lib/compare";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
@@ -961,12 +959,22 @@ export class Capture implements HostedReader {
     const placed = this.#unit(table, id, row);
     if (placed === undefined) return undefined;
     const { unit, units } = placed;
-    return decodeValue(
+    return (
       (this.#cells.get(memberKey(table, id))?.stored.held === embedded.held
         ? embedded.housed(units, unit.room ?? embedded.room)
         : embedded.placing([unit])
-      ).value ?? {},
+      ).value ?? {}
     );
+  }
+
+  /** {@link Ranked} */
+  static #spelled(this: void, bytes: ArrayBuffer | undefined): string {
+    if (bytes === undefined) return "";
+    const all = new Uint8Array(bytes);
+    let spelled = `${all.length}:`;
+    for (let at = 0; at < all.length; at += 4096)
+      spelled += String.fromCharCode(...all.subarray(at, at + 4096));
+    return spelled;
   }
 
   /** {@link Ranked} */
@@ -987,8 +995,8 @@ export class Capture implements HostedReader {
     const room = this.installation.room(table, rowId, row);
     const { stored } = written;
     const key = [
-      stored.held === undefined ? "" : Hex.encode(stored.held),
-      stored.room === undefined ? "" : Hex.encode(stored.room),
+      Capture.#spelled(stored.held),
+      Capture.#spelled(stored.room),
       typeof room === "string" ? room : "",
       ...[...written.cells].sort(compare),
     ].join("\u0000");
@@ -1226,6 +1234,7 @@ export const DELETE_FIELD = Symbol("delete field");
 export function bounded(
   row: Record<string, unknown>,
   id: number | ((shortest: number) => number),
+  admitted: ReadonlySet<string> = new Set(),
 ): Record<string, unknown> {
   let stored = row;
   for (const field of Object.keys(row)) {
@@ -1236,15 +1245,26 @@ export function bounded(
     );
     break;
   }
+  const [fresh, kept] =
+    admitted.size === 0
+      ? [stored, undefined]
+      : [
+          Object.fromEntries(Object.entries(stored).filter(([field]) => !admitted.has(field))),
+          Object.fromEntries(Object.entries(stored).filter(([field]) => admitted.has(field))),
+        ];
   let measured: ReturnType<typeof Value.measure>;
   try {
-    measured = Value.measure(stored);
+    measured = Value.measure(fresh);
   } catch (error) {
     if (error instanceof EmbeddedError) throw hostedFailure(error);
     throw error;
   }
   const { nesting } = measured;
-  const shortest = DocumentSize.measure(stored, LIMITS.shortestId, measured.own);
+  const own =
+    kept === undefined
+      ? measured.own
+      : measured.own + DocumentSize.value(kept) - DocumentSize.value({});
+  const shortest = DocumentSize.measure(stored, LIMITS.shortestId, own);
   const length = typeof id === "number" ? id : id(shortest);
   const bytes = stored._id === undefined ? shortest - LIMITS.shortestId + length : shortest;
   const oversized = DocumentSize.refusal(bytes) ?? Value.nested(nesting);
