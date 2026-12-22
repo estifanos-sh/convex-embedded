@@ -27,7 +27,8 @@ use remote::held::{
     Verdict, Version,
 };
 use sequence::Writer;
-use storage::held::{Doc, Field, Mutation, Phase, Remnant, Tip};
+use sequence::chunk::op::Landed;
+use storage::held::{Answered, Doc, Field, Mutation, Phase, Remnant, Tip};
 use storage::{EmbeddedStore, FieldAt, StoreSchema};
 use value::Value;
 
@@ -2506,7 +2507,89 @@ fn ahead(model: &mut Model) -> bool {
     held
 }
 
-/// `bench-store twin growth|tails|copies|ahead`: the device side of `--race oracle`'s growth sweep.
+/// `bench-store twin retired`: a held text's follow of `n` records from `n` other writers while
+/// the device holds `n` retired writers it has not named, at `n` 100 and 1000: the retired writers
+/// the follow reads a record stay within 2x, for a delivery reads each retired writer once
+/// (docs/spec/fields/log.yaml, Follow; docs/spec/sync/peers.yaml, Indexed; principles.Cost).
+fn retired() -> bool {
+    let mut read = Vec::new();
+    for n in [100_u64, 1000] {
+        match followed_retired(n) {
+            Ok(count) => {
+                println!("retired: n {n}: {count} retired writers read over {n} records");
+                read.push((n, count));
+            }
+            Err(error) => {
+                println!("retired: RED n {n}: {error}");
+                return false;
+            }
+        }
+    }
+    let [(s, small), (l, large)] = read.as_slice() else {
+        return false;
+    };
+    let held = large * s <= 2 * small.max(s) * l;
+    if !held {
+        println!(
+            "retired: RED the retired writers a record reads grew more than 2x from n {s} to {l}"
+        );
+    }
+    held
+}
+
+fn followed_retired(n: u64) -> Out<u64> {
+    let mut text = String::from("a");
+    let mut field =
+        Field::seed(&sequence::Kind::Text, Some(&Value::String(text.clone()))).map_err(held)?;
+    for at in 0..=n {
+        field
+            .write_as(Writer::replica(&format!("twin retired {at}")))
+            .map_err(held)?;
+        text.push('z');
+        let version = field.sequence();
+        field
+            .write(
+                &Value::String(text.clone()),
+                version,
+                (0, Mutation::default()),
+                &mut || Ok(true),
+            )
+            .map_err(held)?;
+    }
+    let unnamed = field.owners().unnamed_writers().count() as u64;
+    if unnamed != n {
+        return Err(format!("{unnamed} retired writers unnamed, not {n}"));
+    }
+    let records = (0..n)
+        .map(|at| {
+            Ok(Landed {
+                writer: Writer::replica(&format!("twin other {at}")),
+                index: u32::try_from(n + 1 + at).map_err(|error| error.to_string())?,
+                counter: i64::try_from(at + 1).map_err(|error| error.to_string())?,
+                edits: Vec::new(),
+                rank: None,
+            })
+        })
+        .collect::<Out<Vec<Landed>>>()?;
+    let Field::Text(chars) = &mut field else {
+        return Err("a text seeded another kind".to_owned());
+    };
+    let before = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed);
+    chars
+        .followed(
+            &[Answered {
+                records: &records,
+                entries: &[],
+                version: 1,
+            }],
+            None,
+        )
+        .map_err(held)?;
+    let read = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed) - before;
+    Ok(read)
+}
+
+/// `bench-store twin growth|tails|copies|ahead|retired`: the device side of `--race oracle`'s growth sweep.
 pub fn run(args: &[String]) -> ExitCode {
     bench_trace::phased();
     if args.first().map(String::as_str) == Some("vectors") {
@@ -2533,6 +2616,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("growth") => growth::sweep(&mut model, kind, args.get(2).map(String::as_str)),
         Some("copies") => copies(&mut model),
         Some("ahead") => ahead(&mut model),
+        Some("retired") => retired(),
         Some("tails") => growth::tails(
             &mut model,
             kind,
@@ -2540,7 +2624,7 @@ pub fn run(args: &[String]) -> ExitCode {
         ),
         _ => {
             eprintln!(
-                "usage: bench-store twin growth [kind] [axis] | tails [kind] [rounds] | copies | ahead | vectors [from] [count]"
+                "usage: bench-store twin growth [kind] [axis] | tails [kind] [rounds] | copies | ahead | retired | vectors [from] [count]"
             );
             return ExitCode::FAILURE;
         }

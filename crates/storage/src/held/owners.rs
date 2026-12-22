@@ -42,6 +42,18 @@ pub struct Owners {
 /// docs/spec/sync/peers.yaml, Indexed
 pub(super) const RETIRED: u32 = u32::MAX - 1;
 
+/// docs/spec/principles.yaml, Cost
+#[cfg(feature = "counters")]
+pub static OWNED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(feature = "counters")]
+pub(super) fn owned(read: usize) {
+    OWNED.fetch_add(read as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(not(feature = "counters"))]
+pub(super) const fn owned(_: usize) {}
+
 #[cold]
 #[optimize(size)]
 #[inline(never)]

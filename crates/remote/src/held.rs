@@ -14,7 +14,9 @@ use sequence::chunk::op::{Followed, Op};
 use sequence::chunk::router::Router;
 use sequence::chunk::text::Span;
 use sequence::chunk::values::{Valued, Values};
-use storage::held::{Chars, Containers, Dot, Field, Handle, Head, Mutation, Phase, State, Unkeyed};
+use storage::held::{
+    Answered, Chars, Containers, Dot, Field, Handle, Head, Mutation, Phase, State, Unkeyed,
+};
 pub use storage::held::{Pair, Version};
 use value::{Hex, Reader, Value};
 
@@ -2206,9 +2208,7 @@ fn land(
                     None
                 }
                 Delivery::Folds(folds) => {
-                    for kept in folds {
-                        unkeyed.extend(follow(field, own, &kept, (seed, foreign, seeded))?);
-                    }
+                    unkeyed = follow(field, own, &folds, (seed, foreign, seeded))?;
                     None
                 }
             };
@@ -2370,6 +2370,34 @@ fn bare(
 fn follow(
     field: &mut Field,
     own: Option<u32>,
+    folds: &[Kept],
+    (seed, foreign, seeded): (u128, bool, Option<Version>),
+) -> Out<Vec<Unkeyed>> {
+    if let Field::Text(chars) = &mut *field
+        && !foreign
+    {
+        let folds: Vec<Answered<'_>> = folds
+            .iter()
+            .map(|kept| Answered {
+                records: &kept.followed.records,
+                entries: &kept.entries,
+                version: kept.counter,
+            })
+            .collect();
+        chars.followed(&folds, own)?;
+        return Ok(Vec::new());
+    }
+    let mut unkeyed = Vec::new();
+    for kept in folds {
+        unkeyed.extend(replayed(field, own, kept, (seed, foreign, seeded))?);
+    }
+    Ok(unkeyed)
+}
+
+/// docs/spec/fields/log.yaml, Follow
+fn replayed(
+    field: &mut Field,
+    own: Option<u32>,
     kept: &Kept,
     (seed, foreign, seeded): (u128, bool, Option<Version>),
 ) -> Out<Vec<Unkeyed>> {
@@ -2377,16 +2405,12 @@ fn follow(
     let records = &kept.followed.records;
     let unkeyed = match field {
         Field::Text(chars) => {
-            if foreign {
-                let (router, chunks, maps) = chars.replay(records, (&mut next, kept.counter))?;
-                if next != kept.next {
-                    return Err(broken("a followed fold that numbered a document"));
-                }
-                chars.realign(&router, &chunks, seeded)?;
-                lay_text(chars, own, router, &chunks, maps)?;
-            } else {
-                chars.followed(records, own, (&kept.entries, kept.counter))?;
+            let (router, chunks, maps) = chars.replay(records, (&mut next, kept.counter))?;
+            if next != kept.next {
+                return Err(broken("a followed fold that numbered a document"));
             }
+            chars.realign(&router, &chunks, seeded)?;
+            lay_text(chars, own, router, &chunks, maps)?;
             Vec::new()
         }
         Field::Kinds(containers) => {

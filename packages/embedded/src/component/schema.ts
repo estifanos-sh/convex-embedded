@@ -414,7 +414,6 @@ export default defineSchema({
   chunkFolds: defineTable({
     field: v.string(),
     counter: v.number(),
-    part: v.number(),
     nonce: v.string(),
     from: versionValidator(),
     /** docs/spec/mutations/revisions.yaml, Patch */
@@ -423,7 +422,7 @@ export default defineSchema({
     records: v.bytes(),
     /** docs/spec/fields/log.yaml, Follow */
     entries: v.bytes(),
-  }).index("by_counter", ["field", "counter", "part"]),
+  }).index("by_counter", ["field", "counter"]),
   /** docs/spec/fields/log.yaml, Parted */
   chunkBodies: defineTable({
     field: v.string(),

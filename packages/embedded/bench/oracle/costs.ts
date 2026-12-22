@@ -59,7 +59,7 @@ const TOUCHED: Readonly<Record<string, Touch>> = {
     base: 0,
     record: 0,
     retired: true,
-    why: "each fold's oldest kept fold it retires, found and deleted, and the next its walk stops at (fields/merge.yaml, Floor; fields/log.yaml, Hold)",
+    why: "each fold's oldest kept fold it retires, found and deleted (fields/merge.yaml, Floor; fields/log.yaml, Hold)",
   },
   chunkNames: { base: 0, record: 2, why: "a held field's names (fields/log.yaml, Named)" },
   chunkRows: {

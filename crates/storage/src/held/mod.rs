@@ -40,7 +40,6 @@ pub(crate) fn framed(rows: &[u8], own: Tie) -> Result<(), value::Refusal> {
     session::Rows::default().framed(rows, own).map(drop)
 }
 
-#[cfg(feature = "counters")]
 pub use call::Controls;
 pub use call::{Sweep, sized};
 pub use containers::{Container, Containers, Docs, Draft, Folds, Head, Roomed, Unkeyed, Written};
@@ -50,6 +49,8 @@ pub use field::{Field, Local, Recorded, Rendition, Texts, digest};
 pub use flush::{
     Doc, Flush, Stored, Tip, Unsaved, laid, mapped, relaid, shape, unlaid, unmapped, unshape,
 };
+#[cfg(feature = "counters")]
+pub use follow::Answered;
 pub use owners::{Owners, Retired};
 pub use record::{
     Anchor, Answer, Delete, Dot, Insert, Mutation, Pair, Phase, Place, Pushed, Record, Stage,
@@ -62,6 +63,8 @@ pub use session::{Member, Members, ROOMED, reindexed};
 pub use view::{Cell, Count, Handle, Keyed, Piece, State, View};
 #[cfg(feature = "counters")]
 pub use view::{LOOKED, WALKED, WROTE};
+#[cfg(feature = "counters")]
+pub use owners::OWNED;
 
 /// docs/spec/fields/log.yaml, Unrendered
 pub const SHOWN: u32 = u32::MAX;
@@ -362,13 +365,24 @@ impl Chars {
         if let (None, Some(index)) = (self.own, own) {
             self.resolve(self.tie, index)?;
         }
-        let writer = self.own;
-        let retired: Vec<u32> = self
+        owners::owned(self.owners.retired.len());
+        let retired: FxHashSet<u32> = self
             .owners
             .retired
             .iter()
             .filter_map(|retired| retired.index)
             .collect();
+        self.landed(records, made, router, &retired)
+    }
+
+    fn landed(
+        &mut self,
+        records: &[(u32, Option<i64>, &[Op])],
+        made: Vec<Map>,
+        router: Router,
+        retired: &FxHashSet<u32>,
+    ) -> Result<(), StorageError> {
+        let writer = self.own;
         self.land(records, made, router, &|index| {
             writer == Some(index) || retired.contains(&index)
         })
@@ -382,15 +396,30 @@ impl Chars {
             }
             return Ok(());
         }
-        let Some(retired) = self.owners.named(writer) else {
+        let at = self
+            .owners
+            .retired
+            .iter()
+            .position(|retired| retired.writer == writer);
+        owners::owned(at.map_or(self.owners.retired.len(), |at| at + 1));
+        let Some(at) = at else {
+            return Ok(());
+        };
+        self.named_at(at, index)
+    }
+
+    /// docs/spec/sync/peers.yaml, Indexed
+    fn named_at(&mut self, at: usize, index: u32) -> Result<(), StorageError> {
+        let Some(retired) = self.owners.retired.get_mut(at) else {
             return Ok(());
         };
         if retired.index.is_some() {
             return Ok(());
         }
         retired.index = Some(index);
+        let tie = retired.writer.tie();
         self.unsaved.owned();
-        self.resolve(writer.tie(), index)
+        self.resolve(tie, index)
     }
 
     /// docs/spec/sync/reclaim.yaml, Owners

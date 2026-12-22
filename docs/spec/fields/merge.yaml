@@ -285,9 +285,11 @@ Floor:
     folding a row above it.
 
     A held field's floor is the version its oldest kept fold folded past: each fold that moves a
-    started field's version keeps the records it applied (fields/log.yaml, Follow) unless they
-    alone outweigh the field's stored bytes, its head's state and chunk bodies as written (a
-    running total its control keeps, so the check reads nothing); a fold that keeps its records
+    started field's version keeps the records it applied (fields/log.yaml, Follow) as one
+    document unless they alone outweigh the field's stored bytes, its head's state and chunk
+    bodies as written (a running total its control keeps, so the check reads nothing), or that
+    document (runtime/limits/documents.yaml, Document), which only a field near a row's own bound
+    reaches, whose follower the documents answer at about the records' cost; a fold that keeps its records
     while those kept outweigh the field then deletes its oldest kept fold, one a fold, reading
     that fold's own documents and never the next one's, so a fold touches a bounded number of kept
     folds, the count it keeps never grows while they outweigh the
@@ -313,7 +315,7 @@ Floor:
     Reseeded), each record it sent unanswered keyed again on a later answer, which the deployment
     refuses to fold until it is (`embeddedRekey`). A device drops a map it holds below the floor
     once it holds no pending record and its view holds no key of that incarnation.
-  from: [Frontier, Ready, principles.Cost]
+  from: [Frontier, Ready, runtime/limits/documents.Document, principles.Cost]
 
 Purged:
   rule: >-

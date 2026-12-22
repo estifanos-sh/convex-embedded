@@ -57,10 +57,9 @@ export class Folds {
     landed: readonly Landed[],
     { kept, weight }: { kept: number; weight: number },
   ): Promise<number> {
-    const shell = {
+    const doc = {
       field,
       counter: version.counter,
-      part: 0,
       nonce: version.nonce,
       from,
       digest,
@@ -68,37 +67,16 @@ export class Folds {
       records: stored(new Uint8Array(0)),
       entries: stored(entries),
     };
-    const room = LIMITS.documentBytes - DocumentSize.measure(shell, LIMITS.longestId);
+    const room = LIMITS.documentBytes - DocumentSize.measure(doc, LIMITS.longestId);
     const encoded = landed.map(Folds.#record);
-    const applied = encoded.reduce((sum, record) => sum + record.length, 0);
-    if (applied > weight) return kept;
-    let wrote = 0;
-    let part = 0;
-    let at = 0;
-    do {
-      const out = new Bytes();
-      let end = at;
-      let size = 0;
-      while (end < encoded.length) {
-        const length = encoded[end]?.length ?? 0;
-        if (end > at && size + length + 8 > room) break;
-        size += length;
-        end += 1;
-      }
-      out.count(end - at);
-      for (const record of encoded.slice(at, end)) out.raw(record);
-      const records = out.finish();
-      wrote += records.length;
-      await this.store.insert("chunkFolds", {
-        ...shell,
-        part,
-        records: stored(records),
-        ...(part === 0 ? {} : { entries: stored(Folds.entries([])) }),
-      });
-      part += 1;
-      at = end;
-    } while (at < encoded.length);
-    let held = kept + wrote;
+    if (encoded.reduce((sum, record) => sum + record.length, 0) > weight) return kept;
+    const out = new Bytes();
+    out.count(encoded.length);
+    for (const record of encoded) out.raw(record);
+    const records = out.finish();
+    if (records.length > room) return kept;
+    await this.store.insert("chunkFolds", { ...doc, records: stored(records) });
+    const held = kept + records.length;
     if (held <= weight) return held;
     let oldest: Doc<"chunkFolds"> | undefined;
     for await (const doc of this.store.kept(field)) {
@@ -107,12 +85,7 @@ export class Folds {
     }
     if (oldest === undefined || oldest.counter === version.counter) return held;
     await this.store.delete("chunkFolds", oldest._id);
-    held -= Folds.#size(oldest);
-    for await (const doc of this.store.kept(field, oldest)) {
-      await this.store.delete("chunkFolds", doc._id);
-      held -= Folds.#size(doc);
-    }
-    return held;
+    return held - Folds.#size(oldest);
   }
 
   /** {@link Floor} */
@@ -130,7 +103,7 @@ export class Folds {
   ): Version | undefined {
     if (head.digest === seed) return head.version;
     let at: Version | undefined;
-    for (const doc of docs) if (doc.part === 0 && doc.digest === seed) at = doc.from;
+    for (const doc of docs) if (doc.digest === seed) at = doc.from;
     return at;
   }
 
@@ -143,7 +116,6 @@ export class Folds {
   ): Folded[] | undefined {
     let at = version;
     for (const doc of docs) {
-      if (doc.part > 0 && doc.counter === at.counter && doc.nonce === at.nonce) continue;
       if (doc.from.counter !== at.counter || doc.from.nonce !== at.nonce) return undefined;
       at = { counter: doc.counter, nonce: doc.nonce };
     }

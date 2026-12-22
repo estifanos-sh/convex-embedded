@@ -72,10 +72,7 @@ export interface Writes {
 export interface Store extends Reads, Writes {
   folds(field: string, after: number): Promise<Doc<"chunkFolds">[]>;
   /** {@link Floor} */
-  kept(
-    field: string,
-    after?: Pick<Doc<"chunkFolds">, "counter" | "part">,
-  ): AsyncIterable<Doc<"chunkFolds">>;
+  kept(field: string): AsyncIterable<Doc<"chunkFolds">>;
   /** {@link Hold} */
   narrowed(table: string, rowId: string): Promise<boolean>;
   /** {@link Flipped} */

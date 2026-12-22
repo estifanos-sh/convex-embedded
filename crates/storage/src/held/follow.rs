@@ -1,5 +1,7 @@
 //! docs/spec/fields/log.yaml, Follow
 
+use rustc_hash::{FxHashMap, FxHashSet};
+use sequence::Writer;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Chunks, Content, Fold, Folded};
 use sequence::chunk::key::Inc;
@@ -10,6 +12,14 @@ use sequence::chunk::router::Router;
 use super::{BOUND, Chars, View};
 use crate::error::StorageError;
 use crate::fields::followed;
+
+/// docs/spec/fields/log.yaml, Follow
+#[derive(Clone, Copy, Debug)]
+pub struct Answered<'a> {
+    pub records: &'a [Landed],
+    pub entries: &'a [(Inc, u32)],
+    pub version: u32,
+}
 
 /// docs/spec/storage/end.md, Corrupt
 struct Headed<'a> {
@@ -50,36 +60,60 @@ impl Chars {
     /// docs/spec/fields/log.yaml, Follow
     pub fn followed(
         &mut self,
-        records: &[Landed],
+        folds: &[Answered<'_>],
         own: Option<u32>,
-        (entries, version): (&[(Inc, u32)], u32),
     ) -> Result<(), StorageError> {
-        for record in records {
-            self.named_as(record.writer, record.index)?;
+        let mut unnamed: FxHashMap<Writer, usize> = FxHashMap::default();
+        let mut retired: FxHashSet<u32> = FxHashSet::default();
+        super::owners::owned(self.owners.retired.len());
+        for (at, owner) in self.owners.retired.iter().enumerate() {
+            unnamed.entry(owner.writer).or_insert(at);
+            retired.extend(owner.index);
         }
-        let mut router = self.view.router.clone();
-        for (inc, chars) in entries {
-            if router.holds(*inc) {
-                router
-                    .entry(*inc, |entry| {
-                        entry.version = version;
-                        entry.chars = *chars;
-                    })
-                    .map_err(followed)?;
+        let owners = &self.owners.retired;
+        unnamed.retain(|_, at| owners.get(*at).is_some_and(|owner| owner.index.is_none()));
+        for Answered {
+            records,
+            entries,
+            version,
+        } in folds
+        {
+            for record in *records {
+                if self.owners.writer == Some(record.writer) {
+                    self.named_as(record.writer, record.index)?;
+                } else if let Some(at) = unnamed.remove(&record.writer) {
+                    self.named_at(at, record.index)?;
+                    retired.insert(record.index);
+                }
             }
+            if let (None, Some(index)) = (self.own, own) {
+                self.resolve(self.tie, index)?;
+            }
+            let mut router = self.view.router.clone();
+            for (inc, chars) in *entries {
+                if router.holds(*inc) {
+                    router
+                        .entry(*inc, |entry| {
+                            entry.version = *version;
+                            entry.chars = *chars;
+                        })
+                        .map_err(followed)?;
+                }
+            }
+            let mine = own.or(self.own);
+            let landed: Vec<(u32, Option<i64>, &[Op])> = records
+                .iter()
+                .flat_map(|record| {
+                    let counter = (Some(record.index) == mine).then_some(record.counter);
+                    record
+                        .edits
+                        .iter()
+                        .map(move |edited| (record.index, counter, edited.ops.as_slice()))
+                })
+                .collect();
+            self.landed(&landed, Vec::new(), router, &retired)?;
         }
-        let mine = own.or(self.own);
-        let landed: Vec<(u32, Option<i64>, &[Op])> = records
-            .iter()
-            .flat_map(|record| {
-                let counter = (Some(record.index) == mine).then_some(record.counter);
-                record
-                    .edits
-                    .iter()
-                    .map(move |edited| (record.index, counter, edited.ops.as_slice()))
-            })
-            .collect();
-        self.apply(&landed, Vec::new(), router, own)
+        Ok(())
     }
 }
 

@@ -2027,24 +2027,15 @@ fn folds(wire: &Spans<'_>) -> RemoteResult<Vec<Kept>> {
             "fold",
             &["counter", "nonce", "next", "records", "entries"],
         )?;
-        let counter = u32::try_from(fold.count("counter")?).map_err(|_| undecoded("counter"))?;
         let records = fold.bytes("records")?;
-        let followed = Followed::decode(&[records.as_slice()]).map_err(|_| undecoded("records"))?;
-        let entries = entries(&fold.bytes("entries")?).ok_or_else(|| undecoded("entries"))?;
-        match folds.last_mut() {
-            Some(last) if last.counter == counter => {
-                last.followed.records.extend(followed.records);
-                last.entries.extend(entries);
-            }
-            _ => folds.push(Kept {
-                counter,
-                nonce: u64::from_str_radix(&fold.string("nonce")?, 16)
-                    .map_err(|_| undecoded("nonce"))?,
-                next: u32::try_from(fold.count("next")?).map_err(|_| undecoded("next"))?,
-                followed,
-                entries,
-            }),
-        }
+        folds.push(Kept {
+            counter: u32::try_from(fold.count("counter")?).map_err(|_| undecoded("counter"))?,
+            nonce: u64::from_str_radix(&fold.string("nonce")?, 16)
+                .map_err(|_| undecoded("nonce"))?,
+            next: u32::try_from(fold.count("next")?).map_err(|_| undecoded("next"))?,
+            followed: Followed::decode(&records).map_err(|_| undecoded("records"))?,
+            entries: entries(&fold.bytes("entries")?).ok_or_else(|| undecoded("entries"))?,
+        });
     }
     Ok(folds)
 }
