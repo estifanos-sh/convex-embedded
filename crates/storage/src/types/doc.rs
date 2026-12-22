@@ -25,18 +25,7 @@ pub enum ColValue {
 impl ColValue {
     #[must_use]
     pub fn of(value: Option<&Value>) -> Self {
-        match value {
-            None => Self::Undefined,
-            Some(Value::Null) => Self::Null,
-            Some(Value::String(text)) => Self::Text(text.clone()),
-            Some(Value::Float64(number)) => Self::Real(*number),
-            Some(Value::Int64(number)) => Self::Integer(*number),
-            Some(Value::Boolean(flag)) => Self::Bool(*flag),
-            Some(Value::CommitTs) => Self::PendingCommitTs,
-            Some(compound @ (Value::Bytes(_) | Value::Array(_) | Value::Object(_))) => {
-                Self::Compound(compound.clone())
-            }
-        }
+        Self::from(value.cloned())
     }
 
     #[must_use]
