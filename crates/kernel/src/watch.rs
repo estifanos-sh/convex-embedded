@@ -1,9 +1,24 @@
 //! docs/spec/runtime/kernel.yaml, Subscribed
 
+use std::sync::Arc;
+
 use crate::fan::{FIRST, Joined, Left};
-use binding::CoreInput;
+use binding::{CallRequest, CoreInput};
 
 use super::{ClientState, Core, failed, operations};
+
+/// docs/spec/runtime/kernel.yaml, Subscribed
+pub(crate) enum Routed {
+    Open {
+        watch: u32,
+        provider: u32,
+        request: Arc<CallRequest>,
+        hosted: bool,
+    },
+    Close {
+        watch: u32,
+    },
+}
 
 impl Core {
     /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
@@ -20,7 +35,7 @@ impl Core {
                 _ => {}
             }
         }
-        let input = match input {
+        let routed = match input {
             CoreInput::Watch {
                 watch: subscriber,
                 provider,
@@ -37,12 +52,13 @@ impl Core {
                     }
                     request.stand = binding::Stand::Any;
                 }
+                let request = Arc::new(request);
                 match self
                     .outbox
                     .fan
                     .join((subscriber, asked), provider, &request, hosted)
                 {
-                    Joined::Opened(watch) => CoreInput::Watch {
+                    Joined::Opened(watch) => Routed::Open {
                         watch,
                         provider,
                         request,
@@ -65,7 +81,7 @@ impl Core {
                 let left = self.outbox.fan.leave(subscriber);
                 self.outbox.leases();
                 match left {
-                    Left::Closed(watch) => CoreInput::Unwatch { watch },
+                    Left::Closed(watch) => Routed::Close { watch },
                     Left::Stays { watch, scoped } => {
                         if let Some(hosted) = scoped {
                             self.scoped(watch, hosted);
@@ -75,9 +91,21 @@ impl Core {
                     Left::Unknown => return,
                 }
             }
-            input => input,
+            CoreInput::Watch {
+                watch,
+                provider,
+                request,
+                hosted,
+            } => Routed::Open {
+                watch,
+                provider,
+                request: Arc::new(request),
+                hosted,
+            },
+            CoreInput::Unwatch { watch } => Routed::Close { watch },
+            _ => return,
         };
-        self.open_watch(input);
+        self.open_watch(routed);
     }
 
     /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Joined
@@ -94,7 +122,7 @@ impl Core {
         for left in departed {
             match left {
                 Left::Closed(watch) if self.routing() => {
-                    self.unrouted.push(CoreInput::Unwatch { watch });
+                    self.unrouted.push(Routed::Close { watch });
                 }
                 Left::Closed(watch) if self.hosted.unwatch(watch) => {
                     if let ClientState::Active(client) = &mut self.client {
@@ -116,12 +144,12 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned
-    pub(super) fn open_watch(&mut self, input: CoreInput) {
+    pub(super) fn open_watch(&mut self, routed: Routed) {
         if self.routing() {
-            return self.unrouted.push(input.owned());
+            return self.unrouted.push(routed);
         }
-        match input {
-            CoreInput::Watch { watch, request, .. }
+        match routed {
+            Routed::Open { watch, request, .. }
                 if self
                     .handlers
                     .as_ref()
@@ -135,22 +163,30 @@ impl Core {
                     Some((at, Some(refused))),
                 );
             }
-            CoreInput::Watch { watch, request, .. }
+            Routed::Open { watch, request, .. }
                 if self
                     .handlers
                     .as_ref()
                     .is_some_and(|handlers| handlers.hosted(&request.name)) =>
             {
-                self.hosted_watch(watch, request);
+                self.hosted_watch(watch, &request);
             }
-            CoreInput::Unwatch { watch } if self.hosted.unwatch(watch) => {
+            Routed::Close { watch } if self.hosted.unwatch(watch) => {
                 if let ClientState::Active(client) = &mut self.client {
                     client.unsubscribe(watch);
                 }
             }
-            input => self
+            Routed::Open {
+                watch,
+                provider,
+                request,
+                hosted,
+            } => self
                 .watches
-                .take(input, (&mut self.outbox, &mut self.broken)),
+                .watch(watch, provider, request, hosted, &mut self.outbox),
+            Routed::Close { watch } => self
+                .watches
+                .unwatch(watch, (&mut self.outbox, &mut self.broken)),
         }
     }
 
@@ -164,11 +200,11 @@ impl Core {
         if self.routing() {
             return;
         }
-        for mut input in std::mem::take(&mut self.unrouted) {
-            if let CoreInput::Watch { watch, hosted, .. } = &mut input {
+        for mut routed in std::mem::take(&mut self.unrouted) {
+            if let Routed::Open { watch, hosted, .. } = &mut routed {
                 *hosted = self.outbox.fan.hosted(*watch).unwrap_or(*hosted);
             }
-            self.open_watch(input);
+            self.open_watch(routed);
         }
         self.recover();
     }

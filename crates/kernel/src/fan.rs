@@ -1,11 +1,13 @@
 //! docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use binding::{CallRequest, CoreAnswer, CoreInput, Writer};
 use value::{Digest, Domain};
 
 use crate::edits::Shape;
+use crate::watch::Routed;
 
 /// docs/spec/runtime/kernel.yaml, Subscribed
 type Reached<'a> = (Vec<u32>, Option<(&'a [u8], Option<Shape>)>);
@@ -15,7 +17,8 @@ pub(crate) const FIRST: u32 = 1 << 31;
 
 struct Shared {
     provider: u32,
-    request: CallRequest,
+    /// docs/spec/runtime/kernel.yaml, Subscribed
+    request: Arc<CallRequest>,
     /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
     hosted: BTreeSet<u32>,
     /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
@@ -190,7 +193,7 @@ impl Fan {
         &mut self,
         (subscriber, client): (u32, u32),
         provider: u32,
-        request: &CallRequest,
+        request: &Arc<CallRequest>,
         hosted: bool,
     ) -> Joined {
         if self.subscribers.contains_key(&subscriber) {
@@ -232,7 +235,7 @@ impl Fan {
             watch,
             Box::new(Shared {
                 provider,
-                request: request.clone(),
+                request: Arc::clone(request),
                 hosted: BTreeSet::from_iter(hosted.then_some(subscriber)),
                 unhosted: BTreeSet::from_iter((!hosted).then_some(subscriber)),
                 last: None,
@@ -565,13 +568,13 @@ impl Fan {
     }
 
     /// docs/spec/runtime/kernel.yaml, Subscribed
-    pub(crate) fn reopened(&self) -> Vec<CoreInput<'static>> {
+    pub(crate) fn reopened(&self) -> Vec<Routed> {
         self.shared
             .iter()
-            .map(|(watch, shared)| CoreInput::Watch {
+            .map(|(watch, shared)| Routed::Open {
                 watch: *watch,
                 provider: shared.provider,
-                request: shared.request.clone(),
+                request: Arc::clone(&shared.request),
                 hosted: !shared.hosted.is_empty(),
             })
             .collect()

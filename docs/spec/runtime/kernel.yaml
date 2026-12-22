@@ -146,11 +146,12 @@ Subscribed:
   rule: >-
     A host's subscriber is filed under the watch of its provider and request, keyed by a digest of
     the provider and the request's encoding, and under its client's provider, whatever identity the
-    watch reads as. A subscriber made as the store's own identity because its provider had no source
-    yet is made again as that provider at its first source, reading loading until its identity is
-    admitted (runtime/kernel.yaml, Admitted). A store reopened under the core opens the same shared
-    watches under the same ids, each keeping the answer its subscribers hold, which its next
-    publication edits.
+    watch reads as; the subscribers and the watch hold the one request, never a copy each. A
+    subscriber made as the store's own identity because its provider had no source yet is made again
+    as that provider at its first source, reading loading until its identity is admitted
+    (runtime/kernel.yaml, Admitted). A store reopened under the core opens the same shared watches
+    under the same ids, each keeping the answer its subscribers hold, which its next publication
+    edits.
   from: [queries/watches.Fan, Admitted, storage/end.Watches]
 
 Diffed:

@@ -225,8 +225,8 @@ impl Core {
         }
         self.replayed(now, inputs);
         // docs/spec/runtime/kernel.yaml, Subscribed
-        for input in self.outbox.fan.reopened() {
-            self.open_watch(input);
+        for routed in self.outbox.fan.reopened() {
+            self.open_watch(routed);
         }
         for (call, request, account) in deferred {
             self.calls.carried(call, request, account);

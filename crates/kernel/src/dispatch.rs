@@ -495,7 +495,7 @@ impl Core {
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned, Mapped
-    pub(crate) fn hosted_watch(&mut self, watch: u32, request: CallRequest) {
+    pub(crate) fn hosted_watch(&mut self, watch: u32, request: &CallRequest) {
         if let Ok(args @ Value::Object(_)) = Value::decode(&request.args) {
             self.hosted.watch(watch, request, args);
         } else {

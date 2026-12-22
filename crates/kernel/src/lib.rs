@@ -262,7 +262,7 @@ pub struct Core {
     /// docs/spec/runtime/kernel.yaml, Loaded, Reopened
     deferred: Vec<calls::Bound>,
     /// docs/spec/runtime/kernel.yaml, Dispatched
-    unrouted: Vec<CoreInput<'static>>,
+    unrouted: Vec<watch::Routed>,
     /// docs/spec/sync/peers.yaml, Members
     peers: Peers,
     /// docs/spec/sync/peers.yaml, Observed

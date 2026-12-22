@@ -653,13 +653,13 @@ impl Hosted {
     }
 
     /// docs/spec/runtime/kernel.yaml, Sessioned
-    pub(crate) fn watch(&mut self, watch: u32, request: CallRequest, args: Value) {
+    pub(crate) fn watch(&mut self, watch: u32, request: &CallRequest, args: Value) {
         self.queries.insert(
             watch,
             Query {
-                path: request.name,
+                path: request.name.clone(),
                 args,
-                stand: request.stand,
+                stand: request.stand.clone(),
             },
         );
         self.unsent.insert(watch);

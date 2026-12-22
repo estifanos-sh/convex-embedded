@@ -12,7 +12,7 @@ mod scope;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use binding::{CallRequest, CoreInput, WatchChange, WatchedDoc};
+use binding::{CallRequest, WatchChange, WatchedDoc};
 use remote::{ChangedRow, RemoteTick, TickEvent};
 use storage::{EmbeddedStore, Owed, RowKey, StorageError};
 use value::Value;
@@ -32,7 +32,7 @@ pub use self::readers::{Fields, Pointed, Refiled, Sparse};
 struct Watched {
     /// docs/spec/runtime/kernel.yaml, Watched
     provider: u32,
-    request: CallRequest,
+    request: Arc<CallRequest>,
     /// docs/spec/runtime/kernel.yaml, Watched
     args: Option<Value>,
     run: u32,
@@ -122,7 +122,7 @@ pub enum Queued {
 pub(crate) struct Due {
     pub(crate) watch: Watch,
     pub(crate) run: u32,
-    pub(crate) request: CallRequest,
+    pub(crate) request: Arc<CallRequest>,
     pub(crate) args: Option<Value>,
     pub(crate) pins: Pins,
 }
@@ -155,24 +155,11 @@ impl Watches {
     }
 
     /// docs/spec/runtime/kernel.yaml, Watched
-    pub(crate) fn take(&mut self, input: CoreInput, (outbox, broken): (&mut Outbox, &mut Broken)) {
-        match input {
-            CoreInput::Watch {
-                watch,
-                provider,
-                request,
-                hosted,
-            } => self.watch(watch, provider, request, hosted, outbox),
-            CoreInput::Unwatch { watch } => self.unwatch(watch, (outbox, broken)),
-            _ => {}
-        }
-    }
-
-    fn watch(
+    pub(crate) fn watch(
         &mut self,
         watch: Watch,
         provider: u32,
-        request: CallRequest,
+        request: Arc<CallRequest>,
         hosted: bool,
         outbox: &mut Outbox,
     ) {
@@ -206,7 +193,7 @@ impl Watches {
     pub(crate) fn request(&self, watch: Watch) -> Option<CallRequest> {
         self.watched
             .get(&watch)
-            .map(|watched| watched.request.clone())
+            .map(|watched| (*watched.request).clone())
     }
 
     /// docs/spec/sync/pages.yaml, Held, Closed
@@ -346,7 +333,7 @@ impl Watches {
             return Some(Due {
                 watch,
                 run: entry.run,
-                request: entry.request.clone(),
+                request: Arc::clone(&entry.request),
                 args: entry.args.take(),
                 pins,
             });
