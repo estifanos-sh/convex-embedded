@@ -1,5 +1,10 @@
 import type { GenericId, Value as ConvexValue } from "convex/values";
-import type { GenericDataModel, GenericDocument, GenericQueryCtx } from "convex/server";
+import type {
+  GenericDataModel,
+  GenericDocument,
+  GenericQueryCtx,
+  PaginationResult,
+} from "convex/server";
 
 import { hostedError } from "../lib/error";
 import { ensureReplicatedTable } from "../schema/define";
@@ -38,6 +43,7 @@ import type { Born, Inserted, Removed, Rendered } from "../../../../docs/spec/fi
 import type { Audience, Stated } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
+import type { Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Owned } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Shortest } from "../../../../docs/spec/runtime/limits/documents.yaml";
@@ -91,6 +97,14 @@ export class Recorder extends Capture implements HostedWriter {
   ) {
     super(ctx, installation, source, false, undefined, views);
     this.hosted = new Set(installation.remoteTables);
+  }
+
+  /** {@link Single} */
+  override async paginated(
+    _source: string,
+    read: () => Promise<PaginationResult<GenericDocument>>,
+  ): Promise<PaginationResult<GenericDocument>> {
+    return await read();
   }
 
   /** {@link Snapshot} */
