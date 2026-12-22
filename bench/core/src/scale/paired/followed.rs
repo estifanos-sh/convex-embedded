@@ -272,27 +272,37 @@ pub(super) fn retitle(
     space: &Value,
     titles: &[(String, String)],
 ) -> Result<(), String> {
+    let edits: Vec<_> = titles
+        .iter()
+        .map(|(id, title)| {
+            (
+                "pages:editTitle",
+                object(&[
+                    ("space", space.clone()),
+                    ("id", Value::String(id.clone())),
+                    ("title", Value::String(title.clone())),
+                ]),
+            )
+        })
+        .collect();
+    called(world, &edits)
+}
+
+/// Each `(mutation, args)` of `calls` Alice's device runs in one turn, then the world settles.
+pub(super) fn called(world: &mut World, calls: &[(&str, Value)]) -> Result<(), String> {
     let peer = world.peers.first_mut().ok_or("no device")?;
     let provider = peer.provider;
-    let edits = titles
+    let inputs = calls
         .iter()
-        .map(|(id, title)| CoreInput::Call {
+        .map(|(name, args)| CoreInput::Call {
             call: peer.driven.next_call(),
             request: CallRequest {
                 stand: Stand::Provider { provider },
-                ..request(
-                    CallKind::Mutation,
-                    "pages:editTitle",
-                    &object(&[
-                        ("space", space.clone()),
-                        ("id", Value::String(id.clone())),
-                        ("title", Value::String(title.clone())),
-                    ]),
-                )
+                ..request(CallKind::Mutation, name, args)
             },
         })
         .collect();
-    peer.driven.drive(edits)?;
+    peer.driven.drive(inputs)?;
     world.settle()
 }
 

@@ -9,10 +9,13 @@
 //! documents read. Gated (Principle 8): at every size the mean step of the last ten costs no more
 //! than twice the mean of the first ten, and at 10n a step's mean costs no more than twice its
 //! mean at n: a step's cost is the page it loads, never the pages loaded before it or the space.
-//! With every page held, a page filled into another space reruns none of them, and a retitle of
-//! the middle page's first row, which moves it to the top, reruns that page and the first, each
-//! list's: four.
+//! With every page held, a page filled into another space reruns none of them; a retitle of the
+//! middle page's first row, which moves it to the end, reruns that page and the last, each list's:
+//! four; so does a retitle of a row two pages on, which the middle page's rerun stops before; and
+//! once every row of the page after that is trashed, a restore of one, back inside its emptied
+//! range, reruns that page alone, each list's: two.
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -20,7 +23,7 @@ use std::process::ExitCode;
 use binding::{CallKind, CoreAnswer, CoreInput};
 use value::Value;
 
-use super::followed::{alone, retitle, seeded};
+use super::followed::{alone, called, retitle, seeded};
 use super::spaced::id;
 use super::{World, object, request};
 
@@ -44,9 +47,15 @@ const COUNTS: [&str; 6] = [
 
 type Step = [u64; 6];
 
-/// The held pages' reruns a write cost: one outside the space's range, and a retitle of the middle
-/// page's first row, which moves it to the first page.
-type Controls = [u64; 2];
+/// The held pages' reruns a write cost: one outside the space's range, a retitle of the middle
+/// page's first row and then of the first row two pages on, each moving it to the last page, and a
+/// restore into the next page's range once every row of it is trashed.
+type Controls = [u64; 4];
+/// Each control's reruns where Convex reruns only the pages a write lands between the start and
+/// end cursors of (docs/spec/queries/pagination.yaml).
+const CONVEX: Controls = [0, 4, 4, 2];
+/// The pages past the middle whose rows the controls write.
+const LATER: [u32; 2] = [2, 3];
 
 /// The deployment's pull counts so far, summed over every kind.
 fn pulled(world: &mut World) -> Result<[u64; 4], String> {
@@ -113,7 +122,8 @@ fn scrolled(
     let mut loaded = [0; 2];
     let mut steps = Vec::new();
     let middle = u32::try_from(n / 128).map_err(|_| "a step fits u32")?;
-    let mut moved = None;
+    // List 0's page ids at the middle step and the steps `LATER` past it, by their distance.
+    let mut kept = BTreeMap::new();
     for step in 0u32.. {
         if cursors.iter().all(Option::is_none) {
             break;
@@ -160,11 +170,16 @@ fn scrolled(
                 (page.get("page"), loaded.get_mut(at as usize))
             {
                 *count += u64::try_from(rows.len()).unwrap_or(u64::MAX);
-                if at == 0 && step == middle {
-                    moved = rows.first().and_then(|row| match row.get("_id") {
-                        Some(Value::String(id)) => Some(id.clone()),
-                        _ => None,
-                    });
+                let past = step.wrapping_sub(middle);
+                if at == 0 && (past == 0 || LATER.contains(&past)) {
+                    let ids = rows
+                        .iter()
+                        .filter_map(|row| match row.get("_id") {
+                            Some(Value::String(id)) => Some(id.clone()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    kept.insert(past, ids);
                 }
             }
             *cursor = match page.get("isDone") {
@@ -177,13 +192,25 @@ fn scrolled(
             };
         }
     }
-    let controls = controlled(&mut world, &space, moved.ok_or("no middle page")?)?;
+    let controls = controlled(&mut world, &space, &kept)?;
     world.socket.close();
     Ok((steps, loaded, controls))
 }
 
-/// Every page held, a page filled into another space, then the middle page's first row retitled.
-fn controlled(world: &mut World, space: &Value, moved: String) -> Result<Controls, String> {
+/// Every page held, a page filled into another space, the middle page's first row retitled, then
+/// the first row two pages on, and every row of the page after it trashed and its first restored.
+fn controlled(
+    world: &mut World,
+    space: &Value,
+    kept: &BTreeMap<u32, Vec<String>>,
+) -> Result<Controls, String> {
+    let first = |past: u32| {
+        kept.get(&past)
+            .and_then(|ids| ids.first())
+            .cloned()
+            .ok_or_else(|| format!("no page {past} past the middle"))
+    };
+    let [twice, emptied] = LATER;
     world.call(
         0,
         CallKind::Mutation,
@@ -205,8 +232,27 @@ fn controlled(world: &mut World, space: &Value, moved: String) -> Result<Control
     world.settle()?;
     let unrelated = reran(world)? - before;
     let before = reran(world)?;
-    retitle(world, space, &[(moved, "Moved".to_owned())])?;
-    Ok([unrelated, reran(world)? - before])
+    retitle(world, space, &[(first(0)?, "Moved".to_owned())])?;
+    let relevant = reran(world)? - before;
+    let before = reran(world)?;
+    retitle(world, space, &[(first(twice)?, "Moved again".to_owned())])?;
+    let beyond = reran(world)? - before;
+    let trashed: Vec<_> = kept
+        .get(&emptied)
+        .into_iter()
+        .flatten()
+        .map(|id| ("pages:trash", object(&[("id", Value::String(id.clone()))])))
+        .collect();
+    called(world, &trashed)?;
+    let before = reran(world)?;
+    called(
+        world,
+        &[(
+            "pages:restore",
+            object(&[("id", Value::String(first(emptied)?))]),
+        )],
+    )?;
+    Ok([unrelated, relevant, beyond, reran(world)? - before])
 }
 
 #[expect(
@@ -278,7 +324,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     };
     let mut red = Vec::new();
     let mut whole = Vec::new();
-    for (n, (steps, loaded, [unrelated, relevant])) in &sizes {
+    for (n, (steps, loaded, controls)) in &sizes {
         let first = mean(steps.get(..ENDS.min(steps.len())).unwrap_or_default());
         let last = mean(
             steps
@@ -288,7 +334,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         let all = mean(steps);
         println!(
             "scrolled {}",
-            serde_json::json!({ "pages": n, "steps": steps.len(), "rows loaded": loaded, "first steps": shown(&first), "last steps": shown(&last), "every step": shown(&all), "reruns of a write outside the space": unrelated, "reruns of a retitle moving the middle page's first row": relevant })
+            serde_json::json!({ "pages": n, "steps": steps.len(), "rows loaded": loaded, "first steps": shown(&first), "last steps": shown(&last), "every step": shown(&all), "reruns of a write outside the space, a retitle of the middle page's first row, one two pages on, and a restore into an emptied page": controls })
         );
         if loaded
             .iter()
@@ -302,11 +348,9 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
                 "{n} pages: a last step costs more than twice a first in {grew:?}"
             ));
         }
-        // The first page and the moved row's page, each list's: Convex reruns a page only where a
-        // write lands between its start and end cursors (docs/spec/queries/pagination.yaml).
-        if *unrelated != 0 || *relevant != 4 {
+        if *controls != CONVEX {
             red.push(format!(
-                "{n} pages: a write outside the space reran {unrelated} held pages and a retitle {relevant}, where none and 4 are Convex's"
+                "{n} pages: a write outside the space, a retitle of the middle page's first row, one two pages on and a restore into an emptied page reran {controls:?} held pages, where Convex reruns {CONVEX:?}"
             ));
         }
         whole.push((n, all));
