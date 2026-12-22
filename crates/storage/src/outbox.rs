@@ -795,6 +795,7 @@ impl Called {
                 }
             }
             sealed_read(&mut input)?;
+            Allocated::read(&mut input)?;
             let stance = match input.tag(8)? {
                 4..=7 => Stance::Parked,
                 _ => Stance::Named,

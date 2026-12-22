@@ -96,7 +96,7 @@
 //! - F70: `n` and `10n` queued calls, then a call waiting at its barrier behind them, then a
 //!   rotation, then emptied; and a parked call, then `n` and `10n` calls, then its run, then
 //!   emptied: no queued call replayed behind the waiting or parked one (`Named`, `Parked`). Alone
-//!   as `placed`; red, not yet in the full run.
+//!   as `placed`.
 //! - `corrupt`: a store found corrupt serves again after one emptied open, and one whose outbox
 //!   is of another format opens emptied with nothing replayed (`Frozen`; `corrupt.rs`).
 //! - `packed` (F51): `n` and `10n` batches of growing size, from empty to past a block's bound,
@@ -2390,6 +2390,7 @@ pub fn run(args: &[String]) -> ExitCode {
         uncarried(n),
         parked(10),
         scheduled(10),
+        placed(10),
         failing(4),
         full(n),
         withdrawn(n).and_then(|pass| Ok(unsure(n.max(3))? & pass)),
