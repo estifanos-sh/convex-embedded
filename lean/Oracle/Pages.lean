@@ -48,12 +48,14 @@ def seenOf : String → Except String Seen
 def namesName : Names → String
   | .refused => "refused"
   | .refusal => "refusal"
+  | .unheld => "unheld"
   | .held => "held"
   | .other => "other"
 
 def namesOf : String → Except String Names
   | "refused" => .ok .refused
   | "refusal" => .ok .refusal
+  | "unheld" => .ok .unheld
   | "held" => .ok .held
   | "other" => .ok .other
   | n => .error s!"no names {n}"
