@@ -258,6 +258,11 @@ impl Driven {
         self.core.corrupted();
     }
 
+    /// A byte of the oldest base the outbox holds rots (docs/spec/storage/outbox.md, Rot).
+    pub(super) fn rotted(&self) -> Result<bool, String> {
+        self.core.rotted().map_err(|error| error.to_string())
+    }
+
     /// The host lets the store's lease go at its background edge, the store left open
     /// (docs/spec/storage/owner.yaml, Suspended).
     pub(super) fn suspend(&mut self) -> Result<(), String> {

@@ -5322,5 +5322,90 @@
     "entropy": 51,
     "owner": "sealing (T-01a29208-8234-7692-980d-dcae0bac257d)",
     "cause": "seed 51: an emptied store's view answers land before its keys load, so the walk that names the space's audience finds no keys to mark it needed, and nothing walks them again once the keys load; the audience is never read, and a write into it once the deployment is out of reach is refused EMBEDDED_UNHELD (docs/spec/sync/sealer.yaml, Needed, Walked; docs/spec/fields/sealed.yaml, Unkeyed)"
+  },
+  {
+    "side": "planted",
+    "class": "quiet | the world never quieted in # rounds",
+    "steps": [
+      {
+        "op": "block",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "rotate"
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 0,
+    "owner": "rotate-kept-2 (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
+    "cause": "a block push the reset refused replays from the emptied store's outbox under its claim, and the reset had cleared its writer's admission, so the deployment answered it out of order, met as Forgotten, which emptied the store again each round; a reset keeps each writer's admission, receipts and ancestry (docs/spec/sync/reset.md, Kept; docs/spec/storage/outbox.md, Reconcile)"
+  },
+  {
+    "side": "planted",
+    "class": "quiet | the world never quieted in # rounds",
+    "steps": [
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "withhold",
+        "at": 0,
+        "push": true
+      },
+      {
+        "op": "reconnect",
+        "at": 0
+      },
+      {
+        "op": "rotate"
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 1,
+    "owner": "rotate-kept-2 (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
+    "cause": "a push the deployment ran whose answer was lost before a reset replays under its claim after the epoch moves; the reset had cleared its admission and receipt, so the replay met Forgotten and the store emptied each round; the kept receipt answers the replay once (docs/spec/sync/reset.md, Kept; docs/spec/storage/outbox.md, Reconcile)"
+  },
+  {
+    "side": "planted",
+    "class": "quiet | the world never quieted in # rounds",
+    "steps": [
+      {
+        "op": "network",
+        "at": 0,
+        "online": false
+      },
+      {
+        "op": "drag",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "drag",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "rot",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "network",
+        "at": 0,
+        "online": true
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 7,
+    "owner": "rotate-kept-2 (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
+    "cause": "two offline drags claim counters n and n+1; a rot takes n's base, so the reopened store settles n locally and replays n+1 under its retired writer while the deployment's admission stands at n-1; the deployment answered it out of order, met as Forgotten, which emptied the store and restored the same claim each round; a replay whose writer's earlier counters its store holds settled is admitted at its own counter (docs/spec/mutations/admission.yaml, Gap; docs/spec/sync/reset.md, Forgotten)"
   }
 ]

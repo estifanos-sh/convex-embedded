@@ -433,6 +433,14 @@ impl EmbeddedStore {
         txn.atomic(|| txn.bootstrap_delete(crate::keyspace::bootstrap::ACTIVE_CONTRACT_KEY))
     }
 
+    /// docs/spec/storage/outbox.md, Rot
+    #[cfg(feature = "counters")]
+    pub fn rotted(&self) -> Result<bool, StorageError> {
+        self.lock()
+            .driver
+            .outbox_read(&mut crate::outbox::Outbox::rot_base)
+    }
+
     /// docs/spec/storage/end.md, Corrupt
     #[cfg(feature = "counters")]
     pub fn unnumbered(&self, sends: &[u8]) -> Result<(), StorageError> {

@@ -31,6 +31,7 @@ pub(super) mod oracle;
 pub(super) mod parked;
 pub(super) mod recovered;
 pub(super) mod reopened;
+pub(super) mod restored;
 pub(super) mod spaced;
 
 const URL: &str = "https://notes.example/join";

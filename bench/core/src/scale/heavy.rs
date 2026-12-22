@@ -419,6 +419,17 @@ impl Socket {
         self.exchange(r#"{"rotate":true}"#).map(drop)
     }
 
+    /// Keeps every table as `convex export` writes it, which [`Self::restore`] imports.
+    pub(super) fn snapshot(&mut self) -> Result<(), String> {
+        self.exchange(r#"{"snapshot":true}"#).map(drop)
+    }
+
+    /// Replaces every table by the kept ones, as `convex import --replace-all` of the export does
+    /// (docs/spec/sync/drift.yaml, Diverged).
+    pub(super) fn restore(&mut self) -> Result<(), String> {
+        self.exchange(r#"{"restore":true}"#).map(drop)
+    }
+
     /// Moves the deployment's clock to its next scheduled job's time, running each job then due
     /// as another client's commit, which a core's session is handed by [`Self::moved`].
     pub(super) fn elapse(&mut self) -> Result<(), String> {

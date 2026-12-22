@@ -478,6 +478,13 @@ pub(super) enum Act {
     Corrupt {
         at: usize,
     },
+    /// A byte of the oldest base device `at`'s outbox holds rots, which the call that wrote
+    /// `block` stands on, and its store then ends corrupt as `corrupt` ends it
+    /// (docs/spec/storage/outbox.md, Rot). Only a planted row asks it.
+    Rot {
+        at: usize,
+        block: usize,
+    },
     /// Device `at`'s cached token runs past its lifetime and its provider hands it over unforced,
     /// as a sign-in refresh hands a cached token: the deployment refuses it (`AuthError`) and the
     /// core's forced refetch renews it (docs/spec/sync/auth/switch.yaml, Refreshed).
@@ -697,7 +704,7 @@ impl Act {
             Self::Idle { .. } => 52,
             Self::Stop { .. } => 53,
             Self::Start { .. } => 54,
-            Self::Corrupt { .. } => 55,
+            Self::Corrupt { .. } | Self::Rot { .. } => 55,
             Self::Pin { .. } => 56,
             Self::Expire { .. } => 57,
             Self::Signout { .. } => 58,
@@ -3957,7 +3964,7 @@ impl Rooms {
             Act::Relaunch { at } => Some((at, "relaunch")),
             Act::Unslot { at } => Some((at, "unslotted")),
             Act::Empty { at } => Some((at, "emptied")),
-            Act::Corrupt { at } => Some((at, "corrupt")),
+            Act::Corrupt { at } | Act::Rot { at, .. } => Some((at, "corrupt")),
             Act::Unsync { at } | Act::Unflush { at, .. } | Act::Uncut { at, .. } => {
                 Some((at, "unsynced"))
             }
@@ -5098,7 +5105,7 @@ impl Rooms {
             Act::Serve { at } => self.serve(at)?,
             Act::Withhold { at, .. } | Act::Late { at } => {
                 let kind = match *act {
-                    Act::Withhold { push: true, .. } => "batch",
+                    Act::Withhold { push: true, .. } => "push",
                     Act::Withhold { .. } => "forward",
                     _ => "query",
                 };
@@ -5253,8 +5260,25 @@ impl Rooms {
                     self.act(&Act::Relaunch { at })?;
                 }
             }
-            Act::Corrupt { at } | Act::Unsync { at } => {
+            Act::Corrupt { at } | Act::Unsync { at } | Act::Rot { at, .. } => {
                 let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                if let Act::Rot { block, .. } = *act {
+                    if !peer.driven.rotted()? {
+                        self.untaken(act, "its outbox holds no base");
+                        return Ok(());
+                    }
+                    // docs/spec/storage/outbox.md, Rot: the call standing on the rotted base is
+                    // refused as a store that ended answers it.
+                    let rotted = self.pending.iter().find(|(device, .., then)| {
+                        *device == at
+                            && matches!(*then, Then::Typed { block: named, .. }
+                                | Then::Marked { block: named, .. }
+                                | Then::Remove { block: named }
+                                | Then::Dragged { block: named } if named == block)
+                    });
+                    self.unsynced
+                        .extend(rotted.map(|(_, call, ..)| (at, *call)));
+                }
                 if matches!(act, Act::Unsync { .. }) {
                     self.unsynced.extend(
                         self.pending
@@ -5271,7 +5295,7 @@ impl Rooms {
                 // A corrupt end keeps only what the outbox holds: a block its views listed from a
                 // peer alone, which the deployment does not hold yet, leaves with the store
                 // (docs/spec/storage/end.md, Corrupt).
-                if matches!(act, Act::Corrupt { .. }) {
+                if matches!(act, Act::Corrupt { .. } | Act::Rot { .. }) {
                     let held: BTreeSet<String> = self
                         .world
                         .socket
@@ -6543,6 +6567,7 @@ impl Rooms {
             choices.push((Act::Idle { at }, 1));
         }
         choices.push((Act::Corrupt { at }, 1));
+        choices.extend((0..self.blocks.len()).map(|block| (Act::Rot { at, block }, 0)));
         choices.push((
             Act::Hold {
                 at,

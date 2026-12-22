@@ -4453,6 +4453,23 @@ impl Outbox {
         self.append(frames)
     }
 
+    /// docs/spec/storage/outbox.md, Rot
+    #[cfg(feature = "counters")]
+    pub fn rot_base(&mut self) -> Result<bool, StorageError> {
+        self.sync()?;
+        let Some(at) = self.rows()?.stood.iter().map(|stood| stood.spot.at).min() else {
+            return Ok(false);
+        };
+        let file = &self.files[self.current];
+        let at = at + HEAD as u64 + 8;
+        let mut byte = [0; 1];
+        file.read(at, &mut byte).map_err(io)?;
+        byte[0] ^= 0x40;
+        file.write(at, &byte).map_err(io)?;
+        file.sync().map_err(io)?;
+        Ok(true)
+    }
+
     /// docs/spec/storage/outbox.md, Compact
     pub fn tidy(&mut self) -> Result<(), StorageError> {
         if self.end == 0 || self.other.left() {

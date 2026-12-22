@@ -57,6 +57,12 @@ impl Core {
         self.store.corrupted();
     }
 
+    /// docs/spec/storage/outbox.md, Rot
+    #[cfg(feature = "counters")]
+    pub fn rotted(&self) -> Result<bool, StorageError> {
+        self.store.rotted()
+    }
+
     /// docs/spec/storage/outbox.md, Recovery
     #[cfg(feature = "counters")]
     pub fn unlaid(&self) -> Result<(), StorageError> {
