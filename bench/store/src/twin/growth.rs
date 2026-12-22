@@ -21,6 +21,7 @@ use std::time::Instant;
 use serde_json::Value as Json;
 use storage::EmbeddedStore;
 
+mod controls;
 mod rows;
 
 use super::history::{History, Random, Step};
@@ -841,7 +842,7 @@ pub(super) fn sweep(model: &mut Model, kind: Option<&str>, axis: Option<&str>) -
         println!("growth: RED device: bench/oracle/reds.json does not decode");
         return false;
     };
-    let (mut reds, mut known) = (0, 0);
+    let (mut reds, mut known) = (usize::from(!controls::held()), 0);
     let mut swept: Vec<(String, String)> = Vec::new();
     let mut failed: Vec<(String, String)> = Vec::new();
     for (axis, s) in AXES
@@ -1042,7 +1043,7 @@ fn bounded(kind: &str, op: &str, at: &[Sample]) -> bool {
 /// Answers whether none was.
 #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
 pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> bool {
-    let mut reds = 0;
+    let mut reds = usize::from(!controls::held());
     for kind in KINDS
         .into_iter()
         .filter(|each| kind.is_none_or(|name| name == each.name()))
