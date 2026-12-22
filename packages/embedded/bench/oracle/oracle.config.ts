@@ -48,6 +48,7 @@ export default defineConfig({
         sweep: fileURLToPath(new URL("./sweep.ts", import.meta.url)),
         socket: fileURLToPath(new URL("./socket.ts", import.meta.url)),
         reserved: fileURLToPath(new URL("./reserved.ts", import.meta.url)),
+        signers: fileURLToPath(new URL("./signers.ts", import.meta.url)),
       },
       output: { entryFileNames: "[name].mjs" },
     },

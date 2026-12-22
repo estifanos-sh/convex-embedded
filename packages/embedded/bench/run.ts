@@ -543,6 +543,7 @@ const rowsOf = (venue: Venue): readonly Row[] => {
       ["--no-warnings", cached("oracle-build/reserved.mjs")],
       "costs",
     ],
+    ["oracle signer era", "node", ["--no-warnings", cached("oracle-build/signers.mjs")], "costs"],
     ["core created page", core, ["scale", "created", notes, socket, dir("created")], "costs"],
     ["core followed rows", core, ["scale", "followed", notes, socket, dir("followed")], "costs"],
     ["core scrolled list", core, ["scale", "scrolled", notes, socket, dir("scrolled")], "costs"],
