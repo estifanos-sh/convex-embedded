@@ -720,9 +720,10 @@ impl Bench {
     }
 
     /// docs/spec/sync/keys.yaml, Borne
-    pub fn caught(&mut self, store: &EmbeddedStore) -> Result<(), String> {
+    pub fn caught(&mut self, store: &EmbeddedStore, owes: &[&str]) -> Result<(), String> {
         let queue = &mut self.queue;
-        crate::broken::stepped(store, |step| queue.caught(step, &|_| false))
+        let owes = |table: &str| owes.contains(&table);
+        crate::broken::stepped(store, |step| queue.caught(step, (&|_| false, &owes)))
             .map_err(|error| error.to_string())
     }
 
@@ -733,7 +734,7 @@ impl Bench {
 
     /// docs/spec/sync/keys.yaml, Borne
     pub fn borne(&mut self, store: &EmbeddedStore) -> Result<bool, String> {
-        self.caught(store)?;
+        self.caught(store, &[])?;
         let (keys, queue) = (&self.keys, &self.queue);
         crate::broken::stepped(store, |step| keys.borne(step, queue))
             .map(|barred| barred.is_some())

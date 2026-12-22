@@ -9,6 +9,9 @@ use super::keys::{Keys, unfiled_row};
 
 pub(crate) type Carrier = (String, String);
 
+/// docs/spec/sync/keys.yaml, Borne
+pub(crate) type Tabled<'t> = &'t dyn Fn(&str) -> bool;
+
 /// docs/spec/sync/keys.yaml, Borne; docs/spec/sync/sealer.yaml, Owes
 #[derive(Default)]
 pub(crate) struct Queue {
@@ -22,11 +25,11 @@ pub(crate) struct Queue {
 }
 
 impl Queue {
-    /// docs/spec/sync/keys.yaml, Borne
+    /// docs/spec/sync/keys.yaml, Borne, Added
     pub(crate) fn caught(
         &mut self,
         store: &storage::Step<'_>,
-        audience: &dyn Fn(&str) -> bool,
+        (audience, owes): (Tabled<'_>, Tabled<'_>),
     ) -> Result<(), StorageError> {
         let envelope = store.remote().envelope();
         // docs/spec/storage/outbox.md, Reconcile
@@ -44,10 +47,12 @@ impl Queue {
                 .after_images
                 .iter()
                 .filter_map(|image| match image {
-                    storage::push::Image::Deleted { table, row_id } => {
+                    storage::push::Image::Deleted { table, row_id } if owes(table) => {
                         Some((table.clone(), row_id.clone()))
                     }
-                    storage::push::Image::Value { .. } => None,
+                    storage::push::Image::Deleted { .. } | storage::push::Image::Value { .. } => {
+                        None
+                    }
                 })
                 .collect();
             if !deleted.is_empty() {
@@ -159,7 +164,8 @@ impl Carriers {
             .map(|(table, row)| (table.as_str(), row.as_str()))
             .collect();
         crate::broken::stepped(store, |step| {
-            self.0.caught(step, &|table| table == audience)?;
+            self.0
+                .caught(step, (&|table| table == audience, &|_| false))?;
             self.0.unrooted(step, &prepared)
         })
     }

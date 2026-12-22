@@ -267,7 +267,7 @@ fn settled(dir: &Path) -> Result<Woke, String> {
         (MEMBERS, &owner.member),
         true,
     );
-    device.caught(&owner.store)?;
+    device.caught(&owner.store, &[MEMBERS])?;
     owner.idle(&mut device)?;
     let seq = settle(&owner.store, &owner.member)?;
     owner.idle(&mut device)?;

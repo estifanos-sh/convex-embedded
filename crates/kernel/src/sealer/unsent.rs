@@ -363,7 +363,7 @@ impl Resent {
         store: &storage::EmbeddedStore,
     ) -> Result<Vec<KeyringAppend>, StorageError> {
         crate::broken::stepped(store, |step| {
-            self.1.caught(step, &|_| false)?;
+            self.1.caught(step, (&|_| false, &|_| false))?;
             self.0.appends(step, &self.1)
         })
     }

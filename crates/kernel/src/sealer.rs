@@ -716,9 +716,13 @@ impl Sealer {
     /// docs/spec/sync/keys.yaml, Borne
     fn caught(&mut self, store: &storage::Step<'_>) -> Result<(), storage::StorageError> {
         let readers = &self.readers;
-        self.queue.caught(store, &|table| {
-            readers.values().any(|readers| readers.table == table)
-        })
+        let audience = |table: &str| readers.values().any(|readers| readers.table == table);
+        self.queue.caught(
+            store,
+            (&audience, &|table| {
+                readers.contains_key(table) || audience(table)
+            }),
+        )
     }
 
     /// docs/spec/sync/keys.yaml, Borne
