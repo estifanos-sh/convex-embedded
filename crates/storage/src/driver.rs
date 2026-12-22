@@ -587,6 +587,17 @@ impl Driver {
         self.engine.steps()
     }
 
+    /// docs/spec/storage/lsm.yaml, Versioned, Transacted
+    pub(crate) fn version(&self) -> Result<Option<u64>, StorageError> {
+        if matches!(*self.open.lock(), Open::Begun { .. }) {
+            return Ok(None);
+        }
+        self.engine
+            .version()
+            .map(Some)
+            .map_err(|error| self.failed(error))
+    }
+
     #[cfg(feature = "counters")]
     pub(crate) fn commits(&self) -> Result<u64, StorageError> {
         self.engine.version().map_err(|error| self.failed(error))

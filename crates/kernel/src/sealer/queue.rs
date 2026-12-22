@@ -16,6 +16,8 @@ pub(crate) type Tabled<'t> = &'t dyn Fn(&str) -> bool;
 #[derive(Default)]
 pub(crate) struct Queue {
     read: Option<i64>,
+    /// docs/spec/storage/lsm.yaml, Versioned
+    caught: Option<([u8; 16], u64)>,
     pushes: BTreeMap<i64, Vec<Carrier>>,
     rows: BTreeSet<Carrier>,
     /// docs/spec/sync/keys.yaml, Borne
@@ -32,6 +34,10 @@ impl Queue {
         (audience, owes): (Tabled<'_>, Tabled<'_>),
     ) -> Result<(), StorageError> {
         let envelope = store.remote().envelope();
+        let version = envelope.version()?;
+        if version.is_some() && version == self.caught {
+            return Ok(());
+        }
         // docs/spec/storage/outbox.md, Reconcile
         let last = envelope.last()?.map(|(seq, _)| seq);
         if self.read.zip(last).is_some_and(|(read, last)| last < read) {
@@ -78,6 +84,8 @@ impl Queue {
             previous = Some(seq);
         }
         self.read = previous;
+        // docs/spec/mutations/online.yaml, Barrier
+        self.caught = version.filter(|_| last <= previous);
         Ok(())
     }
 

@@ -238,6 +238,14 @@ impl HeldPage<'_> {
 }
 
 impl Envelope<'_> {
+    /// docs/spec/storage/lsm.yaml, Versioned, Transacted; docs/spec/sync/auth/partitions.yaml, Clear
+    pub fn version(&self) -> Result<Option<([u8; 16], u64)>, StorageError> {
+        let owner = self
+            .store
+            .read(|txn| Ok::<_, StorageError>(txn.store().owner()))?;
+        Ok(self.store.driver.version()?.map(|commits| (owner, commits)))
+    }
+
     /// docs/spec/mutations/online.yaml, Barrier
     pub fn after(
         &self,
