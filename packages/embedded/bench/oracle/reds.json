@@ -1670,6 +1670,13 @@
   },
   {
     "side": "scale",
+    "harness": "core audience rows",
+    "gate": "core audience rows vaults of nine 950 KiB a call names as audiences and writes that it wrote",
+    "owner": "push-reads (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a call naming nine 950 KiB vaults as audiences and patching each is refused EMBEDDED_INADMISSIBLE \"Too many bytes read\" (limit 16,777,216) where plain Convex runs it reading each once (8,755,902 bytes): the push reads each handed row it writes twice, once in Call's #handed and again by the run's own write, plus #enter's patch of an updated row (docs/spec/fields/log.yaml, Hold; principles.Convex)"
+  },
+  {
+    "side": "scale",
     "harness": "enterprise scale",
     "gate": "web grow: the held list's pulls beside plain Convex's list",
     "owner": "held-split (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",

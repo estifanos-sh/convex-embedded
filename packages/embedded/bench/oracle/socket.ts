@@ -35,10 +35,7 @@
  * (`{"connect": true}`, which clears the query set as a new session's), several frames the core
  * sent at once (`{"batch": [text]}`), answered as Convex's sync worker takes up every waiting
  * message before its next transition: each mutation's response, then one transition from the
- * first's start to the last's end holding each query's last modification, or the component's
- * `contracts` table replaced by one row (`{"stamp": {wire, resetting}}`, as an operator's `convex
- * import --replace` of it does, the epoch with the rest), answered with the core's session's
- * transition to it; one JSON line
+ * first's start to the last's end holding each query's last modification; one JSON line
  * out the frames it answers (`{"frames": [text]}`), and the close a lost transaction ends its
  * session's socket with, the core's or another client's (`"closed": {code, reason}`, Convex's 1011
  * and the error's short code, its frames none); to another client's mutation its response
@@ -1135,18 +1132,6 @@ class Socket {
     return await this.#mutation(Object(frame), false);
   }
 
-  /** The component's `contracts` table replaced by `row` alone, as `convex import --replace` of
-   * it does: the core's session handed the transition to that commit. */
-  async stamp({ wire, reset }: { wire: string; reset: boolean }): Promise<string[]> {
-    const status = reset ? { kind: "reset" as const } : { kind: "unbegun" as const };
-    await this.#store.write(async (ctx) => {
-      for (const held of await ctx.db.query("contracts").collect())
-        await ctx.db.delete("contracts", held._id);
-      await ctx.db.insert("contracts", { wire, status });
-    });
-    return [await this.#transition()];
-  }
-
   /** Every table as it stands now, kept as `convex export` writes it. */
   snapshot(): string[] {
     this.#snapshot = this.#store.newest;
@@ -1339,7 +1324,6 @@ for await (const line of createInterface({ input: process.stdin })) {
   const failing: unknown = Reflect.get(Object(asked), "fail");
   const losing: unknown = Reflect.get(Object(asked), "lose");
   const closing: unknown = Reflect.get(Object(asked), "close");
-  const stamp: unknown = Reflect.get(Object(asked), "stamp");
   const wedged: unknown = Reflect.get(Object(asked), "wedge");
   const refused: unknown = Reflect.get(Object(asked), "refuse");
   const unlooked: unknown = Reflect.get(Object(asked), "unlook");
@@ -1490,22 +1474,17 @@ for await (const line of createInterface({ input: process.stdin })) {
             ? socket.lose(typeof losing === "string" ? losing : undefined)
             : closing !== undefined
               ? socket.close(typeof closing === "string" ? closing : undefined)
-              : stamp !== undefined
-                ? await socket.stamp({
-                    wire: String(Reflect.get(Object(stamp), "wire")),
-                    reset: Reflect.get(Object(stamp), "reset") === true,
-                  })
-                : Reflect.get(Object(asked), "hold") === true
-                  ? socket.hold()
-                  : Reflect.get(Object(asked), "release") === true
-                    ? await socket.release()
-                    : Reflect.get(Object(asked), "moved") === true
-                      ? await socket.moved()
-                      : Reflect.get(Object(asked), "elapse") === true
-                        ? await socket.elapse()
-                        : Reflect.get(Object(asked), "lapse") === true
-                          ? socket.lapse()
-                          : socket.connect();
+              : Reflect.get(Object(asked), "hold") === true
+                ? socket.hold()
+                : Reflect.get(Object(asked), "release") === true
+                  ? await socket.release()
+                  : Reflect.get(Object(asked), "moved") === true
+                    ? await socket.moved()
+                    : Reflect.get(Object(asked), "elapse") === true
+                      ? await socket.elapse()
+                      : Reflect.get(Object(asked), "lapse") === true
+                        ? socket.lapse()
+                        : socket.connect();
   const closed = socket.closed;
   socket.closed = undefined;
   process.stdout.write(

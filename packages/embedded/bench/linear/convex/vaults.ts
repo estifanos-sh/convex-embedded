@@ -1,6 +1,8 @@
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { ConvexError, v } from "convex/values";
 
+import { e } from "@estifanos-sh/convex-embedded/values";
+
 import { type QueryCtx, replicated, revisions } from "./_embedded/vaults";
 import { attachment, pay as sealedPay } from "./schema";
 
@@ -44,6 +46,54 @@ export const padded = replicated.mutation({
   args: { secret: v.id("secrets"), vault: v.id("vaults"), pay: sealedPay, pad: v.string() },
   handler: async (ctx, { secret }) => {
     await ctx.db.patch("secrets", secret, { n: 1 });
+    return null;
+  },
+});
+
+/** A pay sealed to the vault the call's argument `vault` names. */
+const sealedTo = (vault: string) =>
+  e.sealed(v.object({ owner: v.string(), salary: v.any() }), vault);
+
+/**
+ * Each of nine vaults' `pages` written, each vault named by an argument a sealed pay is sealed to:
+ * the `audiences` check's call, which plain Convex runs reading each vault once, by its patch
+ * (docs/spec/fields/log.yaml, Hold).
+ */
+export const nine = replicated.mutation({
+  args: {
+    v0: v.id("vaults"),
+    v1: v.id("vaults"),
+    v2: v.id("vaults"),
+    v3: v.id("vaults"),
+    v4: v.id("vaults"),
+    v5: v.id("vaults"),
+    v6: v.id("vaults"),
+    v7: v.id("vaults"),
+    v8: v.id("vaults"),
+    p0: sealedTo("v0"),
+    p1: sealedTo("v1"),
+    p2: sealedTo("v2"),
+    p3: sealedTo("v3"),
+    p4: sealedTo("v4"),
+    p5: sealedTo("v5"),
+    p6: sealedTo("v6"),
+    p7: sealedTo("v7"),
+    p8: sealedTo("v8"),
+  },
+  handler: async (ctx, args) => {
+    const vaults = [
+      args.v0,
+      args.v1,
+      args.v2,
+      args.v3,
+      args.v4,
+      args.v5,
+      args.v6,
+      args.v7,
+      args.v8,
+    ];
+    for (const [n, vault] of vaults.entries())
+      await ctx.db.patch("vaults", vault, { pages: [{ n }] });
     return null;
   },
 });
