@@ -4,6 +4,8 @@
 //! (`search.rs`), the index order against Convex's, and sealing's acts (`seal.rs`).
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod asks;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod cipher;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod corrupt;

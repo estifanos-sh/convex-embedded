@@ -166,7 +166,7 @@ const STOOD: &str = "a device whose socket opens in the turn a peer frame reruns
 const LANDED: &str = "every keystroke of both members lands at depths 1, 19 and 1000";
 const ARGUED: &str = "S1: an insert carrying a sealed argument (comments:create, its body sealed to the space its space argument names) makes exactly one component call a push: the push names that audience's root by lineage, so the run asks none (fields/sealed.yaml, Rooted; mutations/replay.yaml, Admitted)";
 const COMMENTED: &str = "C1: a member's reaction to a comment, a write through the comments package, makes exactly one component call a push and a settle, as the same write inline does, and the deployment counts every member's; a draft kept offline through the package's device half survives a relaunch, pushes nothing, and its send pushes once with one component call and leaves none (storage/component/tables.md, Crossed; runtime/local.yaml, Device)";
-const NESTED: &str = "R1: a member's write to a block a removal the deployment ran dropped with its parent, after that removal ran on the device and left the block, is refused and kept as a rejected revision carrying the text it wrote, the removal's settlement taking none of the block's held field from it (mutations/revisions.yaml, Written; fields/log.yaml, Collected; principles.NoLoss)";
+const NESTED: &str = "R1: a member's writes to a block a removal the deployment ran dropped with its parent, after that removal ran on the device and left the block, are refused and each kept as a rejected revision of the block in its page, the last carrying the text it wrote, no earlier settlement taking the block's held field from a later write (mutations/revisions.yaml, Archive, Scope; fields/log.yaml, Collected; principles.NoLoss)";
 const PLACED: &str = "P1: a member's write to a co-member's block waits for the block's held field, never pushed keyed on a seed while no answer reached it, and lands merged once one does (storage/ids.md, Settled; fields/log.yaml, Unlanded)";
 
 /// One depth's pushes and settles, summed.
@@ -1044,10 +1044,11 @@ fn placed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
 }
 
 /// R1, in a fresh world: Bob goes offline and Alice moves her block under his on the deployment.
-/// Bob removes his block, which on his device drops it alone, and types into hers; once he returns,
-/// the deployment's run of his removal drops her block with his, so his keystroke is refused. His
-/// device keeps it as the block's `rejected` revision, carrying the text he typed: the removal's
-/// settlement, which deletes her block, leaves its held field to the write pending over it.
+/// Bob removes his block, which on his device drops it alone, and types into hers twice; once he
+/// returns, the deployment's run of his removal drops her block with his, so both keystrokes are
+/// refused. His device keeps each as a `rejected` revision of the block, over the copy that landed
+/// before the delete, so the page's newest carries the text he typed last: neither the removal's
+/// settlement nor his first keystroke's takes the block's held field from the keystroke after it.
 fn nested(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     let dir = dir.join("nested");
     let (mut world, space, [hers, _]) = space(pack, program, &dir, 0)?;
@@ -1084,12 +1085,23 @@ fn nested(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
                 ("base", Value::String(String::new())),
             ]),
         )?;
+        world.loaded(
+            1,
+            CallKind::Mutation,
+            "blocks:type",
+            &object(&[
+                ("space", space.clone()),
+                ("block", hers.clone()),
+                ("text", Value::String("nested again".to_owned())),
+                ("base", Value::String("nested".to_owned())),
+            ]),
+        )?;
         world.socket.stalled.remove(&bob);
         world.network(1, true)?;
         let newest = world.call(1, CallKind::Query, "rev:newest", &object(&[("id", page)]))?;
         let kept = super::oracle::rejected(&newest).is_some()
             && newest.get("table").and_then(Value::as_str) == Some("blocks")
-            && format!("{:?}", newest.get("value")).contains("nested");
+            && format!("{:?}", newest.get("value")).contains("nested again");
         println!(
             "nested {}",
             serde_json::json!({ "newest revision": format!("{newest:?}").chars().take(600).collect::<String>(), "kept with its text": kept })

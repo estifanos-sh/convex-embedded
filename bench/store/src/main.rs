@@ -10,7 +10,8 @@
 use std::process::ExitCode;
 
 use bench_store::scale::{
-    cipher, lsm, memtable, misheld, order, outbox, returned, seal, search, store, tails, vector,
+    asks, cipher, lsm, memtable, misheld, order, outbox, returned, seal, search, store, tails,
+    vector,
 };
 use bench_store::twin;
 use bench_trace::{lines, stores, verdict};
@@ -22,7 +23,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "twin" => twin::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-store scale ingest | idle | cipher | search | order | seal | lsm | memtable | misheld | outbox | tails | bench-store twin growth [kind] [axis] | tails [kind] [rounds] | vectors [from] [count]"
+                "usage: bench-store scale ingest | idle | cipher | search | order | seal | lsm | memtable | misheld | asks | outbox | tails | bench-store twin growth [kind] [axis] | tails [kind] [rounds] | vectors [from] [count]"
             );
             ExitCode::FAILURE
         }
@@ -78,12 +79,13 @@ fn scale(args: &[String]) -> ExitCode {
         Some("lsm") => lsm::run(),
         Some("memtable") => memtable::run(),
         Some("misheld") => misheld::run(),
+        Some("asks") => asks::run(),
         Some("returned") => returned::run(),
         Some("tails") => tails::run(),
         Some("outbox") => outbox::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: bench-store scale ingest | idle | cipher | search | order | seal | lsm | memtable | misheld | returned | outbox | tails"
+                "usage: bench-store scale ingest | idle | cipher | search | order | seal | lsm | memtable | misheld | asks | returned | outbox | tails"
             );
             ExitCode::FAILURE
         }

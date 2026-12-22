@@ -25,7 +25,11 @@ use crate::keyspace::names::Names;
 use crate::outbox::{Frame, Handoff, Items, Latest, Outbox, Pinned, RESERVE};
 
 #[cfg(feature = "counters")]
+mod asks;
+#[cfg(feature = "counters")]
 mod misheld;
+#[cfg(feature = "counters")]
+pub use asks::asks_forgotten;
 #[cfg(feature = "counters")]
 pub use misheld::{Misheld, misheld};
 
