@@ -793,13 +793,13 @@ enum Boundary {
 }
 
 fn boundary(row: Value) -> Value {
-    let mut end = Object::new();
+    let mut end = Object::with_capacity(1);
     end.insert("boundary", row);
     Value::Object(end)
 }
 
 fn sealed_boundary(sealed: String) -> Value {
-    let mut at = Object::new();
+    let mut at = Object::with_capacity(1);
     at.insert("cursor", Value::String(sealed));
     Value::Object(at)
 }

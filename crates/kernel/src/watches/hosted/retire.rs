@@ -35,7 +35,7 @@ impl Watches {
             let Ends::Named(ends) = &view.ends else {
                 continue;
             };
-            for (read, end) in ends {
+            for (read, end) in ends.iter() {
                 let [at, chained] = following(read, end, &view.id);
                 if at != seam {
                     continue;

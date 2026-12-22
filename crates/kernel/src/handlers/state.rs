@@ -327,12 +327,44 @@ pub(crate) enum Ends {
     #[default]
     Unpinned,
     Copied(String),
-    Named(BTreeMap<String, String>),
+    Named(Named),
+}
+
+/// docs/spec/runtime/dispatch.yaml, Pinned
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Named(Box<[(String, String)]>);
+
+impl Named {
+    pub(crate) fn get(&self, read: &str) -> Option<&String> {
+        let at = self
+            .0
+            .binary_search_by(|(named, _)| named.as_str().cmp(read))
+            .ok()?;
+        self.0.get(at).map(|(_, end)| end)
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.0.iter().map(|(read, end)| (read, end))
+    }
+
+    pub(crate) fn values(&self) -> impl Iterator<Item = &String> {
+        self.0.iter().map(|(_, end)| end)
+    }
+
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&String, &String) -> bool) {
+        let mut ends = std::mem::take(&mut self.0).into_vec();
+        ends.retain(|(read, end)| keep(read, end));
+        self.0 = ends.into_boxed_slice();
+    }
 }
 
 impl Ends {
     pub(crate) fn named(ends: BTreeMap<String, String>) -> Self {
-        if ends.is_empty() {
+        Self::kept(Named(ends.into_iter().collect()))
+    }
+
+    pub(crate) fn kept(ends: Named) -> Self {
+        if ends.0.is_empty() {
             Self::Unpinned
         } else {
             Self::Named(ends)
@@ -354,7 +386,7 @@ impl Ends {
             }
             Self::Named(ends) => {
                 ends.retain(|_, end| open(end));
-                if ends.is_empty() {
+                if ends.0.is_empty() {
                     *self = Self::Unpinned;
                 }
             }

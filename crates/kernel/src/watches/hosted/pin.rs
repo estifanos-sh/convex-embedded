@@ -232,7 +232,7 @@ impl Watches {
                     if emptied {
                         map.retain(|read, end| self.followed_at(watch, Some(read), end));
                     }
-                    Ends::named(map)
+                    Ends::kept(map)
                 }
             }
         } else {
@@ -322,7 +322,7 @@ impl Watches {
                 );
             }
             Ends::Named(ends) => {
-                for (read, end) in ends {
+                for (read, end) in ends.iter() {
                     let decoded = Cursor::decode(end);
                     let is_withheld = withheld(decoded.as_ref());
                     for key in [at(read, end, decoded.as_ref(), id), provisional(read, id)] {
@@ -340,7 +340,7 @@ impl Watches {
     ) -> BTreeMap<String, (&'a str, &'a str)> {
         let mut out = BTreeMap::new();
         if let Ends::Named(ends) = ends {
-            for (read, end) in ends {
+            for (read, end) in ends.iter() {
                 out.insert(provisional(read, id), (read.as_str(), end.as_str()));
             }
         }
