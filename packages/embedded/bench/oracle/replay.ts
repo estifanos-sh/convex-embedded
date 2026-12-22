@@ -103,6 +103,12 @@ const JOBS = 400;
 /** One audience row past the 4,096 index ranges a query holds at two a row (docs/spec/runtime/
  * meta.yaml, Uncharged; LIMITS.indexRanges). */
 const AUDIENCES = 2049;
+/** Keyed audience rows, one index range each, leaving one of the ranges a query holds past its
+ * call's load, so a row no root names, two, passes them (docs/spec/runtime/meta.yaml, Uncharged). */
+const KEYED = LIMITS.indexRanges - LIMITS.callIndexRanges - 1;
+/** The rows of the growth sweep's smaller crossing: ten times it stays within Convex's 8,192 array
+ * items, and spans more than one query of roots. */
+const SPREAD = 800;
 /** {@link Replay.hosted}'s keystrokes. */
 const HOSTED = 4;
 /** The rows one `fill` call of {@link Replay.absorbed} inserts. */
@@ -813,8 +819,11 @@ export class Replay {
    * another contract left under its `Named`'s hosted id is served only once a reset filed it again
    * under its root's lineage, past a reaped head whose log the reaper already took. */
   /** docs/spec/fields/sealed.yaml, Rooted; docs/spec/runtime/meta.yaml, Uncharged: a crossing
-   * naming {@link AUDIENCES} audience rows no root names reads all their roots on its stale snapshot,
-   * each query within what its own meter holds, and answers. */
+   * naming {@link AUDIENCES} audience rows no root names, one naming {@link KEYED} keyed rows
+   * (one index range each) before one no root names (two), and {@link SPREAD} and ten times as
+   * many, each reads every root on its stale snapshot within what each query's own
+   * meter holds and answers; the bytes its stale queries are handed grow with its rows at most
+   * twofold a row (principles.Cost). */
   async audiences(): Promise<Failure | undefined> {
     return await this.#quiet(async () => {
       try {
@@ -822,26 +831,63 @@ export class Replay {
           const reset = { request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID } };
           await this.#registry.mutation(App.PUSH, reset);
           await this.#registry.drain(JOBS);
-          const request = {
-            epoch: null,
-            replicaId: REPLICA,
-            replicaRoot: REPLICA,
-            partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-            acked: 0,
-            contractId: CURRENT_WIRE_CONTRACT_ID,
-            places: Paged.encode([]),
-            rows: Paged.encode([]),
-            audiences: Array.from({ length: AUDIENCES }, (_, at) => ({
+          await this.#store.write(async (ctx) => {
+            for (let at = 0; at < KEYED; at++)
+              await ctx.db.insert("keyrings", {
+                root: `keyed-${at}`,
+                table: App.ROOMS,
+                row: `${App.ROOMS}|keyed-${at}`,
+                head: `keyed-${at}`,
+                length: 1,
+                generations: 0,
+                status: { kind: "keyed", key: `keyed-${at}` },
+              });
+          });
+          const unrooted = (n: number, from = 0) =>
+            Array.from({ length: n }, (_, at) => ({
               table: App.ROOMS,
-              row: `${App.ROOMS}|audience-${at}`,
-            })),
-          };
-          const thrown = await this.#registry.mutation("fields:push", { request }).then(
-            () => undefined,
-            (error: unknown) => (error instanceof Error ? error.message : String(error)),
-          );
-          if (thrown !== undefined)
-            this.#fail("threw", `a crossing naming ${AUDIENCES} audience rows threw ${thrown}`);
+              row: `${App.ROOMS}|audience-${from + at}`,
+            }));
+          const keyed = Array.from({ length: KEYED }, (_, at) => ({
+            table: App.ROOMS,
+            row: `${App.ROOMS}|keyed-${at}`,
+          }));
+          const handed = new Map<string, number>();
+          for (const [name, audiences] of [
+            ["keyed first", [...keyed, ...unrooted(1, AUDIENCES)]],
+            ["small", unrooted(SPREAD)],
+            ["big", unrooted(10 * SPREAD)],
+          ] as const) {
+            this.#registry.crossings = new Map();
+            const request = {
+              epoch: null,
+              replicaId: REPLICA,
+              replicaRoot: REPLICA,
+              partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+              acked: 0,
+              contractId: CURRENT_WIRE_CONTRACT_ID,
+              places: Paged.encode([]),
+              rows: Paged.encode([]),
+              audiences,
+            };
+            const thrown = await this.#registry.mutation("fields:push", { request }).then(
+              () => undefined,
+              (error: unknown) => (error instanceof Error ? error.message : String(error)),
+            );
+            handed.set(name, this.#registry.crossings.get("fields:snapshot (stale)")?.args ?? 0);
+            this.#registry.crossings = undefined;
+            if (thrown !== undefined)
+              this.#fail(
+                "threw",
+                `a crossing naming ${audiences.length} audience rows (${name}) threw ${thrown}`,
+              );
+          }
+          const growth = (handed.get("big") ?? 0) / 10 / Math.max(1, handed.get("small") ?? 0);
+          if (growth > 2)
+            this.#fail(
+              "crossed",
+              `a crossing's stale queries of its audience roots were handed ${handed.get("small")} -> ${handed.get("big")} B at ${SPREAD} -> ${10 * SPREAD} rows, ${growth.toFixed(2)}x a row`,
+            );
         });
         return undefined;
       } catch (error) {
