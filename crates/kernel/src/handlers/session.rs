@@ -1375,21 +1375,21 @@ impl<'a, 'e> Session<'a, 'e> {
         deferred: bool,
     ) -> Result<(), Fault> {
         // docs/spec/fields/log.yaml, Snapshot
-        let credit = match write {
+        let credited = match write {
             RunWrite::Patch { id, .. } | RunWrite::Replace { id, .. } if reads => {
                 self.state.meter.credit(&def.name, id)
             }
-            _ => None,
+            _ => false,
         };
-        let written = match (self.charged(def, write, value, reads, deferred), credit) {
-            (Ok(written), Some(credit)) if written.read == 0 => {
-                self.state.meter.debit(credit);
+        let written = match (self.charged(def, write, value, reads, deferred), credited) {
+            (Ok(written), true) if written.read == 0 => {
+                self.state.meter.debit();
                 written
             }
             (Ok(written), _) => written,
-            (Err(failed), credit) => {
-                if let Some(credit) = credit {
-                    self.state.meter.debit(credit);
+            (Err(failed), credited) => {
+                if credited {
+                    self.state.meter.debit();
                 }
                 return Err(failed);
             }

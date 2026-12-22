@@ -332,7 +332,6 @@ enum Settled {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Foreseen
-#[derive(Clone)]
 pub(crate) struct Credit {
     row: (String, String),
     hold: Option<(usize, Settles)>,
@@ -1133,40 +1132,47 @@ impl Meter {
     }
 
     /// docs/spec/fields/log.yaml, Snapshot; docs/spec/runtime/dispatch.yaml, Foreseen
-    pub(crate) fn credit(&mut self, table: &str, id: &str) -> Option<Credit> {
-        let replay = self.mode.replay_mut()?;
+    pub(crate) fn credit(&mut self, table: &str, id: &str) -> bool {
+        let Some(replay) = self.mode.replay_mut() else {
+            return false;
+        };
         let row = (table.to_owned(), id.to_owned());
         let at = match replay.settled.insert(row.clone(), Settled::Written) {
             Some(Settled::Held(at)) => at,
-            Some(Settled::Written) => return None,
+            Some(Settled::Written) => return false,
             None => {
-                let credit = Credit { row, hold: None };
-                replay.credits.push(credit.clone());
-                return Some(credit);
+                replay.credits.push(Credit { row, hold: None });
+                return true;
             }
         };
-        let hold = replay.holds.get_mut(at)?;
-        let settles = hold.settles?;
+        let Some(hold) = replay.holds.get_mut(at) else {
+            return false;
+        };
+        let Some(settles) = hold.settles else {
+            return false;
+        };
         let read = hold.row();
         hold.settles = None;
         for (metric, unread) in Self::row_read(read) {
             let predicted = &mut self.predicted[metric.at()];
             *predicted = predicted.saturating_sub(unread);
         }
-        let credit = Credit {
+        replay.credits.push(Credit {
             row,
             hold: Some((at, settles)),
-        };
-        replay.credits.push(credit.clone());
-        Some(credit)
+        });
+        true
     }
 
     /// docs/spec/fields/log.yaml, Snapshot
-    pub(crate) fn debit(&mut self, credit: Credit) {
-        if let Some(replay) = self.mode.replay_mut() {
-            replay.credits.pop();
+    pub(crate) fn debit(&mut self) {
+        let credit = self
+            .mode
+            .replay_mut()
+            .and_then(|replay| replay.credits.pop());
+        if let Some(credit) = credit {
+            self.undo(credit);
         }
-        self.undo(credit);
     }
 
     /// docs/spec/runtime/dispatch.yaml, Foreseen
