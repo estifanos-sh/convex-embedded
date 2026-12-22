@@ -7,8 +7,10 @@
 //! The device's live heap after the scroll, less what it held before it, less the answers the
 //! harness keeps as a host does and less what the store's block cache grew by, which its budget
 //! bounds whatever the rows (docs/spec/storage/lsm.yaml, Bounded) and which is reported apart, is
-//! divided by the rows the lists hold. Plain Convex's client keeps each loaded page's answer and
-//! nothing else, so its cost of a held row is that page's answer bytes divided by its rows. Two
+//! divided by the rows the lists hold. One watch of `spaces:get`, which returns no page row,
+//! answered and closed before the scroll warms the device (the pack's install among what it
+//! leaves); its bytes are reported apart too. Plain Convex's client keeps each loaded page's answer
+//! and nothing else, so its cost of a held row is that page's answer bytes divided by its rows. Two
 //! rows (Principle 7, a live value keeps one representation): a held row costs no more at `10n`
 //! than twice what it costs at `n`, and no more than `PLAIN` times what plain's client keeps for
 //! it.
@@ -49,6 +51,8 @@ struct Held {
     /// The bytes the store's block cache grew by, bounded by its budget whatever the rows
     /// (docs/spec/storage/lsm.yaml, Bounded), kept out of `live`.
     cached: u64,
+    /// The bytes the warm-up's watch, answered and closed before the scroll, left.
+    warmed: u64,
     answers: u64,
     rows: u64,
     /// The bytes and rows of `pages:list`'s pages alone: a row's own encoded size.
@@ -61,18 +65,65 @@ impl Held {
     }
 }
 
+/// The bytes the store's block cache holds (docs/spec/storage/lsm.yaml, Bounded).
+fn cached(world: &World) -> u64 {
+    world
+        .peers
+        .first()
+        .map_or(0, |peer| peer.driven.core.store_memory()[1])
+}
+
+/// The bytes one watch of `spaces:get`, which returns no page row, leaves once answered and
+/// closed: the pack's install and whatever else a first run warms.
+fn warm(world: &mut World, space: &Value) -> Result<u64, String> {
+    let first = HEAP.process().live;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let provider = peer.provider;
+    peer.driven.published = Some(Vec::new());
+    peer.driven.drive(vec![CoreInput::Watch {
+        watch: WATCHES - 1,
+        provider,
+        request: request(
+            CallKind::Query,
+            "spaces:get",
+            &object(&[("id", space.clone())]),
+        ),
+        hosted: true,
+    }])?;
+    world.settle()?;
+    {
+        let peer = world.peers.first_mut().ok_or("no device")?;
+        let published = peer.driven.published.take().unwrap_or_default();
+        let answered = published
+            .iter()
+            .rev()
+            .find(|publication| publication.subscribers.contains(&(WATCHES - 1)))
+            .and_then(|publication| match &publication.answer {
+                Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
+                _ => None,
+            });
+        if answered
+            .as_ref()
+            .and_then(|value| value.get("space"))
+            .is_none()
+        {
+            return Err("spaces:get answered no space before the scroll".to_owned());
+        }
+    }
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    peer.driven
+        .drive(vec![CoreInput::Unwatch { watch: WATCHES - 1 }])?;
+    world.settle()?;
+    Ok(u64::try_from(HEAP.process().live - first).unwrap_or_default())
+}
+
 /// The lists scrolled to their ends over a space of `n` pages, every page held.
 fn scrolled(pack: &str, program: &str, dir: &Path, n: usize) -> Result<Held, String> {
     let mut world = alone(pack, program, "notes", &dir.join(format!("resident-{n}")))?;
     world.socket.heard = None;
     let space = seeded(&mut world, n)?.0;
+    let warmed = warm(&mut world, &space)?;
     let before = HEAP.process().live;
-    let cached = |world: &World| {
-        world
-            .peers
-            .first()
-            .map_or(0, |peer| peer.driven.core.store_memory()[1])
-    };
     let cache = cached(&world);
     let mut cursors = [Some(Value::Null), Some(Value::Null)];
     let mut answers = 0;
@@ -160,6 +211,7 @@ fn scrolled(pack: &str, program: &str, dir: &Path, n: usize) -> Result<Held, Str
     Ok(Held {
         live,
         cached,
+        warmed,
         answers,
         rows,
         listed,
@@ -200,6 +252,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
                 "rows held": held.rows,
                 "device bytes a row": Held::per_row(held.live, held.rows),
                 "block cache bytes": held.cached,
+                "warm-up bytes": held.warmed,
                 "plain bytes a row": Held::per_row(held.answers, held.rows),
                 "a row's encoded bytes": Held::per_row(held.listed.0, held.listed.1),
             })
