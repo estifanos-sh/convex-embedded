@@ -150,48 +150,84 @@ impl Stance {
 }
 
 /// docs/spec/sync/keys.yaml, Unlocked
-#[derive(Default)]
 enum Held {
+    Unloaded {
+        phase: Unready,
+        /// docs/spec/sync/sealer.yaml, Needed, Walked
+        unmet: BTreeSet<(String, String)>,
+    },
+    Loaded(Box<Keys>),
+}
+
+/// docs/spec/sync/keys.yaml, Unlocked
+#[derive(Default)]
+enum Unready {
     #[default]
     Unloaded,
     /// docs/spec/sync/sealer.yaml, Stood; docs/spec/runtime/kernel.yaml, Gated
-    Unnamed {
-        changes: u32,
-    },
+    Unnamed { changes: u32 },
     Failed {
         code: &'static str,
         failure: Failure,
     },
     /// docs/spec/storage/end.md, Failed; docs/spec/sync/sealer.yaml, Stood
     Unread,
-    Loaded(Box<Keys>),
+}
+
+impl Default for Held {
+    fn default() -> Self {
+        Self::Unloaded {
+            phase: Unready::Unloaded,
+            unmet: BTreeSet::new(),
+        }
+    }
 }
 
 impl Held {
     fn keys(&self) -> Option<&Keys> {
         match self {
             Self::Loaded(keys) => Some(keys),
-            Self::Unloaded | Self::Unnamed { .. } | Self::Failed { .. } | Self::Unread => None,
+            Self::Unloaded { .. } => None,
         }
     }
 
     fn keys_mut(&mut self) -> Option<&mut Keys> {
         match self {
             Self::Loaded(keys) => Some(keys),
-            Self::Unloaded | Self::Unnamed { .. } | Self::Failed { .. } | Self::Unread => None,
+            Self::Unloaded { .. } => None,
+        }
+    }
+
+    const fn phase(&self) -> Option<&Unready> {
+        match self {
+            Self::Unloaded { phase, .. } => Some(phase),
+            Self::Loaded(_) => None,
         }
     }
 
     const fn failure(&self) -> Option<(&'static str, &Failure)> {
+        match self.phase() {
+            Some(Unready::Failed { code, failure }) => Some((*code, failure)),
+            _ => None,
+        }
+    }
+
+    /// docs/spec/sync/sealer.yaml, Needed, Walked
+    fn wait(&mut self, next: Unready) {
         match self {
-            Self::Failed { code, failure } => Some((*code, failure)),
-            Self::Unloaded | Self::Unnamed { .. } | Self::Unread | Self::Loaded(_) => None,
+            Self::Unloaded { phase, .. } => *phase = next,
+            Self::Loaded(_) => {
+                *self = Self::Unloaded {
+                    phase: next,
+                    unmet: BTreeSet::new(),
+                }
+            }
         }
     }
 
     fn unload(&mut self) {
         if matches!(self, Self::Loaded(_)) {
-            *self = Self::Unloaded;
+            *self = Self::default();
         }
     }
 }
@@ -241,8 +277,6 @@ pub(crate) struct Sealer {
     file_waited: bool,
     /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Noted
     members: BTreeMap<(String, String), (String, String)>,
-    /// docs/spec/sync/sealer.yaml, Needed, Walked
-    unmet: BTreeSet<(String, String)>,
     /// docs/spec/sync/sealer.yaml, Noted
     remembered: Vec<KeyringMember>,
     unmembered: Vec<KeyringMember>,
@@ -516,17 +550,16 @@ impl Sealer {
         }
         let partition = store.standing().key();
         if self.stood.as_ref() != Some(&partition) {
-            self.held = Held::Unloaded;
+            self.held = Held::default();
             self.restated = true;
             self.queue = queue::Queue::default();
-            self.unmet.clear();
             self.stood = Some(partition.clone());
         }
         if self
             .held
             .keys()
             .is_some_and(|keys| keys.partition() == partition)
-            || matches!(self.held, Held::Unnamed { changes: unnamed } if unnamed == changes)
+            || matches!(self.held.phase(), Some(Unready::Unnamed { changes: unnamed }) if *unnamed == changes)
         {
             return false;
         }
@@ -555,7 +588,7 @@ impl Sealer {
                 if self.held.failure().is_some() {
                     self.restated = true;
                 }
-                self.held = Held::Unnamed { changes };
+                self.held.wait(Unready::Unnamed { changes });
                 return Ok(false);
             }
             Err(error) => return self.unread(error),
@@ -588,7 +621,10 @@ impl Sealer {
         if self.held.failure().is_some() {
             self.restated = true;
         }
-        self.held = Held::Loaded(Box::new(keys));
+        let unmet = match std::mem::replace(&mut self.held, Held::Loaded(Box::new(keys))) {
+            Held::Unloaded { unmet, .. } => unmet,
+            Held::Loaded(_) => BTreeSet::new(),
+        };
         let mut unread = None;
         if let Some(keys) = self.held.keys_mut() {
             keys.restored(
@@ -601,7 +637,7 @@ impl Sealer {
             keys.label(&self.label);
             keys.sealers.clone_from(&self.sealers);
             // docs/spec/sync/sealer.yaml, Needed
-            for (table, row) in std::mem::take(&mut self.unmet) {
+            for (table, row) in unmet {
                 self.keyed |= keys.met(&table, &row);
             }
             for ((table, id), (audience, user)) in &self.members {
@@ -640,14 +676,14 @@ impl Sealer {
         if self.held.failure().is_some() {
             self.restated = true;
         }
-        self.held = Held::Unread;
+        self.held.wait(Unready::Unread);
         Err(error)
     }
 
     /// docs/spec/sync/sealer.yaml, Stood
     fn fail(&mut self, code: &'static str, failure: Failure) -> bool {
         if self.held.failure().is_none_or(|(_, held)| *held != failure) {
-            self.held = Held::Failed { code, failure };
+            self.held.wait(Unready::Failed { code, failure });
             self.restated = true;
         }
         false
@@ -1317,10 +1353,10 @@ impl Sealer {
                     && let Some(row) = object.get(&audience.field).and_then(Value::as_str)
                     && let Some(held) = room(store, &audience.table, row)?
                 {
-                    match self.held.keys_mut() {
-                        Some(keys) => self.keyed |= keys.met(&audience.table, &held),
-                        None => {
-                            self.unmet.insert((audience.table.clone(), held));
+                    match &mut self.held {
+                        Held::Loaded(keys) => self.keyed |= keys.met(&audience.table, &held),
+                        Held::Unloaded { unmet, .. } => {
+                            unmet.insert((audience.table.clone(), held));
                         }
                     }
                 }
@@ -2736,7 +2772,7 @@ impl Sealer {
         if self.stance.keying
             || moved
             || self.stance.deployment == Deployment::Reached
-            || matches!(self.held, Held::Unread)
+            || matches!(self.held.phase(), Some(Unready::Unread))
         {
             return Ok(());
         }
@@ -3003,7 +3039,7 @@ impl Sealer {
         };
         keys.left(result);
         if keys.leaving() {
-            self.held = Held::Unloaded;
+            self.held = Held::default();
             self.left = true;
         }
         self.restated = true;
