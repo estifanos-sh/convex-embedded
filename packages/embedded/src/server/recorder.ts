@@ -693,6 +693,7 @@ export class Recorder extends Capture implements HostedWriter {
 /** {@link Owned} */
 function owned<V extends PatchValue<GenericDocument>>(value: V): V {
   const copy: V = { ...value };
+  for (const key of Object.getOwnPropertySymbols(copy)) Reflect.deleteProperty(copy, key);
   for (const field of Object.keys(copy)) {
     const held: unknown = copy[field];
     if (typeof held === "object" && held !== null) assignField(copy, field, Value.clone(held));

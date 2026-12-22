@@ -228,6 +228,7 @@ export class Value {
     if (fields === undefined) return value;
     // docs/spec/runtime/client.yaml, Copied
     const out: Record<string, unknown> = { ...fields };
+    for (const key of Object.getOwnPropertySymbols(out)) Reflect.deleteProperty(out, key);
     for (const key in out) {
       const entry = out[key];
       if (entry === undefined) Reflect.deleteProperty(out, key);
