@@ -494,6 +494,13 @@ impl Encoder {
         self.out.push(Tag::ARRAY);
         Writer::varint(&mut self.out, u64::from(len));
         for index in 0..len {
+            if Self::hole(realm.ctx, value, index)? {
+                if len as usize > Limits::ARRAY_ITEMS {
+                    return Err(Unencodable::Kind("Array length is too long"));
+                }
+                self.out.push(Tag::NULL);
+                continue;
+            }
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
             let item = unsafe { sys::JS_GetPropertyUint32(realm.ctx, value, index) };
             if item.is_exception() {
@@ -505,6 +512,21 @@ impl Encoder {
             written?;
         }
         Ok(())
+    }
+
+    /// docs/spec/runtime/engine.yaml, Encoded
+    fn hole(ctx: *mut JSContext, array: JSValue, index: u32) -> Result<bool, Unencodable> {
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        let held = unsafe {
+            let atom = sys::JS_NewAtomUInt32(ctx, index);
+            let held = sys::JS_HasProperty(ctx, array, atom);
+            sys::JS_FreeAtom(ctx, atom);
+            held
+        };
+        if held < 0 {
+            return Err(Unencodable::Thrown);
+        }
+        Ok(held == 0)
     }
 
     /// docs/spec/runtime/engine.yaml, Encoded

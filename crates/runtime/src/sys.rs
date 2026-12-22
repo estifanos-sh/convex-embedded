@@ -324,6 +324,8 @@ unsafe extern "C" {
         description: *const c_char,
         is_global: bool,
     ) -> JSValue;
+    pub(crate) fn JS_NewAtomUInt32(ctx: *mut JSContext, n: u32) -> JSAtom;
+    pub(crate) fn JS_HasProperty(ctx: *mut JSContext, obj: JSValue, prop: JSAtom) -> c_int;
     pub(crate) fn JS_ValueToAtom(ctx: *mut JSContext, v: JSValue) -> JSAtom;
     pub(crate) fn JS_GetOwnProperty(
         ctx: *mut JSContext,
