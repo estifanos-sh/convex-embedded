@@ -46,7 +46,7 @@ if (existsSync(join(ROOT, ".env.local"))) process.loadEnvFile(join(ROOT, ".env.l
 // The macOS the Node addon and the pack compiler run on, which rustc and `cc` read from here.
 process.env.MACOSX_DEPLOYMENT_TARGET = "15.0";
 const TARGET = process.env.CARGO_TARGET_DIR
-  ? join(ROOT, process.env.CARGO_TARGET_DIR)
+  ? resolve(ROOT, process.env.CARGO_TARGET_DIR)
   : join(ROOT, "target");
 const VP = process.env.CONVEX_EMBEDDED_VP || join(ROOT, "node_modules/.bin/vp");
 // `cargo rustc` builds the library as this one crate type: beside an `rlib`, cargo would drop the
