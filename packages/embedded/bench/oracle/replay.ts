@@ -171,6 +171,7 @@ interface Sent {
     | "twin"
     | "jot"
     | "strict"
+    | "memoing"
     | "filing"
     | "weighty"
     | "span"
@@ -4190,6 +4191,39 @@ export class Replay {
               () => undefined,
             ),
           ]);
+          // docs/spec/fields/sealed.yaml, Rooted; docs/spec/fields/log.yaml, Prepared: a run
+          // handed its held argument as its crossing prepares it, refused by that crossing's
+          // audit, is rejected, never answered stale.
+          {
+            const { key, id, viewed } = await this.#grown();
+            const viewing = await this.#view(key, "body", new Map(), new Map());
+            const tally = await this.#store.write(async (ctx) => {
+              const room = await ctx.app.insert(App.ROOMS, { kind: "shared" });
+              return await ctx.app.insert(App.TALLIES, { room, n: 0 });
+            });
+            const body = `${viewed}m`;
+            this.#counter += 1;
+            const memoing = {
+              ...this.#sent(
+                "memoing",
+                { id, body, tally },
+                this.#counter,
+                key,
+                false,
+                [{ ...(await this.#held(viewing, "body", body, this.#counter)), argument: "body" }],
+                undefined,
+                () => undefined,
+              ),
+              asked: true as const,
+            };
+            await this.#push([memoing]);
+            const audited = this.#answers.get(memoing.counter) ?? "none";
+            if (audited !== "rejected EMBEDDED_REJECTED")
+              this.#fail(
+                "refused",
+                `memoing, its held body as its crossing prepares it and a plain memo in an unrooted room, answered ${audited}, where its crossing's audit refuses it`,
+              );
+          }
           // docs/spec/fields/log.yaml, Prepared: a run handed a held argument staler than the one
           // its crossing prepares, which its handler throws on as handed, goes again prepared
           // first, never refused for good (principles.Lossless).
@@ -4854,6 +4888,7 @@ export class Replay {
       record.name === "twin" ||
       record.name === "jot" ||
       record.name === "strict" ||
+      record.name === "memoing" ||
       record.name === "span" ||
       record.name === "tag" ||
       record.name === "label" ||

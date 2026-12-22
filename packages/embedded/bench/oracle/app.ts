@@ -352,6 +352,7 @@ const NAMES = [
   "twin",
   "jot",
   "strict",
+  "memoing",
   "span",
   "twain",
   "press",
@@ -2480,6 +2481,16 @@ const notes = {
     args: {},
     handler: async (ctx) => {
       await ctx.runMutation(filed, {});
+      return null;
+    },
+  }),
+  /** docs/spec/fields/sealed.yaml, Rooted: a held body set beside a plain memo in `tally`'s
+   * room, refused by the crossing's audit where that room is unrooted. */
+  memoing: replicated.mutation({
+    args: { id: v.id("notes"), body: v.string(), tally: v.id("tallies") },
+    handler: async (ctx, { id, body, tally }) => {
+      await ctx.db.patch("notes", id, { body });
+      await ctx.db.patch("tallies", tally, { memo: await ctx.open([], () => "plain") });
       return null;
     },
   }),
