@@ -1156,15 +1156,32 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    fn adjoin(&mut self, node: u32, at: usize) {
+    fn release(&mut self, node: u32, at: usize, leaves: bool) -> (u32, u32) {
         let (left, right) = {
             let held = &self.nodes[wide(node)];
             (held.children[at], held.children[at + 1])
         };
         for (index, child) in [(at, left), (at + 1, right)] {
             let tag = std::mem::take(&mut self.nodes[wide(node)].tags[index]);
-            self.push(Slot::Node(child), &tag);
+            let slot = if leaves {
+                Slot::Leaf(child)
+            } else {
+                Slot::Node(child)
+            };
+            self.push(slot, &tag);
         }
+        (left, right)
+    }
+
+    fn unlink(&mut self, node: u32, at: usize) {
+        let parent = &mut self.nodes[wide(node)];
+        parent.children.remove(at + 1);
+        parent.sums.remove(at + 1);
+        parent.tags.remove(at + 1);
+    }
+
+    fn adjoin(&mut self, node: u32, at: usize) {
+        let (left, right) = self.release(node, at, false);
         let held = &mut self.nodes[wide(right)];
         let children = std::mem::take(&mut held.children);
         let sums = std::mem::take(&mut held.sums);
@@ -1186,10 +1203,7 @@ impl<U: Unit> Tree<U> {
         held.sums.extend(sums);
         held.tags.extend(tags);
         held.dirty = true;
-        let parent = &mut self.nodes[wide(node)];
-        parent.children.remove(at + 1);
-        parent.sums.remove(at + 1);
-        parent.tags.remove(at + 1);
+        self.unlink(node, at);
         self.free_nodes.push(right);
         self.freed.push(Slot::Node(right));
         let sum = self.sum_of(left);
@@ -1200,14 +1214,7 @@ impl<U: Unit> Tree<U> {
     }
 
     fn join(&mut self, node: u32, at: usize) {
-        let (left, right) = {
-            let held = &self.nodes[wide(node)];
-            (held.children[at], held.children[at + 1])
-        };
-        for (index, leaf) in [(at, left), (at + 1, right)] {
-            let tag = std::mem::take(&mut self.nodes[wide(node)].tags[index]);
-            self.push(Slot::Leaf(leaf), &tag);
-        }
+        let (left, right) = self.release(node, at, true);
         let units = std::mem::take(&mut self.leaves[wide(right)].units);
         for unit in &units {
             self.refile(unit.key(), unit.last(), left);
@@ -1225,10 +1232,7 @@ impl<U: Unit> Tree<U> {
         if next != NIL {
             self.leaves[wide(next)].prev = left;
         }
-        let parent = &mut self.nodes[wide(node)];
-        parent.children.remove(at + 1);
-        parent.sums.remove(at + 1);
-        parent.tags.remove(at + 1);
+        self.unlink(node, at);
         self.leaves[wide(right)].parent = NIL;
         self.free_leaves.push(right);
         self.freed.push(Slot::Leaf(right));

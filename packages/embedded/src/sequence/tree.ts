@@ -848,12 +848,12 @@ export class Tree<U, S, T, K> {
     return node;
   }
 
-  #join(node: number, at: number): void {
+  #release(node: number, at: number, leaves: boolean): readonly [number, number] {
     const kind = this.kind;
     const read = this.#nodes.get(node);
     const left = read.children[at] ?? missing();
     const right = read.children[at + 1] ?? missing();
-    for (const [index, leaf] of [
+    for (const [index, child] of [
       [at, left],
       [at + 1, right],
     ] as const) {
@@ -861,8 +861,21 @@ export class Tree<U, S, T, K> {
       const tag = held.tags[index] ?? missing();
       if (kind.empty(tag)) continue;
       held.tags[index] = kind.none();
-      this.#push(leafSlot(leaf), tag);
+      this.#push(leaves ? leafSlot(child) : nodeSlot(child), tag);
     }
+    return [left, right];
+  }
+
+  #unlink(node: number, at: number): void {
+    const parent = this.#nodeMut(node);
+    parent.children.splice(at + 1, 1);
+    parent.sums.splice(at + 1, 1);
+    parent.tags.splice(at + 1, 1);
+  }
+
+  #join(node: number, at: number): void {
+    const kind = this.kind;
+    const [left, right] = this.#release(node, at, true);
     const gone = this.#leafMut(right);
     const units = gone.units;
     gone.units = [];
@@ -877,10 +890,7 @@ export class Tree<U, S, T, K> {
       held.units.splice(seam, 1);
       kind.absorb(before, after);
     }
-    const parent = this.#nodeMut(node);
-    parent.children.splice(at + 1, 1);
-    parent.sums.splice(at + 1, 1);
-    parent.tags.splice(at + 1, 1);
+    this.#unlink(node, at);
     this.#freed.push(leafSlot(right));
     this.refresh(left);
   }
@@ -911,20 +921,7 @@ export class Tree<U, S, T, K> {
   }
 
   #adjoin(node: number, at: number): void {
-    const kind = this.kind;
-    const read = this.#nodes.get(node);
-    const left = read.children[at] ?? missing();
-    const right = read.children[at + 1] ?? missing();
-    for (const [index, child] of [
-      [at, left],
-      [at + 1, right],
-    ] as const) {
-      const held = this.#nodeMut(node);
-      const tag = held.tags[index] ?? missing();
-      if (kind.empty(tag)) continue;
-      held.tags[index] = kind.none();
-      this.#push(nodeSlot(child), tag);
-    }
+    const [left, right] = this.#release(node, at, false);
     const gone = this.#nodeMut(right);
     const { children, sums, tags, leaves } = gone;
     gone.children = [];
@@ -942,13 +939,11 @@ export class Tree<U, S, T, K> {
       held.tags.push(tags[index] ?? missing());
     }
     held.dirty = true;
-    const parent = this.#nodeMut(node);
-    parent.children.splice(at + 1, 1);
-    parent.sums.splice(at + 1, 1);
-    parent.tags.splice(at + 1, 1);
+    this.#unlink(node, at);
     this.#freed.push(nodeSlot(right));
     const sum = this.#before;
     this.#sumInto(sum, left);
+    const parent = this.#nodeMut(node);
     this.#entry(parent, at, sum);
     parent.dirty = true;
     this.#lift(node);
