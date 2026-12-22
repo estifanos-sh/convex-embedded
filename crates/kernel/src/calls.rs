@@ -322,6 +322,7 @@ impl Calls {
     pub(crate) fn serve(
         &mut self,
         refused: Option<&CoreAnswer>,
+        live: &[(u32, Subject)],
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) -> (Vec<Ready>, Vec<Parked>) {
@@ -344,7 +345,17 @@ impl Calls {
         if landed && !self.loading.is_empty() {
             self.unload();
             let arrived = std::mem::take(&mut self.ready);
-            for waiting in std::mem::take(&mut self.loading) {
+            let naming = naming(live, u32::MAX);
+            let named: HashMap<u32, &Subject> = live.iter().map(|(at, of)| (*at, of)).collect();
+            for mut waiting in std::mem::take(&mut self.loading) {
+                // docs/spec/runtime/kernel.yaml, Gated
+                if let Some(Account::Named(subject)) = &waiting.account
+                    && let Some(provider) = crate::provider_of(&waiting.request.stand)
+                    && named.get(&provider) != Some(&subject)
+                    && let Some(other) = naming.get(subject)
+                {
+                    waiting.request.stand = Stand::Provider { provider: *other };
+                }
                 self.arrive(waiting, (store, &mut *broken), outbox);
             }
             self.ready.extend(arrived);
@@ -724,8 +735,36 @@ impl Calls {
                 }
             }
         }
-        if let Some(subject) = named {
-            self.bind(provider, &|of| of == subject, (store, broken), outbox);
+        match named {
+            Some(subject) => self.bind(provider, &|of| of == subject, (store, broken), outbox),
+            None => self.signed_off(provider, live, (store, broken), outbox),
+        }
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated
+    fn signed_off(
+        &mut self,
+        provider: u32,
+        live: &[(u32, Subject)],
+        (store, broken): (&EmbeddedStore, &mut Broken),
+        outbox: &mut Outbox,
+    ) {
+        let naming = naming(live, provider);
+        let mut ended = Vec::new();
+        for mut waiting in std::mem::take(&mut self.loading) {
+            if crate::provider_of(&waiting.request.stand) == Some(provider)
+                && let Some(Account::Named(subject)) = &waiting.account
+            {
+                let Some(other) = naming.get(subject) else {
+                    ended.push(waiting.call);
+                    continue;
+                };
+                waiting.request.stand = Stand::Provider { provider: *other };
+            }
+            self.loading.push_back(waiting);
+        }
+        for call in ended {
+            outbox.settle((store, &mut *broken), call, signed_out());
         }
     }
 
@@ -761,16 +800,6 @@ impl Calls {
             .into_iter()
             .partition(|waiting| matches!(&waiting.account, Some(Account::Named(of)) if names(of)));
         self.unbound = unbound;
-        let gates = &self.gates;
-        for waiting in &mut self.loading {
-            if let Some(Account::Named(of)) = &waiting.account
-                && names(of)
-                && crate::provider_of(&waiting.request.stand)
-                    .is_some_and(|gone| !gates.contains_key(&gone))
-            {
-                waiting.request.stand = Stand::Provider { provider };
-            }
-        }
         for mut waiting in bound {
             waiting.request.stand = Stand::Provider { provider };
             self.arrive(waiting, (store, &mut *broken), outbox);
@@ -788,6 +817,7 @@ impl Calls {
     ) {
         if cleared {
             self.end_unread(provider, (store, &mut *broken), outbox);
+            self.signed_off(provider, live, (store, &mut *broken), outbox);
         } else {
             for waiting in self.loading.iter_mut().filter(|waiting| {
                 crate::provider_of(&waiting.request.stand) == Some(provider)
@@ -1002,15 +1032,10 @@ impl Calls {
         outbox: &mut Outbox,
     ) {
         self.end_unread(provider, (store, &mut *broken), outbox);
-        let mut naming = HashMap::new();
-        for (other, named) in live.iter().filter(|(other, _)| *other != provider) {
-            naming.entry(named).or_insert(*other);
-        }
+        let naming = naming(live, provider);
         for waiting in &mut self.loading {
-            if crate::provider_of(&waiting.request.stand) != Some(provider) {
-                continue;
-            }
-            if let Some(Account::Named(subject)) = &waiting.account
+            if crate::provider_of(&waiting.request.stand) == Some(provider)
+                && let Some(Account::Named(subject)) = &waiting.account
                 && let Some(other) = naming.get(subject)
             {
                 waiting.request.stand = Stand::Provider { provider: *other };
@@ -1182,6 +1207,15 @@ impl Untaken {
             landed: None,
         }
     }
+}
+
+/// docs/spec/runtime/kernel.yaml, Gated
+fn naming(live: &[(u32, Subject)], but: u32) -> HashMap<&Subject, u32> {
+    let mut naming = HashMap::new();
+    for (other, named) in live.iter().filter(|(other, _)| *other != but) {
+        naming.entry(named).or_insert(*other);
+    }
+    naming
 }
 
 /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/errors/codes.yaml, Rejected

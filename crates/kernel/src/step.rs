@@ -225,6 +225,7 @@ impl Core {
         let refused = failed(&self.refused().into());
         let (served, waiters) = self.calls.serve(
             Some(&refused),
+            &self.identity.named(),
             (&self.store, &mut self.broken),
             &mut self.outbox,
         );
