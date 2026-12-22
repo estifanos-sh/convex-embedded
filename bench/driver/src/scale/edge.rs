@@ -380,7 +380,7 @@ impl Deployment {
             digest
         };
         let drawn = asked.unwrap_or_else(|| {
-            let minted = serde_json::json!({ "seed": format!("{ts:032x}"), "clock": ts, "caller": false, "mac": format!("{:032x}", ts + 1) });
+            let minted = serde_json::json!({ "seed": format!("{ts:032x}"), "clock": ts, "upTo": ts.to_string(), "caller": false, "mac": format!("{:032x}", ts + 1) });
             self.minted.push((minted.clone(), digest.clone()));
             minted
         });

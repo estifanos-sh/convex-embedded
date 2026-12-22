@@ -268,8 +268,6 @@ pub enum Frame {
     /// docs/spec/storage/outbox.md, Base
     Based {
         identity: String,
-        /// Where its partition starts in its body, the base's own once the frame's next call is
-        /// of another partition or there is none.
         named: usize,
         body: Vec<u8>,
     },
@@ -470,8 +468,7 @@ fn based(identity: &str, table: &str, key: &str, value: &Value) -> (Vec<u8>, usi
     (out.finish(), named)
 }
 
-/// docs/spec/storage/outbox.md, Base: the partition a base names after its fields, `None` where it
-/// is the partition of the call after it in its frame.
+/// docs/spec/storage/outbox.md, Base
 fn partition<'a>(input: &mut value::Reader<'a>) -> Result<Option<&'a str>, value::Refusal> {
     Ok(match input.tag(2)? {
         0 => None,
@@ -479,7 +476,7 @@ fn partition<'a>(input: &mut value::Reader<'a>) -> Result<Option<&'a str>, value
     })
 }
 
-/// docs/spec/storage/outbox.md, Base: a base named by the call after it in its frame.
+/// docs/spec/storage/outbox.md, Base
 const UNNAMED: [u8; 1] = [0];
 
 /// docs/spec/storage/outbox.md, Base
@@ -518,7 +515,6 @@ impl Based {
         read().map_err(|_| unbased())
     }
 
-    /// The base `body` lays, of `identity`'s partition wherever it names none.
     fn decode(body: &[u8], identity: &str) -> Result<Self, StorageError> {
         let mut input = value::Reader::new(body);
         let mut read = || -> Result<Self, value::Refusal> {
@@ -547,8 +543,7 @@ fn unbased() -> StorageError {
     unreadable("a coded base is not its partition, table, key and fields")
 }
 
-/// docs/spec/storage/outbox.md, Coded: a mutation id its device minted, 32 lowercase hex digits,
-/// as its 16 bytes.
+/// docs/spec/storage/outbox.md, Coded
 fn minted(id: &str) -> Option<[u8; 16]> {
     let digit = |byte: u8| match byte {
         b'0'..=b'9' => Some(byte - b'0'),
@@ -6626,22 +6621,15 @@ impl Claim {
 #[cfg(feature = "counters")]
 #[derive(Default, Debug)]
 pub struct Anatomy {
-    /// The current file's bytes, its header copies among them.
     pub file: u64,
     pub frames: u64,
-    /// Each frame's length, nonce and tag.
     pub sealing: u64,
-    /// Each record's kind and length.
     pub heads: u64,
-    /// Each record kind's body bytes.
     pub kinds: std::collections::BTreeMap<u8, u64>,
     pub calls: u64,
-    /// The batches the store still replays, the live bytes, and the bytes a compaction reclaims
-    /// (Live, Recycled).
     pub batched: u64,
     pub live: u64,
     pub dead: u64,
-    /// A coded call's parts, in the order Coded lays them.
     pub parts: std::collections::BTreeMap<&'static str, u64>,
 }
 

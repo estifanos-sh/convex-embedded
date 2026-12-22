@@ -154,7 +154,7 @@ pub struct Counters {
     pub planned: u64,
     pub beside: u64,
     pub published: u64,
-    /// The folds of the live log an idle wake called (docs/spec/storage/maintenance.md, Called).
+    /// docs/spec/storage/maintenance.md, Called
     pub idled: u64,
 }
 

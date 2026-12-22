@@ -10,7 +10,13 @@ import type { Chunked } from "../../../../docs/spec/sync/pages.yaml";
 
 /** {@link Chunked} */
 export const drawnValidator = () =>
-  v.object({ seed: v.string(), clock: v.number(), caller: v.boolean(), mac: v.string() });
+  v.object({
+    seed: v.string(),
+    clock: v.number(),
+    upTo: v.string(),
+    caller: v.boolean(),
+    mac: v.string(),
+  });
 
 /** {@link Chunked} */
 export const chunkValidator = () =>
@@ -30,6 +36,9 @@ const DIGEST = "0".repeat(64);
 const SEED = "0".repeat(32);
 
 /** {@link Chunked} */
+const UP_TO = "0".repeat(20);
+
+/** {@link Chunked} */
 export class Chunks {
   /** {@link Chunked} */
   static encode(this: void, answer: unknown, chunk: number): Chunk {
@@ -42,7 +51,7 @@ export class Chunks {
         chunk: 2 ** 31,
         chunks: 2 ** 31,
         digest: DIGEST,
-        drawn: { seed: SEED, clock: 2 ** 53, caller: true, mac: SEED },
+        drawn: { seed: SEED, clock: 2 ** 53, upTo: UP_TO, caller: true, mac: SEED },
       });
     const starts = [0];
     let bytes = 0;

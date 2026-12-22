@@ -34,7 +34,7 @@ impl Replica {
     }
 }
 
-/// docs/spec/sync/push.yaml, Sent: `<id>` or `<id>.<key>` in lowercase hex, laid inline.
+/// docs/spec/sync/push.yaml, Sent
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ReplicaName {
     text: [u8; Self::KEYED],

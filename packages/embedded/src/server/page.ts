@@ -93,12 +93,18 @@ export class Page {
     const { page } = this.installation.component.rows;
     const bounds = new Bounds(ctx, page, await ctx.runQuery(page, {}));
     const asked = request.drawn;
-    if (asked !== undefined && (!Number.isSafeInteger(asked.clock) || asked.clock < 0))
+    if (
+      asked !== undefined &&
+      (!Number.isSafeInteger(asked.clock) ||
+        asked.clock < 0 ||
+        !/^(0|[1-9][0-9]{0,19})$/.test(asked.upTo))
+    )
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A read's seed or clock is not its open's.");
     const seed = asked?.seed ?? Hex.encode(globalThis.crypto.getRandomValues(new Uint8Array(16)));
     const clock = asked?.clock ?? Math.trunc(getWallTime());
+    const upTo = asked === undefined ? ctx.meta.getSnapshotTs() : BigInt(asked.upTo);
     const answer = await withEntropy(clock, EntropyStream.seeded(seed), () =>
-      this.#answer(ctx, bounds, name, args, request),
+      this.#answer(ctx, bounds, name, args, request, upTo),
     );
     const caller = bounds.observed;
     const chunk = Chunks.encode(answer, request.chunk ?? 0);
@@ -113,15 +119,10 @@ export class Page {
       return { ...chunk, drawn: asked };
     }
     if (chunk.chunks === 1) return chunk;
+    const minted = { seed, clock, upTo: upTo.toString(), caller };
     const drawn = {
-      seed,
-      clock,
-      caller,
-      mac: await Page.#mac(ctx, bounds, name, args, request, chunk.digest, {
-        seed,
-        clock,
-        caller,
-      }),
+      ...minted,
+      mac: await Page.#mac(ctx, bounds, name, args, request, chunk.digest, minted),
     };
     return { ...chunk, drawn };
   }
@@ -135,12 +136,13 @@ export class Page {
     args: Record<string, unknown>,
     { chunk: _chunk, drawn: _drawn, ...open }: Request,
     digest: string,
-    { seed, clock, caller }: { seed: string; clock: number; caller: boolean },
+    { seed, clock, upTo, caller }: { seed: string; clock: number; upTo: string; caller: boolean },
   ): Promise<string> {
     const { caps } = await bounds.ring();
     const sealed = Hasher.keyed(Keyed.DRAWN, new Uint8Array(caps))
       .text(seed)
       .fixed(u64(BigInt(clock)))
+      .fixed(u64(BigInt(upTo)))
       .text(name)
       .text(canonicalText(Value.convexJson(args)))
       .text(canonicalText(Value.convexJson(open)))
@@ -156,6 +158,7 @@ export class Page {
     name: string,
     args: Record<string, unknown>,
     request: Request,
+    upTo: bigint,
   ): Promise<Read> {
     /** {@link Unplaced} */
     const missing = unplaced(this.installation.manifest, name, "query");
@@ -176,7 +179,7 @@ export class Page {
       if (refused !== undefined) return Page.refused(refused);
       if (answered === undefined)
         throw hostedError("EMBEDDED_INVARIANT", "A page's run answered no page.");
-      return await this.paged(ctx, bounds, answered);
+      return await this.paged(ctx, bounds, answered, upTo);
     } catch (error) {
       const why = Page.failed(error);
       if (why === undefined) throw error;
@@ -185,12 +188,17 @@ export class Page {
   }
 
   /** {@link Lean} */
-  private async paged(ctx: Reader, bounds: Bounds, answered: Answered): Promise<Read> {
+  private async paged(
+    ctx: Reader,
+    bounds: Bounds,
+    answered: Answered,
+    upTo: bigint,
+  ): Promise<Read> {
     const { part } = answered;
     if (part === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "A page's run answered no part of its result.");
     return {
-      ...(await this.answer(ctx, bounds, answered)),
+      ...(await this.answer(ctx, bounds, answered, upTo)),
       ...part,
       result: JSON.stringify(Value.convexJson(part.result)),
     };
@@ -219,9 +227,14 @@ export class Page {
   }
 
   /** {@link Fingerprint}, {@link Disclose}, {@link Caller} */
-  private async answer(ctx: Reader, bounds: Bounds, { changes, files }: Answered) {
+  private async answer(
+    ctx: Reader,
+    bounds: Bounds,
+    { changes, files }: Answered,
+    snapshot: bigint,
+  ) {
     const capped = changes.some((row) => (row.merged?.length ?? 0) > 0);
-    const upTo = capped ? ctx.meta.getSnapshotTs() : 0n;
+    const upTo = capped ? snapshot : 0n;
     const identity = capped ? await bounds.identity(ctx) : undefined;
     const seal = capped ? await bounds.caps() : undefined;
     return {

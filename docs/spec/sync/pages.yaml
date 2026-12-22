@@ -667,13 +667,16 @@ Chunked:
     `Math.random` and `crypto` from a seed and reads its `Date` at a clock (runtime/globals.yaml,
     Drawn), both minted by the open's run, which draws the seed from Convex's randomness and reads
     the clock from its own, and answers them beside its count; every query of a set, chunk 0
-    among them, carries the seed and clock of the open's answer it was asked from, and a fresh set
+    among them, carries the seed and clock of the open's answer it was asked from, with the snapshot
+    the open's capabilities name (fields/disclosure.yaml, Capability), which every chunk's run renders
+    its capabilities at, and a fresh set
     its slots ask keeps them, so only a read that is its open again runs at new ones. A
     device never chooses them, as no caller of plain Convex chooses a query's randomness: an open
-    that names more than one chunk answers them beside a seal the deployment's own secret keys over the seed, the clock, the
+    that names more than one chunk answers them beside a seal the deployment's own secret keys over the seed, the clock, the snapshot, the
     query, its arguments, its request and its text's digest, and the caller only where its run
     read the caller's identity (Caller), which it answers beside them; a set query answers only where that seal checks over the digest of the
-    text its own run spells, so only over the rows the open's run read, and its run reads the
+    text its own run spells, so only over the rows the open's run read, whatever commit touched
+    no row it reads, and its run reads the
     caller exactly where the open's did, and is refused `EMBEDDED_INVALID_ARGUMENT` otherwise. An open of one chunk mints none and reads no identity
     for them, so it is cached as Caller says. Each
     chunk is a run of the handler, so a change to a page of n > 1
