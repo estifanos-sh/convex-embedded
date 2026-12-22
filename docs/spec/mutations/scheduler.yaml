@@ -60,8 +60,8 @@ Unreplicated:
     once, from the scheduling record's replay (Once). The device's own run never reaches the
     deployment: it is the device's offline truth (principles.Deterministic: offline, the store is
     the device's whole truth). Once nothing is pending, the device follows the deployment's single
-    run. The deployment runs every job once, as Convex does, and the outbox stays as it is
-    (storage/outbox.md). The device's job takes the deployment's id and keeps the outcome its own
+    run. The deployment runs every job once, as Convex does, and the outbox carries no call of the
+    device's run, only the job's end (Ended). The device's job takes the deployment's id and keeps the outcome its own
     run reached (Mapped).
   from:
     [
@@ -89,3 +89,11 @@ Allocated:
     must equal the ordinals the record carried once the handler returns. A nested call counts on
     from its caller's ordinal and answers the ids it allocated, which its caller takes up.
   from: [Once, mutations/nested.Seated]
+
+Ended:
+  rule: >-
+    A job its device cancels, completes or fails while the replicated call that scheduled it waits
+    in the outbox is kept there in the state it ended in until that call settles
+    (storage/outbox.md, Kept), so an emptying restores it in that state and never pending, and a
+    replay neither shows it pending nor runs it again.
+  from: [Once, Unreplicated, principles.NoLoss]

@@ -274,11 +274,13 @@ name and fields stay the store's layout (mutations/revisions.yaml, Kept).
 | `{"gone":[TABLE,ID],"identity":KEY}`                               | a kept row's deletion (Kept)                                                                                                                                                          |
 | `{"rejected":[ID,VALUE],"identity":KEY}`                           | a `rejected` revision (Kept), `ID` its row of the revisions table and `VALUE` its fields and `_creationTime` as Convex JSON                                                           |
 | `{"retracted":ID,"identity":KEY}`                                  | a revision moved out of `rejected` or removed (Kept)                                                                                                                                  |
+| `{"job":[ID,VALUE],"identity":KEY}`                                | a job its device ended (Kept), `ID` its row of `_scheduled_functions` and `VALUE` its kind, path, arguments, due time, state, creation and update times, error and scheduling call    |
 
 In a commit's record an item is a byte, its kind (`0x00` a row, `0x01` a `gone`, `0x02` a
-`rejected`, `0x03` a `retracted`), with `0x10` set where its row is an id minted of its table, then
-the table, a revision's empty, and the row, a minted one as its 16 bytes, then for a row or a
-`rejected` its creation time and its fields in the value codec; a compaction writes each as the
+`rejected`, `0x03` a `retracted`, `0x04` a `job`), with `0x10` set where its row is an id minted of
+its table, then the table, a revision's empty and a job's `_scheduled_functions`, and the row, a
+minted one as its 16 bytes, then for a row or a `rejected` its creation time and its fields in the
+value codec, and for a `job` its fields in the value codec; a compaction writes each as the
 payload above.
 
 A chunk frame's payload is the file's bytes as they stand, never encoded; the chunks after a file's
@@ -642,13 +644,16 @@ to replay.
 What no page brings back and only the store holds is kept in the outbox, in every partition, so an
 emptying loses none of it, whatever empties the store but a format change before 1.0, which
 empties the outbox too (Frozen): each row of a local table and each `rejected`
-revision (mutations/revisions.yaml, Kept) from the commit that writes it, and each file stored on
+revision (mutations/revisions.yaml, Kept) from the commit that writes it, each job its device ended
+while its scheduling call waits (mutations/scheduler.yaml, Ended) from the commit that ends it, and each file stored on
 the device whose upload waits and each pair and rename keyed by a device id (storage/ids.md, Reset)
 from a keep before an emptying of a store this build reads.
 
 A commit that writes a local table's row carries the row's item, its values as the commit left
 them, one that leaves a revision `rejected` its `rejected` item, one that deletes such a row its
-`gone`, and one that moves a revision out of `rejected` or removes it its `retracted`, each a record
+`gone`, one that moves a revision out of `rejected` or removes it its `retracted`, one that cancels,
+completes or fails a job whose scheduling call the outbox holds its `job`, the job as it ended
+and the call it names, and the settlement of that call the job's `gone`, each a record
 in the commit's one record of them (Records, `0x09`), a key's last alone, so a power cut keeps an item exactly when it keeps
 the commit (Order) and no commit pays a sync of its own. A clear (sync/auth/partitions.yaml, Clear)
 carries one `cleared` item of its partition instead of an item a row. A schema change that drops a
@@ -772,7 +777,8 @@ upload as when it was stored, streamed a chunk at a time, and each live kept pai
 the store neither files a row under nor holds an entry of is filed as its lineage, a rename where
 its other id is a device id too (storage/ids.md, Reset), in the transaction of the rows read beside
 it; a pair of a table the schema no longer replicates stays kept, as such a row does. A row the
-store holds stands over every item, an earlier restore's write or the application's since. Only
+store holds stands over every item, an earlier restore's write or the application's since, but for a
+job it holds pending, over which a `job` item stands (mutations/scheduler.yaml, Ended). Only
 once a fence made those writes durable does a kept index without each file and pair of the
 partition the store holds land, synced before any later write: an index a power cut kept ahead of
 its write would drop the item, and a write a power cut kept ahead of its index finds it held. A
@@ -830,8 +836,10 @@ keyring is rooted over, and the envelopes a later replayed call carries, sealed 
 never sealed again (fields/sealed.yaml, Call), open under the row's root as they did before the
 emptying.
 Its record carries the ordinals of what its run allocated (Coded), so the deployment's replay
-allocates the same (mutations/scheduler.yaml, Allocated), and its commit writes the run's scheduled
-jobs again, pending, for their settlement to map (mutations/scheduler.yaml, Mapped).
+allocates the same (mutations/scheduler.yaml, Allocated), and its commit writes again, pending, each
+of the run's scheduled jobs the store does not hold, for their settlement to map
+(mutations/scheduler.yaml, Mapped); a job its device ended is restored as it ended (Kept), over a
+pending one the replay wrote (mutations/scheduler.yaml, Ended).
 
 ## Validator
 

@@ -24,7 +24,8 @@ A store of another layout or another key (storage/cipher.md, Foreign), bytes hol
 bytes a tag refuses (storage/end.md, Corrupt), a manifest, contract or generation the
 store lacks, or a record no codec decodes,
 is emptied at open; its outbox carries every
-unsent write (storage/outbox.md) and each local-table row and `rejected` revision its commits kept,
+unsent write (storage/outbox.md) and each local-table row, `rejected` revision and ended job its
+commits kept,
 and nothing else survives: a waiting upload and a pair of ids are kept only from a store this build
 reads (storage/outbox.md, Kept). A store whose outbox is of another format is emptied too, its
 outbox with it, so before 1.0 nothing of it survives (storage/outbox.md, Frozen).
@@ -335,7 +336,8 @@ How a room's render left each row is the row's Origin `RemoteProjection` record
 
 ## ScheduleKeys
 
-Scheduled jobs: `[schedules][identity][job]` → the job, `[by created][identity][created time]
+Scheduled jobs: `[schedules][identity][job]` → the job and the mutation id of the replicated call
+that scheduled it (storage/outbox.md, Kept), `[by created][identity][created time]
 [job]` → empty, and `[by state][identity][state][due time][job]` → empty, so the earliest
 pending due time is the first entry of its state. A job of a device-only function is also
 indexed under `[local by state]`, so a device that replicates finds the jobs it runs without
