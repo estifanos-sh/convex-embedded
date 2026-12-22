@@ -263,7 +263,10 @@ which a migration carries from its source generation's records.
 A push's records follow its mutation id in the key, so a queue walk reads all of one push's records
 as one range, and the frames of each room they name by a point read; a push's frames follow their
 room, so a room's restore reads only its own frames as one range; every other record's kind follows
-its identity, so the records of one such kind are one range per identity.
+its identity, so the records of one such kind are one range per identity. A room a push's records
+name holds that push's frames of the room, one at least; a room named with none, or a frame of
+another room under it, is bytes the store wrote that its structure refuses (storage/end.md,
+Corrupt).
 
 ## RefsKeys
 
