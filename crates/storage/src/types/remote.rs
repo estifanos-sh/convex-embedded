@@ -73,7 +73,14 @@ pub struct ResultEntry {
     pub page: Option<String>,
     pub skeleton_hash: Digest,
     /// docs/spec/sync/pages.yaml, Unreturned
-    pub withheld: Vec<Digest>,
+    pub withheld: Vec<Unreturned>,
+}
+
+/// docs/spec/sync/pages.yaml, Unreturned
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unreturned {
+    Withheld,
+    Asked(Digest),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -163,8 +170,11 @@ impl ResultEntry {
         if !self.withheld.is_empty() {
             record = record.text(self.page.as_deref().unwrap_or_default());
         }
-        for digest in &self.withheld {
-            record = record.bytes(digest);
+        for unreturned in &self.withheld {
+            record = match unreturned {
+                Unreturned::Withheld => record.flag(true),
+                Unreturned::Asked(digest) => record.flag(false).bytes(digest),
+            };
         }
         record = record.value(&self.skeleton).count(self.rows.len());
         let (mut path, mut table) = ("", "");
@@ -192,8 +202,14 @@ impl ResultEntry {
         if !self.withheld.is_empty() && values.text()? != self.page.as_deref().unwrap_or_default() {
             return Ok(false);
         }
-        for digest in &self.withheld {
-            if values.bytes()? != digest.as_slice() {
+        for unreturned in &self.withheld {
+            let same = match unreturned {
+                Unreturned::Withheld => values.flag()?,
+                Unreturned::Asked(digest) => {
+                    !values.flag()? && values.bytes()? == digest.as_slice()
+                }
+            };
+            if !same {
                 return Ok(false);
             }
         }
@@ -315,7 +331,11 @@ impl ResultEntry {
         let width = || StorageError::corrupt("an unreturned digest", "another width".to_owned());
         let mut withheld = Vec::with_capacity(count);
         for _ in 0..count {
-            withheld.push(values.bytes()?.try_into().map_err(|_| width())?);
+            withheld.push(if values.flag()? {
+                Unreturned::Withheld
+            } else {
+                Unreturned::Asked(values.bytes()?.try_into().map_err(|_| width())?)
+            });
         }
         let skeleton = values.value()?;
         let mut unheld = FxHashSet::default();

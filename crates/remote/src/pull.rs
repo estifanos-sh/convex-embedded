@@ -307,7 +307,7 @@ pub struct PullResult {
     /// docs/spec/sync/pages.yaml, Lean
     pub hash: Option<String>,
     /// docs/spec/sync/pages.yaml, Unreturned
-    pub withheld: Option<value::Digest>,
+    pub withheld: Option<storage::Unreturned>,
 }
 
 /// docs/spec/sync/pages.yaml, Projected
@@ -538,11 +538,16 @@ impl PullPage {
             skeleton,
             rows,
             hash: Some(fields.string("resultHash")?),
-            withheld: match fields.optional_string("withheld")? {
-                Some(digest) => Some(
-                    Hex::array(&digest).ok_or_else(|| fields.invalid("withheld", "a digest"))?,
-                ),
-                None => None,
+            withheld: match (
+                fields.optional_boolean("withheld")?,
+                fields.optional_string("asked")?,
+            ) {
+                (Some(true), None) => Some(storage::Unreturned::Withheld),
+                (None, Some(digest)) => Some(storage::Unreturned::Asked(
+                    Hex::array(&digest).ok_or_else(|| fields.invalid("asked", "a digest"))?,
+                )),
+                (None, None) => None,
+                _ => return Err(fields.invalid("withheld", "one verdict on the unreturned rows")),
             },
         };
         Ok(Self {

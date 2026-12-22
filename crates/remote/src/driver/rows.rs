@@ -463,6 +463,7 @@ impl HeldPage {
             function: self.function().to_owned(),
             args: self.args().clone(),
             scoped: Vec::new(),
+            withheld: None,
         }
         .seam()
     }
@@ -815,6 +816,8 @@ pub(crate) struct RowsLane {
     refusals: BTreeMap<Key, Option<Refused>>,
     /// docs/spec/sync/pages.yaml, Owed
     said: BTreeMap<Key, Refused>,
+    /// docs/spec/sync/pages.yaml, Unreturned
+    unreturned: BTreeMap<Key, value::Digest>,
     /// docs/spec/sync/pages.yaml, Subscribed
     failing: BTreeMap<Key, Lapse>,
     /// docs/spec/sync/remote.yaml, Refusals
@@ -1479,6 +1482,7 @@ impl RowsLane {
             let standing = self.standings.remove(key);
             self.count(standing, None);
             self.said.remove(key);
+            self.unreturned.remove(key);
             self.opening.remove(key);
             self.front.remove(key);
             self.orphans.remove(key);
@@ -2577,9 +2581,10 @@ impl RowsLane {
     fn send(
         &mut self,
         session: &mut Session,
-        (held, open, pin): Opened,
+        (held, mut open, pin): Opened,
         own: bool,
     ) -> RemoteResult<()> {
+        open.withheld = self.unreturned.get(&held.scope).copied();
         self.pins.insert(held.scope.clone(), pin);
         self.asked.insert(held.scope.clone());
         self.owning += usize::from(own);
@@ -2624,6 +2629,7 @@ impl RowsLane {
             function: held.function().to_owned(),
             args: held.args().to_owned(),
             scoped: Vec::new(),
+            withheld: None,
         };
         (held, open, pin)
     }
@@ -2681,11 +2687,12 @@ impl RowsLane {
         let Some(page_id) = work.rerun.take() else {
             return Ok(None);
         };
-        let Some((function, args, prints)) = self.pages.get(&page_id).map(|held| {
+        let Some((function, args, prints, withheld)) = self.pages.get(&page_id).map(|held| {
             (
                 held.function().to_owned(),
                 held.args().clone(),
                 Arc::clone(&held.prints),
+                self.unreturned.get(&held.scope).copied(),
             )
         }) else {
             return Err(RemoteError::protocol("a re-run page names no query"));
@@ -2695,6 +2702,7 @@ impl RowsLane {
             function,
             args,
             scoped,
+            withheld,
         };
         self.request(session, &request, Then::Rerun { page_id })?;
         Ok(Some(work))
@@ -3653,6 +3661,7 @@ impl RowsLane {
             function: page.function().to_owned(),
             args: page.args().clone(),
             scoped: Self::projected(session, &page.prints)?,
+            withheld: self.unreturned.get(&page.scope).copied(),
         };
         let (path, args) = open.read()?;
         let subscriber_id = session.page_read(path, args, journal)?;
@@ -3899,6 +3908,29 @@ impl RowsLane {
             pages::Answer::Refused,
             if again { Names::Held } else { Names::Other },
         )
+    }
+
+    /// docs/spec/sync/pages.yaml, Unreturned
+    pub(crate) fn unreturned(
+        &mut self,
+        session: &mut Session,
+        asked: Vec<(Arc<RemoteSubscription>, value::Digest)>,
+    ) -> RemoteResult<()> {
+        for (subscription, digest) in asked {
+            let key = Key::of(&subscription);
+            if self.unreturned.insert(key.clone(), digest) == Some(digest) {
+                continue;
+            }
+            let watched: Vec<Arc<str>> = self
+                .entry_pages(&key)
+                .map(|(_, page_id)| Arc::clone(page_id))
+                .filter(|page_id| self.watches.contains_key(page_id))
+                .collect();
+            for page_id in watched {
+                self.rewatch(session, &page_id)?;
+            }
+        }
+        Ok(())
     }
 
     /// docs/spec/sync/remote.yaml, Watched

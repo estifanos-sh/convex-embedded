@@ -239,8 +239,13 @@ Unreturned:
     holds in its place. The test runs once, over the top-level run's joined rows, and is one
     function the deployment and the device both run. Every other row is withheld: the answer carries nothing of it, neither its
     table nor its id, no change, fingerprint, member, body, lineage, manifest, capability or file,
-    and its result's part carries only the digest, under the domain `remote/unreturned`, of the
-    sorted set of their `table|id` texts (`withheld`), absent when there are none. The deployment
+    and its result's part answers one bit of them. The page's read names the digest, under the
+    domain `remote/unreturned`, of the sorted set of the `table|id` texts of the hosted rows the
+    device's latest run that read such a row read and did not return (`withheld`), absent until one
+    did, and asks again with each change of it; the part answers nothing when the run withheld no
+    row, `withheld` when the digest of the set it withheld is not the one asked, and otherwise the
+    digest asked (`asked`). A change to the withheld rows reaches the device only where it flips that bit,
+    the one disclosure a withheld row makes. The deployment
     keeps what the run read in Convex's subscription of the read, which runs it again when such a
     row changes.
   from: [Fingerprint, principles.Authorization, principles.Convex]

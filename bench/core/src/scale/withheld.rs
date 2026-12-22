@@ -558,7 +558,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": "a boolean over a row it never returns names the row in no frame, and a whole row's watch shows the device's own write that projects it, as a row with a replaced collaborative value's, or with an equal literal it never read, an assigned value or a deleted field, shows the device's own write (docs/spec/sync/pages.yaml, Unreturned; docs/spec/queries/watches.yaml, Unreturned)",
+            "gate": "a boolean over a row it never returns names the row in no frame, and a whole row's watch shows the device's own write that projects it, as a row with a replaced collaborative value's, or with an equal literal it never read, an assigned value or a deleted field, shows the device's own write, and a row joining what a boolean read and did not return hands the device no update (docs/spec/sync/pages.yaml, Unreturned; docs/spec/queries/watches.yaml, Unreturned)",
             "pass": pass,
             "facts": { "named": withheld.named, "shown": withheld.shown, "redacted": withheld.redacted, "moved": withheld.moved.iter().copied().collect::<std::collections::BTreeMap<_, _>>(), "boxed": withheld.boxed.iter().copied().collect::<std::collections::BTreeMap<_, _>>(), "once": withheld.once.iter().copied().collect::<std::collections::BTreeMap<_, _>>(), "hidden": withheld.hidden },
         })

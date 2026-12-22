@@ -156,14 +156,15 @@ Throws:
 
 Unreturned:
   rule: >-
-    A held result with a withheld member (sync/pages.yaml, Unreturned) runs on the device, a run
-    over its own writes included, exactly when every part's digest is that of the hosted rows the
-    device's run read and did not return; a row the device minted is in neither set, and a part
-    with no withheld member adds no condition, for the run's set is the union of its parts'. The
+    A held result a part of which answered for its unreturned rows (sync/pages.yaml, Unreturned)
+    runs on the device, a run over its own writes included, exactly when no part answered
+    `withheld` and every part's asked digest is that of the hosted rows the device's run now reads
+    and does not return; a row the device minted is in neither set, and a part that answered
+    neither adds no condition, for the run's set is the union of its parts'. The
     device's run returns a row by the deployment's test, over the fields it was handed and each
     collaborative field its handler read at the value it first read, a revision as its revision
-    function returned it. A held
-    result with no withheld member asks no digest of the run.
+    function returned it. A held result none of whose parts answered either asks no digest of the
+    run.
     Otherwise the watch is that query's answer alone (Upgraded), never
     covered, and changes only by the deployment's answer, online and offline alike: a write of
     this device that deletes a row its copy returns leaves its watch the answer it last showed

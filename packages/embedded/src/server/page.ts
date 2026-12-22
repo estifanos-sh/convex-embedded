@@ -100,7 +100,10 @@ export class Page {
         this.installation.component,
         name,
         args,
-        request.scoped === undefined ? {} : { scoped: request.scoped },
+        {
+          ...(request.scoped === undefined ? {} : { scoped: request.scoped }),
+          ...(request.withheld === undefined ? {} : { withheld: request.withheld }),
+        },
         this.queries,
         await bounds.ring(),
       );

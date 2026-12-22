@@ -172,6 +172,13 @@ pub(super) struct View {
 }
 
 impl View {
+    /// docs/spec/runtime/dispatch.yaml, Scoped
+    fn scoped(&self) -> Option<&Held> {
+        self.described
+            .as_ref()
+            .and_then(|described| described.held.as_ref())
+    }
+
     /// docs/spec/queries/pagination.yaml, Complete
     fn spans(&self, key: &str) -> bool {
         self.cursor.is_ok()
@@ -334,6 +341,8 @@ pub(super) struct Hosts {
     moved: BTreeSet<Watch>,
     /// docs/spec/queries/watches.yaml, Upgraded
     withheld: BTreeSet<Watch>,
+    /// docs/spec/sync/pages.yaml, Unreturned
+    asks: Vec<(std::sync::Arc<remote::RemoteSubscription>, value::Digest)>,
     results: BTreeSet<String>,
     refused: BTreeSet<String>,
     /// docs/spec/queries/watches.yaml, Paged

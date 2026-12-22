@@ -110,8 +110,7 @@ impl Watches {
         if let Some(held) = self
             .watched
             .get(&watch)
-            .and_then(|entry| entry.view.described.as_ref())
-            .and_then(|described| described.held.as_ref())
+            .and_then(|entry| entry.view.scoped())
         {
             self.hosts.scope.release(watch, held);
         }
@@ -128,11 +127,7 @@ impl Watches {
         };
         let old = std::mem::replace(&mut entry.view.described, described);
         let old = old.as_ref().and_then(|old| old.held.as_ref());
-        let new = entry
-            .view
-            .described
-            .as_ref()
-            .and_then(|described| described.held.as_ref());
+        let new = entry.view.scoped();
         // docs/spec/runtime/dispatch.yaml, Scoped
         let unmoved = matches!((old, new), (Some(old), Some(new)) if old.same(new));
         if scoped

@@ -2058,18 +2058,27 @@ export class Replay {
               "refused",
               `metered's metrics read after its nested query began, which reads three index ranges, answered ${JSON.stringify(metered, int64s).slice(0, 300)}, not the three spent`,
             );
-          const outlived = await this.#landed(`${Transport.READS}/notes:outlived`, {
-            [Transport.READ]: { kind: "open" },
-            [Transport.ARGS]: { id },
-          });
           const withheld = Hex.encode(new Hasher(Domain.UNRETURNED).text(`notes|${id}`).finish());
+          const outlived = async (asked: string | undefined) =>
+            await this.#landed(`${Transport.READS}/notes:outlived`, {
+              [Transport.READ]: {
+                kind: "open",
+                ...(asked === undefined ? {} : { withheld: asked }),
+              },
+              [Transport.ARGS]: { id },
+            });
+          const unasked = await outlived(undefined);
+          const asked = await outlived(withheld);
           if (
-            valueField(outlived, "result") !== 1 ||
-            valueText(valueField(outlived, "withheld") ?? null) !== withheld
+            valueField(unasked, "result") !== 1 ||
+            valueField(unasked, "withheld") !== true ||
+            valueField(unasked, "asked") !== undefined ||
+            valueText(valueField(asked, "asked") ?? null) !== withheld ||
+            valueField(asked, "withheld") !== undefined
           )
             this.#fail(
               "refused",
-              `outlived, returning while its nested query still reads a row it does not return, answered ${JSON.stringify(outlived, int64s).slice(0, 300)}, not 1 withholding the row its run read, ${withheld}`,
+              `outlived, returning while its nested query still reads a row it does not return, answered ${JSON.stringify(unasked, int64s).slice(0, 300)} unasked and ${JSON.stringify(asked, int64s).slice(0, 300)} asked ${withheld}, not 1 withholding the row its run read unless asked its digest`,
             );
           const systemed = await opened("systemed");
           if (valueField(systemed, "result") !== true)

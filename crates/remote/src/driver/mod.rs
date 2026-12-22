@@ -269,6 +269,8 @@ enum Event<'a> {
     Listed,
     /// docs/spec/sync/reclaim.yaml, Keyed
     Keyed([u8; 32]),
+    /// docs/spec/sync/pages.yaml, Unreturned
+    Asked(Vec<(Arc<RemoteSubscription>, value::Digest)>),
 }
 
 /// docs/spec/sync/hosted.yaml, Logs; docs/spec/sync/remote.yaml, Routed
@@ -628,6 +630,17 @@ impl RemoteDriver {
         if !left.is_empty() {
             self.pushes.leave(left);
             self.event(now, Event::Listed);
+        }
+    }
+
+    /// docs/spec/sync/pages.yaml, Unreturned
+    pub fn asked(
+        &mut self,
+        now: value::Time,
+        asked: Vec<(Arc<RemoteSubscription>, value::Digest)>,
+    ) {
+        if !asked.is_empty() {
+            self.event(now, Event::Asked(asked));
         }
     }
 
@@ -1341,6 +1354,7 @@ impl RemoteDriver {
             Event::Input(input) => input,
             Event::Due(cause) => return self.fire(cause, tick),
             Event::Listed => return Ok(()),
+            Event::Asked(asked) => return self.rows.unreturned(&mut self.session, asked),
             Event::Keyed(key) => {
                 return self
                     .session

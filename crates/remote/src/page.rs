@@ -15,6 +15,8 @@ pub struct Open {
     pub function: String,
     pub args: Value,
     pub scoped: Vec<storage::RemotePrint>,
+    /// docs/spec/sync/pages.yaml, Unreturned
+    pub withheld: Option<value::Digest>,
 }
 
 impl Open {
@@ -36,6 +38,9 @@ impl Open {
                 })
                 .collect();
             open = open.value("scoped", Value::Array(rows));
+        }
+        if let Some(digest) = &self.withheld {
+            open = open.text("withheld", &::value::Hex::encode(digest));
         }
         open.read("functionName")
     }
@@ -119,6 +124,7 @@ impl PageAnswer {
             "resultKeys",
             "resultItems",
             "withheld",
+            "asked",
             "resultHash",
         ])?;
         Ok(Self::Rows {

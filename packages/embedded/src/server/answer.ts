@@ -98,7 +98,9 @@ export const resultPartValidator = () =>
     /** {@link Lean} */
     resultKeys: v.optional(v.array(v.string())),
     /** {@link Unreturned} */
-    withheld: v.optional(v.string()),
+    withheld: v.optional(v.literal(true)),
+    /** {@link Unreturned} */
+    asked: v.optional(v.string()),
     /** {@link Lean} */
     resultItems: v.optional(v.number()),
     resultHash: v.string(),
@@ -112,6 +114,8 @@ export const askValidator = () =>
   v.object({
     /** {@link Scope} */
     scoped: v.optional(v.array(scopedValidator())),
+    /** {@link Unreturned} */
+    withheld: v.optional(v.string()),
   });
 export type Ask = Infer<ReturnType<typeof askValidator>>;
 
@@ -164,7 +168,7 @@ export class Answer {
     const stored = new Map<string, StoredFile | null>();
     const sent: Sent[] = [];
     const scoped = new Set((ask.scoped ?? []).map(({ table, rowId }) => memberKey(table, rowId)));
-    const part = resultPart(value, rows, unreturned(ran, returned), minted);
+    const part = resultPart(value, rows, unreturned(ran, returned, ask.withheld), minted);
     for (const row of rows)
       sent.push({ row, files: await this.#stored(row, stored), units: this.#units(row, scoped) });
     return {
@@ -299,21 +303,26 @@ type Part = ReturnType<typeof resultPart>;
 type Sent = { row: QueryRow; files: string[]; units?: ArrayBuffer };
 
 /** {@link Unreturned} */
-function unreturned(ran: readonly QueryRow[], returned: ReadonlySet<QueryRow>): string | undefined {
+function unreturned(
+  ran: readonly QueryRow[],
+  returned: ReadonlySet<QueryRow>,
+  asked: string | undefined,
+): { withheld: true } | { asked: string } | undefined {
   const texts = [
     ...new Set(ran.filter((row) => !returned.has(row)).map((row) => `${row.table}|${row.rowId}`)),
   ].sort();
   if (texts.length === 0) return undefined;
   const hasher = new Hasher(Domain.UNRETURNED);
   for (const text of texts) hasher.text(text);
-  return Hex.encode(hasher.finish());
+  const digest = Hex.encode(hasher.finish());
+  return digest === asked ? { asked } : { withheld: true };
 }
 
 /** {@link Unreturned} */
 function resultPart(
   authored: unknown,
   held: readonly QueryRow[],
-  withheld: string | undefined,
+  unreturned: { withheld: true } | { asked: string } | undefined,
   minted: readonly Minted[],
 ) {
   const matched = matchResult(authored, held);
@@ -321,7 +330,7 @@ function resultPart(
     ...(minted.length === 0
       ? matched
       : { ...matched, result: stood(matched.result, held, minted) }),
-    ...(withheld === undefined ? {} : { withheld }),
+    ...unreturned,
   };
   return { ...part, resultHash: hashValue(Domain.SKELETON, part) };
 }

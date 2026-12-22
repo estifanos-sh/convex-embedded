@@ -42,6 +42,16 @@ impl Watches {
             Vec::new()
         };
         let unreturned = !read.is_empty() && step.result().withheld(&read, live)?;
+        let asking = digest(step, reads)?;
+        if online
+            && let Some(asking) = asking
+            && let Some(held) = self
+                .watched
+                .get(&watch)
+                .and_then(|entry| entry.view.scoped())
+        {
+            self.hosts.asks.push((held.shared(), asking));
+        }
         let kept = match self.watched.get_mut(&watch) {
             Some(entry) if self.hosts.scope.landed(key) || !online => {
                 if kept(step, &mut entry.view, key, spans)? {
@@ -53,10 +63,10 @@ impl Watches {
             _ => None,
         };
         let withheld = match kept {
-            Some(kept) if !kept.entry.withheld.is_empty() => {
-                let own = digest(step, reads)?;
-                unreturned || !kept.entry.withheld.iter().all(|part| Some(*part) == own)
-            }
+            Some(kept) if !kept.entry.withheld.is_empty() => unreturned
+                || !kept.entry.withheld.iter().all(
+                    |part| matches!(part, storage::Unreturned::Asked(asked) if Some(*asked) == asking),
+                ),
             Some(_) | None => unreturned,
         };
         let copied = kept.is_some();
@@ -112,6 +122,13 @@ impl Watches {
                 None
             }
         }
+    }
+
+    /// docs/spec/sync/pages.yaml, Unreturned
+    pub(crate) fn asks(
+        &mut self,
+    ) -> Vec<(std::sync::Arc<remote::RemoteSubscription>, value::Digest)> {
+        std::mem::take(&mut self.hosts.asks)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Formed

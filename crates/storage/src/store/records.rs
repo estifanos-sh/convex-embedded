@@ -33,7 +33,7 @@ use crate::types::{
     Origin, OriginCursor, OriginDisposition, OriginKind, OriginRecord, PendingDownload,
     PendingUpload, RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePrint, ResultEntry,
     ResultRow, RevKey, RevLifecycle, RevState, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind,
-    ScheduledJob, ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement,
+    ScheduledJob, ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement, Unreturned,
     UploadReceipt,
 };
 
@@ -278,7 +278,11 @@ fn head(full: bool) -> RowHead {
 
 fn result(full: bool) -> ResultEntry {
     ResultEntry {
-        withheld: if full { vec![[4; 32]] } else { Vec::new() },
+        withheld: if full {
+            vec![Unreturned::Withheld, Unreturned::Asked([4; 32])]
+        } else {
+            Vec::new()
+        },
         key: "result".to_owned(),
         position: if full { "0002" } else { "0001" }.to_owned(),
         skeleton: value(),
