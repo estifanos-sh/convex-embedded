@@ -66,11 +66,12 @@ Deterministic:
     change, and every commit that changes them reruns it through the one commit path. A read of a field held only as a manifest is waited for online and refused
     `EMBEDDED_UNHELD` offline. Every replicated answer is the deployment's at a version or the handler's own
     run over that version and the device's pending writes: the device runs a query exactly when it
-    can prove its store covers the run, every row it reads known and current (an automatic
-    optimistic update), and otherwise the query
+    can prove its store covers every dependency of the run: each row it reads, each absence it
+    reads and each range end it reads, known and current (an automatic optimistic update), and
+    otherwise the query
     keeps the deployment's last answer until its next one lands, online or offline
-    (queries/watches.yaml, Holds, Unreturned). A run is covered by the rows it reads, returned or
-    not; a read alone never holds a row, though another current disclosure of it does (queries/watches.yaml, Upgraded). A device-authored or peer-placed image never
+    (queries/watches.yaml, Holds, Unreturned). A run is covered by the rows, absences and range ends it
+    reads, returned or not; a read alone never holds a row, though another current disclosure of it does (queries/watches.yaml, Upgraded). A device-authored or peer-placed image never
     satisfies a deployment settlement, release or authoritative-read barrier.
   from: []
 
@@ -98,7 +99,11 @@ NoLoss:
 
 Authorization:
   rule: >-
-    A mutation checks access again. Outside an `e.audience` room a query discloses exactly what
+    A mutation checks access again. A call the device accepted keeps its subject, its arrival order
+    and its execution identity across every wait: a provider may change which provider runs it,
+    never the subject it was made as. This is the device's own guarantee, not Convex's client's,
+    which reauthenticates and resends an outstanding mutation over a new socket. Outside an
+    `e.audience` room a query discloses exactly what
     its handler returns and the device holds only what a held query disclosed; inside one, room
     membership is the disclosure boundary: a table naming an `e.audience` room discloses to that
     room's verified members what membership admits, whatever its queries return (fields/sealed.yaml,
@@ -109,7 +114,10 @@ Authorization:
 Cost:
   rule: >-
     Every path costs what it reads, writes or returns times a logarithmic factor; a quadratic is a
-    bug; a run reads each document at most once, through its own transaction; no row enters a run any other way; a live value keeps one representation inside the system; a frozen persistence surface
+    bug; a run reads each document at most once per version and read obligation, through its own transaction,
+    so a redundant internal fetch of one version is a second read path (a snapshot read and the
+    transactional read a push records for the same row are two obligations, not a repeat); no row
+    enters a run any other way; a live value keeps one representation inside the system; a frozen persistence surface
     (NoCompat) and a derived index projection (a vector index's `int8` codes) are not second
     representations. Batching independent items into one query or step is transport only: one
     item's refusal, departure or wait never fails or stalls another item batched with it.
@@ -156,7 +164,9 @@ Explicit:
     by reading an unset slot, and a derived value is derived, never stored beside its source.
     Every hold, cache, wait or freshness verdict (such as an audience read whole) belongs to the
     phase or session that produced it and ends when that phase or session ends; no transition
-    leaves a hold of an ended phase alive. A count may saturate; an identity is minted once: what replays a call replays its ids, record and seed.
+    leaves a hold of an ended phase alive. A count may saturate; an identity is minted once, and a call's subject is bound once, by its
+    admission: what replays a call replays its ids, record, seed and subject, and no change of
+    provider, partition, key or process rebinds them.
     Protocol state whose invariant spans a push, a reconnect or a restart is never held only in
     memory: state the deployment can rebuild lives in the store; state no deployment answer rebuilds
     and an emptying must survive (unsent writes, local rows, `rejected` revisions, trust pins,

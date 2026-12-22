@@ -134,11 +134,12 @@ service or credential, or shared infrastructure goes to the owner.
    read of a field held only as a manifest is waited for online and refused `EMBEDDED_UNHELD`
    offline. Every replicated answer is the deployment's at a version or
    the handler's own run over that version and the device's pending writes: the device runs a query
-   exactly when it can prove its store covers the run, every row it reads known and current (an
-   automatic optimistic update), and otherwise the query keeps the deployment's last answer until
-   its next one lands, online or
-   offline (`docs/spec/queries/watches.yaml`, Holds, Unreturned). A run is covered by the rows it
-   reads, returned or not; a read alone never holds a row, though another current disclosure of it does
+   exactly when it can prove its store covers every dependency of the run: each row it reads, each
+   absence it reads and each range end it reads, known and current (an automatic optimistic update),
+   and otherwise the query keeps the deployment's last answer until its next one lands, online or
+   offline (`docs/spec/queries/watches.yaml`, Holds, Unreturned). A run is covered by the rows,
+   absences and range ends it reads, returned or not; a read alone never holds a row, though another
+   current disclosure of it does
    (`docs/spec/queries/watches.yaml`, Upgraded). A device-authored or peer-placed
    image never satisfies a deployment settlement, release or authoritative-read barrier.
 5. **No write is lost.** A mutation the device accepted, laid in the outbox
@@ -155,15 +156,21 @@ service or credential, or shared infrastructure goes to the owner.
    its client (`docs/spec/runtime/tabs.yaml`, Stranded). Every deferred
    effect is transactional: a refusal or rollback undoes only its own unit's delta and never drops
    deferred work queued before or beside it.
-6. **Authorization is the application's code.** A mutation checks access again. Outside an
+6. **Authorization is the application's code.** A mutation checks access again. A call the device
+   accepted keeps its subject, its arrival order and its execution identity across every wait: a
+   provider may change which provider runs it, never the subject it was made as. This is the
+   device's own guarantee, not Convex's client's, which reauthenticates and resends an outstanding
+   mutation over a new socket. Outside an
    `e.audience` room a query discloses exactly what its handler returns and the device holds only
    what a held query disclosed; inside one, room membership is the disclosure boundary: a table
    naming an `e.audience` room discloses to that room's verified members what membership admits,
    whatever its queries return (`docs/spec/fields/sealed.yaml`, Audience), and confidentiality
    fails closed: an audience without a verified keyless root is keyed.
 7. **Cost is what is touched.** Every path costs what it reads, writes or returns times a
-   logarithmic factor; a quadratic is a bug. A run reads each document at most once, through its
-   own transaction; no row enters a run any other way. A live value keeps one representation inside the system; a frozen
+   logarithmic factor; a quadratic is a bug. A run reads each document at most once per version and
+   read obligation, through its own transaction, so a redundant internal fetch of one version is a
+   second read path (a snapshot read and the transactional read a push records for the same row are
+   two obligations, not a repeat); no row enters a run any other way. A live value keeps one representation inside the system; a frozen
    persistence surface (principle 9) and a derived index projection (a vector index's `int8`
    codes) are not second representations.
 8. **Typed and measured.** Every visible failure is a typed lexicon code. Untrusted or external
@@ -211,7 +218,9 @@ service or credential, or shared infrastructure goes to the owner.
     valid only after another is a state or a typestate; a consumer requiring a prerequisite
     receives it from the state that holds it, never by reading an unset slot; a derived value is
     derived, never stored beside its source. Every hold, cache or wait belongs to the state variant
-    whose exit drops it; no transition leaves a hold of an ended phase alive. A count may saturate; an identity is minted once: what replays a call replays its ids, record and seed. Protocol state whose invariant spans a push, a
+    whose exit drops it; no transition leaves a hold of an ended phase alive. A count may saturate; an identity is minted once, and a call's subject is bound once, by its
+    admission: what replays a call replays its ids, record, seed and subject, and no change of
+    provider, partition, key or process rebinds them. Protocol state whose invariant spans a push, a
     reconnect or a restart is persisted in the store or re-derived from it on open, never held only
     in memory. A state changes only on its owner's thread, queue or actor. An invalid combination
     that can be written down is a bug whether or not any path reaches it.

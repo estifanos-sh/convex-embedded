@@ -147,8 +147,8 @@ Snapshot:
     Convex's write does, and by its handler's reads, which join its read set as Convex's run of
     them does (Hold); a row the transaction wrote since (a nested call's write, a revision's, a
     delete), or one an older snapshot answered, it reads in its transaction. So a push reads each
-    row it writes once, by the write, as plain Convex's run of its handler does
-    (principles.Convex). Convex runs that query on the mutation's begin snapshot
+    row it writes once per version and obligation, once on its snapshot and once by the write in its
+    transaction, as plain Convex's run of its handler does (principles.Convex). Convex runs that query on the mutation's begin snapshot
     (`crates/database/src/transaction.rs`, `clone_for_snapshot_query`) but may pick an older one
     (runtime/meta.yaml, Stale), so whatever the record names that the snapshot lacks (a row of its
     writer, a logged row its frontier names, a seed or epoch the device already holds), the push
