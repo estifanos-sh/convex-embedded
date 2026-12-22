@@ -4,6 +4,7 @@ import { Reader } from "../lib/reader";
 import { type Op, readEntry } from "../lib/sealed";
 import type { Author, Era } from "../sequence/room/rank";
 import { decodeNamed } from "../sequence/room/scope";
+import { Named as Logged } from "./named";
 import type { Signer } from "./sequenced/admissions";
 import type { Doc, Id, QueryCtx } from "./server";
 import type { Staged, Succeeded } from "../../../../docs/spec/sync/keys.yaml";
@@ -87,29 +88,7 @@ export class Signers {
 
   /** {@link Staged} */
   async #entry(keyring: Id<"keyrings">, at: number): Promise<Doc<"entries"> | undefined> {
-    const appended = await this.ctx.db
-      .query("entries")
-      .withIndex("by_keyring_and_staged_and_at", (q) =>
-        q.eq("keyring", keyring).eq("staged", undefined).eq("at", at),
-      )
-      .unique();
-    if (appended !== null) return appended;
-    const after = (
-      await this.ctx.db
-        .query("entries")
-        .withIndex("by_keyring_and_staged_and_at", (q) =>
-          q.eq("keyring", keyring).eq("staged", undefined).gt("at", at),
-        )
-        .first()
-    )?.after;
-    if (after === undefined) return undefined;
-    const joined = await this.ctx.db
-      .query("entries")
-      .withIndex("by_keyring_and_staged_and_run", (q) =>
-        q.eq("keyring", keyring).eq("staged", after.staged).eq("run", after.run).eq("at", at),
-      )
-      .unique();
-    return joined ?? undefined;
+    return await new Logged(this.ctx, keyring, false).row(at);
   }
 
   static #chained(this: void, tip: Doc<"entries">): string {

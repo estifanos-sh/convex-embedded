@@ -1027,12 +1027,7 @@ export class Keyrings {
     return {
       length: head.length,
       ...(head.status.kind === "succeeded" ? { successor: head.status.successor } : {}),
-      entries: await this.#page(
-        head,
-        new Named(this.ctx, head._id, false),
-        { from, count },
-        head.length,
-      ),
+      entries: await this.#page(new Named(this.ctx, head._id, false), { from, count }, head.length),
     };
   }
 
@@ -1359,12 +1354,7 @@ export class Keyrings {
 
   /** {@link Staging} */
   async #logged(head: Head, at: number): Promise<Doc<"entries"> | undefined> {
-    const named = new Named(this.ctx, head._id, false);
-    for await (const row of this.ctx.db
-      .query("entries")
-      .withIndex("by_keyring_and_at", (q) => q.eq("keyring", head._id).eq("at", at)))
-      if (await named.logged(row)) return row;
-    return undefined;
+    return await new Named(this.ctx, head._id, false).row(at);
   }
 
   async #member(principal: string, root: string | undefined): Promise<Head> {
@@ -1458,25 +1448,20 @@ export class Keyrings {
     const named = new Named(this.ctx, head._id, false);
     const removal = await this.#removal(principal, head, named);
     if (removal === undefined) return refused(DENIED);
-    const entries = await this.#page(head, named, { from, count }, removal + 1);
+    const entries = await this.#page(named, { from, count }, removal + 1);
     return removedRefused(DENIED, { length: removal + 1, entries });
   }
 
   /** {@link Appended} */
   async #page(
-    head: Head,
     named: Named,
     { from, count }: { from: number; count: number },
     end: number,
   ): Promise<Array<Infer<ReturnType<typeof entryValidator>>>> {
     const entries: Array<Infer<ReturnType<typeof entryValidator>>> = [];
-    for await (const row of this.ctx.db
-      .query("entries")
-      .withIndex("by_keyring_and_at", (q) =>
-        q.eq("keyring", head._id).gte("at", from).lt("at", end),
-      )) {
+    for await (const row of named.rows(from, end)) {
       if (entries.length === count) break;
-      if (await named.logged(row)) entries.push({ at: row.at, bytes: row.bytes });
+      entries.push({ at: row.at, bytes: row.bytes });
     }
     return entries;
   }

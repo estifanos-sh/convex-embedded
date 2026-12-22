@@ -1,5 +1,5 @@
 import type { Keyring, Paged, Sealer, Staged } from "../../../../docs/spec/sync/keys.yaml";
-import type { Id, QueryCtx } from "./server";
+import type { Doc, Id, QueryCtx } from "./server";
 
 /** {@link Sealer} */
 export type Seat = "member" | "sealer";
@@ -59,6 +59,38 @@ export class Named {
     }
     const logged = this.#runs.get(staged);
     return logged !== undefined && logged === run;
+  }
+
+  /** {@link Staged} */
+  async *rows(from: number, end: number): AsyncGenerator<Doc<"entries">> {
+    let at = from;
+    for await (const row of this.ctx.db
+      .query("entries")
+      .withIndex("by_keyring_and_staged_and_at", (q) =>
+        q.eq("keyring", this.keyring).eq("staged", undefined).gte("at", from),
+      )) {
+      const { after } = row;
+      if (row.at > at && after !== undefined)
+        yield* this.ctx.db
+          .query("entries")
+          .withIndex("by_keyring_and_staged_and_run", (q) =>
+            q
+              .eq("keyring", this.keyring)
+              .eq("staged", after.staged)
+              .eq("run", after.run)
+              .gte("at", at)
+              .lt("at", Math.min(row.at, end)),
+          );
+      if (row.at >= end) return;
+      yield row;
+      at = row.at + 1;
+    }
+  }
+
+  /** {@link Staged} */
+  async row(at: number): Promise<Doc<"entries"> | undefined> {
+    for await (const row of this.rows(at, at + 1)) return row;
+    return undefined;
   }
 
   async #newest(member: string): Promise<Seat | undefined> {
