@@ -1,8 +1,10 @@
 use std::collections::BTreeSet;
+use std::ops::Bound;
 
 use sequence::Writer;
 
 use super::views::replica::Replica;
+
 use crate::keyspace::counts::Count;
 use crate::keyspace::fields::Place;
 use crate::keyspace::replicas::{ReplicaRecord, Retired};
@@ -51,7 +53,8 @@ impl Txn<'_> {
                 return Ok(replica);
             }
             let mut replica = if replica.marker {
-                self.replica_fresh(identity_key, replica)?
+                let key = replica.key;
+                self.replica_fresh(identity_key, replica, (key, false, false))?
             } else {
                 replica
             };
@@ -71,26 +74,32 @@ impl Txn<'_> {
         &self,
         identity: &str,
         mut replica: ReplicaRecord,
+        (key, marker, keyed): (Option<[u8; 32]>, bool, bool),
     ) -> Result<ReplicaRecord, StorageError> {
         let id = self.store().entropy.lock().uuid();
-        let fresh = Replica {
-            id,
-            key: replica.key,
-        }
-        .writer();
+        let fresh = Replica { id, key }.writer();
         self.driver.keys(&mut |keys| {
             let through = keys.remote_seq_high(identity)?;
             let mut fields = keys.field_replica_read(identity)?;
+            // docs/spec/sync/reclaim.yaml, Keyed, Sealed
+            let sealed = keyed && {
+                let after = replica
+                    .retired
+                    .last()
+                    .map_or(Bound::Unbounded, |last| Bound::Excluded(last.through));
+                keys.remote_queued(identity, after, 1)?.is_empty()
+            };
             replica.retired.push(Retired {
                 id: replica.id,
                 through,
-                sealed: false,
+                sealed,
                 draw: fields.draw,
                 from: fields.base - fields.drawn,
                 key: replica.key,
             });
             replica.id = id;
-            replica.marker = false;
+            replica.key = key;
+            replica.marker = marker;
             keys.replica_write(identity, &replica)?;
             fields.redraw();
             fields.writer = Some(fresh);
@@ -103,13 +112,31 @@ impl Txn<'_> {
         Ok(replica)
     }
 
+    /// docs/spec/sync/reclaim.yaml, Keyed
+    pub(super) fn replica_keyed(&self, key: [u8; 32]) -> Result<Option<Replica>, StorageError> {
+        let identity = self.identity_key.read();
+        let replica = self.ensure_replica_for_identity(&identity, false)?;
+        if replica.key == Some(key) {
+            return Ok(None);
+        }
+        let marker = replica.marker;
+        Ok(Some(
+            self.replica_fresh(&identity, replica, (Some(key), marker, true))?
+                .replica(),
+        ))
+    }
+
     /// docs/spec/sync/reclaim.yaml, Fresh, Copies
     pub(super) fn replica_restored(&self) -> Result<Option<Replica>, StorageError> {
         let identity = self.identity_key.read();
         let Some(replica) = self.read_replica_for_identity(&identity)? else {
             return Ok(None);
         };
-        Ok(Some(self.replica_fresh(&identity, replica)?.replica()))
+        let key = replica.key;
+        Ok(Some(
+            self.replica_fresh(&identity, replica, (key, false, false))?
+                .replica(),
+        ))
     }
 
     /// docs/spec/storage/durability.md, Marker

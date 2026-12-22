@@ -362,11 +362,12 @@ impl Core {
     fn reseat(&mut self, reloaded: Vec<crate::calls::Bound>) {
         let (gated, reloaded): (Vec<_>, Vec<_>) = reloaded
             .into_iter()
-            .partition(|(.., account)| account.is_some());
+            .map(|bound| (bound, self.calls.relaunching()))
+            .partition(|((.., account), _)| account.is_some());
         self.calls.reload(
             reloaded
                 .into_iter()
-                .map(|(call, request, _)| (call, request))
+                .map(|((call, request, _), arrival)| (call, request, arrival))
                 .collect(),
         );
         self.calls.regate(

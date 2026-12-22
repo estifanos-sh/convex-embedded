@@ -267,6 +267,8 @@ enum Event<'a> {
     Due(Cause),
     /// docs/spec/sync/peers.yaml, Members
     Listed,
+    /// docs/spec/sync/reclaim.yaml, Keyed
+    Keyed([u8; 32]),
 }
 
 /// docs/spec/sync/hosted.yaml, Logs; docs/spec/sync/remote.yaml, Routed
@@ -634,14 +636,20 @@ impl RemoteDriver {
         self.event(now, Event::Listed);
     }
 
-    /// docs/spec/fields/ids.yaml, Owner; docs/spec/sync/reclaim.yaml, Rotate
+    /// docs/spec/fields/ids.yaml, Owner; docs/spec/sync/reclaim.yaml, Keyed
     pub fn key(&mut self, now: value::Time, key: Option<[u8; 32]>) {
-        if self.pushes.key != key {
-            self.pushes.key = key;
-            if key.is_some() {
-                self.event(now, Event::Listed);
-            }
+        let Some(key) = key else {
+            return;
+        };
+        if self
+            .session
+            .store
+            .replica()
+            .is_ok_and(|own| own.key == Some(key))
+        {
+            return;
         }
+        self.event(now, Event::Keyed(key));
     }
 
     /// docs/spec/sync/peers.yaml, Return; docs/spec/mutations/admission.yaml, Asked
@@ -1333,6 +1341,12 @@ impl RemoteDriver {
             Event::Input(input) => input,
             Event::Due(cause) => return self.fire(cause, tick),
             Event::Listed => return Ok(()),
+            Event::Keyed(key) => {
+                return self
+                    .session
+                    .store
+                    .step(Partition, |store| Ok(store.replica().keyed(key)?));
+            }
         };
         match input {
             Input::Call { call, command } => *next = Next::Call(call, command),

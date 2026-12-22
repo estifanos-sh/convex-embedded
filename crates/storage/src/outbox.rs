@@ -2363,8 +2363,8 @@ pub struct Rows {
     items: FxHashMap<Row, Spot>,
     /// docs/spec/storage/outbox.md, Kept
     records: FxHashMap<(u64, usize), usize>,
-    /// docs/spec/storage/outbox.md, Named
-    vacated: Option<(String, usize)>,
+    /// docs/spec/storage/outbox.md, Named, Parked
+    vacated: Option<(String, usize, Stance)>,
     /// docs/spec/storage/outbox.md, Compact
     saved: Option<Saved>,
     /// docs/spec/storage/outbox.md, Compact
@@ -2683,8 +2683,8 @@ impl Index {
         let vacated = held
             .vacated
             .take()
-            .filter(|(vacated, _)| vacated == id && stance == Stance::Named)
-            .map(|(_, at)| at);
+            .filter(|(vacated, _, was)| vacated == id && *was == stance)
+            .map(|(_, at, _)| at);
         if let Some((at, entry)) =
             vacated.and_then(|at| held.calls.get_mut(at).map(|entry| (at, entry)))
         {
@@ -2747,7 +2747,7 @@ impl Index {
             else {
                 continue;
             };
-            held.vacated = (call.stance == Stance::Named).then(|| (call.id.clone(), index));
+            held.vacated = Some((call.id.clone(), index, call.stance));
             self.calls -= 1;
             self.called -= call.spot.weight;
             self.dead += call.spot.weight;

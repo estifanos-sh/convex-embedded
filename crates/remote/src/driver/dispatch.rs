@@ -523,8 +523,6 @@ pub(crate) struct PushLane {
     reclaimed: Option<u64>,
     /// docs/spec/sync/reclaim.yaml, Taken
     taken: Option<u64>,
-    /// docs/spec/fields/ids.yaml, Owner
-    pub(crate) key: Option<[u8; 32]>,
     /// docs/spec/runtime/dispatch.yaml, Harness
     #[cfg(feature = "counters")]
     smuggled: Vec<storage::Replica>,
@@ -1483,20 +1481,14 @@ impl PushLane {
         self.reclaimed = session
             .store
             .step(Partition, |store| Ok(store.fields().reclaim()?))?;
-        let own = session.replica()?.replica().key;
-        let key = self.key.or(own);
-        let (through, keyed) = match (self.reclaimed, self.taken.take()) {
-            (_, Some(_)) => (None, false),
-            (Some(through), None) => (Some(through), false),
-            (None, None) if key != own => (None, true),
+        let key = session.replica()?.replica().key;
+        let through = match (self.reclaimed, self.taken.take()) {
+            (_, Some(_)) => None,
+            (Some(through), None) => Some(through),
             (None, None) => return Ok(None),
         };
         let rotated = session.store.step(Partition, move |store| {
-            let queue = store.remote().envelope();
-            let front = queue.after(None)?;
-            if keyed && (front.is_some() || store.outbox().unanswered()?) {
-                return Ok(None);
-            }
+            let front = store.remote().envelope().after(None)?;
             if let Some(through) = through
                 && let Some(front) = front
                 && front.push.counter <= through

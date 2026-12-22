@@ -385,9 +385,10 @@ impl Core {
                 job: None,
                 landed: None,
             };
+            let arrival = self.calls.relaunching();
             match gated {
-                Some(account) => regated.push((call, request, account)),
-                None => reloaded.push((call, request)),
+                Some(account) => regated.push(((call, request, account), arrival)),
+                None => reloaded.push((call, request, arrival)),
             }
         }
         self.calls.reload(reloaded);

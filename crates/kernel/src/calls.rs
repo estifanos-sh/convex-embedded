@@ -603,6 +603,12 @@ impl Calls {
         self.defer(call, request, arrival, account);
     }
 
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
+    pub(crate) fn relaunching(&mut self) -> Arrival {
+        self.relaunched += 1;
+        (Origin::Relaunched, self.relaunched)
+    }
+
     /// docs/spec/runtime/kernel.yaml, Gated
     pub(crate) fn made(&mut self) -> Arrival {
         self.made += 1;
@@ -719,17 +725,16 @@ impl Calls {
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked, Reconcile
-    pub(crate) fn reload(&mut self, calls: Vec<(CallId, CallRequest)>) {
+    pub(crate) fn reload(&mut self, calls: Vec<(CallId, CallRequest, Arrival)>) {
         if calls.is_empty() {
             return;
         }
         let mut loading = VecDeque::with_capacity(calls.len() + self.loading.len());
-        for (call, request) in calls {
-            self.relaunched += 1;
+        for (call, request, arrival) in calls {
             loading.push_back(Ticket {
                 call,
                 request,
-                arrival: (Origin::Relaunched, self.relaunched),
+                arrival,
                 waiter: None,
                 account: None,
             });
@@ -742,15 +747,13 @@ impl Calls {
     /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
     pub(crate) fn regate(
         &mut self,
-        calls: Vec<Bound>,
+        calls: Vec<(Bound, Arrival)>,
         live: &[(u32, Subject)],
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
         let naming = self.naming(live, None);
-        for (call, mut request, account) in calls {
-            self.relaunched += 1;
-            let arrival = (Origin::Relaunched, self.relaunched);
+        for ((call, mut request, account), arrival) in calls {
             let Some(account) = account else {
                 outbox.settle((store, &mut *broken), call, signed_out());
                 continue;

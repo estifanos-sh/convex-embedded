@@ -80,6 +80,16 @@ impl Replicas<'_> {
             .read(|txn| txn.driver.keys(&mut |keys| keys.sends()))
     }
 
+    /// docs/spec/sync/reclaim.yaml, Keyed
+    pub fn keyed(&self, key: [u8; 32]) -> Result<(), StorageError> {
+        self.store.read(|txn| {
+            if let Some(replica) = txn.atomic(|| txn.replica_keyed(key))? {
+                *txn.store().replica_id.lock() = Some(replica);
+            }
+            Ok(())
+        })
+    }
+
     /// docs/spec/sync/reclaim.yaml, Fresh, Copies
     pub fn fresh(&self) -> Result<(), StorageError> {
         self.store.read(|txn| {
