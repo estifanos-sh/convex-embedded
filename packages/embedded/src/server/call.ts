@@ -51,6 +51,7 @@ import { Lineages } from "./lineage";
 import { Paged } from "./paged";
 import { Principal } from "./principal";
 import { ensureReplicated } from "./query";
+import { Rows } from "./rows";
 import { Runs } from "./runs";
 import { Same } from "./same";
 import { Settle } from "./settle";
@@ -84,11 +85,11 @@ type Crossed = NonNullable<CrossingArgs["record"]>;
 
 /** {@link Run}, {@link Hold}, {@link BatchLaw}, {@link Prepared} */
 export class Call {
-  readonly #rows = new Map<string, GenericDocument | null>();
+  readonly #rows = new Rows<GenericDocument | null>();
   /** {@link Born} */
-  readonly #inserted = new Set<string>();
+  readonly #inserted = new Rows<true>();
   /** {@link Prepared} */
-  readonly #entered = new Map<string, GenericDocument>();
+  readonly #entered = new Rows<GenericDocument>();
   readonly #lineages: Lineages;
   #identity: string | undefined;
 
@@ -101,11 +102,11 @@ export class Call {
     this.#lineages = new Lineages(ctx, installation, {
       get: async (table, id) => {
         await this.#read([{ table, rowId: id }]);
-        return this.#rows.get(Call.#key({ table, rowId: id })) ?? null;
+        return this.#rows.get(table, id) ?? null;
       },
     });
     for (const { table, localId } of Inserts.decode(request.record?.inserts ?? ""))
-      this.#inserted.add(Call.#key({ table, rowId: localId }));
+      this.#inserted.set(table, localId, true);
   }
 
   async run(): Promise<PushAnswer> {
@@ -235,13 +236,13 @@ export class Call {
 
   /** {@link Snapshot} */
   async #handed({ pushed }: Crossed): Promise<HandedRow[]> {
-    const named = new Map<string, { table: string; rowId: string }>();
-    for (const { table, rowId } of [...pushed.fields, ...(pushed.held ?? [])])
-      named.set(Call.#key({ table, rowId }), { table, rowId });
-    await this.#read([...named.values()]);
+    const named = Rows.distinct(
+      [...pushed.fields, ...(pushed.held ?? [])].map(({ table, rowId }) => ({ table, rowId })),
+    );
+    await this.#read(named);
     const out: HandedRow[] = [];
-    for (const [key, { table, rowId }] of named) {
-      const row = this.#rows.get(key);
+    for (const { table, rowId } of named) {
+      const row = this.#rows.get(table, rowId);
       if (row !== undefined) out.push({ table, rowId, row });
     }
     return out;
@@ -262,17 +263,23 @@ export class Call {
     records: readonly Crossed[],
   ): Promise<CrossingArgs["audiences"]> {
     const { sealed, placements, manifest } = this.installation;
-    const named = new Map<string, CrossingArgs["audiences"][number]>();
-    const handed = new Set(rows.map(Call.#key));
-    const held = new Set<string>();
+    const named: { table: string; rowId: string; audience: CrossingArgs["audiences"][number] }[] =
+      [];
+    const handed = new Rows<true>();
+    for (const { table, rowId } of rows) handed.set(table, rowId, true);
+    const held = new Rows<true>();
     for (const { table, row } of rows)
       for (const field of sealed.get(table) ?? []) {
         const audience: unknown = Reflect.get(Object(row), field.audience);
         if (typeof audience !== "string" || placements.keyed[field.table] === undefined) continue;
         if (this.ctx.db.normalizeId(field.table, audience) === null) continue;
         const lineage = this.#lineages.referenced(row, `/${field.audience}`, audience);
-        held.add(`${field.table}\u0000${audience}`);
-        named.set(`${field.table}\u0000${lineage}`, { table: field.table, row: lineage });
+        held.set(field.table, audience, true);
+        named.push({
+          table: field.table,
+          rowId: lineage,
+          audience: { table: field.table, row: lineage },
+        });
       }
     for (const { pushed } of records) {
       const [moduleId = "", exportName = "default"] = pushed.functionName.split(":");
@@ -281,56 +288,53 @@ export class Call {
         const value: unknown = Reflect.get(Object(pushed.args), argument);
         if (typeof value !== "string" || placements.keyed[table] === undefined) continue;
         const id = this.ctx.db.normalizeId(table, value);
-        if (id === null || held.has(`${table}\u0000${id}`)) continue;
+        if (id === null || held.has(table, id)) continue;
         const lineage = await this.#lineages.lineage(table, id);
-        const key = Call.#key({ table, rowId: id });
-        const read = handed.has(key) ? undefined : this.#rows.get(key);
-        named.set(`${table}\u0000${lineage}`, {
+        const read = handed.has(table, id) ? undefined : this.#rows.get(table, id);
+        named.push({
           table,
-          row: lineage,
-          ...(read === undefined || read === null ? {} : { read: { rowId: id, row: read } }),
+          rowId: lineage,
+          audience: {
+            table,
+            row: lineage,
+            ...(read === undefined || read === null ? {} : { read: { rowId: id, row: read } }),
+          },
         });
       }
     }
-    return [...named.values()];
+    return Rows.distinct(named).map(({ audience }) => audience);
   }
 
   /** {@link Snapshot}, {@link Stale} */
   async #read(rows: readonly { table: string; rowId: string }[]): Promise<void> {
     const { db, meta } = this.ctx;
-    const unread = new Map<string, { table: string; rowId: string; id: GenericId<string> }>();
-    for (const { table, rowId } of rows) {
-      const key = Call.#key({ table, rowId });
-      if (this.#rows.has(key) || this.#inserted.has(key) || unread.has(key)) continue;
+    const named: { table: string; rowId: string; id: GenericId<string> }[] = [];
+    for (const { table, rowId } of Rows.distinct(rows)) {
+      if (this.#rows.has(table, rowId) || this.#inserted.has(table, rowId)) continue;
       const id = db.normalizeId(table, rowId);
-      if (id === null) this.#rows.set(key, null);
-      else unread.set(key, { table, rowId, id });
+      if (id === null) this.#rows.set(table, rowId, null);
+      else named.push({ table, rowId, id });
     }
-    if (unread.size === 0) return;
-    const named = [...unread.values()];
+    if (named.length === 0) return;
     const { rows: read, at } = await Settles.read(
       this.ctx,
       named.map(({ table, id }) => ({ table, id })),
     );
     const own = at === meta.getSnapshotTs();
     for (const [n, { table, rowId, id }] of named.entries())
-      this.#rows.set(
-        Call.#key({ table, rowId }),
-        own ? (read[n] ?? null) : await db.get(table, id),
-      );
+      this.#rows.set(table, rowId, own ? (read[n] ?? null) : await db.get(table, id));
   }
 
   #row(
     { table, rowId, name, kind }: Omit<Place, "row">,
-    framed: ReadonlyMap<string, { base: number; stored: number }>,
+    framed: Rows<ReadonlyMap<string, { base: number; stored: number }>>,
   ): Place["row"] {
-    const key = Call.#key({ table, rowId });
-    const row = this.#rows.get(key) ?? null;
+    const row = this.#rows.get(table, rowId) ?? null;
     const held = HeldKind.decode(kind);
     const value = held === undefined ? null : valueOf(row, name, held);
     const entry = entryOf(row, name);
     const entries = Embedded.decode(row).shown;
-    const at = framed.get(`${key}\u0000${name}`) ?? { base: 0, stored: 0 };
+    const at = framed.get(table, rowId)?.get(name) ?? { base: 0, stored: 0 };
     const stood = row?.[name] !== undefined;
     const room = row === null ? undefined : this.installation.room(table, rowId, row);
     return {
@@ -344,7 +348,7 @@ export class Call {
       ...(typeof room === "string" ? { room } : {}),
       ...(row === null ? { gone: true as const } : {}),
       framed: {
-        row: key,
+        row: Call.#wire({ table, rowId }),
         base: at.base,
         stored: at.stored,
         ...(stood ? {} : { absent: true as const }),
@@ -353,15 +357,12 @@ export class Call {
   }
 
   /** {@link Hold} */
-  #framed(places: readonly Omit<Place, "row">[]): Map<string, { base: number; stored: number }> {
-    const names = new Map<string, Set<string>>();
-    for (const { table, rowId, name } of places) {
-      const key = Call.#key({ table, rowId });
-      names.set(key, (names.get(key) ?? new Set()).add(name));
-    }
-    const out = new Map<string, { base: number; stored: number }>();
-    for (const [key, held] of names) {
-      const row = this.#rows.get(key) ?? null;
+  #framed(
+    places: readonly Omit<Place, "row">[],
+  ): Rows<Map<string, { base: number; stored: number }>> {
+    const out = new Rows<Map<string, { base: number; stored: number }>>();
+    for (const [table, rowId, held] of Call.#fielded(places).entries()) {
+      const row = this.#rows.get(table, rowId) ?? null;
       if (row === null) continue;
       const framed: Record<string, unknown> = { ...row };
       const embedded = Embedded.decode(row);
@@ -378,7 +379,25 @@ export class Call {
         ...framed,
         ...(kept === undefined ? {} : { embedded: kept }),
       });
-      for (const [name, bytes] of stored) out.set(`${key}\u0000${name}`, { base, stored: bytes });
+      out.set(
+        table,
+        rowId,
+        new Map([...stored].map(([name, bytes]) => [name, { base, stored: bytes }])),
+      );
+    }
+    return out;
+  }
+
+  /** {@link Hold} */
+  static #fielded(
+    this: void,
+    fields: readonly { table: string; rowId: string; name: string }[],
+  ): Rows<Set<string>> {
+    const out = new Rows<Set<string>>();
+    for (const { table, rowId, name } of fields) {
+      const names = out.get(table, rowId);
+      if (names === undefined) out.set(table, rowId, new Set([name]));
+      else names.add(name);
     }
     return out;
   }
@@ -392,24 +411,22 @@ export class Call {
   /** {@link Prepared}, {@link Versioned}, {@link Seated} */
   async #enter(final: Final): Promise<void> {
     const { db } = this.ctx;
-    const born = new Map(final.born.map((row) => [Call.#key(row), row.row]));
-    for (const [key, row] of born) this.#entered.set(key, row);
-    const gone = new Set(final.gone.map(Call.#key));
+    const born = new Rows<GenericDocument>();
+    for (const { table, rowId, row } of final.born) {
+      born.set(table, rowId, row);
+      this.#entered.set(table, rowId, row);
+    }
+    const gone = new Rows<true>();
+    for (const { table, rowId } of final.gone) gone.set(table, rowId, true);
     const removed = new Set(final.removed);
-    const left = new Set(final.left.map((each) => `${Call.#key(each)}\u0000${each.name}`));
-    const patches = new Map<
-      string,
-      {
-        table: string;
-        rowId: string;
-        patch: Record<string, Value | undefined>;
-        versions: Record<string, Value>;
-      }
-    >();
+    const left = Call.#fielded(final.left);
+    const patches = new Rows<{
+      patch: Record<string, Value | undefined>;
+      versions: Record<string, Value>;
+    }>();
     const held = (table: string, rowId: string) => {
-      const key = Call.#key({ table, rowId });
-      const patch = patches.get(key) ?? { table, rowId, patch: {}, versions: {} };
-      patches.set(key, patch);
+      const patch = patches.get(table, rowId) ?? { patch: {}, versions: {} };
+      patches.set(table, rowId, patch);
       return patch;
     };
     for (const { table, id, set, unset } of final.owed) {
@@ -422,34 +439,33 @@ export class Call {
     for (const { table, rowId, name, value, version, present, kind } of Paged.decode(
       final.entered,
     )) {
-      const key = Call.#key({ table, rowId });
       const patch = held(table, rowId);
       patch.versions[name] = version;
-      const shown = present || left.has(`${key}\u0000${name}`);
+      const shown = present || left.get(table, rowId)?.has(name) === true;
       if (value !== undefined && (shown || !equalValues(value, emptyValue(kind) ?? null)))
         patch.patch[name] = value;
-      else if (value === undefined && removed.has(`${key}\u0000${name}`)) {
-        const before = this.#rows.get(key);
-        if (!born.has(key) && before !== undefined && before !== null)
+      else if (value === undefined && removed.has(Call.#wire({ table, rowId }, name))) {
+        const before = this.#rows.get(table, rowId);
+        if (!born.has(table, rowId) && before !== undefined && before !== null)
           patch.patch[name] = before[name];
       }
     }
-    const units = new Map<string, Placement[]>();
+    const units = new Rows<Placement[]>();
     for (const placed of final.units) {
-      const key = Call.#key(placed);
-      held(placed.table, placed.rowId);
-      units.set(key, [...(units.get(key) ?? []), placed]);
+      const { table, rowId } = placed;
+      held(table, rowId);
+      units.set(table, rowId, [...(units.get(table, rowId) ?? []), placed]);
     }
-    await this.#read([...patches.entries()].flatMap(([key, row]) => (gone.has(key) ? [] : [row])));
-    for (const [key, { table, rowId, patch, versions }] of patches) {
-      if (gone.has(key)) continue;
+    const patched = [...patches.entries()].filter(([table, rowId]) => !gone.has(table, rowId));
+    await this.#read(patched.map(([table, rowId]) => ({ table, rowId })));
+    for (const [table, rowId, { patch, versions }] of patched) {
       const id = db.normalizeId(table, rowId);
       if (id === null) continue;
-      const read = this.#rows.get(key);
-      const row = read === undefined || read === null ? (born.get(key) ?? null) : read;
+      const read = this.#rows.get(table, rowId);
+      const row = read === undefined || read === null ? (born.get(table, rowId) ?? null) : read;
       if (row === null) continue;
       // {@link Versioned}
-      const written = units.get(key) ?? [];
+      const written = units.get(table, rowId) ?? [];
       const held = Embedded.decode(
         Object.hasOwn(patch, EMBEDDED) ? { [EMBEDDED]: patch[EMBEDDED] } : row,
       );
@@ -464,7 +480,7 @@ export class Call {
       for (const [name, value] of Object.entries(patched))
         if (value === undefined) delete entered[name];
         else entered[name] = value;
-      this.#entered.set(key, entered);
+      this.#entered.set(table, rowId, entered);
     }
   }
 
@@ -474,24 +490,24 @@ export class Call {
     const { record } = request;
     const asked = request.asked ?? [];
     const minted = new Map<string, string>();
-    const born = new Map<string, { table: string; rowId: string }>();
+    const born: { table: string; rowId: string }[] = [];
     for (const [at, { effects }] of crossed.answers.entries()) {
       const inserts = effects?.inserts ?? "";
       if (at < asked.length || record === undefined) {
         for (const id of Taken.decode(inserts)) {
           if (id === null) continue;
           const table = this.#kinded(id);
-          if (table !== undefined) born.set(Call.#key({ table, rowId: id }), { table, rowId: id });
+          if (table !== undefined) born.push({ table, rowId: id });
         }
         continue;
       }
       for (const { id, localId, table } of new Inserts(record.inserts).taken(inserts)) {
         minted.set(id, localId);
-        if ((this.installation.kinds.get(table)?.size ?? 0) > 0)
-          born.set(Call.#key({ table, rowId: id }), { table, rowId: id });
+        if ((this.installation.kinds.get(table)?.size ?? 0) > 0) born.push({ table, rowId: id });
       }
     }
-    const grants = request.carried === true ? [] : await this.#grants(crossed.caps, born.values());
+    const grants =
+      request.carried === true ? [] : await this.#grants(crossed.caps, Rows.distinct(born));
     const metrics = await new Meter(this.ctx).metrics();
     const trace: PushAnswer["trace"] = {
       segments: crossed.segments,
@@ -539,8 +555,7 @@ export class Call {
       const sealing = seal.row(this.#identity, { table, rowId });
       const id = this.ctx.db.normalizeId(table, rowId);
       const row =
-        this.#entered.get(Call.#key({ table, rowId })) ??
-        (id === null ? null : await this.ctx.db.get(table, id));
+        this.#entered.get(table, rowId) ?? (id === null ? null : await this.ctx.db.get(table, id));
       out.push({
         table,
         rowId,
@@ -600,8 +615,8 @@ export class Call {
   /** {@link Collected} */
   async #gone(fields: readonly { table: string; rowId: string }[]): Promise<Dropped[]> {
     const { kinds } = this.installation;
-    const unwritten = [...new Map(fields.map((row) => [Call.#key(row), row]))].flatMap(
-      ([key, row]) => (this.#inserted.has(key) ? [] : [row]),
+    const unwritten = Rows.distinct(fields).filter(
+      ({ table, rowId }) => !this.#inserted.has(table, rowId),
     );
     if (unwritten.length === 0) return [];
     const standing = await Settle.stand(this.ctx, unwritten);
@@ -667,7 +682,12 @@ export class Call {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a push's held member is no replica's writer");
   }
 
-  static #key(this: void, { table, rowId }: { table: string; rowId: string }): string {
-    return `${table}\u0000${rowId}`;
+  /** {@link Hold} */
+  static #wire(
+    this: void,
+    { table, rowId }: { table: string; rowId: string },
+    name?: string,
+  ): string {
+    return name === undefined ? `${table}\u0000${rowId}` : `${table}\u0000${rowId}\u0000${name}`;
   }
 }
