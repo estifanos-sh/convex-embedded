@@ -1647,7 +1647,7 @@
     "harness": "enterprise scale",
     "gate": "pages create pushed: documents its push reads and writes beside plain create",
     "owner": "push-reads (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
-    "cause": "at 80 and 800 notes a create's embedded:push reads 26-30 documents and writes 7-8 where plain create reads 3-4 and writes 3: the push re-reads each born row after its run (call.ts #enter, then #grants) and re-reads the stamp in its transaction (Keyrings.open) (docs/spec/fields/log.yaml, Snapshot)"
+    "cause": "at 80 and 800 notes a create's embedded:push reads 26-30 documents and writes 7-8 where plain create reads 3-4 and writes 3: the push patches each row its run created with its room units (call.ts #enter), one read a row, for Convex's patch reads the row it rewrites even where its own transaction inserted it (convex-backend `database/src/transaction.rs`, `patch_inner` calls `get_inner`), and the units are rendered only after the step, by the component's verification and field fold over its own tables, so the run's insert cannot carry them; it re-reads each born row for #grants and re-reads the stamp in its transaction (Keyrings.open) (docs/spec/fields/log.yaml, Snapshot)"
   },
   {
     "side": "scale",
