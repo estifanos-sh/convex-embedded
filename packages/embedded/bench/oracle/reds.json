@@ -6638,5 +6638,12 @@
     "gate": "runtime:returnsLongDeep",
     "owner": "long-return (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
     "cause": "the value encoder (crates/runtime/src/walk.rs, object) refuses a value nested past Convex's 64 levels as it writes it, before the core names the function, so the refusal reads `a value nested deeper than Convex admits`, where Convex's reads `Function ... return value invalid: Value is too nested`"
+  },
+  {
+    "side": "scale",
+    "harness": "core spaced keystroke",
+    "gate": "T1: a page row whose only foreign write is a co-member's collaborative field made offline after this end's unchanged answer landed shows the deployment's copy, the co-member still away, and that write once it lands (sync/peers.yaml, Released)",
+    "owner": "homes (T-01a29998-b77a-7530-a9e1-783a41e62e75)",
+    "cause": "Alice-first: Alice's reconnect answer is unchanged, so it takes the held path (crates/remote/src/driver/rows.rs, Effect::Held), writes no page and lands no row, and Rooms::landed never switches her row: after alice back it shows [away, landed] where the deployment holds [landed]; red at 03e34728, 430f97b9 and main 10202c20, not a rooms-down regression"
   }
 ]
