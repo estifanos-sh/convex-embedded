@@ -23,7 +23,7 @@ const SEEDED: u64 = 50;
 /// A store under `dir` as `name` holding `pushes` queued pushes of this device: each of the last
 /// `vaults` inserts a vault of its own, whose root no one has signed yet, and each before them one
 /// membership row of a vault the deployment holds.
-fn queued(
+pub(super) fn queued(
     dir: &Path,
     name: &str,
     (pushes, vaults): (u64, u64),

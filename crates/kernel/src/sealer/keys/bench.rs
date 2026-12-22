@@ -15,6 +15,8 @@ pub struct Bench {
     entropy: Entropy,
     /// docs/spec/sync/sealer.yaml, Counted
     pushed: u64,
+    /// docs/spec/sync/keys.yaml, Borne
+    queue: crate::sealer::queue::Queue,
 }
 
 impl Bench {
@@ -41,6 +43,7 @@ impl Bench {
             keys,
             entropy: Entropy::new(*seed.bytes()),
             pushed,
+            queue: crate::sealer::queue::Queue::default(),
         })
     }
 
@@ -714,6 +717,33 @@ impl Bench {
     /// docs/spec/sync/sealer.yaml, Counted
     pub fn present(&mut self, host: &mut dyn Share) {
         self.keys.present(host);
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne: the queued pushes read, as a sealer reads them each turn.
+    pub fn caught(&mut self, store: &EmbeddedStore) -> Result<(), String> {
+        let queue = &mut self.queue;
+        crate::broken::stepped(store, |step| queue.caught(step, &|_| false))
+            .map_err(|error| error.to_string())
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne; docs/spec/sync/push.yaml, Settles
+    pub fn settled(&mut self, seq: i64) {
+        self.queue.settled(seq, Some(&mut self.keys));
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne: whether a membership this device owes bars a queued push.
+    pub fn borne(&mut self, store: &EmbeddedStore) -> Result<bool, String> {
+        self.caught(store)?;
+        let keys = &self.keys;
+        crate::broken::stepped(store, |step| keys.borne(step))
+            .map(|barred| barred.is_some())
+            .map_err(|error| error.to_string())
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted; docs/spec/sync/sealer.yaml, Counted
+    #[must_use]
+    pub fn trusting(&self) -> u64 {
+        self.keys.trusting.get()
     }
 
     /// docs/spec/sync/keys.yaml, Added

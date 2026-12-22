@@ -5,7 +5,7 @@ use std::ops::Bound;
 
 use storage::StorageError;
 
-use super::keys::unfiled_row;
+use super::keys::{Keys, unfiled_row};
 
 pub(crate) type Carrier = (String, String);
 
@@ -60,13 +60,18 @@ impl Queue {
     }
 
     /// docs/spec/sync/keys.yaml, Borne; docs/spec/sync/push.yaml, Settles
-    pub(crate) fn settled(&mut self, seq: i64) -> Vec<Carrier> {
+    pub(crate) fn settled(&mut self, seq: i64, keys: Option<&mut Keys>) {
         let rows = self.pushes.remove(&seq).unwrap_or_default();
         for row in &rows {
             self.rows.remove(row);
         }
         self.unrooted.remove(&seq);
-        rows
+        // docs/spec/storage/ids.md, Settled: the rows the push filed, which its debts read
+        if let Some(keys) = keys {
+            for (table, row) in &rows {
+                keys.wake_row(table, row);
+            }
+        }
     }
 
     /// docs/spec/sync/keys.yaml, Borne

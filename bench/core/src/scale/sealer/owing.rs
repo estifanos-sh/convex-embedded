@@ -1,6 +1,8 @@
 //! The `sealer` row's turn costs: what one keys turn that nothing woke visits and reads stays flat
-//! as the memberships a device owes offline, or the audiences it holds, grow tenfold
-//! (docs/spec/sync/keys.yaml, Added, Hosted; docs/spec/sync/sealer.yaml, Owes; Principle 7).
+//! as the memberships a device owes offline, or the audiences it holds, grow tenfold; what the
+//! trust check of one woken debt visits stays flat as the debts and audiences grow, and so do the
+//! store operations of one withheld floor as the memberships it owes grow (docs/spec/sync/keys.yaml,
+//! Added, Hosted, Trusted, Borne; docs/spec/sync/sealer.yaml, Owes; Principle 7).
 
 use std::path::Path;
 
@@ -8,7 +10,9 @@ use seal::Entropy;
 use storage::{EmbeddedStore, KeyringsHeld};
 
 use super::needed::keyless;
-use super::{Account, MEMBERS, TABLE, blank, fail, members_store};
+use super::{
+    Account, MEMBERS, TABLE, audience, blank, delivered, delivered_store, fail, members_store,
+};
 use kernel::Sealing;
 
 /// The memberships owed, or audiences held, at `n` and `10n`.
@@ -78,6 +82,67 @@ fn held(dir: &Path, n: u64) -> Result<(u64, u64), String> {
     turned(&mut device, &store, Sealing::unminting)
 }
 
+/// The owner's device, admitted by `member0` to `n` vaults `member0` rooted, owing each the add of
+/// `member1`, which waits on a vouch for that admission no held log gives: what the trust checks
+/// of the turn that wakes every debt visit, a debt (docs/spec/sync/keys.yaml, Trusted).
+fn vouching(dir: &Path, n: u64) -> Result<u64, String> {
+    let mut entropy = Entropy::new([93; 32]);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let rooter = Account::new(&mut entropy, "member0").map_err(fail)?;
+    let added = Account::new(&mut entropy, "member1").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    rooter.held(&mut entropy, false, &mut held).map_err(fail)?;
+    added.held(&mut entropy, false, &mut held).map_err(fail)?;
+    let mut rows = Vec::new();
+    let mut owed = Vec::new();
+    for at in 0..usize::try_from(n).unwrap_or(usize::MAX) {
+        let vault = super::super::store::numbered_id(209, at);
+        let member = super::super::store::numbered_id(210, at);
+        audience(&mut entropy, &vault, &rooter, &[&owner], &mut held).map_err(fail)?;
+        rows.push(delivered(TABLE, &vault, &[]));
+        rows.push(delivered(
+            MEMBERS,
+            &member,
+            &[("vault", &vault), ("user", "member1")],
+        ));
+        owed.push((vault, member));
+    }
+    let store =
+        delivered_store(dir, "scale-sealer-vouching", rows).map_err(|error| error.to_string())?;
+    let mut device = Sealing::load(&owner.seed, "owner", held)?;
+    device.turn(&store)?;
+    let before = device.trusting();
+    for (vault, member) in &owed {
+        device.owe((TABLE, vault), "member1", (MEMBERS, member), false);
+    }
+    device.turn(&store)?;
+    Ok((device.trusting() - before) / n.max(1))
+}
+
+/// The owner's device owing its own add by `n` memberships queued pushes inserted, lodged in the
+/// reverse of their pushes' order: the store operations one withheld floor takes once the queue
+/// was read (docs/spec/sync/keys.yaml, Borne).
+fn bearing(dir: &Path, n: u64) -> Result<u64, String> {
+    let store = super::withheld::queued(dir, "scale-sealer-bearing", (n, 0))
+        .map_err(|error| error.to_string())?;
+    let mut entropy = Entropy::new([94; 32]);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    let mut device = Sealing::load(&owner.seed, "owner", held)?;
+    for at in (0..usize::try_from(n).unwrap_or(usize::MAX)).rev() {
+        let member = crate::fixture::minted(MEMBERS, at);
+        device.owe((TABLE, "vault"), "owner", (MEMBERS, &member), false);
+    }
+    device.borne(&store)?;
+    let before = store.maintenance().counters().operations;
+    if !device.borne(&store)? {
+        return Err("no owed membership bars the queue".to_owned());
+    }
+    Ok(store.maintenance().counters().operations - before)
+}
+
 fn gated(lines: &mut Vec<String>, item: &str, (small, large): ((u64, u64), (u64, u64))) -> bool {
     let mut held = true;
     for (gate, counts) in [
@@ -105,5 +170,26 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         "sealer: a keys turn over n audiences held",
         (held(&dir, SIZES.0)?, held(&dir, SIZES.1)?),
     );
-    Ok(owing && holding)
+    let mut flat = owing && holding;
+    for (item, gate, unit, counts) in [
+        (
+            "sealer: the trust check of a woken debt over n debts and audiences",
+            "visited",
+            "a woken debt",
+            (vouching(&dir, SIZES.0)?, vouching(&dir, SIZES.1)?),
+        ),
+        (
+            "sealer: a withheld floor over n own memberships queued",
+            "store operations",
+            "a floor",
+            (bearing(&dir, SIZES.0)?, bearing(&dir, SIZES.1)?),
+        ),
+    ] {
+        let holds = counts.1 <= 2 * counts.0.max(1);
+        lines.push(super::super::gate(
+            item, gate, unit, SIZES, counts, "<= 2x", holds,
+        ));
+        flat &= holds;
+    }
+    Ok(flat)
 }

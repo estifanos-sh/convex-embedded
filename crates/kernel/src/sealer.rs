@@ -704,13 +704,7 @@ impl Sealer {
 
     /// docs/spec/sync/keys.yaml, Borne; docs/spec/sync/push.yaml, Settles
     pub(crate) fn settled(&mut self, seq: i64) {
-        let rows = self.queue.settled(seq);
-        // docs/spec/storage/ids.md, Settled: the rows the push filed, which its debts read
-        if let Some(keys) = self.held.keys_mut() {
-            for (table, row) in &rows {
-                keys.wake_row(table, row);
-            }
-        }
+        self.queue.settled(seq, self.held.keys_mut());
     }
 
     /// docs/spec/sync/keys.yaml, Borne

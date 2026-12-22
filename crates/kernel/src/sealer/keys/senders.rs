@@ -127,6 +127,8 @@ impl Keys {
             return true;
         }
         let joined = self.owed.values().any(|owed| {
+            #[cfg(feature = "counters")]
+            self.trusting.set(self.trusting.get() + 1);
             !owed.removed
                 && owed.user == self.user
                 && owed.table == name.0
@@ -162,6 +164,8 @@ impl Keys {
             std::iter::successors(Some(&audience.audience), |held| held.prior.as_deref())
         });
         chains.filter_map(move |audience| {
+            #[cfg(feature = "counters")]
+            self.trusting.set(self.trusting.get() + 1);
             let own = own?;
             let (log, named) = (audience.ring.log.as_ref()?, audience.ring.name()?);
             if log.rooted(named, &own).is_err() || log.rooted(named, root).is_err() {

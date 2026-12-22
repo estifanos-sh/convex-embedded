@@ -1057,7 +1057,6 @@ fn members_store(
     vault: &str,
     members: &[(&str, &str)],
 ) -> Result<EmbeddedStore, StorageError> {
-    let store = blank(dir, "scale-sealer-crashed")?;
     let mut rows = vec![delivered(TABLE, vault, &[])];
     for (row, member) in members {
         rows.push(delivered(
@@ -1066,6 +1065,16 @@ fn members_store(
             &[("vault", vault), ("user", member)],
         ));
     }
+    delivered_store(dir, "scale-sealer-crashed", rows)
+}
+
+/// A fresh store under `dir` as `name` the deployment delivered `rows`.
+fn delivered_store(
+    dir: &Path,
+    name: &str,
+    rows: Vec<AuthoritativeRow>,
+) -> Result<EmbeddedStore, StorageError> {
+    let store = blank(dir, name)?;
     store.remote().page().write(RemotePageWrite {
         withheld: Vec::new(),
         subscription: "members".to_owned(),
