@@ -13,6 +13,10 @@
 //! `A4`: one turn admits `n` providers each holding one waiting call, made in the reverse of the
 //! providers' order: the calls judged grow with `n`, and the calls run in the order they arrived.
 //!
+//! `A6`: a query waiting on a provider's token and a mutation made after it, waiting for the
+//! device slot, both judged in one turn that admits the provider and answers the slot: the
+//! calls run in the order they arrived.
+//!
 //! `A5`: `n` calls made as one provider whose token names Alice wait on it beside `n` live
 //! providers naming other accounts; the provider is then cleared, or its token replaced with
 //! Bob's: the live providers the core examines rehoming, ending or unbinding those calls grow with
@@ -304,6 +308,94 @@ fn admissions(pack: &str, dir: &Path) -> Result<bool, String> {
     ))
 }
 
+/// A query made as a provider whose token is unanswered waits on it, and a mutation made after it
+/// waits for the device slot its store has not read; then one turn admits the provider signed
+/// out and answers the slot (docs/spec/runtime/kernel.yaml, Loaded, Slotted, Gated): the calls
+/// that turn served behind a later arrival.
+fn ordered(pack: &str, dir: &Path) -> Result<u64, String> {
+    let mut driven = Driven::unslotted(pack, &dir.join("ordered"))?;
+    let slot = driven
+        .peered
+        .take()
+        .unwrap_or_default()
+        .into_iter()
+        .find_map(|effect| match effect {
+            CoreEffect::Slot { op, .. } => Some(op),
+            _ => None,
+        })
+        .ok_or("the core read no device slot")?;
+    let (provider, _) = arrive(&mut driven, false)?;
+    let call = driven.next_call();
+    let reads = held(
+        &mut driven,
+        vec![CoreInput::Auth {
+            call,
+            provider,
+            source: true,
+            fresh: true,
+        }],
+    )?;
+    let (query, mutation) = (driven.next_call(), driven.next_call());
+    let mut asked = request(
+        CallKind::Query,
+        "watch:window",
+        &watch_args("a", &[("lo", 0.0), ("hi", 20.0)]),
+    );
+    asked.stand = Stand::Provider { provider };
+    held(
+        &mut driven,
+        vec![
+            CoreInput::Call {
+                call: query,
+                request: asked,
+            },
+            CoreInput::Call {
+                call: mutation,
+                request: request(
+                    CallKind::Mutation,
+                    "notes:create",
+                    &value::Value::Object(value::Object::new()),
+                ),
+            },
+        ],
+    )?;
+    let nulls = |reads: Vec<(u32, u32)>| {
+        reads
+            .into_iter()
+            .map(|(op, _)| CoreInput::Token {
+                op,
+                token: None,
+                failure: None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut turn = nulls(held(&mut driven, nulls(reads))?);
+    turn.push(CoreInput::Slotted {
+        op: slot,
+        secret: None,
+        failure: None,
+        marker: true,
+    });
+    let unordered = driven.core.unordered();
+    driven.drive(turn)?;
+    driven
+        .settled(mutation)
+        .ok_or("the mutation never settled")?;
+    Ok(driven.core.unordered() - unordered)
+}
+
+fn orders(pack: &str, dir: &Path) -> Result<bool, String> {
+    let unordered = ordered(pack, dir)?;
+    Ok(super::none(
+        "A6",
+        "orders unordered",
+        "calls served behind a later arrival as one turn admits one and lands another",
+        1,
+        unordered,
+        unordered,
+    ))
+}
+
 /// `total` calls made as a provider whose token names Alice wait on it, beside `total` live
 /// providers each naming its own account; then that provider's source is cleared, or set again
 /// and its token names Bob: the live providers the core examined in that event
@@ -466,7 +558,11 @@ fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
         blocks,
         blocks_m,
     );
-    Ok(attached & rechecks(pack, dir)? & admissions(pack, dir)? & rehoming(pack, dir)?)
+    Ok(attached
+        & rechecks(pack, dir)?
+        & admissions(pack, dir)?
+        & orders(pack, dir)?
+        & rehoming(pack, dir)?)
 }
 
 /// `auth <pack> [dir]`: the auth switch counts alone.

@@ -370,6 +370,14 @@ impl Driven {
         drawn.started(placed.root, Vec::new())
     }
 
+    /// A core opened as [`Self::open`] opens it, its host holding the slot reads it hears in
+    /// `peered`, unanswered (docs/spec/runtime/kernel.yaml, Slotted).
+    pub(super) fn unslotted(pack: &str, path: &Path) -> Result<Self, String> {
+        let (mut driven, root) = Self::prepared(pack, None, path, false, &|_| Ok(()))?;
+        driven.peered = Some(Vec::new());
+        driven.started(root, Vec::new())
+    }
+
     /// A core over `pack` placed at `path`, its manifest read from `manifest` when one is named,
     /// its store laid out for the pack's schema and handed to `prepare`, and the root it installs,
     /// not yet asked.

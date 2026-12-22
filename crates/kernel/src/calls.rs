@@ -452,11 +452,11 @@ impl Calls {
             Vec::new()
         };
         let mut ready = self.ready.drain();
+        ready.extend(arrived);
         #[cfg(feature = "counters")]
         {
-            self.unordered += unordered(&ready) + unordered(&arrived);
+            self.unordered += unordered(&ready);
         }
-        ready.extend(arrived);
         #[cfg(feature = "counters")]
         {
             let ungranted = ready.iter().filter(|ready| {
