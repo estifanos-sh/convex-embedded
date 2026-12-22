@@ -124,7 +124,8 @@ Clock:
     `Date.now()`, `Date()` and an argument-less `new Date()` read the run's wall clock in whole
     milliseconds, as Convex's do, and `Date`
     constructs QuickJS's own whatever `new.target` is (runtime/globals.yaml, Drawn);
-    `performance.now()` stays at a query's start and advances a mutation's and an action's by the
+    `performance.now()` counts from `performance.timeOrigin`, stays at a query's start and advances
+    a mutation's and an action's by the
     interrupt polls it has spent, at the budget's rate (Polled), as Convex's advance with the time
     its JavaScript runs; `performance.timeOrigin` is the wall clock when the pack loaded. `Math.random`
     and `Date` are assigned enumerable, as Convex's `setup.ts` leaves them.

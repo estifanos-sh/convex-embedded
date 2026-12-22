@@ -19,5 +19,5 @@ fn now(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     reason = "a native has the table's signature, which answers a fault"
 )]
 fn origin(call: &mut Call<'_>) -> Result<JSValue, Fault> {
-    Ok(JSValue::number(call.state().origin))
+    Ok(JSValue::number(call.state().origin()))
 }

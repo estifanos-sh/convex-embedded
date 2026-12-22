@@ -59,8 +59,6 @@ pub(crate) struct State {
     pub(crate) failed: FxHashMap<Box<str>, Failed>,
     /// docs/spec/runtime/pack/manifest.yaml, Absent
     pub(crate) unlinked: Option<Abort>,
-    /// docs/spec/runtime/engine.yaml, Clock
-    pub(crate) origin: f64,
     pub(crate) segment: Segment,
     pub(crate) builder: Builder,
     /// docs/spec/fields/disclosure.yaml, Accessors
@@ -423,8 +421,10 @@ impl State {
 
     /// docs/spec/runtime/engine.yaml, Clock
     pub(crate) fn monotonic(&self, ctx: *mut JSContext) -> f64 {
+        let (opened, _) = self.import;
+        let elapsed = self.now.mono_ms - opened.mono_ms;
         if self.segment.kind == Kind::Query {
-            return self.now.mono_ms;
+            return elapsed;
         }
         let segment = &self.segment;
         let polls = segment.calls * budget::POLLS_PER_CALL + segment.unseen(ctx);
@@ -433,7 +433,12 @@ impl State {
             reason = "a run's polls stay far below 2^53"
         )]
         let spent = polls as f64 * budget::MS_PER_POLL;
-        self.now.mono_ms + spent
+        elapsed + spent
+    }
+
+    /// docs/spec/runtime/engine.yaml, Clock
+    pub(crate) const fn origin(&self) -> f64 {
+        self.import.0.wall_ms
     }
 }
 
@@ -475,7 +480,6 @@ impl Engine {
             atoms,
             failed: FxHashMap::default(),
             unlinked: None,
-            origin: now.wall_ms,
             segment: Segment {
                 run: RunId(0),
                 kind: Kind::Query,
