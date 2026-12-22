@@ -138,7 +138,7 @@ const WALKED: &str = "chars walked";
 )]
 const SPLITS: f64 = 2.0 * (storage::held::BOUND.chars / 2) as f64;
 
-const COUNTERS: [&str; 14] = [
+const COUNTERS: [&str; 16] = [
     "allocations",
     "allocated",
     "engine ops",
@@ -153,7 +153,16 @@ const COUNTERS: [&str; 14] = [
     WALKED,
     "keys compared",
     "rows compared",
+    SEGMENT,
+    SPANNED,
 ];
+/// The reads of segment files, the rest of an operation's reads being "file reads": judged against
+/// [`SPANNED`], the units its keys reach (docs/spec/principles.yaml, Cost).
+const SEGMENT: &str = "segment reads";
+/// The segment units an operation's lookups and scans reach, cached or read
+/// (`lsm::counted::SPANNED`; docs/spec/storage/lsm.yaml, Counted): the bound of its
+/// [`SEGMENT`] reads, reported, never judged by its growth.
+const SPANNED: &str = "blocks spanned";
 
 type Spent = [u64; COUNTERS.len()];
 
@@ -194,8 +203,9 @@ fn walked() -> [u64; 2] {
 pub(super) struct Probe {
     heap: heap::Usage,
     engine: [u64; 2],
-    files: [u64; 4],
+    files: [u64; 5],
     walked: [u64; 2],
+    spanned: u64,
     began: Instant,
 }
 
@@ -207,18 +217,27 @@ impl Probe {
         })
     }
 
-    fn files() -> [u64; 4] {
-        storage::FILES
-            .read()
-            .iter()
-            .fold([0, 0, 0, 0], |[writes, bytes, reads, fetched], tally| {
-                [
-                    writes + tally.writes,
-                    bytes + tally.bytes,
-                    reads + tally.reads,
-                    fetched + tally.fetched,
-                ]
-            })
+    fn files() -> [u64; 5] {
+        let tallies = storage::FILES.read();
+        let segment = tallies
+            .get(lsm::counted::Class::Segment as usize)
+            .map_or(0, |tally| tally.reads);
+        let [writes, bytes, reads, fetched] =
+            tallies
+                .iter()
+                .fold([0, 0, 0, 0], |[writes, bytes, reads, fetched], tally| {
+                    [
+                        writes + tally.writes,
+                        bytes + tally.bytes,
+                        reads + tally.reads,
+                        fetched + tally.fetched,
+                    ]
+                });
+        [writes, bytes, reads - segment, fetched, segment]
+    }
+
+    fn spanned() -> u64 {
+        lsm::counted::SPANNED.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub(super) fn now(store: Option<&EmbeddedStore>) -> Self {
@@ -227,11 +246,12 @@ impl Probe {
             engine: Self::engine(store),
             files: Self::files(),
             walked: walked(),
+            spanned: Self::spanned(),
             began: Instant::now(),
         }
     }
 
-    fn since(&self, store: Option<&EmbeddedStore>) -> [(usize, u64); 11] {
+    fn since(&self, store: Option<&EmbeddedStore>) -> [(usize, u64); 13] {
         let wall = u64::try_from(self.began.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let heap = bench_trace::HEAP.thread();
         let engine = Self::engine(store);
@@ -248,6 +268,8 @@ impl Probe {
             (10, wall),
             (11, walked()[0].saturating_sub(self.walked[0])),
             (12, walked()[1].saturating_sub(self.walked[1])),
+            (14, files[4].saturating_sub(self.files[4])),
+            (15, Self::spanned().saturating_sub(self.spanned)),
         ]
     }
 
@@ -264,7 +286,7 @@ impl Probe {
         for (at, count) in self.since(store) {
             spent[at] = count;
         }
-        if spent[2..7].iter().all(|count| *count == 0) && spent[9] == 0 {
+        if spent[2..7].iter().all(|count| *count == 0) && spent[9] == 0 && spent[14] == 0 {
             return;
         }
         STEPPED.with(|stepped| {
@@ -372,6 +394,16 @@ impl Built {
         self.labels.push(label);
     }
 
+    /// On the records axis, a close and reopen of the writer before its push, unprobed: the close
+    /// folds what its log holds into a segment (docs/spec/storage/close.md, Steps), so the push's
+    /// keys lie past the fold bound at both sizes (docs/engineering/shape.yaml, Gates), not in the
+    /// memtable at the smaller only.
+    fn fold(&mut self, axis: Axis) {
+        if axis == Axis::Records {
+            self.take(Step::Reopen { d: 0 }, None);
+        }
+    }
+
     fn pick(&mut self) -> f64 {
         let pick = neutral(self.kind, self.writes);
         self.writes += 1;
@@ -454,6 +486,7 @@ fn history(
             built.write(0, None);
         }
         built.write(0, Some("write"));
+        built.fold(axis);
         built.take(Step::Push { d: 0, stale: 0 }, Some("push"));
         let pick = built.pick();
         let at = built.random.next();
@@ -462,6 +495,7 @@ fn history(
         built.take(Step::Sync { d: 0 }, Some("sync"));
         let pick = built.pick();
         let at = refused.next();
+        built.fold(axis);
         built.take(Step::Refuse { d: 0, pick, at }, Some(REFUSE));
         built.take(Step::Idle { d: 0 }, None);
         built.write(1, Some(WRITTEN));
@@ -565,7 +599,7 @@ fn judge(
         for (index, counter) in COUNTERS
             .iter()
             .enumerate()
-            .filter(|(_, counter)| **counter != FETCHED && **counter != WALL)
+            .filter(|(_, counter)| ![FETCHED, WALL, SPANNED].contains(*counter))
         {
             let units = |sample: &Sample| {
                 let records = sample.records.max(1) as f64;
@@ -601,6 +635,8 @@ fn judge(
                     })
                     .collect();
                 judged.within(&placed, SPLITS)
+            } else if *counter == SEGMENT && !judged.red() {
+                judged.within(&reached(at.iter().chain(grown)), 1.0)
             } else {
                 judged
             };
@@ -911,6 +947,47 @@ const COUNTED: [&str; 6] = [
     "ops sent",
 ];
 
+/// Each sample's [`SEGMENT`] reads and the [`SPANNED`] units its keys reached.
+#[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+fn reached<'s>(samples: impl Iterator<Item = &'s Sample>) -> Vec<(f64, f64)> {
+    let count = |sample: &Sample, name: &str| {
+        COUNTERS
+            .iter()
+            .position(|counter| *counter == name)
+            .and_then(|at| sample.counts.get(at).copied())
+            .unwrap_or(0) as f64
+    };
+    samples
+        .map(|sample| (count(sample, SEGMENT), count(sample, SPANNED)))
+        .collect()
+}
+
+/// An operation's [`SEGMENT`] reads against the [`SPANNED`] units its keys reached
+/// (`twin tails`): a round that read more segment units than its keys reach is red, whether or
+/// not a fold before it left those keys in a segment. Answers whether one did.
+fn spans(kind: &str, op: &str, at: &[Sample]) -> bool {
+    let rounds = reached(at.iter().skip(1));
+    if rounds.iter().all(|(reads, _)| *reads == 0.0) {
+        return false;
+    }
+    let over = rounds
+        .iter()
+        .filter(|(reads, spanned)| reads > spanned)
+        .count();
+    let (reads, spanned) = rounds
+        .iter()
+        .copied()
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap_or_default();
+    println!(
+        "tails: {}{kind} {op} {SEGMENT} within {SPANNED}: {over} over, most {} of {}",
+        if over > 0 { "RED " } else { "" },
+        fixed(reads),
+        fixed(spanned),
+    );
+    over > 0
+}
+
 /// A step's or a reopen's written bytes against their bound (`twin tails`): a step's one
 /// `lsm::STEP` write, a reopen's bytes the open read. Answers whether one wrote past it.
 fn bounded(kind: &str, op: &str, at: &[Sample]) -> bool {
@@ -954,7 +1031,8 @@ fn bounded(kind: &str, op: &str, at: &[Sample]) -> bool {
 /// a round at a time and would read as a falling cost. Its first round, a first touch, is left out.
 /// Every counter prints p50, p99, p999, max and mean an operation and the round that paid the max;
 /// a counted one ([`COUNTED`]) whose max exceeds [`TAIL`] times its p50 by at least [`SLACK`]
-/// counts is red. A close ([`CLOSE`]) is judged per kilobyte of what it closes, its file bytes
+/// counts is red, save its [`SEGMENT`] reads, red in a round that read more segment units than its
+/// keys reach ([`SPANNED`]). A close ([`CLOSE`]) is judged per kilobyte of what it closes, its file bytes
 /// too, since a close that finishes a merge under way writes that merge, not its own share. A
 /// reopen's writes ([`REOPEN`]) are judged by the bytes the open read: one that wrote more is red.
 /// A maintenance step ([`MAINTAIN`]) is judged by its bound, one `lsm::STEP` write of what it
@@ -984,6 +1062,7 @@ pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> boo
         };
         for (op, at) in &samples {
             reds += usize::from(bounded(kind.name(), op, at));
+            reds += usize::from(spans(kind.name(), op, at));
             for (index, counter) in COUNTERS.iter().enumerate() {
                 let mut units: Vec<(f64, usize)> = at
                     .iter()

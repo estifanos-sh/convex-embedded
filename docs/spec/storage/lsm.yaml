@@ -93,7 +93,8 @@ Clock:
 Counted:
   rule: >-
     What the engine counts for the bench (file operations by class of file, each write that grows
-    a file and each size asked; cipher messages and the nonces drawn while recorded; blocks unpacked and their bytes; the keys a
+    a file and each size asked; cipher messages and the nonces drawn while recorded; blocks unpacked and their bytes; the segment units, blocks, partitions, filters and a table
+    at open, that its lookups and scans reach, cached or read; the keys a
     transaction touched; named phases; and the bytes, keys and versions memtables, runs and the
     cache hold) is read as plain integers, changes nothing the store does, and is reported, never
     gated (storage/reads.md, Counts). A counted file keeps its size as its writes left it, so a

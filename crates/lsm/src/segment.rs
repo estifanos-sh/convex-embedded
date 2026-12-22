@@ -1446,6 +1446,8 @@ impl Segment {
             footer_fields(&footer).ok_or_else(|| corrupt("no footer"))?;
         let mut table = vec![0; usize::try_from(length).map_err(|_| corrupt("table size"))?];
         file.read(table_at, &mut table)?;
+        #[cfg(feature = "counters")]
+        crate::counted::spanned(2);
         if !cipher.open(
             &Builder::table_data(cipher, id, table_at),
             &Cipher::at(salt, TABLE),
@@ -1515,6 +1517,8 @@ impl Segment {
 
     /// docs/spec/storage/lsm.yaml, Point
     fn part(&self, part: usize, admit: Admit) -> Result<Arc<Part>, Error> {
+        #[cfg(feature = "counters")]
+        crate::counted::spanned(1);
         let touch = admit != Admit::Pass;
         if let Some(held) = self.cache.part(self.id, part, touch) {
             return Ok(held);
@@ -1546,6 +1550,8 @@ impl Segment {
             .as_ref()
             .is_some_and(|held| held.segment == self.id && held.part == part);
         if !held {
+            #[cfg(feature = "counters")]
+            crate::counted::spanned(1);
             let touch = admit != Admit::Pass;
             let filter = if let Some(cached) = self.cache.filter(self.id, part, touch) {
                 cached
@@ -1890,6 +1896,8 @@ impl Segment {
     ) -> Result<Run, Error> {
         let touch = admit == Admit::Cache;
         if let Some(block) = self.cache.read(self.id, number, touch) {
+            #[cfg(feature = "counters")]
+            crate::counted::spanned(1);
             return Ok(Run::new(number, vec![block]));
         }
         let part = self.holding(number, held, admit)?;
@@ -1920,6 +1928,8 @@ impl Segment {
                 .unwrap_or(0)
         ];
         self.file.read(start, &mut buffer)?;
+        #[cfg(feature = "counters")]
+        crate::counted::spanned(last - number + 1);
         let mut blocks = Vec::with_capacity(last - number + 1);
         for at in number..=last {
             let from = usize::try_from(part.at(at) - start).unwrap_or(0);
@@ -1939,6 +1949,8 @@ impl Segment {
 
     /// docs/spec/storage/lsm.yaml, Point; docs/spec/storage/segments.md, Admission
     fn block(&self, number: usize, (at, size): Site, admit: Admit) -> Result<Arc<Block>, Error> {
+        #[cfg(feature = "counters")]
+        crate::counted::spanned(1);
         let touch = admit == Admit::Cache;
         if let Some(block) = self.cache.read(self.id, number, touch) {
             return Ok(block);
@@ -2093,6 +2105,8 @@ struct Blocks<'a> {
 
 impl Blocks<'_> {
     fn fetch(&mut self, number: usize) -> Result<Arc<Block>, Error> {
+        #[cfg(feature = "counters")]
+        crate::counted::spanned(1);
         let segment = self.segment;
         let touch = self.admit == Admit::Cache;
         if let Some(block) = segment.cache.read(segment.id, number, touch) {

@@ -404,6 +404,14 @@ pub enum Touch {
 pub static CACHE: AtomicU64 = AtomicU64::new(0);
 
 /// docs/spec/storage/lsm.yaml, Counted
+pub static SPANNED: AtomicU64 = AtomicU64::new(0);
+
+/// docs/spec/storage/lsm.yaml, Counted
+pub(crate) fn spanned(units: usize) {
+    SPANNED.fetch_add(units as u64, Ordering::Relaxed);
+}
+
+/// docs/spec/storage/lsm.yaml, Counted
 pub static UNPACKED: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 
 pub static TOUCHED: Touched = Touched {
