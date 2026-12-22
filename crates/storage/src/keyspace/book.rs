@@ -3,10 +3,9 @@
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-use std::ops::{Bound, ControlFlow};
 
 use super::Keys;
-use super::key::{Fields, Key};
+use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
@@ -89,33 +88,19 @@ impl Keys<'_> {
         root: &str,
     ) -> Result<BTreeMap<[u8; 32], Option<String>>, StorageError> {
         let prefix = self.book_room(root);
-        let (lower, upper) = (prefix.as_bytes().to_vec(), prefix.end());
-        let skip = lower.len();
         let mut homes = BTreeMap::new();
-        let mut failed = None;
-        self.visit(
-            Bound::Included(&lower),
-            Bound::Excluded(&upper),
+        self.range(
+            prefix,
+            None,
             lsm::Order::Asc,
             usize::MAX,
-            &mut |key, bytes| {
-                let decoded = Fields::new(key, skip)
-                    .fixed(32)
-                    .and_then(|key| <[u8; 32]>::try_from(key).map_err(|_| truncated()))
-                    .and_then(|key| Ok((key, Values::new(bytes).opt_text()?)));
-                match decoded {
-                    Ok((key, relay)) => {
-                        homes.insert(key, relay);
-                        ControlFlow::Continue(())
-                    }
-                    Err(error) => {
-                        failed = Some(error);
-                        ControlFlow::Break(())
-                    }
-                }
+            &mut |mut fields, bytes| {
+                let key = <[u8; 32]>::try_from(fields.fixed(32)?).map_err(|_| truncated())?;
+                homes.insert(key, Values::new(bytes).opt_text()?);
+                Ok(true)
             },
         )?;
-        failed.map_or(Ok(homes), Err)
+        Ok(homes)
     }
 
     pub(crate) fn book_homed(
@@ -205,33 +190,19 @@ impl Keys<'_> {
         principal: &str,
     ) -> Result<BTreeMap<[u8; 32], Member>, StorageError> {
         let prefix = self.book_principal(principal);
-        let (lower, upper) = (prefix.as_bytes().to_vec(), prefix.end());
-        let skip = lower.len();
         let mut members = BTreeMap::new();
-        let mut failed = None;
-        self.visit(
-            Bound::Included(&lower),
-            Bound::Excluded(&upper),
+        self.range(
+            prefix,
+            None,
             lsm::Order::Asc,
             usize::MAX,
-            &mut |key, bytes| {
-                let decoded = Fields::new(key, skip)
-                    .fixed(32)
-                    .and_then(|key| <[u8; 32]>::try_from(key).map_err(|_| truncated()))
-                    .and_then(|key| Ok((key, member(bytes)?)));
-                match decoded {
-                    Ok((key, member)) => {
-                        members.insert(key, member);
-                        ControlFlow::Continue(())
-                    }
-                    Err(error) => {
-                        failed = Some(error);
-                        ControlFlow::Break(())
-                    }
-                }
+            &mut |mut fields, bytes| {
+                let key = <[u8; 32]>::try_from(fields.fixed(32)?).map_err(|_| truncated())?;
+                members.insert(key, member(bytes)?);
+                Ok(true)
             },
         )?;
-        failed.map_or(Ok(members), Err)
+        Ok(members)
     }
 
     pub(crate) fn book_members(

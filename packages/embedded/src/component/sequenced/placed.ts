@@ -1,3 +1,4 @@
+import { point } from "../../sequence/point";
 import { Id } from "../../sequence/id";
 import { compare } from "../../lib/compare";
 import { hostedError } from "../../lib/error";
@@ -118,36 +119,13 @@ export class Placer {
       minted.set(first.writer.hex, spans);
     }
     for (const spans of minted.values()) spans.sort((a, b) => a[0] - b[0]);
-    const minter = (id: Id): number | undefined => {
-      const spans = minted.get(id.writer.hex);
-      if (spans === undefined) return undefined;
-      let low = 0;
-      let high = spans.length;
-      while (low < high) {
-        const mid = (low + high) >>> 1;
-        if ((spans[mid]?.[0] ?? 0) <= id.clock) low = mid + 1;
-        else high = mid;
-      }
-      const span = spans[low - 1];
-      return span !== undefined && id.clock <= span[1] ? span[2] : undefined;
-    };
+    const minter = (id: Id): number | undefined => Placer.#covering(minted, id);
     const known = new Map<string, string | undefined>();
     const stated = items
       .flatMap((item) => Placer.#ends(item))
       .filter((id): id is Id => id !== undefined && minter(id) === undefined);
     const lying = new Map<string, [number, number, string][]>();
-    const lies = (id: Id): string | undefined => {
-      const spans = lying.get(id.writer.hex);
-      if (spans === undefined) return undefined;
-      let [low, high] = [0, spans.length];
-      while (low < high) {
-        const mid = (low + high) >>> 1;
-        if ((spans[mid]?.[0] ?? 0) <= id.clock) low = mid + 1;
-        else high = mid;
-      }
-      const span = spans[low - 1];
-      return span !== undefined && id.clock <= span[1] ? span[2] : undefined;
-    };
+    const lies = (id: Id): string | undefined => Placer.#covering(lying, id);
     const read = new Set<string>();
     for (const id of stated) {
       if (known.has(id.key)) continue;
@@ -165,13 +143,11 @@ export class Placer {
       await tree.load([hit]);
       for (const { first, len } of Fragment.load([hit.body ?? EMPTY_PAGE]).runs) {
         const spans = lying.get(first.writer.hex) ?? [];
-        let [low, high] = [0, spans.length];
-        while (low < high) {
-          const mid = (low + high) >>> 1;
-          if ((spans[mid]?.[0] ?? 0) <= first.clock) low = mid + 1;
-          else high = mid;
-        }
-        spans.splice(low, 0, [first.clock, first.clock + len - 1, k]);
+        spans.splice(
+          point(spans, (span) => span[0] <= first.clock),
+          0,
+          [first.clock, first.clock + len - 1, k],
+        );
         lying.set(first.writer.hex, spans);
       }
     }
@@ -392,15 +368,19 @@ export class Placer {
     return out;
   }
 
+  static #covering<T>(
+    this: void,
+    spanned: ReadonlyMap<string, readonly (readonly [number, number, T])[]>,
+    id: Id,
+  ): T | undefined {
+    const spans = spanned.get(id.writer.hex);
+    if (spans === undefined) return undefined;
+    const span = spans[point(spans, (held) => held[0] <= id.clock) - 1];
+    return span !== undefined && id.clock <= span[1] ? span[2] : undefined;
+  }
+
   static #source(this: void, sources: readonly Source[], id: Id): Source | undefined {
-    let [low, high] = [0, sources.length];
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      const held = sources[middle];
-      if (held === undefined || held.first.clock + held.len > id.clock) high = middle;
-      else low = middle + 1;
-    }
-    const held = sources[low];
+    const held = sources[point(sources, (each) => each.first.clock + each.len <= id.clock)];
     return held !== undefined && held.first.clock <= id.clock ? held : undefined;
   }
 

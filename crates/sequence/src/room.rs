@@ -22,6 +22,19 @@ impl Author {
         account: 0,
         device: 0,
     };
+
+    #[must_use]
+    pub const fn packed(self) -> u64 {
+        ((self.account as u64) << 32) | self.device as u64
+    }
+
+    #[must_use]
+    pub fn unpacked(author: u64) -> Self {
+        Self {
+            account: u32::try_from(author >> 32).unwrap_or(u32::MAX),
+            device: u32::try_from(author & u64::from(u32::MAX)).unwrap_or(u32::MAX),
+        }
+    }
 }
 
 /// docs/spec/sync/peers.yaml, Ranked

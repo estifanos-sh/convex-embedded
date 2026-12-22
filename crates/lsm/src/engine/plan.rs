@@ -172,11 +172,7 @@ impl Engine {
         };
         let published = finished.and_then(|(written, segment, members)| {
             let mut state = self.state()?;
-            if spans {
-                Self::insert(&mut state, &members, segment, &self.cipher)?;
-            } else {
-                Self::splice(&mut state, &members, segment, &self.cipher)?;
-            }
+            Self::splice(&mut state, &members, segment, &self.cipher, spans)?;
             drop(members);
             state.merges.remove(0);
             if matches!(state.clear, Clear::Merged(merging, _) if merging == id) {
@@ -199,19 +195,25 @@ impl Engine {
     }
 
     /// docs/spec/storage/lsm.yaml, Planned; docs/spec/storage/durability.md, Order;
-    /// docs/spec/storage/maintenance.md, Ordered
+    /// docs/spec/storage/maintenance.md, Ordered; docs/spec/storage/segments.md, Clear
     pub(super) fn splice(
         state: &mut State,
         members: &[Arc<Segment>],
         segment: Segment,
         cipher: &Cipher,
+        spans: bool,
     ) -> Result<(), Error> {
         let mut ids = state.manifest.segments.clone();
         let at = ids
             .iter()
             .position(|id| *id == members[0].id)
-            .ok_or_else(|| Error::corrupt("merge", "its run left the manifest"))?;
-        let run = at..at + members.len();
+            .ok_or_else(|| {
+                Error::corrupt(
+                    if spans { "clear" } else { "merge" },
+                    "its run left the manifest",
+                )
+            })?;
+        let run = at..at + if spans { 0 } else { members.len() };
         ids.splice(run.clone(), std::iter::once(segment.id));
         let next = state.manifest.segmented(ids);
         state.slots.publish(&next, cipher)?;
@@ -220,28 +222,6 @@ impl Engine {
         state
             .retired
             .extend(segments.splice(run, std::iter::once(Arc::new(segment))));
-        state.segments = segments.into();
-        Ok(())
-    }
-
-    /// docs/spec/storage/segments.md, Clear
-    pub(super) fn insert(
-        state: &mut State,
-        members: &[Arc<Segment>],
-        segment: Segment,
-        cipher: &Cipher,
-    ) -> Result<(), Error> {
-        let mut ids = state.manifest.segments.clone();
-        let at = ids
-            .iter()
-            .position(|id| *id == members[0].id)
-            .ok_or_else(|| Error::corrupt("clear", "its run left the manifest"))?;
-        ids.insert(at, segment.id);
-        let next = state.manifest.segmented(ids);
-        state.slots.publish(&next, cipher)?;
-        state.manifest = next;
-        let mut segments = state.segments.to_vec();
-        segments.insert(at, Arc::new(segment));
         state.segments = segments.into();
         Ok(())
     }

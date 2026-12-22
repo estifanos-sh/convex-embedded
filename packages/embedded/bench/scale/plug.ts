@@ -87,11 +87,11 @@ export class Plug {
         this.#held.push([relayed, data]);
         return;
       }
-      if (!binary) this.saw(data.toString(), relayed.markers);
+      if (!binary) this.saw(Plug.text(data), relayed.markers);
       void opened.then(() => deployment.send(data, { binary }));
     });
     deployment.on("message", (data, binary) => {
-      if (!binary) this.moved(data.toString(), relayed.markers);
+      if (!binary) this.moved(Plug.text(data), relayed.markers);
       client.send(data, { binary });
     });
     const end = () => {
@@ -103,6 +103,11 @@ export class Plug {
     client.on("error", end);
     deployment.on("close", end);
     deployment.on("error", end);
+  }
+
+  static text(this: void, data: WebSocket.RawData): string {
+    if (Array.isArray(data)) return Buffer.concat(data).toString();
+    return Buffer.isBuffer(data) ? data.toString() : Buffer.from(new Uint8Array(data)).toString();
   }
 
   private saw(frame: string, markers: Map<number, boolean>): void {
@@ -138,7 +143,7 @@ export class Plug {
   unplug(): void {
     this.#held = [];
     this.journals = [];
-    for (const { client, deployment } of [...this.#relayed]) {
+    for (const { client, deployment } of this.#relayed) {
       client.terminate();
       deployment.terminate();
     }
@@ -148,7 +153,7 @@ export class Plug {
     const held = this.#held ?? [];
     this.#held = undefined;
     for (const [{ deployment, markers }, data] of held) {
-      this.saw(data.toString(), markers);
+      this.saw(Plug.text(data), markers);
       if (deployment.readyState === WebSocket.OPEN) deployment.send(data);
       else deployment.once("open", () => deployment.send(data));
     }

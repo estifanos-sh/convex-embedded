@@ -246,17 +246,6 @@ impl Moved {
     }
 }
 
-fn packed(author: Author) -> u64 {
-    (u64::from(author.account) << 32) | u64::from(author.device)
-}
-
-fn unpacked(author: u64) -> Author {
-    Author {
-        account: u32::try_from(author >> 32).unwrap_or(u32::MAX),
-        device: u32::try_from(author & u64::from(u32::MAX)).unwrap_or(u32::MAX),
-    }
-}
-
 /// docs/spec/sync/peers.yaml, Scope
 pub const NAMED: usize = 64;
 

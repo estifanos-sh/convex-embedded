@@ -1,3 +1,4 @@
+import { point } from "./point";
 import { Dir } from "./dir";
 
 const BUCKET = 64;
@@ -21,14 +22,7 @@ export class Sorted<K> {
   }
 
   #find(keys: readonly K[], key: K): number {
-    let low = 0;
-    let high = keys.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (this.compare(keys[middle], key) < 0) low = middle + 1;
-      else high = middle;
-    }
-    return low;
+    return point(keys, (held) => this.compare(held, key) < 0);
   }
 
   #holds(keys: readonly K[], slot: number, key: K): boolean {

@@ -3096,7 +3096,7 @@ export class Replay {
           if (kept.upTo !== capped || kept.rows !== 1 || rest.rows !== 0 || handed.rows !== 2)
             this.#fail(
               "read",
-              `a tail under the capability of a device handed no later page read ${kept.rows} rows to ${String(kept.upTo)} and ${rest.rows} past them, one under a fresh page's ${handed.rows}: not the 1 logged at its upTo ${capped} and nothing after`,
+              `a tail under the capability of a device handed no later page read ${kept.rows} rows to ${typeof kept.upTo === "bigint" ? kept.upTo.toString() : "no upTo"} and ${rest.rows} past them, one under a fresh page's ${handed.rows}: not the 1 logged at its upTo ${capped} and nothing after`,
             );
         });
         return undefined;

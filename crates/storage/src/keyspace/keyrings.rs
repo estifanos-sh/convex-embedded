@@ -686,23 +686,13 @@ impl Keys<'_> {
         visit: &mut Visit<'_>,
     ) -> Result<(), StorageError> {
         let prefix = self.keyrings(tag, principal);
-        let (lower, upper) = (prefix.as_bytes().to_vec(), prefix.end());
-        let skip = lower.len();
-        let mut failed = None;
-        self.visit(
-            Bound::Included(&lower),
-            Bound::Excluded(&upper),
+        self.range(
+            prefix,
+            None,
             lsm::Order::Asc,
             usize::MAX,
-            &mut |key, bytes| match visit(Fields::new(key, skip), bytes) {
-                Ok(()) => ControlFlow::Continue(()),
-                Err(error) => {
-                    failed = Some(error);
-                    ControlFlow::Break(())
-                }
-            },
-        )?;
-        failed.map_or(Ok(()), Err)
+            &mut |fields, bytes| visit(fields, bytes).map(|()| true),
+        )
     }
 
     /// docs/spec/sync/keys.yaml, Ordered

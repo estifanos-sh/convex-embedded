@@ -1,3 +1,4 @@
+import { point } from "./point";
 import { Dir } from "./dir";
 import { missing } from "./missing";
 
@@ -10,14 +11,7 @@ interface Bucket {
 }
 
 function above(sorted: readonly number[], value: number): number {
-  let low = 0;
-  let high = sorted.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if ((sorted[middle] ?? missing()) <= value) low = middle + 1;
-    else high = middle;
-  }
-  return low;
+  return point(sorted, (held) => held <= value);
 }
 
 export class Starts {

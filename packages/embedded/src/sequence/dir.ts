@@ -1,3 +1,4 @@
+import { point } from "./point";
 import { EmbeddedInvariantError } from "../lib/error";
 import { missing } from "./missing";
 
@@ -170,25 +171,12 @@ export class Dir<C> {
     let node = this.#root;
     let before = 0;
     while (node.kind === "branch") {
-      let low = 0;
-      let high = node.children.length;
-      while (low < high) {
-        const middle = (low + high) >> 1;
-        if (holds(Dir.#first(node.children[middle] ?? missing()))) low = middle + 1;
-        else high = middle;
-      }
+      const low = point(node.children, (child) => holds(Dir.#first(child)));
       if (low === 0) return before;
       for (let at = 0; at < low - 1; at++) before += node.counts[at] ?? missing();
       node = node.children[low - 1] ?? missing();
     }
-    let low = 0;
-    let high = node.items.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (holds(node.items[middle] ?? missing())) low = middle + 1;
-      else high = middle;
-    }
-    return before + low;
+    return before + point(node.items, holds);
   }
 
   static #first<C>(this: void, node: Node<C>): C {

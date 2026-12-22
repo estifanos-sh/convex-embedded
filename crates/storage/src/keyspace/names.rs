@@ -1,7 +1,5 @@
 //! docs/spec/storage/layout.md, Names
 
-use std::ops::{Bound, ControlFlow};
-
 use rustc_hash::FxHashMap;
 
 use super::Keys;
@@ -148,23 +146,11 @@ impl Keys<'_> {
     pub(crate) fn names_of(&self, kind: Kind) -> Result<Vec<String>, StorageError> {
         let base = reverse(kind);
         let mut names = Vec::new();
-        let mut failed = None;
-        self.visit(
-            Bound::Included(base.as_bytes()),
-            Bound::Excluded(&base.end()),
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |_, value| {
-                if let Ok(name) = String::from_utf8(value.to_vec()) {
-                    names.push(name);
-                    ControlFlow::Continue(())
-                } else {
-                    failed = Some(corrupt());
-                    ControlFlow::Break(())
-                }
-            },
-        )?;
-        failed.map_or(Ok(names), Err)
+        self.range(base, None, lsm::Order::Asc, usize::MAX, &mut |_, value| {
+            names.push(String::from_utf8(value.to_vec()).map_err(|_| corrupt())?);
+            Ok(true)
+        })?;
+        Ok(names)
     }
 
     pub(crate) fn named(&self, kind: Kind, ordinal: u64) -> Result<String, StorageError> {

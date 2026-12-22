@@ -97,7 +97,8 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            keys.origin_delete_held(keys.generation, &identity, kind as i64, record_key)
+            let key = keys.origin_key(keys.generation, &identity, kind as i64, record_key)?;
+            keys.delete_held(key.into_bytes())
         })
     }
 

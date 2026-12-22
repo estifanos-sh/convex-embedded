@@ -7,7 +7,7 @@ use super::types::Message;
 use super::wired::Told;
 use super::{
     Author, BTreeMap, BTreeSet, Far, Greeted, Key, Moved, Out, Owed, Packet, Records, Route,
-    Stream, Tip, packed,
+    Stream, Tip,
 };
 
 impl Stream {
@@ -355,7 +355,7 @@ impl Stream {
     pub fn routes(&self) -> Vec<(Author, Route)> {
         self.members
             .authors()
-            .filter_map(|author| Some((*author, self.routes.route(packed(*author))?)))
+            .filter_map(|author| Some((*author, self.routes.route(author.packed())?)))
             .collect()
     }
 

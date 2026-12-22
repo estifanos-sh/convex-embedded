@@ -353,7 +353,7 @@ impl Stream {
                     self.out.push(Out::Send {
                         link: moved.link,
                         message: Box::new(Message::Take {
-                            author: super::unpacked(moved.author),
+                            author: super::Author::unpacked(moved.author),
                             from: moved.from,
                         }),
                     });

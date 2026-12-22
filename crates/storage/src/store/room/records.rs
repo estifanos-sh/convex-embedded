@@ -162,17 +162,6 @@ fn proof_decode(bytes: &[u8], room: &str) -> Result<Proof, Refusal> {
     Ok(Proof { first, second })
 }
 
-fn packed(author: Author) -> u64 {
-    (u64::from(author.account) << 32) | u64::from(author.device)
-}
-
-fn unpacked(author: u64) -> Author {
-    Author {
-        account: u32::try_from(author >> 32).unwrap_or(u32::MAX),
-        device: u32::try_from(author & u64::from(u32::MAX)).unwrap_or(u32::MAX),
-    }
-}
-
 impl Order<'_, '_> {
     /// docs/spec/sync/peers.yaml, Projected
     #[must_use]
@@ -238,7 +227,7 @@ impl Order<'_, '_> {
                 out.finish()
             });
         Kept {
-            author: packed(key.0),
+            author: key.0.packed(),
             turn: key.1,
             frame,
             verdict,
@@ -257,7 +246,7 @@ impl Order<'_, '_> {
         });
         Fact {
             kind: PROVED,
-            key: packed(author).to_be_bytes().to_vec(),
+            key: author.packed().to_be_bytes().to_vec(),
             entry,
         }
     }
@@ -291,7 +280,7 @@ impl Order<'_, '_> {
             }
         }
         for kept in &stored.frames {
-            let key = (unpacked(kept.author), kept.turn);
+            let key = (Author::unpacked(kept.author), kept.turn);
             if let Some(frame) = &kept.frame {
                 let (header, signature, writes) = body_decode(frame, &name).map_err(unread)?;
                 match writes {

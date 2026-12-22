@@ -383,11 +383,9 @@ class Device {
 }
 
 const rows = (answer: unknown): number =>
-  Array.isArray(answer)
-    ? answer.length
-    : Array.isArray(record(answer)?.page)
-      ? (record(answer)?.page as unknown[]).length
-      : 1;
+  Array.isArray(answer) ? answer.length : rowsOf(record(answer)?.page);
+
+const rowsOf = (page: unknown): number => (Array.isArray(page) ? page.length : 1);
 
 const [application, url, passkey, origin, name] = process.argv.slice(2);
 if (

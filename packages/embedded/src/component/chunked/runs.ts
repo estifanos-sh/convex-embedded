@@ -1,4 +1,5 @@
 /** {@link Intervals} */
+import { point } from "../../sequence/point";
 import { lis } from "../../sequence/diff";
 import type { Intervals } from "../../../../../docs/spec/fields/log.yaml";
 
@@ -112,13 +113,6 @@ export class Runs {
   }
 
   static #after(runs: readonly Hunk[], side: "old" | "now", at: number): number {
-    let low = 0;
-    let high = runs.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if ((runs[middle]?.[side][1] ?? 0) <= at) low = middle + 1;
-      else high = middle;
-    }
-    return low;
+    return point(runs, (run) => run[side][1] <= at);
   }
 }

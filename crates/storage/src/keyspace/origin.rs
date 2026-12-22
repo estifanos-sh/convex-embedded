@@ -1,7 +1,5 @@
 //! docs/spec/storage/layout.md, `OriginLog`
 
-use std::ops::{Bound, ControlFlow};
-
 use super::Keys;
 use super::key::{Fields, Key};
 use super::names::Kind;
@@ -109,7 +107,7 @@ impl Keys<'_> {
             .ordinal(self.ordinal(Kind::Identity, identity)?))
     }
 
-    fn origin_key(
+    pub(crate) fn origin_key(
         &self,
         generation: i64,
         identity: &str,
@@ -160,19 +158,6 @@ impl Keys<'_> {
             .into_bytes();
         self.delete(key);
         Ok(())
-    }
-
-    pub(crate) fn origin_delete_held(
-        &mut self,
-        generation: i64,
-        identity: &str,
-        kind: i64,
-        record_key: &[u8],
-    ) -> Result<(), StorageError> {
-        let key = self
-            .origin_key(generation, identity, kind, record_key)?
-            .into_bytes();
-        self.delete_held(key)
     }
 
     pub(crate) fn origin_entries(
@@ -466,22 +451,23 @@ impl Keys<'_> {
 
     fn origin_identities(&mut self, generation: i64) -> Result<Vec<String>, StorageError> {
         let scope = self.origin_generation(generation);
-        let end = scope.end();
         let mut from = scope.as_bytes().to_vec();
         let mut identities = Vec::new();
         loop {
             let mut found = None;
-            self.visit(
-                Bound::Included(&from),
-                Bound::Excluded(&end),
+            self.range_from(
+                &scope,
+                &from,
+                None,
                 lsm::Order::Asc,
                 1,
-                &mut |key, _| {
-                    found = Some(Fields::new(key, scope.as_bytes().len()).ordinal());
-                    ControlFlow::Break(())
+                lsm::Admit::Cache,
+                &mut |mut fields, _| {
+                    found = Some(fields.ordinal()?);
+                    Ok(false)
                 },
             )?;
-            let Some(ordinal) = found.transpose()? else {
+            let Some(ordinal) = found else {
                 return Ok(identities);
             };
             from = scope.clone().ordinal(ordinal).end();
@@ -491,25 +477,22 @@ impl Keys<'_> {
 
     pub(crate) fn origin_identity_clear(&mut self, identity: &str) -> Result<(), StorageError> {
         let table = self.table(Table::Origin);
-        let end = table.end();
         let mut from = table.as_bytes().to_vec();
         loop {
             let mut generation = None;
-            self.visit(
-                Bound::Included(&from),
-                Bound::Excluded(&end),
+            self.range_from(
+                &table,
+                &from,
+                None,
                 lsm::Order::Asc,
                 1,
-                &mut |key, _| {
-                    generation = Some(
-                        Fields::new(key, table.as_bytes().len())
-                            .ordinal()
-                            .map(u64::cast_signed),
-                    );
-                    ControlFlow::Break(())
+                lsm::Admit::Cache,
+                &mut |mut fields, _| {
+                    generation = Some(fields.ordinal()?.cast_signed());
+                    Ok(false)
                 },
             )?;
-            let Some(generation) = generation.transpose()? else {
+            let Some(generation) = generation else {
                 return Ok(());
             };
             let scope = self.origin_generation(generation);

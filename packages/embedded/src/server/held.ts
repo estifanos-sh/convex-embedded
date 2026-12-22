@@ -1,4 +1,4 @@
-import type { Kind } from "../sequence/schema";
+import { type Kind, keyedItem } from "../sequence/schema";
 import type { Holds } from "../../../../docs/spec/fields/merge.yaml";
 
 /** {@link Holds} */
@@ -15,31 +15,11 @@ export class HeldKind {
     switch (kind.kind) {
       case "list":
       case "tree":
-        return (
-          kind.item.kind === "value" ||
-          (kind.item.kind === "map" &&
-            kind.item.fields.every(
-              ([, inner]) =>
-                HeldKind.#entries(inner) || inner.kind === "text" || inner.kind === "rich",
-            ))
-        );
+        return keyedItem(kind.item);
       case "map":
         return kind.fields.every(([, inner]) => HeldKind.#keyed(inner));
       default:
         return true;
-    }
-  }
-
-  static #entries(this: void, kind: Kind): boolean {
-    switch (kind.kind) {
-      case "count":
-      case "set":
-      case "cell":
-        return true;
-      case "map":
-        return kind.fields.every(([, inner]) => HeldKind.#entries(inner));
-      default:
-        return false;
     }
   }
 }

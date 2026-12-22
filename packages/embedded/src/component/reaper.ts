@@ -69,22 +69,27 @@ export class Reaper {
         .collect();
       for (const staging of lives) {
         if (left === 0) break;
-        left = await this.#stale(staging, left);
+        left = await this.#entries(staging, left, ["lt", staging.run]);
       }
     }
     if (left === 0) await this.start(keyring);
   }
 
   /** {@link Retained} */
-  async #stale(staging: Doc<"stagings">, budget: number): Promise<number> {
-    const { keyring, key, run } = staging;
+  async #entries(
+    { keyring, key }: Doc<"stagings">,
+    budget: number,
+    run: readonly ["lt" | "gt", number] | undefined,
+  ): Promise<number> {
     return await this.#delete(
       "entries",
       await this.ctx.db
         .query("entries")
-        .withIndex("by_keyring_and_staged_and_run", (q) =>
-          q.eq("keyring", keyring).eq("staged", key).lt("run", run),
-        )
+        .withIndex("by_keyring_and_staged_and_run", (q) => {
+          const staged = q.eq("keyring", keyring).eq("staged", key);
+          if (run === undefined) return staged;
+          return run[0] === "lt" ? staged.lt("run", run[1]) : staged.gt("run", run[1]);
+        })
         .take(budget),
       budget,
     );
@@ -121,29 +126,8 @@ export class Reaper {
         )?.run
       : undefined;
     if (left > 0)
-      left = await this.#delete(
-        "entries",
-        await db
-          .query("entries")
-          .withIndex("by_keyring_and_staged_and_run", (q) =>
-            taken === undefined
-              ? q.eq("keyring", keyring).eq("staged", key)
-              : q.eq("keyring", keyring).eq("staged", key).lt("run", taken),
-          )
-          .take(left),
-        left,
-      );
-    if (left > 0 && taken !== undefined)
-      left = await this.#delete(
-        "entries",
-        await db
-          .query("entries")
-          .withIndex("by_keyring_and_staged_and_run", (q) =>
-            q.eq("keyring", keyring).eq("staged", key).gt("run", taken),
-          )
-          .take(left),
-        left,
-      );
+      left = await this.#entries(staging, left, taken === undefined ? undefined : ["lt", taken]);
+    if (left > 0 && taken !== undefined) left = await this.#entries(staging, left, ["gt", taken]);
     if (left === 0) return 0;
     await db.delete("stagings", staging._id);
     return left - 1;

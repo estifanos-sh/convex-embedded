@@ -1,3 +1,4 @@
+import { point } from "../../sequence/point";
 import { Rows } from "../../lib/rows";
 import { Cells } from "../../lib/cells";
 import { type Infer, v } from "convex/values";
@@ -224,14 +225,7 @@ export class Tail {
   }
 
   static #after(this: void, counters: readonly number[], counter: number): number {
-    let low = 0;
-    let high = counters.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      if ((counters[middle] ?? 0) <= counter) low = middle + 1;
-      else high = middle;
-    }
-    return low;
+    return point(counters, (held) => held <= counter);
   }
 
   #since(added: Iterable<Logged>): Tailed {

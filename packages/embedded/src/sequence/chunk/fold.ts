@@ -6,7 +6,7 @@ import {
   EmbeddedInvalidArgumentError,
   EmbeddedInvariantError,
 } from "../../lib/error";
-import { type Kind, emptyValue, fieldKind } from "../schema";
+import { type Kind, emptyValue, fieldKind, keyedItem } from "../schema";
 import { Values, compareBytes, equalValues, valueField, valueObject } from "../values";
 import { Chunk } from "./codec";
 import { type Hung, type Item, ItemId, type Kept, type Then } from "./items";
@@ -1554,30 +1554,10 @@ export class Fold {
   /** {@link Plain} */
   static #identity(item: Kind): Identity {
     if (item.kind === "value") return "value";
-    if (
-      item.kind === "map" &&
-      item.fields.every(
-        ([, inner]) => Fold.#entered(inner) || inner.kind === "text" || inner.kind === "rich",
-      )
-    )
-      return "id";
+    if (keyedItem(item)) return "id";
     throw new EmbeddedInvariantError(
       "sequence: a list or tree nested in a list item or tree node: the chunk core keys none",
     );
-  }
-
-  /** {@link Holds} */
-  static #entered(kind: Kind): boolean {
-    switch (kind.kind) {
-      case "count":
-      case "set":
-      case "cell":
-        return true;
-      case "map":
-        return kind.fields.every(([, inner]) => Fold.#entered(inner));
-      default:
-        return false;
-    }
   }
 
   static shown(this: void, item: Item, parent: ItemId | undefined, declared: Kind): Value {

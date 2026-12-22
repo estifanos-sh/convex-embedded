@@ -55,45 +55,34 @@ type ComponentBuilder<
 // docs/engineering/shape.yaml, Builders
 class Component {
   readonly query: ComponentBuilder<QueryCtx, "query", "public"> = (definition) =>
-    queryGeneric({
-      get args() {
-        return definition.args;
-      },
-      get returns(): Validated {
-        return definition.returns;
-      },
-      handler: async (ctx, ...args) => await Component.run(ctx, definition.handler, args),
-    });
+    queryGeneric(Component.wrapped(definition));
   readonly internalQuery: ComponentBuilder<QueryCtx, "query", "internal"> = (definition) =>
-    internalQueryGeneric({
-      get args() {
-        return definition.args;
-      },
-      get returns(): Validated {
-        return definition.returns;
-      },
-      handler: async (ctx, ...args) => await Component.run(ctx, definition.handler, args),
-    });
+    internalQueryGeneric(Component.wrapped(definition));
   readonly mutation: ComponentBuilder<MutationCtx, "mutation", "public"> = (definition) =>
-    mutationGeneric({
-      get args() {
-        return definition.args;
-      },
-      get returns(): Validated {
-        return definition.returns;
-      },
-      handler: async (ctx, ...args) => await Component.run(ctx, definition.handler, args),
-    });
+    mutationGeneric(Component.wrapped(definition));
   readonly internalMutation: ComponentBuilder<MutationCtx, "mutation", "internal"> = (definition) =>
-    internalMutationGeneric({
+    internalMutationGeneric(Component.wrapped(definition));
+
+  private static wrapped<
+    Ctx extends { meta: QueryMeta },
+    Rest extends unknown[],
+    Value,
+  >(definition: {
+    args?: Validated;
+    returns?: Validated;
+    handler: (ctx: Ctx, ...args: Rest) => Value;
+  }) {
+    return {
       get args() {
         return definition.args;
       },
       get returns(): Validated {
         return definition.returns;
       },
-      handler: async (ctx, ...args) => await Component.run(ctx, definition.handler, args),
-    });
+      handler: async (ctx: Ctx, ...args: Rest) =>
+        await Component.run(ctx, definition.handler, args),
+    };
+  }
 
   private static async run<Ctx extends { meta: QueryMeta }, Rest extends unknown[], Value>(
     ctx: Ctx,

@@ -1,3 +1,4 @@
+import { point } from "../../sequence/point";
 import { convexToJson, jsonToConvex, type JSONValue, type Value } from "convex/values";
 
 import { compare } from "../../lib/compare";
@@ -188,13 +189,11 @@ export class Fragment {
     const owned = this.#owned.get(hex);
     if (owned === undefined) this.#owned.set(hex, [run]);
     else {
-      let [low, high] = [0, owned.length];
-      while (low < high) {
-        const middle = (low + high) >>> 1;
-        if ((owned[middle]?.first.clock ?? 0) > run.first.clock) high = middle;
-        else low = middle + 1;
-      }
-      owned.splice(low, 0, run);
+      owned.splice(
+        point(owned, (held) => held.first.clock <= run.first.clock),
+        0,
+        run,
+      );
     }
   }
 
@@ -258,15 +257,7 @@ export class Fragment {
   #find(id: Id): readonly [Run, number] | undefined {
     const owned = this.#owned.get(id.writer.hex);
     if (owned === undefined) return undefined;
-    let [low, high] = [0, owned.length];
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      const run = owned[middle];
-      if (run === undefined) break;
-      if (run.first.clock + run.len <= id.clock) low = middle + 1;
-      else high = middle;
-    }
-    const run = owned[low];
+    const run = owned[point(owned, (held) => held.first.clock + held.len <= id.clock)];
     return run !== undefined && run.first.clock <= id.clock
       ? [run, id.clock - run.first.clock]
       : undefined;

@@ -7,7 +7,7 @@ use super::types::{Message, Motion, Named, Principal};
 use super::wired::{body, digest, header_bytes};
 use super::{
     BTreeMap, BTreeSet, Digest, Effect, Frame, Greeted, Head, Header, Image, Moved, Out, Presence,
-    Push, Sign, Stream, Taken, Value, Write, packed,
+    Push, Sign, Stream, Taken, Value, Write,
 };
 
 /// docs/spec/sync/peers.yaml, Projected
@@ -321,7 +321,7 @@ impl Draft<'_> {
         if !order.room.relays(header) {
             return taken;
         }
-        let author = packed(header.author);
+        let author = header.author.packed();
         self.out.edit(Change::Placed(author, header.turn, link));
         let others: Vec<u32> = self
             .links
