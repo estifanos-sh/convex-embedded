@@ -85,6 +85,9 @@ import type { Failure } from "./system";
 
 const EPOCH = 1_700_000_000_000;
 const REPLICA = "d1".repeat(16);
+/** {@link Replay.spent}'s row in `reds.json`, naming each spend whose transaction a first call's
+ * module loads lose, leaving its context too little room. */
+const SPENT_LOST = "ended spend lost";
 /** Arguments a query declaring none never named. */
 const ECHOED = { extra: "x", n: 1 };
 /** The writer the replica's held rows go under. */
@@ -1800,9 +1803,17 @@ export class Replay {
       await this.#registry.mutation(App.PUSH, {
         request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
       });
+      const listed: unknown = Reflect.get(Object(Replay.#listed(SPENT_LOST)), "keys");
+      const keys = new Set(
+        (Array.isArray(listed) ? listed : []).flatMap((key: unknown) =>
+          typeof key === "string" ? [key] : [],
+        ),
+      );
+      const widest = 2 * LIMITS.callIndexRanges + 32;
+      let lost = false;
       for (const body of [undefined, "spent"]) {
         const outcomes = new Set<string>();
-        for (let room = 2 * LIMITS.callIndexRanges + 32; room >= 0; room -= 1) {
+        for (let room = widest; room >= 0; room -= 1) {
           const key = `spent-${body ?? "drop"}-${room}`;
           await this.#registry.mutation("notes:insert", { key });
           const answered = await this.#registry
@@ -1822,22 +1833,30 @@ export class Replay {
             );
           const row = this.#store.docs(this.#store.scoped("notes")).find((doc) => doc.key === key);
           const untouched = row !== undefined && row.body !== body;
-          if (answered.startsWith("lost") || this.#store.lost !== undefined)
-            this.#fail(
-              "refused",
-              `spend ${key} lost its transaction (${this.#store.lost ?? answered.slice(0, 200)})`,
-            );
+          if (answered.startsWith("lost") || this.#store.lost !== undefined) {
+            if (this.#store.lost !== Versions.LOST || !untouched || !keys.has(key))
+              this.#fail(
+                "refused",
+                `spend ${key} lost its transaction (${this.#store.lost ?? answered.slice(0, 200)})`,
+              );
+            lost = true;
+          }
           if (answered === "refused" && !untouched)
             this.#fail("refused", `spend ${key} refused, its row written`);
           if (answered === "applied" && untouched)
             this.#fail("refused", `spend ${key} applied, its row unwritten`);
-          if (room === 2 * LIMITS.callIndexRanges + 32 && answered !== "applied")
+          if (room === widest && answered !== "applied")
             this.#fail("refused", `spend ${key} answered ${answered} at the widest room`);
           outcomes.add(answered);
         }
         if (!outcomes.has("refused"))
           this.#fail("refused", `spend ${body ?? "drop"} refused at no room`);
       }
+      if (keys.size > 0 && !lost)
+        this.#red(
+          "refused",
+          `spend lost no transaction at any room: delete its row ${SPENT_LOST} in bench/oracle/reds.json`,
+        );
     });
   }
 
@@ -2287,10 +2306,7 @@ export class Replay {
   /** docs/spec/sync/pages.yaml, Nested: `check`'s call answered as plain Convex's does, or refused
    * typed at a bound `reds.json` lists for it (side `replay`). */
   #bounded(check: string, answered: unknown, said: string): void {
-    const rows: readonly object[] = reds;
-    const listed = rows.some(
-      (row) => Reflect.get(row, "side") === "replay" && Reflect.get(row, "check") === check,
-    );
+    const listed = Replay.#listed(check) !== undefined;
     if (answered === "answered") {
       if (listed)
         this.#red(
@@ -2304,6 +2320,14 @@ export class Replay {
         "refused",
         `${said} answered ${JSON.stringify(answered)}, where plain Convex answers`,
       );
+  }
+
+  /** The row `reds.json` lists for `check` (side `replay`). */
+  static #listed(this: void, check: string): object | undefined {
+    const rows: readonly object[] = reds;
+    return rows.find(
+      (row) => Reflect.get(row, "side") === "replay" && Reflect.get(row, "check") === check,
+    );
   }
 
   /** The read cells a push of `kind` claiming `cell` of tally `id` answers the component, or
@@ -2518,6 +2542,24 @@ export class Replay {
           "refused",
           `budgeted's nested mutation reading nothing under one index range answered ${JSON.stringify(budgeted, int64s)}, where plain Convex answers it`,
         );
+      for (const [cap, expected] of [
+        [0, Limit.text("databaseQueries")],
+        [1, "answered"],
+      ] as const) {
+        const validating = this.#key();
+        const validated = await this.#registry
+          .mutation(`${App.PLAIN}:validated`, { key: validating, cap })
+          .then(Registry.value, (error: unknown) => `lost: ${String(error)}`);
+        if (
+          validated !== expected ||
+          this.#store.lost !== undefined ||
+          !this.#store.docs(this.#store.scoped("notes")).some((doc) => doc.key === validating)
+        )
+          this.#red(
+            "refused",
+            `validated's call of a module its caller's cap of ${cap} leaves ${cap} index range(s) to load answered ${JSON.stringify(validated, int64s).slice(0, 300)}, where plain Convex's ${cap === 0 ? "fails, is caught" : "answers"} and its caller commits`,
+          );
+      }
       const overran = await opened("overran");
       if (
         valueText(valueField(overran, "code") ?? null) !== "EMBEDDED_INADMISSIBLE" ||

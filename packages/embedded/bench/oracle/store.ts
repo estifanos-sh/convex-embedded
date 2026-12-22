@@ -816,6 +816,40 @@ class Txn {
     throw new Error(Limit.text("databaseQueries"));
   }
 
+  /** The modules the transaction's nested calls and their callers have loaded ({@link validate}). */
+  readonly #loaded = new Set<string>();
+
+  /** The index ranges every transaction's first nested call reads loading a module, whichever
+   * module it loads ({@link validate}). */
+  static readonly SHARED = 2;
+
+  /**
+   * A nested call from `caller` of `called` validated in its caller's transaction before any
+   * limits it is handed apply, as the pinned backend (`tools/backend.ts`) charges it: the
+   * transaction's first nested call reads {@link SHARED} index ranges, a call of a module the
+   * transaction has not loaded one more, and a later call of a loaded module's function, the same
+   * or a sibling, none (docs/spec/runtime/meta.yaml, Nested). Past {@link room} the call fails with
+   * Convex's text, which its caller catches, the transaction kept: Convex validates before the
+   * nested call takes the transaction, and upgrades only the nested run's own errors to system
+   * ones (convex-backend `isolate/src/environment/udf/async_syscall.rs`, `run_udf`). A loaded
+   * module's own imports read one more each, which no registered name shows.
+   */
+  validate(caller: string, called: string): void {
+    const shared = this.#loaded.size === 0 ? Txn.SHARED : 0;
+    this.#loaded.add(Txn.#module(caller));
+    const module = Txn.#module(called);
+    const reads = shared + (this.#loaded.has(module) ? 0 : 1);
+    this.#loaded.add(module);
+    if (reads === 0) return;
+    this.used.databaseQueries += reads;
+    if (this.used.databaseQueries > this.room("databaseQueries"))
+      throw new Error(Limit.text("databaseQueries"));
+  }
+
+  static #module(this: void, name: string): string {
+    return name.slice(0, name.lastIndexOf(":"));
+  }
+
   table(name: string): Rows<Doc> {
     return this.#derived.get(name) ?? this.base.get(name) ?? new Rows<Doc>();
   }
@@ -1078,6 +1112,8 @@ export interface Ctx {
   readonly mark: () => () => void;
   /** {@link Txn.load} */
   readonly load: (context: number) => void;
+  /** {@link Txn.validate} */
+  readonly validate: (caller: string, called: string) => void;
   /** {@link Txn.bound} */
   readonly bound: <T>(handed: Handed, body: () => Promise<T>) => Promise<T>;
   /** {@link Txn.journaled} */
@@ -1329,6 +1365,7 @@ export class Versions implements HostedIds {
       runQuery: async (_: unknown, args: { writers: string[] }) => args.writers.map(() => 0),
       mark: () => txn.mark(),
       load: (context) => txn.load(context),
+      validate: (caller, called) => txn.validate(caller, called),
       bound: async (handed, body) => await txn.bound(handed, body),
       journaled: async (body) => await txn.journaled(body),
       used: txn.used,

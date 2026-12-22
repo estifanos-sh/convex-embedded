@@ -525,6 +525,10 @@ const unspelt = makeFunctionReference<"query", { thrown: Thrown }, null>("notes:
 const plainUntallied = makeFunctionReference<"mutation", { thrown: Thrown }, null>(
   "plain:untallied",
 );
+const unvalidated = makeFunctionReference<"query", Record<string, never>, number>(
+  "unloaded:unvalidated",
+);
+const plainGated = makeFunctionReference<"mutation", Record<string, never>, string>("plain:gated");
 const thrownValidator = v.union(
   v.literal("error"),
   v.literal("convex"),
@@ -734,8 +738,9 @@ export const column = (field: string): Column => {
 };
 
 /** Plain Convex's `echoed` and `echo`, declaring no arguments as `notes:echoed` and `notes:echo`
- * do, its `omitted`, `carried` and `paged` as the `notes` ones of those names, and `retally`,
- * what a caller catches of its nested `untallied`'s throw. */
+ * do, its `omitted`, `carried` and `paged` as the `notes` ones of those names, `retally`, what a
+ * caller catches of its nested `untallied`'s throw, and `validated`, a call of a module its
+ * caller's cap leaves no index range to load, or one. */
 const plain = {
   echoed: queryGeneric({
     handler: async (_ctx, args: Record<string, unknown>) => await Promise.resolve(args),
@@ -786,6 +791,34 @@ const plain = {
         ),
       ),
   }),
+  /** docs/spec/runtime/meta.yaml, Nested: what it catches of its call of `unloaded:unvalidated`. */
+  gated: mutationGeneric({
+    args: {},
+    handler: async (ctx) =>
+      await ctx.runQuery(unvalidated, {}).then(
+        () => "answered",
+        (error: unknown) => (error instanceof Error ? error.message : "untyped"),
+      ),
+  }),
+  /** docs/spec/runtime/meta.yaml, Nested: `gated` handed `cap` index ranges, which its call of
+   * `unloaded` loads that module within or past, then a note inserted. */
+  validated: mutationGeneric({
+    args: { key: v.string(), cap: v.number() },
+    handler: async (ctx, { key, cap }) => {
+      const caught = await ctx.runMutation(
+        plainGated,
+        {},
+        { transactionLimits: { databaseQueries: cap } },
+      );
+      await ctx.db.insert("notes", { key, ...FIRST });
+      return caught;
+    },
+  }),
+};
+
+/** docs/spec/runtime/meta.yaml, Nested: a module only `plain:gated` calls, so that call loads it. */
+const unloaded = {
+  unvalidated: queryGeneric({ args: {}, handler: async () => await Promise.resolve(0) }),
 };
 
 /** The application's module of replicated functions. */
@@ -2174,6 +2207,7 @@ export class App {
       registry.add(`${MODULE}:${name}`, registration);
     for (const [name, registration] of Object.entries(plain))
       registry.add(`${App.PLAIN}:${name}`, registration);
+    registry.add("unloaded:unvalidated", unloaded.unvalidated);
     const moduleTransports = new Transports(notes, MODULE);
     const transports = moduleTransports.register(NAMES);
     for (const [name, registration] of Object.entries(transports))

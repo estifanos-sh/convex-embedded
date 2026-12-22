@@ -5,7 +5,8 @@
  * transports, its run and settle modules). A function's `ctx` answers `runQuery` and
  * `runMutation` in the caller's transaction, a nested mutation behind a savepoint its throw drops
  * (Convex's subtransaction), a query or mutation capped where its `transactionLimits` hand it
- * fewer index ranges, documents or bytes read than the transaction has left, and one asked `useStaleSnapshot` on the
+ * fewer index ranges, documents or bytes read than the transaction has left, the first call of
+ * each function in a transaction validated before them, and one asked `useStaleSnapshot` on the
  * caller's own snapshot, which a stale read is no later than (docs/spec/runtime/meta.yaml, Stale);
  * values cross every call as Convex's JSON carries them. `scheduler.runAfter` and `runAt` insert a
  * `_scheduled_functions` row in the caller's transaction, which {@link Registry.drain} runs, each
@@ -62,6 +63,8 @@ const RETIRING = "steps:retire";
 /** Where an application's transports are, and its embedded component's modules, as the build
  * names each module's context (`src/bundler/contexts.ts`). */
 const TRANSPORT = "_embedded/transport/";
+/** Where Embedded's generated modules are, each keeping its context as the component's do. */
+const GENERATED = "_embedded/";
 const COUNTED = "_component/embedded/";
 
 /** A function reference's name: `module:export` as Convex's `getFunctionName` spells it, and a
@@ -162,6 +165,8 @@ export class Registry {
   readonly #components = new Set<string>();
   /** The other components installed beside the embedded one, by mount. */
   readonly #mounts = new Set<string>();
+  /** The registered modules that export `experimental_reuseContext` ({@link #start}). */
+  readonly #reused = new Set<string>();
 
   /** The deployment's clock in milliseconds from its start, which only {@link elapse} moves: a
    * job scheduled past it waits (Principle 3: a wake at the next deadline). */
@@ -210,6 +215,7 @@ export class Registry {
       steps,
     })) {
       this.#components.add(module);
+      this.#reuse(module, exports);
       for (const [name, registration] of Object.entries(exports))
         this.add(`${module}:${name}`, registration);
     }
@@ -241,9 +247,15 @@ export class Registry {
    * ({@link Ctx.mounted}). */
   mount(mount: string, modules: Readonly<Record<string, object>>): void {
     this.#mounts.add(mount);
-    for (const [module, exports] of Object.entries(modules))
+    for (const [module, exports] of Object.entries(modules)) {
+      this.#reuse(`${mount}/${module}`, exports);
       for (const [name, registration] of Object.entries(exports))
         this.add(`${mount}/${module}:${name}`, registration);
+    }
+  }
+
+  #reuse(module: string, exports: object): void {
+    if (Reflect.get(exports, "experimental_reuseContext") === true) this.#reused.add(module);
   }
 
   /** `handler` under `name`, as a function another component mounts registers it. */
@@ -367,6 +379,7 @@ export class Registry {
         // docs/spec/runtime/meta.yaml, Stale
         if (stale && !writable)
           throw new Error("`useStaleSnapshot` is only supported in mutations, not queries.");
+        ctx.validate(name, called);
         this.#crossing(name, called);
         const nested = async (): Promise<unknown> => {
           this.#start(ctx, called);
@@ -423,6 +436,7 @@ export class Registry {
         handed.given = given;
         this.handed.set(called, handed);
         const limits = options?.transactionLimits;
+        ctx.validate(name, called);
         const restore = ctx.mark();
         this.#crossing(name, called);
         const nested = async (): Promise<unknown> => {
@@ -508,13 +522,16 @@ export class Registry {
 
   /** A nested call of `name` starting in `ctx`'s transaction: its module's context, at every call,
    * inside the limits it was handed, which Convex sets before the call's context runs
-   * (convex-backend `run_udf`, `set_transaction_limits`, then `execute_nested_udf`). */
+   * (convex-backend `run_udf`, `set_transaction_limits`, then `execute_nested_udf`), where its
+   * module keeps one; a module that keeps none applies no reads at a call, as the pinned backend
+   * answers a repeat or sibling call of one. */
   #start(ctx: Ctx, name: string): void {
     if (name === this.losing) {
       this.store.lost = Versions.LOST;
       throw new Error(Limit.text("databaseQueries"));
     }
     const module = name.slice(0, name.lastIndexOf(":"));
+    if (!this.#reused.has(module) && !module.startsWith(GENERATED)) return;
     const counted = this.#components.has(module)
       ? `${COUNTED}${module}`
       : module.startsWith(TRANSPORT)
