@@ -25,6 +25,9 @@
 //! the component a push and a settle, a component function's own nested calls reported beside it
 //! (mutations/replay.yaml, Admitted; owner ruling 11-09); and every keystroke landed.
 //!
+//! T1, in a fresh world: a tag Bob adds while both are away shows on Alice's page view and leaves it
+//! as she alone returns, her answer unchanged. `spaced switched` runs it alone.
+//!
 //! F1, in a fresh world at text lengths 200 and 2,000: Alice types into her block online, one
 //! keystroke landed before the next, while Bob, who typed into it once, follows it; the bytes the
 //! deployment hands Bob a keystroke by the request's kind, gated on the held field's landings
@@ -171,6 +174,8 @@ const ARCHIVED: &str = "R2: one refused write over n room rows, a removal of n b
 /// The blocks R2's removal names, at `n` and `10n`.
 const REMOVED: (usize, usize) = (10, 100);
 const PLACED: &str = "P1: a member's write to a co-member's block waits for the block's held field, never pushed keyed on a seed while no answer reached it, and lands merged once one does (storage/ids.md, Settled; fields/log.yaml, Unlanded)";
+
+const SWITCHED: &str = "T1: a page row whose only foreign write is a co-member's collaborative field made offline shows the deployment's copy once this end's unchanged answer lands, the co-member still away, and that write again once it lands (sync/peers.yaml, Released; sync/pages.yaml, Rewritten)";
 
 /// One depth's pushes and settles, summed.
 #[derive(Default)]
@@ -1046,6 +1051,97 @@ fn placed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     ran
 }
 
+/// The tags device `at`'s page view shows, by its last publication.
+fn tags(world: &World, at: usize) -> Option<Vec<String>> {
+    let published = world.peers.get(at)?.driven.published.as_ref()?;
+    let own = published
+        .iter()
+        .find(|publication| publication.subscribers.contains(&PAGE))?
+        .watch;
+    let last = published
+        .iter()
+        .rev()
+        .find(|publication| publication.watch == own)?;
+    let Some(CoreAnswer::Returned { value }) = &last.answer else {
+        return None;
+    };
+    let view = Value::decode(value).ok()?;
+    let tags = view.get("meta")?.get("tags")?.as_array()?;
+    Some(
+        tags.iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// T1, in a fresh world: Alice tags the page both members view, then both lose the deployment while
+/// their link stays up, and Bob adds a tag (`pages:tag`), a write of the page's `meta` row in its
+/// one collaborative field and in no plain one, which Alice's view shows from his frame. Alice
+/// alone returns: the deployment's answer is the one she held before, and her view shows its tags
+/// without Bob's. Bob then returns, and both views show his tag. Whether it held.
+fn switched(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let dir = dir.join("switched");
+    let (mut world, space, _) = space(pack, program, &dir, 0)?;
+    let ran = (|| -> Result<bool, String> {
+        let page = within(&mut world.socket, "pages", "space", &space)?;
+        for at in 0..2 {
+            let peer = world.peers.get_mut(at).ok_or("no such device")?;
+            peer.driven.published = Some(Vec::new());
+            peer.driven
+                .drive(vec![CoreInput::Unwatch { watch: PAGE }])?;
+            watch(&mut world, at, &space, &page)?;
+        }
+        let tag = |tag: &str| {
+            object(&[
+                ("id", page.clone()),
+                ("tag", Value::String(tag.to_owned())),
+                ("present", Value::Boolean(true)),
+            ])
+        };
+        world.call(0, CallKind::Mutation, "pages:tag", &tag("landed"))?;
+        world.settle()?;
+        let views = |world: &World| [tags(world, 0), tags(world, 1)];
+        let landed = views(&world);
+        for at in 0..2 {
+            world.network(at, false)?;
+        }
+        world.loaded(1, CallKind::Mutation, "pages:tag", &tag("away"))?;
+        world.settle()?;
+        let away = views(&world);
+        world.network(0, true)?;
+        let returned = views(&world);
+        let deployed: Vec<serde_json::Value> = world
+            .socket
+            .rows("meta")?
+            .into_iter()
+            .filter(|row: &serde_json::Value| Some(row["page"].clone()) == json(&page))
+            .map(|row| row["tags"].clone())
+            .collect();
+        world.network(1, true)?;
+        let both = views(&world);
+        println!(
+            "switched {}",
+            serde_json::json!({ "alice, bob, landed": landed, "both away, bob tagged": away, "alice back": returned, "deployment then": deployed, "both back": both })
+        );
+        let shows = |shown: &[Option<Vec<String>>; 2], wanted: [&[&str]; 2]| {
+            shown.iter().zip(wanted).all(|(shown, wanted)| {
+                shown.as_ref().is_some_and(|shown| {
+                    shown.iter().map(String::as_str).eq(wanted.iter().copied())
+                })
+            })
+        };
+        let (one, two): (&[&str], &[&str]) = (&["landed"], &["away", "landed"]);
+        if !shows(&landed, [one, one]) || !shows(&away, [two, two]) {
+            return Err("alice's view never showed the tag bob made away".to_owned());
+        }
+        Ok(shows(&returned, [one, two]) && shows(&both, [two, two]))
+    })();
+    world.socket.close();
+    std::fs::remove_dir_all(&dir).ok();
+    ran
+}
+
 /// R1, in a fresh world: Bob goes offline and Alice moves her block under his on the deployment.
 /// Bob removes his block, which on his device drops it alone, and types into hers twice; once he
 /// returns, the deployment's run of his removal drops her block with his, so both keystrokes are
@@ -1786,14 +1882,34 @@ fn formula([n, f, one]: [u64; 3]) -> String {
     reason = "one row: its depths, its scenarios and their gates"
 )]
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
+    let only = args.first().map(String::as_str) == Some("switched");
+    let args = args.get(usize::from(only)..).unwrap_or_default();
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: bench-core scale spaced <notes pack> <socket.mjs> [dir]");
+        eprintln!("usage: bench-core scale spaced [switched] <notes pack> <socket.mjs> [dir]");
         return ExitCode::FAILURE;
     };
     let dir = args.get(2).map_or_else(
         || std::env::temp_dir().join("device-harness/spaced"),
         PathBuf::from,
     );
+    let switched = match switched(pack, program, &dir) {
+        Ok(switched) => switched,
+        Err(error) => {
+            eprintln!("switched: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if only {
+        println!(
+            "gate {}",
+            serde_json::json!({ "gate": SWITCHED, "pass": switched })
+        );
+        return if switched {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     let mut measured = Vec::new();
     for depth in DEPTHS {
         match spaced(pack, program, &dir, depth) {
@@ -1913,6 +2029,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         (SEALED, sealed),
         (STOOD, stood),
         (PLACED, placed),
+        (SWITCHED, switched),
         (NESTED, nested),
         (COMMENTED, commented),
         (ARGUED, argued),
@@ -1927,6 +2044,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         && sealed
         && stood
         && placed
+        && switched
         && nested
         && archived
         && commented

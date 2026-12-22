@@ -78,7 +78,10 @@ const SETTLED: [usize; 3] = [30, 100, 300];
 /// its own read, its siblings keeping theirs.
 const SETTLE_GATE: &str = "settled: the follow rows a settle names";
 /// The settled part's verdict text.
-const SETTLE_RED: &str = "a settle's follow reads and the rows they name within 2x from 30 to 300 rows, a settled row's leaving changing its own read alone";
+const SETTLE_RED: &str = "a settle's follow reads, the rows they name and the rows its page answers stage within 2x from 30 to 300 rows, a settled row's leaving changing its own read alone";
+/// What the settled part holds: a settle's page answer stages only the rows it changed, whatever
+/// waits beside them (sync/pages.yaml, Unchanged).
+const STAGE_GATE: &str = "settled: the rows a settle's page answer stages";
 /// The rows of the held page written in one turn, spread across it, each title changed.
 const WRITTEN: usize = 100;
 /// The rows of the held page retitled once its first follow settled.
@@ -473,12 +476,21 @@ fn stepped(
     })
 }
 
-/// The follow reads the core adds and the rows they name over the settles of `n` titles, one a
-/// row of a held page of `n` rows the deployment seeded, written in one turn: `[reads, rows]`.
-fn settled(pack: &str, program: &str, dir: &Path, n: usize) -> Result<[u64; 2], String> {
+/// What the settled part's settles cost: the follow reads the core adds, the rows they name and
+/// the rows the page's answers stage.
+struct Settles {
+    reads: u64,
+    named: u64,
+    staged: u64,
+}
+
+/// The cost of the settles of `n` titles, one a row of a held page of `n` rows the deployment
+/// seeded, written in one turn.
+fn settled(pack: &str, program: &str, dir: &Path, n: usize) -> Result<Settles, String> {
     let mut world = alone(pack, program, "notes", &dir.join(format!("settled-{n}")))?;
     let (space, pages) = seeded(&mut world, n)?;
     let peer = world.peers.first_mut().ok_or("no device")?;
+    let unopened = peer.driven.staged;
     let provider = peer.provider;
     let listed = u32::try_from(pages.len()).map_err(|_| "a page fits u32")?;
     let opts = object(&[
@@ -496,18 +508,34 @@ fn settled(pack: &str, program: &str, dir: &Path, n: usize) -> Result<[u64; 2], 
         hosted: true,
     }])?;
     world.settle()?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let opened = peer.driven.staged;
+    if opened - unopened < pages.len() as u64 {
+        return Err(format!(
+            "settled {n}: the page's open staged {} rows",
+            opened - unopened
+        ));
+    }
     let titles = pages
         .iter()
         .map(|page| {
             let id = page["_id"].as_str().ok_or("a page without an id")?;
             let text = page["text"].as_str().ok_or("a page without its text")?;
-            Ok((id.to_owned(), text.to_owned()))
+            Ok((id.to_owned(), format!("{text} edited")))
         })
         .collect::<Result<Vec<_>, String>>()?;
     let from = world.socket.heard.as_ref().map_or(0, Vec::len);
+    let runs = |pulls: &serde_json::Value| pulls["runs"].as_u64().unwrap_or(0);
+    let before = runs(&world.socket.pulls("open")?);
     retitle(&mut world, &space, &titles)?;
+    let answers = runs(&world.socket.pulls("open")?) - before;
+    if answers < pages.len() as u64 {
+        return Err(format!("settled {n}: the page answered {answers} times"));
+    }
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let staged = peer.driven.staged - opened;
     let heard = world.socket.heard.as_deref().unwrap_or_default();
-    let mut counted = [0, 0];
+    let (mut reads, mut named) = (0, 0);
     for text in heard.get(from..).unwrap_or_default() {
         let Ok(frame) = serde_json::from_str::<serde_json::Value>(text) else {
             continue;
@@ -515,47 +543,79 @@ fn settled(pack: &str, program: &str, dir: &Path, n: usize) -> Result<[u64; 2], 
         for change in frame["modifications"].as_array().into_iter().flatten() {
             let request = &change["args"][0]["request"];
             if change["type"] == "Add" && request["kind"] == "follow" {
-                counted[0] += 1;
-                counted[1] += request["rows"].as_array().map_or(0, Vec::len) as u64;
+                reads += 1;
+                named += request["rows"].as_array().map_or(0, Vec::len) as u64;
             }
         }
     }
-    Ok(counted)
+    Ok(Settles {
+        reads,
+        named,
+        staged,
+    })
 }
 
-/// Whether the follow reads and the rows they name a settle at every size of [`SETTLED`] stay
-/// within 2x of those at its first; prints each size's line.
+/// Whether the follow reads, the rows they name and the rows the page's answers stage a settle at
+/// every size of [`SETTLED`] stay within 2x of those at its first; prints each size's line.
 fn settles(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     let counted = SETTLED
         .iter()
         .map(|n| Ok((*n as u64, settled(pack, program, dir, *n)?)))
         .collect::<Result<Vec<_>, String>>()?;
-    for (n, [reads, rows]) in &counted {
+    for (n, settles) in &counted {
         println!(
             "followed {}",
-            serde_json::json!({ "part": "settled", "page rows": n, "settles": n, "follow reads added": reads, "rows they named": rows, "rows named a settle": rows / n })
+            serde_json::json!({ "part": "settled", "page rows": n, "settles": n, "follow reads added": settles.reads, "rows they named": settles.named, "rows named a settle": settles.named / n, "rows its answers staged": settles.staged, "rows staged a settle": settles.staged / n })
         );
     }
-    let held = counted.first().is_some_and(|(few, [reads, rows])| {
-        counted.iter().all(|(many, [more, named])| {
-            *more * few <= 2 * reads * many && *named * few <= 2 * rows * many
+    let flat = |count: &dyn Fn(&Settles) -> u64| {
+        counted.first().is_some_and(|(few, small)| {
+            counted
+                .iter()
+                .all(|(many, large)| count(large) * few <= 2 * count(small) * many)
         })
-    });
-    let (Some((few, [_, small])), Some((many, [_, large]))) = (counted.first(), counted.last())
-    else {
+    };
+    let named = grown(
+        SETTLE_GATE,
+        "rows named a settle",
+        &counted,
+        &|settles| settles.named,
+        flat(&|settles| settles.reads) && flat(&|settles| settles.named),
+    )?;
+    let staged = grown(
+        STAGE_GATE,
+        "rows staged a settle",
+        &counted,
+        &|settles| settles.staged,
+        flat(&|settles| settles.staged),
+    )?;
+    Ok(named && staged)
+}
+
+/// Prints `gate`'s line over the first and last sizes of `counted` and answers whether it passes,
+/// `held` or listed red no worse than its row.
+fn grown(
+    gate: &str,
+    unit: &str,
+    counted: &[(u64, Settles)],
+    count: &dyn Fn(&Settles) -> u64,
+    held: bool,
+) -> Result<bool, String> {
+    let (Some((few, small)), Some((many, large))) = (counted.first(), counted.last()) else {
         return Ok(held);
     };
+    let (small, large) = (count(small), count(large));
     #[expect(
         clippy::cast_precision_loss,
         reason = "rows a settle stay far below 2^52, where an f64 is exact"
     )]
-    let growth = (*large * few) as f64 / (*small * many).max(1) as f64;
-    let listed = crate::scale::Listed::find("followed", SETTLE_GATE)?;
+    let growth = (large * few) as f64 / (small * many).max(1) as f64;
+    let listed = crate::scale::Listed::find("followed", gate)?;
     let pass = match &listed {
         None => held,
         Some(row) if held => {
             println!(
-                "followed: settled {growth:.4}x is no longer red: delete its row (owner {}, listed at {}x) in bench/oracle/reds.json",
+                "followed: {gate} {growth:.4}x is no longer red: delete its row (owner {}, listed at {}x) in bench/oracle/reds.json",
                 row.owner, row.growth
             );
             false
@@ -569,8 +629,8 @@ fn settles(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         "{}",
         bench_trace::listed(
             "followed",
-            SETTLE_GATE,
-            "rows named a settle",
+            gate,
+            unit,
             (*few, *many),
             (small / few, large / many),
             "<= 2x",
@@ -1300,7 +1360,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         && settle;
     println!(
         "gate {}",
-        serde_json::json!({ "gate": "the follow reads a device holds open track the rows its held queries return, not the rows it created, a reopened device follows none of the rows its lists return, a re-followed row leaves its page's read, one row's refused capability refuses that row alone, a follow a write renewed asks again under the page's later capability and lands the write, a closed page's rows are followed no more and show whole when it reopens, a page's first follow answers every row of a page whose every title was written in bounded steps of one crossing each whose work a row stays within 2x from 300 to 1000 rows, a follow's work a write stays within 2x from 300 to 3000 rows, a retitle's follow documents read keep within 2x their ratio to the documents the page query's own rerun reads, pages created offline drain with no follow run failed and follow runs a page within 2x from 20 to 1000 pages, and a settle's follow reads and the rows they name stay within 2x from 30 to 300 rows (sync/driver.yaml, Follow; sync/pages.yaml, Closed; fields/feeds.yaml, CapabilityRefused, Renewed)", "pass": pass })
+        serde_json::json!({ "gate": "the follow reads a device holds open track the rows its held queries return, not the rows it created, a reopened device follows none of the rows its lists return, a re-followed row leaves its page's read, one row's refused capability refuses that row alone, a follow a write renewed asks again under the page's later capability and lands the write, a closed page's rows are followed no more and show whole when it reopens, a page's first follow answers every row of a page whose every title was written in bounded steps of one crossing each whose work a row stays within 2x from 300 to 1000 rows, a follow's work a write stays within 2x from 300 to 3000 rows, a retitle's follow documents read keep within 2x their ratio to the documents the page query's own rerun reads, pages created offline drain with no follow run failed and follow runs a page within 2x from 20 to 1000 pages, and a settle's follow reads, the rows they name and the rows its page answers stage stay within 2x from 30 to 300 rows (sync/driver.yaml, Follow; sync/pages.yaml, Closed, Unchanged; fields/feeds.yaml, CapabilityRefused, Renewed)", "pass": pass })
     );
     if pass {
         ExitCode::SUCCESS

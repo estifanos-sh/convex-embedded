@@ -130,6 +130,8 @@ pub(super) struct Driven {
     /// The token reads, closes, ticks, moves, statuses, ends and traces the core answered with,
     /// kept only for a gate that reads them.
     pub(super) heard: Option<Vec<CoreEffect>>,
+    /// The rows the page answers the core landed staged, as its ticks count them.
+    pub(super) staged: u64,
     /// The slot reads and browses the core answered with, kept only for a gate that reads them.
     pub(super) peered: Option<Vec<CoreEffect>>,
     /// Every other effect the core answered with (the endpoint's, the links', shares, reports),
@@ -541,6 +543,7 @@ impl Driven {
             read: 0,
             watched: BTreeMap::new(),
             heard: None,
+            staged: 0,
             peered: None,
             others: None,
             held: BTreeMap::new(),
@@ -684,6 +687,7 @@ impl Driven {
         let wire = &mut self.wire;
         let published = &mut self.published;
         let heard = &mut self.heard;
+        let staged = &mut self.staged;
         let peered = &mut self.peered;
         let others = &mut self.others;
         let held = &mut self.held;
@@ -768,6 +772,9 @@ impl Driven {
                         *ended |= matches!(effect, CoreEffect::Ended { .. });
                         if let CoreEffect::Auth { op, provider, .. } = effect {
                             asked.insert(op, provider);
+                        }
+                        if let CoreEffect::Tick { tick } = &effect {
+                            *staged += u64::from(tick.pull_changes_applied);
                         }
                         if let Some(heard) = heard.as_mut() {
                             heard.push(effect);
