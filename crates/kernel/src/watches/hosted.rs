@@ -691,6 +691,7 @@ impl Watches {
                     }
                 }
                 TickEvent::Kept(_)
+                | TickEvent::Landed(_)
                 | TickEvent::Diagnostic(_)
                 | TickEvent::PushError(_)
                 | TickEvent::Behind(..)

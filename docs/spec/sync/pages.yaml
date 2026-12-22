@@ -122,14 +122,28 @@ Watch:
 
 Rewritten:
   rule: >-
-    A row the store rewrites by anything but a page's own answer drops its fingerprint from each
-    page listing it, in the store's set and the page the driver holds alike, so the page's next
-    answer, whole at its snapshot (Watch), writes the deployment's row over the store's copy
-    (CatchUp). A settled write released (Applied) drops it from each page no scope written this
-    session names, since every page a scope names has answered at or after the write. The store
-    finds a row's fingerprints by the row (storage/layout.md, Pages), so a rewrite costs the pages
-    listing the row, a logarithmic factor each.
-  from: [Watch, Fingerprint, CatchUp, Applied, principles.Deterministic, principles.Cost]
+    A row the store rewrites by anything but a page's own answer, or for which it loses what an
+    answer handed beside the row (a capability spent or refused, fields/feeds.yaml, Unrevoked; the
+    room units of a room left) or shows a room cell the next answer must switch, plain or
+    collaborative (sync/peers.yaml, Released), drops its fingerprint from each page listing it, in
+    the store's set and the page the driver holds alike, so the page's next answer, whole at its
+    snapshot (Watch), writes the deployment's row over the store's copy (CatchUp) and lands in the
+    row's rooms, even where that copy already equals it. A settled write released (Applied) drops
+    it from each page no scope written this session names, since every page a scope names has
+    answered at or after the write. The store finds a row's fingerprints by the row
+    (storage/layout.md, Pages), so a rewrite costs the pages listing the row, a logarithmic factor
+    each.
+  from:
+    [
+      Watch,
+      Fingerprint,
+      CatchUp,
+      Applied,
+      fields/feeds.Unrevoked,
+      sync/peers.Released,
+      principles.Deterministic,
+      principles.Cost,
+    ]
 
 Caller:
   rule: >-
@@ -337,18 +351,20 @@ Unchanged:
     store's first run costs the pages that changed while it was closed, never every page it holds.
     The store holds a page's fingerprints as a set, one key a row, and the result hash names their
     order, so an answer is matched in any order and a page's write puts and deletes only the
-    fingerprints it changes, never the page's. The device stages of an answer only the rows whose
-    fingerprint its page does not hold, and those carrying what the run stamps beside the
-    fingerprint (a capability, fields/disclosure.yaml, Capability; room units landed at the read,
-    sync/peers.yaml, Ranked); the store lets go of the members its page's membership holds that
-    the answer no longer lists, for the membership is the page's truth and its fingerprints only
-    say which unchanged rows are skipped, finding them as the page's previous prints and the rows
-    a rewrite unprinted (Rewritten) that the answer does not list, so an answer costs the members
-    it moves and never a walk of the membership; and it skips a part whose stored digest matches the
+    fingerprints it changes, never the page's. The device stages of an answer the rows whose
+    fingerprint its page does not hold, whatever the run stamps beside a row, since what the device
+    lost of an earlier answer dropped the fingerprint (Rewritten), and the rows with a field whose
+    `open` is on the wire, for it may be refused under the capability it sent while the answer
+    hands another (fields/feeds.yaml, Unrevoked); so a row whose own write is still pending costs
+    the settle of another nothing. The store lets go of the members its page's membership holds
+    that the answer no longer lists, for the membership is the page's truth and its fingerprints
+    only say which unchanged rows are skipped, finding them as the page's previous prints and the
+    rows a rewrite unprinted (Rewritten) that the answer does not list, so an answer costs the
+    members it moves and never a walk of the membership; and it skips a part whose stored digest matches the
     answer's and whose rows' held state the write leaves as it was, so it neither replaces nor
     releases a row, a row's held state being its stored part's unless the write's membership moves
     it. So a watch whose one row changed reads and writes that row, whatever its page holds.
-  from: [Watch, Rewritten, principles.Cost]
+  from: [Watch, Rewritten, fields/feeds.Unrevoked, principles.Cost]
 
 Untaken:
   rule: >-

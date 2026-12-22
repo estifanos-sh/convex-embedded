@@ -1,7 +1,7 @@
 use sequence::Writer;
 
 use super::scoped;
-use crate::fields::{Asked, Fed, Follow, Followed, Tail, Unshown};
+use crate::fields::{Asked, Follow, Followed, Unshown};
 use crate::keyspace::fields::FieldPlace;
 use crate::store::StorageError;
 use crate::types::{CommitResult, RetainedRevision};
@@ -222,22 +222,6 @@ impl Fields<'_> {
         })
     }
 
-    /// docs/spec/fields/log.yaml, Feed
-    pub fn feed(
-        &self,
-        place: &FieldPlace,
-        tail: &Tail,
-        up_to: Option<i64>,
-    ) -> Result<(Fed, Vec<CommitResult>, Vec<RetainedRevision>), StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                let mut flipped = Vec::new();
-                let (fed, committed) = txn.fields_feed(place, tail, up_to, &mut flipped)?;
-                Ok((fed, committed, flipped))
-            })
-        })
-    }
-
     #[cfg(feature = "counters")]
     pub fn work(&self, place: &FieldPlace) -> Result<sequence::fold::Work, StorageError> {
         self.store.read(|txn| txn.fields_work(place))
@@ -350,10 +334,15 @@ impl Fields<'_> {
         })
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
-    pub fn unreached(&self, place: &FieldPlace) -> Result<(), StorageError> {
-        self.store
-            .read(|txn| txn.atomic(|| txn.fields_unreached(place)))
+    /// docs/spec/fields/log.yaml, Unlanded; docs/spec/sync/pages.yaml, Rewritten
+    pub fn unreached(&self, place: &FieldPlace) -> Result<Vec<(String, [u8; 8])>, StorageError> {
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                let mut unprinted = Vec::new();
+                txn.fields_unreached(place, &mut unprinted)?;
+                Ok(unprinted)
+            })
+        })
     }
 
     /// docs/spec/fields/log.yaml, Seeded
@@ -516,20 +505,22 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
-    /// docs/spec/fields/feeds.yaml, Unrevoked
+    /// docs/spec/fields/feeds.yaml, Unrevoked; docs/spec/sync/pages.yaml, Rewritten
     pub fn ungrant(
         &self,
         place: &FieldPlace,
         refused: Option<(&str, i64)>,
-    ) -> Result<(), StorageError> {
+    ) -> Result<Vec<(String, [u8; 8])>, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
+                let mut unprinted = Vec::new();
                 let held = txn.fields_grant(&place.0, &place.1, &place.2)?;
                 if held.as_ref().map(|(cap, up_to)| (cap.as_str(), *up_to)) != refused {
-                    return Ok(());
+                    return Ok(unprinted);
                 }
-                txn.fields_unreached(place)?;
-                txn.fields_ungrant(place)
+                txn.fields_unreached(place, &mut unprinted)?;
+                txn.fields_ungrant(place, &mut unprinted)?;
+                Ok(unprinted)
             })
         })
     }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use storage::AuthoritativeRow;
 
 use super::{RemoteSubscription, feeds::Feeds, scope::Scope, session::Session};
-use crate::{ChangedRow, RemoteError, RemoteResult, RemoteTick, pull, sync::Timestamp};
+use crate::{ChangedRow, RemoteError, RemoteResult, RemoteTick, TickEvent, pull, sync::Timestamp};
 
 pub(crate) struct PendingRemoteWrite {
     pub subscription: String,
@@ -400,6 +400,8 @@ impl PullLane {
         tick.pull_snapshots += 1;
         tick.pull_changes_applied += pull_changes;
         tick.projected(&mut apply.projection, apply.result_changed.is_some());
+        tick.events
+            .extend(apply.landed.into_iter().map(TickEvent::Landed));
         tick.revisions(apply.projection.reroots, crate::Retained::Archive);
         for id in apply.files {
             tick.row(ChangedRow {

@@ -830,6 +830,8 @@ pub struct RemotePageWriteResult {
     pub paired: Vec<String>,
     /// docs/spec/fields/feeds.yaml, Renewed
     pub unlisted: Vec<String>,
+    /// docs/spec/sync/peers.yaml, Released
+    pub landed: Vec<super::doc::RowKey>,
 }
 
 /// docs/spec/storage/ids.md, Unnamed; docs/spec/runtime/dispatch.yaml, Localized

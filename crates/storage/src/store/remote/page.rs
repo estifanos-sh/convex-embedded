@@ -2,7 +2,7 @@ use super::super::{
     AuthoritativeApplyResult, AuthoritativeRow, FxHashSet, RemoteMember, RemotePageWrite,
     RemotePageWriteResult, ResultEntry, StorageError, Txn,
 };
-use crate::types::{HeldRow, Membership, RecordOrder};
+use crate::types::{HeldRow, Membership, RecordOrder, RowKey};
 use std::borrow::Cow;
 
 use super::adopt::Delivered;
@@ -110,6 +110,28 @@ impl Txn<'_> {
         Ok(unprinted)
     }
 
+    /// docs/spec/sync/pages.yaml, Rewritten
+    pub(in super::super) fn remote_row_unprint(
+        &self,
+        table: &str,
+        local_id: &str,
+        unprinted: &mut Vec<(String, [u8; 8])>,
+    ) -> Result<(), StorageError> {
+        let mapping = self.id_read(table, local_id)?;
+        let hosted = mapping
+            .as_ref()
+            .and_then(|mapping| mapping.convex_id())
+            .unwrap_or(local_id);
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            keys.held_prints_drop(&identity, (table, hosted), &|_| true, unprinted)
+        })
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "docs/spec/sync/pages.yaml, Untaken: one page's write, in the order its parts land"
+    )]
     pub(in super::super) fn remote_page_write(
         &self,
         pull: &RemotePageWrite,
@@ -125,6 +147,7 @@ impl Txn<'_> {
             .collect::<Vec<_>>();
         let mut fresh = Vec::new();
         let mut kept = Vec::new();
+        let mut landed = Vec::new();
         for record in projections {
             let held = HeldRow {
                 table: &record.table,
@@ -132,7 +155,11 @@ impl Txn<'_> {
                 plain_hash: &record.plain_hash,
                 live: record.row.is_some(),
             };
-            if self.remote_projection_held(&held)? {
+            if let Some(document_id) = self.remote_projection_held(&held)? {
+                landed.extend(held.live.then(|| RowKey {
+                    table: record.table.clone(),
+                    document_id,
+                }));
                 kept.push(record);
                 continue;
             }
@@ -215,6 +242,7 @@ impl Txn<'_> {
             filed: Vec::new(),
             paired,
             unlisted,
+            landed,
         };
         self.fields_page_tails(&pull.tails, &mut written)?;
         Ok(written)

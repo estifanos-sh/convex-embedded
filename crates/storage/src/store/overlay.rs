@@ -42,6 +42,7 @@ impl Txn<'_> {
             rendered.placed.extend(shown.placed);
             rendered.left.extend(shown.left);
             rendered.unlanded.extend(shown.unlanded);
+            rendered.unprinted.extend(shown.unprinted);
             if shown.moved {
                 rendered.moved = true;
                 moved.push((row.table.clone(), row.id.clone()));
@@ -150,6 +151,18 @@ impl Txn<'_> {
             moved,
             ..Rendered::default()
         };
+        // docs/spec/sync/pages.yaml, Rewritten
+        let placed = cells.iter().any(|(_, shown)| match shown {
+            Shown::Held { placed, .. } => !placed.is_empty(),
+            Shown::Logged { rows, .. } => !rows.is_empty(),
+            _ => false,
+        });
+        let switched = projection
+            .as_ref()
+            .is_some_and(|projection| projection.standing.switched);
+        if (layered || placed) && !switched {
+            self.remote_row_unprint(table, id, &mut rendered.unprinted)?;
+        }
         if !present {
             self.fields_hidden((table, id), &logged)?;
             return Ok(rendered);

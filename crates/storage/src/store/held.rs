@@ -43,6 +43,8 @@ pub struct Rendered {
     pub left: Vec<LeftHeld>,
     /// docs/spec/sync/peers.yaml, Placed
     pub unlanded: Vec<(String, String)>,
+    /// docs/spec/sync/pages.yaml, Rewritten
+    pub unprinted: Vec<(String, [u8; 8])>,
 }
 
 /// docs/spec/sync/peers.yaml, Placed

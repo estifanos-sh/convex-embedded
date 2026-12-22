@@ -10,8 +10,18 @@ use crate::error::RemoteError;
 /// docs/spec/sync/pages.yaml, Fingerprint, Rewritten
 #[derive(Debug, Clone, Copy)]
 struct Print {
-    print: [u8; 8],
-    name: Option<Name>,
+    bytes: [u8; 8],
+    name: Name,
+    /// docs/spec/sync/pages.yaml, Rewritten
+    rewritten: bool,
+}
+
+impl Print {
+    fn spell(&self, names: &dyn Namer) -> RemoteResult<RemotePrint> {
+        names
+            .spell(self.bytes, self.name)
+            .ok_or_else(|| RemoteError::protocol("a held print names no row"))
+    }
 }
 
 /// docs/spec/sync/pages.yaml, Fingerprint
@@ -32,8 +42,9 @@ impl Prints {
             prints
                 .into_iter()
                 .map(|(print, table, id)| Print {
-                    print,
-                    name: Some(names.name(table, id)),
+                    bytes: print,
+                    name: names.name(table, id),
+                    rewritten: false,
                 })
                 .collect(),
         )
@@ -58,27 +69,20 @@ impl Prints {
     }
 
     fn named(&self) -> impl Iterator<Item = Name> + '_ {
-        self.0.iter().filter_map(|print| print.name)
+        self.0.iter().map(|print| print.name)
     }
 
     /// docs/spec/sync/pages.yaml, Fingerprint
     pub(crate) fn release(mut self, names: &mut dyn Namer) {
-        for name in std::mem::take(&mut self.0)
-            .iter()
-            .filter_map(|print| print.name)
-        {
-            names.unname(name);
+        for print in std::mem::take(&mut self.0) {
+            names.unname(print.name);
         }
     }
 
     /// docs/spec/sync/pages.yaml, Rewritten
-    pub(crate) fn unprint(&mut self, names: &mut dyn Namer, print: [u8; 8]) {
-        if let Some(name) = self
-            .find(print)
-            .and_then(|at| self.0.get_mut(at))
-            .and_then(|held| held.name.take())
-        {
-            names.unname(name);
+    pub(crate) fn unprint(&mut self, print: [u8; 8]) {
+        if let Some(held) = self.find(print).and_then(|at| self.0.get_mut(at)) {
+            held.rewritten = true;
         }
     }
 
@@ -87,7 +91,7 @@ impl Prints {
             .binary_search_by(|held| {
                 #[cfg(feature = "counters")]
                 crate::UNPRINTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                held.print.cmp(&print)
+                held.bytes.cmp(&print)
             })
             .ok()
     }
@@ -95,22 +99,22 @@ impl Prints {
     pub(crate) fn holds(&self, print: [u8; 8]) -> bool {
         self.find(print)
             .and_then(|at| self.0.get(at))
-            .is_some_and(|held| held.name.is_some())
+            .is_some_and(|held| !held.rewritten)
     }
 
     /// docs/spec/sync/pages.yaml, Known
     pub(crate) fn names(&self, names: &dyn Namer, print: [u8; 8], table: &str, id: &str) -> bool {
         self.find(print)
             .and_then(|at| self.0.get(at))
-            .and_then(|held| held.name)
-            .is_some_and(|name| {
-                names.table(name).is_some_and(|held| **held == *table)
-                    && names.id(name).is_some_and(|held| **held == *id)
+            .filter(|held| !held.rewritten)
+            .is_some_and(|held| {
+                names.table(held.name).is_some_and(|held| **held == *table)
+                    && names.id(held.name).is_some_and(|held| **held == *id)
             })
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.named().count()
+    pub(crate) const fn len(&self) -> usize {
+        self.0.len()
     }
 
     /// docs/spec/sync/pages.yaml, Fingerprint
@@ -118,23 +122,24 @@ impl Prints {
         &'a self,
         names: &'a dyn Namer,
     ) -> impl Iterator<Item = ([u8; 8], &'a str, &'a str)> + 'a {
-        self.0.iter().filter_map(|print| {
-            let name = print.name?;
-            Some((print.print, &**names.table(name)?, &**names.id(name)?))
+        self.held().filter_map(|held| {
+            let (table, id) = (names.table(held.name)?, names.id(held.name)?);
+            Some((held.bytes, &**table, &**id))
         })
     }
 
     /// docs/spec/sync/pages.yaml, Fingerprint
     pub(crate) fn spell(&self, names: &dyn Namer) -> RemoteResult<Arc<[RemotePrint]>> {
-        self.0
-            .iter()
-            .filter_map(|print| Some((print.print, print.name?)))
-            .map(|(print, name)| {
-                names
-                    .spell(print, name)
-                    .ok_or_else(|| RemoteError::protocol("a held print names no row"))
-            })
-            .collect()
+        self.0.iter().map(|print| print.spell(names)).collect()
+    }
+
+    /// docs/spec/sync/pages.yaml, Unchanged
+    pub(crate) fn spell_held(&self, names: &dyn Namer) -> RemoteResult<Arc<[RemotePrint]>> {
+        self.held().map(|print| print.spell(names)).collect()
+    }
+
+    fn held(&self) -> impl Iterator<Item = &Print> {
+        self.0.iter().filter(|print| !print.rewritten)
     }
 }
 
@@ -172,7 +177,7 @@ impl Unprinted {
         );
         let before = crate::UNPRINTED.load(std::sync::atomic::Ordering::Relaxed);
         for at in 0..self.0 {
-            page.unprint(&mut names, prints(at));
+            page.unprint(prints(at));
         }
         let touched = crate::UNPRINTED.load(std::sync::atomic::Ordering::Relaxed) - before;
         page.release(&mut names);

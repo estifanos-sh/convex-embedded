@@ -1393,6 +1393,7 @@ impl Txn<'_> {
         kind: &Kind,
         meta: &mut Meta,
         unlanded: Option<Unlanded>,
+        unprinted: &mut Vec<(String, [u8; 8])>,
     ) -> Result<bool, StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
@@ -1403,7 +1404,7 @@ impl Txn<'_> {
         };
         let Some(stand) = self.fields_stand(place, kind, &unlanded.base)? else {
             self.fields_let_go(place)?;
-            self.fields_spend(place, &unlanded.grant)?;
+            self.fields_spend(place, &unlanded.grant, unprinted)?;
             return Ok(false);
         };
         let writer = self.fields_writer()?.1;
@@ -1569,16 +1570,28 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded
-    fn fields_spend(&self, place: &FieldPlace, stood: &Grant) -> Result<(), StorageError> {
+    /// docs/spec/fields/log.yaml, Unlanded; docs/spec/sync/pages.yaml, Rewritten
+    fn fields_spend(
+        &self,
+        place: &FieldPlace,
+        stood: &Grant,
+        unprinted: &mut Vec<(String, [u8; 8])>,
+    ) -> Result<(), StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
-        self.driver
+        let spent = self
+            .driver
             .keys(&mut |keys| match keys.field_grant_read(at)? {
-                Some(grant) if grant.up_to != stood.up_to => Ok(()),
-                Some(_) => keys.field_grant_delete(at),
-                None => Ok(()),
-            })
+                Some(grant) if grant.up_to == stood.up_to => {
+                    keys.field_grant_delete(at)?;
+                    Ok(true)
+                }
+                Some(_) | None => Ok(false),
+            })?;
+        if spent {
+            self.remote_row_unprint(&place.0, &place.1, unprinted)?;
+        }
+        Ok(())
     }
 
     /// docs/spec/mutations/revisions.yaml, Named
@@ -1634,7 +1647,11 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/reset.md, Unreached
-    pub(crate) fn fields_unreached(&self, place: &FieldPlace) -> Result<(), StorageError> {
+    pub(crate) fn fields_unreached(
+        &self,
+        place: &FieldPlace,
+        unprinted: &mut Vec<(String, [u8; 8])>,
+    ) -> Result<(), StorageError> {
         let identity = self.fields_identity();
         let stood = self
             .driver
@@ -1643,7 +1660,7 @@ impl Txn<'_> {
             .map(|unlanded| unlanded.grant);
         if let Some(stood) = stood {
             self.fields_let_go(place)?;
-            self.fields_spend(place, &stood)?;
+            self.fields_spend(place, &stood, unprinted)?;
         }
         Ok(())
     }
@@ -2044,10 +2061,16 @@ impl Txn<'_> {
         self.fields_grants(table, row, &[(field.to_owned(), cap.to_owned(), up_to)])
     }
 
-    pub(crate) fn fields_ungrant(&self, place: &FieldPlace) -> Result<(), StorageError> {
+    /// docs/spec/fields/feeds.yaml, Unrevoked; docs/spec/sync/pages.yaml, Rewritten
+    pub(crate) fn fields_ungrant(
+        &self,
+        place: &FieldPlace,
+        unprinted: &mut Vec<(String, [u8; 8])>,
+    ) -> Result<(), StorageError> {
         let identity = self.fields_identity();
         self.driver
             .keys(&mut |keys| keys.field_grant_delete(at_place(&identity, place)))?;
+        self.remote_row_unprint(&place.0, &place.1, unprinted)?;
         self.fields_released(place)
     }
 
@@ -2548,12 +2571,12 @@ impl Txn<'_> {
             let (fed, committed) = self.fields_tail(
                 &place,
                 (tail, Some(page.up_to)),
-                &mut out.flipped,
+                (&mut out.flipped, &mut out.projection.unprinted),
                 (&mut kept, &mut taken),
             )?;
             out.tailed.extend(committed);
             if page.walked && page.tail.more && page.tail.rows.is_empty() {
-                self.fields_unreached(&place)?;
+                self.fields_unreached(&place, &mut out.projection.unprinted)?;
             }
             self.store().fields.lock().changed.insert(place.clone());
             rows.entry((&page.table, &page.row))
@@ -2833,39 +2856,6 @@ impl Txn<'_> {
         Ok(false)
     }
 
-    /// docs/spec/fields/log.yaml, Feed
-    pub(crate) fn fields_feed(
-        &self,
-        place: &FieldPlace,
-        tail: &Tail,
-        up_to: Option<i64>,
-        flipped: &mut Vec<RetainedRevision>,
-    ) -> Result<(Fed, Vec<CommitResult>), StorageError> {
-        let (mut kept, mut taken) = (None, None);
-        let (mut fed, mut committed) =
-            self.fields_tail(place, (tail, up_to), flipped, (&mut kept, &mut taken))?;
-        let tailed = Tailed {
-            field: place.2.clone(),
-            up_to,
-            ended: !tail.more && matches!(fed, Fed::Applied { stalled: false, .. }),
-            meta: kept,
-            taken,
-        };
-        for (shown, mut rendered) in
-            self.fields_row((&place.0, &place.1), vec![tailed], Some(flipped))?
-        {
-            if shown == *place
-                && !rendered.is_empty()
-                && let Fed::Applied { moved, .. } = &mut fed
-            {
-                *moved = true;
-            }
-            committed.append(&mut rendered);
-        }
-        self.fields_settled();
-        Ok((fed, committed))
-    }
-
     /// docs/spec/fields/log.yaml, Unrendered; docs/spec/sync/reclaim.yaml, Wait, Fresh, Ahead
     fn fields_stop(
         &self,
@@ -2962,7 +2952,7 @@ impl Txn<'_> {
         &self,
         place: &FieldPlace,
         (tail, up_to): (&Tail, Option<i64>),
-        flipped: &mut Vec<RetainedRevision>,
+        (flipped, unprinted): (&mut Vec<RetainedRevision>, &mut Vec<(String, [u8; 8])>),
         (kept, taken): (&mut Option<Meta>, &mut Option<Page>),
     ) -> Result<(Fed, Vec<CommitResult>), StorageError> {
         let identity = self.fields_identity();
@@ -3120,7 +3110,7 @@ impl Txn<'_> {
         if landing {
             let unlanded = meta.land();
             let handed = unlanded.is_some();
-            if !self.fields_compile(place, &kind, &mut meta, unlanded)? {
+            if !self.fields_compile(place, &kind, &mut meta, unlanded, unprinted)? {
                 return Ok((
                     Fed::Applied {
                         moved: false,

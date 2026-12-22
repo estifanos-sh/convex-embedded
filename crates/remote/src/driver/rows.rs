@@ -349,6 +349,13 @@ impl Staged {
         }
     }
 
+    fn before_mut(&mut self) -> Option<&mut HeldPage> {
+        match self {
+            Self::Asked | Self::Settled => None,
+            Self::Answered { before, .. } | Self::Queued { before, .. } => before.as_deref_mut(),
+        }
+    }
+
     /// docs/spec/sync/remote.yaml, Staged
     fn hold(&mut self) {
         *self = match std::mem::take(self) {
@@ -648,21 +655,18 @@ impl HeldPage {
     fn unchanged(
         &self,
         names: &dyn Namer,
-        prints: &Prints,
+        (prints, opening): (&Prints, &BTreeSet<(&str, &str)>),
         page: &mut pull::PullPage,
     ) -> RemoteResult<Changed> {
-        let held = |print: [u8; 8]| self.prints.holds(print);
-        // docs/spec/fields/disclosure.yaml, Capability; docs/spec/sync/peers.yaml, Ranked
         page.changes.retain(|change| {
-            !held(change.fingerprint.print)
-                || !change.caps.is_empty()
-                || change.units.is_some()
+            !self.prints.holds(change.fingerprint.print)
+                || opening.contains(&(change.row.table.as_str(), change.row.id.as_str()))
                 || self
                     .again
                     .as_ref()
                     .is_some_and(|again| again.names(&change.row.table, &change.row.id))
         });
-        Ok((self.prints.spell(names)?, prints.spell(names)?))
+        Ok((self.prints.spell_held(names)?, prints.spell(names)?))
     }
 
     /// docs/spec/sync/pages.yaml, Fingerprint
@@ -685,6 +689,14 @@ impl HeldPage {
         if page.members.len() == self.prints.len()
             && page.result.as_ref().and_then(|result| result.hash.as_deref()) == self.part.as_deref()
             && page.members.iter().all(|member| self.prints.holds(member.print)))
+    }
+
+    /// docs/spec/sync/pages.yaml, Rewritten
+    fn unprint(&mut self, print: [u8; 8]) {
+        self.prints.unprint(print);
+        if let Some(before) = self.stage.before_mut() {
+            before.unprint(print);
+        }
     }
 
     /// docs/spec/sync/remote.yaml, Positioned
@@ -1468,7 +1480,7 @@ impl RowsLane {
                 std::mem::take(&mut page.prints).release(names);
                 self.unprinted.insert(page_id);
             } else {
-                page.prints.unprint(names, *print);
+                page.unprint(*print);
             }
         }
     }
@@ -3535,9 +3547,10 @@ impl RowsLane {
                 refused.refusal,
             ));
             let (place, (cap, up_to)) = (refused.place, refused.grant);
-            session.store.step(Partition, |store| {
+            let unprinted = session.store.step(Partition, |store| {
                 Ok(store.fields().ungrant(&place, Some((&cap, up_to)))?)
             })?;
+            self.unprint(names, &unprinted);
             self.retails.extend(self.tails.naming(&place));
         }
         for (page_id, tails) in answers.tails {
@@ -4572,6 +4585,7 @@ impl RowsLane {
         let _apply = storage::Phase::enter("rows: apply");
         let mut tick = RemoteTick::default();
         let mut pages = Vec::with_capacity(answers.len());
+        let opening = pulls.feeds.opening();
         for (answer, held) in answers {
             let printed = split.is_none();
             let mut held = held;
@@ -4589,7 +4603,7 @@ impl RowsLane {
                         .pages
                         .get(&*page_id)
                         .filter(|_| printed)
-                        .map(|before| before.unchanged(names, &held.prints, &mut page))
+                        .map(|before| before.unchanged(names, (&held.prints, &opening), &mut page))
                         .transpose()?;
                     self.taken(&page);
                     Some((page_id, page, false, part, removed))

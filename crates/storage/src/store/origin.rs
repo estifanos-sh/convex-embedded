@@ -472,15 +472,15 @@ impl Txn<'_> {
         &self,
         table: &str,
         row: &str,
-    ) -> Result<(), StorageError> {
+    ) -> Result<bool, StorageError> {
         if !self.rooms_rowed()? {
-            return Ok(());
+            return Ok(false);
         }
         let Some(projection) = self.origin_projection(table, row)? else {
-            return Ok(());
+            return Ok(false);
         };
         if projection.units.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let key = origin_key(&[table.as_bytes(), row.as_bytes()]);
         let units = Units::new();
@@ -509,7 +509,8 @@ impl Txn<'_> {
             )?,
             Projection { .. } => self.origin_delete(OriginKind::RemoteProjection, &key)?,
         }
-        self.origin_rowed_add(-1)
+        self.origin_rowed_add(-1)?;
+        Ok(true)
     }
 
     /// docs/spec/sync/peers.yaml, Released

@@ -531,17 +531,20 @@ impl<'e, 't> Event<'e, 't> {
         room: &str,
         me: sequence::room::Author,
         rows: &[(String, String)],
-    ) -> Result<(), StorageError> {
+    ) -> Result<Vec<(String, [u8; 8])>, StorageError> {
         let author = (u64::from(me.account) << 32) | u64::from(me.device);
         let identity = self.txn.identity_key.read();
         self.txn
             .driver
             .keys(&mut |keys| keys.room_clear_but(&identity, room, author))?;
         drop(identity);
+        let mut unprinted = Vec::new();
         for (table, row) in rows {
-            self.txn.origin_units_drop(table, row)?;
+            if self.txn.origin_units_drop(table, row)? {
+                self.txn.remote_row_unprint(table, row, &mut unprinted)?;
+            }
         }
-        Ok(())
+        Ok(unprinted)
     }
 
     /// docs/spec/sync/peers.yaml, Released

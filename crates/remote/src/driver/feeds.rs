@@ -23,6 +23,8 @@ type Place = (String, String, String);
 /// docs/spec/sync/driver.yaml, Seed; docs/spec/fields/feeds.yaml, Unrevoked
 struct Open {
     name: String,
+    /// docs/spec/sync/pages.yaml, Unchanged
+    row: (String, String),
     grant: Option<(String, i64)>,
 }
 
@@ -197,13 +199,14 @@ impl Feeds {
                 capless.push(name);
             }
         }
-        self.unreached(session, capless.iter())?;
+        let unprinted = self.unreached(session, capless.iter())?;
         pages.extend(disclosing);
         Ok(Followed {
             pages,
             owing,
             reopened,
             moved,
+            unprinted,
         })
     }
 
@@ -413,6 +416,14 @@ impl Feeds {
         self.landing.len()
     }
 
+    /// docs/spec/fields/feeds.yaml, Unrevoked; docs/spec/sync/pages.yaml, Unchanged
+    pub(crate) fn opening(&self) -> BTreeSet<(&str, &str)> {
+        self.opens
+            .values()
+            .map(|open| (open.row.0.as_str(), open.row.1.as_str()))
+            .collect()
+    }
+
     /// docs/spec/fields/log.yaml, Seeded
     pub(crate) fn fed(&mut self, session: &mut Session, at: &Place, fed: &Fed) -> RemoteResult<()> {
         if !matches!(fed, Fed::Unseeded) {
@@ -485,6 +496,7 @@ impl Feeds {
             number,
             Open {
                 name: name.to_owned(),
+                row: (held.follow.table.clone(), row),
                 grant,
             },
         );
@@ -503,9 +515,9 @@ impl Feeds {
         number: u32,
         result: FunctionResult,
         tick: &mut RemoteTick,
-    ) -> RemoteResult<()> {
-        let Some(Open { name, grant }) = self.opens.remove(&number) else {
-            return Ok(());
+    ) -> RemoteResult<Vec<(String, [u8; 8])>> {
+        let Some(Open { name, grant, .. }) = self.opens.remove(&number) else {
+            return Ok(Vec::new());
         };
         let (mut stale, mut unseeded) = (false, false);
         if let Some(held) = self.held.get_mut(&name) {
@@ -546,7 +558,7 @@ impl Feeds {
             if reopens {
                 self.open(session, &name)?;
             }
-            return Ok(());
+            return Ok(Vec::new());
         }
         let FunctionResult::Value(value) = result else {
             return self.ungrant(session, &name, grant);
@@ -572,10 +584,10 @@ impl Feeds {
                 Ok(store.fields().grant_all(&grants)?)
             })?;
         }
-        if !answered {
-            self.unreached(session, [&name])?;
+        if answered {
+            return Ok(Vec::new());
         }
-        Ok(())
+        self.unreached(session, [&name])
     }
 
     /// docs/spec/fields/feeds.yaml, Unrevoked
@@ -584,9 +596,9 @@ impl Feeds {
         session: &mut Session,
         name: &str,
         refused: Option<(String, i64)>,
-    ) -> RemoteResult<()> {
+    ) -> RemoteResult<Vec<(String, [u8; 8])>> {
         let Some(held) = self.held.get_mut(name) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         held.follow.cap = None;
         held.follow.up_to = None;
@@ -602,16 +614,19 @@ impl Feeds {
         &mut self,
         session: &mut Session,
         names: impl IntoIterator<Item = &'a String>,
-    ) -> RemoteResult<()> {
+    ) -> RemoteResult<Vec<(String, [u8; 8])>> {
+        let mut unprinted = Vec::new();
         for name in names {
             if let Some(held) = self.held.get(name) {
                 let at = place(&held.follow);
-                session
-                    .store
-                    .step(Partition, move |store| Ok(store.fields().unreached(&at)?))?;
+                unprinted.extend(
+                    session
+                        .store
+                        .step(Partition, move |store| Ok(store.fields().unreached(&at)?))?,
+                );
             }
         }
-        Ok(())
+        Ok(unprinted)
     }
 }
 
@@ -621,6 +636,8 @@ pub(crate) struct Followed {
     pub owing: Vec<Place>,
     pub reopened: Vec<Place>,
     pub moved: Vec<Place>,
+    /// docs/spec/sync/pages.yaml, Rewritten
+    pub unprinted: Vec<(String, [u8; 8])>,
 }
 
 fn place(follow: &Follow) -> Place {

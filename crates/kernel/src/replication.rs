@@ -663,7 +663,7 @@ impl Core {
         if !row.fields.is_empty() {
             return;
         }
-        self.roomed(&row.table, &row.id);
+        self.peers.landed(&self.store, &row.table, &row.id);
     }
 
     /// docs/spec/sync/peers.yaml, Released
@@ -673,8 +673,8 @@ impl Core {
     }
 
     /// docs/spec/sync/peers.yaml, Released, Frame
-    fn roomed(&mut self, table: &str, id: &str) {
-        self.peers.landed(&self.store, table, id);
+    fn roomed(&mut self, row: &storage::RowKey) {
+        self.peers.landed(&self.store, &row.table, &row.document_id);
     }
 
     pub(crate) fn reported(&mut self, now: Time, report: Report) {
@@ -703,7 +703,7 @@ impl Core {
                         self.calls.landed();
                     }
                     // docs/spec/sync/pages.yaml, Applied
-                    TickEvent::Kept(row) => self.roomed(&row.table, &row.document_id),
+                    TickEvent::Kept(row) | TickEvent::Landed(row) => self.roomed(row),
                     TickEvent::Settlement(settlement) => {
                         self.shared(now, settlement);
                         self.outbox.sealer.settled(settlement.commit_seq);

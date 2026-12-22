@@ -224,6 +224,8 @@ pub struct Moved {
     pub followed: Vec<String>,
     /// docs/spec/runtime/dispatch.yaml, Localized
     pub paired: Vec<String>,
+    /// docs/spec/sync/pages.yaml, Rewritten
+    pub unprinted: Vec<(String, [u8; 8])>,
 }
 
 impl Moved {
@@ -234,6 +236,7 @@ impl Moved {
         self.left.extend(other.left);
         self.followed.extend(other.followed);
         self.paired.extend(other.paired);
+        self.unprinted.extend(other.unprinted);
     }
 
     #[must_use]
@@ -243,6 +246,7 @@ impl Moved {
             && self.left.is_empty()
             && self.followed.is_empty()
             && self.paired.is_empty()
+            && self.unprinted.is_empty()
     }
 }
 
@@ -575,6 +579,7 @@ impl Draft<'_> {
             rows,
             placed: rendered.placed,
             left: rendered.left,
+            unprinted: rendered.unprinted,
             ..Moved::default()
         }
     }

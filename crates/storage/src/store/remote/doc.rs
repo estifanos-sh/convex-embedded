@@ -98,25 +98,22 @@ impl Txn<'_> {
     pub(in super::super) fn remote_projection_held(
         &self,
         held: &HeldRow<'_>,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<Option<String>, StorageError> {
         Ident::decode(held.table)?;
         let Some((document_id, base)) = self
             .remote_projection_read(held.table, held.server_document_id)?
             .filter(|head| head.held)
             .map(|head| (head.local_document_id, head.server_base))
         else {
-            return Ok(false);
+            return Ok(None);
         };
         if base.as_deref() != Some(held.plain_hash) {
-            return Ok(false);
+            return Ok(None);
         }
-        if !held.live {
-            return Ok(true);
-        }
-        Ok(
-            self.doc_has(held.table, &document_id)?
-                && !self.room_rowed(held.table, &document_id)?,
-        )
+        let stands = !held.live
+            || self.doc_has(held.table, &document_id)?
+                && !self.room_rowed(held.table, &document_id)?;
+        Ok(stands.then_some(document_id))
     }
 
     pub(super) fn deletion(

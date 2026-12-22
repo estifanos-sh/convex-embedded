@@ -149,6 +149,11 @@ impl Driven {
         driver.carry(turn, records);
     }
 
+    pub fn unprint(&mut self, now: value::Time, unprinted: &[(String, [u8; 8])]) {
+        let (driver, turn) = self.turn(now);
+        driver.unprint(turn, unprinted);
+    }
+
     pub fn discard(&mut self, page_id: &str) -> remote::RemoteResult<()> {
         self.driver.discard(&mut self.names, page_id)
     }

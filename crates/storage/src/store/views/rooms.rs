@@ -114,16 +114,6 @@ impl Rooms<'_> {
     ) -> Result<Vec<Option<crate::room::RowState>>, StorageError> {
         self.store.snapshot(|txn| txn.room_states(rows))
     }
-
-    /// docs/spec/sync/peers.yaml, Room, Forked
-    pub fn clear(
-        &self,
-        room: &str,
-        me: sequence::room::Author,
-        rows: &[(String, String)],
-    ) -> Result<(), StorageError> {
-        self.event(|event| event.clear(room, me, rows))
-    }
 }
 
 #[cold]

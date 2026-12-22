@@ -113,6 +113,7 @@ impl TickEvent {
         Some(match event {
             remote::TickEvent::Row(_)
             | remote::TickEvent::Kept(_)
+            | remote::TickEvent::Landed(_)
             | remote::TickEvent::Behind(..)
             | remote::TickEvent::Caught(..)
             | remote::TickEvent::PageBehind(_)

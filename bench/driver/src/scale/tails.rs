@@ -459,8 +459,10 @@ fn opens(deployment: &Deployment, cap: &str) -> usize {
 
 /// A co-member's frame placing one row of its own into `row`'s `items`
 /// (docs/spec/sync/peers.yaml, Placed): the field followed from the placement, with no write of
-/// the device's own (docs/spec/fields/log.yaml, Followed).
-fn placed(store: &EmbeddedStore, row: &str) -> Result<(), String> {
+/// the device's own (docs/spec/fields/log.yaml, Followed), and the prints the render dropped
+/// handed to the driver, as the kernel hands them (docs/spec/sync/pages.yaml, Rewritten).
+fn placed(deployment: &mut Deployment, row: &str) -> Result<(), String> {
+    let store = Arc::clone(&deployment.store);
     let kind = sequence::Kind::List(Box::new(sequence::Kind::Map(vec![(
         "title".to_owned(),
         sequence::Kind::List(Box::new(sequence::Kind::Value)),
@@ -510,14 +512,16 @@ fn placed(store: &EmbeddedStore, row: &str) -> Result<(), String> {
         .rooms()
         .event(|event| {
             event.order((handle, "room"), |order| {
-                order.facts.render(std::slice::from_ref(&render)).is_some()
+                order.facts.render(std::slice::from_ref(&render))
             })
         })
         .map_err(failed)?;
     store.rooms().close(handle);
-    rendered
-        .then_some(())
-        .ok_or_else(|| "the placement did not render".to_owned())
+    let (_, rendered) = rendered.ok_or("the placement did not render")?;
+    deployment
+        .driver
+        .unprint(value::Time::ZERO, &rendered.unprinted);
+    Ok(())
 }
 
 /// How the deployment answers the open sent under `A` once `B` was handed.
@@ -551,7 +555,7 @@ fn reversed(dir: &Path, late: Late) -> Result<(usize, usize, bool), String> {
         .first()
         .cloned()
         .ok_or("the page changed no row")?;
-    placed(&store, &row)?;
+    placed(&mut deployment, &row)?;
     woken(&mut deployment, 9)?;
     handed(&mut deployment, 0, ("A", 1))?;
     let field = tails(&deployment)

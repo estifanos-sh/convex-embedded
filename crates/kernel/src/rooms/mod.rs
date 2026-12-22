@@ -504,7 +504,7 @@ impl Rooms {
                 }
             }
             let unclaimed: Vec<(String, String)> = again.difference(&claimed).cloned().collect();
-            event.clear(&name, me, &unclaimed)?;
+            moved.unprinted.extend(event.clear(&name, me, &unclaimed)?);
             Ok(moved)
         })
     }

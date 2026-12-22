@@ -2283,9 +2283,11 @@ impl RemoteDriver {
                 )?);
             }
             Waiter::Seed { open } => {
-                self.pulls
+                let unprinted = self
+                    .pulls
                     .feeds
                     .opened(&mut self.session, open, result, tick)?;
+                self.rows.unprint(names, &unprinted);
             }
             Waiter::Lookup { call, count } => self.looked(call, count, &result, tick)?,
             Waiter::Upload => {
@@ -2413,6 +2415,12 @@ impl RemoteDriver {
         tick.notice(session::function_result_error(storage::WIRE_ENDPOINT_PUSH, result).cause());
     }
 
+    /// docs/spec/sync/pages.yaml, Rewritten
+    pub fn unprint(&mut self, turn: Turn<'_>, unprinted: &[(String, [u8; 8])]) {
+        let Turn { names, .. } = turn;
+        self.rows.unprint(names, unprinted);
+    }
+
     /// docs/spec/sync/pages.yaml, Closed
     fn fields_turn(&mut self, names: &mut dyn Namer) -> RemoteResult<bool> {
         let through = self.through().map(i64::from);
@@ -2422,6 +2430,7 @@ impl RemoteDriver {
             .feeds
             .follow(&mut self.session, through, &|page| rows.awake(page))?;
         let moved = !followed.moved.is_empty();
+        self.rows.unprint(names, &followed.unprinted);
         for at in &followed.reopened {
             self.rows.tails.stalled(at);
         }
