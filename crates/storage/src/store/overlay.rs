@@ -239,6 +239,9 @@ impl Txn<'_> {
             }
             // docs/spec/sync/peers.yaml, Placed
             (None, None, None) if held.is_none() && before.rowed.is_none() => {
+                let identity = self.identity_key.read();
+                self.driver
+                    .keys(&mut |keys| keys.room_rowed(&identity, room, (table, id), layered))?;
                 return Ok(Lodged::Unlanded);
             }
             (None, None, None) => Base::Absent,
@@ -276,7 +279,7 @@ impl Txn<'_> {
         } else {
             self.origin_standing_write((table, id), projection, standing)?;
         }
-        if standing.rowed.is_some() || before.rowed.is_some() {
+        if standing.rowed.is_some() || before.rowed.is_some() || !layered {
             let identity = self.identity_key.read();
             self.driver.keys(&mut |keys| {
                 keys.room_rowed(&identity, room, (table, id), standing.rowed.is_some())
@@ -390,17 +393,15 @@ impl Txn<'_> {
 
     /// docs/spec/sync/peers.yaml, Scope, Released
     pub(super) fn room_stands(&self, table: &str, row: &str) -> Result<bool, StorageError> {
-        let (standing, units) = self.origin_room(table, row)?;
-        Ok(standing.stands()
-            || !units.is_empty()
+        let stands = |id: &str| -> Result<bool, StorageError> {
+            Ok(self.origin_room(table, id)?.0.stands() || !self.room_rowing(table, id)?.is_empty())
+        };
+        Ok(stands(row)?
             || match value::RowId::decode(row)
                 .map(|id| self.id_resolve(table, id))
                 .transpose()?
             {
-                Some(Locus::Minted { id, .. }) => {
-                    let (standing, units) = self.origin_room(table, &id)?;
-                    standing.stands() || !units.is_empty()
-                }
+                Some(Locus::Minted { id, .. }) => stands(&id)?,
                 Some(Locus::Hosted(_) | Locus::Unbound(_)) | None => false,
             })
     }
@@ -429,7 +430,7 @@ impl Txn<'_> {
         &self,
         table: &str,
         id: &str,
-        (holds, rooms): (bool, Option<&[String]>),
+        (holds, rooms): (bool, &[String]),
     ) -> Result<bool, StorageError> {
         let projection = if holds || self.rooms_rowed()? {
             self.origin_projection(table, id)?
@@ -459,16 +460,9 @@ impl Txn<'_> {
             },
         )?;
         let identity = self.identity_key.read();
-        match rooms {
-            Some(rooms) => {
-                for room in rooms {
-                    self.driver
-                        .keys(&mut |keys| keys.room_switch(&identity, Some(room), (table, id)))?;
-                }
-            }
-            None => self
-                .driver
-                .keys(&mut |keys| keys.room_switch(&identity, None, (table, id)))?,
+        for room in rooms {
+            self.driver
+                .keys(&mut |keys| keys.room_switch(&identity, room, (table, id)))?;
         }
         Ok(true)
     }
@@ -484,7 +478,7 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.room_unswitch(&identity, rooms))?;
         drop(identity);
         let rows: std::collections::BTreeSet<(&str, &str)> = (unswitched.rooms.values().flatten())
-            .chain(&unswitched.every)
+            .chain(&unswitched.unheld)
             .map(|(table, id)| (table.as_str(), id.as_str()))
             .collect();
         let rows: Vec<(&str, &str)> = rows.into_iter().collect();

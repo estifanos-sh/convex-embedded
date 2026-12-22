@@ -1257,8 +1257,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             },
         )?,
         Table::RoomSwitched => {
-            keys.room_switch(IDENTITY, Some(ROW), (TABLE, ROW))?;
-            keys.room_switch(IDENTITY, None, (TABLE, ROW))?;
+            keys.room_switch(IDENTITY, ROW, (TABLE, ROW))?;
         }
         Table::RoomRowed => keys.room_rowed(IDENTITY, ROW, (TABLE, ROW), true)?,
         Table::FileHoldersByFile

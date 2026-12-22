@@ -12,10 +12,6 @@ use crate::error::StorageError;
 use crate::room::{Fact, Keep, Kept, Stored, Unswitched, Verdict};
 
 const FRAMED: i64 = 1;
-/// docs/spec/storage/layout.md, `RoomKeys`
-const CLAIMED: u8 = 0;
-/// docs/spec/storage/layout.md, `RoomKeys`
-const UNCLAIMED: u8 = 1;
 /// docs/spec/sync/peers.yaml, Released
 const OWED: i64 = 2;
 
@@ -158,15 +154,15 @@ impl Keys<'_> {
     pub(crate) fn room_switch(
         &mut self,
         identity: &str,
-        room: Option<&str>,
+        room: &str,
         (table, row): (&str, &str),
     ) -> Result<(), StorageError> {
-        let head = self.scoped(Table::RoomSwitched, identity)?;
-        let key = match room {
-            Some(room) => head.tag(CLAIMED).ordinal(self.ordinal(Kind::Room, room)?),
-            None => head.tag(UNCLAIMED),
-        };
-        self.write(key.text(table).text(row), Vec::new());
+        let key = self
+            .scoped(Table::RoomSwitched, identity)?
+            .ordinal(self.ordinal(Kind::Room, room)?)
+            .text(table)
+            .text(row);
+        self.write(key, Vec::new());
         Ok(())
     }
 
@@ -240,10 +236,7 @@ impl Keys<'_> {
             usize::MAX,
             &mut |mut fields, _| {
                 any = true;
-                let room = match fields.tag()? {
-                    CLAIMED => held.get(&fields.ordinal()?).copied(),
-                    _ => None,
-                };
+                let room = held.get(&fields.ordinal()?).copied();
                 let row = (fields.text()?, fields.text()?);
                 match room {
                     Some(room) => unswitched
@@ -251,7 +244,7 @@ impl Keys<'_> {
                         .entry(room.to_owned())
                         .or_default()
                         .push(row),
-                    None => unswitched.every.push(row),
+                    None => unswitched.unheld.push(row),
                 }
                 Ok(true)
             },

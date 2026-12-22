@@ -316,6 +316,13 @@ impl Facts<'_, '_> {
             .txn
             .origin_unit_write((table, &row, unit), entry.clone());
         self.held(done);
+        let identity = self.txn.identity_key.read();
+        let done = self
+            .txn
+            .driver
+            .keys(&mut |keys| keys.room_rowed(&identity, self.room, (table, &row), true));
+        drop(identity);
+        self.held(done);
         self.landings.borrow_mut().insert(
             (table.to_owned(), row.into_owned(), unit.to_owned()),
             Some(entry),
@@ -520,7 +527,7 @@ impl<'e, 't> Event<'e, 't> {
         &self,
         table: &str,
         id: &str,
-        holds: (bool, Option<&[String]>),
+        holds: (bool, &[String]),
     ) -> Result<bool, StorageError> {
         self.txn.room_landed(table, id, holds)
     }

@@ -221,7 +221,6 @@ impl Rooms {
             once(|table: &str, id: value::RowId<'_>| Ok(store.id().resolve(table, id)?.filed()));
         let mut lands = Vec::new();
         let mut scopes = BTreeSet::new();
-        let mut every = false;
         for (table, row) in rows {
             let roomed = match store.table(table) {
                 Ok(def) => def.placement == storage::TablePlacement::Replicated,
@@ -244,31 +243,40 @@ impl Rooms {
             };
             // docs/spec/sync/peers.yaml, Departed
             let image = super::stored(store, table, row)?;
-            let claiming = self.claiming(store, &resolve, (table, row, &id), image.as_ref())?;
-            every |= claiming.is_empty();
+            let rowing = store.rooms().rowing(table, &id)?;
+            let claiming = self.claiming(store, &resolve, (table, row), image.as_ref(), &rowing)?;
+            let mut rooms: BTreeSet<String> = claiming
+                .iter()
+                .map(|scope| remote::link::room::named(&scope.ordered()))
+                .collect();
+            rooms.extend(rowing);
+            if rooms.is_empty() {
+                continue;
+            }
             scopes.extend(claiming.iter().cloned());
-            lands.push((table, row, id, released, claiming));
+            lands.push((
+                table,
+                row,
+                id,
+                released,
+                claiming,
+                rooms.into_iter().collect::<Vec<_>>(),
+            ));
         }
         if lands.is_empty() {
             return Ok(Moved::default());
         }
-        self.event(store, (!every).then_some(&scopes), |event, streams, _| {
+        self.event(store, Some(&scopes), |event, streams, _| {
             let mut moved = Moved::default();
-            for (table, row, id, released, claiming) in &lands {
+            for (table, row, id, released, claiming, rooms) in &lands {
                 let rows = BTreeSet::from([
                     ((*table).clone(), (*row).clone()),
                     ((*table).clone(), id.clone()),
                 ]);
-                let at: Vec<usize> = if claiming.is_empty() {
-                    (0..streams.len()).collect()
-                } else {
-                    claiming
-                        .iter()
-                        .filter_map(|scope| {
-                            streams.binary_search_by(|(each, _)| each.cmp(scope)).ok()
-                        })
-                        .collect()
-                };
+                let at: Vec<usize> = claiming
+                    .iter()
+                    .filter_map(|scope| streams.binary_search_by(|(each, _)| each.cmp(scope)).ok())
+                    .collect();
                 let mut holds = false;
                 for &at in &at {
                     let Some((_, stream)) = streams.get_mut(at) else {
@@ -285,11 +293,6 @@ impl Rooms {
                     holds |= held;
                     moved.join(shown);
                 }
-                let claimed: Vec<String> = claiming
-                    .iter()
-                    .map(|scope| remote::link::room::named(&scope.ordered()))
-                    .collect();
-                let rooms = (!claiming.is_empty()).then_some(claimed.as_slice());
                 if event.landed(table, id, (holds, rooms))? {
                     for &at in &at {
                         if let Some((_, stream)) = streams.get_mut(at) {
@@ -307,8 +310,9 @@ impl Rooms {
         &self,
         store: &storage::Step<'_>,
         resolve: &remote::link::room::Resolve<'_>,
-        (table, row, id): (&str, &str, &str),
+        (table, row): (&str, &str),
         image: Option<&Value>,
+        rowing: &[String],
     ) -> Result<BTreeSet<Scope>, StorageError> {
         let mut claiming = BTreeSet::new();
         for (scope, room) in self
@@ -355,15 +359,15 @@ impl Rooms {
             }
         }
         // docs/spec/sync/peers.yaml, Departed
-        for room in store.rooms().rowing(table, id)? {
-            let Some(named) = value::RowId::decode(&room) else {
+        for room in rowing {
+            let Some(named) = value::RowId::decode(room) else {
                 continue;
             };
             let Some(owner) = store.id().owner(named)? else {
                 continue;
             };
             let scope = Scope::Audience {
-                audience: (owner, room),
+                audience: (owner, room.clone()),
             };
             if self.held.contains_key(&scope) {
                 claiming.insert(scope);
@@ -391,10 +395,7 @@ impl Rooms {
                     .rooms
                     .remove(&remote::link::room::named(&scope.ordered()))
                     .unwrap_or_default();
-                let rows: BTreeSet<(String, String)> = own
-                    .into_iter()
-                    .chain(unswitched.every.iter().cloned())
-                    .collect();
+                let rows: BTreeSet<(String, String)> = own.into_iter().collect();
                 if !rows.is_empty() {
                     moved.join(stream.again_in(event, &rows)?);
                 }

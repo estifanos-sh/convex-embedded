@@ -337,15 +337,15 @@ row's:
 - facts: `[RoomFacts][identity][room][kind][key]` → one signed fact the room holds, overwritten in place
   and dropped as the fact goes: a membership delete by its statement's digest and an author's
   proof of least cut by the author.
-- switched: `[RoomSwitched][identity][0][room][table][row]` → nothing, each row whose Origin
-  `RemoteProjection` standing is switched, filed under each room claiming it as it switched, and
-  `[RoomSwitched][identity][1][table][row]` → nothing, once, for a row no room claimed. Going
-  offline reads them in one scan, re-renders each held room's own rows and every other row in every
-  held room (docs/spec/sync/peers.yaml, Released), and drops them all.
+- switched: `[RoomSwitched][identity][room][table][row]` → nothing, each row whose Origin
+  `RemoteProjection` standing is switched, filed under each room it landed in. Going offline reads
+  them in one scan, re-renders each held room's own rows, clears every filed row's switch, and drops
+  them all (docs/spec/sync/peers.yaml, Released).
 - rowed: `[RoomRowed][identity][table][row][room]` → nothing, each room whose render left the row
-  standing, put by that render and dropped by the one that clears the row's standing, so a landing
-  reads the rooms a row stands in by the row, its document or none (docs/spec/sync/peers.yaml,
-  Released).
+  standing, whose cells stand on it before it holds a copy, or which landed a unit of it (Ranked),
+  put by that render or landing and dropped by a render that leaves no standing and no cell, so a
+  landing reads the rooms a row stands in by the row, its document or none, and a row no room
+  claims and none stands on lands in no room (docs/spec/sync/peers.yaml, Released).
 
 How a room's render left each row is the row's Origin `RemoteProjection` record
 (`crate::types::Standing`), beside its landed copy (docs/spec/sync/peers.yaml, Released).
