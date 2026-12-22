@@ -273,6 +273,21 @@ export const rooted = query({
   },
 });
 
+export const entered = query({
+  args: {
+    entry: v.union(v.literal("none"), v.literal("rooted"), v.literal("lineages"), v.literal("named")),
+    row: v.string(),
+  },
+  handler: async (ctx, { entry, row }) => {
+    if (entry === "rooted") await ctx.runQuery(components.embedded.rows.rooted, { table: "spaces", row });
+    if (entry === "lineages")
+      await ctx.runQuery(components.embedded.rows.lineages, { rows: [{ table: "spaces", id: row }] });
+    if (entry === "named")
+      await ctx.runQuery(components.embedded.rows.named, { rows: [{ table: "spaces", lineage: row }] });
+    return (await ctx.meta.getTransactionMetrics()).databaseQueries.used;
+  },
+});
+
 export const spent = query({
   args: { name: v.string(), args: v.any(), via: v.union(v.literal("pull"), v.literal("handler")) },
   handler: async (ctx, { name, args, via }) => {
@@ -2208,6 +2223,37 @@ const pageRanges = async (size: number): Promise<void> => {
  */
 const PRICED = 36;
 
+/**
+ * The most index ranges each entry a read crosses spends on its first call in a transaction beyond
+ * the same query calling none (docs/spec/sync/pages.yaml, Priced): the crossing's 7, Convex's 3
+ * initialization reads and one a module `rows` reaches, itself among them, and the entry's own
+ * reads. An entry that loads the runtime's chunk spends about 9 more and is red.
+ */
+const ENTERED = { rooted: 12, lineages: 10, named: 9 };
+
+/** Each entry a read crosses, called once alone in a transaction, red past {@link ENTERED}. */
+const enteredRanges = async (size: number, space: string): Promise<void> => {
+  const spent = async (entry: "none" | keyof typeof ENTERED): Promise<number> => {
+    const ranges: unknown = await hosted.query("ranges:entered", { entry, row: space });
+    return typeof ranges === "number" ? ranges : Number.NaN;
+  };
+  const none = await spent("none");
+  const counted: Record<string, number> = { noneRanges: none };
+  const over: string[] = [];
+  for (const entry of ["rooted", "lineages", "named"] as const) {
+    const beyond = (await spent(entry)) - none;
+    counted[`${entry}Ranges`] = beyond;
+    if (!(beyond <= ENTERED[entry])) over.push(`${entry} ${beyond}, past ${ENTERED[entry]}`);
+  }
+  report({
+    axis: "spaces",
+    size,
+    operation: "deployment: each entry a read crosses, called alone beside a query calling none",
+    counted,
+    ...(over.length === 0 ? {} : { red: over.join("; ") }),
+  });
+};
+
 /** pages:list's page read of `space` beside its handler as plain Convex runs it, each in one
  * transaction, red past {@link PRICED}. */
 const readRanges = async (size: number, space: string): Promise<void> => {
@@ -2310,6 +2356,7 @@ const spacesAxis = async (size: number): Promise<void> => {
   await owner.ask("release");
   await pageRanges(size);
   await readRanges(size, ids[0] ?? "");
+  await enteredRanges(size, ids[0] ?? "");
   const cold = device();
   const start = await cold.start();
   await linked(cold);
