@@ -4,7 +4,7 @@ use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Chunks, Content, Fold, Folded};
 use sequence::chunk::key::Inc;
 use sequence::chunk::map::{Map, Maps};
-use sequence::chunk::op::Landed;
+use sequence::chunk::op::{Landed, Op};
 use sequence::chunk::router::Router;
 
 use super::{BOUND, Chars, View};
@@ -45,6 +45,28 @@ impl Chars {
             (Err(error), None) => Err(followed(error)),
             (Ok(folded), None) => Ok((folded.router, folded.chunks, folded.maps)),
         }
+    }
+
+    /// docs/spec/fields/log.yaml, Follow
+    pub fn followed(
+        &mut self,
+        records: &[Landed],
+        own: Option<u32>,
+        (router, chunks, maps): (Router, &[Chunk], Vec<Map>),
+    ) -> Result<(), StorageError> {
+        self.name_ties(chunks)?;
+        let mine = own.or(self.own);
+        let landed: Vec<(u32, Option<i64>, &[Op])> = records
+            .iter()
+            .flat_map(|record| {
+                let counter = (Some(record.index) == mine).then_some(record.counter);
+                record
+                    .edits
+                    .iter()
+                    .map(move |edited| (record.index, counter, edited.ops.as_slice()))
+            })
+            .collect();
+        self.apply(&landed, maps, router, own)
     }
 }
 

@@ -2376,13 +2376,15 @@ fn follow(
     let unkeyed = match field {
         Field::Text(chars) => {
             let (router, chunks, maps) = chars.replay(records, (&mut next, kept.counter))?;
-            if foreign {
-                chars.realign(&router, &chunks, seeded)?;
-            }
             if next != kept.next {
                 return Err(broken("a followed fold that numbered a document"));
             }
-            lay_text(chars, own, router, &chunks, maps)?;
+            if foreign {
+                chars.realign(&router, &chunks, seeded)?;
+                lay_text(chars, own, router, &chunks, maps)?;
+            } else {
+                chars.followed(records, own, (router, &chunks, maps))?;
+            }
             Vec::new()
         }
         Field::Kinds(containers) => {
