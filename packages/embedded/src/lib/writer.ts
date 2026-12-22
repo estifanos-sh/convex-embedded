@@ -143,24 +143,6 @@ export class Writer {
   }
 
   /** {@link Integers} */
-  u64be(value: number): void {
-    this.reserve(8);
-    const buffer = this.buffer;
-    const at = this.at;
-    const high = Math.floor(value / TWO_POW_32);
-    const low = value >>> 0;
-    buffer[at] = high >>> 24;
-    buffer[at + 1] = (high >>> 16) & 0xff;
-    buffer[at + 2] = (high >>> 8) & 0xff;
-    buffer[at + 3] = high & 0xff;
-    buffer[at + 4] = low >>> 24;
-    buffer[at + 5] = (low >>> 16) & 0xff;
-    buffer[at + 6] = (low >>> 8) & 0xff;
-    buffer[at + 7] = low & 0xff;
-    this.at = at + 8;
-  }
-
-  /** {@link Integers} */
   i64(input: number): void {
     const value = Math.trunc(input);
     if (!Number.isSafeInteger(value)) {
