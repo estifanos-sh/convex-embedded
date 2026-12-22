@@ -560,9 +560,7 @@ class Socket {
     const kind = String(Reflect.get(Object(request), "kind") ?? query.udfPath);
     const before = { ...this.#store.counted };
     const called = new Map(this.#registry.called);
-    const invalidated =
-      query.read !== undefined &&
-      this.#store.overlap(query.read.reads, this.#store.since(query.read.at)).length > 0;
+    const invalidated = query.read !== undefined && this.#invalidated(query);
     const at = this.#store.now;
     let diverged = false;
     let failed = false;
@@ -620,6 +618,17 @@ class Socket {
     }
   }
 
+  /** Whether a commit since `query`'s last run wrote into what it read, or that run failed: as
+   * Convex's sync worker, a transition reruns only such a subscription. A run no commit since
+   * touched holds at the newest version, so the next check reads only the commits after it. */
+  #invalidated(query: Subscribed): boolean {
+    if (query.read === undefined) return true;
+    if (this.#store.overlap(query.read.reads, this.#store.since(query.read.at)).length > 0)
+      return true;
+    query.read = { reads: query.read.reads, at: this.#store.now };
+    return false;
+  }
+
   /** `ran`, a run of `query` handed to the seated session, counted by its kind. */
   #hand(query: Subscribed, ran: Record<string, JSONValue>): Record<string, JSONValue> {
     const kinds = this.handed.get(this.#seat) ?? new Map<string, number>();
@@ -651,7 +660,7 @@ class Socket {
     }
     const added = new Set(modifications.map((change) => Reflect.get(Object(change), "queryId")));
     for (const [queryId, query] of this.#session.queries) {
-      if (added.has(queryId)) continue;
+      if (added.has(queryId) || !this.#invalidated(query)) continue;
       const was = query.value;
       const ran = await this.#run(query);
       if (query.value !== was) modifications.push({ queryId, ...this.#hand(query, ran) });
@@ -1079,6 +1088,7 @@ class Socket {
     this.#session.ts = Math.max(this.#store.now, this.#session.ts);
     const modifications: JSONValue[] = [];
     for (const [queryId, query] of this.#session.queries) {
+      if (!this.#invalidated(query)) continue;
       const was = query.value;
       const ran = await this.#run(query);
       if (query.value !== was) modifications.push({ queryId, ...this.#hand(query, ran) });
