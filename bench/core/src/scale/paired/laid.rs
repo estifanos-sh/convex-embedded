@@ -1,16 +1,17 @@
 //! `laid <pack> <socket> [dir]`: a call of `vaults:repay`, whose sealed pay waits in Bob's outbox
-//! for the admission of a provider whose sign-in his host has not answered, over the bench
-//! application's deployment in process as `paired.rs` plays it (docs/spec/fields/sealed.yaml,
-//! Laid; docs/spec/runtime/kernel.yaml, Gated). An update of the application is Bob's placed pack
-//! with `vaults:repay`'s sealed declaration rewritten, which his device's next launch installs.
+//! for the deployment's admission of a provider whose token his host read, laid naming his account
+//! before he relaunches, over the bench application's deployment in process as `paired.rs` plays
+//! it (docs/spec/fields/sealed.yaml, Laid; docs/spec/runtime/kernel.yaml, Gated). An update of the
+//! application is Bob's placed pack with `vaults:repay`'s sealed declaration rewritten, which his
+//! device's next launch installs.
 //! Eight runs:
 //!
 //! - **kept**: Bob's device holds his vault's key, relaunches and the call runs: it is pushed once
 //!   and the deployment's sealed pay changes;
 //! - **standin**: Bob's keychain refuses his device's slot reads, so it holds no key of his account
-//!   and the pay is laid as a stand-in: once his device relaunches, still holding no key, and the
-//!   call runs, it is refused `EMBEDDED_UNHELD`, never pushed, and kept as a `rejected` revision of
-//!   the call (docs/spec/mutations/revisions.yaml, Called);
+//!   and the pay is laid as a stand-in: once the call runs, still holding no key, it is refused
+//!   `EMBEDDED_UNHELD` and never pushed, heard by its caller or, with none left, kept as a
+//!   `rejected` revision of the call (docs/spec/mutations/revisions.yaml, Called);
 //! - **renamed**: Bob is offline and the provider's host answers another account's token, so the
 //!   call is laid again naming that account (docs/spec/storage/outbox.md, Parked);
 //! - **resealed**: an update that seals nothing lays the pay Bob passed, a one-item array, as given,
@@ -28,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use bench_trace::gate;
-use binding::{CallKind, CoreAnswer, CoreInput};
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
 use value::Value;
 
 use super::parked::{booted, gated, pay, plaintext, pushes, text};
@@ -74,7 +75,8 @@ struct Laid {
     paid: bool,
     /// The codes of the call's `rejected` revisions Bob's device holds.
     rejected: Vec<String>,
-    /// The code Bob's device answered the call with as it was laid or, forged, as it was called.
+    /// The code Bob's device answered the call with as it was laid or its account read or, forged,
+    /// as it was called.
     refused: Option<String>,
 }
 
@@ -275,12 +277,41 @@ fn forge(world: &mut World, args: &Value) -> Result<Laid, String> {
     peer.driven
         .drive(vec![CoreInput::Network { online: true }])?;
     world.settle()?;
-    let (order, _) = pushes(world);
     Ok(Laid {
-        pushed: order.iter().filter(|function| *function == ANY).count(),
+        pushed: pushes(world).1.len(),
         refused,
         ..Laid::default()
     })
+}
+
+/// The code Bob's device refused `call` with, if it settled.
+fn answered(world: &mut World, call: u32) -> Option<String> {
+    match world.peers.get_mut(1)?.driven.settled(call)? {
+        CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure } => {
+            Some(failure.code.unwrap_or_default())
+        }
+        _ => None,
+    }
+}
+
+/// Bob's host answers the token reads his core asked with his token, and nothing else of his
+/// turn runs: the call is laid naming his account while its provider still waits for the
+/// deployment's admission, which the relaunch keeps (docs/spec/runtime/kernel.yaml, Gated).
+fn read(world: &mut World) -> Result<(), String> {
+    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    let heard = peer
+        .driven
+        .heard
+        .as_mut()
+        .map_or_else(Vec::new, std::mem::take);
+    let mut answers = Vec::new();
+    for effect in heard {
+        match effect {
+            CoreEffect::Auth { op, provider, .. } => answers.push(peer.answer(op, provider, None)),
+            effect => peer.driven.heard.get_or_insert_default().push(effect),
+        }
+    }
+    peer.driven.drive(answers)
 }
 
 fn measured(pack: &str, program: &str, dir: &Path, run: Run) -> Result<Laid, String> {
@@ -318,12 +349,12 @@ fn measured(pack: &str, program: &str, dir: &Path, run: Run) -> Result<Laid, Str
                 .drive(vec![CoreInput::Network { online: false }])?;
         }
         let call = gated(&mut world, (1, tab), ANY, &args)?;
-        let refused = match world.peers.get_mut(1).ok_or("no bob")?.driven.settled(call) {
-            Some(CoreAnswer::Failed { failure }) => Some(failure.code.unwrap_or_default()),
-            _ => None,
-        };
+        let mut refused = answered(&mut world, call);
         if run == Run::Renamed {
             world.settle()?;
+        } else {
+            read(&mut world)?;
+            refused = refused.or_else(|| answered(&mut world, call));
         }
         let standing = world.peers.get(1).ok_or("no bob")?.driven.core.standing();
         let held = std::cell::Cell::new(0);
@@ -344,8 +375,7 @@ fn measured(pack: &str, program: &str, dir: &Path, run: Run) -> Result<Laid, Str
             }
         })?;
         world.settle()?;
-        let (order, _) = pushes(&mut world);
-        let pushed = order.iter().filter(|function| *function == ANY).count();
+        let pushed = pushes(&mut world).1.len();
         let called = world.call(1, CallKind::Query, "vaults:called", &object(&[]))?;
         let rejected = called
             .get("page")
@@ -401,8 +431,8 @@ fn passes(
             1,
         ),
         (
-            "stand-ins refused EMBEDDED_UNHELD and kept as a rejected revision",
-            unheld(standin),
+            "stand-ins refused EMBEDDED_UNHELD, to their caller or as a rejected revision",
+            unheld(standin) + u64::from(standin.refused.as_deref() == Some("EMBEDDED_UNHELD")),
             1,
         ),
         ("stand-ins pushed or paid", ran(standin), 0),
@@ -413,7 +443,11 @@ fn passes(
         ),
         (
             "laid sealed arguments an update stopped sealing refused EMBEDDED_UNHELD",
-            unheld(unsealed),
+            if unsealed.refused.is_none() {
+                unheld(unsealed)
+            } else {
+                0
+            },
             1,
         ),
         (
