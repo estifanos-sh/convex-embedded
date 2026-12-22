@@ -18,6 +18,7 @@ inductive Input where
   | Refusal (query : Nat)
   | Renewal (query : Nat)
   | Paged (row : Nat)
+  | Agreed
   | Offline
   | Left
   deriving DecidableEq, Repr
@@ -51,6 +52,8 @@ inductive Step : State → Input → State → Prop where
       Step (.Current s_query) (.Renewal i_query) (.Renewed t_query)
   | Current_Returned_Current {s_query : Nat} {t_query : Nat} :
       Step (.Current s_query) .Returned (.Current t_query)
+  | Current_Agreed_Unasked {s_query : Nat} :
+      Step (.Current s_query) .Agreed .Unasked
   | Current_Left_Unasked {s_query : Nat} :
       Step (.Current s_query) .Left .Unasked
   | Refused_Answered_Current {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :

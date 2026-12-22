@@ -1215,17 +1215,13 @@ impl RemoteDriver {
             Next::Queue { fenced, landed } => {
                 self.queue_changed_results(tick, fenced, landed).map(Some)
             }
-            Next::Held(dispatch) => {
-                let rows = &self.rows;
-                self.pushes
-                    .held_turn(&mut self.session, &mut self.pulls.paged, &|page| {
-                        rows.awake(page)
-                    })
-                    .map(|written| {
-                        tick.merge(written);
-                        Some(Next::Keyed(dispatch))
-                    })
-            }
+            Next::Held(dispatch) => self
+                .pushes
+                .held_turn(&mut self.session, &mut self.pulls.paged)
+                .map(|written| {
+                    tick.merge(written);
+                    Some(Next::Keyed(dispatch))
+                }),
             Next::Keyed(dispatch) => self.keyed(tick).map(|()| Some(Next::Fields(dispatch))),
             Next::Fields(dispatch) => self.fields(tick, dispatch).map(|()| Some(Next::Flush)),
             Next::Flush => self.flush(tick).map(|()| Some(Next::Release)),
@@ -2377,12 +2373,10 @@ impl RemoteDriver {
         }
         // docs/spec/fields/merge.yaml, Holds
         if !mismatched && !self.authenticating() && self.pushes.withholding() {
-            let rows = &self.rows;
-            tick.merge(self.pushes.held_turn(
-                &mut self.session,
-                &mut self.pulls.paged,
-                &|page| rows.awake(page),
-            )?);
+            tick.merge(
+                self.pushes
+                    .held_turn(&mut self.session, &mut self.pulls.paged)?,
+            );
             if self.pushes.keyed && !self.replay.fenced() {
                 tick.merge(self.pushes.dispatch(&mut self.session)?);
             }

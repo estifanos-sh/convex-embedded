@@ -685,13 +685,12 @@ impl Watch {
         held: &mut Held,
         paged: &mut Paged,
         tick: &mut RemoteTick,
-        awake: &dyn Fn(&str) -> bool,
     ) -> RemoteResult<()> {
         let ts = u64::try_from(session.base.version().ts.nanos()).unwrap_or(0);
         if let Some(taken) = self.take(session, held, paged, ts)? {
             super::dispatch::told(tick, taken);
         }
-        self.hold(session, held, paged, awake)?;
+        self.hold(session, held, paged)?;
         self.tell(session, tick)
     }
 
@@ -1139,7 +1138,6 @@ impl Watch {
         session: &mut Session,
         held: &mut Held,
         paged: &mut Paged,
-        awake: &dyn Fn(&str) -> bool,
     ) -> RemoteResult<()> {
         let mut names = self.deferred.clone();
         let mut writers = BTreeSet::from([held.writer]);
@@ -1182,18 +1180,7 @@ impl Watch {
                     if !held.holds(&text) && Self::disclosed(store, name, &|_| true)? {
                         held.hold(&text);
                     }
-                    let mut next = held.wants(&text);
-                    // docs/spec/sync/driver.yaml, Follow
-                    if next.chunks.is_none()
-                        && held.control(&text).is_some()
-                        && self
-                            .asked
-                            .get(&name)
-                            .is_none_or(|(asker, _)| *asker == held.writer)
-                        && Self::disclosed(store, name, awake)?
-                    {
-                        next.chunks = held.control(&text);
-                    }
+                    let next = held.wants(&text);
                     let mut asks = Self::reads(name, &next, held.writer);
                     self.standing(name, &mut asks);
                     let placement = if asks.iter().any(|want| {
