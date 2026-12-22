@@ -32,9 +32,7 @@ export class Lent implements ProxyHandler<GenericDocument> {
     lent: GenericDocument,
     noted?: Noted,
   ) {
-    const copy: GenericDocument = {};
-    for (const field of Object.keys(lent))
-      if (field !== EMBEDDED) Value.put(copy, field, lent[field]);
+    const { [EMBEDDED]: _held, ...copy }: GenericDocument = lent;
     if (views !== undefined)
       for (const name of viewing.keys())
         if (!Object.hasOwn(copy, name)) Value.put(copy, name, undefined);
