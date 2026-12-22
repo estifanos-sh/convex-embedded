@@ -1212,6 +1212,21 @@ enum Expect {
     Either(Vec<Allowance>),
 }
 
+impl Expect {
+    /// docs/spec/storage/end.md, Sync
+    fn ended(self) -> Self {
+        let ended = (ENDED, "docs/spec/storage/end.md, Sync");
+        match self {
+            Self::Returns => Self::Either(vec![ended]),
+            Self::Refuses { codes, rule } => Self::Either(vec![ended, (codes, rule)]),
+            Self::Either(mut allowed) => {
+                allowed.push(ended);
+                Self::Either(allowed)
+            }
+        }
+    }
+}
+
 /// A refusal a rule admits.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Refused {
@@ -2050,11 +2065,12 @@ impl Rooms {
         then: Then,
     ) -> Result<Option<Value>, String> {
         // An instance a failed sync ended answers the call it held indeterminate and every other
-        // it had not answered ended (docs/spec/storage/end.md, Sync; runtime/kernel.yaml,
-        // Reopened).
-        let expect = if self.unsynced.remove(&(at, call)) {
-            Expect::Either(vec![(ENDED, "docs/spec/storage/end.md, Sync")])
-        } else if let Torn::Made(device, made, tear) = self.torn
+        // it had not answered ended (docs/spec/storage/end.md, Sync), or its reopen carried the
+        // call, which settles in that turn as its own rule decides (runtime/kernel.yaml,
+        // Reopened): this world does not order the two.
+        let unsynced = self.unsynced.remove(&(at, call));
+        let mut expect = if !unsynced
+            && let Torn::Made(device, made, tear) = self.torn
             && (device, made) == (at, call)
             && let Some(allowed) = tear.allowed()
         {
@@ -2063,6 +2079,9 @@ impl Rooms {
         } else {
             self.excused(at, excuse, &then)
         };
+        if unsynced {
+            expect = expect.ended();
+        }
         let (failure, threw) = match answer {
             CoreAnswer::Returned { value } => {
                 if let Expect::Refuses { rule, .. } = &expect {
@@ -2090,13 +2109,10 @@ impl Rooms {
             }
             _ => return Ok(None),
         };
-        let thrown = match &failure.data {
-            Some(Value::Object(data)) => match data.get("code") {
-                Some(Value::String(code)) => Some(code.as_str()),
-                _ => None,
-            },
-            _ => None,
-        };
+        let thrown = failure
+            .data
+            .as_ref()
+            .and_then(|data| data.get("code")?.as_str());
         let code = failure.code.as_deref().or(thrown);
         // A refused reaction or visit counts nothing at the deployment, but one an ending store
         // answered as it ended stays laid and may run yet (docs/spec/mutations/online.yaml,

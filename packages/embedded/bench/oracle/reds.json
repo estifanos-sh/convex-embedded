@@ -4543,5 +4543,64 @@
     "entropy": 47,
     "owner": "trust (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
     "cause": "b459 seed 47: an invite on a device whose keychain refused its slot was expected to sign, but an invite signs its Invite entry with the device's key, which an unslotted device holds none of until it opens again; the oracle now expects the refusal (docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/keys.yaml, Invited)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # _embedded/keys:invite: EMBEDDED_UNHELD the device's keys is not held on this device; its state has not been loaded",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": true
+      },
+      {
+        "op": "remove",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "unmark",
+        "at": 0
+      },
+      {
+        "op": "stop",
+        "at": 0
+      }
+    ],
+    "entropy": 188,
+    "owner": "trust (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
+    "cause": "b459 seed 188: the marker write an unmark armed failed in the stop's own turn, and the stop judged the waiting keys:invite UNHELD; the oracle held every call that turn answered to the Sync codes alone, though a reopen carries a call the ended instance had not answered and it settles as its own rule decides (docs/spec/storage/end.md, Sync; docs/spec/runtime/kernel.yaml, Reopened)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # blocks:type:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
+    "steps": [
+      {
+        "op": "invite",
+        "at": 0,
+        "sealed": false
+      },
+      {
+        "op": "remove",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "clear",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "unmark",
+        "at": 0
+      },
+      {
+        "op": "signout",
+        "at": 2
+      }
+    ],
+    "entropy": 3,
+    "owner": "trust (T-01a29997-167a-70db-91d4-1a37c9e865b8)",
+    "cause": "b459 seed 3: the marker write an unmark armed failed in the next turn, whose reopen carried the pending blocks:type of a removed block, and the deployment refused it NOT_FOUND, the application's answer; the oracle held it to the Sync codes alone (docs/spec/storage/end.md, Sync; docs/spec/runtime/kernel.yaml, Reopened; Principle 1)"
   }
 ]
