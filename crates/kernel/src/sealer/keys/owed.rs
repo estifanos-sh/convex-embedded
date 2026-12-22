@@ -1,9 +1,11 @@
 //! docs/spec/sync/keys.yaml, Ordered
 
+use crate::handlers::Appending;
+
 use super::{
     APPEND, BTreeMap, BTreeSet, Debt, Digest, Entry, Filed, Generation, Held, Hex, Holder, KEY_ID,
     Key, KeyringOwed, KeyringProposed, KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed,
-    Resolve, Rooted, STAGED, Sent, Settled, Signed, Unopened, Value, Wraps, bytes_of, fixed, owing,
+    Resolve, Rooted, Sent, Settled, Signed, Unopened, Value, Wraps, bytes_of, fixed, owing,
     settled, staging, text, wrap_of,
 };
 
@@ -303,6 +305,19 @@ impl Keys {
         self.sent(call)
     }
 
+    /// docs/spec/sync/keys.yaml, Borne, Paged
+    pub(super) fn cut(&mut self, root: &Digest, mut entries: Vec<Vec<u8>>, heads: usize) -> u64 {
+        let mut adds = entries.split_off(heads.min(entries.len())).into_iter();
+        let mut appended = self.append(None, entries, Vec::new(), Vec::new());
+        loop {
+            let page: Vec<Vec<u8>> = adds.by_ref().take(Appending::Page.rows()).collect();
+            if page.is_empty() {
+                return appended;
+            }
+            appended = self.append(Some(root), page, Vec::new(), Vec::new());
+        }
+    }
+
     /// docs/spec/sync/keys.yaml, Paged
     pub(super) fn paged(
         &mut self,
@@ -312,26 +327,29 @@ impl Keys {
         removes: usize,
         (wraps, tail): (Vec<(Digest, Value)>, usize),
     ) -> (u64, Vec<(u64, Filed)>) {
-        let staged = if root.is_some() {
-            wraps.len().saturating_sub(tail).saturating_sub(1) / STAGED
-        } else {
-            0
-        };
-        let last = wraps.len().saturating_sub(staged * STAGED);
-        let removes: Vec<Vec<u8>> = if root.is_some() && removes + last > STAGED {
+        let (per, held) = (Appending::Staging.rows(), Appending::Key.rows());
+        let removes: Vec<Vec<u8>> = if root.is_some() && entries.len() + wraps.len() > held {
             entries.drain(..removes.min(entries.len())).collect()
         } else {
             Vec::new()
         };
+        let staged = if root.is_some() {
+            wraps
+                .len()
+                .saturating_sub(held.saturating_sub(entries.len()).max(tail))
+        } else {
+            0
+        };
         let stage = (Hex::encode(id), Hex::encode(&self.device.key()));
-        let mut pages = Vec::with_capacity(staged + removes.len().div_ceil(STAGED));
-        for run in removes.chunks(STAGED) {
+        let mut pages = Vec::with_capacity(staged.div_ceil(per) + removes.len().div_ceil(per));
+        for run in removes.chunks(per) {
             let page = staging(root, &stage, Vec::new(), run.to_vec(), Vec::new());
             pages.push((self.sent(page), Vec::new()));
         }
         let mut wraps = wraps.into_iter();
-        for _ in 0..staged {
-            let (wrapped, wraps): (Vec<Digest>, Vec<Value>) = wraps.by_ref().take(STAGED).unzip();
+        for at in (0..staged).step_by(per) {
+            let (wrapped, wraps): (Vec<Digest>, Vec<Value>) =
+                wraps.by_ref().take(per.min(staged - at)).unzip();
             let page = staging(root, &stage, wraps, Vec::new(), Vec::new());
             pages.push((self.sent(page), wrapped));
         }

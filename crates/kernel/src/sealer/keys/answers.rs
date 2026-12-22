@@ -52,13 +52,18 @@ impl Keys {
             return true;
         }
         // docs/spec/sync/keys.yaml, Borne
-        if unqueued && self.borne.remove(&rooting.root).is_some() {
+        let heads = rooting
+            .heads()
+            .map_or(0, |heads| u64::try_from(heads).unwrap_or(u64::MAX));
+        if held.is_some_and(|held| held >= heads) {
+            self.borne.remove(&rooting.root);
+        } else if unqueued && self.borne.remove(&rooting.root).is_some() {
             self.unroot(rooting);
             return true;
         }
+        let carrier = self.borne.get(&rooting.root).cloned();
         let mut skipped = 0;
         let mut sent = None;
-        let mut first = None;
         for call in &rooting.calls {
             let entries = match call.get("entries") {
                 Some(Value::Array(entries)) => u64::try_from(entries.len()).unwrap_or(u64::MAX),
@@ -69,13 +74,13 @@ impl Keys {
                 continue;
             }
             let id = self.sent(call.clone());
-            first.get_or_insert(id);
             sent = Some(id);
-        }
-        // docs/spec/sync/keys.yaml, Borne
-        if let (Some(first), Some(carrier)) = (first, self.borne.get(&rooting.root)) {
-            for append in self.appends.iter_mut().filter(|each| each.id >= first) {
-                append.carried = Some(carrier.clone());
+            // docs/spec/sync/keys.yaml, Borne
+            if let Some(carrier) = &carrier {
+                for append in self.appends.iter_mut().filter(|each| each.id == id) {
+                    append.carried = Some(carrier.clone());
+                }
+                break;
             }
         }
         match sent {

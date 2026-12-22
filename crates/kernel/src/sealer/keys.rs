@@ -32,7 +32,7 @@ use storage::{
     KeyringSender, KeyringSplit, KeyringStop, KeyringUnsent, KeyringWrap, KeyringsHeld,
     StorageError,
 };
-use value::{Digest, Hex, Limits, Object, RowId, Value, Writer};
+use value::{Digest, Hex, Object, RowId, Value, Writer};
 
 pub(crate) use acts::{Listed, Moved, Read, Status, Unverified, Wanted};
 #[cfg(feature = "counters")]
@@ -51,8 +51,6 @@ const RING: &str = "_embedded/keyrings:ring";
 const PUBLISHED: &str = "_embedded/keyrings:published";
 /// docs/spec/sync/sealer.yaml, Asked
 const PAGE: i64 = 256;
-/// docs/spec/sync/keys.yaml, Paged
-const STAGED: usize = Limits::INDEX_RANGES / 8;
 
 /// docs/spec/fields/sealed.yaml, Unkeyed
 pub(crate) enum Unopened {
@@ -324,6 +322,16 @@ struct Rooted {
     owed: Vec<Owed>,
     /// docs/spec/sync/keys.yaml, Ordered, Succeeded
     calls: Vec<Object>,
+}
+
+impl Rooted {
+    /// docs/spec/sync/keys.yaml, Borne
+    fn heads(&self) -> Option<usize> {
+        match self.calls.first()?.get("entries")? {
+            Value::Array(entries) if !entries.is_empty() => Some(entries.len()),
+            _ => None,
+        }
+    }
 }
 
 /// docs/spec/sync/keys.yaml, Ordered

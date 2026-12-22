@@ -1,9 +1,9 @@
 //! docs/spec/sync/keys.yaml, Linked, Succeeded
 
 use super::{
-    Account, BTreeMap, BTreeSet, Code, Digest, Entropy, Entry, Generation, Grantee, Hex, Key,
-    KeyringEntry, KeyringRecipient, Keys, Kind, Log, Member, Name, Object, Op, Owed, Recipient,
-    Ringed, Rooted, STAGED, Successor, Value, audience_name, kind_byte, marked, text,
+    Account, BTreeMap, BTreeSet, Code, Digest, Entropy, Entry, Generation, Grantee, Key,
+    KeyringEntry, KeyringRecipient, Keys, Kind, Log, Member, Name, Op, Owed, Recipient, Ringed,
+    Rooted, Successor, Value, audience_name, kind_byte, marked,
 };
 
 /// docs/spec/sync/keys.yaml, Linked
@@ -270,6 +270,8 @@ impl Keys {
             },
             public: None,
         }];
+        // docs/spec/sync/keys.yaml, Borne
+        let heads = 1 + usize::from(succeeds.is_some());
         ops.extend(succeeds);
         for (root, public) in joined.iter().filter(|(root, _)| **root != own) {
             ops.push(Op::Add {
@@ -312,8 +314,9 @@ impl Keys {
                     recipients: Vec::new(),
                 })
                 .collect();
-            let appended = self.append(None, bytes, Vec::new(), Vec::new());
-            let calls = self.calls_since(appended);
+            let first = self.appended + 1;
+            let appended = self.cut(&root, bytes, heads);
+            let calls = self.calls_since(first);
             let rooting = |owed| Rooted {
                 name: Some(name.clone()),
                 root,
@@ -382,29 +385,10 @@ impl Keys {
             .last()
             .ok_or(seal::SealError::Malformed("an audience with no key"))?
             .digest()?;
-        // docs/spec/sync/keys.yaml, Paged
-        let whole = bytes.len() <= STAGED && wraps.len() <= STAGED;
-        let last = if whole {
-            std::mem::take(&mut bytes)
-        } else {
-            bytes.pop().into_iter().collect()
-        };
-        let paged = (!whole).then_some(&root);
         let first = self.appended + 1;
-        for (at, page) in bytes.chunks(STAGED).enumerate() {
-            let mut call = Object::with_capacity(4);
-            if at > 0 {
-                call.insert("root", text(&Hex::encode(&root)));
-            }
-            call.insert(
-                "entries",
-                Value::Array(page.iter().cloned().map(Value::Bytes).collect()),
-            );
-            call.insert("wraps", Value::Array(Vec::new()));
-            call.insert("senders", Value::Array(Vec::new()));
-            self.sent(call);
-        }
-        let (appended, _) = self.paged(paged, key.id(), last, 0, (wraps, 0));
+        let key_call: Vec<Vec<u8>> = bytes.pop().into_iter().collect();
+        self.cut(&root, bytes, heads);
+        let (appended, _) = self.paged(Some(&root), key.id(), key_call, 0, (wraps, 0));
         let eager = Rooted {
             name: Some(name.clone()),
             root,

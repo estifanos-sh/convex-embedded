@@ -14,6 +14,8 @@ pub(crate) mod ids;
 mod keys;
 mod meter;
 
+pub(crate) use meter::Appending;
+
 /// docs/spec/runtime/kernel.yaml, Gauged
 #[cfg(feature = "counters")]
 pub(crate) fn meter_predicted() -> Result<crate::Predicted, storage::StorageError> {

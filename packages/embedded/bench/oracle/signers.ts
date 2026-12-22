@@ -27,19 +27,54 @@ import { Signers } from "../../src/component/signers";
 import { ConvexError } from "convex/values";
 import { type Ctx, Versions } from "./store";
 import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
+import type { Borne, Paged } from "../../../../docs/spec/sync/keys.yaml";
 
 const SMALL = 100;
 const PAST = LIMITS.documentsRead + 1;
 const DEVICE: Member = { kind: "device", key: new Uint8Array(32).fill(1) };
 const ACCOUNT: Member = { kind: "account", key: new Uint8Array(32).fill(2) };
 const ROOM = "spaces:signers";
-/** A staged page's rows (docs/spec/sync/keys.yaml, Paged: `indexRanges / 8`). */
+/** The rows of a page the lookups below carry, within every call kind's (docs/spec/sync/keys.yaml,
+ * Paged). */
 const PAGE = LIMITS.indexRanges / 8;
 /** {@link Lookup.wrapped}'s stagings at a joined run's positions, each turned one place past the
  * last, so 64 × {@link PAGE} of their rows pass Convex's 32,000 documents a call reads. */
 const LOSING = 64;
 /** {@link Lookup.positions}'s full-width losing runs. */
 const RUNS = 4;
+
+/** {@link Paged}: an append's kind, by what its rows are. */
+type Call = "root" | "add" | "wrap" | "key";
+/** {@link Paged}: the index ranges a call of each kind reads besides its rows, as the device
+ * states them (`crates/kernel/src/handlers/meter.rs`, `Appending`): a call's log's head, the
+ * caller's account and standing, the signer's seat and the anchor's log; a page of `Add`s the
+ * head's rewrite and a successor's keyring and `Succeeds` entry; a staging's page its staging, the
+ * device's live staging, the staging's rewrite and the generation's entry; a `Key`'s call the
+ * head's rewrite, the log's tip, the staging's three, the row's keyrings three times and a
+ * successor's first its keyring, `Succeeds` entry, prefix, signer's account seat, account and
+ * that keyring's rewrite. A root's own call, which rides the replay, its head, its owner's log,
+ * the row's keyrings twice, the signer's seat, its member's standing and its head's rewrite. */
+const OWN: Record<Call, number> = { root: 7, add: 8, wrap: 9, key: 19 };
+/** {@link Paged}: the index ranges a row reads at most. */
+const ROW = 4;
+/** {@link Paged}: the rows a call of each kind carries, what Convex's index ranges leave past its
+ * own at {@link ROW} a row. */
+const ROWS: Record<Call, number> = {
+  root: 1,
+  add: Math.floor((LIMITS.indexRanges - OWN.add) / ROW),
+  wrap: Math.floor((LIMITS.indexRanges - OWN.wrap) / ROW),
+  key: Math.floor((LIMITS.indexRanges - OWN.key) / ROW),
+};
+/** {@link Borne}: one transaction's call, its rows, and the index ranges Convex counted. */
+type Spent = { readonly kind: Call; readonly rows: number; readonly ranges: number };
+/** {@link Borne}: what each transaction of a push's root spent, or the failure one met. */
+type Trailed = { readonly spent: readonly Spent[] } | { readonly failed: string };
+
+/** {@link Paged}: what one call read, with the index ranges Convex counts it reading, or the
+ * failure it met. */
+type Measured =
+  | { readonly read: number; readonly ranges: number; readonly queries: number }
+  | { readonly failed: string };
 
 /** {@link Ranked}: what one lookup read over a log of `removals`, or the failure it met. */
 type Looked = { readonly read: number; readonly ranges: number } | { readonly failed: string };
@@ -826,7 +861,12 @@ class Lookup {
    * `readded` of them added again after (docs/spec/sync/keys.yaml, Succeeded, Paged): the index
    * ranges and documents the call reads, each member's standing in the old log, and its seat at
    * the prefix, read once. */
-  static async succeeded(this: void, adds: number, readded?: number): Promise<Looked> {
+  static async succeeded(
+    this: void,
+    adds: number,
+    readded?: number,
+    keyed = true,
+  ): Promise<Measured> {
     const ed25519 = { name: "Ed25519" } as const;
     const pair = await crypto.subtle.generateKey(ed25519, false, ["sign", "verify"]);
     if (!("privateKey" in pair)) return { failed: "no key pair" };
@@ -994,7 +1034,9 @@ class Lookup {
           member: { kind: "account", key: Lookup.#key(at) },
           via: [],
         })),
-        { op: "key", id: generation, recipient, members: new Uint8Array(32) },
+        ...(keyed
+          ? [{ op: "key", id: generation, recipient, members: new Uint8Array(32) } as const]
+          : []),
       ],
     );
     const wrap = Writer.encode((out) =>
@@ -1002,27 +1044,26 @@ class Lookup {
     ).slice().buffer;
     store.unlimited = false;
     const before = { ...store.counted };
+    let queries = 0;
     try {
       await store.write(async (ctx) => {
-        const keyrings: Keyrings = Reflect.construct(Keyrings, [ctx]);
-        const append: unknown = Reflect.get(keyrings, "append");
-        if (typeof append !== "function") throw new Error("no append");
-        await Reflect.apply(append, keyrings, [
-          ctx,
-          {
-            principal: "u",
-            root: "successor",
-            entries,
-            wraps: [Hex.encode(ACCOUNT.key), ...named].map((member) => ({
-              key: Hex.encode(generation),
-              kind: "account" as const,
-              member,
-              recipient: new ArrayBuffer(32),
-              bytes: wrap,
-            })),
-            senders: [],
-          },
-        ]);
+        const call: Append = {
+          principal: "u",
+          root: "successor",
+          entries,
+          wraps: keyed
+            ? [Hex.encode(ACCOUNT.key), ...named].map((member) => ({
+                key: Hex.encode(generation),
+                kind: "account" as const,
+                member,
+                recipient: new ArrayBuffer(32),
+                bytes: wrap,
+              }))
+            : [],
+          senders: [],
+        };
+        await Lookup.#append(ctx, call);
+        queries = ctx.used.databaseQueries;
       });
     } catch (error) {
       return {
@@ -1032,14 +1073,16 @@ class Lookup {
     return {
       read: store.counted.read - before.read,
       ranges: store.counted.ranges - before.ranges,
+      queries,
     };
   }
 
-  /** A push carrying an audience's root naming `members` accounts besides its own through its
-   * first `Key`, cut as the device cuts it, every call appended in the one transaction that
-   * replays the carrier's insert (docs/spec/sync/keys.yaml, Borne, Paged): the index ranges and
-   * documents the transaction reads, or the failure it met. */
-  static async borne(this: void, members: number): Promise<Looked> {
+  /** A push carrying an audience's root naming `members` accounts besides its own, the root
+   * riding the transaction that replays the carrier's insert and its pages through its first
+   * `Key` trailing as the device's own calls, each cut as the device cuts it
+   * (docs/spec/sync/keys.yaml, Borne, Paged): each transaction's call, rows and the index ranges
+   * Convex counts it reading, or the failure one met. */
+  static async borne(this: void, members: number): Promise<Trailed> {
     const ed25519 = { name: "Ed25519" } as const;
     const pair = await crypto.subtle.generateKey(ed25519, false, ["sign", "verify"]);
     if (!("privateKey" in pair)) return { failed: "no key pair" };
@@ -1065,7 +1108,7 @@ class Lookup {
     const recipient = { suite: 2, key: new Uint8Array(SUITES.get(2) ?? 0) };
     const generation = new Uint8Array(16).fill(0x44);
     const named = Array.from({ length: members }, (_, at) => Lookup.#key(at));
-    const entries = await Lookup.#signed(
+    const [first, ...entries] = await Lookup.#signed(
       pair.privateKey,
       device,
       new Uint8Array(32),
@@ -1080,8 +1123,8 @@ class Lookup {
         { op: "key", id: generation, recipient, members: new Uint8Array(32) },
       ],
     );
-    const [first] = entries;
-    if (first === undefined) return { failed: "no root" };
+    const key = entries.pop();
+    if (first === undefined || key === undefined) return { failed: "no root" };
     const root = Hex.encode(new Hasher(Domain.SEAL_ENTRY).fixed(new Uint8Array(first)).finish());
     const bytes = Writer.encode((out) =>
       writeWrap(out, { suite: 2, enc: new Uint8Array(32), sealed: new Uint8Array(48) }),
@@ -1095,54 +1138,70 @@ class Lookup {
       filed: true as const,
     }));
     const stage = { key: Hex.encode(generation), device: Hex.encode(device), entries: [] };
-    const key = entries.slice(-1);
-    const calls: Append[] = [];
-    for (let at = 0; at < entries.length - 1; at += PAGE)
-      calls.push({
-        principal: "u",
-        ...(at > 0 ? { root } : {}),
-        entries: entries.slice(at, Math.min(at + PAGE, entries.length - 1)),
-        wraps: [],
-        senders: [],
+    const carried: Append = { principal: "u", entries: [first], wraps: [], senders: [] };
+    const trailing: Array<{ kind: Call; call: Append }> = [];
+    for (let at = 0; at < entries.length; at += ROWS.add)
+      trailing.push({
+        kind: "add",
+        call: {
+          principal: "u",
+          root,
+          entries: entries.slice(at, at + ROWS.add),
+          wraps: [],
+          senders: [],
+        },
       });
-    const staged = Math.floor((wraps.length - 1) / PAGE);
-    for (let at = 0; at < staged; at++)
-      calls.push({
+    const staged = Math.max(0, wraps.length - (ROWS.key - 1));
+    for (let at = 0; at < staged; at += ROWS.wrap)
+      trailing.push({
+        kind: "wrap",
+        call: {
+          principal: "u",
+          root,
+          entries: [],
+          wraps: wraps.slice(at, Math.min(at + ROWS.wrap, staged)),
+          senders: [],
+          stage,
+        },
+      });
+    trailing.push({
+      kind: "key",
+      call: {
         principal: "u",
         root,
-        entries: [],
-        wraps: wraps.slice(at * PAGE, (at + 1) * PAGE),
+        entries: [key],
+        wraps: wraps.slice(staged),
         senders: [],
         stage,
-      });
-    calls.push({
-      principal: "u",
-      root,
-      entries: key,
-      wraps: wraps.slice(staged * PAGE),
-      senders: [],
-      stage,
+      },
     });
-    const decided: Decision = { kind: "rooted", calls };
     store.unlimited = false;
-    const before = { ...store.counted };
-    try {
-      await store.write(async (ctx) => {
-        const keyrings: Keyrings = Reflect.construct(Keyrings, [ctx]);
-        const append: unknown = Reflect.get(keyrings, "append");
-        if (typeof append !== "function") throw new Error("no append");
-        for (const call of await keyrings.unfiled(calls))
-          await Reflect.apply(append, keyrings, [ctx, call, decided]);
-      });
-    } catch (error) {
-      return {
-        failed: `${error instanceof Error ? error.message : String(error)} at ${store.counted.ranges - before.ranges} ranges`,
-      };
+    const spent: Spent[] = [];
+    const decided: Decision = { kind: "rooted", calls: [carried] };
+    for (const { kind, call } of [{ kind: "root" as const, call: carried }, ...trailing]) {
+      try {
+        const ranges = await store.write(async (ctx) => {
+          await Lookup.#append(ctx, call, kind === "root" ? decided : undefined);
+          return ctx.used.databaseQueries;
+        });
+        spent.push({ kind, rows: call.entries.length + call.wraps.length, ranges });
+      } catch (error) {
+        return {
+          failed: `${kind} after ${spent.length} calls: ${error instanceof Error ? error.message : String(error)}`,
+        };
+      }
     }
-    return {
-      read: store.counted.read - before.read,
-      ranges: store.counted.ranges - before.ranges,
-    };
+    return { spent };
+  }
+
+  /** `call` appended in the transaction of `ctx` as the deployment appends it, a push's root's
+   * own call after `unfiled` where `decided` carries it (docs/spec/sync/keys.yaml, Borne). */
+  static async #append(this: void, ctx: Ctx, call: Append, decided?: Decision): Promise<void> {
+    const keyrings: Keyrings = Reflect.construct(Keyrings, [ctx]);
+    const append: unknown = Reflect.get(keyrings, "append");
+    if (typeof append !== "function") throw new Error("no append");
+    for (const each of decided === undefined ? [call] : await keyrings.unfiled([call]))
+      await Reflect.apply(append, keyrings, [ctx, each, decided]);
   }
 
   /** `ops` as entries `device` signs, chained from `tip`. */
@@ -1550,9 +1609,20 @@ const removes = await Lookup.removes();
 const departed = await Lookup.departed();
 const inline = await Lookup.inline(PAGE - 1);
 const succeeded = await Lookup.succeeded(PAGE - 1);
-/** A root naming as many members as Convex's index ranges a call reads hold at two a member,
- * past what one call holds (docs/spec/sync/keys.yaml, Borne, Paged). */
-const borne = await Lookup.borne(LIMITS.indexRanges / 2);
+/** A root naming as many members as Convex's index ranges a call reads: each `Add` reads at least
+ * its member's standing, so only a push whose pages leave the replay's transaction lands it,
+ * however few ranges a member costs (docs/spec/sync/keys.yaml, Borne, Paged). */
+const borne = await Lookup.borne(LIMITS.indexRanges);
+/** A successor's page of `Add`s and its first `Key`'s call, each as full as {@link OWN} cuts it,
+ * every member re-added past the prefix, the costliest row each holds
+ * (docs/spec/sync/keys.yaml, Succeeded, Paged). */
+const page = await Lookup.succeeded(ROWS.add, ROWS.add, false);
+const pairs = Math.floor((ROWS.key - 2) / 2);
+const keyed = await Lookup.succeeded(pairs, pairs);
+/** Whether `ranges` over `rows` rows of a call of `kind` stays within its stated own reads and four
+ * a row, and so within Convex's index ranges (docs/spec/sync/keys.yaml, Paged). */
+const stated = (kind: Call, rows: number, ranges: number): boolean =>
+  rows <= ROWS[kind] && ranges <= OWN[kind] + ROW * rows && ranges <= LIMITS.indexRanges;
 /** E4's count of the inline variant's old-log readers past its prefix (docs/spec/sync/keys.yaml,
  * Succeeded). */
 const READDED = 200;
@@ -1616,7 +1686,12 @@ const pass =
   "ranges" in removes &&
   removes.ranges <= REMOVES.ranges &&
   removes.read <= REMOVES.read &&
-  "read" in borne &&
+  "spent" in borne &&
+  borne.spent.every(({ kind, rows, ranges }) => stated(kind, rows, ranges)) &&
+  "queries" in page &&
+  stated("add", ROWS.add, page.queries) &&
+  "queries" in keyed &&
+  stated("key", 2 * pairs + 2, keyed.queries) &&
   rows.every(
     ({ past }) =>
       "read" in past && past.read <= LIMITS.documentsRead && past.ranges <= LIMITS.indexRanges,
@@ -1648,6 +1723,8 @@ process.stdout.write(
     succeeded,
     readded,
     borne,
+    page,
+    keyed,
   })}\n`,
 );
 process.exitCode = pass ? 0 : 1;

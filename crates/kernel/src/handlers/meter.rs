@@ -42,6 +42,57 @@ pub(crate) const METRICS: [Metric; COUNT] = [
     Metric::FileReadBytes,
 ];
 
+/// docs/spec/sync/keys.yaml, Paged
+#[derive(Clone, Copy)]
+pub(crate) enum Appending {
+    Page,
+    Staging,
+    Key,
+}
+
+impl Appending {
+    /// docs/spec/sync/keys.yaml, Paged
+    const ROW: usize = 4;
+    /// docs/spec/sync/keys.yaml, Paged
+    const CALL: usize = 5;
+    /// docs/spec/sync/keys.yaml, Paged
+    const REWRITE: usize = 1;
+    /// docs/spec/sync/keys.yaml, Paged, Succeeded
+    const SUCCEEDS: usize = 2;
+    /// docs/spec/sync/keys.yaml, Paged, Succeeded
+    const PREFIX: usize = 4;
+    /// docs/spec/sync/keys.yaml, Paged, Staged
+    const STAGING: usize = 3;
+    /// docs/spec/sync/keys.yaml, Paged, Staged
+    const GENERATION: usize = 1;
+    /// docs/spec/sync/keys.yaml, Paged
+    const TIP: usize = 1;
+    /// docs/spec/sync/keys.yaml, Paged
+    const ROWED: usize = 3;
+
+    /// docs/spec/sync/keys.yaml, Paged
+    const fn own(self) -> usize {
+        match self {
+            Self::Page => Self::CALL + Self::REWRITE + Self::SUCCEEDS,
+            Self::Staging => Self::CALL + Self::STAGING + Self::GENERATION,
+            Self::Key => {
+                Self::CALL
+                    + Self::REWRITE
+                    + Self::TIP
+                    + Self::STAGING
+                    + Self::ROWED
+                    + Self::SUCCEEDS
+                    + Self::PREFIX
+            }
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Paged
+    pub(crate) const fn rows(self) -> usize {
+        (Limits::INDEX_RANGES - self.own()) / Self::ROW
+    }
+}
+
 /// docs/spec/runtime/dispatch.yaml, Foreseen
 const COMPONENT: &str = "_component/";
 

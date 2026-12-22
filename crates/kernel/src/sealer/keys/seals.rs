@@ -2,7 +2,8 @@
 
 use super::{
     Audience, Bound, Digest, Entropy, HANDLE, Hex, Holder, KEY_ID, Key, KeyringSender,
-    KeyringUnsent, Keys, Name, Place, Resolve, Sender, Tended, Unopened, audience_name, encoded,
+    KeyringUnsent, Keys, Name, Place, Resend, Resolve, Sender, Tended, Unopened, audience_name,
+    encoded,
 };
 
 impl Keys {
@@ -267,7 +268,12 @@ impl Keys {
             sender: unsent.sender.clone(),
             bytes: bytes.clone(),
         });
-        self.send(&unsent, bytes);
+        // docs/spec/sync/keys.yaml, Borne
+        if self.signing.contains_key(&root) {
+            self.resending.push((unsent.clone(), Resend::Root));
+        } else {
+            self.send(&unsent, bytes);
+        }
         self.unkept.unsent.push(unsent);
         self.unbound = true;
     }

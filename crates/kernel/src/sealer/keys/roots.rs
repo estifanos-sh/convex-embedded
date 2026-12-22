@@ -36,13 +36,6 @@ impl Keys {
             Vec::new(),
             vec![Value::Object(entry)],
         );
-        // docs/spec/sync/keys.yaml, Borne
-        if let Some(carrier) = self.borne.get(&unsent.root) {
-            let carrier = carrier.clone();
-            for append in self.appends.iter_mut().filter(|each| each.id == appended) {
-                append.carried = Some(carrier.clone());
-            }
-        }
         self.unsent.insert(appended, unsent.clone());
     }
 
@@ -53,15 +46,21 @@ impl Keys {
         carrier: &(String, String),
         before: u64,
     ) {
-        let mut bore = false;
-        for append in self.appends.iter_mut().filter(|each| each.id > before) {
-            append.carried = Some(carrier.clone());
-            bore = true;
-        }
-        if let Some(root) = self.audiences.get(name).and_then(|held| held.root())
-            && bore
-        {
-            self.borne.insert(root, carrier.clone());
+        let at = self.appends.partition_point(|each| each.id <= before);
+        let Some(first) = self.appends.get_mut(at) else {
+            return;
+        };
+        first.carried = Some(carrier.clone());
+        let id = first.id;
+        self.appends.truncate(at + 1);
+        let Some(root) = self.audiences.get(name).and_then(|held| held.root()) else {
+            return;
+        };
+        self.borne.insert(root, carrier.clone());
+        if let Some(Signed::Sent { id: sent, .. }) = self.signing.get_mut(&root) {
+            self.signed.remove(sent);
+            *sent = id;
+            self.signed.insert(id, root);
         }
     }
 

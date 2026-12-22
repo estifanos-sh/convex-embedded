@@ -2,9 +2,9 @@
 
 use super::chain;
 use super::{
-    Account, Anchor, Audience, BTreeMap, BTreeSet, Digest, Entropy, Found, Held, Holder, Holdings,
-    KEY_ID, Key, KeyringPin, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Member, Name, Need, Op,
-    Recipient, Resend, Resolve, Ring, Seated, Signed, Successor, Tended, eras, ordinal, room,
+    Account, Anchor, Audience, BTreeMap, BTreeSet, Chain, Digest, Entropy, Found, Held, Holder,
+    Holdings, KEY_ID, Key, KeyringPin, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Member, Name,
+    Need, Op, Recipient, Resend, Resolve, Ring, Seated, Successor, Tended, eras, ordinal, room,
     wrap_of,
 };
 
@@ -212,7 +212,7 @@ impl Keys {
         for (unsent, bytes) in unsent {
             match bytes {
                 // docs/spec/sync/keys.yaml, Borne
-                Some(_) if matches!(self.signing.get(&unsent.root), Some(Signed::Asked(_))) => {
+                Some(_) if self.signing.contains_key(&unsent.root) => {
                     self.resending.push((unsent, Resend::Root));
                 }
                 Some(bytes) => {
@@ -231,10 +231,26 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Ordered, Borne
     pub(super) fn released(&mut self) {
-        if self.resending.is_empty() && self.borne_alone() {
+        let rooting = self.resending.iter().all(|(unsent, resend)| {
+            *resend == Resend::Root && self.borne.contains_key(&unsent.root)
+        });
+        if rooting && self.borne_alone() {
             self.sealing = None;
             self.unbound = false;
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Borne
+    fn chains(&self, held: &Audience, log: &Log, root: &Digest) -> (Chain, Vec<Chain>) {
+        let (mut chain, before) = eras(held, log);
+        if let Some(heads) = self
+            .signing
+            .get(root)
+            .and_then(|signed| signed.rooted().heads())
+        {
+            chain.truncate(heads + 1);
+        }
+        (chain, before)
     }
 
     /// docs/spec/sync/peers.yaml, Room
@@ -312,7 +328,7 @@ impl Keys {
                 .flat_map(|(_, deleted)| deleted.accounts.iter().flatten())
                 .filter_map(|account| places.get(account).copied())
                 .collect();
-            let (chain, before) = eras(held, log);
+            let (chain, before) = self.chains(held, log, &root);
             let read = log.length() >= held.ring.length().max(held.ring.behind);
             let deleted = self.own_deletes(name, &places);
             rooms.push(Seated {

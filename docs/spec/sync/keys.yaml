@@ -1083,19 +1083,28 @@ Paged:
     `Remove`, a staged wrap, a staged `Remove` or a `Key` costs index ranges only for each member it
     touches, whatever the audience's size, and a `Remove` for each staging that wraps its member,
     whatever other stagings are live. A device sizes what it sends
-    by the intervals each row spends: a staged wrap, a staged `Remove` or a `Remove` its `Key`'s call
-    carries at most four (its member's standing, read once a call, the start its staged runs
-    share, the wrap filed or the stagings that wrap it, and the standing's `_id`, which Convex reads
-    again to rewrite it), so a page carries at most 512 of them (`indexRanges /
-    8`): 512 × 4 = 2,048, half of Convex's 4,096 index ranges, the rest the call's own; a generation's wraps past one page
-    are staged ahead of the `Key` in pages of their own, and a re-key's `Remove`s, when they and
-    the wraps the `Key`'s call carries are more than one page holds, as a run ahead of them
-    (Staged), and an audience's
-    root naming more members than one call holds files its root and `Add`s 512 entries a call
-    (`indexRanges / 8`),
-    the root's first, and stages its first generation on the keyring they make, its `Key` alone in
-    the last call (Succeeded). A device sends a proposal's calls at once and the deployment runs one
-    client's calls in order, so a page lands before the call it stages; a page refused leaves its
+    by the intervals each call reads: a row, an entry or a wrap, reads at most four (a member's
+    standing, read once a call, the start its staged runs share, the wrap filed or the stagings
+    that wrap it, and the standing's `_id`, which Convex reads again to rewrite it; a successor's
+    `Add` its standing in the log it succeeds, its seat at the prefix, its newest appended entry
+    below it and the joined `Remove` between, its wrap then reading only the wrap), and a call reads
+    besides its rows only what its kind reads, which the device states as a count (`own`): every
+    call its log's head, the caller's account and standing, the signer's seat and the anchor's
+    log, 5; a page of `Add`s besides the head's rewrite and a successor's keyring and `Succeeds`
+    entry, 8; a page of a staging's wraps or `Remove`s besides the staging, the device's live
+    staging, the staging's rewrite and the generation's entry, 9; and a `Key`'s call besides the
+    head's rewrite, the log's tip, the staging's three, the row's keyrings three times and a
+    successor's first the keyring it succeeds, its `Succeeds` entry, that log at the prefix, the
+    signer's account seat, its account and that keyring's rewrite, 19. Each call carries at most
+    `(indexRanges - own) / 4` rows, what Convex's 4,096 index ranges leave past its own, so a page
+    reads within them whatever else its transaction read, as each is a transaction of its own
+    (Borne): 1,022 `Add`s, 1,021 wraps or `Remove`s, and a `Key` with 1,018 more. A generation's
+    wraps past its `Key`'s call are staged ahead of it in pages of their own, and a re-key's
+    `Remove`s, when they and the wraps its call carries are more than it holds, as a run ahead of
+    them (Staged), and an audience's root files its root alone, then its `Add`s in pages, and
+    stages its first generation on the keyring they make, its `Key` last (Succeeded). A device sends a proposal's calls at once, those a push's root bears once the root lands
+    (Borne), and the deployment runs one client's calls in order, so a page lands before the call
+    it stages; a page refused leaves its
     `Key` refused (Staged), never a generation some member lacks. The `Remove`s of a re-key join the
     log in the transaction that appends its `Key`, however many pages staged them, so no verifier
     holds a `Remove` its `Key` did not follow unless another device signed one apart, which
@@ -1197,11 +1206,19 @@ Borne:
     run's sealed writes have it; one for an audience row whose membership of this device's user its
     run inserted is carried by that membership's insert. While this device's account can sign, the push holding the carrier, and every push
     queued after it, waits until the root is signed, a local event, whichever writer it goes under,
-    a writer a reopen retired included; the push then carries the root's append calls, its pages
-    through its first `Key` unbroken (Paged), and, after them, every sender record signed under that root before its call is answered (`g`), a sender a reopen
-    restores waiting until its root's call is sent again, which the deployment appends through the component, in order, as the pushing device's
-    principal in the transaction that replays the insert, so no transaction ever sees a device's
-    row without its root (fields/sealed.yaml, Rooted); a run's commit lands only after the root
+    a writer a reopen retired included; the push then carries the root's own call alone (`g`), its
+    root and a successor's `Succeeds`, which the deployment appends through the component as the
+    pushing device's principal in the transaction that replays the insert, so no transaction ever
+    sees a device's row without its root (fields/sealed.yaml, Rooted). Its pages through its first
+    `Key` (Paged), and after them every sender record signed under that root, a sender a reopen
+    restores among them, trail as the device's own calls, sent in order once a read of the log
+    finds the root filed, each a transaction of its own, so a root of any size lands and none
+    shares the replay's index ranges. Until that `Key` lands a member reads the root and no
+    generation: a read of a field sealed under it waits `Unheld` online and is refused
+    `EMBEDDED_UNHELD` offline, as for a `Key` whose recipients or a sender whose record it has not
+    read (Staged, Sender), ended by the `Key`'s and the record's landing, never by elapsed time, and a
+    room frame the signing device writes in that audience anchors at the root's own call, the
+    length the replay holds, until the `Key` lands (sync/peers.yaml, Room); a run's commit lands only after the root
     calls its run signed reach the session, so no step of the turn sends its push ahead of them. The replay refuses the record unless each
     keyless root it carries names a row that stands with its `e.keyed` field stating keyless and
     whose membership of the caller the record inserted, and each keyed root it carries names a row
@@ -1217,8 +1234,7 @@ Borne:
     roots that push carries, checked as its replay checks them, while no root names their rows, and
     only where the receipt answering it is of exactly that record's claim, a replayed resend's seed
     alone rooting nothing, committed, and holds among its inserts the membership each keyless root
-    it carries names and the row, or its membership of the caller, each keyed root it carries names. Every call a record carries beside a root's own is a sender call of a root it
-    carries before it, or none of its calls is appended. A
+    it carries names and the row, or its membership of the caller, each keyed root it carries names. A record carries no call but roots' own, or none of its calls is appended. A
     record its own push committed, whose answer a closed socket lost, goes again with its roots
     (sync/push.yaml, Lost) and is answered from its receipt: the component appends none of the
     roots it already holds, which that commit appended, so the resend never fails on them.
