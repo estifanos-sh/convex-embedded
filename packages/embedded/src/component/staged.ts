@@ -25,7 +25,7 @@ export type Signed = { entry: Entry; bytes: ArrayBuffer; digest: string };
 
 /** {@link Rule}, {@link Paged} */
 export class Staged {
-  #live: Stage[] | undefined;
+  readonly #stagings = new Map<string, Stage | null>();
   #reaping = false;
 
   constructor(
@@ -81,10 +81,8 @@ export class Staged {
     if (staged !== members)
       throw refused(`a key of ${staged} staged wraps for ${members} members of ${this.#root}`);
     await this.ctx.db.patch("stagings", head._id, { state: "keyed" });
-    for (const other of await this.#lives()) {
-      if (other._id === head._id) other.state = "keyed";
-      else if (other.state === "live") await this.#end(other, "reaped");
-    }
+    head.state = "keyed";
+    for (const other of await this.#lives()) await this.#end(other, "reaped");
     if (previous === undefined) return;
     const before = await this.#staging(previous);
     if (before?.state === "keyed") await this.#end(before, "superseded");
@@ -92,9 +90,16 @@ export class Staged {
 
   /** docs/spec/sync/keys.yaml, Staged */
   async removed(member: string): Promise<void> {
-    for (const head of await this.#lives()) {
-      if (head.state !== "live") continue;
-      if (await this.#wrapped(head.key, member)) await this.#end(head, "tainted");
+    for await (const { key } of this.ctx.db
+      .query("wraps")
+      .withIndex("by_keyring_and_member_and_generations", (q) =>
+        q
+          .eq("keyring", this.keyring._id)
+          .eq("member", member)
+          .eq("generations", this.keyring.generations),
+      )) {
+      const head = await this.#staging(key);
+      if (head?.state === "live") await this.#end(head, "tainted");
     }
   }
 
@@ -156,24 +161,29 @@ export class Staged {
   async #end(head: Stage, state: "reaped" | "superseded" | "tainted"): Promise<void> {
     await this.ctx.db.patch("stagings", head._id, { state });
     head.state = state;
+    this.#stagings.set(head.key, head);
     this.#reaping = true;
   }
 
-  async #lives(): Promise<Stage[]> {
-    this.#live ??= await this.ctx.db
+  async #lives(device?: string): Promise<Stage[]> {
+    return await this.ctx.db
       .query("stagings")
-      .withIndex("by_keyring_and_state", (q) =>
-        q.eq("keyring", this.keyring._id).eq("state", "live"),
-      )
+      .withIndex("by_keyring_and_state_and_device", (q) => {
+        const live = q.eq("keyring", this.keyring._id).eq("state", "live");
+        return device === undefined ? live : live.eq("device", device);
+      })
       .collect();
-    return this.#live;
   }
 
   async #staging(key: string): Promise<Stage | null> {
-    return await this.ctx.db
+    const held = this.#stagings.get(key);
+    if (held !== undefined) return held;
+    const read = await this.ctx.db
       .query("stagings")
       .withIndex("by_keyring_and_key", (q) => q.eq("keyring", this.keyring._id).eq("key", key))
       .unique();
+    this.#stagings.set(key, read);
+    return read;
   }
 
   /** docs/spec/sync/keys.yaml, Staged */
@@ -186,8 +196,7 @@ export class Staged {
         throw refused(`generation ${key} of ${this.#root} staged by another device`);
       return held;
     }
-    for (const other of await this.#lives())
-      if (other.device === device && other.state === "live") await this.#end(other, "reaped");
+    for (const other of await this.#lives(device)) await this.#end(other, "reaped");
     const id = await this.ctx.db.insert("stagings", {
       keyring: this.keyring._id,
       key,
@@ -203,7 +212,7 @@ export class Staged {
     });
     const head = await this.ctx.db.get("stagings", id);
     if (head === null) throw refused(`generation ${key} of ${this.#root} was not staged`);
-    (await this.#lives()).push(head);
+    this.#stagings.set(key, head);
     return head;
   }
 
@@ -234,7 +243,11 @@ export class Staged {
           continue;
         throw refused(`a second wrap to ${wrap.member} of ${this.#root}`);
       }
-      await this.ctx.db.insert("wraps", { keyring: this.keyring._id, ...wrap });
+      await this.ctx.db.insert("wraps", {
+        keyring: this.keyring._id,
+        ...wrap,
+        generations: this.keyring.generations,
+      });
       staged += 1;
     }
     if (staged !== head.staged) {

@@ -1065,8 +1065,9 @@ Paged:
     of any size needs lands in calls those bounds hold, each costing what it touches, never what the
     audience holds. The component reads whether the log names a member by one indexed read of
     that member's newest entries, once a call, and never a range of every member, so an `Add`, a
-    `Remove`, a staged wrap, a staged `Remove` or a `Key` costs one of a transaction's 4,096 index
-    ranges for each member it touches whatever the audience's size. A device sizes what it sends
+    `Remove`, a staged wrap, a staged `Remove` or a `Key` costs index ranges only for each member it
+    touches, whatever the audience's size, and a `Remove` for each staging that wraps its member,
+    whatever other stagings are live. A device sizes what it sends
     by the ranges each row spends: a staged wrap or a staged `Remove` two (its member's newest
     entries and the wrap already filed), so a page carries at most 1,024 of them
     (`indexRanges / 4`), the rest of the budget the call's own; a generation's wraps past one page
@@ -1111,7 +1112,9 @@ Staged:
     entry ordered ahead of it is kept by its device and signed again so, while the generation it
     replaces is still the newest and every member it wrapped is named at the recipient it wrapped.
     A `Remove` of a member a live staging holds a wrap to taints it, as the deployment holds that
-    wrap; another generation's `Key`, or a fresh generation its own stager begins, reaps it, so a
+    wrap, and reads that member's wraps alone to find it: each wrap keeps the count of `Key`s its
+    log held as it was filed, and a live staging's is the log's own, as every `Key` ends the
+    stagings before it; another generation's `Key`, or a fresh generation its own stager begins, reaps it, so a
     device holds one live staging a keyring, and the device then stages a fresh key. Every check
     runs in the transaction of the write it guards. A `Key` files as recipients, by the marks on
     their wraps, only the members whose recipient differs from the generation before it, or who are
@@ -1510,7 +1513,7 @@ Retained:
     The deployment holds wraps of a keyring's newest generation only, and of the generations staged
     past it (Staged): a `Key` supersedes the generation before it and reaps every other staging, a
     `Remove` taints a staging it reaches, and a reap pass, a scheduled internal mutation each step
-    of which deletes at most 2,048 rows and starts the next while any is left, deletes a superseded
+    of which fits every transaction limit and resumes at the first unprocessed item, deletes a superseded
     generation's wraps but those whose recipient its `Key` filed, a reaped or tainted staging's
     wraps, the staged `Remove`s of every run of a staging its `Key` did not take and of a live one's earlier
     runs, and every row of a

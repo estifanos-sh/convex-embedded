@@ -9,17 +9,28 @@ import type { Gone, Retained, Staged } from "../../../../docs/spec/sync/keys.yam
 
 // docs/spec/runtime/modules.yaml, References
 const REAP = Reference.encode<typeof internal.keyrings.reap>("keyrings:reap");
-/** {@link Retained} */
-const STEP = 2048;
 
 type Table = TableNamesInDataModel<DataModel>;
 
+/** {@link Retained} */
+type Swept =
+  | { readonly kind: "done" }
+  | { readonly kind: "spent"; readonly from: string | undefined };
+
 /** {@link Retained}, {@link Staged}, {@link Gone} */
 export class Reaper {
-  constructor(private readonly ctx: MutationCtx) {}
+  readonly #meter: Meter;
+  readonly #line = Meter.plus(Meter.STEP, Meter.LINE);
 
-  async start(keyring: Id<"keyrings">): Promise<void> {
-    await this.ctx.scheduler.runAfter(0, REAP, { keyring });
+  constructor(private readonly ctx: MutationCtx) {
+    this.#meter = new Meter(ctx);
+  }
+
+  async start(keyring: Id<"keyrings">, from?: string): Promise<void> {
+    await this.ctx.scheduler.runAfter(0, REAP, {
+      keyring,
+      ...(from === undefined ? {} : { from }),
+    });
   }
 
   /** {@link Gone} */
@@ -36,9 +47,8 @@ export class Reaper {
   /** {@link Gone} */
   async pass(work: Work): Promise<Work> {
     if (work.pass !== "collect") return work;
-    const meter = new Meter(this.ctx);
     for (let at = work.gone ?? 0; at < work.rows.length; at += 1) {
-      if (await meter.spent()) return { ...work, gone: at };
+      if (await this.#spent()) return { ...work, gone: at };
       const row = work.rows[at];
       if (row !== undefined) await this.gone(row.table, row.rowId);
     }
@@ -46,77 +56,71 @@ export class Reaper {
   }
 
   /** {@link Retained} */
-  async step(keyring: Id<"keyrings">): Promise<void> {
+  async step(keyring: Id<"keyrings">, from?: string): Promise<void> {
     const head = await this.ctx.db.get("keyrings", keyring);
     if (head === null) return;
-    let left = STEP;
-    if (head.status.kind === "reaped") left = await this.#drop(head, left);
-    for (const state of ["superseded", "reaped", "tainted"] as const) {
-      if (left === 0) break;
-      const stagings = await this.ctx.db
-        .query("stagings")
-        .withIndex("by_keyring_and_state", (q) => q.eq("keyring", keyring).eq("state", state))
-        .take(left);
-      for (const staging of stagings) {
-        if (left === 0) break;
-        left = await this.#staging(staging, left);
-      }
+    if (head.status.kind === "reaped") {
+      if (await this.#drop(keyring)) await this.start(keyring);
+      return;
     }
-    if (left > 0) {
-      const lives = await this.ctx.db
+    const swept = await this.#sweep(keyring, from);
+    if (swept.kind === "spent") await this.start(keyring, swept.from);
+  }
+
+  /** {@link Retained} */
+  async #sweep(keyring: Id<"keyrings">, from: string | undefined): Promise<Swept> {
+    for (const state of ["superseded", "reaped", "tainted"] as const)
+      for await (const staging of this.ctx.db
         .query("stagings")
-        .withIndex("by_keyring_and_state", (q) => q.eq("keyring", keyring).eq("state", "live"))
-        .collect();
-      for (const staging of lives) {
-        if (left === 0) break;
-        left = await this.#entries(staging, left, ["lt", staging.run]);
-      }
-    }
-    if (left === 0) await this.start(keyring);
+        .withIndex("by_keyring_and_state_and_device", (q) =>
+          q.eq("keyring", keyring).eq("state", state),
+        ))
+        if (await this.#staging(staging)) return { kind: "spent", from };
+    for await (const staging of this.ctx.db
+      .query("stagings")
+      .withIndex("by_keyring_and_state_and_device", (q) => {
+        const live = q.eq("keyring", keyring).eq("state", "live");
+        return from === undefined ? live : live.gte("device", from);
+      }))
+      if ((await this.#spent()) || (await this.#entries(staging, ["lt", staging.run])))
+        return { kind: "spent", from: staging.device };
+    return { kind: "done" };
   }
 
   /** {@link Retained} */
   async #entries(
     { keyring, key }: Doc<"stagings">,
-    budget: number,
     run: readonly ["lt" | "gt", number] | undefined,
-  ): Promise<number> {
+  ): Promise<boolean> {
     return await this.#delete(
       "entries",
-      await this.ctx.db
-        .query("entries")
-        .withIndex("by_keyring_and_staged_and_run", (q) => {
-          const staged = q.eq("keyring", keyring).eq("staged", key);
-          if (run === undefined) return staged;
-          return run[0] === "lt" ? staged.lt("run", run[1]) : staged.gt("run", run[1]);
-        })
-        .take(budget),
-      budget,
+      this.ctx.db.query("entries").withIndex("by_keyring_and_staged_and_run", (q) => {
+        const staged = q.eq("keyring", keyring).eq("staged", key);
+        if (run === undefined) return staged;
+        return run[0] === "lt" ? staged.lt("run", run[1]) : staged.gt("run", run[1]);
+      }),
     );
   }
 
   /** {@link Retained} */
-  async #staging(staging: Doc<"stagings">, budget: number): Promise<number> {
+  async #staging(staging: Doc<"stagings">): Promise<boolean> {
     const { keyring, key } = staging;
-    const db = this.ctx.db;
+    const { db } = this.ctx;
     const keyed = staging.state === "superseded";
-    let left = await this.#delete(
-      "wraps",
-      keyed
-        ? await db
-            .query("wraps")
-            .withIndex("by_keyring_and_key_and_filed_and_member", (q) =>
+    const wraps = db.query("wraps");
+    if (
+      await this.#delete(
+        "wraps",
+        keyed
+          ? wraps.withIndex("by_keyring_and_key_and_filed_and_member", (q) =>
               q.eq("keyring", keyring).eq("key", key).eq("filed", undefined),
             )
-            .take(budget)
-        : await db
-            .query("wraps")
-            .withIndex("by_keyring_and_key_and_member", (q) =>
+          : wraps.withIndex("by_keyring_and_key_and_member", (q) =>
               q.eq("keyring", keyring).eq("key", key),
-            )
-            .take(budget),
-      budget,
-    );
+            ),
+      )
+    )
+      return true;
     const taken = keyed
       ? (
           await db
@@ -125,87 +129,62 @@ export class Reaper {
             .first()
         )?.run
       : undefined;
-    if (left > 0)
-      left = await this.#entries(staging, left, taken === undefined ? undefined : ["lt", taken]);
-    if (left > 0 && taken !== undefined) left = await this.#entries(staging, left, ["gt", taken]);
-    if (left === 0) return 0;
+    if (await this.#entries(staging, taken === undefined ? undefined : ["lt", taken])) return true;
+    if (taken !== undefined && (await this.#entries(staging, ["gt", taken]))) return true;
     await db.delete("stagings", staging._id);
-    return left - 1;
+    return await this.#spent();
   }
 
   /** {@link Gone} */
-  async #drop(head: Doc<"keyrings">, budget: number): Promise<number> {
-    const keyring = head._id;
-    const db = this.ctx.db;
-    let left = budget;
-    left = await this.#delete(
-      "entries",
-      await db
-        .query("entries")
-        .withIndex("by_keyring_and_at", (q) => q.eq("keyring", keyring))
-        .take(left),
-      left,
-    );
-    if (left > 0)
-      left = await this.#delete(
+  async #drop(keyring: Id<"keyrings">): Promise<boolean> {
+    const { db } = this.ctx;
+    const spent =
+      (await this.#delete(
+        "entries",
+        db.query("entries").withIndex("by_keyring_and_at", (q) => q.eq("keyring", keyring)),
+      )) ||
+      (await this.#delete(
         "seats",
-        await db
-          .query("seats")
-          .withIndex("by_keyring_and_member", (q) => q.eq("keyring", keyring))
-          .take(left),
-        left,
-      );
-    if (left > 0)
-      left = await this.#delete(
+        db.query("seats").withIndex("by_keyring_and_member", (q) => q.eq("keyring", keyring)),
+      )) ||
+      (await this.#delete(
         "wraps",
-        await db
+        db
           .query("wraps")
-          .withIndex("by_keyring_and_key_and_member", (q) => q.eq("keyring", keyring))
-          .take(left),
-        left,
-      );
-    if (left > 0)
-      left = await this.#delete(
+          .withIndex("by_keyring_and_key_and_member", (q) => q.eq("keyring", keyring)),
+      )) ||
+      (await this.#delete(
         "senders",
-        await db
+        db
           .query("senders")
-          .withIndex("by_keyring_and_key_and_sender", (q) => q.eq("keyring", keyring))
-          .take(left),
-        left,
-      );
-    if (left > 0)
-      left = await this.#delete(
+          .withIndex("by_keyring_and_key_and_sender", (q) => q.eq("keyring", keyring)),
+      )) ||
+      (await this.#delete(
         "invites",
-        await db
-          .query("invites")
-          .withIndex("by_keyring_and_invite", (q) => q.eq("keyring", keyring))
-          .take(left),
-        left,
-      );
-    if (left > 0)
-      left = await this.#delete(
+        db.query("invites").withIndex("by_keyring_and_invite", (q) => q.eq("keyring", keyring)),
+      )) ||
+      (await this.#delete(
         "stagings",
-        await db
-          .query("stagings")
-          .withIndex("by_keyring_and_key", (q) => q.eq("keyring", keyring))
-          .take(left),
-        left,
-      );
-    if (left === 0) return 0;
-    for await (const account of db
-      .query("accounts")
-      .withIndex("by_keyring", (q) => q.eq("keyring", keyring)))
-      await db.delete("accounts", account._id);
-    await db.delete("keyrings", keyring);
-    return left - 1;
+        db.query("stagings").withIndex("by_keyring_and_key", (q) => q.eq("keyring", keyring)),
+      )) ||
+      (await this.#delete(
+        "accounts",
+        db.query("accounts").withIndex("by_keyring", (q) => q.eq("keyring", keyring)),
+      ));
+    if (!spent) await db.delete("keyrings", keyring);
+    return spent;
   }
 
-  async #delete<T extends Table>(
-    table: T,
-    rows: Array<{ _id: Id<T> }>,
-    budget: number,
-  ): Promise<number> {
-    for (const row of rows) await this.ctx.db.delete(table, row._id);
-    return rows.length === budget ? 0 : budget - rows.length;
+  /** {@link Retained} */
+  async #delete<T extends Table>(table: T, rows: AsyncIterable<{ _id: Id<T> }>): Promise<boolean> {
+    for await (const row of rows) {
+      await this.ctx.db.delete(table, row._id);
+      if (await this.#spent()) return true;
+    }
+    return false;
+  }
+
+  async #spent(): Promise<boolean> {
+    return (await this.#meter.shortfall(this.#line)) !== undefined;
   }
 }

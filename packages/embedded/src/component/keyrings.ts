@@ -35,13 +35,13 @@ export const append = mutation({
 /** {@link Retained} */
 export const reap = internalMutation({
   get args() {
-    return { keyring: v.id("keyrings") };
+    return { keyring: v.id("keyrings"), from: v.optional(v.string()) };
   },
   get returns() {
     return v.null();
   },
-  handler: async (ctx, { keyring }) => {
-    await new Reaper(ctx).step(keyring);
+  handler: async (ctx, { keyring, from }) => {
+    await new Reaper(ctx).step(keyring, from);
     return null;
   },
 });

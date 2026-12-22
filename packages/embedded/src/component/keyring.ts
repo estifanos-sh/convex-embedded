@@ -527,7 +527,8 @@ export class Keyrings {
       const staging = keyed === undefined ? call.stage : undefined;
       for (const wrap of call.wraps) {
         if (wrap.key === keyed || wrap.key === staging?.key) continue;
-        if (await named.holds(wrap.member)) await this.#wrap(ctx, head, key, wrap, known);
+        if (await named.holds(wrap.member))
+          await this.#wrap(ctx, head, { key, generations }, wrap, known);
       }
       if (staging !== undefined)
         await this.#stage(head, call, staging, { known, joined, named, staged });
@@ -535,7 +536,7 @@ export class Keyrings {
       if (call.stage !== undefined) throw refused("a staging of an account's log");
       for (const old of superseded) await this.#drop(ctx, head._id, old);
       for (const wrap of await this.#present(head, key, call.wraps, known, joined))
-        await this.#wrap(ctx, head, key, wrap, known);
+        await this.#wrap(ctx, head, { key, generations }, wrap, known);
     }
     for (const sender of call.senders) await this.#sender(ctx, head._id, sender);
     if (entries.length > 0 || run !== undefined)
@@ -1653,7 +1654,7 @@ export class Keyrings {
   async #wrap(
     ctx: MutationCtx,
     head: Head,
-    key: string | undefined,
+    { key, generations }: { key: string | undefined; generations: number },
     wrap: Infer<ReturnType<typeof wrapValidator>>,
     known: Known,
   ): Promise<void> {
@@ -1673,7 +1674,7 @@ export class Keyrings {
           .unique()) !== null;
     if (second) throw refused(`a second wrap to ${wrap.member} of ${head.root}`);
     known.wrapped.add(wrap.member);
-    await ctx.db.insert("wraps", { keyring: head._id, ...wrap });
+    await ctx.db.insert("wraps", { keyring: head._id, ...wrap, generations });
   }
 
   async #sender(

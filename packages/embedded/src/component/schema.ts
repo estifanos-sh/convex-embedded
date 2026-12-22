@@ -628,7 +628,7 @@ export default defineSchema({
     tip: v.string(),
   })
     .index("by_keyring_and_key", ["keyring", "key"])
-    .index("by_keyring_and_state", ["keyring", "state"]),
+    .index("by_keyring_and_state_and_device", ["keyring", "state", "device"]),
   /** {@link Appended}; docs/spec/sync/peers.yaml, Admitted */
   seats: defineTable({
     keyring: v.id("keyrings"),
@@ -645,7 +645,10 @@ export default defineSchema({
     ...recipientValidator().fields,
     bytes: v.bytes(),
     filed: v.optional(v.literal(true)),
+    /** {@link Staged} */
+    generations: v.number(),
   })
+    .index("by_keyring_and_member_and_generations", ["keyring", "member", "generations"])
     .index("by_keyring_and_key_and_member", ["keyring", "key", "member"])
     .index("by_keyring_and_key_and_filed_and_member", ["keyring", "key", "filed", "member"]),
   /** {@link Invited} */
