@@ -271,6 +271,15 @@ impl Envelope<'_> {
             .filter(|queued| barrier.is_none_or(|barrier| queued.push.commit_seq <= barrier)))
     }
 
+    /// docs/spec/sync/keys.yaml, Borne
+    pub fn borne(&self, from: Bound<i64>) -> Result<Option<crate::types::Borne>, StorageError> {
+        let barrier = self.store.barrier.read();
+        Ok(self
+            .store
+            .read(|txn| txn.push_borne_after(from))?
+            .filter(|borne| barrier.is_none_or(|barrier| borne.seq <= barrier)))
+    }
+
     pub fn push(&self, mutation_id: &str) -> Result<Option<crate::push::Push>, StorageError> {
         self.store.read(|txn| txn.queued_push_sent(mutation_id))
     }
@@ -551,6 +560,33 @@ impl Txn<'_> {
         from: Bound<i64>,
     ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
         self.push_queued_after(from, Self::queued_push)
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne
+    fn push_borne_after(
+        &self,
+        from: Bound<i64>,
+    ) -> Result<Option<crate::types::Borne>, StorageError> {
+        let Some(mutation_id) = self.push_after(from)? else {
+            return Ok(None);
+        };
+        let push = self
+            .queued_push_held(&mutation_id)?
+            .ok_or_else(missing_envelope)?;
+        let deleted = push
+            .after_images
+            .into_iter()
+            .filter_map(|image| match image {
+                crate::push::Image::Deleted { table, row_id } => Some((table, row_id)),
+                crate::push::Image::Value { .. } => None,
+            })
+            .collect();
+        Ok(Some(crate::types::Borne {
+            seq: push.commit_seq,
+            counter: push.counter,
+            inserts: push.inserts,
+            deleted,
+        }))
     }
 
     fn push_envelope_after(

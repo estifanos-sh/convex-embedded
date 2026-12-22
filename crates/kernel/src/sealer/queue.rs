@@ -45,28 +45,19 @@ impl Queue {
         }
         let mut previous = self.read;
         while last > previous
-            && let Some(queued) =
-                envelope.whole(previous.map_or(Bound::Unbounded, Bound::Excluded))?
+            && let Some(borne) =
+                envelope.borne(previous.map_or(Bound::Unbounded, Bound::Excluded))?
         {
-            let seq = queued.push.commit_seq;
-            let deleted: Vec<Carrier> = queued
-                .push
-                .after_images
-                .iter()
-                .filter_map(|image| match image {
-                    storage::push::Image::Deleted { table, row_id } if owes(table) => {
-                        Some((table.clone(), row_id.clone()))
-                    }
-                    storage::push::Image::Deleted { .. } | storage::push::Image::Value { .. } => {
-                        None
-                    }
-                })
+            let seq = borne.seq;
+            let deleted: Vec<Carrier> = borne
+                .deleted
+                .into_iter()
+                .filter(|(table, _)| owes(table))
                 .collect();
             if !deleted.is_empty() {
                 self.deleted.insert(seq, deleted);
             }
-            let inserts: Vec<Carrier> = queued
-                .push
+            let inserts: Vec<Carrier> = borne
                 .inserts
                 .into_iter()
                 .map(|insert| (insert.table, insert.local_id))
@@ -139,9 +130,9 @@ impl Queue {
             found = store
                 .remote()
                 .envelope()
-                .whole(Bound::Included(*seq))?
-                .filter(|queued| queued.push.commit_seq == *seq)
-                .map(|queued| queued.push.counter);
+                .borne(Bound::Included(*seq))?
+                .filter(|borne| borne.seq == *seq)
+                .map(|borne| borne.counter);
             if found.is_some() {
                 break;
             }

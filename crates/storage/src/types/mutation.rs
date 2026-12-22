@@ -23,6 +23,15 @@ pub struct SealedImage {
     pub envelope: Vec<u8>,
 }
 
+/// docs/spec/sync/keys.yaml, Borne
+#[derive(Debug, Clone, PartialEq)]
+pub struct Borne {
+    pub seq: i64,
+    pub counter: u64,
+    pub inserts: Vec<super::push::Insert>,
+    pub deleted: Vec<(String, String)>,
+}
+
 /// docs/spec/mutations/online.yaml, Offline
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Forwarded {

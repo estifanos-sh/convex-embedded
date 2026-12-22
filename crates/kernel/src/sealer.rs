@@ -724,15 +724,15 @@ impl Sealer {
             .map(|keys| keys.borne(store, queue))
             .transpose()?
         {
-            Some(Some(keys::Barred::Every)) => envelope
-                .whole(Bound::Unbounded)?
-                .map(|queued| queued.push.counter),
+            Some(Some(keys::Barred::Every)) => {
+                envelope.borne(Bound::Unbounded)?.map(|borne| borne.counter)
+            }
             Some(Some(keys::Barred::From(seq))) => {
                 let seq = i64::try_from(seq).unwrap_or(i64::MAX);
                 envelope
-                    .whole(Bound::Included(seq))?
-                    .filter(|queued| queued.push.commit_seq == seq)
-                    .map(|queued| queued.push.counter)
+                    .borne(Bound::Included(seq))?
+                    .filter(|borne| borne.seq == seq)
+                    .map(|borne| borne.counter)
             }
             Some(None) | None => None,
         };
