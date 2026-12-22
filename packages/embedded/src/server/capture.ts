@@ -940,8 +940,12 @@ export class Capture implements HostedReader {
     if (bytes === undefined) return "";
     const all = new Uint8Array(bytes);
     let spelled = `${all.length}:`;
-    for (let at = 0; at < all.length; at += 4096)
-      spelled += String.fromCharCode(...all.subarray(at, at + 4096));
+    for (let at = 0; at < all.length; at += 8192) {
+      const units: number[] = [];
+      for (let index = at; index < Math.min(all.length, at + 8192); index += 2)
+        units.push(((all[index] ?? 0) << 8) | (all[index + 1] ?? 0));
+      spelled += String.fromCharCode(...units);
+    }
     return spelled;
   }
 
