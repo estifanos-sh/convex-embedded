@@ -656,6 +656,13 @@ struct Oversized {
 }
 
 /// docs/spec/queries/pagination.yaml, Grown
+enum Probed {
+    Within(String),
+    Past,
+    Uncut,
+}
+
+/// docs/spec/queries/pagination.yaml, Grown
 struct Halved {
     oversized: Oversized,
     count: u64,
@@ -4599,54 +4606,8 @@ impl RowsLane {
                 }
             };
         }
-        let refused = |refused, code, refusal, data| PageAnswer::Refused {
-            page_id: oversized.page_id.clone(),
-            refused,
-            code,
-            refusal,
-            data,
-            seam: None,
-        };
-        let FunctionResult::Value(value) = result else {
-            let (text, code, refusal, data) = read_failure(result)?;
-            let answer = refused(text, code, refusal, data);
-            return self.finish(session, pulls, oversized, answer);
-        };
-        let read = PageAnswer::decode(value.shared(), String::new(), Value::Null)?;
-        let within = crate::fields::Spans::open(value.shared().bytes(), "a split read's answer")?
-            .optional("splitWithin")
-            .is_some();
-        let (page, count) = match read {
-            PageAnswer::Refused {
-                refused: text,
-                code,
-                refusal,
-                data,
-                ..
-            } => {
-                let answer = refused(text, code, refusal, data);
-                return self.finish(session, pulls, oversized, answer);
-            }
-            PageAnswer::Withheld {
-                refused: text,
-                code,
-                refusal,
-            } => {
-                let answer = refused(text, Some(code), refusal, None);
-                return self.finish(session, pulls, oversized, answer);
-            }
-            PageAnswer::Split { .. } => (None, count),
-            PageAnswer::Rows { page, .. } => (Some(page), count),
-        };
-        let at = match page.as_ref() {
-            Some(page) => {
-                let (cursor, done) = Self::continued(page)?;
-                (within && !done).then_some(cursor)
-            }
-            None => None,
-        };
-        match at {
-            Some(at) => {
+        match Self::cut(result) {
+            Probed::Within(at) => {
                 if let Some(Value::Object(result)) = oversized
                     .page
                     .result
@@ -4655,26 +4616,48 @@ impl RowsLane {
                 {
                     result.insert("splitCursor", Value::String(at));
                 }
-                let answer = PageAnswer::Rows {
-                    page_id: oversized.page_id.clone(),
-                    page: std::mem::replace(&mut oversized.page, Self::empty(None)),
-                };
-                self.finish(session, pulls, oversized, answer)
+                self.whole(session, pulls, oversized)
             }
-            _ if count >= 2 => {
+            Probed::Past if count >= 2 => {
                 self.halve(session, oversized, count / 2)?;
                 Ok(RemoteTick::default())
             }
-            _ => {
-                let answer = refused(
-                    "a page of one row is past Convex's return limit".to_owned(),
-                    Some("EMBEDDED_INADMISSIBLE".to_owned()),
-                    Some("limitExceeded".to_owned()),
-                    None,
-                );
-                self.finish(session, pulls, oversized, answer)
-            }
+            Probed::Past | Probed::Uncut => self.whole(session, pulls, oversized),
         }
+    }
+
+    /// docs/spec/queries/pagination.yaml, Grown
+    fn cut(result: &FunctionResult) -> Probed {
+        let FunctionResult::Value(value) = result else {
+            return Probed::Uncut;
+        };
+        let Ok(read) = PageAnswer::decode(value.shared(), String::new(), Value::Null) else {
+            return Probed::Uncut;
+        };
+        let within = crate::fields::Spans::open(value.shared().bytes(), "a split read's answer")
+            .is_ok_and(|fields| fields.optional("splitWithin").is_some());
+        match read {
+            PageAnswer::Split { .. } => Probed::Past,
+            PageAnswer::Rows { page, .. } => match Self::continued(&page) {
+                Ok((cursor, false)) if within => Probed::Within(cursor),
+                _ => Probed::Past,
+            },
+            PageAnswer::Refused { .. } | PageAnswer::Withheld { .. } => Probed::Uncut,
+        }
+    }
+
+    /// docs/spec/queries/pagination.yaml, Grown
+    fn whole(
+        &mut self,
+        session: &mut Session,
+        pulls: &mut PullLane,
+        mut oversized: Oversized,
+    ) -> RemoteResult<RemoteTick> {
+        let answer = PageAnswer::Rows {
+            page_id: oversized.page_id.clone(),
+            page: std::mem::replace(&mut oversized.page, Self::empty(None)),
+        };
+        self.finish(session, pulls, oversized, answer)
     }
 
     /// docs/spec/queries/pagination.yaml, Grown

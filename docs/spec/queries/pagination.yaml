@@ -204,13 +204,16 @@ Single:
 
 Split:
   rule: >-
-    A page Convex's `paginate` marks `SplitRecommended` or `SplitRequired` answers that
-    `pageStatus` and its `splitCursor` as Convex's does, and the hook splits it into two pages, each
-    the query at `{ numItems, cursor, endCursor }`, on that answer, never on a clock. A half's
-    subscription carries its `endCursor` as the pinned end, so the deployment's copy runs to it as
-    the device's run does, and a half answers as any page does, once its own copy lands (queries/watches.yaml,
-    Online), while the hook keeps the page it split until both halves answer, as Convex's does.
-  from: [Grown, Sent, queries/watches.Online, principles.Events]
+    A page answers `pageStatus` and `splitCursor` as Convex's `paginate` does, and Convex's own
+    `usePaginatedQuery` (convex-js `use_paginated_query.ts`) decides what follows, unchanged: it
+    splits a page that names a `splitCursor` and is marked `SplitRecommended` or `SplitRequired`,
+    or that holds more than twice `initialNumItems`, into two pages at `{ numItems, cursor,
+    endCursor }`, keeping it until both halves answer; it shows the rows before a `SplitRequired`
+    page and loads past it; and it resets the list on `InvalidCursor`. A half's subscription
+    carries its `endCursor` as the pinned end, so the deployment's copy runs to it as the device's
+    run does, and a half answers as any page does, once its own copy lands (queries/watches.yaml,
+    Online).
+  from: [Grown, Sent, queries/watches.Online, principles.Convex, principles.Events]
 
 Grown:
   rule: >-
@@ -238,8 +241,11 @@ Grown:
     subscription whose answer it splits stands at that answer, and only while the scope that
     asked it is held: a newer watch answer discards it, a newer answer of an open's own read is
     taken as that open's answer, and a scope let go drops its reads, so a split never replaces a
-    newer page or restores a released one. A read the handler refuses or withholds answers the
-    page so, and the device never asks the same read again. The handler's value is sized before
+    newer page or restores a released one. A read proves only a cut, never the page's own error
+    or size, since its handler runs at another count: one the handler refuses or withholds, one
+    that fails, and one that finds no cut down to one row leave the page's own answer standing,
+    `SplitRequired` with no `splitCursor`, as Convex's page that no cursor splits stands (Split),
+    and the device never asks the same read again. The handler's value is sized before
     its answer is built, so a value past the limit is refused `limitExceeded` however few times
     its answer carries a row; so is a page of one row whose answer is past it.
   from: [Pin, Single, principles.Convex, principles.OnePath, runtime/limits/transactions.Line]
