@@ -133,6 +133,8 @@ impl Call {
 struct Ready {
     envelope: Arc<PushEnvelope>,
     entry: String,
+    /// docs/spec/sync/link.yaml, Written
+    bytes: usize,
     /// docs/spec/sync/remote.yaml, Batched
     went: Entry,
 }
@@ -144,7 +146,10 @@ impl Ready {
     }
 
     fn entry(&self) -> Json<'_> {
-        Json::Raw(&self.entry)
+        Json::Raw {
+            text: &self.entry,
+            measured: self.bytes,
+        }
     }
 }
 
@@ -1733,7 +1738,10 @@ impl PushLane {
             moved,
             held: Some(&bound),
             asked: Some(Vec::new()),
-            record: Some(Json::Raw("")),
+            record: Some(Json::Raw {
+                text: "",
+                measured: 0,
+            }),
             replayed: retired,
             waited,
             asks: None,
@@ -2010,6 +2018,7 @@ impl PushLane {
             used += bytes;
             let ready = Ready {
                 entry: text,
+                bytes,
                 went,
                 envelope: Arc::new(envelope),
             };

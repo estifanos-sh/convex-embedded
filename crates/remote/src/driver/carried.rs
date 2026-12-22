@@ -214,13 +214,18 @@ impl Carries {
         }
         envelope.runtime.clone_from(runtime);
         let entry = envelope.pushed();
+        let measured = entry.measure();
         let mut text = String::with_capacity(entry.size());
         entry.write(&mut text);
-        if call(Some(Json::Raw(&text))).measure() > Limits::FUNCTION_ARGUMENT_BYTES {
+        let raw = || Json::Raw {
+            text: &text,
+            measured,
+        };
+        if call(Some(raw())).measure() > Limits::FUNCTION_ARGUMENT_BYTES {
             taken.returned.extend(queued.drain(..));
             return Ok(taken);
         }
-        let args = call(Some(Json::Raw(&text))).args();
+        let args = call(Some(raw())).args();
         taken.sent = queued.pop_front().map(|sent| (sent, args));
         Ok(taken)
     }

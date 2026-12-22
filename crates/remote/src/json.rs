@@ -8,7 +8,10 @@ pub(crate) enum Json<'a> {
     Owned(Value),
     Text(&'a str),
     /// docs/spec/sync/link.yaml, Written
-    Raw(&'a str),
+    Raw {
+        text: &'a str,
+        measured: usize,
+    },
     List(Vec<Json<'a>>),
     Object(Vec<(&'static str, Json<'a>)>),
 }
@@ -20,7 +23,7 @@ impl Json<'_> {
             Self::Value(value) => storage::json::size(value),
             Self::Owned(value) => storage::json::size(value),
             Self::Text(text) => storage::json::text_size(text),
-            Self::Raw(raw) => raw.len(),
+            Self::Raw { text, .. } => text.len(),
             Self::List(items) => {
                 2 + items.len().saturating_sub(1) + items.iter().map(Self::size).sum::<usize>()
             }
@@ -40,7 +43,7 @@ impl Json<'_> {
             Self::Value(value) => value.size(),
             Self::Owned(value) => value.size(),
             Self::Text(text) => 2 + text.len(),
-            Self::Raw(_) => 0,
+            Self::Raw { measured, .. } => *measured,
             Self::List(items) => 2 + items.iter().map(Self::measure).sum::<usize>(),
             Self::Object(fields) => {
                 2 + fields
@@ -56,7 +59,7 @@ impl Json<'_> {
             Self::Value(value) => storage::json::write(value, out),
             Self::Owned(value) => storage::json::write(value, out),
             Self::Text(text) => storage::json::write_text(text, out),
-            Self::Raw(raw) => out.push_str(raw),
+            Self::Raw { text, .. } => out.push_str(text),
             Self::List(items) => {
                 out.push('[');
                 for (index, item) in items.iter().enumerate() {
