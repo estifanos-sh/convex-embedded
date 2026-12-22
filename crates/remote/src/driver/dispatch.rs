@@ -1676,14 +1676,19 @@ impl PushLane {
         let mut tick = RemoteTick::default();
         #[cfg(feature = "counters")]
         crate::KEYLESS.with_borrow_mut(|keyless| keyless.entered += 1);
-        if self.call.is_some() || self.unbound || session.refused() || self.waits().is_some() {
+        if self.call.is_some()
+            || self.unbound
+            || session.refused()
+            || self.waits().is_some()
+            || matches!(self.keys, Keys::Keyless { .. })
+        {
             return Ok(tick);
         }
         // docs/spec/sync/reset.md, Pushed
         let Some(epoch) = session.epoch()? else {
             return Ok(tick);
         };
-        if !self.due(session, &mut tick)? || matches!(self.keys, Keys::Keyless { .. }) {
+        if !self.due(session, &mut tick)? {
             return Ok(tick);
         }
         let current_replica = session.replica()?;
