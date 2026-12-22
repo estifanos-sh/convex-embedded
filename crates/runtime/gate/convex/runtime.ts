@@ -325,6 +325,412 @@ export const returnsProxyArray = mutationGeneric({
   handler: async () => ({ list: new Proxy([1, 7], {}) }),
 });
 
+export const returnsProxyTrapped = mutationGeneric({
+  args: {},
+  handler: async () => {
+    const read: string[] = [];
+    const list = new Proxy(new Proxy([1, 7, 9], {}), {
+      has: (target, key) => {
+        read.push(`has ${String(key)}`);
+        return key !== "1" && Reflect.has(target, key);
+      },
+      get: (target, key) => {
+        read.push(String(key));
+        return key === "0" ? "trapped" : Reflect.get(target, key);
+      },
+    });
+    return [list, new Proxy({ b: 2, a: new Proxy([], {}) }, {}), read];
+  },
+});
+
+const thrownAt = (at: string) =>
+  mutationGeneric({
+    args: {},
+    handler: async () => ({
+      list: new Proxy([1], {
+        get: (target, key) => {
+          if (key === at) throw new TypeError(`${at} read`);
+          return Reflect.get(target, key);
+        },
+      }),
+    }),
+  });
+
+export const returnsProxyMapThrown = thrownAt("map");
+
+export const returnsProxyConstructorThrown = thrownAt("constructor");
+
+export const returnsProxyMapped = mutationGeneric({
+  args: {},
+  handler: async () => {
+    const mapped = (map: unknown) =>
+      new Proxy([1, 2], {
+        get: (target, key) => (key === "map" ? map : Reflect.get(target, key)),
+      });
+    class Doubled extends Array<unknown> {}
+    const itself: unknown[] = mapped(() => itself);
+    return [
+      mapped(() => ["another", { of: [3, null] }]),
+      mapped((each: (item: unknown, at: number) => unknown) => [each({ n: 5 }, 0), each([], 1)]),
+      mapped((each: (item: unknown, at: number) => Record<string, unknown>) => [
+        typeof each(1n, 0),
+        typeof each(new ArrayBuffer(1), 1).$bytes,
+      ]),
+      mapped((each: (item: unknown, at: number) => object) => [
+        0 in each(Array(1), 0),
+        each.length,
+        each(Array(1), 1),
+      ]),
+      mapped(() => "no list"),
+      mapped(() => undefined),
+      { kept: 1, left: mapped(() => undefined) },
+      itself,
+      new Proxy([4, [5]], {
+        get: (target, key) => (key === "constructor" ? Doubled : Reflect.get(target, key)),
+      }),
+    ];
+  },
+});
+
+export const returnsProxyMappedNothing = mutationGeneric({
+  args: {},
+  handler: async () =>
+    new Proxy([1], {
+      get: (target, key) => (key === "map" ? () => undefined : Reflect.get(target, key)),
+    }),
+});
+
+export const returnsProxySpelled = mutationGeneric({
+  handler: async (_ctx, { nested }: { nested?: boolean }) => {
+    if (nested !== true) return null;
+    const mapped = (map: unknown) =>
+      new Proxy([-0, 7n, Infinity, new ArrayBuffer(3)], {
+        get: (target, key) => (key === "map" ? map : Reflect.get(target, key)),
+      });
+    return [
+      mapped(Array.prototype.map),
+      mapped(() => ({ $integer: "BQAAAAAAAAA=" })),
+      mapped(() => [{ $float: "AAAAAAAA8H8=" }, { of: { $bytes: "AAA=" } }]),
+    ];
+  },
+});
+
+export const returnsProxyDecoded = mutationGeneric({
+  args: {},
+  handler: async (ctx) => {
+    const shown = (value: unknown): unknown =>
+      value instanceof ArrayBuffer
+        ? `${value.byteLength} bytes`
+        : Array.isArray(value)
+          ? value.map(shown)
+          : typeof value === "object" && value !== null
+            ? Object.entries(value).map(([key, held]) => [key, shown(held)])
+            : `${typeof value} ${Object.is(value, -0) ? "-0" : String(value)}`;
+    return shown(
+      await ctx.runMutation(makeFunctionReference<"mutation">("runtime:returnsProxySpelled"), {
+        nested: true,
+      }),
+    );
+  },
+});
+
+const contexted = (): unknown[] =>
+  new Proxy([1, 2], {
+    get: (target, key) =>
+      key !== "map"
+        ? Reflect.get(target, key)
+        : (each: (item: unknown, at: unknown) => unknown) => {
+            let spelled = 0;
+            const at = {
+              toString: () => {
+                spelled += 1;
+                return "at";
+              },
+            };
+            const caught = (item: unknown, index: unknown): string => {
+              try {
+                return JSON.stringify(each(item, index));
+              } catch (error) {
+                return error instanceof Error ? `${error.name}: ${error.message}` : "no Error";
+              }
+            };
+            each(1, at);
+            return [spelled, caught(undefined, 0), caught({ of: [new Set()] }, at)];
+          },
+  });
+
+export const returnsProxyContext = mutationGeneric({
+  args: {},
+  handler: async () => contexted(),
+});
+
+export const returnsProxyContextNested = mutationGeneric({
+  args: {},
+  handler: async () => ({
+    a: 1,
+    kept: [0, contexted(), [new Proxy([contexted()], {})]],
+    "0": contexted(),
+  }),
+});
+
+export const returnsProxyItemInvalidNested = mutationGeneric({
+  args: {},
+  handler: async () => ({ kept: [0, { list: new Proxy([1, [new Map([[1, 2]])]], {}) }] }),
+});
+
+const answering = (map: () => unknown): unknown[] =>
+  new Proxy([0], {
+    get: (target, key) => (key === "map" ? map : Reflect.get(target, key)),
+  });
+
+export const returnsProxySiblings = mutationGeneric({
+  args: {},
+  handler: async () => {
+    const shared = [1];
+    return [
+      answering(() => shared),
+      answering(() => {
+        shared[0] = 2;
+        return 3;
+      }),
+      answering(() => ({ toJSON: (key: string) => key })),
+    ];
+  },
+});
+
+export const returnsProxySiblingsKeyed = mutationGeneric({
+  args: {},
+  handler: async () => {
+    const read: string[] = [];
+    const keyed = () =>
+      answering(() => ({
+        toJSON: (key: string) => {
+          read.push(`toJSON ${key}`);
+          return [key, ...read];
+        },
+      }));
+    return {
+      b: keyed(),
+      a: { of: [0, keyed(), answering(() => undefined)], left: answering(() => undefined) },
+      "10": keyed(),
+      "9": keyed(),
+      get c() {
+        read.push("get c");
+        return keyed();
+      },
+    };
+  },
+});
+
+export const returnsProxySiblingInvalid = mutationGeneric({
+  args: {},
+  handler: async () => [
+    answering(() => ({
+      toJSON: () => {
+        throw new TypeError("its answer was spelled");
+      },
+    })),
+    new Set([1]),
+  ],
+});
+
+export const returnsProxySpelledThrown = mutationGeneric({
+  args: {},
+  handler: async () => [
+    answering(() => ({
+      toJSON: () => {
+        throw new TypeError("its answer was spelled");
+      },
+    })),
+    1,
+  ],
+});
+
+export const returnsProxySiblingField = mutationGeneric({
+  args: {},
+  handler: async () => {
+    const inner = { z: 1, y: [1] };
+    const whole: Record<string, unknown> = {
+      c: inner,
+      a: answering(() => {
+        whole.b = 2;
+        whole.d = "added";
+        delete whole.c;
+        inner.z = 2;
+        inner.y.push(2);
+        return [1];
+      }),
+      b: 1,
+    };
+    return whole;
+  },
+});
+
+export const returnsFieldsRead = mutationGeneric({
+  args: {},
+  handler: async () => {
+    const read: string[] = [];
+    const logged = (name: string, held: unknown) => ({
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        read.push(name);
+        return held;
+      },
+    });
+    const inner = Object.defineProperties({}, { n: logged("inner n", 1), m: logged("inner m", 2) });
+    const whole: object = Object.defineProperties(
+      {},
+      {
+        z: logged("z", inner),
+        read: { enumerable: true, value: read },
+        "2": logged("2", null),
+        b: {
+          enumerable: true,
+          get: () => {
+            read.push("b");
+            Reflect.deleteProperty(whole, "a");
+            Reflect.deleteProperty(whole, "constructor");
+            Object.defineProperty(whole, "hidden", { enumerable: false });
+            Object.defineProperty(whole, "shown", { enumerable: true });
+            Object.defineProperty(whole, "added", { enumerable: true, value: 1 });
+            return 1;
+          },
+        },
+        a: logged("a", 1),
+        constructor: logged("constructor", 2),
+        hidden: logged("hidden", 3),
+        shown: { ...logged("shown", 4), enumerable: false },
+        never: { ...logged("never", 5), enumerable: false },
+        "1": logged("1", undefined),
+      },
+    );
+    const plain = {
+      get z() {
+        Reflect.deleteProperty(this, "constructor");
+        return 1;
+      },
+      constructor: 2,
+    };
+    return [whole, plain];
+  },
+});
+
+export const returnsProxyObjectTrapped = mutationGeneric({
+  args: {},
+  handler: async () => {
+    const read: string[] = [];
+    const held = new Proxy(
+      { b: 1, a: { n: 1 }, hidden: 2 },
+      {
+        ownKeys: (target) => {
+          read.push("ownKeys");
+          return Reflect.ownKeys(target);
+        },
+        getOwnPropertyDescriptor: (target, key) => {
+          read.push(`own ${String(key)}`);
+          const own = Reflect.getOwnPropertyDescriptor(target, key);
+          return key === "hidden" && own !== undefined ? { ...own, enumerable: false } : own;
+        },
+        get: (target, key) => {
+          read.push(`get ${String(key)}`);
+          return Reflect.get(target, key);
+        },
+      },
+    );
+    return [Object.create(null), new Proxy({ kept: 1 }, {}), held, read];
+  },
+});
+
+export const returnsProxyNamed = mutationGeneric({
+  args: {},
+  handler: async () => ({
+    toJSON: new Proxy([1], {}),
+    map: [new Proxy([2], {})],
+    constructor: new Proxy([3], {}),
+  }),
+});
+
+export const returnsProxyItemThrown = mutationGeneric({
+  args: {},
+  handler: async () => {
+    const reads: string[] = [];
+    const item = {
+      get n() {
+        reads.push("n");
+        throw new TypeError(`read ${reads.length} times`);
+      },
+    };
+    return { list: new Proxy([1, new Proxy([item], {})], {}) };
+  },
+});
+
+export const returnsProxyInterleaved = mutationGeneric({
+  args: {},
+  handler: async () => {
+    const read: string[] = [];
+    const item = (at: number) => ({
+      get n() {
+        read.push(`n of ${at}`);
+        return at;
+      },
+    });
+    const list = new Proxy([item(0), item(1)], {
+      get: (target, key) => {
+        read.push(String(key));
+        return Reflect.get(target, key);
+      },
+    });
+    return [new Proxy([list], {}), read];
+  },
+});
+
+export const returnsProxyItemInvalid = mutationGeneric({
+  args: {},
+  handler: async () => ({
+    list: new Proxy([undefined, 2], {
+      get: (target, key) => {
+        if (key === "1") throw new Error("read past an item Convex refuses");
+        return Reflect.get(target, key);
+      },
+    }),
+  }),
+});
+
+export const returnsProxyThrown = mutationGeneric({
+  args: {},
+  handler: async () => ({
+    list: new Proxy([1], {
+      getPrototypeOf: () => {
+        throw new Error("its prototype was read");
+      },
+    }),
+  }),
+});
+
+export const returnsProxyObjectThrown = mutationGeneric({
+  args: {},
+  handler: async () => ({
+    held: new Proxy(
+      {},
+      {
+        getPrototypeOf: () => {
+          throw new Error("its prototype was read");
+        },
+      },
+    ),
+  }),
+});
+
+export const returnsProxyRevoked = mutationGeneric({
+  args: {},
+  handler: async () => {
+    const { proxy, revoke } = Proxy.revocable([1], {});
+    revoke();
+    return { list: proxy };
+  },
+});
+
 export const returnsUndefinedElement = queryGeneric({
   args: {},
   handler: async () => ({ list: [1, undefined] }),
