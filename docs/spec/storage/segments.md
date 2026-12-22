@@ -108,6 +108,11 @@ for itself alone, the blocks, partitions and filters its folds and merges read, 
 the same step reads none of them again; the hold admits nothing to the cache, changes no order, and
 is dropped when the step returns or fails.
 
+A close's write transaction and the folds that follow it are one use: from the close's first step
+until it ends, the store holds beside the cache, for the close alone, the blocks a write reads. A
+fold's read of a held block takes it, ending that block's hold, and the close's end (closed or
+ended) drops what no fold read; the hold admits nothing to the cache and changes no order.
+
 ## Pin
 
 A read pins the engine's version (the live memtable to its last commit and its sorted run, the
