@@ -380,6 +380,7 @@ const NAMES = [
   "unmemoed",
   "replanted",
   "recaught",
+  "phantom",
   "refailed",
   "outer",
   "inner",
@@ -2743,6 +2744,27 @@ const notes = {
     args: { tally: v.id("tallies") },
     handler: async (ctx, { tally }) => {
       await unroomed(ctx, tally);
+      return null;
+    },
+  }),
+  /** docs/spec/fields/sealed.yaml, Rooted: a shared room this run inserts, a caught replace with
+   * a plain memo in it of a tally this run deleted, then the room deleted: the run commits. */
+  phantom: replicated.mutation({
+    args: {},
+    handler: async (ctx) => {
+      const room = await ctx.db.insert("rooms", { kind: "shared" });
+      const tally = await ctx.db.insert("tallies", { room, n: 0 });
+      await ctx.db.delete("tallies", tally);
+      const replace: unknown = Reflect.get(ctx.db, "replace");
+      if (typeof replace !== "function") throw new ConvexError({ code: "unreplaceable" });
+      const taken = await Promise.resolve(
+        Reflect.apply(replace, ctx.db, ["tallies", tally, { room, memo: "plain", n: 0 }]),
+      ).then(
+        () => true,
+        () => false,
+      );
+      if (taken) throw new ConvexError({ code: "replaced" });
+      await ctx.db.delete("rooms", room);
       return null;
     },
   }),

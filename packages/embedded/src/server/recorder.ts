@@ -221,7 +221,10 @@ export class Recorder extends Capture implements HostedWriter {
 
   async patch(...address: Address<PatchValue<GenericDocument>>): Promise<void> {
     const [table, id, value] = this.write(address, "kept");
-    await this.turn.write(() => this.#patch(table, id, value), false);
+    await this.turn.write(
+      () => this.committing(table, id, () => this.#patch(table, id, value)),
+      false,
+    );
   }
 
   async #patch(
@@ -375,7 +378,7 @@ export class Recorder extends Capture implements HostedWriter {
 
   async replace(...address: Address<GenericDocument>): Promise<void> {
     const [table, id, value] = this.write(address, "dropped");
-    await this.turn.write(() => this.#replace(table, id, value));
+    await this.turn.write(() => this.committing(table, id, () => this.#replace(table, id, value)));
   }
 
   async #replace(table: string, id: GenericId<string>, value: GenericDocument): Promise<void> {
@@ -434,7 +437,7 @@ export class Recorder extends Capture implements HostedWriter {
     ...address: [id: GenericId<string>] | [table: string, id: GenericId<string>]
   ): Promise<void> {
     const [table, id] = address.length === 2 ? address : this.located(address[0]);
-    await this.turn.write(() => this.#delete(table, id));
+    await this.turn.write(() => this.committing(table, id, () => this.#delete(table, id)));
   }
 
   async #delete(table: string, id: GenericId<string>): Promise<void> {

@@ -139,6 +139,8 @@ export class Capture implements HostedReader {
   /** {@link Rooted} */
   readonly #admitted = new Map<GenericId<string>, string>();
   /** {@link Rooted} */
+  #admitting: GenericId<string>[] | undefined;
+  /** {@link Rooted} */
   protected readonly deferred = {
     fields: new Rows<Map<string, Deferred>>(),
     rows: new Rows<Deferred>(),
@@ -322,6 +324,36 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Rooted} */
+  protected async committing<T>(table: string, rowId: string, write: () => Promise<T>): Promise<T> {
+    const { fields, rows, cancelled } = this.deferred;
+    const fielded = fields.get(table, rowId);
+    const held = fielded === undefined ? undefined : new Map(fielded);
+    const row = rows.get(table, rowId);
+    const cancel = cancelled.get(table, rowId);
+    const was: Cancelled | undefined =
+      cancel?.kind === "fields" ? { kind: "fields", fields: new Set(cancel.fields) } : cancel;
+    const outer = this.#admitting;
+    const admitting: GenericId<string>[] = [];
+    this.#admitting = admitting;
+    try {
+      const written = await write();
+      outer?.push(...admitting);
+      return written;
+    } catch (error) {
+      for (const id of admitting) this.#admitted.delete(id);
+      if (held === undefined) fields.delete(table, rowId);
+      else fields.set(table, rowId, held);
+      if (row === undefined) rows.delete(table, rowId);
+      else rows.set(table, rowId, row);
+      if (was === undefined) cancelled.delete(table, rowId);
+      else cancelled.set(table, rowId, was);
+      throw error;
+    } finally {
+      this.#admitting = outer;
+    }
+  }
+
+  /** {@link Rooted} */
   protected undefer(table: string, rowId: string, field?: string): void {
     const { fields, cancelled } = this.deferred;
     if (field === undefined) {
@@ -345,7 +377,10 @@ export class Capture implements HostedReader {
       return this.#root(table, row) === "keyless";
     }
     const admitted = await this.stated(table, id, this.inserted.get(id));
-    if (admitted) this.#admitted.set(id, table);
+    if (admitted && !this.#admitted.has(id)) {
+      this.#admitted.set(id, table);
+      this.#admitting?.push(id);
+    }
     return admitted;
   }
 

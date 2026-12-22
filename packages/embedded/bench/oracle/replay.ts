@@ -797,6 +797,16 @@ export class Replay {
               "refused",
               `a run whose nested call cleared the plain memo it wrote in an unrooted room was refused: ${replanted}`,
             );
+          const phantom = await this.#registry.mutation("notes:phantom", {}).then(
+            () => undefined,
+            (error: unknown) =>
+              error instanceof ConvexError ? JSON.stringify(error.data) : String(error),
+          );
+          if (phantom !== undefined)
+            this.#fail(
+              "refused",
+              `a run that caught a failed replace naming a keyless room it inserted, then deleted the room, was refused: ${phantom}`,
+            );
           for (const nested of [false, true]) {
             const caught = await this.#store.write(async (ctx) => {
               const room = await ctx.app.insert(App.ROOMS, { kind: "shared" });
