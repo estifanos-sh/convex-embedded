@@ -183,6 +183,7 @@ interface Sent {
     | "lay"
     | "block"
     | "tag"
+    | "drained"
     | "label"
     | "relabel"
     | "forge"
@@ -4394,6 +4395,57 @@ export class Replay {
     });
   }
 
+  /** docs/spec/fields/log.yaml, Hold: a run holding a field that spends its transaction to within a
+   * few index ranges and throws, or to its own limit, is filed refused, its writes rolled back: the
+   * crossing that files it reads no row its run's transport read. */
+  async drained(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          for (const [room, code] of [
+            [8, "EMBEDDED_REJECTED"],
+            [0, "EMBEDDED_INADMISSIBLE"],
+          ] as const) {
+            const { key, id, viewed } = await this.#grown();
+            const viewing = await this.#view(key, "body", new Map(), new Map());
+            const body = `${viewed}y`;
+            const tagged = this.#key();
+            this.#counter += 1;
+            const drained = {
+              ...this.#sent(
+                "drained",
+                { key: tagged, id, body, room },
+                this.#counter,
+                key,
+                false,
+                [{ ...(await this.#held(viewing, "body", body, this.#counter)), argument: "body" }],
+                undefined,
+                () => undefined,
+              ),
+              asked: true as const,
+            };
+            await this.#push([drained]);
+            const answered = this.#answers.get(drained.counter) ?? "none";
+            const [kept, tags] = await this.#store.read(this.#store.now, async (ctx) => [
+              (await ctx.app.get("notes", id))?.["body"],
+              (await ctx.app.query(App.PARENTS).collect()).filter((row) => row["key"] === tagged)
+                .length,
+            ]);
+            if (answered !== `rejected ${code}` || kept !== viewed || tags !== 0)
+              this.#fail(
+                "refused",
+                `drained, spent to within ${room} index ranges, answered ${answered}, left its body ${JSON.stringify(kept).slice(0, 80)} and ${tags} parent(s) it inserted, where it is rejected ${code} and its run's writes roll back`,
+              );
+          }
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
   /** What `name` answers `args`, or the text of its refusal. */
   /** docs/spec/sync/pages.yaml, Chunked: a read's answer as the device lands it, each later chunk
    * read at its index, every chunk naming one digest and the text they spell digesting to it. */
@@ -4983,6 +5035,7 @@ export class Replay {
       record.name === "memoing" ||
       record.name === "span" ||
       record.name === "tag" ||
+      record.name === "drained" ||
       record.name === "label" ||
       record.name === "relabel" ||
       record.name === "parent" ||

@@ -361,6 +361,7 @@ const NAMES = [
   "pin",
   "lay",
   "tag",
+  "drained",
   "label",
   "relabel",
   "forge",
@@ -2512,6 +2513,23 @@ const notes = {
       await ctx.db.insert("parents", { key, n: 0 });
       await ctx.db.patch("notes", id, { body });
       return null;
+    },
+  }),
+  /** docs/spec/fields/log.yaml, Hold: `tag`'s writes, then its transaction spent to within `room`
+   * index ranges and a throw, or past them to its own limit's refusal where `room` is 0. */
+  drained: replicated.mutation({
+    args: { key: v.string(), id: v.id("notes"), body: v.string(), room: v.number() },
+    handler: async (ctx, { key, id, body, room }) => {
+      await ctx.db.insert("parents", { key, n: 0 });
+      await ctx.db.patch("notes", id, { body });
+      for (let at = 0; ; at += 1) {
+        if (room > 0 && (await ctx.meta.getTransactionMetrics()).databaseQueries.remaining <= room)
+          throw new ConvexError("oracle: the drained run is refused");
+        await ctx.db
+          .query("notes")
+          .withIndex("by_key", (q) => q.eq("key", `drained${at}`))
+          .first();
+      }
     },
   }),
   label: replicated.mutation({
