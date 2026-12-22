@@ -9,6 +9,7 @@ import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/node";
+import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
@@ -39,6 +40,8 @@ class Device {
   private readonly spans = new Map<string, Record<string, number>>();
   /** While set, a forced token fetch answers the cached token, as a suspended app misses its refetch. */
   private stalled = false;
+  /** The session it signed in to, its refresh token rotated as the client refreshes it. */
+  private tokens: Tokens | undefined;
 
   private readonly application: string;
   private readonly url: string;
@@ -58,9 +61,7 @@ class Device {
   }
 
   async start(path: string, online: boolean): Promise<Record<string, number>> {
-    let tokens: Tokens | undefined = online
-      ? await this.passkey.signIn(this.url, this.name)
-      : undefined;
+    this.tokens = online ? await this.passkey.signIn(this.url, this.name) : undefined;
     const began = now();
     const client = new ConvexEmbeddedClient(online ? plug.url : undefined, {
       application: this.application,
@@ -79,13 +80,15 @@ class Device {
       }
       this.spans.set(span.name, total);
     });
-    if (tokens !== undefined) {
+    if (this.tokens !== undefined) {
       const url = this.url;
       client.setAuth(async ({ forceRefreshToken }) => {
+        const tokens = this.tokens;
         if (tokens === undefined) return null;
         if (!forceRefreshToken || this.stalled) return tokens.access;
-        tokens = (await Passkey.refreshed(url, tokens.refresh).catch(() => tokens)) ?? undefined;
-        return tokens?.access ?? null;
+        this.tokens =
+          (await Passkey.refreshed(url, tokens.refresh).catch(() => tokens)) ?? undefined;
+        return this.tokens?.access ?? null;
       });
     }
     await client.open();
@@ -364,6 +367,19 @@ class Device {
     this.client = undefined;
     return { ms: now() - began };
   }
+
+  /** Closes the store and ends its session, so it no longer counts toward the user's sessions. */
+  async signOut(): Promise<null> {
+    await this.close();
+    const tokens = this.tokens;
+    this.tokens = undefined;
+    if (tokens !== undefined)
+      await new ConvexHttpClient(this.url).mutation(
+        makeFunctionReference<"mutation">("auth:signOut"),
+        { refreshToken: tokens.refresh },
+      );
+    return null;
+  }
 }
 
 const rows = (answer: unknown): number =>
@@ -448,6 +464,8 @@ const handle = async (request: Record<string, unknown>): Promise<unknown> => {
       return plug.journals;
     case "stall":
       return device.stall(request.stalled === true);
+    case "signOut":
+      return device.signOut();
     case "close":
       return device.close();
     case "exit":

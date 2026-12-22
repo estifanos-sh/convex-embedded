@@ -51,11 +51,16 @@ Watch:
     One change costs the deployment at most plain Convex's rerun of each query it touches, once for
     every device holding the same read, and never grows with what a device holds that the change did
     not touch, beside the one crossing a read makes (Reduced): a page's rerun is its query's own run
-    in the read's transaction. So a page's watch is its open (its query's read, kind `open`, Transport),
-    whose arguments are its query's own and name nothing of the device: no answer changes them, so
-    a device subscribes a page once, with its open, and Convex runs it again only when a document or
-    range its run read changes, never adding or removing a subscription for a change or an answer,
-    and identical requests share one subscription key (Caller). A rerun answers the span its first
+    in the read's transaction. That crossing is the price of the secret staying in the component,
+    paid once a call: measured on Convex's local backend (`precompiled-2026-12-17-eff3605`), it
+    takes 5 to 13 ms of a 26 to 37 ms rerun alone, and with 50 devices rerunning one change it makes
+    each rerun 1.4 to 1.5 times plain Convex's of the same query (50 subscribers' last answer at
+    496 to 615 ms against 328 to 382 ms with the crossing replaced by a constant). So a page's watch
+    is its open (its query's read, kind `open`, Transport), whose arguments are its query's own and
+    name nothing of the device: no answer changes them, so a device subscribes a page once, with
+    its open, and Convex runs it again only when a document or range its run read changes, never
+    adding or removing a subscription for a change or an answer, and identical requests share one
+    subscription key (Caller). A rerun answers the span its first
     run answered (Pinned). A page is answered only by its open: a page refused or owed runs again
     as its own open with its own Convex arguments (Owed), and a field's tail is its own read under
     the field's capability, never a page's (fields/feeds.yaml, Tail). Each answer is the run's
