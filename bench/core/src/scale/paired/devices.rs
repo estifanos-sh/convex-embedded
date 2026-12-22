@@ -14,6 +14,8 @@
 //! tombstone (Members).
 //! Rehomed: a device's first row is refused, its refusal arriving after an answer that names the
 //! deployment's moved relay; the device writes its row at that relay (sync/remote.yaml, Listed).
+//! Succeeded: as Rehomed, but the row lands at the first relay and its success arrives late; the
+//! device writes its row again at the moved relay (Listed).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -128,15 +130,17 @@ fn retired(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     Ok(was.is_some_and(|was| *was != tombstone["changed"]))
 }
 
-/// Whether Alice's device lists itself at the deployment's moved relay once the refusal of its row
-/// at the first one arrives after an answer naming the second (docs/spec/sync/remote.yaml,
-/// Listed).
-fn rehomed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+/// Whether Alice's device lists itself at the deployment's moved relay once the answer to its row
+/// at the first one, a refusal where `refused` and else a success, arrives after an answer naming
+/// the second (docs/spec/sync/remote.yaml, Listed).
+fn rehomed(pack: &str, program: &str, dir: &Path, refused: bool) -> Result<bool, String> {
     const MOVED: &str = "https://moved.oracle.test/";
     let mut world = world(program)?;
-    let dir = dir.join("rehomed");
+    let dir = dir.join(if refused { "rehomed" } else { "succeeded" });
     join(&mut world, pack, &dir, 0)?;
-    world.socket.fail(Some("directory"))?;
+    if refused {
+        world.socket.fail(Some("directory"))?;
+    }
     world.late = Some((1, "directory", Vec::new()));
     join(&mut world, pack, &dir, 1)?;
     world.socket.fail(None)?;
@@ -174,9 +178,13 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness/devices"),
         PathBuf::from,
     );
-    let planted = match (retired(pack, program, &dir), rehomed(pack, program, &dir)) {
-        (Ok(retired), Ok(rehomed)) => (retired, rehomed),
-        (Err(error), _) | (_, Err(error)) => {
+    let planted = match (
+        retired(pack, program, &dir),
+        rehomed(pack, program, &dir, true),
+        rehomed(pack, program, &dir, false),
+    ) {
+        (Ok(retired), Ok(rehomed), Ok(succeeded)) => (retired, rehomed, succeeded),
+        (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
             eprintln!("devices: {error}");
             return ExitCode::FAILURE;
         }
@@ -237,8 +245,17 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         "= 1",
         planted.1,
     );
-    println!("{retired}\n{rehomed}");
-    if runs && read && planted.0 && planted.1 {
+    let succeeded = gate(
+        "P5",
+        "devices: a row whose success lands after an answer moved its home relay is written there again",
+        "rows at the moved relay",
+        (1, 1),
+        (u64::from(planted.2), 1),
+        "= 1",
+        planted.2,
+    );
+    println!("{retired}\n{rehomed}\n{succeeded}");
+    if runs && read && planted.0 && planted.1 && planted.2 {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
