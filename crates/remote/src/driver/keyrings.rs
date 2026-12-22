@@ -177,6 +177,9 @@ pub(crate) struct Keyrings {
     appends: Vec<KeyringAppend>,
     answers: Vec<KeyringAnswer>,
     socket: Option<OpId>,
+    /// docs/spec/sync/remote.yaml, Counted
+    #[cfg(feature = "counters")]
+    visited: usize,
 }
 
 fn result(result: &FunctionResult) -> Result<Value, KeyringRefusal> {
@@ -445,34 +448,48 @@ impl Keyrings {
             held.handed = Some(result.clone());
             self.answers.push(KeyringAnswer::Read { key, result });
         }
-        let mut unread = std::collections::BTreeSet::new();
-        for (key, held) in &mut self.reads {
-            if held.batch == Place::In(at) && !answered.contains(key) {
-                held.batch = Place::Unasked;
-                unread.insert(key.clone());
+        for key in self.asked(at) {
+            if answered.contains(&key) {
+                continue;
             }
-        }
-        if let Some(asked) = self
-            .batches
-            .get_mut(&at)
-            .and_then(|batch| batch.asked.as_mut())
-        {
-            asked.keys.retain(|key| !unread.contains(key));
+            if let Some(held) = self
+                .reads
+                .get_mut(&key)
+                .filter(|held| held.batch == Place::In(at))
+            {
+                held.batch = Place::Unasked;
+            }
         }
     }
 
     /// docs/spec/sync/remote.yaml, Keyrings
+    fn asked(&mut self, at: u64) -> Vec<String> {
+        let keys = self
+            .batches
+            .get(&at)
+            .and_then(|batch| batch.asked.as_ref())
+            .map_or_default(|asked| asked.keys.clone());
+        #[cfg(feature = "counters")]
+        {
+            self.visited += keys.len();
+        }
+        keys
+    }
+
+    /// docs/spec/sync/remote.yaml, Keyrings
     fn split(&mut self, at: u64) -> bool {
-        let mut asked: Vec<&mut Held> = self
-            .reads
-            .values_mut()
-            .filter(|held| held.batch == Place::In(at))
-            .collect();
-        if asked.len() < 2 {
+        let keys = self.asked(at);
+        if keys.len() < 2 {
             return false;
         }
-        for held in &mut asked {
-            held.batch = Place::Alone;
+        for key in &keys {
+            if let Some(held) = self
+                .reads
+                .get_mut(key)
+                .filter(|held| held.batch == Place::In(at))
+            {
+                held.batch = Place::Alone;
+            }
         }
         if let Some(asked) = self
             .batches
@@ -486,15 +503,20 @@ impl Keyrings {
 
     /// docs/spec/sync/remote.yaml, Keyrings
     fn refuse(
-        &self,
+        &mut self,
         at: u64,
         refusal: &KeyringRefusal,
     ) -> Vec<(String, Result<Value, KeyringRefusal>)> {
-        self.reads
-            .iter()
-            .filter(|(_, held)| held.batch == Place::In(at))
-            .map(|(key, _)| (key.clone(), Err(refusal.clone())))
+        self.asked(at)
+            .into_iter()
+            .map(|key| (key, Err(refusal.clone())))
             .collect()
+    }
+
+    /// docs/spec/sync/remote.yaml, Counted
+    #[cfg(feature = "counters")]
+    pub(crate) const fn visited(&self) -> usize {
+        self.visited
     }
 
     /// docs/spec/sync/remote.yaml, Ended

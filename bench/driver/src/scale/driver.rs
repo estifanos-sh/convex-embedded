@@ -976,6 +976,11 @@ pub struct Deployment {
     pub requests: Vec<serde_json::Value>,
     /// The op of each GET of a hosted file the driver asked, in order.
     pub downloads: Vec<u32>,
+    /// The most reads one `_embedded/keyrings:reads` run answers, as one whose next read would not
+    /// fit the transaction's limits answers (docs/spec/sync/remote.yaml, Keyrings).
+    pub cut: Option<usize>,
+    /// The keys each live `_embedded/keyrings:reads` subscription asks.
+    pub keyed: BTreeMap<u64, Vec<String>>,
 }
 
 /// The kind of the body a [`Deployment`]'s pages carry.
@@ -1082,6 +1087,8 @@ impl Deployment {
             markers: Some(r#"{"markers":[]}"#),
             requests: Vec::new(),
             downloads: Vec::new(),
+            cut: None,
+            keyed: BTreeMap::new(),
         }
     }
 
@@ -1662,12 +1669,22 @@ impl Deployment {
 
     /// The answer of the keyring reads the core's keys hold, each a `find`: no keyring of that
     /// name (docs/spec/sync/remote.yaml, Keyrings).
-    fn keyring(add: &serde_json::Value, query: u64) -> Option<(u64, String)> {
+    fn keyring(&mut self, add: &serde_json::Value, query: u64) -> Option<(u64, String)> {
         (add["udfPath"] == "_embedded/keyrings:reads").then(|| {
-            let answers: Vec<serde_json::Value> = add["args"][0]["reads"]
+            let reads = add["args"][0]["reads"]
                 .as_array()
-                .into_iter()
-                .flatten()
+                .cloned()
+                .unwrap_or_default();
+            self.keyed.insert(
+                query,
+                reads
+                    .iter()
+                    .filter_map(|read| read["key"].as_str().map(str::to_owned))
+                    .collect(),
+            );
+            let answers: Vec<serde_json::Value> = reads
+                .iter()
+                .take(self.cut.unwrap_or(usize::MAX))
                 .map(|read| serde_json::json!({ "key": read["key"], "value": [] }))
                 .collect();
             (query, serde_json::Value::Array(answers).to_string())
@@ -1722,6 +1739,7 @@ impl Deployment {
                 for add in frame["modifications"].as_array().into_iter().flatten() {
                     let query = add["queryId"].as_u64().unwrap_or(0);
                     if add["type"] == "Remove" {
+                        self.keyed.remove(&query);
                         self.watching.retain(|(watched, _)| *watched != query);
                         self.standing.retain(|(standing, _)| *standing != query);
                         self.reads.remove(&query);
@@ -1780,7 +1798,7 @@ impl Deployment {
                             self.held.insert(query, request.clone());
                         }
                         _ if Self::failing(add) => failed.push(query),
-                        _ => updates.extend(Self::keyring(add, query)),
+                        _ => updates.extend(self.keyring(add, query)),
                     }
                 }
                 self.transition(new, &updates);
@@ -3560,12 +3578,96 @@ fn rerun_by_ring(dir: &Path, n: usize) -> Result<usize, String> {
     Ok(most)
 }
 
-/// The keyring gates: a read whose run fails is refused alone, and a write to one keyring reruns
-/// only that keyring's reads (docs/spec/sync/remote.yaml, Keyrings).
+/// The keys asked by more than one live `_embedded/keyrings:reads` subscription, and the reads
+/// answered, once `n` reads of one keyring are handed to a deployment whose run answers half of them
+/// (docs/spec/sync/remote.yaml, Keyrings).
+fn stopped_short(dir: &Path, n: usize) -> Result<(usize, usize), String> {
+    let mut deployment = watching(dir, &format!("short-{n}"), 1, Some("unauthenticated"))?;
+    deployment.cut = Some(n / 2);
+    let reads = (0..n)
+        .map(|at| {
+            let mut args = Object::with_capacity(2);
+            args.insert("root", value::Value::String("r".to_owned()));
+            args.insert("member", value::Value::String(at.to_string()));
+            let read = remote::KeyringRead {
+                path: "_embedded/keyrings:wrap".to_owned(),
+                args,
+            };
+            (format!("wrap:r:{at}"), read)
+        })
+        .collect();
+    deployment
+        .driver
+        .keyrings(value::Time::ZERO, reads, Vec::new(), false);
+    for _ in 0..8 {
+        deployment.drain()?;
+    }
+    let mut asked: BTreeMap<&str, usize> = BTreeMap::new();
+    for key in deployment.keyed.values().flatten() {
+        *asked.entry(key).or_default() += 1;
+    }
+    let twice = asked.values().filter(|count| **count > 1).count();
+    let answered = deployment
+        .driver
+        .keyring_answers()
+        .iter()
+        .filter(|answer| matches!(answer, remote::KeyringAnswer::Read { result: Ok(_), .. }))
+        .count();
+    Ok((twice, answered))
+}
+
+/// The held reads the driver visits taking the answers of `n` reads each asked alone
+/// (docs/spec/sync/remote.yaml, Keyrings; Principle 7).
+fn visited(dir: &Path, n: usize) -> Result<usize, String> {
+    let mut deployment = watching(dir, &format!("visited-{n}"), 1, Some("unauthenticated"))?;
+    let reads = (0..n)
+        .map(|at| {
+            let mut args = Object::with_capacity(1);
+            args.insert("row", value::Value::String(at.to_string()));
+            let read = remote::KeyringRead {
+                path: "_embedded/keyrings:find".to_owned(),
+                args,
+            };
+            (format!("find:t:{at}"), read)
+        })
+        .collect();
+    deployment
+        .driver
+        .keyrings(value::Time::ZERO, reads, Vec::new(), false);
+    for _ in 0..8 {
+        deployment.drain()?;
+    }
+    Ok(deployment.driver.keyring_visits())
+}
+
+/// The keyring gates: a read whose run fails is refused alone, a write to one keyring reruns only
+/// that keyring's reads, an answer that stops short asks no read twice, and taking an answer
+/// visits only its batch's reads (docs/spec/sync/remote.yaml, Keyrings).
 fn keyrings(dir: &Path) -> Result<bool, String> {
     let n = 100;
-    let (rerun, rerun_m) = (rerun_by_ring(dir, n)?, rerun_by_ring(dir, 10 * n)?);
+    let ((twice, answered), (twice_m, answered_m)) =
+        (stopped_short(dir, n)?, stopped_short(dir, 10 * n)?);
     let mut held = report(
+        "keyrings: an answer that stops short asks no read twice",
+        "reads asked twice",
+        n,
+        as_i64(twice),
+        as_i64(twice_m),
+        "none, every read answered",
+        twice + twice_m == 0 && answered == n && answered_m == 10 * n,
+    );
+    let (visits, visits_m) = (visited(dir, n)? / n, visited(dir, 10 * n)? / (10 * n));
+    held &= report(
+        "keyrings: taking an answer visits only its batch's reads",
+        "reads visited a read",
+        n,
+        as_i64(visits),
+        as_i64(visits_m),
+        "at most twice at 10n",
+        visits_m <= 2 * visits.max(1),
+    );
+    let (rerun, rerun_m) = (rerun_by_ring(dir, n)?, rerun_by_ring(dir, 10 * n)?);
+    held &= report(
         "keyrings: a write to one keyring reruns its reads alone",
         "reads rerun a write",
         n,

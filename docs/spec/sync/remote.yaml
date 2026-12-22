@@ -394,9 +394,13 @@ Keyrings:
     The keyring reads the core wants held are asked at the next turn, the reads not yet asked of
     each keyring, the `root` they name, in one subscription of the keyrings module's `reads` query
     and each read naming no keyring in one of its own, so a write reruns only the reads of what it
-    touched (principles.Cost). A subscription answers its reads in order, each answered or refused
-    as its own query would be, until the next would not fit the transaction's limits; a read it
-    leaves unanswered is asked again at the next turn. A subscription
+    touched (principles.Cost). A subscription answers a prefix of its reads in order, each answered or
+    refused as its own query would be: always its first, then each next while twice the most any
+    read before it used still fits the transaction's limits, an estimate, never a promise that the
+    next would not fit. One that answers a prefix is asked again with that prefix alone, and the
+    reads past it are asked at the next turn, so no read is asked by two subscriptions and every
+    read is answered within as many turns as its subscription asked reads. Taking an answer visits
+    only the reads its subscription asked (principles.Cost). A subscription
     keeps the reads it asked together: one the core no longer names, or whose arguments moved,
     leaves it, and it is asked again without that read, never merged with another; a
     subscription of several reads whose run fails whole leaves each of its reads to a subscription

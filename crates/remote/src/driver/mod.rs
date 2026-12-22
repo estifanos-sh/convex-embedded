@@ -687,6 +687,13 @@ impl RemoteDriver {
         self.keyrings.answers()
     }
 
+    /// docs/spec/sync/remote.yaml, Counted
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub const fn keyring_visits(&self) -> usize {
+        self.keyrings.visited()
+    }
+
     /// docs/spec/mutations/admission.yaml, Carried
     pub fn carry(&mut self, now: value::Time, records: Vec<Carry>) {
         if self.carries.carry(records) {

@@ -43,3 +43,6 @@
 - keyring-index 1df4dfb6: E1 LAND -> b465 queue
 - b465 queue += tab-stands 8c2ff7d3 (oracle-only). 86(a) oracle lane carry.rs; 86(b) -> livelock
 - b465 queue += queued-written-9 978a8424 (28, dupes 2978). seed 135: Borne root-alone refused; may be fixed by qw9
+- b466 queue: kept-pin-id a1686eff (oracle-only, seed 11)
+- b466 queue += corrupt-invite-plant 583ba9e3 (on qw9; seed 135 planted, green on qw9)
+- gate script now landpar.sh (TS and Rust groups in parallel). joined: seeds 47/188/3. engine: latency p50/p99 baseline vs plain on main.
