@@ -1320,10 +1320,12 @@ impl Documents<'_, '_> {
         visit: &mut Bodies<'_>,
     ) -> Result<(), StorageError> {
         let read = bodies.min(out.hits.len());
+        let (bytes, ends) = self.row_keys(prefix, out, read);
+        let keys = spans(&bytes, &ends);
         let (mut width, mut spent, mut going) = (1, 0usize, true);
         while going && out.read < read && spent < budget {
             let end = out.read.saturating_add(width).min(read);
-            let (bytes, on) = self.bodies(prefix, out, end, visit)?;
+            let (bytes, on) = self.bodies(out, &keys, end, visit)?;
             spent = spent.saturating_add(bytes);
             going = on;
             width = width.saturating_mul(2);
@@ -1578,14 +1580,30 @@ impl Documents<'_, '_> {
             out.ids.push_str(id);
             out.keep(&[key.as_bytes()], *creation_time, start);
         }
-        self.bodies(&prefix, &mut out, found.len(), visit)?;
+        let (bytes, ends) = self.row_keys(&prefix, &out, found.len());
+        self.bodies(&mut out, &spans(&bytes, &ends), found.len(), visit)?;
         Ok(out)
+    }
+
+    fn row_keys(&self, prefix: &Key, found: &Found, end: usize) -> (Vec<u8>, Vec<usize>) {
+        let hits = found.hits.get(..end).unwrap_or_default();
+        let mut key = prefix.clone().tag(ROWS);
+        let width = key.as_bytes().len();
+        let mut bytes = Vec::with_capacity(hits.len() * (width + 20));
+        let mut ends = Vec::with_capacity(hits.len());
+        for hit in hits {
+            key = id_field(key, self.table, found.id(hit));
+            bytes.extend_from_slice(key.as_bytes());
+            ends.push(bytes.len());
+            key.truncate(width);
+        }
+        (bytes, ends)
     }
 
     fn bodies(
         &mut self,
-        prefix: &Key,
         found: &mut Found,
+        keys: &[&[u8]],
         end: usize,
         visit: &mut Bodies<'_>,
     ) -> Result<(usize, bool), StorageError> {
@@ -1595,27 +1613,10 @@ impl Documents<'_, '_> {
         if out.is_empty() {
             return Ok((0, true));
         }
-        let mut key = prefix.clone().tag(ROWS);
-        let width = key.as_bytes().len();
-        let mut bytes = Vec::with_capacity(out.len() * (width + 20));
-        let mut ends = Vec::with_capacity(out.len());
-        for hit in out {
-            key = id_field(key, self.table, held.id(hit));
-            bytes.extend_from_slice(key.as_bytes());
-            ends.push(bytes.len());
-            key.truncate(width);
-        }
-        let keys: Vec<&[u8]> = ends
-            .iter()
-            .scan(0, |start, &end| {
-                let key = &bytes[*start..end];
-                *start = end;
-                Some(key)
-            })
-            .collect();
+        let keys = keys.get(start..end).unwrap_or_default();
         let codec = &self.layout.data;
         let (mut failed, mut read, mut next, mut going) = (None, 0usize, 0usize, true);
-        self.keys.read_many(&keys, &mut |at, value| {
+        self.keys.read_many(keys, &mut |at, value| {
             if failed.is_some() || !going {
                 return;
             }
@@ -1641,6 +1642,16 @@ impl Documents<'_, '_> {
         found.read = start + next;
         Ok((read, going))
     }
+}
+
+fn spans<'b>(bytes: &'b [u8], ends: &[usize]) -> Vec<&'b [u8]> {
+    ends.iter()
+        .scan(0, |start, &end| {
+            let key = &bytes[*start..end];
+            *start = end;
+            Some(key)
+        })
+        .collect()
 }
 
 #[cold]
