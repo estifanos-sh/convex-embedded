@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 import { convexToJson } from "convex/values";
 import { makeFunctionReference } from "convex/server";
@@ -96,6 +97,18 @@ export const core = async (
   }
 };
 
+/**
+ * Whether `error` is a refusal Embedded built (`BUILT`, `src/lib/error.ts`) of the one code and
+ * reason a limit of Convex's has on a device (docs/spec/errors/codes.yaml, Inadmissible), where
+ * Convex throws a plain error of the same text. Any other data is compared.
+ */
+const limited = (error: unknown, data: unknown): boolean =>
+  Object.getOwnPropertySymbols(error).some((key) => key.description === "ConvexEmbeddedBuilt") &&
+  isDeepStrictEqual(
+    { ...Object(data) },
+    { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded" },
+  );
+
 /** The answer the core gives `row`: its value, or the failure it threw. */
 const answer = async (
   runner: Awaited<ReturnType<typeof import("../../src/client/core-runner.ts").CoreRunner.open>>,
@@ -114,7 +127,9 @@ const answer = async (
   } catch (error) {
     const fields = error as { name?: string; message?: string; data?: unknown };
     const data =
-      fields.data === undefined ? "" : ` ${canonical(convexToJson(fields.data as never))}`;
+      fields.data === undefined || limited(error, fields.data)
+        ? ""
+        : ` ${canonical(convexToJson(fields.data as never))}`;
     return {
       error: `${fields.name === undefined || fields.name === "" || fields.name === "Error" ? "" : `${fields.name}: `}${fields.message ?? String(error)}${data}`,
       logs: [],

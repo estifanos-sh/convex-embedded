@@ -87,6 +87,7 @@ import {
   shifting,
   Ticks,
   unreadable,
+  LONG,
 } from "./app";
 import type { RoomClaim } from "../../src/component/room";
 import { Called } from "./called";
@@ -3079,6 +3080,63 @@ export class Replay {
               `knowing's open, its nested call ${over ? "two deep" : "one deep"} reading the caller's identity and ${thrown ? "throwing" : "answering nothing"}, sealed its caller, answered its own chunk 1 and another caller's as ${JSON.stringify(answered)}, not ${JSON.stringify(expect)}`,
             );
         }
+    });
+  }
+
+  /** docs/spec/runtime/kernel.yaml, Bounded: a page of `long` past what a Convex value holds is
+   * refused as Convex refuses the call, and one as full as it holds answered; so is each `long`
+   * that `longer` calls, hosted and in a page, and each `longed` that `longest` calls, whose
+   * write a refusal drops. */
+  async bounded(): Promise<Failure[]> {
+    return await this.#judged(async () => {
+      const key = this.#key();
+      await this.#registry.mutation("notes:insert", { key });
+      await this.#registry.mutation(App.PUSH, {
+        request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+      });
+      const expect = (name: string) => {
+        const invalid = `Function notes.js:${name} return value invalid:`;
+        return [
+          "answered",
+          `${invalid} Array length is too long (8193 > maximum length 8192)`,
+          `${invalid} Object has too many fields (1025 > maximum number 1024)`,
+          `${invalid} Array length is too long (8193 > maximum length 8192)`,
+          `${invalid} Value is too nested (nested 65 levels deep > maximum nesting 64)`,
+          `Function notes.js:${name} return value is too large (actual: 17.00 MiB, limit: 16 MiB)`,
+          `Function notes.js:${name} return value is too large (actual: 16.12 MiB, limit: 16 MiB)`,
+        ];
+      };
+      const opened = async (name: string, args: Record<string, Value>) =>
+        await this.#landed(`${Transport.READS}/${name}`, {
+          [Transport.READ]: { kind: "open" },
+          [Transport.ARGS]: args,
+        });
+      const paged: string[] = [];
+      for (const shape of LONG) {
+        const page = await opened("notes:long", { shape });
+        paged.push(
+          valueField(page, "result") === undefined
+            ? valueText(valueField(page, "refused") ?? valueField(page, "withheld") ?? null)
+            : "answered",
+        );
+      }
+      const longer = Registry.value(await this.#registry.query("notes:longer", {}));
+      const within = valueField(await opened("notes:longer", {}), "result") ?? null;
+      const { _id: id } = this.#row(key);
+      const longest = Registry.value(await this.#registry.mutation("notes:longest", { id }));
+      const { label } = this.#row(key);
+      for (const [what, answered, expected] of [
+        ["long's pages", paged, expect("long")],
+        ["longer, hosted,", longer, expect("long")],
+        ["longer, in a page,", within, expect("long")],
+        ["longest", longest, expect("longed")],
+        ["longest's row", label, "full"],
+      ] as const)
+        if (JSON.stringify(answered) !== JSON.stringify(expected))
+          this.#red(
+            "refused",
+            `${what} ended ${JSON.stringify(answered)}, where Convex ends it ${JSON.stringify(expected)}`,
+          );
     });
   }
 

@@ -137,8 +137,9 @@ const named = (reference: unknown): string => {
   return `${rest.slice(0, at)}:${rest.slice(at + 1)}`;
 };
 
-/** A value's nesting as `ConvexValue::nesting` counts it, each array within `MAX_ARRAY_LEN`
- * (convex-backend `value/src/array.rs`, `check_array_len`). */
+/** A value's nesting as `ConvexValue::nesting` counts it, each array within `MAX_ARRAY_LEN` and
+ * each object within `MAX_OBJECT_FIELDS` (convex-backend `value/src/array.rs`, `check_array_len`;
+ * `value/src/object.rs`). */
 const nesting = (value: Value): number => {
   if (Array.isArray(value)) {
     if (value.length > LIMITS.arrayItems)
@@ -148,6 +149,11 @@ const nesting = (value: Value): number => {
     return 1 + Math.max(0, ...value.map(nesting));
   }
   if (value === null || typeof value !== "object" || value instanceof ArrayBuffer) return 0;
+  const fields = Object.keys(value).length;
+  if (fields > LIMITS.objectFields)
+    throw new ApplicationError(
+      `Object has too many fields (${fields} > maximum number ${LIMITS.objectFields})`,
+    );
   return 1 + Math.max(0, ...Object.values(value).map(nesting));
 };
 

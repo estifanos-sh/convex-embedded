@@ -55,6 +55,13 @@ export interface Paths {
 }
 
 const GATE = "crates/runtime/gate/convex";
+/** The modules whose contexts the core requires a pack to count (docs/spec/runtime/dispatch.yaml, Registered). */
+const PUSHED = [
+  "_component/embedded/fields",
+  "embedded:push",
+  "_component/embedded/chunks",
+  "_settle",
+];
 /** Modules the gate measures with rather than compares (the engine bench's functions). */
 const UNCOMPARED = new Set(["bench", "armed", "hoard"]);
 /**
@@ -64,6 +71,11 @@ const UNCOMPARED = new Set(["bench", "armed", "hoard"]);
  */
 const DEPLOYMENT_ONLY =
   /(?:InAction|^crypto_secret:generate(?:Secret|Wrapping)|^database:nestedBound)$/;
+/**
+ * Rows whose answer the core decides after the handler returns (docs/spec/runtime/kernel.yaml,
+ * Bounded), which the engine over the stub core never sees: they run under `--core` alone.
+ */
+const CORE_ONLY = /^runtime:returns(?:Long|Large)/;
 /** Convex's text for a run past its memory (docs/spec/runtime/engine.yaml, Memory). */
 const MEMORY = "JavaScript execution ran out of memory (maximum memory usage: 64 MB)";
 /** Convex's text for a handler whose promise nothing can settle (the engine's `NEVER`). */
@@ -172,7 +184,10 @@ export const pack = async (
   mkdirSync(out, { recursive: true });
   // A gate module exports no `experimental_reuseContext`, so Convex keeps no context of it to
   // add to a call: its loads dedupe in the transaction (docs/spec/runtime/limits/transactions.yaml, Guarded).
-  const contexts = Object.fromEntries(Object.keys(sources).map((module) => [module, 0]));
+  // The gate application pushes nothing, so the modules a push runs count none either.
+  const contexts = Object.fromEntries(
+    [...Object.keys(sources), ...PUSHED].map((module) => [module, 0]),
+  );
   await new Device(
     join(paths.root, "packages/embedded/src/runtime/root.ts"),
     paths.app ?? join(paths.root, GATE),
@@ -461,6 +476,7 @@ const rowsGate = async (paths: Paths, only: string[]): Promise<Row[]> => {
   const listed = (await rows(sources, output(paths))).filter(
     (row) =>
       !DEPLOYMENT_ONLY.test(row.name) &&
+      (paths.core === true || !CORE_ONLY.test(row.name)) &&
       (only.length === 0 || only.some((prefix) => row.name.startsWith(prefix))),
   );
   if (paths.core === true) {

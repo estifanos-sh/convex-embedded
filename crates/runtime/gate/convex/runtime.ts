@@ -1,5 +1,6 @@
 // docs/spec/runtime/engine.yaml, Gate
-import { actionGeneric, mutationGeneric, queryGeneric } from "convex/server";
+import { actionGeneric, makeFunctionReference, mutationGeneric, queryGeneric } from "convex/server";
+import { v } from "convex/values";
 
 import { answer, each, query } from "./lib.ts";
 
@@ -145,9 +146,183 @@ export const returnsUnreadHole = mutationGeneric({
   },
 });
 
+const ended = async (call: () => Promise<unknown>): Promise<string> => {
+  try {
+    await call();
+    return "returned";
+  } catch (error) {
+    return error instanceof Error ? error.message.trim() : "";
+  }
+};
+
+// docs/spec/runtime/kernel.yaml, Bounded
 export const returnsLongArray = queryGeneric({
   args: {},
   handler: async () => Array.from({ length: 8193 }, () => null),
+});
+
+export const returnsLongMutation = mutationGeneric({
+  args: {},
+  handler: async (ctx) => {
+    await ctx.db.insert("items", { n: 8193, tag: "long" });
+    return { deep: [Array.from({ length: 8193 }, () => null)] };
+  },
+});
+
+export const returnsLongFull = queryGeneric({
+  args: {},
+  handler: async () => ({ full: Array.from({ length: 8192 }, () => null) }),
+});
+
+export const returnsLongWide = queryGeneric({
+  args: {},
+  handler: async () => [Object.fromEntries(Array.from({ length: 1025 }, (_, i) => [`f${i}`, i]))],
+});
+
+export const returnsLongWideFull = queryGeneric({
+  args: {},
+  handler: async () => Object.fromEntries(Array.from({ length: 1024 }, (_, i) => [`f${i}`, i])),
+});
+
+export const returnsLongInner = queryGeneric({
+  args: {},
+  handler: async () =>
+    Array.from({ length: 8200 }, (_, at) =>
+      at === 8199 ? Array.from({ length: 8193 }, () => at) : at,
+    ),
+});
+
+export const returnsLongDeep = queryGeneric({
+  args: {},
+  handler: async () => Array.from({ length: 65 }).reduce<unknown>((inner) => [inner], null),
+});
+
+export const returnsLongDeepFull = queryGeneric({
+  args: {},
+  handler: async () => Array.from({ length: 64 }).reduce<unknown>((inner) => [inner], null),
+});
+
+export const returnsLongDeclared = queryGeneric({
+  args: {},
+  returns: v.string(),
+  handler: async () => Array.from({ length: 8193 }, () => null) as never,
+});
+
+export const returnsLongLarge = queryGeneric({
+  args: {},
+  handler: async () => Array.from({ length: 8193 }, () => "x".repeat(2100)),
+});
+
+export const returnsLargeDeclared = queryGeneric({
+  args: {},
+  returns: v.number(),
+  handler: async () => "x".repeat(17 * 1024 * 1024) as never,
+});
+
+export const returnsLongNested = queryGeneric({
+  args: {},
+  handler: async (ctx) => {
+    const caught: string[] = [];
+    for (const name of ["Array", "Wide", "Declared"])
+      caught.push(
+        await ended(() =>
+          ctx.runQuery(makeFunctionReference<"query">(`runtime:returnsLong${name}`)),
+        ),
+      );
+    return caught;
+  },
+});
+
+const FULL = 16 * 1024 * 1024 - 2;
+
+export const returnsLargeFull = queryGeneric({
+  args: {},
+  handler: async () => "x".repeat(FULL),
+});
+
+export const returnsLargePast = queryGeneric({
+  args: {},
+  handler: async () => "x".repeat(FULL + 1),
+});
+
+export const returnsLargeMutation = mutationGeneric({
+  handler: async (ctx, { size, tag }: { size?: number; tag?: string }) => {
+    await ctx.db.insert("items", { n: 16, tag: tag ?? "whole" });
+    return "x".repeat(size ?? 0);
+  },
+});
+
+export const returnsLargeRollback = mutationGeneric({
+  args: {},
+  handler: async (ctx) => {
+    const caught: unknown[] = [];
+    for (const size of [FULL, FULL + 1]) {
+      const tag = `large ${size}`;
+      caught.push(
+        await ended(() =>
+          ctx.runMutation(makeFunctionReference<"mutation">("runtime:returnsLargeMutation"), {
+            size,
+            tag,
+          }),
+        ),
+      );
+      const kept = await ctx.db
+        .query("items")
+        .withIndex("by_tag_n", (q) => q.eq("tag", tag))
+        .collect();
+      caught.push(kept.length);
+    }
+    return caught;
+  },
+});
+
+export const returnsLargeNested = queryGeneric({
+  args: {},
+  handler: async (ctx) =>
+    await ended(() => ctx.runQuery(makeFunctionReference<"query">("runtime:returnsLargeDeclared"))),
+});
+
+export const returnsLargeTaken = queryGeneric({ handler: async () => null });
+
+export const returnsLargeWritten = mutationGeneric({ handler: async () => null });
+
+export const returnsLargeArguments = mutationGeneric({
+  args: {},
+  handler: async (ctx) =>
+    await ended(() =>
+      ctx.runMutation(makeFunctionReference<"mutation">("runtime:returnsLargeWritten"), {
+        text: "x".repeat(FULL + 1),
+      }),
+    ),
+});
+
+export const returnsLargeQueried = queryGeneric({
+  args: {},
+  handler: async (ctx) =>
+    await ended(() =>
+      ctx.runQuery(makeFunctionReference<"query">("runtime:returnsLargeTaken"), {
+        text: "x".repeat(FULL + 1),
+      }),
+    ),
+});
+
+export const returnsLongRollback = mutationGeneric({
+  args: {},
+  handler: async (ctx) => {
+    const caught = await ended(() =>
+      ctx.runMutation(makeFunctionReference<"mutation">("runtime:returnsLongMutation")),
+    );
+    const kept = await ctx.db
+      .query("items")
+      .withIndex("by_tag_n", (q) => q.eq("tag", "long"))
+      .collect();
+    return { caught, kept: kept.length };
+  },
+});
+
+export const returnsProxyArray = mutationGeneric({
+  args: {},
+  handler: async () => ({ list: new Proxy([1, 7], {}) }),
 });
 
 export const returnsUndefinedElement = queryGeneric({

@@ -85,7 +85,7 @@ import type { Runs } from "../../src/server/runs";
 import { Settle } from "../../src/server/settle";
 import { Transport } from "../../src/server/transport";
 import { Transports } from "../../src/server/transports";
-import { EmbeddedInvariantError } from "../../src/lib/error";
+import { EmbeddedInvariantError, errorMessage } from "../../src/lib/error";
 import { LIMITS } from "../../src/lib/limits";
 import { record } from "../../src/lib/record";
 import type { Kind } from "../../src/sequence/schema";
@@ -287,6 +287,10 @@ const NAMES = [
   "known",
   "knownOver",
   "knowing",
+  "long",
+  "longer",
+  "longed",
+  "longest",
   "draw",
   "brims",
   "zeros",
@@ -444,6 +448,8 @@ const QUERIES: ReadonlySet<string> = new Set([
   "known",
   "knownOver",
   "knowing",
+  "long",
+  "longer",
   "draw",
   "brims",
   "zeros",
@@ -546,6 +552,10 @@ const gauged = makeFunctionReference<"query", { id: string }, number[]>("notes:g
 const staler = makeFunctionReference<"mutation", { id: string }, number[]>("notes:staler");
 const known = makeFunctionReference<"query", { thrown: boolean }, null>("notes:known");
 const knownOver = makeFunctionReference<"query", { thrown: boolean }, null>("notes:knownOver");
+const long = makeFunctionReference<"query", { shape: Long }, unknown>("notes:long");
+const longed = makeFunctionReference<"mutation", { id: string; shape: Long }, unknown>(
+  "notes:longed",
+);
 const idle = makeFunctionReference<"mutation", Record<string, never>, number>("notes:idle");
 const thrown = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:thrown");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
@@ -572,6 +582,49 @@ type Lazy = "getter" | "symbol" | "sliced";
 const lazyValidator = v.optional(
   v.union(v.literal("getter"), v.literal("symbol"), v.literal("sliced")),
 );
+
+/** docs/spec/runtime/kernel.yaml, Bounded: a value as full as Convex holds one, or one past it: an
+ * item, a field, an inner item, a level of nesting or, in MiB, a size, one of them halfway between
+ * two hundredths. */
+export const LONG = ["full", "array", "object", "inner", "nested", "large", "halfway"] as const;
+type Long = (typeof LONG)[number];
+const longValidator = v.union(...LONG.map((shape) => v.literal(shape)));
+const lengthened = (shape: Long): Value => {
+  const items = (length: number) => Array.from({ length }, (_, at) => at);
+  const fields = (count: number) => Object.fromEntries(items(count).map((at) => [`f${at}`, at]));
+  switch (shape) {
+    case "full":
+      return [items(8192), fields(1024)];
+    case "array":
+      return items(8193);
+    case "object":
+      return [fields(1025)];
+    case "inner":
+      return [...items(8200), items(8193)];
+    case "nested":
+      return Array.from({ length: 65 }).reduce<Value>((inner) => [inner], null);
+    case "large":
+      return "x".repeat(17 * 2 ** 20);
+    case "halfway":
+      return "x".repeat(16.125 * 2 ** 20 - 2);
+  }
+};
+
+/** docs/spec/runtime/kernel.yaml, Bounded: whether each shape's call answered, or what refused it. */
+const lengths = async (call: (shape: Long) => Promise<unknown>): Promise<string[]> => {
+  const ended: string[] = [];
+  for (const shape of LONG)
+    ended.push(
+      await call(shape).then(
+        () => "answered",
+        (error: unknown) => {
+          const said = error instanceof ConvexError ? record(error.data)?.message : undefined;
+          return typeof said === "string" ? said : errorMessage(error);
+        },
+      ),
+    );
+  return ended;
+};
 
 /** docs/spec/mutations/nested.yaml, Serial: options Convex reads by name, as a literal, with a
  * prototype of their own, or under names no enumeration shows. */
@@ -1735,6 +1788,32 @@ const notes = {
       await ctx.runQuery(over ? knownOver : known, { thrown }).catch(() => null);
       return '"'.repeat(size);
     },
+  }),
+  /** docs/spec/runtime/kernel.yaml, Bounded: a value of `shape`. */
+  long: replicated.query({
+    args: { shape: longValidator },
+    handler: async (_ctx, { shape }) => await Promise.resolve(lengthened(shape)),
+  }),
+  /** docs/spec/runtime/kernel.yaml, Bounded: how a `long` called for each shape ended. */
+  longer: replicated.query({
+    args: {},
+    handler: async (ctx) => await lengths((shape) => ctx.runQuery(long, { shape })),
+  }),
+  /** docs/spec/runtime/kernel.yaml, Bounded: a value of `shape`, once a row's label names it
+   * and it wrote enough rows that they show in a size that counts them. */
+  longed: replicated.mutation({
+    args: { id: v.id("notes"), shape: longValidator },
+    handler: async (ctx, { id, shape }) => {
+      await ctx.db.patch("notes", id, { label: shape });
+      for (let n = 0; n < 128; n += 1) await ctx.db.insert("parents", { key: shape, n });
+      return lengthened(shape);
+    },
+  }),
+  /** docs/spec/runtime/kernel.yaml, Bounded: how a `longed` called for each shape ended. */
+  longest: replicated.mutation({
+    args: { id: v.id("notes") },
+    handler: async (ctx, { id }) =>
+      await lengths((shape) => ctx.runMutation(longed, { id, shape })),
   }),
   /** docs/spec/sync/pages.yaml, Nested: a `Math.random` draw. */
   draw: replicated.query({
