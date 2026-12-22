@@ -977,6 +977,20 @@ impl Calls {
         outbox: &mut Outbox,
     ) {
         self.end_unread(provider, (store, &mut *broken), outbox);
+        for waiting in &mut self.loading {
+            if crate::provider_of(&waiting.request.stand) != Some(provider) {
+                continue;
+            }
+            let Some(Account::Named(subject)) = &waiting.account else {
+                continue;
+            };
+            if let Some((other, _)) = live
+                .iter()
+                .find(|(other, named)| *other != provider && named == subject)
+            {
+                waiting.request.stand = Stand::Provider { provider: *other };
+            }
+        }
         self.gates.remove(&provider);
         self.changes = self.changes.wrapping_add(1);
         for waiting in self.blocked.take(provider) {
@@ -1054,6 +1068,10 @@ impl Calls {
                 let call = waiting.call;
                 self.blocked.push(provider, waiting);
                 self.wait(call, Wait::Provider);
+            }
+            // docs/spec/runtime/kernel.yaml, Gated
+            Verdict::Left if matches!(waiting.account, Some(Account::Named(_))) => {
+                self.unbound.push(waiting);
             }
             Verdict::Left => outbox.settle((store, &mut *broken), waiting.call, CoreAnswer::Left),
             // docs/spec/runtime/kernel.yaml, Admitted
