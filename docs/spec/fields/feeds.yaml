@@ -155,7 +155,8 @@ Durable:
     capability older than the page last handed. A refusal ends that gap: when a tail, an `open` or a
     `chunks` read is refused under a capability older than the page's last answer, the device reads
     that page again, once for every row refused together, and the answer hands each row's newer one;
-    a refusal of one as new as that answer reads nothing again (Unrevoked). The page keeps the bound
+    a row several pages disclose is asked of the one whose last answer is newest, and a refusal of
+    one as new as that answer reads nothing again (Unrevoked). The page keeps the bound
     of its last answer for this, none until a reopened page's first answer, which itself hands the
     rows refused before it (sync/pages.yaml, Rewritten). The page's write also keeps which held pages
     disclose each field, so a reopen costs the fields followed, never a field held and not followed.

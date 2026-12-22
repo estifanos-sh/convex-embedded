@@ -3831,25 +3831,34 @@ impl RowsLane {
         let mut unprinted = Vec::new();
         session.store.step(Partition, |store| {
             let fields = store.fields();
-            for (place, grant) in &refused {
-                let (table, row, field) = place;
+            let mut rows: BTreeMap<(&str, &str), i64> = BTreeMap::new();
+            for ((table, row, field), grant) in &refused {
                 if fields
                     .read_grant(table, row, field)?
-                    .is_some_and(|held| held != *grant)
+                    .is_none_or(|held| held == *grant)
                 {
-                    continue;
+                    rows.entry((table, row))
+                        .and_modify(|oldest| *oldest = grant.1.min(*oldest))
+                        .or_insert(grant.1);
                 }
+            }
+            for ((table, row), oldest) in rows {
                 unprinted.extend(fields.unprint(table, row)?);
-                let newer = fields.disclosers(table, row)?.into_iter().find(|key| {
-                    self.awake(key)
-                        && Self::page_id(key)
-                            .and_then(|page_id| self.pages.get(page_id))
-                            .is_some_and(|page| page.handed > Some(grant.1))
-                });
-                if let Some(key) = newer {
+                let newest = fields
+                    .disclosers(table, row)?
+                    .into_iter()
+                    .filter(|key| self.awake(key))
+                    .filter_map(|key| {
+                        let handed = self.pages.get(Self::page_id(&key)?)?.handed?;
+                        Some((handed, key))
+                    })
+                    .max();
+                if let Some((handed, key)) = newest
+                    && handed > oldest
+                {
                     asks.entry(key)
                         .or_default()
-                        .push((table.clone(), fields.hosted(table, row)?));
+                        .push((table.to_owned(), fields.hosted(table, row)?));
                 }
             }
             Ok(())
