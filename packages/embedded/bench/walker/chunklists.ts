@@ -53,6 +53,12 @@ export class Store implements Chunks {
     if (chunk === undefined) throw new EmbeddedInvariantError(`chunk ${inc}`);
     return chunk.clone();
   }
+
+  ids(number: Inc): Ids {
+    const ids = this.shelves.get(number);
+    if (ids === undefined) throw new EmbeddedInvariantError(`index chunk ${number}`);
+    return ids.clone();
+  }
 }
 
 /** The deployment's author: the seeding writer, index 0 of every dictionary. */
