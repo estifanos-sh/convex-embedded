@@ -7,9 +7,9 @@ const DIGITS = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padSta
 /** {@link Hashed} */
 export class Hex {
   static encode(this: void, bytes: Uint8Array | ArrayBuffer): string {
+    const view = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes;
     let out = "";
-    for (const byte of bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes)
-      out += DIGITS[byte] ?? "";
+    for (let at = 0; at < view.length; at += 1) out += DIGITS[view[at] ?? 0] ?? "";
     return out;
   }
 
