@@ -923,13 +923,14 @@ export class Growth {
 
   /** docs/spec/storage/outbox.md, Twice: a forwarded call whose writes and kept value fit the
    * transaction's `bytesWritten` answered and kept, and one whose kept value passes it refused
-   * `limitExceeded` with nothing written. */
+   * `limitExceeded` with nothing written; a pushed one whose plain inserts pass half the step's
+   * return limit applied (docs/spec/fields/log.yaml, Prepared). */
   static async kept(
     this: void,
     _found: (red: Red) => void,
     print: (line: string) => void,
   ): Promise<{ pairs: number; failed: number }> {
-    const failure = await new Replay(SEED).kept();
+    const failure = (await new Replay(SEED).kept()) ?? (await new Replay(SEED).stepped());
     if (failure === undefined) return { pairs: 0, failed: 0 };
     print(`growth: RED deployment kept: ${failure.check}: ${failure.message}; replay: sweep kept`);
     return { pairs: 0, failed: 1 };

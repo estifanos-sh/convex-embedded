@@ -1284,7 +1284,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             >;
             contexts: number;
             final: {
-              born: Array<{ rowId: string; table: string }>;
+              born: Array<{
+                row: Record<string, any>;
+                rowId: string;
+                table: string;
+              }>;
               entered: Array<
                 Array<{
                   kind: any;

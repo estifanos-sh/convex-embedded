@@ -28,6 +28,7 @@ import * as steps from "../../src/component/steps";
 import { ApplicationError, EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
+import { DocumentSize } from "../../src/lib/size";
 import { Transport } from "../../src/server/transport";
 import { type Ctx, type Doc, type Tabled, type Used, Versions } from "./store";
 import { Validator } from "./validator";
@@ -376,6 +377,8 @@ export class Registry {
         const writing = ctx.used.documentsWritten;
         try {
           const answered = ranges === undefined ? await nested() : await ctx.bound(ranges, nested);
+          const size = DocumentSize.value([Registry.value(answered)]);
+          if (size > LIMITS.functionResultBytes) throw new Error(Limit.result(called, size));
           this.#cross(called, given, answered);
           if (job === null && called.startsWith(`${Transport.MODULE}/`)) {
             const step: unknown = Reflect.get(Object(given), Transport.FIELD);

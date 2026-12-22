@@ -23,7 +23,7 @@ import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { hashValue } from "../lib/hash";
 import { validateJson } from "../client/validate";
-import { Embedded } from "../schema/embedded";
+import { EMBEDDED, Embedded } from "../schema/embedded";
 import { Roots } from "./roots";
 import { fieldValue } from "../schema/field";
 import { Writer } from "../sequence/writer";
@@ -652,7 +652,6 @@ export class Replays {
         gone: [...capture.ledger.rows()].flatMap(({ table, id, deleted }) =>
           deleted ? [{ table, rowId: id }] : [],
         ),
-        born: inserts.taken.map(({ table, id }) => ({ table, rowId: id })),
       };
     }
     const digests = new Digests(pushed.rows, minted, pushed.randomSeed, placed);
@@ -673,6 +672,15 @@ export class Replays {
       contexts: opened.count,
       dropped,
       ...(held === undefined ? {} : { held }),
+      born: inserts.taken.flatMap(({ table, id }) => {
+        const left = capture.left(table, id);
+        if (left === undefined) return [];
+        const kinds = installation.kinds.get(table);
+        const row = Object.fromEntries(
+          Object.entries(left).filter(([name]) => name === EMBEDDED || kinds?.has(name) === true),
+        );
+        return [{ table, rowId: id, row }];
+      }),
       owed: capture.release().flatMap(({ table, id, plain }) => {
         const row = `${table}\u0000${id}`;
         // docs/spec/mutations/nested.yaml, Seated; docs/spec/fields/log.yaml, Inserted

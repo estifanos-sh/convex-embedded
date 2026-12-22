@@ -450,7 +450,7 @@ export class Cross {
   readonly #gone = new Map<string, { table: string; rowId: string }>();
   /** {@link Collected} */
   readonly #dropped = new Map<string, Dropped>();
-  readonly #bornRows = new Map<string, { table: string; rowId: string }>();
+  readonly #bornRows = new Map<string, Stepped["born"][number]>();
   readonly #spelled = new Map<string, string>();
   readonly #removed = new Set<string>();
   /** {@link Rooted} */
@@ -755,12 +755,12 @@ export class Cross {
     }
     for (const row of ran.dropped) this.#dropped.set(key(row), row);
     for (const owed of ran.owed) this.#owed.set(key({ table: owed.table, rowId: owed.id }), owed);
+    for (const row of ran.born) this.#bornRows.set(key(row), row);
     const { held } = ran;
     if (held === undefined) return;
     for (const leaving of held.left)
       this.#left.set(`${key(leaving)}\u0000${leaving.name}`, leaving);
     for (const row of held.gone) this.#gone.set(key(row), row);
-    for (const row of held.born) this.#bornRows.set(key(row), row);
     for (const { id, lineage } of held.spelled) this.#spelled.set(lineage, id);
     for (const { table, rowId, name, left } of held.held)
       if (left.kind === "removed") this.#removed.add(`${key({ table, rowId })}\u0000${name}`);

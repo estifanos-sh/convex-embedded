@@ -355,7 +355,8 @@ export class Call {
   /** {@link Prepared}, {@link Versioned}, {@link Seated} */
   async #enter(final: Final): Promise<void> {
     const { db } = this.ctx;
-    const born = new Set(final.born.map(Call.#key));
+    const born = new Map(final.born.map((row) => [Call.#key(row), row.row]));
+    for (const [key, row] of born) this.#entered.set(key, row);
     const gone = new Set(final.gone.map(Call.#key));
     const removed = new Set(final.removed);
     const left = new Set(final.left.map((each) => `${Call.#key(each)}\u0000${each.name}`));
@@ -407,7 +408,8 @@ export class Call {
       const id = db.normalizeId(table, rowId);
       if (id === null) continue;
       const read = this.#rows.get(key);
-      const row = read === undefined || read === null ? await db.get(table, id) : read;
+      const row =
+        read === undefined || read === null ? (born.get(key) ?? (await db.get(table, id))) : read;
       if (row === null) continue;
       // {@link Versioned}
       const written = units.get(key) ?? [];

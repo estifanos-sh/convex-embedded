@@ -618,6 +618,10 @@ export const replayValidator = () =>
   });
 
 /** {@link SeatedLaw} */
+/** docs/spec/fields/log.yaml, Prepared */
+export const bornValidator = () =>
+  v.object({ table: v.string(), rowId: v.string(), row: v.record(v.string(), v.any()) });
+
 export const owedValidator = () =>
   v.object({
     table: v.string(),
@@ -697,11 +701,10 @@ export const steppedValidator = () =>
     held: v.optional(
       v.object({
         wrote: v.array(rowValidator()),
+        gone: v.array(rowValidator()),
         held: v.array(heldLeftValidator()),
         left: v.array(heldValueValidator()),
         spelled: v.array(v.object({ id: v.string(), lineage: v.string() })),
-        gone: v.array(rowValidator()),
-        born: v.array(rowValidator()),
         /** docs/spec/fields/merge.yaml, Cut */
         hosted: v.optional(
           v.array(
@@ -720,6 +723,8 @@ export const steppedValidator = () =>
       }),
     ),
     owed: v.array(owedValidator()),
+    /** docs/spec/fields/log.yaml, Prepared */
+    born: v.array(bornValidator()),
   });
 export type Stepped = Infer<ReturnType<typeof steppedValidator>>;
 /** docs/spec/fields/merge.yaml, Cut */
@@ -768,7 +773,7 @@ export const finalValidator = () =>
     removed: v.array(v.string()),
     left: v.array(heldValueValidator()),
     gone: v.array(rowValidator()),
-    born: v.array(rowValidator()),
+    born: v.array(bornValidator()),
     /** docs/spec/sync/peers.yaml, Ranked */
     units: v.array(writtenValidator()),
   });

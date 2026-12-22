@@ -88,6 +88,10 @@ const GROWN = 600_000;
  * far its value falls short of it or passes it. */
 const ROOM = 1_048_576;
 const MARGIN = 4096;
+/** {@link Replay.stepped}'s plain inserts: ten rows of 900 KiB. */
+const STEPPED = 10 * 900 * 1024;
+/** The ids {@link Replay.stepped}'s record mints, past the rows its inserts take. */
+const STEPPED_ROWS = 32;
 /** docs/spec/queries/pagination.yaml, Asked: the rows an `ended` open's page spans. */
 const ENDED = 6;
 /** The most job runs one settle takes before it is no settle. */
@@ -153,7 +157,8 @@ interface Sent {
     | "opened"
     | "echo"
     | "restore"
-    | "keep";
+    | "keep"
+    | "heavy";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;
@@ -1356,6 +1361,50 @@ export class Replay {
                 );
             }
           }
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/fields/log.yaml, Prepared: a pushed `heavy` whose plain inserts write
+   * {@link STEPPED} bytes, more than half the step's return limit and within `bytesWritten`,
+   * applied with every row written, as plain Convex's run of it is. */
+  async stepped(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          const key = this.#key();
+          this.#counter += 1;
+          const ids = Array.from({ length: STEPPED_ROWS }, (_, at) => {
+            const bits = new Uint8Array(16);
+            new DataView(bits.buffer).setUint32(0, 0xd2d2d2d2);
+            new DataView(bits.buffer).setUint32(8, at);
+            new DataView(bits.buffer).setUint32(12, this.#counter);
+            return Minted.text(App.PARENTS, bits);
+          });
+          await this.#push([
+            {
+              ...this.#sent(
+                "heavy",
+                { key, room: LIMITS.bytesWritten - STEPPED, value: 0 },
+                this.#counter,
+                key,
+                false,
+                [],
+                ids.join(","),
+                () => {},
+              ),
+              minted: ids.length,
+            },
+          ]);
+          const written = this.#store
+            .docs(this.#store.scoped(App.PARENTS))
+            .filter((doc) => doc.key === key).length;
+          if (written === 0) this.#fail("refused", `heavy ${key} applied, no row written`);
         });
         return undefined;
       } catch (error) {
