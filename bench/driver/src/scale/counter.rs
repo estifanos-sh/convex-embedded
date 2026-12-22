@@ -21,8 +21,8 @@ use super::driver::{prepare, store};
 const TABLE: &str = "notes";
 const FIELD: &str = "items";
 
-/// A list whose items hold a text, which the field log keeps: a list of plain values or plain
-/// maps is held, and a held record mints no clock.
+/// A list whose items hold a nested list, which the field log keeps: a list of plain values, or of
+/// maps of texts and entries, is held, and a held record mints no clock.
 fn list() -> Value {
     let kind = |kind: &str| Object::from([("kind".to_owned(), Value::String(kind.to_owned()))]);
     let mut item = kind("map");
@@ -30,7 +30,7 @@ fn list() -> Value {
         "keys",
         Value::Object(Object::from([(
             "title".to_owned(),
-            Value::Object(kind("text")),
+            Value::Object(kind("list")),
         )])),
     );
     let mut shape = kind("list");
@@ -73,7 +73,7 @@ fn failed(error: impl ToString) -> String {
 }
 
 /// One pushed record: the first inserts the row with a one-item list, each later one patches the
-/// item's title to another char, which mints the same clocks every time.
+/// item's title to another one-char list, which mints the same clocks every time.
 fn record(store: &EmbeddedStore, at: usize) -> Result<(), StorageError> {
     store.run().start(RunStart {
         device: false,
@@ -93,7 +93,7 @@ fn record(store: &EmbeddedStore, at: usize) -> Result<(), StorageError> {
     let mut row = Object::new();
     let mut item = Object::new();
     let title = if at % 2 == 0 { "x" } else { "y" };
-    item.insert("title", Value::String(title.to_owned()));
+    item.insert("title", Value::Array(vec![Value::String(title.to_owned())]));
     row.insert(FIELD, Value::Array(vec![Value::Object(item)]));
     let (table, id) = (TABLE.to_owned(), crate::fixture::minted(TABLE, 0));
     let write = if at == 0 {
