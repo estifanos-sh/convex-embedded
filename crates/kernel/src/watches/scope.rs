@@ -312,3 +312,44 @@ impl Scope {
         scope
     }
 }
+
+/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/dispatch.yaml, Scoped
+#[cfg(feature = "counters")]
+pub struct Pinned {
+    watches: u32,
+}
+
+#[cfg(feature = "counters")]
+impl Pinned {
+    #[must_use]
+    pub const fn new(watches: u32) -> Self {
+        Self { watches }
+    }
+
+    fn held(end: String) -> Held {
+        Held::new(RemoteSubscription {
+            pull_fn: "pages:list".into(),
+            pull_args: value::Value::Null,
+            result_cache_key: "result".into(),
+            cursor: None,
+            end: Some(Box::new(value::Value::String(end))),
+        })
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Scoped
+    #[must_use]
+    pub fn encoded(&self) -> u64 {
+        let encoded = || value::ENCODED.load(std::sync::atomic::Ordering::Relaxed);
+        let before = encoded();
+        let mut scope = Scope::default();
+        let wide = Self::held("w".repeat(self.watches as usize));
+        scope.hold(0, &wide);
+        for watch in 1..=self.watches {
+            scope.hold(watch, &Self::held("s".to_owned()));
+        }
+        for watch in 1..=self.watches {
+            scope.release(watch, &Self::held("s".to_owned()));
+        }
+        encoded() - before
+    }
+}

@@ -27,6 +27,11 @@
 //! closes, and as as many watches each disclose and show one field of it and close: at most twice
 //! as many a field at `10n`.
 //!
+//! One more counts the text bytes the scope encodes a watch as `FIELDS` and `10 * FIELDS` watches of
+//! one page ending at a short pin are held and released beside one whose pin is as many bytes
+//! wide: at most twice as many at `10n`, for a pin is digested once as it is formed
+//! (docs/spec/runtime/dispatch.yaml, Scoped).
+//!
 //! The asked rows hold, beside a first, `ASKED` watches of `pages:search`, none hosted, each
 //! with a query of its own of `n` and of `10n` bytes: the live bytes the longer arguments add,
 //! less the harness's copy of them, are one a byte, for the core holds a watch's request once
@@ -593,6 +598,29 @@ fn sparse() -> bool {
     pass
 }
 
+/// The row: text bytes a watch encodes, held and released beside one watch of a wide end pin.
+fn pinned() -> bool {
+    let sizes = (u64::from(FIELDS), 10 * u64::from(FIELDS));
+    let per = (
+        kernel::Pinned::new(FIELDS).encoded() / sizes.0,
+        kernel::Pinned::new(10 * FIELDS).encoded() / sizes.1,
+    );
+    let grown = per.0 > 0 && per.1 <= 2 * per.0;
+    println!(
+        "{}",
+        gate(
+            "resident",
+            "text bytes a watch encodes held and released beside one wide end pin",
+            "bytes a watch",
+            sizes,
+            per,
+            "<= 2x",
+            grown
+        )
+    );
+    grown
+}
+
 /// The two shape rows: each prints its gate line, and both pass.
 fn shaped() -> bool {
     let sizes = (u64::from(SCANS), 10 * u64::from(SCANS));
@@ -608,7 +636,7 @@ fn shaped() -> bool {
             (small.closed(), large.closed()),
         ),
     ];
-    let mut pass = fielded() & sparse();
+    let mut pass = fielded() & sparse() & pinned();
     for (name, (at, at_m)) in rows {
         let per = (at / sizes.0, at_m / sizes.1);
         let grown = per.1 <= 2 * per.0.max(1);

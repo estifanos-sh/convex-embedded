@@ -34,6 +34,10 @@ mod writer;
 
 use std::fmt;
 
+/// docs/spec/runtime/value.yaml, Encoded
+#[cfg(feature = "counters")]
+pub static ENCODED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub use backoff::Backoff;
 pub use codes::{Codes, Stated};
 pub use digest::{Digest, Domain, Hasher, Hex, Keyed, Spelled};

@@ -119,6 +119,8 @@ impl Value {
 
     /// docs/spec/runtime/value.yaml, Unbuilt
     pub fn string(out: &mut Writer, value: &str) {
+        #[cfg(feature = "counters")]
+        crate::ENCODED.fetch_add(value.len() as u64, std::sync::atomic::Ordering::Relaxed);
         if let Some(id) = Minted::decode(value) {
             id.write(out);
         } else {
