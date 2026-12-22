@@ -1,6 +1,6 @@
 //! docs/spec/runtime/kernel.yaml, Gated
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use storage::EmbeddedStore;
@@ -761,6 +761,16 @@ impl Calls {
             .into_iter()
             .partition(|waiting| matches!(&waiting.account, Some(Account::Named(of)) if names(of)));
         self.unbound = unbound;
+        let gates = &self.gates;
+        for waiting in &mut self.loading {
+            if let Some(Account::Named(of)) = &waiting.account
+                && names(of)
+                && crate::provider_of(&waiting.request.stand)
+                    .is_some_and(|gone| !gates.contains_key(&gone))
+            {
+                waiting.request.stand = Stand::Provider { provider };
+            }
+        }
         for mut waiting in bound {
             waiting.request.stand = Stand::Provider { provider };
             self.arrive(waiting, (store, &mut *broken), outbox);
@@ -835,17 +845,32 @@ impl Calls {
     /// docs/spec/runtime/kernel.yaml, Gated
     fn rebind(
         &mut self,
-        mut waiting: Ticket,
+        waiting: Ticket,
         subject: &Subject,
         live: &[(u32, Subject)],
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
     ) {
-        match live.iter().find(|(other, named)| {
-            named == subject && Some(*other) != crate::provider_of(&waiting.request.stand)
-        }) {
-            Some((other, _)) => {
-                waiting.request.stand = Stand::Provider { provider: *other };
+        let to = live
+            .iter()
+            .find(|(other, named)| {
+                named == subject && Some(*other) != crate::provider_of(&waiting.request.stand)
+            })
+            .map(|(other, _)| *other);
+        self.rehome(waiting, to, (store, broken), outbox);
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated
+    fn rehome(
+        &mut self,
+        mut waiting: Ticket,
+        to: Option<u32>,
+        (store, broken): (&EmbeddedStore, &mut Broken),
+        outbox: &mut Outbox,
+    ) {
+        match to {
+            Some(other) => {
+                waiting.request.stand = Stand::Provider { provider: other };
                 self.arrive(waiting, (store, broken), outbox);
             }
             None => self.unbound.push(waiting),
@@ -977,16 +1002,16 @@ impl Calls {
         outbox: &mut Outbox,
     ) {
         self.end_unread(provider, (store, &mut *broken), outbox);
+        let mut naming = HashMap::new();
+        for (other, named) in live.iter().filter(|(other, _)| *other != provider) {
+            naming.entry(named).or_insert(*other);
+        }
         for waiting in &mut self.loading {
             if crate::provider_of(&waiting.request.stand) != Some(provider) {
                 continue;
             }
-            let Some(Account::Named(subject)) = &waiting.account else {
-                continue;
-            };
-            if let Some((other, _)) = live
-                .iter()
-                .find(|(other, named)| *other != provider && named == subject)
+            if let Some(Account::Named(subject)) = &waiting.account
+                && let Some(other) = naming.get(subject)
             {
                 waiting.request.stand = Stand::Provider { provider: *other };
             }
@@ -996,8 +1021,8 @@ impl Calls {
         for waiting in self.blocked.take(provider) {
             match &waiting.account {
                 Some(Account::Named(subject)) => {
-                    let subject = subject.clone();
-                    self.rebind(waiting, &subject, live, (store, &mut *broken), outbox);
+                    let to = naming.get(subject).copied();
+                    self.rehome(waiting, to, (store, &mut *broken), outbox);
                 }
                 Some(Account::Unread { .. }) => {
                     outbox.settle((store, &mut *broken), waiting.call, signed_out());
