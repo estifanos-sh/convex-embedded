@@ -49,6 +49,10 @@ pub static ROOMED_VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 #[cfg(feature = "counters")]
 pub static PLACES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// docs/spec/storage/ids.md, Behind
+#[cfg(feature = "counters")]
+pub static RESOLVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// docs/spec/sync/link.yaml, Counted
 #[cfg(feature = "counters")]
 pub static HELD_VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

@@ -4144,8 +4144,8 @@ fn sharing(dir: &Path) -> Result<bool, String> {
 }
 
 /// docs/spec/storage/ids.md, Behind: the inserts a queued record inserting `n` rows, each with a
-/// revision checkpoint, is looked up among as the driver binds it.
-fn places(dir: &Path, n: usize) -> Result<u64, String> {
+/// revision checkpoint, is looked up among as the driver binds it, and the row ids it resolves.
+fn places(dir: &Path, n: usize) -> Result<(u64, u64), String> {
     let (store, mut entropy) = store(dir, &format!("places-{n}"))?;
     (|| {
         prepare(&store, &schema())?;
@@ -4208,13 +4208,17 @@ fn places(dir: &Path, n: usize) -> Result<u64, String> {
     })()
     .map_err(|error| error.to_string())?;
     remote::PLACES.swap(0, std::sync::atomic::Ordering::Relaxed);
+    remote::RESOLVED.swap(0, std::sync::atomic::Ordering::Relaxed);
     let mut driver = open(
         store,
         value::Entropy::new(entropy.read()),
         Operations::default(),
     )?;
     attached(&mut driver)?;
-    Ok(remote::PLACES.swap(0, std::sync::atomic::Ordering::Relaxed))
+    Ok((
+        remote::PLACES.swap(0, std::sync::atomic::Ordering::Relaxed),
+        remote::RESOLVED.swap(0, std::sync::atomic::Ordering::Relaxed),
+    ))
 }
 
 /// docs/spec/runtime/dispatch.yaml, Localized: a page landing an own insert under its hosted id
@@ -4295,23 +4299,37 @@ fn paired(dir: &Path) -> Result<bool, String> {
 /// number of times, whatever their number.
 fn placed(dir: &Path) -> Result<bool, String> {
     let n = 100;
-    let (small, large) = (places(dir, n)?, places(dir, 10 * n)?);
+    let ((small, resolved), (large, resolved_large)) = (places(dir, n)?, places(dir, 10 * n)?);
     if small == 0 {
         return Err("the driver bound no checkpoint".to_owned());
     }
     println!(
-        "bind: {n} inserts {small} looked at, {} inserts {large}",
+        "bind: {n} inserts {small} looked at, {resolved} resolved; {} inserts {large}, {resolved_large}",
         10 * n
     );
     let per = |looked: u64, inserts: usize| looked / u64::try_from(inserts).unwrap_or(u64::MAX);
-    Ok(super::flat(
+    let flat = super::flat(
         "L2",
         "bind: a record's revision checkpoints among its inserts",
         "inserts looked at per insert",
         n as u64,
         per(small, n),
         per(large, 10 * n),
-    ))
+    );
+    let once = resolved == n as u64 && resolved_large == 10 * n as u64;
+    println!(
+        "{}",
+        super::gate(
+            "driver",
+            "bind: a record resolves each row id it names once",
+            "row ids resolved",
+            (n as u64, 10 * n as u64),
+            (resolved, resolved_large),
+            "= inserted rows",
+            once
+        )
+    );
+    Ok(flat && once)
 }
 
 /// The author entries the relay visits carrying `n` peers' records, each its own author handed alone

@@ -2119,6 +2119,8 @@ pub(super) fn named<'a>(
     let Some(id) = minted(text) else {
         return Ok(None);
     };
+    #[cfg(feature = "counters")]
+    crate::RESOLVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Ok(Some(
         store.id().resolve(id.table().unwrap_or_default(), id)?,
     ))
@@ -2131,7 +2133,11 @@ pub(super) fn filing<'a>(
     row_id: &'a str,
 ) -> RemoteResult<Option<Locus<'a>>> {
     Ok(match minted(row_id) {
-        Some(id) => Some(store.id().resolve(table, id)?),
+        Some(id) => {
+            #[cfg(feature = "counters")]
+            crate::RESOLVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Some(store.id().resolve(table, id)?)
+        }
         None => None,
     })
 }
@@ -2148,7 +2154,11 @@ pub(super) fn hosted_id_of(
     text: &str,
 ) -> RemoteResult<Option<String>> {
     Ok(match minted(text) {
-        Some(id) => store.id().resolve(table, id)?.hosted(),
+        Some(id) => {
+            #[cfg(feature = "counters")]
+            crate::RESOLVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            store.id().resolve(table, id)?.hosted()
+        }
         None => None,
     })
 }
