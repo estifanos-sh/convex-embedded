@@ -356,6 +356,13 @@ Transited:
     grant once, and a step needing only its place reads that alone.
   from: [fields/merge.Holds, fields/merge.Behind, sync/reclaim.Ahead, principles.Cost]
 
+Keyless:
+  rule: >-
+    A queued record whose held fields' keys the store does not yet hold leaves the push lane waiting
+    on the first such field and its counter, and no dispatch walks the queue while it waits; a held
+    turn that moves the held fields, a push's answer and a local write each end the wait.
+  from: [fields/log.Unlanded, principles.Events, principles.Explicit, principles.Cost]
+
 Uploaded:
   rule: >-
     The upload lane walks the upload queue from its front to its end once, one file at a time, so
