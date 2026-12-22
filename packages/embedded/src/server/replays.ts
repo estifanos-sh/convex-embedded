@@ -278,6 +278,7 @@ export class Replays {
   ): Promise<Joined> {
     const metered = await Nest.metered(ctx, join.budget);
     const run = new Run(metered, this.mutation.installation, undefined, join, opened);
+    run.capture.deferRoots();
     if (join.watched === true) run.capture.watch();
     try {
       const joined = await this.#joined(metered, run, authored);

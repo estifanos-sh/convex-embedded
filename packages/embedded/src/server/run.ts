@@ -214,7 +214,7 @@ export class Run {
     await this.capture.flush();
     this.#refuse();
     const { rows, fields } = this.capture.ledger.answer;
-    const { restores, admitted } = this.capture;
+    const { restores, admitted, deferrals } = this.capture;
     return {
       embeddedJoined: this.counters,
       named: this.capture.lineages.learned(this.#handed),
@@ -229,6 +229,7 @@ export class Run {
       ],
       taken: this.#checkpoints.taken,
       ...(admitted.length === 0 ? {} : { admitted }),
+      ...(deferrals.length === 0 ? {} : { roots: deferrals }),
     };
   }
 
@@ -544,12 +545,14 @@ export class Run {
       effects,
       taken,
       admitted,
+      roots,
       value,
       refused,
       unmetered,
       read,
     } = joined;
     this.capture.admit(admitted ?? []);
+    await this.capture.defers(roots ?? []);
     this.capture.watched(read ?? []);
     this.capture.lineages.hand(named, []);
     this.capture.clearMaterialized([...rows, ...fields]);

@@ -889,6 +889,21 @@ export const effectValidator = () =>
     checkpoint: v.optional(v.number()),
   });
 
+/** docs/spec/fields/sealed.yaml, Rooted */
+export const deferralValidator = () =>
+  v.object({
+    table: v.string(),
+    rowId: v.string(),
+    field: v.optional(v.string()),
+    root: v.object({
+      table: v.string(),
+      row: v.string(),
+      refuse: v.array(v.union(v.literal("keyed"), v.literal("keyless"), v.literal("unrooted"))),
+      message: v.string(),
+    }),
+  });
+export type Deferral = Infer<ReturnType<typeof deferralValidator>>;
+
 /**
  * A nested call's answer to the run it joined ({@link SeatedLaw}): how far the run counted once it
  * returned, the rows it and its own calls wrote, each collaborative field they wrote, which its row
@@ -917,6 +932,8 @@ export const joinedValidator = () =>
     ),
     effects: v.array(effectValidator()),
     taken: v.array(v.number()),
+    /** docs/spec/fields/sealed.yaml, Rooted */
+    roots: v.optional(v.array(deferralValidator())),
     /** docs/spec/fields/sealed.yaml, Rooted */
     admitted: v.optional(v.array(v.object({ table: v.string(), id: v.string() }))),
     unmetered: readValidator(),

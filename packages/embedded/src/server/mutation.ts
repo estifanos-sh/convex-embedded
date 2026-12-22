@@ -20,7 +20,7 @@ import { type HostedIds, validateJson } from "../client/validate";
 import { fieldValue } from "../schema/field";
 import { sealedAudiences } from "../schema/meta";
 import type { Handles } from "../component/handles";
-import type { HostedRow } from "./batch";
+import type { Deferral, HostedRow } from "./batch";
 import type { HostedField } from "../component/chunks";
 import type { Render, Recorder } from "./recorder";
 import type { Installation } from "./installation";
@@ -37,6 +37,7 @@ import { Transport } from "./transport";
 import { type Entry, Writes } from "./writes";
 import type { Atomicity, Write } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Faithful, Hosted, Removed } from "../../../../docs/spec/fields/log.yaml";
+import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Added } from "../../../../docs/spec/sync/keys.yaml";
 import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 import type { Hosted as HostedReset, Minted } from "../../../../docs/spec/sync/reset.md";
@@ -146,21 +147,13 @@ export class Mutation {
         dropped.length === 0
           ? undefined
           : await ctx.runMutation(component.fields.hosted, {
-              audiences: audiences.map(({ table, row, refuse }) => ({
-                table,
-                row,
-                refuse: [...refuse],
-              })),
+              audiences: Mutation.#audiences(audiences),
               held: asking.asked,
               writes: await Promise.all(logged.map(async (write) => await author.hosting(write))),
               ...(handles === undefined ? {} : { handles }),
               ...(dropped.length === 0 ? {} : { dropped: Rows.encode(dropped) }),
             });
-      if (answered?.kind === "refused")
-        throw hostedError(
-          "EMBEDDED_INVALID_ARGUMENT",
-          audiences[answered.at]?.message ?? "a sealed write's audience refuses it",
-        );
+      if (answered?.kind === "refused") throw Mutation.#refused(audiences, answered.at);
       const { renders } = await this.held(
         run.capture,
         asking,
@@ -208,7 +201,15 @@ export class Mutation {
       return { result, capture: run.capture };
     } catch (error) {
       // docs/spec/fields/sealed.yaml, Rooted
-      await run.capture.audited();
+      const audiences = run.capture.cross();
+      if (audiences.length > 0) {
+        const answered = await ctx.runMutation(component.fields.hosted, {
+          audiences: Mutation.#audiences(audiences),
+          held: [],
+          writes: [],
+        });
+        if (answered.kind === "refused") throw Mutation.#refused(audiences, answered.at);
+      }
       /** {@link RefusalCodes} */
       throw (await new Meter(ctx).refuse(error)) ?? error;
     }
@@ -333,6 +334,19 @@ export class Mutation {
       if (at === undefined) renders.push({ table, rowId, field: EMBEDDED, value });
       else renders[at] = { table, rowId, field: EMBEDDED, value };
     }
+  }
+
+  /** {@link Rooted} */
+  static #audiences(this: void, audiences: readonly Deferral["root"][]) {
+    return audiences.map(({ table, row, refuse }) => ({ table, row, refuse: [...refuse] }));
+  }
+
+  /** {@link Rooted} */
+  static #refused(this: void, audiences: readonly Deferral["root"][], at: number): Error {
+    return hostedError(
+      "EMBEDDED_INVALID_ARGUMENT",
+      audiences[at]?.message ?? "a sealed write's audience refuses it",
+    );
   }
 
   refusal(value: unknown, ids: HostedIds): string | undefined {

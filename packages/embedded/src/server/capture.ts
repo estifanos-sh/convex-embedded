@@ -27,7 +27,7 @@ import type { Minted, Paginated, QueryRow } from "./query";
 import { Bounds, type Keyring } from "./bounds";
 import { Ledger } from "./ledger";
 import type { Change, Digests } from "./digests";
-import type { Root } from "./batch";
+import type { Deferral, Root } from "./batch";
 import { digest } from "../component/chunked/version";
 import { Meter } from "../component/meter";
 import { UnitRow } from "../component/unitrow";
@@ -73,13 +73,7 @@ export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
 export type PatchValue<T> = { [P in keyof T]?: undefined extends T[P] ? T[P] | undefined : T[P] };
 
 /** {@link Rendered} */
-/** {@link Rooted} */
-interface Deferred {
-  readonly table: string;
-  readonly row: string;
-  readonly refuse: readonly Root["rooted"][];
-  readonly message: string;
-}
+type Deferred = Deferral["root"];
 
 export class Capture implements HostedReader {
   protected readonly real: HostedReader;
@@ -252,10 +246,7 @@ export class Capture implements HostedReader {
         refuse,
         message,
       };
-      const { fields } = this.deferred;
-      const held = fields.get(at.table, at.rowId);
-      if (held === undefined) fields.set(at.table, at.rowId, new Map([[at.field, deferred]]));
-      else held.set(at.field, deferred);
+      Capture.#defer(this.deferred, at.table, at.rowId, at.field, deferred);
       return;
     }
     if ((id !== null && (await this.keyless(table, id))) !== keyless)
@@ -276,31 +267,52 @@ export class Capture implements HostedReader {
 
   /** {@link Rooted} */
   cross(): Deferred[] {
-    const deferred = this.#deferred;
+    const deferred = this.deferrals.map(({ root }) => root);
     this.deferred = undefined;
     return deferred;
   }
 
   /** {@link Rooted} */
-  protected undefer(table: string, rowId: string): void {
-    this.deferred?.fields.delete(table, rowId);
-  }
-
-  /** {@link Rooted} */
-  get #deferred(): Deferred[] {
+  get deferrals(): Deferral[] {
     const deferred = this.deferred;
     if (deferred === undefined) return [];
     return [
-      ...[...deferred.fields.entries()].flatMap(([, , held]) => [...held.values()]),
-      ...[...deferred.rows.entries()].map(([, , held]) => held),
+      ...[...deferred.fields.entries()].flatMap(([table, rowId, held]) =>
+        [...held].map(([field, root]) => ({ table, rowId, field, root })),
+      ),
+      ...[...deferred.rows.entries()].map(([table, rowId, root]) => ({ table, rowId, root })),
     ];
   }
 
   /** {@link Rooted} */
-  async audited(): Promise<void> {
-    for (const { table, row, refuse, message } of this.#deferred)
-      if (refuse.includes(await this.#rooting(table, row)))
-        throw hostedError("EMBEDDED_INVALID_ARGUMENT", message);
+  async defers(deferrals: readonly Deferral[]): Promise<void> {
+    for (const { table, rowId, field, root } of deferrals) {
+      const deferred = this.deferred;
+      if (deferred === undefined) {
+        if (root.refuse.includes(await this.#rooting(root.table, root.row)))
+          throw hostedError("EMBEDDED_INVALID_ARGUMENT", root.message);
+      } else if (field === undefined) deferred.rows.set(table, rowId, root);
+      else Capture.#defer(deferred, table, rowId, field, root);
+    }
+  }
+
+  /** {@link Rooted} */
+  static #defer(
+    this: void,
+    deferred: { readonly fields: Rows<Map<string, Deferred>> },
+    table: string,
+    rowId: string,
+    field: string,
+    root: Deferred,
+  ): void {
+    const held = deferred.fields.get(table, rowId);
+    if (held === undefined) deferred.fields.set(table, rowId, new Map([[field, root]]));
+    else held.set(field, root);
+  }
+
+  /** {@link Rooted} */
+  protected undefer(table: string, rowId: string): void {
+    this.deferred?.fields.delete(table, rowId);
   }
 
   /** {@link Rooted} */
