@@ -2382,7 +2382,7 @@ pub struct Rows {
     /// docs/spec/storage/outbox.md, Kept
     records: FxHashMap<(u64, usize), usize>,
     /// docs/spec/storage/outbox.md, Named
-    vacated: FxHashMap<String, usize>,
+    vacated: Option<(String, usize)>,
 }
 
 impl Rows {
@@ -2642,8 +2642,11 @@ impl Index {
             stands: stood,
             stance,
         });
-        let vacated = held.vacated.remove(id).filter(|_| stance == Stance::Named);
-        drop(std::mem::take(&mut held.vacated));
+        let vacated = held
+            .vacated
+            .take()
+            .filter(|(vacated, _)| vacated == id && stance == Stance::Named)
+            .map(|(_, at)| at);
         if let Some((at, entry)) =
             vacated.and_then(|at| held.calls.get_mut(at).map(|entry| (at, entry)))
         {
@@ -2705,9 +2708,7 @@ impl Index {
             else {
                 continue;
             };
-            if call.stance == Stance::Named {
-                held.vacated.insert(call.id.clone(), index);
-            }
+            held.vacated = (call.stance == Stance::Named).then(|| (call.id.clone(), index));
             self.calls -= 1;
             self.called -= call.spot.weight;
             self.dead += call.spot.weight;
@@ -3502,6 +3503,8 @@ pub struct Region {
     buffer: Vec<u8>,
     sum: Option<lsm::Accumulator>,
     laid: Vec<bool>,
+    /// docs/spec/storage/outbox.md, Base
+    newest: FxHashMap<Row, usize>,
     calls: usize,
     stood: usize,
     from: u64,
@@ -3516,6 +3519,7 @@ enum Next {
     Batches(u64),
     Calls(usize),
     Bases(usize),
+    Newest(usize),
     Renames(usize),
     Items(usize),
     Kept,
@@ -4051,7 +4055,7 @@ impl Outbox {
         let Some(left) = rejoin.index.rows.rows() else {
             return Ok(());
         };
-        let mut laid = FxHashSet::default();
+        let mut newest: FxHashMap<Row, usize> = FxHashMap::default();
         for call in left.calls.iter().flatten() {
             let named = index
                 .rows
@@ -4075,18 +4079,31 @@ impl Outbox {
                 called.rename(index.bound(&call.identity));
                 called.body()
             } else {
-                for base in call.stands.iter().flatten() {
-                    if !laid.insert(*base) {
+                for &base in call.stands.iter().flatten() {
+                    if left
+                        .stood
+                        .get(base)
+                        .is_none_or(|stood| newest.get(&stood.row) == Some(&base))
+                    {
                         continue;
                     }
-                    let (row, body) = Self::based_body(source, left, *base, &index.bound)?;
+                    let (row, body) = Self::based_body(source, left, base, &index.bound)?;
                     let spot = writer.record(BASED, &body)?;
+                    newest.insert(row.clone(), base);
                     index.take_based(row, spot);
                 }
                 Self::call_body(source, index.bound(&call.identity), call)?
             };
             let spot = writer.record(CODED, &body)?;
             index.take_coded(&call.id, &call.identity, &body, spot)?;
+        }
+        // docs/spec/storage/outbox.md, Base
+        for (base, stood) in left.stood.iter().enumerate() {
+            if stood.newest && newest.get(&stood.row).is_some_and(|&laid| laid != base) {
+                let (row, body) = Self::based_body(source, left, base, &index.bound)?;
+                let spot = writer.record(BASED, &body)?;
+                index.take_based(row, spot);
+            }
         }
         Ok(())
     }
@@ -4486,6 +4503,49 @@ impl Outbox {
     #[cfg(feature = "counters")]
     pub fn probe(&mut self, frames: &[Frame]) -> Result<u64, StorageError> {
         self.append(frames)
+    }
+
+    /// docs/spec/storage/outbox.md, Named
+    #[cfg(feature = "counters")]
+    pub fn vacated(&mut self) -> Result<usize, StorageError> {
+        Ok(self.rows()?.vacated.iter().count())
+    }
+
+    /// docs/spec/storage/outbox.md, Compact
+    #[cfg(feature = "counters")]
+    pub fn compact_around(&mut self, frames: &[Frame]) -> Result<(), StorageError> {
+        if let Compaction::Region(region) = std::mem::take(&mut self.compaction) {
+            self.forget(&region);
+        }
+        if self.index.rows.rows().is_none() {
+            self.look()?;
+        }
+        self.region_begin()?;
+        loop {
+            match std::mem::take(&mut self.compaction) {
+                Compaction::Region(region)
+                    if !matches!(
+                        region.next,
+                        Next::Renames(_)
+                            | Next::Items(_)
+                            | Next::Kept
+                            | Next::Zeros
+                            | Next::Tail(_)
+                    ) =>
+                {
+                    self.region_share(region, 1)?;
+                }
+                compaction => {
+                    self.compaction = compaction;
+                    break;
+                }
+            }
+        }
+        self.append(frames)?;
+        while let Compaction::Region(region) = std::mem::take(&mut self.compaction) {
+            self.region_share(region, u64::MAX)?;
+        }
+        Ok(())
     }
 
     /// docs/spec/storage/outbox.md, Rot
@@ -4906,7 +4966,7 @@ impl Outbox {
             .map_or_default(|rows| (rows.calls.len(), rows.stood.len()));
         let mut index = Index::sized(calls, stood);
         index.floor = self.index.floor;
-        let slots = (calls + stood + unbound.len()) as u64 * RECORD as u64;
+        let slots = (calls + 2 * stood + unbound.len()) as u64 * RECORD as u64;
         let pace = Pace::new(slots + self.index.live(), self.index.live());
         let region = Box::new(Region {
             kept,
@@ -4923,6 +4983,7 @@ impl Outbox {
             buffer: Vec::new(),
             sum: Some(lsm::Accumulator::new()),
             laid: vec![false; stood],
+            newest: FxHashMap::default(),
             calls,
             stood,
             from: self.end,
@@ -5054,18 +5115,8 @@ impl Outbox {
                     None => Next::Bases(0),
                 };
             }
-            Next::Bases(base) => {
-                region.next = match held.stood.get(base).filter(|_| base < region.stood) {
-                    Some(stood) => {
-                        spent += RECORD as u64;
-                        if stood.counted && !region.laid[base] {
-                            spent += self.region_base(region, writer, held, &here, base)?;
-                        }
-                        Next::Bases(base + 1)
-                    }
-                    None => Next::Renames(0),
-                };
-            }
+            Next::Bases(base) => spent += self.region_stood(region, writer, held, &here, base)?,
+            Next::Newest(base) => spent += self.region_newest(region, writer, held, &here, base)?,
             Next::Renames(at) => {
                 region.next = if at < region.unbound.len() {
                     spent += RECORD as u64 + self.region_renames(region, writer, at)?;
@@ -5136,7 +5187,9 @@ impl Outbox {
     ) -> Result<u64, StorageError> {
         let mut spent = 0;
         for &base in call.stands.iter().flatten() {
-            if !region.laid.get(base).copied().unwrap_or(true) {
+            if let Some(stood) = held.stood.get(base).filter(|_| base < region.stood)
+                && region.newest.get(&stood.row) != Some(&base)
+            {
                 spent += self.region_base(region, writer, held, here, base)?;
             }
         }
@@ -5206,8 +5259,51 @@ impl Outbox {
         region.laid[base] = true;
         let (row, body) = Self::based_body(here, held, base, &self.index.bound)?;
         let spot = writer.record(BASED, &body)?;
+        region.newest.insert(row.clone(), base);
         region.index.take_based(row, spot);
         Ok(spot.weight)
+    }
+
+    /// docs/spec/storage/outbox.md, Base
+    fn region_stood(
+        &self,
+        region: &mut Region,
+        writer: &mut Writer<'_>,
+        held: &Rows,
+        here: &(Arc<dyn lsm::File>, Seal),
+        base: usize,
+    ) -> Result<u64, StorageError> {
+        let Some(stood) = held.stood.get(base).filter(|_| base < region.stood) else {
+            region.next = Next::Newest(0);
+            return Ok(0);
+        };
+        region.next = Next::Bases(base + 1);
+        let mut spent = RECORD as u64;
+        if stood.counted && !region.laid[base] {
+            spent += self.region_base(region, writer, held, here, base)?;
+        }
+        Ok(spent)
+    }
+
+    /// docs/spec/storage/outbox.md, Base
+    fn region_newest(
+        &self,
+        region: &mut Region,
+        writer: &mut Writer<'_>,
+        held: &Rows,
+        here: &(Arc<dyn lsm::File>, Seal),
+        base: usize,
+    ) -> Result<u64, StorageError> {
+        let Some(stood) = held.stood.get(base).filter(|_| base < region.stood) else {
+            region.next = Next::Renames(0);
+            return Ok(0);
+        };
+        region.next = Next::Newest(base + 1);
+        let mut spent = RECORD as u64;
+        if stood.counted && stood.newest && region.newest.get(&stood.row) != Some(&base) {
+            spent += self.region_base(region, writer, held, here, base)?;
+        }
+        Ok(spent)
     }
 
     /// docs/spec/storage/outbox.md, Renames

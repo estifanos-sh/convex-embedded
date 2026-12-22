@@ -865,6 +865,113 @@ pub fn rebased(n: usize) -> Result<u64, StorageError> {
     Ok(wrong)
 }
 
+/// docs/spec/storage/outbox.md, Base, Named: X lays row `k0` with `x` 0, A and B patch it on
+/// that base, X settles, A is laid again on a base of `x` 1 and B, after a compaction, again
+/// with `y` alone, as the store's queue holds `x` 1: whether B, then A, read back with `x` 1 once
+/// the outbox opens again. `tail` lays B's again while the compaction runs.
+pub fn renamed_base(tail: bool) -> Result<u64, StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let files = || probed(&memory, "renamed_base", &|file| file);
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    let fields = |set: &[(&str, f64)]| {
+        let mut fields = Object::new();
+        for (name, value) in set {
+            fields.insert(*name, Value::Float64(*value));
+        }
+        Value::Object(fields)
+    };
+    let patched = |id: &str, set: &[(&str, f64)]| {
+        Frame::patched(
+            id.to_owned(),
+            "probe".to_owned(),
+            "notes:save",
+            &Value::Object(Object::new()),
+            &[],
+            &[Cow::Owned(Image::Value {
+                table: "notes".to_owned(),
+                row_id: "k0".to_owned(),
+                value: fields(set),
+                collaborative: Vec::new(),
+                creation_time: 1.0,
+            })],
+            &[Some(Patch {
+                key: "k0".to_owned(),
+                unset: Vec::new(),
+            })],
+            &[],
+            &storage::Outcome::Run(crate::probe::CLAIM),
+        )
+    };
+    let based = |set: &[(&str, f64)]| Frame::based("probe", "notes", "k0", &fields(set));
+    outbox.probe(&[
+        based(&[("x", 0.0), ("y", 0.0)]),
+        patched("x", &[("x", 0.0)]),
+    ])?;
+    outbox.probe(&[patched("a", &[("x", 1.0)])])?;
+    outbox.probe(&[patched("b", &[("x", 1.0), ("y", 1.0)])])?;
+    outbox.probe(&[Frame::Settled("x".to_owned())])?;
+    outbox.probe(&[
+        Frame::Settled("a".to_owned()),
+        based(&[("x", 1.0), ("y", 0.0)]),
+        patched("a", &[("x", 1.0)]),
+    ])?;
+    let again = [Frame::Settled("b".to_owned()), patched("b", &[("y", 1.0)])];
+    outbox.rows()?;
+    outbox.sync()?;
+    if tail {
+        outbox.compact_around(&again)?;
+    } else {
+        outbox.compact()?;
+        outbox.probe(&again)?;
+    }
+    outbox.sync()?;
+    drop(outbox);
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    let mut wrong = 0;
+    for id in ["b", "a"] {
+        let carried = outbox
+            .read(id)?
+            .ok_or_else(|| unreadable("the probe's call is gone"))?;
+        let held = carried.images.iter().any(|image| match image {
+            Image::Value {
+                value: Value::Object(fields),
+                ..
+            } => fields.get("x") == Some(&Value::Float64(1.0)),
+            _ => false,
+        });
+        wrong += u64::from(!held);
+    }
+    Ok(wrong)
+}
+
+/// docs/spec/storage/outbox.md, Named: the places `n` calls settled in one frame leave for a
+/// call of their id to take back.
+pub fn vacated(n: usize) -> Result<u64, StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let files = || probed(&memory, "vacated", &|file| file);
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    let calls: Vec<Frame> = (0..n)
+        .map(|at| {
+            Frame::call(
+                format!("call{at:08}"),
+                "probe".to_owned(),
+                "probe:write",
+                &Value::Object(Object::new()),
+                &[],
+                &[],
+                None,
+                crate::probe::CLAIM,
+            )
+        })
+        .collect();
+    outbox.probe(&calls)?;
+    let settled: Vec<Frame> = (0..n)
+        .map(|at| Frame::Settled(format!("call{at:08}")))
+        .collect();
+    outbox.probe(&settled)?;
+    Ok(outbox.vacated()? as u64)
+}
+
 pub(crate) type Appends<'a> = &'a mut dyn FnMut() -> Result<(), StorageError>;
 
 pub struct Typed {

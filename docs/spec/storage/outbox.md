@@ -337,9 +337,10 @@ of the outbox; a call the outbox already holds, queued again (Reconcile), lays t
 keeps beside no call. A base lives while a live call stands on it, or while it is its
 row's newest and its partition holds a live call, since the store's next write of the row stands on
 it until its partition's queue empties, which holds a live call while it holds a push (Invariant):
-it outlives every call that stands on it. A compaction lays each base before the first live call
-standing on it and every other live one after the calls, so each call stands where it lies on the
-base it stood on. A base rot took (Rot) takes the image of each call standing on it, which reads as no image.
+it outlives every call that stands on it. A compaction lays a call's base before it wherever the base its row last laid is another, and
+after the calls lays again each row's newest base it did not lay last, so each call stands where it
+lies on the base it stood on and the row's newest stays newest, as a call laid again in its place
+(Named) can stand on a newer base than a call after it. A base rot took (Rot) takes the image of each call standing on it, which reads as no image.
 A partition that holds no live call holds no queued push, so the store keeps none of its bases and
 no later call stands on one. The revisions table's images reach no call, so neither do their bases.
 

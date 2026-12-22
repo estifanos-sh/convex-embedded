@@ -26,7 +26,7 @@
 //! - `core lost reordered`: a call its device ran offline under a writer the deployment never
 //!   admitted, then a call the deployment decides that reads its row, forwarded offline, the store
 //!   emptied twice before either was sent: the call replays before the forward, which the
-//!   deployment refuses over the call's row (docs/spec/storage/outbox.md, Reconcile, Barrier).
+//!   deployment refuses over the call's row (docs/spec/storage/outbox.md, Reconcile).
 //! - `core lost unnamed`: a call its device ran, whose replay asks the name its replica was
 //!   admitted under of a deployment that fails every such pull: the device's replication ends
 //!   `EMBEDDED_REPLICATION`, and nothing replays under a name the deployment never gave.

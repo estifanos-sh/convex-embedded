@@ -1342,6 +1342,35 @@ fn moves(n: usize) -> Result<bool, String> {
         n as u64,
         crate::probe::rebased(n).map_err(fail)?,
         crate::probe::rebased(10 * n).map_err(fail)?,
+    ) & renamed(n)?)
+}
+
+/// docs/spec/storage/outbox.md, Base, Named
+fn renamed(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let between = crate::probe::renamed_base(false).map_err(fail)?;
+    let tail = crate::probe::renamed_base(true).map_err(fail)?;
+    Ok(super::none(
+        "F22",
+        "outbox a renamed call's compaction: calls reading their row's older base",
+        "calls",
+        n as u64,
+        between,
+        between,
+    ) & super::none(
+        "F22",
+        "outbox a renamed call laid while a compaction runs: calls reading their row's older base",
+        "calls",
+        n as u64,
+        tail,
+        tail,
+    ) & super::one(
+        "F22",
+        "outbox calls settled in one frame: places held for a call of their id",
+        "places",
+        n as u64,
+        crate::probe::vacated(n).map_err(fail)?,
+        crate::probe::vacated(10 * n).map_err(fail)?,
     ))
 }
 
