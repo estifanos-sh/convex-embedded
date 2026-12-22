@@ -76,6 +76,16 @@ fn scale(args: &[String]) -> ExitCode {
                 }
             }
         }
+        Some("lsm") if args.get(1).map(String::as_str) == Some("built") => {
+            match lsm::built(2_000) {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::FAILURE,
+                Err(error) => {
+                    eprintln!("scale: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some("lsm") => lsm::run(),
         Some("memtable") => memtable::run(),
         Some("misheld") => misheld::run(),

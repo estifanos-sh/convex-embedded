@@ -32,6 +32,9 @@
 //!   reopened, every segment file's bytes flipped past what the open read, then each row deleted. The
 //!   commit whose sort weighs a deletion against a flipped block answers `Corrupt`, the store's own
 //!   bytes refused, never `Indeterminate`.
+//! - A builder's scratch (docs/spec/storage/lsm.yaml, Built): its write buffer and index pages are
+//!   reserved once a store, so at `n` and `10n` writes each folded into a segment alone, the scratch
+//!   reserved, and the bytes allocated a write, stay within twice.
 //! - A close (docs/spec/storage/close.md, Steps): its syncs, time and every cut of it, and every
 //!   cut of a clear's fold and merge, each `Scripted` one, its commits in a spool the cuts
 //!   tear as they tear the outbox (docs/spec/storage/outbox.md, Tail).
@@ -179,6 +182,53 @@ fn churn(n: u32, deletes: Deletes) -> Result<Churned, Error> {
         written: counts.read().iter().map(|tally| tally.bytes).sum(),
         changed,
     })
+}
+
+/// Writes `n` rows a commit each, an idle host running every step after each, so each write folds
+/// into a segment of its own, and answers the builder scratch reserved and the bytes allocated a
+/// write.
+fn stepped(n: u32) -> Result<(u64, u64), Error> {
+    let engine = Arc::new(Engine::spooled(
+        Arc::new(MemoryIo::new()),
+        "stepped",
+        Options::default(),
+    )?);
+    let reserved = lsm::counted::RESERVED.load(Ordering::Relaxed);
+    let (usage, ran) = HEAP.measure(|| {
+        for at in 0..n {
+            let mut txn = engine.transaction();
+            txn.write(key(at), vec![(at % 251) as u8; VALUE]);
+            txn.commit(false)?;
+            host(&engine, Wake::Idle)?;
+        }
+        Ok::<_, Error>(())
+    });
+    ran?;
+    let reserved = lsm::counted::RESERVED.load(Ordering::Relaxed) - reserved;
+    Ok((reserved, usage.allocated / u64::from(n.max(1))))
+}
+
+/// The builder's scratch is reserved once a store, not once a segment: at `n` and `10n` writes
+/// each folded alone, the scratch reserved stays flat, and so do the bytes allocated a write.
+pub fn built(n: u32) -> Result<bool, Error> {
+    let (small, large) = (stepped(n)?, stepped(10 * n)?);
+    let reserved = super::flat(
+        "built",
+        "builder scratch reserved",
+        "reservations",
+        u64::from(n),
+        small.0,
+        large.0,
+    );
+    let allocated = super::flat(
+        "built",
+        "bytes allocated a write, its steps run",
+        "bytes",
+        u64::from(n),
+        small.1,
+        large.1,
+    );
+    Ok(reserved & allocated)
 }
 
 /// The churn gates at `n` and `10n`: segment bytes within twice the live work at both, and bytes
@@ -1715,12 +1765,14 @@ pub fn run() -> ExitCode {
         drained(20_000),
         scans(20_000),
         read(20_000),
+        built(2_000),
     ) {
-        (Ok(churn), Ok(drain), Ok(scan), Ok(read)) => churn & drain & scan & read,
-        (Err(error), _, _, _)
-        | (_, Err(error), _, _)
-        | (_, _, Err(error), _)
-        | (_, _, _, Err(error)) => {
+        (Ok(churn), Ok(drain), Ok(scan), Ok(read), Ok(once)) => churn & drain & scan & read & once,
+        (Err(error), _, _, _, _)
+        | (_, Err(error), _, _, _)
+        | (_, _, Err(error), _, _)
+        | (_, _, _, Err(error), _)
+        | (_, _, _, _, Err(error)) => {
             eprintln!("scale: {error}");
             return ExitCode::FAILURE;
         }

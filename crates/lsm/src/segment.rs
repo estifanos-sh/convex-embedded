@@ -123,6 +123,8 @@ impl Builder {
     ) -> Result<Self, Error> {
         let file = io.open(&Segment::name(base, id))?;
         file.truncate(0)?;
+        #[cfg(feature = "counters")]
+        crate::counted::RESERVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(Self {
             id,
             file,
