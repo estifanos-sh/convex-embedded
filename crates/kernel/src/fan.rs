@@ -1,6 +1,6 @@
 //! docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use binding::{CallRequest, CoreAnswer, CoreInput, Stand, Writer};
@@ -36,14 +36,14 @@ struct Shared {
 #[derive(Default)]
 struct Debts {
     next: u32,
-    owed: Vec<Owed>,
+    /// docs/spec/queries/watches.yaml, Urls
+    untold: BTreeMap<u32, VecDeque<Arc<Owed>>>,
 }
 
 /// docs/spec/queries/watches.yaml, Urls
 struct Owed {
     id: u32,
     files: Vec<String>,
-    waiting: BTreeSet<u32>,
 }
 
 enum Last {
@@ -423,14 +423,7 @@ impl Fan {
     pub(crate) fn owe(&mut self, subscriber: u32) -> Option<u32> {
         let Subscribed { client, watch } = *self.subscribers.get(&subscriber)?;
         let shown = self.shared.get_mut(&watch)?.debts.get_mut(&client)?;
-        let waits = shown.owed.iter().any(|owed| {
-            #[cfg(feature = "counters")]
-            {
-                self.visits += 1;
-            }
-            owed.waiting.contains(&subscriber)
-        });
-        if !waits {
+        if !shown.untold.contains_key(&subscriber) {
             return None;
         }
         shown.next = shown.next.wrapping_add(1);
@@ -449,27 +442,28 @@ impl Fan {
         else {
             return;
         };
-        let leased = &mut self.leased;
-        let mut released = Vec::new();
         let next = shown.next;
-        shown.owed.retain_mut(|owed| {
+        let Some(untold) = shown.untold.get_mut(&subscriber) else {
+            return;
+        };
+        let mut released = Vec::new();
+        while let Some(owed) = untold.pop_front_if(|owed| {
             #[cfg(feature = "counters")]
             {
                 self.visits += 1;
             }
-            if through
-                .is_none_or(|through| next.wrapping_sub(owed.id) >= next.wrapping_sub(through))
-            {
-                owed.waiting.remove(&subscriber);
+            through.is_none_or(|through| next.wrapping_sub(owed.id) >= next.wrapping_sub(through))
+        }) {
+            let Some(owed) = Arc::into_inner(owed) else {
+                continue;
+            };
+            for file in owed.files {
+                lease(&mut self.leased, client, &file, false, &mut released);
             }
-            if !owed.waiting.is_empty() {
-                return true;
-            }
-            for file in owed.files.drain(..) {
-                lease(leased, client, &file, false, &mut released);
-            }
-            false
-        });
+        }
+        if untold.is_empty() {
+            shown.untold.remove(&subscriber);
+        }
         if !released.is_empty() {
             self.moved.push((
                 client,
@@ -553,11 +547,14 @@ impl Fan {
             if edited && !gone.is_empty() {
                 let shown = shared.debts.entry(client).or_default();
                 shown.next = shown.next.wrapping_add(1);
-                shown.owed.push(Owed {
+                let owed = Arc::new(Owed {
                     id: shown.next,
                     files: gone.clone(),
-                    waiting: subscribers.iter().copied().collect(),
                 });
+                for &subscriber in subscribers {
+                    let untold = shown.untold.entry(subscriber).or_default();
+                    untold.push_back(Arc::clone(&owed));
+                }
                 leases.owed = Some(shown.next);
             } else {
                 for file in &gone {
