@@ -213,6 +213,15 @@ export class Draft extends ConvexReads implements Store {
     return keyed.map(({ doc }) => doc);
   }
 
+  #folded(field: string, found: readonly Doc<"chunkFolds">[], after: number): Doc<"chunkFolds">[] {
+    return this.#over(
+      "chunkFolds",
+      found,
+      (doc) => doc.field === field && doc.counter > after,
+      (doc) => [doc.field, doc.counter],
+    );
+  }
+
   #one<T extends Chunked>(
     table: T,
     found: Document<T> | null,
@@ -422,22 +431,12 @@ export class Draft extends ConvexReads implements Store {
   }
 
   override async folds(field: string, after: number): Promise<Doc<"chunkFolds">[]> {
-    return this.#over(
-      "chunkFolds",
-      await super.folds(field, after),
-      (doc) => doc.field === field && doc.counter > after,
-      (doc) => [doc.field, doc.counter],
-    );
+    return this.#folded(field, await super.folds(field, after), after);
   }
 
   override async *kept(field: string): AsyncIterable<Doc<"chunkFolds">> {
     const key = (doc: Doc<"chunkFolds">) => IndexKey.encode([doc.field, doc.counter, doc._id]);
-    const drafted = this.#over(
-      "chunkFolds",
-      [],
-      (doc) => doc.field === field,
-      (doc) => [doc.field, doc.counter],
-    );
+    const drafted = this.#folded(field, [], Number.NEGATIVE_INFINITY);
     let at = 0;
     for await (const doc of super.kept(field)) {
       const stored = key(doc);

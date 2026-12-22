@@ -1,5 +1,5 @@
 //! The twin's deployment: the smallest stand-in that answers a device's frames. It stands in for
-//! the chunked component's fold (`src/component/chunked/fold.ts`, `Folding.run`) run at once, in
+//! the chunked component's fold (`src/component/chunked/fold.ts`, `Folder.run`) run at once, in
 //! commit order, at every push and every write from outside, and for the chunk query a device's
 //! held field reads (`chunks.view`): the field's documents per container, folded under the
 //! deployment's bound by the engine's Rust port (`sequence::chunk::fold`), each push's records
@@ -82,7 +82,7 @@ pub(super) fn held(error: storage::StorageError) -> String {
 pub(super) type Record = (u32, i64, Vec<Edited>, Option<Rank>);
 
 /// One edit of a fold's record, by its record and edit position, as one container folds it.
-type Folding<'a> = ((usize, usize), u32, i64, &'a Edited, Option<Rank>);
+type Edit<'a> = ((usize, usize), u32, i64, &'a Edited, Option<Rank>);
 
 pub(super) struct Deployment {
     kind: Kind,
@@ -1047,7 +1047,7 @@ impl Deployment {
         let mut applied: BTreeMap<(usize, usize), Vec<Op>> = BTreeMap::new();
         let mut entries = Vec::new();
         for (at, address) in self.addresses.iter().enumerate() {
-            let mut ops: Vec<Folding<'_>> = Vec::new();
+            let mut ops: Vec<Edit<'_>> = Vec::new();
             for (r, (writer, counter, edits, rank)) in records.iter().enumerate() {
                 for (e, edited) in edits.iter().enumerate() {
                     if named(*writer, edited)? == *address {
