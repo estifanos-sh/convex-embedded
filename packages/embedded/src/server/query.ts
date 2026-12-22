@@ -31,6 +31,7 @@ import {
 
 import { Value } from "../client/value";
 import type { Readings } from "./readings";
+import { pinned } from "../runtime/context/scheduler";
 import { called as given, limited, staled } from "../runtime/context/values";
 import { answeredValidator, type Answered, type Ask } from "./answer";
 import type { QueryTransport } from "./queried";
@@ -378,11 +379,12 @@ export function queryCall<DataModel extends GenericDataModel>(
     stale: boolean,
   ) => {
     const taken = given(args);
+    const target = pinned(reference);
     return await call(
-      reference,
+      target,
       taken,
       { ...(stale ? { useStaleSnapshot: true } : {}), ...limited(limits) },
-      applicationName(reference) === undefined ? undefined : evaluation?.draw(),
+      applicationName(target) === undefined ? undefined : evaluation?.draw(),
     );
   };
   const called = (
@@ -410,7 +412,7 @@ export function mutationCall<DataModel extends GenericDataModel>(
     limits: Limits | undefined,
   ) => {
     const taken = given(args);
-    return await call(reference, taken, limited(limits));
+    return await call(pinned(reference), taken, limited(limits));
   };
   const called = (
     reference: Reference<"mutation">,

@@ -15,7 +15,7 @@ import { EMBEDDED, Embedded } from "../schema/embedded";
 import { pointerPart } from "../schema/id";
 import { root } from "../schema/disclosure";
 import { DocumentSize } from "../lib/size";
-import { decodeValue } from "../runtime/context/values";
+import { captured, decodeValue } from "../runtime/context/values";
 import { Pointer } from "../lib/pointer";
 import { Lineage } from "../component/sequenced/lineage";
 import { Field } from "../component/chunked/field";
@@ -43,7 +43,7 @@ import type { Audience, Stated } from "../../../../docs/spec/fields/sealed.yaml"
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Single } from "../../../../docs/spec/queries/pagination.yaml";
-import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Owned } from "../../../../docs/spec/mutations/replay.yaml";
 
 type Address<V> =
@@ -128,11 +128,11 @@ export class Recorder extends Capture implements HostedWriter {
 
   async insert<T extends string>(table: T, handed: GenericDocument): Promise<GenericId<T>> {
     if (this.hosted.has(table)) {
-      const value = owned(handed);
+      const value = captured(handed);
       return await this.turn.write(() => this.writes.insert(table, value));
     }
     ensureReplicatedTable(this.installation.tableNames, table);
-    const value = Capture.bare(owned(handed));
+    const value = Capture.bare(captured(handed));
     return await this.turn.write(() => this.#insert(table, value));
   }
 
@@ -220,7 +220,7 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   async patch(...address: Address<PatchValue<GenericDocument>>): Promise<void> {
-    const [table, id, value] = this.write(address);
+    const [table, id, value] = this.write(address, "kept");
     await this.turn.write(() => this.#patch(table, id, value), false);
   }
 
@@ -363,7 +363,7 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   async replace(...address: Address<GenericDocument>): Promise<void> {
-    const [table, id, value] = this.write(address);
+    const [table, id, value] = this.write(address, "dropped");
     await this.turn.write(() => this.#replace(table, id, value));
   }
 
@@ -633,18 +633,20 @@ export class Recorder extends Capture implements HostedWriter {
     return [table, known];
   }
 
+  /** {@link Owned} {@link Serial} */
   private write<V extends PatchValue<GenericDocument>>(
     address: Address<V>,
+    absent: "dropped" | "kept",
   ): [table: string, id: GenericId<string>, value: V] {
     if (address.length === 2) {
       if (typeof address[1] === "string")
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A table write needs the document value.");
-      return [...this.located(address[0]), owned(address[1])];
+      return [...this.located(address[0]), captured(address[1], absent)];
     }
     const [table, id, value] = address;
     if (value === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A table write needs the document value.");
-    return [table, id, owned(value)];
+    return [table, id, captured(value, absent)];
   }
 
   /** {@link Removed} */
@@ -691,15 +693,4 @@ export class Recorder extends Capture implements HostedWriter {
         this.ledger.seed(table, id, field, seeded);
     }
   }
-}
-
-/** {@link Owned} */
-function owned<V extends PatchValue<GenericDocument>>(value: V): V {
-  const copy: V = { ...value };
-  for (const key of Object.getOwnPropertySymbols(copy)) Reflect.deleteProperty(copy, key);
-  for (const field of Object.keys(copy)) {
-    const held: unknown = copy[field];
-    if (typeof held === "object" && held !== null) assignField(copy, field, Value.clone(held));
-  }
-  return copy;
 }

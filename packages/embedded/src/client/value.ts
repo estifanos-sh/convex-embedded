@@ -400,7 +400,7 @@ export class Value {
   }
 
   /** {@link Checked} */
-  private static shown(value: unknown): string {
+  static shown(value: unknown): string {
     const text =
       JSON.stringify(value, (_key, entry: unknown) =>
         entry === undefined
@@ -656,7 +656,7 @@ function entries(value: unknown): [string, unknown][] | undefined {
 }
 
 /** {@link Names} */
-function fieldRefusal(key: string): string | undefined {
+export function fieldRefusal(key: string): string | undefined {
   if (key.startsWith("$")) return `Field name ${key} starts with a '$', which is reserved.`;
   for (let i = 0; i < key.length; i += 1) {
     const charCode = key.charCodeAt(i);

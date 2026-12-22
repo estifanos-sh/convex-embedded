@@ -1,6 +1,7 @@
 import { required } from "./expression";
-import { called } from "./values";
+import { argsOf, called, captured } from "./values";
 import { Effect, Op, type Port } from "./port";
+import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Checked, Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
 
 /** {@link Surfaced} */
@@ -24,24 +25,19 @@ export class Scheduler {
   }
 
   async runAfter(delayMs: unknown, reference: unknown, args?: unknown): Promise<unknown> {
-    if (typeof delayMs !== "number") throw new Error("`delayMs` must be a number");
-    if (!Number.isFinite(delayMs)) throw new Error("`delayMs` must be a finite number");
-    if (delayMs < 0) throw new Error("`delayMs` must be non-negative");
-    const given = called(args);
+    const delay = delayed(delayMs);
+    const given = argsOf(args);
     return await this.schedule({
       ...address(reference),
-      ts: (Date.now() + delayMs) / 1000,
-      args: given,
+      ts: (Date.now() + delay) / 1000,
+      args: captured(given),
     });
   }
 
   async runAt(when: unknown, reference: unknown, args?: unknown): Promise<unknown> {
-    let ts: number;
-    if (when instanceof Date) ts = when.valueOf() / 1000;
-    else if (typeof when === "number") ts = when / 1000;
-    else throw new Error("The invoke time must a Date or a timestamp");
-    const given = called(args);
-    return await this.schedule({ ...address(reference), ts, args: given });
+    const ts = due(when) / 1000;
+    const where = address(reference);
+    return await this.schedule({ ...where, ts, args: captured(argsOf(args)) });
   }
 
   async cancel(id: unknown): Promise<void> {
@@ -58,6 +54,39 @@ export class Scheduler {
   }
 }
 
+/** {@link Surfaced} */
+export function delayed(delayMs: unknown): number {
+  if (typeof delayMs !== "number") throw new Error("`delayMs` must be a number");
+  if (!Number.isFinite(delayMs)) throw new Error("`delayMs` must be a finite number");
+  if (delayMs < 0) throw new Error("`delayMs` must be non-negative");
+  return delayMs;
+}
+
+/** {@link Surfaced} */
+export function due(when: unknown): number {
+  if (when instanceof Date) return when.valueOf();
+  if (typeof when === "number") return when;
+  throw new Error("The invoke time must a Date or a timestamp");
+}
+
+/** {@link Serial} */
+export function handed<Target, Rest extends readonly unknown[]>(
+  reference: Target,
+  rest: Rest,
+): [Target, ...Rest];
+export function handed(reference: unknown, rest: readonly unknown[]): unknown[] {
+  const target = pinned(reference);
+  return [target, ...rest.map((args) => called(args))];
+}
+
+/** {@link Serial} */
+export function pinned<Target>(reference: Target): Target;
+export function pinned(reference: unknown): unknown {
+  const where = address(reference);
+  if (typeof reference === "string") return reference;
+  return "name" in where ? { [FUNCTION_NAME]: where.name } : { [REFERENCE_PATH]: where.reference };
+}
+
 const FUNCTION_NAME = Symbol.for("functionName");
 const REFERENCE_PATH = Symbol.for("toReferencePath");
 
@@ -68,11 +97,9 @@ export function address(reference: unknown): Record<string, unknown> {
       ? { functionHandle: reference }
       : { name: reference };
   }
-  if ((typeof reference === "object" || typeof reference === "function") && reference !== null) {
-    const name: unknown = Reflect.get(reference, FUNCTION_NAME);
-    if (name !== undefined) return { name };
-    const path: unknown = Reflect.get(reference, REFERENCE_PATH);
-    if (path !== undefined && path !== null) return { reference: path };
-  }
+  const target = Object(reference);
+  if (Reflect.get(target, FUNCTION_NAME)) return { name: Reflect.get(target, FUNCTION_NAME) };
+  const path: unknown = Reflect.get(target, REFERENCE_PATH);
+  if (path) return { reference: path };
   throw new Error(`${String(reference)} is not a functionReference`);
 }

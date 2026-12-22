@@ -8,7 +8,8 @@ import { Effect, Op, type Port } from "./port";
 import { address, Scheduler } from "./scheduler";
 import { ActionStorage, Storage, StorageWriter } from "./storage";
 import { Turn } from "./turn";
-import { argsOf, called, decodeValue, limited, staled } from "./values";
+import { Value as Values } from "../../client/value";
+import { called, decodeValue, limited, staled } from "./values";
 import type { Random, Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Principal } from "../../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Nested, Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
@@ -65,12 +66,12 @@ export class Context {
     const effect =
       (kind: Kind): Call =>
       async (reference, args) =>
-        await nestedCall(port, { kind, ...address(reference), args: argsOf(args) });
+        await nestedCall(port, { kind, ...address(reference), args: called(args) });
     this.parts = {
       actionStorage: new ActionStorage(port),
       actionScheduler: new Scheduler(port, true),
       getUserIdentity: async () => await port.read(Op.identity, {}),
-      signJwt: async (options) => await port.read(Op.signJwt, options),
+      signJwt: async (options) => await port.read(Op.signJwt, Values.clone(options)),
       actionQuery: effect("query"),
       actionMutation: effect("mutation"),
       actionAction: effect("action"),

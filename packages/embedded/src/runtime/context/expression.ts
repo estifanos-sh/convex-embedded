@@ -1,4 +1,4 @@
-import { refusal } from "./values";
+import { captured } from "./values";
 import type { Built, Checked } from "../../../../../docs/spec/runtime/shim.yaml";
 import type { Filter } from "../../../../../docs/spec/search/vector.yaml";
 
@@ -183,10 +183,7 @@ export class SearchBuilder {
 
 /** {@link Built} {@link Checked} */
 function literal(operand: unknown): unknown {
-  if (operand === undefined) return operand;
-  const error = refusal(operand);
-  if (error !== undefined) throw error;
-  return operand;
+  return operand === undefined ? operand : captured(operand);
 }
 
 /** {@link Built} */

@@ -1,9 +1,10 @@
 import { record } from "../../lib/record";
 import { required } from "./expression";
-import { checked } from "./values";
+import { captured } from "./values";
 import { Op, type Port } from "./port";
 import type { Turn } from "./turn";
 import { QueryInitializer } from "./query";
+import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
 
 /** {@link Surfaced} */
@@ -180,30 +181,34 @@ export class TableWriter extends Table {
   }
 }
 
+/** {@link Serial} */
 async function insert(port: Port, table: string, value: unknown): Promise<unknown> {
   if (table.startsWith("_")) {
     throw new Error("System tables (prefixed with `_`) are read-only.");
   }
   required(table, 1, "insert", "table");
   required(value, 2, "insert", "value");
-  return await checked(value, () => port.write(Op.insert, { table, value }));
+  return await port.write(Op.insert, { table, value: captured(value) });
 }
 
-/** {@link Surfaced} */
+/** {@link Surfaced} {@link Serial} */
 async function patch(port: Port, table: unknown, id: unknown, value: unknown): Promise<void> {
   required(id, 1, "patch", "id");
   required(value, 2, "patch", "value");
   const unset: string[] = [];
-  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
-    for (const [name, field] of Object.entries(value)) if (field === undefined) unset.push(name);
+  const row = captured(id);
+  const taken = captured(value, "kept");
+  if (typeof taken === "object" && taken !== null && !Array.isArray(taken)) {
+    for (const [name, field] of Object.entries(taken)) if (field === undefined) unset.push(name);
   }
-  await checked(value, () => port.write(Op.patch, { id, table, value, unset }));
+  await port.write(Op.patch, { id: row, table, value: taken, unset });
 }
 
+/** {@link Serial} */
 async function replace(port: Port, table: unknown, id: unknown, value: unknown): Promise<void> {
   required(id, 1, "replace", "id");
   required(value, 2, "replace", "value");
-  await checked(value, () => port.write(Op.replace, { id, table, value }));
+  await port.write(Op.replace, { id: captured(id), table, value: captured(value) });
 }
 
 async function remove(port: Port, table: unknown, id: unknown): Promise<void> {

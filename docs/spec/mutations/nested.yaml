@@ -61,15 +61,15 @@ Serial:
   rule: >-
     A run's nested calls run one at a time in Convex's FIFO syscall order, on both sides: calls
     started together each begin once the one before returned; nested queries and mutations take
-    their turns alike; every call takes its arguments and options once, as it is made, before its
-    seed is drawn and its turn waited for (Random), so a value changed after the call is not sent
-    and one that is no Convex value is refused with nothing drawn; and a database, storage,
-    scheduler or `ctx.meta` call made after a nested call runs once that call settled, so it lands
-    in the run's own frame and a nested query made before its caller's insert reads none of it.
-    Every operation of a run sees the ones invoked before it, from its first: an insert, patch,
-    replace or delete takes its turn and copies its value as it is called, before it awaits
-    anything, so a read made before that write is awaited answers it and a value changed after the
-    call is not written, as Convex's FIFO syscalls do. A synchronous call (`normalizeId`, a query's
+    their turns alike; and a database, storage, scheduler or `ctx.meta` call made after a nested
+    call runs once that call settled, so it lands in the run's own frame and a nested query made
+    before its caller's insert reads none of it. Every call Convex serializes, nested or not, takes its
+    values and options once, as it is made, before it draws a seed (Random) or waits its turn: an
+    object's own enumerable string keys are read once, in their order, then each field's own by
+    name, a patch's removed fields among them, as `convexToJson` reads them. So a value changed
+    after the call is not sent, and one that is no Convex value is refused as the call is made, at
+    the first fault that order meets, with nothing after it read and nothing drawn. A write takes its turn as it is called, so a read made before it is awaited answers it.
+    A synchronous call (`normalizeId`, a query's
     open, `getSnapshotTs`) names the run's frame. The run settles only once every call it started
     has, as Convex runs every pending syscall before a function returns, so it waits on no call that
     cannot end; a call started after that, which only an event no settle waits for could start, is
@@ -78,6 +78,11 @@ Serial:
     unhandled rejection, and the record is refused `EMBEDDED_REJECTED` with nothing written.
   from: [Seated, principles.Convex, principles.NoLoss, principles.Events, principles.Typed]
   source:
+    - name: convex `convexToJsonInternal`
+      what: >-
+        an object's entries are read once by `Object.entries`, sorted by key, then each value
+        serialized in that order (`src/values/value.ts`)
+      url: https://github.com/get-convex/convex-js/blob/main/src/values/value.ts
     - name: Convex isolate
       what: >-
         `runMutation` captures its arguments when called and queues one `1.0/runUdf` syscall; the

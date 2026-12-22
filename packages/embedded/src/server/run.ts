@@ -15,6 +15,8 @@ import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
+import { delayed, due, handed } from "../runtime/context/scheduler";
+import { argsOf } from "../runtime/context/values";
 import type { Usage } from "../lib/limit";
 import { Allocations } from "./allocation";
 import { Meter, type Opened, type Read } from "../component/meter";
@@ -421,19 +423,18 @@ export class Run {
           return this.#embedded(reference, () => ctx.runMutation(reference, args, options));
         return this.#nested(reference, args, options?.transactionLimits);
       }),
+      /** {@link Serial} */
       scheduler: {
         runAfter: async (delay, reference, ...args) => {
-          const taken = Value.clone(args);
-          return await this.schedules.noted(
-            turn.after(() => ctx.scheduler.runAfter(delay, reference, ...taken)),
-          );
+          const wait = delayed(delay);
+          argsOf(args[0]);
+          const job = handed(reference, args);
+          return await this.schedules.noted(turn.after(() => ctx.scheduler.runAfter(wait, ...job)));
         },
         runAt: async (at, reference, ...args) => {
-          const when = at instanceof Date ? at.getTime() : at;
-          const taken = Value.clone(args);
-          return await this.schedules.noted(
-            turn.after(() => ctx.scheduler.runAt(when, reference, ...taken)),
-          );
+          const when = due(at);
+          const job = handed(reference, args);
+          return await this.schedules.noted(turn.after(() => ctx.scheduler.runAt(when, ...job)));
         },
         cancel: (id) => {
           this.#removed += 1;

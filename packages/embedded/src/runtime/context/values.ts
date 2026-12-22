@@ -1,6 +1,8 @@
 import type { PaginationOptions } from "convex/server";
-import { convexToJson, type Value } from "convex/values";
-import { Value as Values } from "../../client/value";
+import { CommitTsPlaceholder, convexToJson, type Value } from "convex/values";
+import { fieldRefusal, Value as Values } from "../../client/value";
+import { compare } from "../../lib/compare";
+import { LIMITS } from "../../lib/limits";
 import { record } from "../../lib/record";
 import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Stale } from "../../../../../docs/spec/runtime/meta.yaml";
@@ -23,15 +25,6 @@ export function refusal(value: unknown): Error | undefined {
   }
 }
 
-/** {@link Checked} */
-export function checked<T>(value: unknown, write: () => T): T {
-  try {
-    return write();
-  } catch (error) {
-    throw refusal(value) ?? error;
-  }
-}
-
 /** {@link Surfaced} */
 export function argsOf(args: unknown): Record<string, unknown> {
   if (args === undefined) return {};
@@ -47,11 +40,90 @@ export function argsOf(args: unknown): Record<string, unknown> {
   return fields;
 }
 
+/** {@link Serial} {@link Checked} */
+class Capture {
+  readonly #trail: string[] = [];
+
+  constructor(private readonly original: unknown) {}
+
+  take(value: unknown, absent: "dropped" | "kept"): unknown {
+    if (value === null) return value;
+    switch (typeof value) {
+      case "boolean":
+      case "number":
+      case "string":
+        return value;
+      case "bigint":
+        if (BigInt.asIntN(64, value) !== value)
+          throw new Error(`BigInt ${value} does not fit into a 64-bit signed integer.`);
+        return value;
+      case "undefined":
+        throw new Error(
+          `undefined is not a valid Convex value${this.#present()}. To learn about Convex's supported types, see https://docs.convex.dev/using/types.`,
+        );
+    }
+    if (value instanceof ArrayBuffer) return value.slice(0);
+    if (value instanceof CommitTsPlaceholder) return value;
+    if (Array.isArray(value))
+      return value.map((entry: unknown, at) => this.#under(`[${at}]`, entry));
+    const fields = Values.plain(value);
+    if (fields === undefined) this.#unsupported(value);
+    const entries = Object.entries(fields);
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of entries)
+      if (entry !== undefined || absent === "kept") Values.put(out, key, entry);
+    entries.sort(([left], [right]) => compare(left, right));
+    for (const [key, entry] of entries) {
+      if (entry === undefined && absent === "dropped") continue;
+      Capture.#named(key);
+      if (entry !== undefined) Values.put(out, key, this.#under(`.${key}`, entry));
+    }
+    return out;
+  }
+
+  #under(step: string, value: unknown): unknown {
+    this.#trail.push(step);
+    const taken = this.take(value, "dropped");
+    this.#trail.pop();
+    return taken;
+  }
+
+  static #named(this: void, key: string): void {
+    if (key.length > LIMITS.fieldNameLength)
+      throw new Error(
+        `Field name ${key} exceeds maximum field name length ${LIMITS.fieldNameLength}.`,
+      );
+    const refused = fieldRefusal(key);
+    if (refused !== undefined) throw new Error(refused);
+  }
+
+  #present(): string {
+    return this.#trail.length === 0
+      ? ""
+      : ` (present at path ${this.#trail.join("")} in original object ${Values.shown(this.original)})`;
+  }
+
+  #unsupported(value: unknown): never {
+    const listed = value instanceof Set || value instanceof Map;
+    const type: unknown = Reflect.get(Object(value), "constructor")?.name;
+    const name = value instanceof Set ? "Set" : listed ? "Map" : type ? `${String(type)} ` : "";
+    const shown = Values.shown(listed ? [...value] : value);
+    const present = this.#present();
+    throw new Error(
+      `${name}${shown} is not a supported Convex type${present}.${present === "" ? "" : " To learn about Convex's supported types, see https://docs.convex.dev/using/types."}`,
+    );
+  }
+}
+
+/** {@link Serial} */
+export function captured<T>(value: T, absent?: "dropped" | "kept"): T;
+export function captured(value: unknown, absent: "dropped" | "kept" = "dropped"): unknown {
+  return new Capture(value).take(value, absent);
+}
+
 /** {@link Serial} */
 export function called(args: unknown): Record<string, unknown> {
-  const taken = Values.clone(argsOf(args));
-  VALUES.check(taken);
-  return taken;
+  return captured(argsOf(args));
 }
 
 /** {@link Stale} */
