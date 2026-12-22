@@ -7,8 +7,15 @@ import * as $app from "../../deferred.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "deferred").register(["cancel", "defer", "plain"]);
+const $transports = new Transports($app, "deferred").register([
+  "cancel",
+  "defer",
+  "logged",
+  "plain",
+  "read",
+  "state",
+]);
 
-export const { cancel, defer, plain } = $transports;
+export const { cancel, defer, logged, plain, read, state } = $transports;
 
 export const embeddedRun = new Transports($app, "deferred").runs();

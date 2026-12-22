@@ -7,8 +7,15 @@ import * as $app from "../../entries.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "entries").register(["forge", "post", "voided"]);
+const $transports = new Transports($app, "entries").register([
+  "amounted",
+  "forge",
+  "list",
+  "named",
+  "post",
+  "voided",
+]);
 
-export const { forge, post, voided } = $transports;
+export const { amounted, forge, list, named, post, voided } = $transports;
 
 export const embeddedRun = new Transports($app, "entries").runs();

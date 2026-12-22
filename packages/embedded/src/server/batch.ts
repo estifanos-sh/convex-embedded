@@ -104,15 +104,14 @@ export type PushedField = Infer<ReturnType<typeof pushedFieldValidator>>;
  * the pair its call keyed against ({@link Unlanded}). */
 /** A held field by its row and its reference, as a device names one it holds a record of that no
  * fold folded ({@link Batch}). */
-export const unfoldedValidator = () =>
-  v.object({ table: v.string(), rowId: v.string(), name: v.string(), field: v.string() });
+export const unfoldedValidator = () => v.object({ ...cellFields(), field: v.string() });
+
+/** A held field's place: its row and its name there. */
+export const cellFields = () => ({ table: v.string(), rowId: v.string(), name: v.string() });
 
 export const heldFieldValidator = () =>
   v.object({
-    table: v.string(),
-    rowId: v.string(),
-    name: v.string(),
-    field: v.string(),
+    ...unfoldedValidator().fields,
     counter: v.number(),
     rows: v.array(v.object({ address: v.array(v.string()), row: v.bytes() })),
     argument: v.optional(v.string()),
@@ -123,22 +122,11 @@ export const heldFieldValidator = () =>
   });
 export type HeldField = Infer<ReturnType<typeof heldFieldValidator>>;
 
-/** A seat a run left in its row for the call's hold (`wroteValidator`). */
-export const seatValidator = () =>
-  v.object({
-    digest: v.string(),
-    rest: v.number(),
-    entries: v.optional(v.any()),
-    bytes: v.number(),
-  });
-
 /** What a record's handler left of a field held as chunks, absent when that is its `expected`:
  * `kept` where it left the value it read. */
 export const wroteValidator = () =>
   v.object({
-    table: v.string(),
-    rowId: v.string(),
-    name: v.string(),
+    ...cellFields(),
     written: v.optional(v.any()),
     /** The handler wrote the items its record added new, `expected`'s unminted form. */
     unminted: v.optional(v.literal(true)),
@@ -147,18 +135,12 @@ export const wroteValidator = () =>
      * (docs/spec/mutations/revisions.yaml, Patch). */
     restored: v.optional(v.literal(true)),
     kept: v.optional(v.literal(true)),
-    /** The handler wrote nothing of the field, so its row holds what it held before, or where
-     * `seated`, what the record read of it ({@link SeatedLaw}). */
+    /** The handler wrote nothing of the field, so its row holds what it held before. */
     unwritten: v.optional(v.literal(true)),
-    seated: v.optional(v.literal(true)),
     /** The handler wrote `expected` spelled hosted, by the ids the call found and those its run
      * took or found: the digest of what it wrote, which the call's spelling of `expected` holds
      * to, so the value crosses no call (docs/spec/fields/lineage.yaml, Respelled). */
     respelled: v.optional(v.string()),
-    /** The run left its seat of the field, the call's hold storing over it: the digest of the value
-     * it left, and its row as the hold patches it, the bytes beside the field's and its version
-     * entries, and its whole size, which the hold's patch reads ({@link SeatedLaw}). */
-    seat: v.optional(seatValidator()),
   });
 export type Wrote = Infer<ReturnType<typeof wroteValidator>>;
 

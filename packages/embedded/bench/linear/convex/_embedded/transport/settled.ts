@@ -11,13 +11,34 @@ const $transports = new Transports($app, "settled").register([
   "adopt",
   "approve",
   "create",
+  "feed",
+  "kin",
   "mark",
   "note",
+  "notes",
+  "one",
+  "parents",
   "publish",
   "seed",
+  "shown",
   "unpublish",
 ]);
 
-export const { adopt, approve, create, mark, note, publish, seed, unpublish } = $transports;
+export const {
+  adopt,
+  approve,
+  create,
+  feed,
+  kin,
+  mark,
+  note,
+  notes,
+  one,
+  parents,
+  publish,
+  seed,
+  shown,
+  unpublish,
+} = $transports;
 
 export const embeddedRun = new Transports($app, "settled").runs();

@@ -7,8 +7,13 @@ import * as $app from "../../folders.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "folders").register(["nest", "nestLoose", "normalized"]);
+const $transports = new Transports($app, "folders").register([
+  "list",
+  "nest",
+  "nestLoose",
+  "normalized",
+]);
 
-export const { nest, nestLoose, normalized } = $transports;
+export const { list, nest, nestLoose, normalized } = $transports;
 
 export const embeddedRun = new Transports($app, "folders").runs();

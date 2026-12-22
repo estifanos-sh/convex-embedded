@@ -7,8 +7,15 @@ import * as $app from "../../guarded.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "guarded").register(["create", "give", "set", "short"]);
+const $transports = new Transports($app, "guarded").register([
+  "create",
+  "give",
+  "hidden",
+  "read",
+  "set",
+  "short",
+]);
 
-export const { create, give, set, short } = $transports;
+export const { create, give, hidden, read, set, short } = $transports;
 
 export const embeddedRun = new Transports($app, "guarded").runs();

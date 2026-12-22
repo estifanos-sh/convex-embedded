@@ -68,6 +68,7 @@ import type * as model from "../model.js";
 import type * as named from "../named.js";
 import type * as outcome from "../outcome.js";
 import type * as pass from "../pass.js";
+import type * as peeked from "../peeked.js";
 import type * as protocol from "../protocol.js";
 import type * as pushed from "../pushed.js";
 import type * as reaper from "../reaper.js";
@@ -207,6 +208,7 @@ const fullApi: ApiFromModules<{
   named: typeof named;
   outcome: typeof outcome;
   pass: typeof pass;
+  peeked: typeof peeked;
   protocol: typeof protocol;
   pushed: typeof pushed;
   reaper: typeof reaper;

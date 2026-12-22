@@ -16,6 +16,7 @@ import { digest, versionValidator } from "./version";
 import {
   type HeldCall,
   type HeldField,
+  cellFields,
   heldFieldValidator,
   landedValidator,
   type HeldValue,
@@ -44,7 +45,7 @@ type Held = Pick<Pushed, "counter" | "held">;
 export const leftValidator = () =>
   v.union(
     v.object({ kind: v.literal("removed") }),
-    v.object({ kind: v.literal("unwritten"), lifted: v.optional(v.literal(true)) }),
+    v.object({ kind: v.literal("unwritten") }),
     v.object({
       kind: v.literal("wrote"),
       digest: v.string(),
@@ -90,9 +91,7 @@ export type HeldLeft = Infer<ReturnType<typeof heldLeftValidator>>;
 /** {@link Settled}, {@link Versioned} */
 export const enteredValidator = () =>
   v.object({
-    table: v.string(),
-    rowId: v.string(),
-    name: v.string(),
+    ...cellFields(),
     value: v.optional(v.any()),
     version: versionValidator(),
     present: v.boolean(),
@@ -261,7 +260,6 @@ export class Heads {
         return {
           ...place,
           unwritten: true,
-          ...(left.lifted === true ? { seated: true as const } : {}),
           ...(head.moved === true ? { kept: true as const } : {}),
         };
       case "wrote":

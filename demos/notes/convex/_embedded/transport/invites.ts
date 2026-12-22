@@ -7,8 +7,14 @@ import * as $app from "../../invites.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "invites").register(["create", "remove"]);
+const $transports = new Transports($app, "invites").register([
+  "create",
+  "get",
+  "list",
+  "members",
+  "remove",
+]);
 
-export const { create, remove } = $transports;
+export const { create, get, list, members, remove } = $transports;
 
 export const embeddedRun = new Transports($app, "invites").runs();

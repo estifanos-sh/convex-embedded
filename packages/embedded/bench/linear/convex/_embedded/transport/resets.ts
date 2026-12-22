@@ -11,17 +11,40 @@ const $transports = new Transports($app, "resets").register([
   "append",
   "blocks",
   "edit",
+  "items",
   "link",
   "mark",
   "move",
   "nest",
   "put",
+  "rejected",
   "remove",
+  "rows",
   "seed",
+  "sizes",
+  "texts",
   "touch",
+  "whole",
 ]);
 
-export const { append, blocks, edit, link, mark, move, nest, put, remove, seed, touch } =
-  $transports;
+export const {
+  append,
+  blocks,
+  edit,
+  items,
+  link,
+  mark,
+  move,
+  nest,
+  put,
+  rejected,
+  remove,
+  rows,
+  seed,
+  sizes,
+  texts,
+  touch,
+  whole,
+} = $transports;
 
 export const embeddedRun = new Transports($app, "resets").runs();

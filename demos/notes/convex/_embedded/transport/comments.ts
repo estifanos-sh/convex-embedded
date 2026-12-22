@@ -10,10 +10,11 @@ export const experimental_reuseContext = true;
 const $transports = new Transports($app, "comments").register([
   "create",
   "edit",
+  "list",
   "react",
   "remove",
 ]);
 
-export const { create, edit, react, remove } = $transports;
+export const { create, edit, list, react, remove } = $transports;
 
 export const embeddedRun = new Transports($app, "comments").runs();

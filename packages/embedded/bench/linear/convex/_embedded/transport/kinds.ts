@@ -11,15 +11,38 @@ const $transports = new Transports($app, "kinds").register([
   "branch",
   "edit",
   "fill",
+  "get",
   "grow",
+  "labeled",
+  "listed",
+  "notes",
   "own",
+  "paged",
   "seed",
+  "slots",
   "spoil",
   "staff",
   "stand",
   "write",
 ]);
 
-export const { branch, edit, fill, grow, own, seed, spoil, staff, stand, write } = $transports;
+export const {
+  branch,
+  edit,
+  fill,
+  get,
+  grow,
+  labeled,
+  listed,
+  notes,
+  own,
+  paged,
+  seed,
+  slots,
+  spoil,
+  staff,
+  stand,
+  write,
+} = $transports;
 
 export const embeddedRun = new Transports($app, "kinds").runs();

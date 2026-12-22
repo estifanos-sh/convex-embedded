@@ -8,8 +8,11 @@ import * as $app from "../../joined.js";
 export const experimental_reuseContext = true;
 
 const $transports = new Transports($app, "joined").register([
+  "counted",
   "denied",
   "got",
+  "held",
+  "listed",
   "rejoined",
   "reversed",
   "revised",
@@ -18,6 +21,18 @@ const $transports = new Transports($app, "joined").register([
   "unread",
 ]);
 
-export const { denied, got, rejoined, reversed, revised, saved, swapped, unread } = $transports;
+export const {
+  counted,
+  denied,
+  got,
+  held,
+  listed,
+  rejoined,
+  reversed,
+  revised,
+  saved,
+  swapped,
+  unread,
+} = $transports;
 
 export const embeddedRun = new Transports($app, "joined").runs();

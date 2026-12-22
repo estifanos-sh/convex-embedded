@@ -7,8 +7,14 @@ import * as $app from "../../pulled.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "pulled").register(["seed", "set"]);
+const $transports = new Transports($app, "pulled").register([
+  "gated",
+  "pieces",
+  "rows",
+  "seed",
+  "set",
+]);
 
-export const { seed, set } = $transports;
+export const { gated, pieces, rows, seed, set } = $transports;
 
 export const embeddedRun = new Transports($app, "pulled").runs();

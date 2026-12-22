@@ -692,15 +692,12 @@ export class Push {
         left?.respelled === undefined ? undefined : spelling.written(prepared.expected);
       if (rewritten !== undefined && digest(rewritten) !== left?.respelled)
         throw hostedError("EMBEDDED_INVARIANT", "a respelled write the call spells otherwise");
-      if (left?.seated === true) holding.physical = undefined;
       if (left?.written !== undefined) holding.row = digest(left.written);
       else if (left?.respelled !== undefined) holding.row = left.respelled;
       else if (left !== undefined && left.unwritten !== true)
         holding.row =
           (left.unminted === true ? prepared.prepared.unminted : undefined) ??
           prepared.prepared.digest;
-      else if (left?.seated === true && prepared.prepared.read !== undefined)
-        holding.row = digest(prepared.prepared.read);
       const restored =
         left?.restored === true &&
         left.written !== undefined &&

@@ -10,6 +10,8 @@ export const experimental_reuseContext = true;
 const $transports = new Transports($app, "attachments").register([
   "attach",
   "jot",
+  "link",
+  "list",
   "read",
   "renumber",
   "sign",
@@ -17,11 +19,14 @@ const $transports = new Transports($app, "attachments").register([
   "storeNested",
   "storeThenThrow",
   "storeWalked",
+  "urls",
 ]);
 
 export const {
   attach,
   jot,
+  link,
+  list,
   read,
   renumber,
   sign,
@@ -29,6 +34,7 @@ export const {
   storeNested,
   storeThenThrow,
   storeWalked,
+  urls,
 } = $transports;
 
 export const embeddedRun = new Transports($app, "attachments").runs();

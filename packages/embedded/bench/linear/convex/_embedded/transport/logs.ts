@@ -7,8 +7,8 @@ import * as $app from "../../logs.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "logs").register(["write"]);
+const $transports = new Transports($app, "logs").register(["watched", "write"]);
 
-export const { write } = $transports;
+export const { watched, write } = $transports;
 
 export const embeddedRun = new Transports($app, "logs").runs();
