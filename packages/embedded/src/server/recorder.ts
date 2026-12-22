@@ -315,9 +315,15 @@ export class Recorder extends Capture implements HostedWriter {
       value = {};
       roots = new Set();
       for (const field of written) {
+        if (
+          was === embedded &&
+          (await this.lineages.own(table, field, next[field], current[field], was.refs))
+        )
+          continue;
         roots.add(pointerPart(field));
         if (Object.hasOwn(next, field)) value[field] = next[field];
       }
+      if (roots.size === 0 && was === embedded) return undefined;
     }
     const found = await this.lineages.refs(table, value, (path, id) =>
       new Pointer(path).read(current) === id ? (was.refs[path] ?? id) : undefined,

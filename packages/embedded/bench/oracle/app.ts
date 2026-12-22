@@ -361,6 +361,7 @@ const NAMES = [
   "bumped",
   "repointed",
   "orphaned",
+  "restated",
   "dropped",
   "adopted",
   "isolated",
@@ -2123,6 +2124,16 @@ const notes = {
     handler: async (ctx, { room }) => {
       for await (const tally of ctx.db.query("tallies"))
         if (tally.room === room) await ctx.db.patch("tallies", tally._id, { n: tally.n + 1 });
+      return null;
+    },
+  }),
+  /** docs/spec/fields/lineage.yaml, Inline: each tally of `rooms` patched with the room it names. */
+  restated: replicated.mutation({
+    args: { rooms: v.array(v.id("rooms")) },
+    handler: async (ctx, { rooms }) => {
+      const named = new Set<string>(rooms);
+      for await (const tally of ctx.db.query("tallies"))
+        if (named.has(tally.room)) await ctx.db.patch("tallies", tally._id, { room: tally.room });
       return null;
     },
   }),

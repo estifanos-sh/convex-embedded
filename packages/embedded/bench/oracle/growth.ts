@@ -1271,9 +1271,12 @@ export class Growth {
    * plain field, which names no id and leaves its room, runs at most one refs or room check a row,
    * and one a plain write moved is placed in the room it moved to; tallies pointed at one room
    * look its lineage up once and, after the run deletes it, name it as written with no lookup
-   * beside the delete's own; a deleted parent is named before by its lineage, after by its id. */
+   * beside the delete's own, and walk no refs, the room's lineage being its own id; a deleted
+   * parent is named before by its lineage, after by its id. */
   static async checked(this: void, print: (line: string) => void): Promise<{ failed: number }> {
-    const { counted, moved, resolved, orphaned } = await new Replay(SEED).checked([100, 1000]);
+    const { counted, moved, resolved, restated, orphaned } = await new Replay(SEED).checked([
+      100, 1000,
+    ]);
     let failed = (moved ? 0 : 1) + orphaned.length;
     for (const line of orphaned)
       print(`growth: RED deployment checked: ${line}; replay: sweep checked`);
@@ -1281,14 +1284,19 @@ export class Growth {
       print(
         "growth: deployment checked a deleted parent: named before by its lineage, after by its id",
       );
-    for (const { rows, touched, calls } of resolved) {
+    for (const { rows, touched, calls, walks } of resolved) {
       const want = touched ? 2 : 1;
-      const red = calls !== want;
+      const red = calls !== want || walks > 0;
       if (red) failed += 1;
       print(
-        `growth: ${red ? "RED " : ""}deployment checked ${rows} tallies pointed at one room${touched ? " the run deletes after the first" : ""}: ${calls} lineage lookups, want ${want}${red ? "; replay: sweep checked" : ""}`,
+        `growth: ${red ? "RED " : ""}deployment checked ${rows} tallies pointed at one room${touched ? " the run deletes after the first" : ""}: ${calls} lineage lookups, want ${want}; ${(walks / rows).toFixed(2)} refs walks a tally, want 0${red ? "; replay: sweep checked" : ""}`,
       );
     }
+    const unread = restated.calls === 0 && restated.walks === 0;
+    if (!unread) failed += 1;
+    print(
+      `growth: ${unread ? "" : "RED "}deployment checked ${restated.rows} tallies each patched with its own room: ${restated.calls} lineage lookups and ${restated.walks} refs walks, want 0${unread ? "" : "; replay: sweep checked"}`,
+    );
     print(
       `growth: ${moved ? "" : "RED "}deployment checked a tally a plain write moved: ${moved ? "placed in its new room" : "kept its old room"}${moved ? "" : "; replay: sweep checked"}`,
     );

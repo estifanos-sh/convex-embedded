@@ -11,7 +11,7 @@ import { LIMITS } from "../lib/limits";
 import { Minted } from "../lib/minted";
 import { record } from "../lib/record";
 import { TableNumber } from "../lib/table";
-import type { IdReference } from "../schema/id";
+import { pointerPart, type IdReference } from "../schema/id";
 import type { Cut } from "../component/sequenced/cut";
 import { Lineage as Minting, type Named, type Positions } from "../component/sequenced/lineage";
 import type { Installation } from "./installation";
@@ -159,6 +159,23 @@ export class Lineages {
       if (lineage !== id) refs[path] = lineage;
     }
     return refs;
+  }
+
+  /** {@link Inline} */
+  async own(
+    table: string,
+    field: string,
+    value: unknown,
+    current: unknown,
+    refs: Readonly<Record<string, string>>,
+  ): Promise<boolean> {
+    const owner = this.installation.walks.get(table)?.table(field);
+    if (owner === undefined || typeof value !== "string") return false;
+    if (value === current) return true;
+    if (Object.hasOwn(refs, `/${pointerPart(field)}`)) return false;
+    if (!this.installation.tableNames.includes(owner)) return true;
+    if (this.#deleted.get(owner)?.has(value) === true) return true;
+    return (this.#known(owner, value) ?? (await this.lineage(owner, value))) === value;
   }
 
   /** {@link Inline} */

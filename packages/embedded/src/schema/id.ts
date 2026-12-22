@@ -95,6 +95,21 @@ export class Walk {
     return this.#fields.has(field) || this.#values !== undefined;
   }
 
+  /** docs/spec/fields/lineage.yaml, Inline */
+  table(field: string): string | undefined {
+    const child = this.#fields.get(field);
+    if (
+      child === undefined ||
+      this.#values !== undefined ||
+      child.#fields.size > 0 ||
+      child.#items !== undefined ||
+      child.#values !== undefined ||
+      child.#tables.length !== 1
+    )
+      return undefined;
+    return child.#tables[0];
+  }
+
   get #found(): boolean {
     return (
       this.#tables.length > 0 ||

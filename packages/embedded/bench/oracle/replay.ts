@@ -860,7 +860,8 @@ export class Replay {
   async checked(sizes: readonly number[]): Promise<{
     counted: { rows: number; checks: number }[];
     moved: boolean;
-    resolved: { rows: number; touched: boolean; calls: number }[];
+    resolved: { rows: number; touched: boolean; calls: number; walks: number }[];
+    restated: { rows: number; calls: number; walks: number };
     orphaned: string[];
   }> {
     return await this.#quiet(async () => {
@@ -898,7 +899,7 @@ export class Replay {
         await this.#registry.drain(JOBS);
         counted.push({ rows, checks });
       }
-      const resolved: { rows: number; touched: boolean; calls: number }[] = [];
+      const resolved: { rows: number; touched: boolean; calls: number; walks: number }[] = [];
       const lineage: unknown = Reflect.get(Lineages.prototype, "lineage");
       if (typeof lineage !== "function") throw new TypeError("Lineages.lineage is gone");
       for (const [rows, touched] of [
@@ -909,18 +910,44 @@ export class Replay {
         const target = await this.#registry.mutation("notes:seated", { count: 0 });
         await this.#registry.drain(JOBS);
         let calls = 0;
+        let walks = 0;
         Reflect.set(Lineages.prototype, "lineage", function (this: Lineages, ...args: unknown[]) {
           calls += 1;
           return Reflect.apply(lineage, this, args);
+        });
+        Reflect.set(Lineages.prototype, "refs", function (this: Lineages, ...args: unknown[]) {
+          walks += 1;
+          return Reflect.apply(refs, this, args);
         });
         try {
           await this.#registry.mutation("notes:repointed", { from: away, into: target, touched });
         } finally {
           Reflect.set(Lineages.prototype, "lineage", lineage);
+          Reflect.set(Lineages.prototype, "refs", refs);
         }
         await this.#registry.drain(JOBS);
-        resolved.push({ rows, touched, calls });
+        resolved.push({ rows, touched, calls, walks });
       }
+      const rooms: unknown[] = [];
+      for (let at = 0; at < (sizes[0] ?? 1); at += 1)
+        rooms.push(await this.#registry.mutation("notes:seated", { count: 1 }));
+      await this.#registry.drain(JOBS);
+      const restated = { rows: rooms.length, calls: 0, walks: 0 };
+      Reflect.set(Lineages.prototype, "lineage", function (this: Lineages, ...args: unknown[]) {
+        restated.calls += 1;
+        return Reflect.apply(lineage, this, args);
+      });
+      Reflect.set(Lineages.prototype, "refs", function (this: Lineages, ...args: unknown[]) {
+        restated.walks += 1;
+        return Reflect.apply(refs, this, args);
+      });
+      try {
+        await this.#registry.mutation("notes:restated", { rooms });
+      } finally {
+        Reflect.set(Lineages.prototype, "lineage", lineage);
+        Reflect.set(Lineages.prototype, "refs", refs);
+      }
+      await this.#registry.drain(JOBS);
       const from = await this.#registry.mutation("notes:seated", { count: 1 });
       const into = await this.#registry.mutation("notes:seated", { count: 0 });
       await this.#registry.drain(JOBS);
@@ -1003,7 +1030,7 @@ export class Replay {
             `the row named after ${how} holds up ${String(after?.up)} refs ${String(after?.refs["/up"])}, not ${parent} as written`,
           );
       }
-      return { counted, moved, resolved, orphaned };
+      return { counted, moved, resolved, restated, orphaned };
     });
   }
 
