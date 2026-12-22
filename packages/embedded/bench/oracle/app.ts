@@ -2760,8 +2760,22 @@ const notes = {
     },
   }),
   parent: replicated.mutation({
-    args: { key: v.string() },
-    handler: async (ctx, { key }) => await ctx.db.insert("parents", { key, n: 0 }),
+    args: { key: v.string(), room: v.optional(v.number()), count: v.optional(v.number()) },
+    handler: async (ctx, { key, room, count = 1 }) => {
+      const id = await ctx.db.insert("parents", { key, n: 0 });
+      for (let at = 1; at < count; at += 1) await ctx.db.insert("parents", { key, n: at });
+      for (
+        let at = 0;
+        room !== undefined &&
+        (await ctx.meta.getTransactionMetrics()).databaseQueries.remaining > room;
+        at += 1
+      )
+        await ctx.db
+          .query("notes")
+          .withIndex("by_key", (q) => q.eq("key", `spend${at}`))
+          .first();
+      return id;
+    },
   }),
   /** docs/spec/fields/lineage.yaml, Inline: `parent` written as a parent and as a block, then
    * handed to a nested `child`, whose handed pairs keep the parent's. */

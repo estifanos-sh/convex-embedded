@@ -29,7 +29,7 @@ import { EntropyStream, withEntropy } from "../../src/lib/entropy";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
-import { ROWS } from "./appending";
+import { OWN, ROWS } from "./appending";
 import { Minted } from "../../src/lib/minted";
 import { Partition } from "../../src/lib/partition";
 import { record } from "../../src/lib/record";
@@ -1348,6 +1348,7 @@ export class Replay {
           const send = async (
             record: {
               c: number;
+              k?: number;
               n: string;
               a: Record<string, Value>;
               s?: string;
@@ -1370,11 +1371,13 @@ export class Replay {
                     n: `notes:${record.n}`,
                     a: record.a,
                     c: record.c,
-                    k: record.c,
+                    k: record.k ?? record.c,
                     s: record.s ?? "0".repeat(32),
                     t: EPOCH + record.c,
                     p: new ArrayBuffer(8),
-                    ...(record.i === undefined ? {} : { i: record.i, m: 1 }),
+                    ...(record.i === undefined
+                      ? {}
+                      : { i: record.i, m: record.i.split(",").length }),
                     ...(roots === undefined
                       ? {}
                       : {
@@ -1644,6 +1647,77 @@ export class Replay {
               if (typeof doc.root === "string" && doc.root.startsWith("memo-"))
                 await ctx.db.delete("keyrings", doc._id);
           });
+          // docs/spec/runtime/limits/transactions.yaml, Replay: the record's run holds back each
+          // root it carries, so at every room it applies rooted or settles refused, never losing
+          // its transaction to the roots' appends after it, each reading its account log's entry
+          // at an anchor older than the log (docs/spec/sync/keys.yaml, Anchored).
+          const advanced = await this.#registry
+            .mutation(App.APPEND, {
+              root: account.root,
+              entries: [
+                await sign(
+                  {
+                    op: "add",
+                    member: { kind: "device", key: new Uint8Array(32).fill(9) },
+                    via: [],
+                  },
+                  undefined,
+                  key,
+                ),
+              ],
+              wraps: [],
+              senders: [],
+            })
+            .then(
+              () => "appended",
+              (error: unknown) => `threw ${message(error)}`,
+            );
+          const logged = this.#store.docs("keyrings").find((doc) => doc.root === account.root);
+          if (logged?.length !== 2)
+            return this.#fail(
+              "threw",
+              `alice's account log holds ${JSON.stringify(logged?.length ?? null)} entries after an \`Add\`: ${advanced}`,
+            );
+          const roots = 4;
+          const widest = 2 * LIMITS.callIndexRanges + 32 + 2 * roots * OWN.root;
+          for (let room = widest; room >= 0; room -= 1) {
+            const spent = Array.from({ length: roots }, (_, at) =>
+              parented(16 + roots * (widest - room) + at),
+            );
+            const answered = await send(
+              {
+                c: 9 + widest - room,
+                k: 9 + roots * (widest - room),
+                n: "parent",
+                a: { key: `held-${room}`, room, count: roots },
+                i: spent.join(","),
+              },
+              spent.map((each) => row(each)),
+            );
+            if (answered.startsWith("threw") || this.#store.lost !== undefined) {
+              this.#fail(
+                "refused",
+                `a record carrying the roots of ${roots} rows at room ${room} lost its transaction: ${(this.#store.lost ?? answered).slice(0, 300)}`,
+              );
+              break;
+            }
+            const filed = spent.filter((each) =>
+              this.#store
+                .docs(this.#store.scoped(App.PARENTS))
+                .some((doc) => record(doc.embedded)?.lineage === each),
+            );
+            const keyed = spent.filter((each) => keyrooted(App.PARENTS, each));
+            if (filed.length !== keyed.length || (filed.length !== 0 && filed.length !== roots))
+              this.#fail(
+                "refused",
+                `a record carrying the roots of ${roots} rows at room ${room} filed ${filed.length} and rooted ${keyed.length}: ${answered}`,
+              );
+            if (room === widest && filed.length !== roots)
+              this.#fail(
+                "refused",
+                `a record carrying ${roots} roots at the widest room refused: ${answered}`,
+              );
+          }
           const rooted = {
             root: this.#store
               .docs("keyrings")
