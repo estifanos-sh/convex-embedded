@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 
 use value::{Limits, Value};
 
@@ -9,15 +10,20 @@ use crate::json::Json;
 pub(crate) struct Asks {
     tag: [u8; 8],
     slots: BTreeMap<[u8; 16], Slot>,
-    owed: BTreeMap<[u8; 16], value::Digest>,
+    owed: BTreeSet<[u8; 16]>,
     released: BTreeSet<[u8; 16]>,
     sweep: Sweep,
 }
 
 /// docs/spec/sync/pages.yaml, Unreturned
-struct Slot {
-    owners: usize,
-    written: Written,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Watched {
+        owners: NonZeroUsize,
+        written: Written,
+        owed: Option<value::Digest>,
+    },
+    Released,
 }
 
 /// docs/spec/sync/pages.yaml, Unreturned
@@ -51,6 +57,25 @@ pub(crate) struct Paid {
 }
 
 /// docs/spec/sync/pages.yaml, Unreturned
+#[derive(Default)]
+pub(crate) enum Request {
+    #[default]
+    Unasked,
+    Handed(Carry),
+    Paid(Carry, Paid),
+}
+
+impl Request {
+    pub(crate) fn answered(&mut self, paid: Option<Paid>) {
+        if let Some(paid) = paid
+            && let Self::Handed(carry) = std::mem::take(self)
+        {
+            *self = Self::Paid(carry, paid);
+        }
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Unreturned
 const MEMBER: usize = 8;
 
 impl Asks {
@@ -60,7 +85,7 @@ impl Asks {
         Self {
             tag,
             slots: BTreeMap::new(),
-            owed: BTreeMap::new(),
+            owed: BTreeSet::new(),
             released: BTreeSet::new(),
             sweep: Sweep::Owed,
         }
@@ -72,37 +97,83 @@ impl Asks {
         slot
     }
 
+    fn put(&mut self, slot: [u8; 16], state: Option<Slot>) {
+        self.owed.remove(&slot);
+        self.released.remove(&slot);
+        match state {
+            Some(Slot::Watched { owed: Some(_), .. }) => {
+                self.owed.insert(slot);
+            }
+            Some(Slot::Released) => {
+                self.released.insert(slot);
+            }
+            Some(Slot::Watched { owed: None, .. }) | None => {}
+        }
+        match state {
+            Some(state) => self.slots.insert(slot, state),
+            None => self.slots.remove(&slot),
+        };
+    }
+
     pub(crate) fn own(&mut self, slot: [u8; 16]) {
-        self.slots
-            .entry(slot)
-            .or_insert(Slot {
-                owners: 0,
+        let state = match self.slots.get(&slot) {
+            Some(Slot::Watched {
+                owners,
+                written,
+                owed,
+            }) => Slot::Watched {
+                owners: owners.saturating_add(1),
+                written: *written,
+                owed: *owed,
+            },
+            Some(Slot::Released) => Slot::Watched {
+                owners: NonZeroUsize::MIN,
+                written: Written::Held,
+                owed: None,
+            },
+            None => Slot::Watched {
+                owners: NonZeroUsize::MIN,
                 written: Written::Unwritten,
-            })
-            .owners += 1;
+                owed: None,
+            },
+        };
+        self.put(slot, Some(state));
     }
 
     pub(crate) fn disown(&mut self, slot: &[u8; 16]) {
-        let Some(owned) = self.slots.get_mut(slot) else {
+        let Some(&Slot::Watched {
+            owners,
+            written,
+            owed,
+        }) = self.slots.get(slot)
+        else {
             return;
         };
-        owned.owners = owned.owners.saturating_sub(1);
-        if owned.owners > 0 {
-            return;
-        }
-        self.owed.remove(slot);
-        if self
-            .slots
-            .remove(slot)
-            .is_some_and(|owned| owned.written != Written::Unwritten)
-        {
-            self.released.insert(*slot);
-        }
+        let state = match NonZeroUsize::new(owners.get() - 1) {
+            Some(owners) => Some(Slot::Watched {
+                owners,
+                written,
+                owed,
+            }),
+            None if written == Written::Unwritten => None,
+            None => Some(Slot::Released),
+        };
+        self.put(*slot, state);
     }
 
     pub(crate) fn stage(&mut self, slot: &[u8; 16], digest: value::Digest) {
-        if self.slots.contains_key(slot) {
-            self.owed.insert(*slot, digest);
+        if let Some(&Slot::Watched {
+            owners, written, ..
+        }) = self.slots.get(slot)
+        {
+            self.put(
+                *slot,
+                Some(Slot::Watched {
+                    owners,
+                    written,
+                    owed: Some(digest),
+                }),
+            );
         }
     }
 
@@ -116,7 +187,16 @@ impl Asks {
         if used > room {
             return None;
         }
-        for (slot, digest) in self.owed.iter().take(Limits::ARRAY_ITEMS) {
+        let owed = self
+            .owed
+            .iter()
+            .filter_map(|slot| match self.slots.get(slot) {
+                Some(Slot::Watched {
+                    owed: Some(digest), ..
+                }) => Some((slot, digest)),
+                _ => None,
+            });
+        for (slot, digest) in owed.take(Limits::ARRAY_ITEMS) {
             let bytes = 1 + Json::Owned(Carry::written(slot, digest)).measure();
             if used + bytes > room {
                 break;
@@ -138,30 +218,40 @@ impl Asks {
 
     pub(crate) fn handed(&mut self, carry: &Carry) {
         for (slot, _) in &carry.written {
-            if let Some(owned) = self.slots.get_mut(slot)
-                && owned.written == Written::Unwritten
+            if let Some(&Slot::Watched {
+                owners,
+                written: Written::Unwritten,
+                owed,
+            }) = self.slots.get(slot)
             {
-                owned.written = Written::Handed;
+                self.put(
+                    *slot,
+                    Some(Slot::Watched {
+                        owners,
+                        written: Written::Handed,
+                        owed,
+                    }),
+                );
             }
         }
     }
 
     pub(crate) fn paid(&mut self, carry: &Carry, paid: Paid) {
         for (slot, digest) in carry.written.iter().take(paid.written) {
-            match self.slots.get_mut(slot) {
-                Some(owned) => {
-                    owned.written = Written::Held;
-                    if self.owed.get(slot) == Some(digest) {
-                        self.owed.remove(slot);
-                    }
-                }
-                None => {
-                    self.released.insert(*slot);
-                }
-            }
+            let state = match self.slots.get(slot) {
+                Some(&Slot::Watched { owners, owed, .. }) => Slot::Watched {
+                    owners,
+                    written: Written::Held,
+                    owed: owed.filter(|owed| owed != digest),
+                },
+                Some(Slot::Released) | None => Slot::Released,
+            };
+            self.put(*slot, Some(state));
         }
         for slot in carry.released.iter().take(paid.released) {
-            self.released.remove(slot);
+            if self.slots.get(slot) == Some(&Slot::Released) {
+                self.put(*slot, None);
+            }
         }
         if paid.swept {
             self.sweep = Sweep::Swept;

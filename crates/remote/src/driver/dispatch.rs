@@ -60,9 +60,7 @@ struct Call {
     /// docs/spec/sync/reclaim.yaml, Sealed
     sealing: Vec<storage::Replica>,
     /// docs/spec/sync/pages.yaml, Unreturned
-    asks: Option<super::asks::Carry>,
-    /// docs/spec/sync/pages.yaml, Unreturned
-    paid: Option<super::asks::Paid>,
+    asks: super::asks::Request,
 }
 
 /// docs/spec/sync/push.yaml, Batch; docs/spec/mutations/admission.yaml, Asked
@@ -126,8 +124,7 @@ impl Call {
             grants: Vec::new(),
             retired,
             sealing,
-            asks: None,
-            paid: None,
+            asks: super::asks::Request::Unasked,
         }
     }
 }
@@ -1365,9 +1362,9 @@ impl PushLane {
     ) -> RemoteResult<()> {
         // docs/spec/sync/pages.yaml, Unreturned
         if let Some(call) = &self.call
-            && let (Some(carry), Some(paid)) = (&call.asks, call.paid)
+            && let super::asks::Request::Paid(carry, paid) = &call.asks
         {
-            session.asks.paid(carry, paid);
+            session.asks.paid(carry, *paid);
         }
         if let Some(call) = &mut self.call
             && !call.grants.is_empty()
@@ -1515,7 +1512,7 @@ impl PushLane {
             asks,
             trace,
         } = RecordAnswer::decode_push(&value, call.sent.iter())?;
-        call.paid = asks;
+        call.asks.answered(asks);
         tick.hosted.push(trace);
         self.unbound |= unbound;
         call.landed = landed;
@@ -1814,7 +1811,7 @@ impl PushLane {
             member.as_ref(),
             (retired, sealing),
         );
-        call.asks = carry;
+        call.asks = carry.map_or_default(super::asks::Request::Handed);
         self.call = Some(call);
         Ok(tick)
     }
