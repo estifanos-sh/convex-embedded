@@ -1109,9 +1109,9 @@ impl Txn<'_> {
                 if !holds(kind) {
                     continue;
                 }
-                let name = super::reference(table, id, &def.field);
-                if held.places.contains_key(&name) && held.fallen.insert(name.clone()) {
-                    held.note(Undo::Fell(name));
+                let name = super::spelled_reference(table, id, &def.field);
+                if held.places.contains_key(&*name) && held.fallen.insert(name.to_string()) {
+                    held.note(Undo::Fell(name.to_string()));
                 }
             }
         }

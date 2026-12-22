@@ -21,7 +21,7 @@ pub(crate) const SENT_SEED: &str = "s";
 #[derive(Clone, PartialEq, Eq)]
 pub struct ReplicaId {
     replica: storage::Replica,
-    name: String,
+    name: storage::ReplicaName,
 }
 
 impl ReplicaId {
@@ -48,7 +48,7 @@ impl ReplicaId {
 
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.name
+        self.name.as_str()
     }
 
     /// docs/spec/fields/ids.yaml, Owner
@@ -834,7 +834,9 @@ impl<'a> PushCall<'a> {
                 Json::List(
                     self.retired
                         .iter()
-                        .map(|retired| Json::Owned(Value::String(retired.name())))
+                        .map(|retired| {
+                            Json::Owned(Value::String(retired.name().as_str().to_owned()))
+                        })
                         .collect(),
                 ),
             ));

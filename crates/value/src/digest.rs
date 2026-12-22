@@ -165,9 +165,9 @@ impl Drop for Hasher {
 pub struct Hex;
 
 /// docs/spec/runtime/value.yaml, Hashed
-pub struct Spelled([[ascii::Char; 2]; 32]);
+pub struct Spelled<const N: usize = 32>([[ascii::Char; 2]; N]);
 
-impl std::ops::Deref for Spelled {
+impl<const N: usize> std::ops::Deref for Spelled<N> {
     type Target = str;
 
     fn deref(&self) -> &str {
@@ -220,8 +220,8 @@ impl Hex {
 
     /// docs/spec/runtime/value.yaml, Hashed
     #[must_use]
-    pub fn spelled(digest: &Digest) -> Spelled {
-        Spelled(Self::digits(digest))
+    pub fn spelled<const N: usize>(bytes: &[u8; N]) -> Spelled<N> {
+        Spelled(Self::digits(bytes))
     }
 
     /// docs/spec/runtime/value.yaml, Hashed

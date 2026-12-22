@@ -423,7 +423,11 @@ impl RemoteTick {
         self.sent += other.sent;
         self.store_jobs += other.store_jobs;
         self.push_hosted_ms_max = self.push_hosted_ms_max.max(other.push_hosted_ms_max);
-        self.hosted.extend(other.hosted);
+        if self.hosted.is_empty() {
+            self.hosted = other.hosted;
+        } else {
+            self.hosted.extend(other.hosted);
+        }
         self.stale = self.stale.max(other.stale);
         self.pull_changes_applied += other.pull_changes_applied;
         self.pull_snapshots += other.pull_snapshots;

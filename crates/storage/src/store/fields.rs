@@ -301,7 +301,7 @@ impl Txn<'_> {
         let replica = replica.name();
         let changed = self.driver.keys(&mut |keys| {
             keys.field_deferred_write(at, writer, counter, deferred)?;
-            keys.field_owed_write(at, writer, &replica, counter)
+            keys.field_owed_write(at, writer, replica.as_str(), counter)
         })?;
         if changed {
             self.fields_owed_changed();
@@ -2477,7 +2477,9 @@ impl Txn<'_> {
         let Some(owed) = owed else {
             return Ok(None);
         };
-        Ok(self.replica_named(&owed)?.map(|replica| replica.name()))
+        Ok(self
+            .replica_named(&owed)?
+            .map(|replica| replica.name().as_str().to_owned()))
     }
 
     pub(crate) fn fields_ended(&self) -> Result<Vec<String>, StorageError> {

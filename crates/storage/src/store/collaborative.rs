@@ -2,6 +2,11 @@ use value::{Domain, Hasher, Hex};
 
 #[must_use]
 pub fn reference(table: &str, lineage: &str, field: &str) -> String {
+    spelled_reference(table, lineage, field).to_string()
+}
+
+#[must_use]
+pub(crate) fn spelled_reference(table: &str, lineage: &str, field: &str) -> value::Spelled {
     let parts = [table, lineage, field];
     let body = parts.iter().map(|part| 4 + part.len()).sum::<usize>();
     let mut hasher = Hasher::new(Domain::FIELD_LINEAGE_KEY);
@@ -11,5 +16,5 @@ pub fn reference(table: &str, lineage: &str, field: &str) -> String {
     for part in parts {
         hasher.bytes(part.as_bytes());
     }
-    Hex::encode(&hasher.finish())
+    Hex::spelled(&hasher.finish())
 }

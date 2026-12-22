@@ -34,15 +34,13 @@ impl Txn<'_> {
         local_id: &str,
         now_ms: i64,
     ) -> Result<Vec<IdMap>, StorageError> {
-        Ok(match self.id_read(table, local_id)? {
-            Some(IdMap {
-                mapping:
-                    IdMappingContent::Deleted {
-                        convex_id: Some(convex_id),
-                    },
+        Ok(match self.id_created(table, local_id)? {
+            Some((
+                IdMappingContent::Deleted {
+                    convex_id: Some(convex_id),
+                },
                 created_time,
-                ..
-            }) => vec![IdMap {
+            )) => vec![IdMap {
                 table: table.to_owned(),
                 local_id: local_id.to_owned(),
                 mapping: IdMappingContent::Mapped { convex_id },

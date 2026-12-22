@@ -284,6 +284,18 @@ impl Keys<'_> {
         })
     }
 
+    /// docs/spec/sync/pages.yaml, Adopt
+    pub(crate) fn id_mapping_created(
+        &mut self,
+        identity: &str,
+        table: &str,
+        local_id: &str,
+    ) -> Result<Option<(IdMappingContent, i64)>, StorageError> {
+        self.stored(identity, table, local_id, |stored| {
+            (stored.mapping, stored.created_time)
+        })
+    }
+
     pub(crate) fn id_mapping_content(
         &mut self,
         identity: &str,

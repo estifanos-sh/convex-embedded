@@ -28,6 +28,7 @@ use crate::types::{
 mod batch;
 mod collaborative;
 pub use collaborative::reference;
+pub(crate) use collaborative::spelled_reference;
 pub use held::{Archived, HeldPlace, Holds, Moved, Passed, Rejected, Retaken, Written};
 mod content;
 mod core;

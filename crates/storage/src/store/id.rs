@@ -423,6 +423,17 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.id_mapping_content(&identity, table, local_id))
     }
 
+    /// docs/spec/sync/pages.yaml, Adopt
+    pub(super) fn id_created(
+        &self,
+        table: &str,
+        local_id: &str,
+    ) -> Result<Option<(IdMappingContent, i64)>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.id_mapping_created(&identity, table, local_id))
+    }
+
     pub(super) fn id_read(
         &self,
         table: &str,

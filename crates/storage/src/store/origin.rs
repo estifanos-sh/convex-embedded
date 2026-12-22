@@ -293,13 +293,17 @@ impl Txn<'_> {
         table: &str,
         local_id: &str,
     ) -> Result<Option<Projection>, StorageError> {
+        self.origin_projection_at(&origin_key(&[table.as_bytes(), local_id.as_bytes()]))
+    }
+
+    fn origin_projection_at(&self, key: &[u8]) -> Result<Option<Projection>, StorageError> {
         let identity = self.identity_key.read();
         let record = self.driver.keys(&mut |keys| {
             keys.origin_read(
                 keys.generation,
                 &identity,
                 OriginKind::RemoteProjection as i64,
-                &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
+                key,
             )
         })?;
         drop(identity);
@@ -685,7 +689,7 @@ impl Txn<'_> {
         local_id: &str,
     ) -> Result<(), StorageError> {
         let key = origin_key(&[table.as_bytes(), local_id.as_bytes()]);
-        let Some(projection) = self.origin_projection(table, local_id)? else {
+        let Some(projection) = self.origin_projection_at(&key)? else {
             return Ok(());
         };
         match projection {
