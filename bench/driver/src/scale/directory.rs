@@ -26,9 +26,13 @@ struct Page<'a> {
     relays: &'a [&'a str],
 }
 
+/// `n` as Convex JSON spells an int64.
+fn int(n: i64) -> Json {
+    serde_json::json!({ "$integer": base64(&n.to_le_bytes()) })
+}
+
 impl Page<'_> {
     fn answer(&self) -> String {
-        let int = |n: i64| serde_json::json!({ "$integer": base64(&n.to_le_bytes()) });
         let rows: Vec<Json> = self
             .members
             .iter()
@@ -195,7 +199,7 @@ pub fn directory(dir: &Path) -> Result<bool, String> {
         "reads asked from its reach",
         moved as u64,
         "= 0",
-        moved == 0 && asked == 2 && relayed == 1,
+        moved == 0 && asked == 2 && kept.asked[1].2 == Some(int(5)) && relayed == 1,
     );
 
     let mut gathered = Read::open(dir, "directory-gathered")?;
