@@ -37,7 +37,7 @@ use super::{Driven, Peer, Socket, World, paginated, request, token};
 const DEVICES: u64 = 5;
 const SPACES: u32 = 41;
 
-fn world(program: &str) -> Result<World, String> {
+pub(super) fn world(program: &str) -> Result<World, String> {
     Ok(World {
         socket: Socket::serving(program, "notes", 0)?,
         peers: Vec::new(),
@@ -55,7 +55,7 @@ fn world(program: &str) -> Result<World, String> {
 }
 
 /// Alice's device `at` signs in and, once it settles, holds her space list.
-fn join(world: &mut World, pack: &str, dir: &Path, at: u64) -> Result<(), String> {
+pub(super) fn join(world: &mut World, pack: &str, dir: &Path, at: u64) -> Result<(), String> {
     let session = u32::try_from(2 * at + 1).map_err(|error| error.to_string())?;
     let mut peer = Peer::new(
         "alice",
@@ -192,7 +192,7 @@ fn integer(value: u64) -> serde_json::Value {
 
 /// The highest change Alice's directory holds, and her principal, as her rows and tombstones
 /// name them.
-fn reached(world: &mut World) -> Result<(String, u64), String> {
+pub(super) fn reached(world: &mut World) -> Result<(String, u64), String> {
     let mut principal = None;
     let mut highest = 0;
     for table in ["directory", "directoryGone"] {

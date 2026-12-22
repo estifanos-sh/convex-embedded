@@ -38,6 +38,7 @@ pub(super) mod outboxed;
 pub(super) mod parked;
 pub(super) mod recovered;
 pub(super) mod reopened;
+pub(super) mod reserved;
 pub(super) mod resident;
 pub(super) mod restored;
 pub(super) mod scrolled;
