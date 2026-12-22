@@ -6,14 +6,16 @@
  * a lookup that reads them one by one grows with the log and fails past Convex's read limit; it
  * reads what the anchor names, the same count at every length (AGENTS.md, Principle 7). A
  * position a staged run joined to the log is read beside `n` stagings of other generations there
- * the reaper has not yet deleted (docs/spec/sync/keys.yaml, Staged, Retained): a lookup reads the
- * joined run's row alone, within the same index ranges and documents at every `n`.
+ * the reaper has not yet deleted (docs/spec/sync/keys.yaml, Staged, Retained), by a signer lookup
+ * and by a member's page of the log: each reads the joined run's row alone, within the same index
+ * ranges and documents at every `n`.
  */
 import { Hasher, Hex } from "../../src/lib/digest";
 import { Domain } from "../../src/lib/domain";
 import { LIMITS } from "../../src/lib/limits";
 import { type Entry, type Member, type Op, writeEntry } from "../../src/lib/sealed";
 import { Writer } from "../../src/lib/writer";
+import { Keyrings } from "../../src/component/keyring";
 import { Signers } from "../../src/component/signers";
 import { type Ctx, Versions } from "./store";
 import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
@@ -98,6 +100,40 @@ class Lookup {
    * `competitors` stagings of other generations at its position the reaper has not yet deleted
    * (docs/spec/sync/keys.yaml, Staged, Retained), a lookup anchored past that `Remove`. */
   static async staged(this: void, competitors: number): Promise<Looked> {
+    const competed = await Lookup.#competed(competitors);
+    return "failed" in competed
+      ? competed
+      : await Lookup.#find(competed.store, ROOM, competed.anchored);
+  }
+
+  /** {@link Lookup.staged}'s log, paged whole by a member of its audience
+   * (docs/spec/sync/keys.yaml, Appended): the page holds each of its positions' rows once, the
+   * joined run's at its `Remove`. */
+  static async paged(this: void, competitors: number): Promise<Looked> {
+    const competed = await Lookup.#competed(competitors);
+    if ("failed" in competed) return competed;
+    const { store } = competed;
+    const before = { ...store.counted };
+    return await store.read(store.now, async (ctx) => {
+      try {
+        const keyrings: Keyrings = Reflect.construct(Keyrings, [ctx]);
+        const { entries } = await keyrings.entries("u", "audience", 0, 3, undefined);
+        const ats = entries.map(({ at }) => at).join(",");
+        if (ats !== "0,1,2") return { failed: `a page at ${ats}, not 0,1,2` };
+        return {
+          read: store.counted.read - before.read,
+          ranges: store.counted.ranges - before.ranges,
+        };
+      } catch (error) {
+        return { failed: error instanceof Error ? error.message : String(error) };
+      }
+    });
+  }
+
+  static async #competed(
+    this: void,
+    competitors: number,
+  ): Promise<{ store: Versions; anchored: Anchored } | { failed: string }> {
     const store = new Versions();
     store.unlimited = true;
     const account = new Log();
@@ -123,7 +159,17 @@ class Lookup {
     const member = Hex.encode(DEVICE.key);
     const staged = Hex.encode(generation);
     await store.write(async (ctx) => {
-      await Lookup.#seed(ctx, { root: Hex.encode(ACCOUNT.key), user: "u" }, account, () => ({}));
+      const seated = await Lookup.#seed(
+        ctx,
+        { root: Hex.encode(ACCOUNT.key), user: "u" },
+        account,
+        () => ({}),
+      );
+      await ctx.db.insert("accounts", {
+        user: "u",
+        root: Hex.encode(ACCOUNT.key),
+        keyring: seated,
+      });
       const keyring = await ctx.db.insert("keyrings", {
         root: "audience",
         table: "spaces",
@@ -141,6 +187,7 @@ class Lookup {
         bytes: root.slice().buffer,
         generations: 0,
         removals: 0,
+        member: Hex.encode(ACCOUNT.key),
       });
       for (let at = 0; at < competitors; at++)
         await ctx.db.insert("entries", {
@@ -170,7 +217,7 @@ class Lookup {
         after: { staged, run: 1 },
       });
     });
-    return await Lookup.#find(store, ROOM, anchored);
+    return { store, anchored };
   }
 
   static #whole(this: void, log: Log): Anchored {
@@ -183,7 +230,7 @@ class Lookup {
     named: { root: string; user?: string; table?: string; row?: string },
     log: Log,
     fields: (at: number) => { member?: string; removed?: true },
-  ): Promise<void> {
+  ): Promise<string> {
     const keyring = await ctx.db.insert("keyrings", {
       ...named,
       head: log.tip,
@@ -201,6 +248,7 @@ class Lookup {
         removals: at,
         ...fields(at),
       });
+    return keyring;
   }
 
   static async #find(
@@ -239,6 +287,7 @@ for (const [log, look] of [
   ["account", Lookup.account],
   ["audience", Lookup.audience],
   ["staged", Lookup.staged],
+  ["paged", Lookup.paged],
 ] as const)
   rows.push({ log, small: await look(SMALL), big: await look(10 * SMALL), past: await look(PAST) });
 const growth = (row: (typeof rows)[number]): number =>
