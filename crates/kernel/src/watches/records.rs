@@ -20,11 +20,35 @@ impl Equivalent<Key> for Probe<'_> {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Readers
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy)]
 pub(super) struct Slot {
     pub(super) table: u32,
     pub(super) field: u32,
 }
+
+impl Ord for Slot {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        #[cfg(feature = "counters")]
+        crate::SHAPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.table
+            .cmp(&other.table)
+            .then(self.field.cmp(&other.field))
+    }
+}
+
+impl PartialOrd for Slot {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Slot {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Slot {}
 
 /// docs/spec/runtime/dispatch.yaml, Readers
 struct Scanned {

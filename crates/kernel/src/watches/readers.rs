@@ -1038,6 +1038,43 @@ impl Sparse {
         readers.reach(&change, &mut into);
         (Self::held() - before, into.len())
     }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    #[must_use]
+    pub fn scanned(&self) -> (u64, usize) {
+        let value = |value: f64| Value::Float64(value);
+        let read = |field: &str| {
+            let mut tracker = crate::handlers::tracker::Tracker::default();
+            tracker.scan(
+                "notes",
+                crate::handlers::tracker::Match {
+                    fields: vec![field.to_owned()],
+                    bounds: vec![storage::Bound::Eq {
+                        value: ColValue::of(Some(&value(1.0))),
+                    }],
+                },
+                field,
+                ColValue::of(Some(&value(1.0))),
+            );
+            tracker.wire().0
+        };
+        let mut readers = Readers::default();
+        let (many, one, after) = (read("b"), read("a"), read("c"));
+        for watch in 0..self.watches {
+            readers.refile(watch, &ReadSet::empty(), &many, false);
+        }
+        readers.refile(self.watches, &ReadSet::empty(), &one, false);
+        readers.refile(self.watches + 1, &ReadSet::empty(), &after, false);
+        let mut document = value::Object::new();
+        for (field, held) in [("a", 1.0), ("b", 2.0), ("c", 2.0)] {
+            document.insert(field, value(held));
+        }
+        let mut into = Set::new();
+        let shaped = || crate::SHAPED.load(std::sync::atomic::Ordering::Relaxed);
+        let before = shaped();
+        readers.stab("notes", &Value::Object(document), &mut into);
+        (shaped() - before, into.len())
+    }
 }
 
 /// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/dispatch.yaml, Readers

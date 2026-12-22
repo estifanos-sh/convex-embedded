@@ -568,8 +568,9 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     }
 }
 
-/// The two sparse rows: one row held by n watches in one role and one watch in another, a
-/// lookup of the other role touching a logarithm of the holders, not each of them.
+/// The three sparse rows: one row held by n watches in one role and one watch in another, and one
+/// value n watches scan for under one field and one watch under another, a lookup of the other
+/// touching a logarithm of the holders, not each of them.
 fn sparse() -> bool {
     let sizes = (u64::from(SCANS), 10 * u64::from(SCANS));
     let (small, large) = (kernel::Sparse::new(SCANS), kernel::Sparse::new(10 * SCANS));
@@ -581,6 +582,10 @@ fn sparse() -> bool {
         (
             "holders a write to one row touches, n hearers beside one reader",
             (small.reached(), large.reached()),
+        ),
+        (
+            "shapes a write to one value touches, n scans of it under one field beside one under another",
+            (small.scanned(), large.scanned()),
         ),
     ];
     let mut pass = true;
