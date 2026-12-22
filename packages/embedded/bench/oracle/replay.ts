@@ -1701,6 +1701,21 @@ export class Replay {
               `padded's search of two rows within the return limit, their answer past it, answered ${JSON.stringify(searched, int64s).slice(0, 300)}, then ${JSON.stringify(within ?? null, int64s).slice(0, 200)}, not SplitRequired with its two rows, its probe within`,
             );
           const placed = await answered({});
+          const nested = Registry.value(
+            await this.#registry.query(`${Transport.READS}/notes:wrapped`, {
+              [Transport.READ]: { kind: "open" },
+              [Transport.ARGS]: { pad, paginationOpts },
+            }),
+          );
+          if (
+            valueField(nested, "splitRows") !== 2 ||
+            valueText(valueField(valueField(nested, "result") ?? null, "pageStatus")) !==
+              "SplitRequired"
+          )
+            this.#fail(
+              "refused",
+              `wrapped's nested page of two rows within the return limit, their answer past it, answered ${JSON.stringify(nested, int64s).slice(0, 300)}, not SplitRequired with its two rows as padded's own`,
+            );
           const whole = valueField(placed, "result") ?? null;
           const [prefix] = valueItems(valueField(placed, "splitPrefixes") ?? null);
           if (
@@ -1753,6 +1768,42 @@ export class Replay {
                 `padded's half from ${String(cursor)} answered ${rows} rows, not 1: ${JSON.stringify(half, int64s).slice(0, 300)}`,
               );
           }
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
+  /** docs/spec/queries/pagination.yaml, Single: `retried`, whose handler catches a paginate the
+   * SDK refuses for its count and then paginates, answers its page hosted and as an open, as
+   * Convex counts only the reads it journaled. */
+  async retried(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation("notes:insert", { key: this.#key() });
+          const args = { paginationOpts: { numItems: 1, cursor: null } };
+          const hosted = Registry.value(await this.#registry.query("notes:retried", args));
+          await this.#registry.mutation(App.PUSH, {
+            request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+          });
+          const open = Registry.value(
+            await this.#registry.query(`${Transport.READS}/notes:retried`, {
+              [Transport.READ]: { kind: "open" },
+              [Transport.ARGS]: args,
+            }),
+          );
+          if (
+            valueItems(valueField(hosted, "page")).length !== 1 ||
+            valueField(open, "refused") !== undefined
+          )
+            this.#fail(
+              "refused",
+              `retried's page after a refused paginate answered ${JSON.stringify(hosted, int64s).slice(0, 200)} hosted, ${JSON.stringify(open, int64s).slice(0, 200)} as an open, not its row`,
+            );
         });
         return undefined;
       } catch (error) {

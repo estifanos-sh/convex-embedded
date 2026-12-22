@@ -234,6 +234,8 @@ const MODULE = "notes";
 const NAMES = [
   "listed",
   "padded",
+  "wrapped",
+  "retried",
   "repeated",
   "skimmed",
   "count",
@@ -292,6 +294,8 @@ const NAMES = [
 const QUERIES: ReadonlySet<string> = new Set([
   "listed",
   "padded",
+  "wrapped",
+  "retried",
   "repeated",
   "count",
   "echoed",
@@ -307,6 +311,7 @@ const plainEchoed = makeFunctionReference<"query", Record<string, unknown>, unkn
   "plain:echoed",
 );
 const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
+const padded = makeFunctionReference<"query", Record<string, Value>, unknown>("notes:padded");
 const stamp = makeFunctionReference<"mutation", { key: string }, null>("notes:stamp");
 const write = makeFunctionReference<"mutation", { key: string; field: string; value: Value }, null>(
   "notes:write",
@@ -442,6 +447,24 @@ const notes = {
       const row = await ctx.db.get(id);
       return Array.from({ length: times }, () => row);
     },
+  }),
+  /** docs/spec/queries/pagination.yaml, Single: a page read after a paginate the SDK refused its
+   * count, which Convex never journaled. */
+  retried: replicated.query({
+    args: { paginationOpts: paginationOptsValidator },
+    handler: async (ctx, { paginationOpts }) => {
+      try {
+        await ctx.db.query("notes").paginate({ ...paginationOpts, numItems: -1 });
+      } catch {
+        // docs/spec/queries/pagination.yaml, Single
+      }
+      return await ctx.db.query("notes").paginate(paginationOpts);
+    },
+  }),
+  /** docs/spec/queries/pagination.yaml, Single: `padded`'s page, read by a nested query. */
+  wrapped: replicated.query({
+    args: { paginationOpts: paginationOptsValidator, pad: v.number() },
+    handler: async (ctx, args) => await ctx.runQuery(padded, args),
   }),
   /** docs/spec/queries/pagination.yaml, Grown: a page of `notes` beside `pad` characters a row it
    * returns, so its value can sit just within Convex's return limit while its answer does not. */
