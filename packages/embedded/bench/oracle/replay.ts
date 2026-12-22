@@ -818,9 +818,9 @@ export class Replay {
                 embedded: { lineage },
               }),
           );
-          const row = (named: string): Op => ({
+          const row = (named: string, table: string = App.PARENTS): Op => ({
             op: "root",
-            name: { kind: "row", table: App.PARENTS, row: named, keyed: true },
+            name: { kind: "row", table, row: named, keyed: true },
             member,
           });
           const aliased = await append(row(hosted), anchor);
@@ -1094,6 +1094,22 @@ export class Replay {
             this.#fail(
               "refused",
               `a resend of the record that seated its caller in ${room} did not root it: ${reseated}`,
+            );
+          // A keyed root of a row the record did not insert rides with the record that inserted
+          // the caller's membership of it, as a keyless one does.
+          const kept = await this.#store.write(
+            async (ctx) => await ctx.app.insert(App.ROOMS, { kind: "private" }),
+          );
+          minted[15] = 4;
+          const membership = Minted.text(App.SEATS, minted);
+          const keptSeat = await send(
+            { c: 6, n: "seat", a: { room: kept, user: principal }, i: membership },
+            [row(kept, App.ROOMS)],
+          );
+          if (!keyrooted(App.ROOMS, kept))
+            this.#fail(
+              "refused",
+              `a record seating its caller in keyed ${kept} did not root it: ${keptSeat}`,
             );
           const rooted = {
             root: this.#store
