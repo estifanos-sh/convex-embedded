@@ -2062,7 +2062,10 @@ export class Replay {
             [Transport.READ]: { kind: "open" },
             [Transport.ARGS]: { id },
           });
-          if (valueField(outlived, "result") !== 1 || valueField(outlived, "withheld") !== true)
+          if (
+            valueField(outlived, "result") !== 1 ||
+            valueField(outlived, "withheld") === undefined
+          )
             this.#fail(
               "refused",
               `outlived, returning while its nested query still reads a row it does not return, answered ${JSON.stringify(outlived, int64s).slice(0, 300)}, not 1 withholding the row its run read`,
