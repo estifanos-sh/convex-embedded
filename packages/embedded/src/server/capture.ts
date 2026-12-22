@@ -34,7 +34,7 @@ import { Folds } from "./folds";
 import { digest } from "../component/chunked/version";
 import { Field } from "../component/chunked/field";
 import { Meter } from "../component/meter";
-import { Room } from "../component/room";
+import { UnitRow } from "../component/unitrow";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
 import { type Kind, emptyValue } from "../sequence/schema";
@@ -1559,12 +1559,12 @@ export class Capture implements HostedWriter {
     )
       return undefined;
     const room = this.installation.room(table, rowId, row);
-    return Room.unit(
-      { table, rowId, unit: "", ...(typeof room === "string" ? { room } : {}) },
-      written.found.find(({ unit }) => unit === "") ?? null,
-      [{}],
-      [...written.cells],
-    );
+    return new UnitRow({
+      table,
+      rowId,
+      unit: "",
+      ...(typeof room === "string" ? { room } : {}),
+    }).unit(written.found.find(({ unit }) => unit === "") ?? null, [{}], [...written.cells]);
   }
 
   /** {@link Ranked} */
