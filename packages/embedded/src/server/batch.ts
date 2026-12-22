@@ -1009,6 +1009,8 @@ export const joinedValidator = () =>
     cancelled: v.optional(v.array(cancelValidator())),
     /** docs/spec/runtime/limits/transactions.yaml, Guarded */
     loaded: loadedValidator(),
+    /** docs/spec/files/storage.yaml, Replayed */
+    files: v.optional(v.array(claimValidator())),
     value: v.any(),
     refused: v.optional(v.string()),
   });

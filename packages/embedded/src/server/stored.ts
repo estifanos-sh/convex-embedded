@@ -39,6 +39,11 @@ export class Stored {
     this.#next = count;
   }
 
+  /** The claims of a nested call it joined, whose files it stored. */
+  absorb(claims: readonly Claim[]): void {
+    this.claims.push(...claims);
+  }
+
   async store(blob: Blob, options?: { sha256?: string }): Promise<GenericId<"_storage">> {
     const ordinal = this.#next++;
     const carried = this.#carried.get(ordinal);

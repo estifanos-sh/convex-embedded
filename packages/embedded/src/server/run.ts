@@ -240,6 +240,7 @@ export class Run {
       ...(deferrals.length === 0 ? {} : { roots: deferrals }),
       ...(cancels.length === 0 ? {} : { cancelled: cancels }),
       loaded,
+      ...(this.files.claims.length === 0 ? {} : { files: this.files.claims }),
     };
   }
 
@@ -579,6 +580,7 @@ export class Run {
       roots,
       cancelled,
       loaded: learned,
+      files,
       value,
       refused,
       unmetered,
@@ -597,6 +599,7 @@ export class Run {
     this.capture.hold(held);
     this.schedules.absorb(effects.filter(({ kind }) => kind === "schedule"));
     this.uploads.absorb(effects.filter(({ kind }) => kind === "upload"));
+    this.files.absorb(files ?? []);
     this.revisions.absorb(
       effects.flatMap(({ kind, ordinal, id, checkpoint }) =>
         kind === "named" && checkpoint !== undefined ? [{ ordinal, id, checkpoint }] : [],
