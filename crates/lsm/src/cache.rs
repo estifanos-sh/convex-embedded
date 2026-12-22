@@ -28,6 +28,9 @@ pub(crate) struct Cache {
     /// docs/spec/storage/lsm.yaml, Counted
     #[cfg(feature = "counters")]
     pub(crate) reach: u64,
+    /// docs/spec/storage/segments.md, Admission
+    #[cfg(feature = "counters")]
+    write: AtomicU64,
 }
 
 /// docs/spec/storage/segments.md, Admission
@@ -251,6 +254,52 @@ impl Cache {
             decoded: AtomicU64::new(0),
             #[cfg(feature = "counters")]
             reach: crate::counted::SPANS.cache(),
+            #[cfg(feature = "counters")]
+            write: AtomicU64::new(0),
+        }
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    #[cfg(feature = "counters")]
+    pub(crate) fn begun(&self) {
+        self.write
+            .store(crate::counted::SPANS.write(), Ordering::Relaxed);
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    #[cfg(feature = "counters")]
+    pub(crate) fn ended(&self) {
+        self.write.store(0, Ordering::Relaxed);
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    #[cfg(feature = "counters")]
+    fn open_write(&self) -> Option<(u64, u64)> {
+        let write = self.write.load(Ordering::Relaxed);
+        let stepping = self
+            .slot()
+            .as_ref()
+            .is_some_and(|step| step.owner == std::thread::current().id());
+        (write > 0 && !stepping).then_some((self.reach, write))
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    #[cfg(feature = "counters")]
+    pub(crate) fn fetched(&self, segment: u64, blocks: std::ops::Range<usize>) {
+        if let Some(write) = self.open_write() {
+            for block in blocks {
+                crate::counted::SPANS.hold_fetched(write, (segment, block as u64));
+            }
+        }
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    #[cfg(feature = "counters")]
+    pub(crate) fn holding(&self, segment: u64, block: usize, scanned: usize) {
+        if scanned < crate::counted::SCANNED
+            && let Some(write) = self.open_write()
+        {
+            crate::counted::SPANS.hold(write, (segment, block as u64));
         }
     }
 
@@ -517,7 +566,7 @@ impl Cache {
 
     /// docs/spec/storage/segments.md, Admission
     #[cfg(feature = "counters")]
-    pub(crate) fn close_held(&self) -> usize {
+    pub(crate) fn held_blocks(&self) -> usize {
         self.close().as_ref().map_or_default(HashMap::len)
     }
 

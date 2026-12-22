@@ -452,6 +452,14 @@ pub(crate) const FILTER: u64 = 2 << 32;
 pub(crate) const TABLE: u64 = 3 << 32;
 /// docs/spec/storage/segments.md, Admission
 const FETCH: u64 = 1 << 62;
+/// docs/spec/storage/segments.md, Admission
+const HELD_BY: u64 = 1 << 61;
+/// docs/spec/storage/segments.md, Admission
+const BLOCKS: u32 = 32;
+/// docs/spec/storage/segments.md, Admission
+pub(crate) const SCANNED: usize = 2;
+/// docs/spec/storage/segments.md, Admission
+const BEGUN: u64 = 1 << 29;
 
 /// docs/spec/storage/lsm.yaml, Counted
 pub struct Slot {
@@ -481,6 +489,9 @@ pub struct Spans {
     caches: AtomicU64,
     reached: AtomicU64,
     refetched: AtomicU64,
+    writes: AtomicU64,
+    held: AtomicU64,
+    reheld: AtomicU64,
     full: std::sync::atomic::AtomicBool,
 }
 
@@ -496,6 +507,9 @@ impl Spans {
             caches: AtomicU64::new(0),
             reached: AtomicU64::new(0),
             refetched: AtomicU64::new(0),
+            writes: AtomicU64::new(0),
+            held: AtomicU64::new(0),
+            reheld: AtomicU64::new(0),
             full: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -537,14 +551,14 @@ impl Spans {
 
     /// docs/spec/storage/lsm.yaml, Counted
     pub fn reach(&self, cache: u64, segment: u64, unit: u64) {
-        if self.place(cache, segment, unit) == Some(true) {
+        if self.place(cache, segment, unit, true) == Some(true) {
             self.reached.fetch_add(1, Ordering::Relaxed);
         }
     }
 
     /// docs/spec/storage/segments.md, Admission
     pub fn fetch(&self, cache: u64, segment: u64, unit: u64) {
-        if self.place(cache, segment, unit | FETCH) == Some(false) {
+        if self.place(cache, segment, unit | FETCH, true) == Some(false) {
             self.refetched.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -555,8 +569,43 @@ impl Spans {
         self.refetched.load(Ordering::Relaxed)
     }
 
+    /// docs/spec/storage/segments.md, Admission
+    pub(crate) fn write(&self) -> u64 {
+        self.writes.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    pub(crate) fn hold(&self, (cache, write): (u64, u64), (segment, block): (u64, u64)) {
+        if self.place(cache, segment, Self::held_by(write, block), true) == Some(true) {
+            self.held.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    #[must_use]
+    pub fn held(&self) -> u64 {
+        self.held.load(Ordering::Relaxed)
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    pub(crate) fn hold_fetched(&self, (cache, write): (u64, u64), (segment, block): (u64, u64)) {
+        if self.place(cache, segment, Self::held_by(write, block), false) == Some(false) {
+            self.reheld.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    const fn held_by(write: u64, block: u64) -> u64 {
+        HELD_BY | (write % BEGUN) << BLOCKS | block
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    #[must_use]
+    pub fn reheld(&self) -> u64 {
+        self.reheld.load(Ordering::Relaxed)
+    }
+
     /// docs/spec/storage/lsm.yaml, Counted
-    fn place(&self, cache: u64, segment: u64, unit: u64) -> Option<bool> {
+    fn place(&self, cache: u64, segment: u64, unit: u64, keeps: bool) -> Option<bool> {
         let slots = self.slots;
         let owner = cache << 40 | segment;
         let epoch = self.open.load(Ordering::Relaxed);
@@ -571,6 +620,9 @@ impl Spans {
             };
             self.probed.fetch_add(1, Ordering::Relaxed);
             if slot.epoch.load(Ordering::Relaxed) != epoch {
+                if !keeps {
+                    return None;
+                }
                 if self.placed.fetch_add(1, Ordering::Relaxed) >= UNITS {
                     break;
                 }

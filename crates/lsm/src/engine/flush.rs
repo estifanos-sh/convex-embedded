@@ -384,8 +384,8 @@ impl Engine {
     /// docs/spec/storage/segments.md, Admission
     #[cfg(feature = "counters")]
     #[must_use]
-    pub fn close_held(&self) -> usize {
-        self.cache.close_held()
+    pub fn held_blocks(&self) -> usize {
+        self.cache.held_blocks()
     }
 
     /// docs/spec/storage/maintenance.md, Machine

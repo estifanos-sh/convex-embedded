@@ -39,6 +39,7 @@
 //! could not (queries/pagination.yaml, Split); and a run answering a page's landed copy, on
 //! decoding its value once (runtime/dispatch.yaml, Served).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -115,21 +116,47 @@ struct Held {
     halves: Option<([u32; 2], Value, usize)>,
 }
 
+impl Held {
+    /// Its watch, and its halves'.
+    fn watches(&self) -> impl Iterator<Item = u32> + '_ {
+        let halves = self.halves.iter().flat_map(|(halves, _, _)| *halves);
+        std::iter::once(self.watch).chain(halves)
+    }
+}
+
 /// The last answer the core published to `watch`, decoded.
-fn answer(world: &World, watch: u32) -> Option<Value> {
-    world
+pub(super) fn answer(world: &World, watch: u32) -> Option<Value> {
+    answers(world, [watch]).remove(&watch)
+}
+
+/// The last answer the core published to each of `watches`, decoded, found in one walk of what it
+/// published, newest first: a watch never answered, or whose last answer is no value, has none.
+pub(super) fn answers(
+    world: &World,
+    watches: impl IntoIterator<Item = u32>,
+) -> BTreeMap<u32, Value> {
+    let mut sought: BTreeSet<u32> = watches.into_iter().collect();
+    let mut found = BTreeMap::new();
+    let mut published = world
         .peers
-        .first()?
-        .driven
-        .published
-        .as_ref()?
-        .iter()
-        .rev()
-        .find(|publication| publication.subscribers.contains(&watch))
-        .and_then(|publication| match &publication.answer {
-            Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
-            _ => None,
-        })
+        .first()
+        .and_then(|peer| peer.driven.published.as_ref())
+        .into_iter()
+        .flatten()
+        .rev();
+    while !sought.is_empty()
+        && let Some(publication) = published.next()
+    {
+        for subscriber in &publication.subscribers {
+            if sought.remove(subscriber)
+                && let Some(CoreAnswer::Returned { value }) = &publication.answer
+                && let Ok(value) = Value::decode(value)
+            {
+                found.insert(*subscriber, value);
+            }
+        }
+    }
+    found
 }
 
 /// The pages `usePaginatedQuery` holds: each page in order, and the halves opened for it.
@@ -181,9 +208,10 @@ impl List {
         let mut inputs = Vec::new();
         let mut pages = Vec::new();
         let mut changed = false;
+        let answered = answers(world, self.pages.iter().flat_map(Held::watches));
         for page in std::mem::take(&mut self.pages) {
             if let Some(([first, second], split, _)) = &page.halves {
-                if answer(world, *first).is_some() && answer(world, *second).is_some() {
+                if answered.contains_key(first) && answered.contains_key(second) {
                     inputs.push(CoreInput::Unwatch { watch: page.watch });
                     pages.push(Held {
                         watch: *first,
@@ -201,7 +229,7 @@ impl List {
                 }
                 continue;
             }
-            let Some(answered) = answer(world, page.watch) else {
+            let Some(answered) = answered.get(&page.watch) else {
                 pages.push(page);
                 continue;
             };
@@ -342,19 +370,16 @@ impl Grown {
     fn held(&mut self, world: &World, list: &List, expected: &[String], when: &str) {
         let mut shown = Vec::new();
         let (mut unanswered, mut halves) = (0, Vec::new());
+        let answers = answers(world, list.pages.iter().flat_map(Held::watches));
         for page in &list.pages {
-            let answered = answer(world, page.watch);
+            let answered = answers.get(&page.watch);
             if answered.is_none() {
                 unanswered += 1;
             }
             if let Some(([first, second], _, _)) = &page.halves {
-                halves.push([
-                    answer(world, *first).is_some(),
-                    answer(world, *second).is_some(),
-                ]);
+                halves.push([answers.contains_key(first), answers.contains_key(second)]);
             }
-            if let Some(Value::Array(rows)) = answered.as_ref().and_then(|value| value.get("page"))
-            {
+            if let Some(Value::Array(rows)) = answered.and_then(|value| value.get("page")) {
                 self.widest = self.widest.max(rows.len());
                 shown.extend(rows.iter().filter_map(|row| match row.get("_id") {
                     Some(Value::String(id)) => Some(id.clone()),
@@ -670,7 +695,11 @@ fn placed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> 
 
 /// The `n`s `watch`'s last answer lists, in order.
 fn numbers(world: &World, watch: u32) -> Option<Vec<i64>> {
-    let answered = answer(world, watch)?;
+    numbered(&answer(world, watch)?)
+}
+
+/// The `n`s `answered` lists, in order.
+fn numbered(answered: &Value) -> Option<Vec<i64>> {
     let rows = answered.get("page").and_then(Value::as_array)?;
     #[expect(
         clippy::cast_possible_truncation,
@@ -721,8 +750,9 @@ fn chained(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
     opened(&mut world, 4003, &paged, &paging(100, second, 2))?;
     let mut faults = Vec::new();
     let mut lists = |world: &World, when: &str, expected: &[(u32, std::ops::Range<i64>)]| {
+        let answers = answers(world, expected.iter().map(|(watch, _)| *watch));
         for (watch, rows) in expected {
-            let listed = numbers(world, *watch);
+            let listed = answers.get(watch).and_then(numbered);
             if listed.as_deref() != Some(&rows.clone().collect::<Vec<_>>()) {
                 faults.push(format!(
                     "{when}, page {watch} listed {} where it lists rows {} to {}",

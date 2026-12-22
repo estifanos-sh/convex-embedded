@@ -1,46 +1,272 @@
 //! `downed <notes pack> <socket> [dir]`: what one link-down costs the device of a user who holds
 //! many rooms, real kernel cores over the notes demo's pack and its deployment's functions in
-//! process, as `spaced.rs` plays them. Alice creates `n` private spaces online, each its own
-//! audience and so its own room, holding her space list as the app does, then her network goes.
+//! process, as `spaced.rs` plays them. Alice creates private spaces online, each its own audience
+//! and so its own room, loads her whole space list a page of 64 at a time as the app does,
+//! creates her last [`LAST`] under it until she holds `n`, then her network goes.
 //!
-//! Gated: the allocations the link-down's turns make and the segment blocks they fetch grow at
-//! most linearly as her rooms grow tenfold, for a departure touches only the rows of the rooms it
-//! departs, each found by its room (docs/spec/sync/peers.yaml, Released, Departed;
-//! principles.Cost), so no cost moves out of memory into reads. And the rooms a landing visits,
-//! each room a landed row is tried against or looked up in, stay flat for one more space and grow
-//! linearly as she deletes a page of every space offline, each delete still pending as the page's
-//! earlier update lands: a row lands in the rooms its own scope names and the rooms whose render
-//! stands on it, which a row with no document left still has (Released, Scope), so her other rooms
-//! see none of it. And the rooms one row lands in stay flat as it moves through rooms tenfold,
-//! each placing a co-member's plain write on it while the device holds no document of it and then
-//! letting that write go: a room whose last cell on a row went no longer stands on it; nor does a
-//! room unseated after it landed a unit of a row it never held a cell on. And once those deletes
-//! finished their scheduled jobs, an offline edit of a fresh page of each space and its removal
-//! settle in at most one round for each distinct expiry of the finished jobs her store holds: a
-//! finished job's expiry is a wake of its own (docs/spec/mutations/scheduler.yaml, Retention), an
-//! offline device steps its clock to each wake its core asks, and a wake expires every job due by
-//! then.
+//! Gated, from a size whose store already holds segments: the allocations the link-down's turns
+//! make and the segment blocks they reach, cached or read, grow at most linearly as her rooms
+//! grow tenfold, for a departure touches only the rows of the rooms it departs, each found by its
+//! room (docs/spec/sync/peers.yaml, Released, Departed; principles.Cost). And no write
+//! transaction of hers fetches a block twice that it holds: what its lookups read and the first two
+//! blocks of each scan (docs/spec/storage/segments.md, Admission), counted by transaction and
+//! block, apart from maintenance. The reads alone are reported, not held to a growth, for the
+//! smaller store fits the block cache's fixed budget and the larger does not. And the last rooms
+//! she creates cost what they write, whatever she already holds: their allocations, their segment
+//! reads and the documents the deployment reads for them stay flat. The store's own maintenance is
+//! in no count but the blocks reached: a step pays the merge debt of every commit before it
+//! (docs/spec/storage/maintenance.md, Debt), so which turn it lands in says nothing of that turn.
+//!
+//! Gated from [`LANDED`] rooms: the rooms a landing visits, each room a landed row is tried
+//! against or looked up in, stay flat for one more space and grow linearly as she deletes a page
+//! of every space offline, each delete still pending as the page's earlier update lands: a row
+//! lands in the rooms its own scope names and the rooms whose render stands on it, which a row
+//! with no document left still has (Released, Scope), so her other rooms see none of it. And the
+//! rooms one row lands in stay flat as it moves through rooms tenfold, each placing a co-member's
+//! plain write on it while the device holds no document of it and then letting that write go: a
+//! room whose last cell on a row went no longer stands on it; nor does a room unseated after it
+//! landed a unit of a row it never held a cell on. And once those deletes finished their scheduled
+//! jobs, an offline edit of a fresh page of each space and its removal settle in at most one round
+//! for each distinct expiry of the finished jobs her store holds: a finished job's expiry is a wake
+//! of its own (docs/spec/mutations/scheduler.yaml, Retention), an offline device steps its clock to
+//! each wake its core asks, and a wake expires every job due by then.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Instant;
 
 use crate::HEAP;
 use binding::{CallKind, CoreInput};
 use storage::room::{Render, Room, Shown};
 use value::Value;
 
-use super::{Driven, Peer, Socket, World, object, paginated, request, token};
+use super::followed::alone;
+use super::grown::{answer, answers};
+use super::{World, object, page_rows, paginated, request};
 
-const ROOMS: u64 = 30;
-const SPACES: u32 = 41;
+const ROOMS: u64 = 300;
+/// The rooms the landings are counted from.
+const LANDED: u64 = 30;
+const SPACES: u32 = 1000;
+/// The last creations the per-room cost is taken over, few enough that the list's last page never
+/// lists past twice its 64 and splits.
+const LAST: u64 = 65;
 
-/// What Alice's link-down holding `rooms` spaces, her deletes and her removals cost.
+/// What a stretch of the device's turns did, or the thread's totals so far.
+#[derive(Clone, Copy, Default)]
+struct Work {
+    allocations: u64,
+    reads: u64,
+    bytes: u64,
+}
+
+impl Work {
+    fn now() -> Self {
+        let segments = storage::FILES.read()[lsm::counted::Class::Segment as usize];
+        Self {
+            allocations: HEAP.thread().blocks,
+            reads: segments.reads,
+            bytes: segments.fetched,
+        }
+    }
+
+    const fn since(self, before: Self) -> Self {
+        Self {
+            allocations: self.allocations - before.allocations,
+            reads: self.reads - before.reads,
+            bytes: self.bytes - before.bytes,
+        }
+    }
+
+    const fn plus(self, more: Self) -> Self {
+        Self {
+            allocations: self.allocations + more.allocations,
+            reads: self.reads + more.reads,
+            bytes: self.bytes + more.bytes,
+        }
+    }
+}
+
+/// The store's maintenance, told by the phases it enters: a step the core hands out and the share
+/// a commit pays at once (docs/spec/storage/maintenance.md, Unit, Backpressure).
+struct Maintained {
+    /// Each phase open now, and the totals its maintenance began at.
+    open: Vec<Option<Work>>,
+    done: Work,
+}
+
+thread_local! {
+    static MAINTAINED: RefCell<Maintained> = RefCell::new(Maintained {
+        open: Vec::with_capacity(64),
+        done: Work::default(),
+    });
+}
+
+impl Maintained {
+    fn enter(label: &'static str) {
+        MAINTAINED.with_borrow_mut(|held| {
+            let begins = matches!(label, "store maintenance" | "lsm backpressure")
+                && held.open.iter().all(Option::is_none);
+            held.open.push(begins.then(Work::now));
+        });
+    }
+
+    fn leave() {
+        MAINTAINED.with_borrow_mut(|held| {
+            if let Some(began) = held.open.pop().flatten() {
+                held.done = held.done.plus(Work::now().since(began));
+            }
+        });
+    }
+
+    fn done() -> Work {
+        MAINTAINED.with_borrow(|held| held.done)
+    }
+}
+
+/// What `run` did beside the store's maintenance, and what that maintenance did.
+fn worked(run: impl FnOnce() -> Result<(), String>) -> Result<(Work, Work), String> {
+    let (began, kept) = (Work::now(), Maintained::done());
+    run()?;
+    let maintained = Maintained::done().since(kept);
+    Ok((Work::now().since(began).since(maintained), maintained))
+}
+
+/// One size's costs: the link-down's, and the last [`LAST`] creations' with the documents the
+/// deployment read for them.
 struct Downed {
-    /// The allocations and segment blocks fetched of the link-down.
-    down: (u64, u64),
-    /// The rooms one more space's landing visits before it, and those her deletes' landings visit
-    /// after.
+    down: Work,
+    /// The distinct segment blocks, partitions and filters the link-down reached.
+    reached: u64,
+    /// The blocks the link-down's write transactions held.
+    held: u64,
+    /// The blocks a write transaction of the link-down fetched again though it holds them.
+    again: u64,
+    created: Work,
+    documents: u64,
+}
+
+/// The documents the deployment's runs read so far, every kind summed.
+fn documents(world: &mut World) -> Result<u64, String> {
+    Ok(world
+        .socket
+        .kinds()?
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, counts)| counts.get("read")?.as_u64())
+        .sum())
+}
+
+/// Holds Alice's space list, each page of 64 opened where the one before it ended until one is
+/// done, as `usePaginatedQuery` loads it: the pages' watches.
+fn listed(world: &mut World) -> Result<std::ops::Range<u32>, String> {
+    let mut cursor = Value::Null;
+    for watch in SPACES.. {
+        let first = world.peers.first_mut().ok_or("no such device")?;
+        let opts = object(&[("numItems", Value::Float64(64.0)), ("cursor", cursor)]);
+        let provider = first.provider;
+        first.driven.drive(vec![CoreInput::Watch {
+            watch,
+            provider,
+            request: request(
+                CallKind::Query,
+                "spaces:list",
+                &object(&[("paginationOpts", opts)]),
+            ),
+            hosted: true,
+        }])?;
+        world.settle()?;
+        let page = answer(world, watch).ok_or("a page of her list never answered")?;
+        if page.get("isDone") == Some(&Value::Boolean(true)) {
+            return Ok(SPACES..watch + 1);
+        }
+        cursor = page.get("continueCursor").cloned().unwrap_or(Value::Null);
+    }
+    Err("her list never ended".to_owned())
+}
+
+/// The costs of Alice's last creations and her link-down holding `rooms` spaces.
+fn downed(pack: &str, program: &str, dir: &Path, rooms: u64) -> Result<Downed, String> {
+    let mut world = alone(pack, program, "notes", &dir.join(format!("downed-{rooms}")))?;
+    world.peers.first_mut().ok_or("no device")?.driven.published = Some(Vec::new());
+    let create = |world: &mut World, at: u64| {
+        world
+            .call(
+                0,
+                CallKind::Mutation,
+                "spaces:create",
+                &object(&[
+                    ("kind", Value::String("private".to_owned())),
+                    ("name", Value::String(format!("Team {at}"))),
+                ]),
+            )
+            .map(|_| ())
+    };
+    let began = Instant::now();
+    for at in 0..rooms - LAST {
+        create(&mut world, at)?;
+    }
+    let most = began.elapsed();
+    let pages = listed(&mut world)?;
+    let read = documents(&mut world)?;
+    let began = Instant::now();
+    let mut created = Work::default();
+    for at in rooms - LAST..rooms {
+        created = created.plus(worked(|| create(&mut world, at))?.0);
+    }
+    let last = began.elapsed();
+    let documents = documents(&mut world)? - read;
+    let shown: usize = answers(&world, pages)
+        .into_values()
+        .filter_map(page_rows)
+        .map(|rows| rows.len())
+        .sum();
+    if shown as u64 != rooms {
+        return Err(format!("her list shows {shown} of her {rooms} spaces"));
+    }
+    let reached = lsm::counted::SPANS.reached();
+    let (held, again) = (lsm::counted::SPANS.held(), lsm::counted::SPANS.reheld());
+    lsm::counted::SPANS.begin();
+    let turned = worked(|| world.network(0, false));
+    lsm::counted::SPANS.end();
+    let (down, maintained) = turned?;
+    let reached = lsm::counted::SPANS.reached() - reached;
+    let held = lsm::counted::SPANS.held() - held;
+    let again = lsm::counted::SPANS.reheld() - again;
+    if lsm::counted::SPANS.full() {
+        return Err("the link-down reached more blocks than the bench counts".to_owned());
+    }
+    println!(
+        "downed {}",
+        serde_json::json!({
+            "rooms": rooms,
+            "ms a room, the last created": last.as_millis() / u128::from(LAST),
+            "ms a room, those before": most.as_millis() / u128::from(rooms - LAST),
+            "link-down blocks reached": reached,
+            "link-down blocks held": held,
+            "link-down reads": down.reads,
+            "link-down bytes": down.bytes,
+            "maintenance reads": maintained.reads,
+            "maintenance bytes": maintained.bytes,
+            "maintenance allocations": maintained.allocations,
+        })
+    );
+    Ok(Downed {
+        down,
+        reached,
+        held,
+        again,
+        created,
+        documents,
+    })
+}
+
+/// What Alice's landings visit as she holds a size's spaces, and what her removals cost.
+struct Landings {
+    /// The rooms one more space's landing visits, and those her deletes' landings visit.
     visited: (u64, u64),
     /// Her offline edits and removals.
     removed: Removed,
@@ -62,18 +288,14 @@ struct Removed {
     left: usize,
 }
 
-/// [`Downed`] of Alice's world holding `rooms` spaces.
-fn downed(pack: &str, program: &str, dir: &Path, rooms: u64) -> Result<Downed, String> {
-    let mut world = World::on(Socket::serving(program, "notes", 0)?);
-    let mut alice = Peer::new(
-        "alice",
-        1,
-        Driven::apart(pack, &dir.join(format!("downed-{rooms}")))?,
-    );
-    alice.token = token("alice");
-    alice.boot()?;
-    world.peers.push(alice);
-    world.settle()?;
+/// [`Landings`] of Alice's world holding `rooms` spaces.
+fn landings(pack: &str, program: &str, dir: &Path, rooms: u64) -> Result<Landings, String> {
+    let mut world = alone(
+        pack,
+        program,
+        "notes",
+        &dir.join(format!("landings-{rooms}")),
+    )?;
     let first = world.peers.first_mut().ok_or("no such device")?;
     let provider = first.provider;
     first.driven.drive(vec![CoreInput::Watch {
@@ -108,10 +330,7 @@ fn downed(pack: &str, program: &str, dir: &Path, rooms: u64) -> Result<Downed, S
     )?;
     world.settle()?;
     let visited = kernel::LANDED.load(std::sync::atomic::Ordering::Relaxed) - visited;
-    let fetched = storage::FILES.read()[2].fetched;
-    let (usage, downed) = HEAP.measure(|| world.network(0, false));
-    downed?;
-    let fetched = storage::FILES.read()[2].fetched - fetched;
+    world.network(0, false)?;
     world.network(0, true)?;
     world.settle()?;
     let mut pages = Vec::new();
@@ -144,15 +363,14 @@ fn downed(pack: &str, program: &str, dir: &Path, rooms: u64) -> Result<Downed, S
     world.network(0, true)?;
     world.settle()?;
     let deleted = kernel::LANDED.load(std::sync::atomic::Ordering::Relaxed) - deleted;
-    Ok(Downed {
-        down: (usage.blocks, fetched),
+    Ok(Landings {
         visited: (visited, deleted),
         removed: removed(&mut world, &spaces)?,
     })
 }
 
 /// Alice edits a fresh page of each of `spaces` and removes every space offline, then returns:
-/// [`Downed::removed`].
+/// [`Landings::removed`].
 fn removed(world: &mut World, spaces: &[Value]) -> Result<Removed, String> {
     let mut pages = Vec::new();
     for space in spaces {
@@ -322,55 +540,23 @@ fn withdrawn(dir: &Path, moves: u64) -> Result<u64, String> {
     Ok(u64::try_from(rooms).unwrap_or(u64::MAX))
 }
 
-pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
-    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: bench-core scale downed <notes pack> <socket.mjs> [dir]");
-        return ExitCode::FAILURE;
-    };
-    let dir = args.get(2).map_or_else(
-        || std::env::temp_dir().join("device-harness/downed"),
-        PathBuf::from,
-    );
-    let (small, large) = match (
-        downed(pack, program, &dir, ROOMS),
-        downed(pack, program, &dir, 10 * ROOMS),
-    ) {
-        (Ok(small), Ok(large)) => (small, large),
-        (Err(error), _) | (_, Err(error)) => {
-            eprintln!("downed: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let name = "rooms: a link-down touches only the rows of the rooms it departs";
-    let allocations = bench_trace::linear(
-        "P7",
-        name,
-        "allocations a link-down",
-        ROOMS,
-        small.down.0,
-        large.down.0,
-    );
-    let blocks = bench_trace::linear(
-        "P7",
-        name,
-        "segment blocks a link-down fetches",
-        ROOMS,
-        small.down.1,
-        large.down.1,
-    );
-    let visited = bench_trace::flat(
+/// The landings' gates, counted in rooms, and her offline removals', counted in wakes.
+fn landed(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let small = landings(pack, program, dir, LANDED)?;
+    let large = landings(pack, program, dir, 10 * LANDED)?;
+    let mut pass = bench_trace::flat(
         "P7",
         "rooms: a space's landing visits only the rooms its rows name",
         "rooms one more space's landing visits",
-        ROOMS,
+        LANDED,
         small.visited.0,
         large.visited.0,
     );
-    let deleted = bench_trace::linear(
+    pass &= bench_trace::linear(
         "P7",
         "rooms: a deleted page's landing visits only the room its space names",
         "rooms her pending page deletes' landings visit",
-        ROOMS,
+        LANDED,
         small.visited.1,
         large.visited.1,
     );
@@ -381,44 +567,105 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             removed.deadlines, removed.rounds
         );
     }
-    let woken = bench_trace::none(
+    pass &= bench_trace::none(
         "P3",
         "scheduler: every offline wake passes a finished job's deadline still due",
         "busy settle rounds of Alice's offline removals whose clock passes no deadline still due",
-        ROOMS,
+        LANDED,
         count(small.removed.idle),
         count(large.removed.idle),
     ) & bench_trace::none(
         "P3",
         "scheduler: an offline wake expires the deadlines its clock passed and no later one",
         "busy settle rounds after which the store's next expiry is not the first deadline still due",
-        ROOMS,
+        LANDED,
         count(small.removed.strayed),
         count(large.removed.strayed),
     ) & bench_trace::none(
         "P3",
         "scheduler: an offline device expires every finished job's deadline it steps past",
         "finished jobs' deadlines still due as Alice returns from her offline removals",
-        ROOMS,
+        LANDED,
         count(small.removed.left),
         count(large.removed.left),
     );
-    let (small, large) = match (withdrawn(&dir, ROOMS), withdrawn(&dir, 10 * ROOMS)) {
-        (Ok(small), Ok(large)) => (small, large),
-        (Err(error), _) | (_, Err(error)) => {
-            eprintln!("withdrawn: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let withdrawn = bench_trace::flat(
+    pass &= bench_trace::flat(
         "P7",
         "rooms: a row a room let go of lands in no room it moved through",
         "rooms a row withdrawn from every room it moved through lands in",
-        ROOMS,
-        small,
-        large,
+        LANDED,
+        withdrawn(dir, LANDED)?,
+        withdrawn(dir, 10 * LANDED)?,
     );
-    if allocations && blocks && visited && deleted && woken && withdrawn {
+    Ok(pass)
+}
+
+pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
+    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: bench-core scale downed <notes pack> <socket.mjs> [dir]");
+        return ExitCode::FAILURE;
+    };
+    storage::PHASES.get_or_init(|| (Maintained::enter, Maintained::leave));
+    let dir = args.get(2).map_or_else(
+        || std::env::temp_dir().join("device-harness/downed"),
+        PathBuf::from,
+    );
+    let sizes = downed(pack, program, &dir, ROOMS)
+        .and_then(|small| Ok((small, downed(pack, program, &dir, 10 * ROOMS)?)));
+    let (small, large) = match sizes {
+        Ok(sizes) => sizes,
+        Err(error) => {
+            eprintln!("RED downed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let held = |unit: &str, at: fn(&Downed) -> u64| {
+        bench_trace::linear(
+            "P7",
+            "rooms: a link-down touches only the rows of the rooms it departs",
+            unit,
+            ROOMS,
+            at(&small),
+            at(&large),
+        )
+    };
+    let mut pass = held("allocations a link-down", |size| size.down.allocations);
+    pass &= held("segment blocks a link-down reaches", |size| size.reached);
+    pass &= bench_trace::none(
+        "P7",
+        "rooms: a link-down fetches no block twice that its transaction holds",
+        "held blocks a link-down fetches again",
+        ROOMS,
+        small.again,
+        large.again,
+    );
+    let held = |unit: &str, at: fn(&Downed) -> u64| {
+        bench_trace::flat(
+            "P7",
+            "rooms: a room is created at a cost its device's other rooms do not grow",
+            unit,
+            ROOMS,
+            at(&small) / LAST,
+            at(&large) / LAST,
+        )
+    };
+    pass &= held("allocations a room", |size| size.created.allocations);
+    pass &= held("segment reads a room", |size| size.created.reads);
+    pass &= held("documents the deployment reads a room", |size| {
+        size.documents
+    });
+    if small.held == 0 || large.held == 0 {
+        eprintln!("RED downed: a link-down held no block, so what it fetches again is unmeasured");
+        pass = false;
+    }
+    match landed(pack, program, &dir) {
+        Ok(landed) => pass &= landed,
+        Err(error) => {
+            eprintln!("RED downed: {error}");
+            pass = false;
+        }
+    }
+    if pass {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

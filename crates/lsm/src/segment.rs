@@ -2055,6 +2055,8 @@ impl Segment {
                 crate::counted::SPANS.fetch(self.cache.reach, self.id, at as u64);
             }
         }
+        #[cfg(feature = "counters")]
+        self.cache.fetched(self.id, number..last + 1);
         let mut blocks = Vec::with_capacity(last - number + 1);
         for at in number..=last {
             let from = usize::try_from(part.at(at) - start).unwrap_or(0);
@@ -2069,6 +2071,8 @@ impl Segment {
             } else if pass {
                 self.cache.keep_block(self.id, at, &block);
             } else {
+                #[cfg(feature = "counters")]
+                self.cache.holding(self.id, at, 0);
                 self.cache.keep_closing(self.id, at, &block);
             }
             blocks.push(block);
@@ -2095,6 +2099,8 @@ impl Segment {
         if pass {
             crate::counted::SPANS.fetch(self.cache.reach, self.id, number as u64);
         }
+        #[cfg(feature = "counters")]
+        self.cache.fetched(self.id, number..number + 1);
         Block::unseal(self, number, at, &mut bytes)?;
         let block = Block::decode(&bytes).map(Arc::new)?;
         self.cache.missed();
@@ -2103,6 +2109,8 @@ impl Segment {
         } else if pass {
             self.cache.keep_block(self.id, number, &block);
         } else {
+            #[cfg(feature = "counters")]
+            self.cache.holding(self.id, number, 0);
             self.cache.keep_closing(self.id, number, &block);
         }
         Ok(block)
@@ -2286,6 +2294,8 @@ impl Blocks<'_> {
                     crate::counted::SPANS.fetch(segment.cache.reach, segment.id, at as u64);
                 }
             }
+            #[cfg(feature = "counters")]
+            segment.cache.fetched(segment.id, reader.buffered.clone());
             reader.opened.clear();
             reader.opened.resize(reader.places.len(), false);
             reader.window = (reader.window * 2).min(reader.most);
@@ -2316,6 +2326,8 @@ impl Blocks<'_> {
         } else if pass {
             segment.cache.keep_block(segment.id, number, &block);
         } else {
+            #[cfg(feature = "counters")]
+            segment.cache.holding(segment.id, number, self.read);
             segment.cache.keep_closing(segment.id, number, &block);
         }
         reader.unpacked.rotate_right(1);

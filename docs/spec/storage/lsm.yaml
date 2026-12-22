@@ -96,7 +96,7 @@ Counted:
     a file and each size asked; cipher messages and the nonces drawn while recorded; blocks unpacked and their bytes; the segment units, blocks, partitions, filters and a table
     at open, that its lookups and scans reach, cached or read, each once a bench operation and cache and none outside one, an operation reaching more than its table holds
     failing the measure; the most bytes a
-    maintenance step held; the keys a
+    maintenance step held; the blocks a write's transaction fetches again though it holds them; the keys a
     transaction touched; named phases; and the bytes, keys and versions memtables, runs and the
     cache hold) is read as plain integers, changes nothing the store does, and is reported
     (storage/reads.md, Counts): size is reported and never gated, while growth is gated

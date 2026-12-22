@@ -1007,7 +1007,7 @@ impl Driver {
     /// docs/spec/storage/segments.md, Admission
     #[cfg(feature = "counters")]
     pub(crate) fn close_held(&self) -> usize {
-        self.engine.close_held()
+        self.engine.held_blocks()
     }
 
     pub fn close_step(&self, durable: bool) -> Result<bool, StorageError> {

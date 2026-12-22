@@ -38,6 +38,8 @@ impl Engine {
     pub fn writing(self: &Arc<Self>) -> Transaction {
         let mut transaction = self.transaction();
         transaction.admit = Admit::Index;
+        #[cfg(feature = "counters")]
+        self.cache.begun();
         transaction
     }
 

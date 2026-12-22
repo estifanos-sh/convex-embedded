@@ -1186,6 +1186,10 @@ impl Transaction {
 
 impl Drop for Transaction {
     fn drop(&mut self) {
+        #[cfg(feature = "counters")]
+        if self.admit == Admit::Index {
+            self.engine.cache.ended();
+        }
         if self.overlay.roomy() {
             self.engine.restage(std::mem::take(&mut self.overlay));
         }

@@ -14,8 +14,9 @@
 //!   (`sized.rs`).
 //! - `exhausted <pack> [dir]`: a mutation whose handler holds past Convex's function memory limit
 //!   answers `limitExceeded` with Convex's text and writes nothing (`exhausted.rs`).
-//! - `downed <notes pack> <socket> [dir]`: what one link-down, and the rooms one more space's
-//!   landing visits, cost a device holding 30 and 300 rooms (`paired/downed.rs`).
+//! - `downed <notes pack> <socket> [dir]`: what one link-down and a room's creation cost a device
+//!   holding 300 and 3000 rooms, and the rooms a landing visits at 30 and 300
+//!   (`paired/downed.rs`).
 //! - `created <notes pack> <socket> [dir]`: a new page of the notes demo resolves on its device
 //!   and its view opens from it, before the deployment answers (`paired/created.rs`).
 //! - `spaced <notes pack> <socket> [dir]`: what one keystroke's push and settle cost the deployment
