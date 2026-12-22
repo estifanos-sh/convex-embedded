@@ -304,8 +304,9 @@ A copy of a frame that failed drops what it staged, so it leaves no dead bytes f
 ## Damaged
 
 A kept item that does not read (its length, checksum or tag fails, its payload is no item of its
-partition, or a file's chunks fail or do not make its size) is passed by its length, or with the rest of its run when its length cannot be trusted, and never stops what reads:
-every other item restores, every later write lands. A rewrite carries the rest of a run unread, and a
+partition, or a file's chunks fail or do not make its size) is passed by its length, or with the
+rest of its run when its length cannot be trusted, and never stops what reads: every item outside
+what is passed restores, every later write lands. A rewrite carries the rest of a run unread, and a
 frame inside it may be a row newer than a copy the rewrite moved past it, read by no later open
 either; no version scans past damage. A copy carries each frame that does not read, sealed under 3
 at its new place, its bytes as they lay, and the rest of a

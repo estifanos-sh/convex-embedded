@@ -87,18 +87,18 @@ NoLoss:
     never vanished, applied twice, silently partial, or retried forever. It outlives any end of the
     process once its frame is appended to the log, and a power cut only once a fence covering it
     has returned: until then a power cut or a failed sync may drop it. Three exceptions take even a
-    fenced write: a frame that rots (storage/outbox.md, Rot); a kept item that does not read,
-    passed by while every other restores (storage/outbox.md, Damaged); and, only until the stable
-    release (1.0), a store of another outbox format, emptied with its unsent writes, local rows and
-    `rejected` revisions (storage/outbox.md, Frozen). A flush or commit whose records a failed sync
-    or rot may have taken answers what the reopened store read (storage/end.md, Sync). NoLoss
-    governs the durability
-    of the writes the device accepted, where Convex governs the application's API and semantics:
-    where Convex holds an accepted write only in its client, which resends it over a new socket and
-    loses it when the client itself is lost, the write is kept past its client (runtime/tabs.yaml,
-    Stranded). Every deferred effect is
-    transactional: a refusal or rollback undoes only its own unit's delta and never drops deferred
-    work queued before or beside it.
+    fenced write: a frame that rots (storage/outbox.md, Rot); a kept item that does not read, and,
+    where its length cannot be trusted, the rest of its run, even a newer valid row in it, while
+    every item outside what is passed restores (storage/outbox.md, Damaged); and, only until the
+    stable release (1.0), a store of another outbox format, emptied with its unsent writes, local
+    rows and `rejected` revisions (storage/outbox.md, Frozen). A flush or commit whose records a
+    failed sync or rot may have taken answers what the reopened store read (storage/end.md, Sync).
+    NoLoss governs the durability of the writes the device accepted, where Convex governs the
+    application's API and semantics: where Convex holds an accepted write only in its client, which
+    resends it over a new socket and loses it when the client itself is lost, the write is kept past
+    its client (runtime/tabs.yaml, Stranded). Every deferred effect is transactional: a refusal or
+    rollback undoes only its own unit's delta and never drops deferred work queued before or beside
+    it.
   from: []
 
 Authorization:

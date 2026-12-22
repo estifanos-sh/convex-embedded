@@ -154,9 +154,10 @@ service or credential, or shared infrastructure goes to the owner.
    It outlives any end of the process once its frame is appended to the log, and a power cut only
    once a fence covering it has returned: until then a power cut or a failed sync may drop it. Three
    exceptions take even a fenced write (`docs/spec/storage/outbox.md`, Rot, Damaged, Frozen): a
-   frame that rots; a kept item that does not read, passed by while every other restores; and, only
-   until the stable release (1.0), a store of another outbox format, emptied with its unsent writes,
-   local rows and `rejected` revisions.
+   frame that rots; a kept item that does not read, and, where its length cannot be trusted, the
+   rest of its run, even a newer valid row in it, while every item outside what is passed restores;
+   and, only until the stable release (1.0), a store of another outbox format, emptied with its
+   unsent writes, local rows and `rejected` revisions.
    This governs the durability of the writes the device accepted, where principle 1 governs the
    application's API and semantics: where Convex holds an accepted write only in its client, which
    resends it over a new socket and loses it when the client itself is lost, the write is kept past

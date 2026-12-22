@@ -729,8 +729,8 @@ Chunked:
     caller exactly where the open's did, and is refused `EMBEDDED_INVALID_ARGUMENT` otherwise. An open of one chunk mints none and reads no identity
     for them, so it is cached as Caller says. Each
     chunk is a run of the handler, so a change to a page costs 1 + n + m runs: the open's, those of
-    the n queries of the set held, which the seal refuses, and those of the m of the fresh set, n or
-    m being 0 for an answer of one chunk, which has no set. A page's chunk count is bounded by
+    the n queries of the set held, which the device discards, and those of the m of the fresh set, n
+    or m being 0 for an answer of one chunk, which has no set. A page's chunk count is bounded by
     Convex's limits alone:
     the text is one string the run holds within Convex's runtime memory (`runtimeMemoryBytes`), at
     most two UTF-8 bytes a byte it holds, so it is at most twice that memory over a chunk's room,
