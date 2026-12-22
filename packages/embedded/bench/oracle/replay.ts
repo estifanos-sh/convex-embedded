@@ -3762,6 +3762,17 @@ export class Replay {
           "refused",
           `a replica retired before its first push, its retirement drained, then asked its first record's answer and pushed it, which ${admitted ? "was admitted" : "was refused"}, paying ${JSON.stringify(late?.written ?? null)} asks and leaving ${held(goneSlot) === undefined ? "no" : "a"} row, not refused paying none and leaving none`,
         );
+      const [moving, elsewhere, movedSlot] = ["ab", "cd", "ef"].map((hex) => hex.repeat(16));
+      await asking(moving, moving, 0, { written: [], released: [] });
+      const unbound = await asking(moving, elsewhere, 0, {
+        written: [{ slot: movedSlot, digest: withheld }],
+        released: [],
+      });
+      if (unbound?.written !== 0 || held(movedSlot) !== undefined)
+        this.#red(
+          "refused",
+          `a partitioned resend of a filed writer's record under another root, which its crossing answers unbound, paid ${JSON.stringify(unbound?.written ?? null)} asks and left ${held(movedSlot) === undefined ? "no" : "a"} row under its writer's old root, not none and none`,
+        );
       const brim = LIMITS.functionResultBytes - DocumentSize.value("");
       for (const [size, expect, drawn] of [
         [brim, "answered", undefined],
