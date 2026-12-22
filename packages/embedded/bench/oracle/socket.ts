@@ -47,7 +47,8 @@
  * written, records sent and answered, the replica it named and the conflicts it would meet, each
  * `table.index[fields]` (`{"frames": [], "pushes": [{calls, components, reads, read, bytes,
  * written, tabled, sent, answered, segments, replica, push, settle}]}`, {@link Socket.pushes});
- * `{"settles": true}` each scheduled job run, its calls and
+ * `{"counted": true}` what the store's transactions counted (`{"frames": [], "counted": {ranges,
+ * gets, read, examined}}`, {@link Socket.counted}); `{"settles": true}` each scheduled job run, its calls and
  * documents (`{"frames": [], "settles": [{name, calls, components, reads, read, written,
  * tabled}]}`); `{"chains": true}` each writer a retire step ran for while another of its writer
  * waited (`{"frames": [], "chains": [writer]}`); `{"refused": true}` each forward the deployment
@@ -886,6 +887,11 @@ class Socket {
     });
   }
 
+  /** What the store's transactions counted so far (`Versions.counted`). */
+  get counted(): Readonly<Versions["counted"]> {
+    return this.#store.counted;
+  }
+
   /** Each push counted, its conflicts found only when asked, outside every answer. */
   get pushes(): (Counted & { replica: string; push: string[]; settle: string[] })[] {
     return this.#pushes.map(({ device, at, since, ...counted }) => {
@@ -1458,6 +1464,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "rejected") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], rejected: socket.rejected })}\n`);
+    continue;
+  }
+  if (Reflect.get(Object(asked), "counted") === true) {
+    process.stdout.write(`${JSON.stringify({ frames: [], counted: socket.counted })}\n`);
     continue;
   }
   if (Reflect.get(Object(asked), "pushes") === true) {

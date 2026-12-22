@@ -18,7 +18,11 @@ const found = (each: Red): void => {
   say(Growth.line(each));
 };
 
-if (kind === "stamped") {
+if (kind === "stamping") {
+  process.exitCode = (await Growth.stamping(say)).failed === 0 ? 0 : 1;
+} else if (kind === "refiled") {
+  process.exitCode = (await Growth.refiled(say)).failed === 0 ? 0 : 1;
+} else if (kind === "stamped") {
   process.exitCode = (await Growth.stamped(say)).failed === 0 ? 0 : 1;
 } else if (kind === "owed") {
   const owed = await Growth.owed(found);

@@ -106,9 +106,9 @@ struct Session {
     writes: usize,
     args: u64,
     anatomy: storage::outbox::Anatomy,
-    /// The device's work from the reconnect until its queue is empty: allocations, bytes
-    /// allocated and store operations.
-    work: [u64; 3],
+    /// The work from the reconnect until the device's queue is empty: its allocations, bytes
+    /// allocated and store operations, and the documents the deployment's index ranges looked at.
+    work: [u64; 4],
     /// The folds of the live log an idle wake called from the reconnect until its queue is empty.
     idled: u64,
     pushes: usize,
@@ -216,6 +216,7 @@ fn session(
     let idled = peer.driven.core.store_idled();
     peer.driven.heard = Some(Vec::new());
     let before = world.socket.pushes()?.len();
+    let examined = world.socket.examined()?;
     phases::clear();
     let started = Instant::now();
     let (usage, drained) = HEAP.measure(|| {
@@ -231,6 +232,7 @@ fn session(
     let peer = world.peers.first_mut().ok_or("no device")?;
     let operations = peer.driven.core.store_operations() - operations;
     let idled = peer.driven.core.store_idled() - idled;
+    let examined = world.socket.examined()? - examined;
     let pushed = world.socket.pushes()?.split_off(before);
     let answered: u64 = pushed
         .iter()
@@ -277,7 +279,7 @@ fn session(
         writes,
         args,
         anatomy,
-        work: [usage.blocks, usage.allocated, operations],
+        work: [usage.blocks, usage.allocated, operations, examined],
         idled,
         pushes: pushed.len(),
         phases,
@@ -339,10 +341,11 @@ fn report(kind: &str, session: &Session) {
         );
     }
     println!(
-        "  reconnect: {:.1} allocations, {:.0} bytes, {:.2} store operations a write; {idled} idle folds; {pushes} pushes; drained in {} ms, plain Convex {}",
+        "  reconnect: {:.1} allocations, {:.0} bytes, {:.2} store operations, {:.1} deployment documents examined a write; {idled} idle folds; {pushes} pushes; drained in {} ms, plain Convex {}",
         per(work[0], writes),
         per(work[1], writes),
         per(work[2], writes),
+        per(work[3], writes),
         drained / 1000,
         plain.map_or_else(
             || "not comparable (sealed titles)".to_owned(),
@@ -398,9 +401,14 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             }
         }
         if let [small, large] = ran.as_slice() {
-            for (at, counter) in ["allocations", "bytes allocated", "store operations"]
-                .iter()
-                .enumerate()
+            for (at, counter) in [
+                "allocations",
+                "bytes allocated",
+                "store operations",
+                "deployment documents its index ranges examined",
+            ]
+            .iter()
+            .enumerate()
             {
                 let growth = per(large.work[at], large.writes)
                     / per(small.work[at], small.writes).max(f64::MIN_POSITIVE);

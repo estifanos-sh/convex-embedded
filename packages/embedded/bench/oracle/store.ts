@@ -51,14 +51,17 @@ const DECLARED = new Map(
 
 /** `db.vars.commitTs` resolved at commit wherever a document holds it, nested objects and arrays
  * included, as Convex resolves it (docs.convex.dev/database/advanced/commit-timestamp). */
-const resolved = (value: unknown, ts: bigint): unknown => {
+const resolved = (value: unknown, ts: bigint, visits = { values: 0 }): unknown => {
+  visits.values += 1;
   if (value === commitTsPlaceholder) return ts;
   if (Array.isArray(value)) {
-    const items = value.map((item) => resolved(item, ts));
+    const items = value.map((item) => resolved(item, ts, visits));
     return items.every((item, at) => item === value[at]) ? value : items;
   }
   if (typeof value !== "object" || value === null || value instanceof ArrayBuffer) return value;
-  const entries = Object.entries(value).map(([key, item]) => [key, resolved(item, ts)] as const);
+  const entries = Object.entries(value).map(
+    ([key, item]) => [key, resolved(item, ts, visits)] as const,
+  );
   return entries.every(([key, item]) => item === Reflect.get(value, key))
     ? value
     : Object.fromEntries(entries);
@@ -376,19 +379,33 @@ class Scan implements AsyncIterable<Doc> {
     };
     this.txn.reads.push(read);
     const after = this.#after;
-    const docs = [...this.txn.table(this.table).values()];
-    let held: Doc[];
+    const stop = this.#stop;
+    const walked = { looked: 0 };
+    let held: Iterable<Doc>;
     if (search === undefined) {
       const fields = this.txn.versions.fields(this.table, this.#index);
-      held = docs.filter((doc) => Scan.within(doc, this.#bounds));
-      held.sort((a, b) => Scan.compare(fields, a, b, this.#desc));
+      const ordered = this.txn
+        .table(this.table)
+        .ordered(this.#index, (a, b) => Scan.compare(fields, a, b, false), walked);
+      const [below, above] = Scan.ends(fields, this.#bounds);
+      const [before, beyond] = this.#desc ? [above, below] : [below, above];
+      held = (function* (scan: Scan): IterableIterator<Doc> {
+        const skip = (doc: Doc): boolean =>
+          before(doc) || (after !== undefined && !scan.#past(doc, after));
+        for (const doc of ordered.from(scan.#desc, skip, walked)) {
+          if (beyond(doc)) return;
+          if (Scan.within(doc, scan.#bounds)) yield doc;
+        }
+      })(this);
     } else {
+      const docs = [...this.txn.table(this.table).values()];
+      walked.looked += docs.length;
       const ranked = Scan.ranked(docs, search, this.#bounds);
       for (const { doc, score } of ranked) this.#scores.set(doc._id, score);
-      held = ranked.map(({ doc }) => doc);
+      held = ranked
+        .map(({ doc }) => doc)
+        .filter((doc) => after === undefined || this.#past(doc, after));
     }
-    if (after !== undefined) held = held.filter((doc) => this.#past(doc, after));
-    const stop = this.#stop;
     let done = false;
     try {
       for (const doc of held) {
@@ -407,8 +424,60 @@ class Scan implements AsyncIterable<Doc> {
       if (scanned?.cut === true) return;
       done = true;
     } finally {
+      this.txn.versions.counted.examined += walked.looked;
       if (done) read.until = undefined;
     }
+  }
+
+  /**
+   * Whether a document stands below the range `bounds` builds over `fields`, and whether above
+   * it, in ascending order: its equalities, then a lower or upper bound on the field after them,
+   * as Convex's index range takes them; a bound past that shape tested by {@link within}.
+   */
+  static ends(
+    this: void,
+    fields: readonly string[],
+    bounds: readonly Bound[],
+  ): [(doc: Doc) => boolean, (doc: Doc) => boolean] {
+    const [low, high]: [unknown[], unknown[]] = [[], []];
+    let [lowStrict, highStrict] = [false, false];
+    for (const field of fields) {
+      const on = bounds.filter((bound) => bound.field === field);
+      const eq = on.find(({ op }) => op === "eq");
+      if (eq !== undefined) {
+        low.push(eq.value);
+        high.push(eq.value);
+        continue;
+      }
+      const lower = on.find(({ op }) => op === "gt" || op === "gte");
+      const upper = on.find(({ op }) => op === "lt" || op === "lte");
+      if (lower !== undefined) {
+        low.push(lower.value);
+        lowStrict = lower.op === "gt";
+      }
+      if (upper !== undefined) {
+        high.push(upper.value);
+        highStrict = upper.op === "lt";
+      }
+      break;
+    }
+    const against = (doc: Doc, key: readonly unknown[]): number => {
+      for (const [at, value] of key.entries()) {
+        const each = order(Scan.field(doc, fields[at] ?? ""), value);
+        if (each !== 0) return each;
+      }
+      return 0;
+    };
+    return [
+      (doc) => {
+        const at = against(doc, low);
+        return low.length > 0 && (at < 0 || (at === 0 && lowStrict));
+      },
+      (doc) => {
+        const at = against(doc, high);
+        return high.length > 0 && (at > 0 || (at === 0 && highStrict));
+      },
+    ];
   }
 
   /** A bound's value as text that tells every two Convex values apart. */
@@ -754,6 +823,12 @@ class Txn {
     return this.table(name);
   }
 
+  /** `name` with `id` out of its indexes ({@link Rows.unfiled}), or filed in them again. */
+  filed(name: string, id: string, filed: boolean): void {
+    const rows = this.table(name);
+    this.#derived.set(name, filed ? rows.filed(id) : rows.unfiled(id));
+  }
+
   /** `name` with `id` holding `doc`, or without it. */
   #put(name: string, id: string, doc: Doc | undefined): void {
     const rows = this.#mutable(name);
@@ -1027,8 +1102,11 @@ export class Versions implements HostedIds {
   /** Every conflict a {@link write} at an older snapshot met, oldest first. */
   readonly conflicts: Conflict[] = [];
   /** Every transaction's index ranges and point reads, as Convex counts `databaseQueries` and the
-   * documents a `get` reads, and the documents they read. */
-  readonly counted = { ranges: 0, gets: 0, read: 0 };
+   * documents a `get` reads, the documents they read, and the documents the ranges looked at to
+   * find them (docs/spec/principles.yaml, Cost). */
+  readonly counted = { ranges: 0, gets: 0, read: 0, examined: 0 };
+  /** The values commits looked at to resolve `db.vars.commitTs` in what they wrote. */
+  readonly stamping = { values: 0 };
   /** The short code of the error that lost the running or last mutation's transaction, as
    * Convex's close frame names it; none while no nested call lost it ({@link Txn.load}). */
   lost: string | undefined;
@@ -1387,8 +1465,16 @@ export class Versions implements HostedIds {
 
   #commit(txn: Txn, snapshot: number): void {
     const ts = Versions.ts(this.now + 1);
+    const distinct = new Map<string, { table: string; id: string }>();
+    for (const { table, id } of txn.writes) distinct.set(`${table}\0${id}`, { table, id });
+    const stamped = [...distinct.values()].filter(({ table, id }) => {
+      const doc = txn.table(table).get(id);
+      return doc !== undefined && resolved(doc, ts, this.stamping) !== doc;
+    });
+    for (const { table, id } of stamped) txn.filed(table, id, false);
     for (const doc of txn.written)
-      for (const [key, held] of Object.entries(doc)) doc[key] = resolved(held, ts);
+      for (const [key, held] of Object.entries(doc)) doc[key] = resolved(held, ts, this.stamping);
+    for (const { table, id } of stamped) txn.filed(table, id, true);
     if (snapshot === this.now) this.#versions.push(txn.tables);
     else {
       const tables = new Map(this.newest);

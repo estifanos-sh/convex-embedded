@@ -648,6 +648,67 @@ export class Growth {
     }
   }
 
+  /** docs/spec/principles.yaml, Cost: one commit writing a row's scalar `n` times, then patching it
+   * an `n`-element list: the values the commit looks at to resolve `db.vars.commitTs`, a write,
+   * flat from `n` to `10n`. */
+  static async stamping(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const visits = async (n: number): Promise<number> => {
+      const store = new Versions(undefined, new Map([["notes", 10_001]]));
+      await store.write(async (ctx) => {
+        const id = await ctx.app.insert("notes", { n: 0, list: [] });
+        for (let at = 1; at < n; at += 1) await ctx.app.patch("notes", id, { n: at });
+        await ctx.app.patch("notes", id, { list: Array.from({ length: n }, (_, at) => at) });
+      });
+      return store.stamping.values / (n + 1);
+    };
+    const [small, big] = [await visits(100), await visits(1_000)];
+    const red = big > 2 * Math.max(small, 1);
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} a commit's scalar writes to one row and a list patch, values resolved a write 100 -> 1000: ${small.toFixed(1)} -> ${big.toFixed(1)}`,
+    );
+    return { failed: red ? 1 : 0 };
+  }
+
+  /** docs/spec/principles.yaml, Cost: an index a read built, then two rows inserted with
+   * `db.vars.commitTs` in the field it orders by and one without, committed: both directions of the index read
+   * the row where its resolved stamp stands, as a scan of the whole table does. */
+  static async refiled(this: void, print: (line: string) => void): Promise<{ failed: number }> {
+    const store = new Versions(
+      undefined,
+      new Map([["notes", 10_001]]),
+      new Map([["notes", new Map([["by_x", ["x"]]])]]),
+    );
+    const xs = (rows: readonly Record<string, unknown>[]): string =>
+      rows.map(({ x }) => String(x)).join(",");
+    await store.write(async (ctx) => {
+      for (const x of [1n, 4_000_000n, 5_000_000n]) await ctx.app.insert("notes", { x });
+    });
+    await store.read(store.now, async (ctx) => {
+      await ctx.app.query("notes").withIndex("by_x").collect();
+    });
+    await store.write(async (ctx) => {
+      await ctx.app.insert("notes", { x: ctx.app.vars.commitTs });
+      await ctx.app.insert("notes", { x: ctx.app.vars.commitTs });
+      await ctx.app.insert("notes", { x: 3_000_000n });
+    });
+    const above = (q: unknown): unknown =>
+      Reflect.apply(Reflect.get(Object(q), "gt"), q, ["x", 4_000_000n]);
+    const [ascending, descending] = await store.read(store.now, async (ctx) => [
+      await ctx.app.query("notes").withIndex("by_x").collect(),
+      await ctx.app.query("notes").withIndex("by_x", above).order("desc").collect(),
+    ]);
+    const stamp = Versions.ts(store.now);
+    const sorted = [1n, stamp, stamp, 3_000_000n, 4_000_000n, 5_000_000n].sort((a, b) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    );
+    const want = sorted.filter((x) => x > 4_000_000n).reverse();
+    const red = xs(ascending) !== sorted.join(",") || xs(descending) !== want.join(",");
+    print(
+      `growth: ${red ? "RED deployment" : "deployment"} an index read before a commit stamped its field: ascending ${xs(ascending)}, above 4000000 descending ${xs(descending)}, want ${sorted.join(",")} and ${want.join(",")}`,
+    );
+    return { failed: red ? 1 : 0 };
+  }
+
   /** {@link Inserted}: the first reads of a row the run inserted, a revision's alone, beside a get in
    * either order, two gets and a hundred reads at once and beside a delete, read the row once for the `_creationTime` Convex stamped, which each
    * answers. */
@@ -2187,6 +2248,8 @@ export class Growth {
       reds += stamped.failed;
       const tallied = await Growth.tallied(report, print);
       reds += tallied.failed;
+      reds += (await Growth.refiled(print)).failed;
+      reds += (await Growth.stamping(print)).failed;
     }
     if (kinds.length === KINDS.length && axes.length === AXES.length) {
       const units = await Growth.units(report);

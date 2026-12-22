@@ -2,8 +2,11 @@
  * One table's documents at one version, persistent: a write returns a new table that shares every
  * node off the written key's path with the old, so a history of versions costs what its commits
  * wrote, never a copy of each table a commit touched (Principle 7). A hash array mapped trie of
- * fan 32; iteration is a `Map`'s, insertion order, a key set again keeping its place.
+ * fan 32; iteration is a `Map`'s, insertion order, a key set again keeping its place. Each index a
+ * read ordered the table by is kept beside it ({@link ordered}), each write updating it.
  */
+import { Ordered, type Walked } from "./ordered";
+
 const BITS = 5;
 const FAN = 1 << BITS;
 const DEPTH = 32;
@@ -23,14 +26,54 @@ type Slot<V> = Entry<V> | Node<V>;
 export class Rows<V> {
   readonly #root: Node<V> | undefined;
   readonly #next: number;
+  /** The orders reads asked of this table, by name, built once and carried by every write. */
+  readonly #orders: Map<string, Ordered<V>>;
 
   constructor(
     root?: Node<V>,
     readonly size = 0,
     next = 0,
+    orders = new Map<string, Ordered<V>>(),
   ) {
     this.#root = root;
     this.#next = next;
+    this.#orders = orders;
+  }
+
+  /** The table in the order `name`, which `compare` decides: built at its first read, each row it
+   * visits counted in `walked`, then kept. */
+  ordered(name: string, compare: (a: V, b: V) => number, walked: Walked): Ordered<V> {
+    const held = this.#orders.get(name);
+    if (held !== undefined) return held;
+    walked.looked += this.size;
+    let built = new Ordered(compare);
+    for (const [key, value] of this.entries()) built = built.with(key, value);
+    this.#orders.set(name, built);
+    return built;
+  }
+
+  /** The table with `key` out of every order, its value still the one it was filed under. */
+  unfiled(key: string): Rows<V> {
+    const value = this.get(key);
+    if (value === undefined) return this;
+    return new Rows(this.#root, this.size, this.#next, this.#reordered(key, value, undefined));
+  }
+
+  /** The table with `key` filed in every order where its value now stands. */
+  filed(key: string): Rows<V> {
+    const value = this.get(key);
+    if (value === undefined) return this;
+    return new Rows(this.#root, this.size, this.#next, this.#reordered(key, undefined, value));
+  }
+
+  /** Each order with `key` moved from `before` to `after`, either absent. */
+  #reordered(key: string, before: V | undefined, after: V | undefined): Map<string, Ordered<V>> {
+    const orders = new Map<string, Ordered<V>>();
+    for (const [name, order] of this.#orders) {
+      const cut = before === undefined ? order : order.without(key, before);
+      orders.set(name, after === undefined ? cut : cut.with(key, after));
+    }
+    return orders;
   }
 
   get(key: string): V | undefined {
@@ -50,15 +93,22 @@ export class Rows<V> {
       this.#root === undefined
         ? Rows.#joined(0, entry, undefined)
         : Rows.#put(this.#root, entry, 0);
+    const orders = this.#reordered(key, held?.value, value);
     return held === undefined
-      ? new Rows(root, this.size + 1, this.#next + 1)
-      : new Rows(root, this.size, this.#next);
+      ? new Rows(root, this.size + 1, this.#next + 1, orders)
+      : new Rows(root, this.size, this.#next, orders);
   }
 
   /** The table without `key`. */
   without(key: string): Rows<V> {
-    if (this.#root === undefined || !this.has(key)) return this;
-    return new Rows(Rows.#cut(this.#root, Rows.#hash(key), key, 0), this.size - 1, this.#next);
+    const held = this.#entry(key);
+    if (this.#root === undefined || held === undefined) return this;
+    return new Rows(
+      Rows.#cut(this.#root, Rows.#hash(key), key, 0),
+      this.size - 1,
+      this.#next,
+      this.#reordered(key, held.value, undefined),
+    );
   }
 
   *values(): IterableIterator<V> {

@@ -170,6 +170,14 @@ impl Socket {
         ])
     }
 
+    /// The documents the deployment's index ranges looked at so far (`Versions.counted`).
+    pub(super) fn examined(&mut self) -> Result<u64, String> {
+        let answer = self.line(r#"{"counted":true}"#)?;
+        answer["counted"]["examined"]
+            .as_u64()
+            .ok_or_else(|| "the socket counted no examined documents".to_owned())
+    }
+
     /// The runs of the core's subscriptions of `kind` so far as the socket counts them, each
     /// count by its name.
     pub(super) fn pulls(&mut self, kind: &str) -> Result<serde_json::Value, String> {
