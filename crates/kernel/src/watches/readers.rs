@@ -15,7 +15,7 @@ use crate::handlers::tracker::{
 
 use super::intervals::{End, Intervals};
 use super::order;
-use super::records::{Fielded, Filers, Records, Row, Slot};
+use super::records::{Filers, Records, Role, Slot};
 
 pub(crate) type Reader = u32;
 
@@ -171,7 +171,7 @@ impl Readers {
         self.delete_unnamed(reader, &reads.unnamed);
         for id in &reads.paired {
             self.records.held(id, |row| {
-                row.paired.remove(&reader);
+                row.drop(Role::Paired, reader);
             });
         }
     }
@@ -233,13 +233,13 @@ impl Readers {
             &mut self.records,
             reader,
             (&old.unnamed, &new.unnamed),
-            |row| &mut row.unnamed,
+            Role::Unnamed,
         );
         refiled(
             &mut self.records,
             reader,
             (&old.paired, &new.paired),
-            |row| &mut row.paired,
+            Role::Paired,
         );
         if copy && old.shown != new.shown {
             let (gone, came) = differ_by(&old.shown, &new.shown, |a, b| {
@@ -318,7 +318,7 @@ impl Readers {
             numbers.sort_unstable();
             numbers.dedup();
             self.records
-                .with(&row.id, |held| held.file(&numbers, Fielded::Shown, reader));
+                .with(&row.id, |held| held.file(&numbers, Role::Shown, reader));
         }
     }
 
@@ -330,7 +330,7 @@ impl Readers {
                 .filter_map(|field| self.field_numbers.get(field).copied())
                 .collect();
             self.records.held(&row.id, |held| {
-                held.unfile(&numbers, Fielded::Shown, reader);
+                held.unfile(&numbers, Role::Shown, reader);
             });
         }
     }
@@ -338,18 +338,28 @@ impl Readers {
     fn delete_unnamed(&mut self, reader: Reader, ids: &[Arc<str>]) {
         for id in ids {
             self.records.held(id, |row| {
-                row.unnamed.remove(&reader);
+                row.drop(Role::Unnamed, reader);
             });
         }
     }
 
     pub(crate) fn named(&self, id: &str, into: &mut Set) {
-        extend(into, self.records.get(id).map(|row| &row.unnamed));
+        into.extend(
+            self.records
+                .get(id)
+                .into_iter()
+                .flat_map(|row| row.holding(&[Role::Unnamed])),
+        );
     }
 
     /// docs/spec/runtime/dispatch.yaml, Localized
     pub(crate) fn paired(&self, id: &str, into: &mut Set) {
-        extend(into, self.records.get(id).map(|row| &row.paired));
+        into.extend(
+            self.records
+                .get(id)
+                .into_iter()
+                .flat_map(|row| row.holding(&[Role::Paired])),
+        );
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
@@ -425,8 +435,8 @@ impl Readers {
     ) {
         for id in ids {
             self.records.with(id, |row| {
-                row.readers.insert(reader);
-                row.file(named, Fielded::Read, reader);
+                row.hold(Role::Read, reader);
+                row.file(named, Role::Read, reader);
             });
         }
     }
@@ -439,8 +449,8 @@ impl Readers {
     ) {
         for id in ids {
             self.records.held(id, |row| {
-                row.readers.remove(&reader);
-                row.unfile(named, Fielded::Read, reader);
+                row.drop(Role::Read, reader);
+                row.unfile(named, Role::Read, reader);
             });
         }
     }
@@ -479,10 +489,10 @@ impl Readers {
         for id in ids {
             if enters {
                 self.records
-                    .with(id, |row| row.file(named, Fielded::Read, reader));
+                    .with(id, |row| row.file(named, Role::Read, reader));
             } else {
                 self.records
-                    .held(id, |row| row.unfile(named, Fielded::Read, reader));
+                    .held(id, |row| row.unfile(named, Role::Read, reader));
             }
         }
     }
@@ -633,8 +643,7 @@ impl Readers {
                 extend(into, self.whole.get(table));
             }
             if let Some(held) = self.records.get(row.id.as_str()) {
-                extend(into, Some(&held.readers));
-                extend(into, Some(&held.unnamed));
+                into.extend(held.holding(&[Role::Read, Role::Unnamed]));
             }
             if let Some(document) = &row.doc {
                 self.stab(table, document, into);
@@ -802,21 +811,17 @@ fn refiled(
     records: &mut Records,
     reader: Reader,
     (old, new): (&[Arc<str>], &[Arc<str>]),
-    by: fn(&mut Row) -> &mut Filers,
+    role: Role,
 ) {
     if old == new {
         return;
     }
     let (gone, came) = differ(old, new);
     for id in &gone {
-        records.held(id, |row| {
-            by(row).remove(&reader);
-        });
+        records.held(id, |row| row.drop(role, reader));
     }
     for id in &came {
-        records.with(id, |row| {
-            by(row).insert(reader);
-        });
+        records.with(id, |row| row.hold(role, reader));
     }
 }
 
@@ -942,6 +947,68 @@ impl Pointed {
             readers.refile(reader, &one, &ReadSet::empty(), false);
         }
         Self::shaped() - before
+    }
+}
+
+/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/dispatch.yaml, Readers
+#[cfg(feature = "counters")]
+pub struct Sparse {
+    watches: u32,
+}
+
+#[cfg(feature = "counters")]
+impl Sparse {
+    #[must_use]
+    pub const fn new(watches: u32) -> Self {
+        Self { watches }
+    }
+
+    fn held() -> u64 {
+        crate::HELD.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn read() -> ReadSet {
+        ReadSet {
+            docs: BTreeMap::from([("notes".to_owned(), Box::from([Arc::from("held")]))]),
+            ..ReadSet::empty()
+        }
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers; docs/spec/queries/watches.yaml, Unreturned
+    #[must_use]
+    pub fn heard(&self) -> (u64, usize) {
+        let mut readers = Readers::default();
+        let read = Self::read();
+        for watch in 0..self.watches {
+            readers.refile(watch, &ReadSet::empty(), &read, false);
+        }
+        readers.records.hear("held", None, self.watches);
+        let before = Self::held();
+        let heard = readers.records.heard("held").count();
+        (Self::held() - before, heard)
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    #[must_use]
+    pub fn reached(&self) -> (u64, usize) {
+        let mut readers = Readers::default();
+        for watch in 0..self.watches {
+            readers.records.hear("held", None, watch);
+        }
+        readers.refile(self.watches, &ReadSet::empty(), &Self::read(), false);
+        let change = WatchChange {
+            tables: Vec::new(),
+            rows: vec![binding::WatchedDoc {
+                table: "notes".to_owned(),
+                id: "held".to_owned(),
+                doc: None,
+                fields: None,
+            }],
+        };
+        let mut into = Set::new();
+        let before = Self::held();
+        readers.reach(&change, &mut into);
+        (Self::held() - before, into.len())
     }
 }
 

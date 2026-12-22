@@ -230,6 +230,41 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     }
 }
 
+/// The two sparse rows: one row held by n watches in one role and one watch in another, a
+/// lookup of the other role touching a logarithm of the holders, not each of them.
+fn sparse() -> bool {
+    let sizes = (u64::from(SCANS), 10 * u64::from(SCANS));
+    let (small, large) = (kernel::Sparse::new(SCANS), kernel::Sparse::new(10 * SCANS));
+    let rows = [
+        (
+            "holders a hearing of one row touches, n readers beside one hearer",
+            (small.heard(), large.heard()),
+        ),
+        (
+            "holders a write to one row touches, n hearers beside one reader",
+            (small.reached(), large.reached()),
+        ),
+    ];
+    let mut pass = true;
+    for (name, ((at, hits), (at_m, hits_m))) in rows {
+        let grown = hits == 1 && hits_m == 1 && at_m <= 2 * at.max(1);
+        pass &= grown;
+        println!(
+            "{}",
+            gate(
+                "resident",
+                name,
+                "holders",
+                sizes,
+                (at, at_m),
+                "<= 2x",
+                grown
+            )
+        );
+    }
+    pass
+}
+
 /// The two shape rows: each prints its gate line, and both pass.
 fn shaped() -> bool {
     let sizes = (u64::from(SCANS), 10 * u64::from(SCANS));
@@ -245,7 +280,7 @@ fn shaped() -> bool {
             (small.closed(), large.closed()),
         ),
     ];
-    let mut pass = fielded();
+    let mut pass = fielded() & sparse();
     for (name, (at, at_m)) in rows {
         let per = (at / sizes.0, at_m / sizes.1);
         let grown = per.1 <= 2 * per.0.max(1);

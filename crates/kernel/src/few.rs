@@ -19,6 +19,8 @@ pub(crate) enum Few<T> {
 pub(crate) enum Iter<'a, T> {
     Inline(Option<&'a T>, Option<&'a T>),
     Many(btree_set::Iter<'a, T>),
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    Range(btree_set::Range<'a, T>),
 }
 
 impl<'a, T> Iterator for Iter<'a, T> {
@@ -28,6 +30,7 @@ impl<'a, T> Iterator for Iter<'a, T> {
         match self {
             Self::Inline(first, second) => first.take().or_else(|| second.take()),
             Self::Many(many) => many.next(),
+            Self::Range(range) => range.next(),
         }
     }
 }
@@ -48,6 +51,19 @@ impl<T: Ord> Few<T> {
             Self::One(one) => Iter::Inline(Some(one), None),
             Self::Two(first, second) => Iter::Inline(Some(first), Some(second)),
             Self::Many(many) => Iter::Many(many.iter()),
+        }
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    pub(crate) fn range<'a>(&'a self, from: &T, to: &T) -> Iter<'a, T> {
+        let within = |one: &&'a T| *one >= from && *one <= to;
+        match self {
+            Self::Empty => Iter::Inline(None, None),
+            Self::One(one) => Iter::Inline(Some(one).filter(within), None),
+            Self::Two(first, second) => {
+                Iter::Inline(Some(first).filter(within), Some(second).filter(within))
+            }
+            Self::Many(many) => Iter::Range(many.range(from..=to)),
         }
     }
 
