@@ -196,20 +196,24 @@ impl Cursor {
             .decode(text)
             .ok()?;
         let text = std::str::from_utf8(&bytes).ok()?;
-        let body = storage::json::object(text).ok()?;
+        let body = Body::read(text)?;
         let string = |raw: &storage::json::Raw| match storage::json::value(raw.get()).ok()? {
             Value::String(text) => Some(text),
             _ => None,
         };
-        let scope = match body.get("s") {
+        let col = |raw: Option<&storage::json::Raw>| match raw {
+            None => Some(ColValue::Undefined),
+            Some(raw) => Some(ColValue::of(Some(&storage::json::value(raw.get()).ok()?))),
+        };
+        let scope = match body.scope {
             None => None,
             Some(held) => Some(string(held)?),
         };
-        let pin = match body.get("p") {
+        let pin = match body.pin {
             None => None,
             Some(held) => Some(string(held)?),
         };
-        let sealed = match body.get("e") {
+        let sealed = match body.sealed {
             None => None,
             Some(held) => Some(string(held)?),
         };
@@ -217,31 +221,32 @@ impl Cursor {
             return None;
         }
         // docs/spec/runtime/dispatch.yaml, Copied
-        let unplaced = body.get("k").is_some_and(|key| key.get() == "null");
-        if scope.is_none() && (sealed.is_none() || (body.contains_key("k") && !unplaced)) {
+        let unplaced = body.key.is_some_and(|key| key.get() == "null");
+        if scope.is_none() && (sealed.is_none() || (body.key.is_some() && !unplaced)) {
             return None;
         }
         let mut stand = Vec::new();
-        if let Some(held) = body.get("u") {
+        if let Some(held) = body.stand {
             if scope.is_some() {
                 return None;
             }
-            for entry in storage::json::array(held.get()).ok()? {
-                let entry = storage::json::array(entry.get()).ok()?;
-                stand.push(match entry.first() {
-                    None => ColValue::Undefined,
-                    Some(raw) => ColValue::of(Some(&storage::json::value(raw.get()).ok()?)),
-                });
-            }
+            storage::json::items(held.get(), &mut |entry| {
+                leading(entry)
+                    .and_then(|([first, _], _)| col(first))
+                    .map(|col| stand.push(col))
+                    .is_some()
+            })
+            .ok()?;
         }
         let mut past = Vec::new();
-        if let Some(held) = body.get("w") {
+        if let Some(held) = body.past {
             sealed.as_ref()?;
-            for id in storage::json::array(held.get()).ok()? {
-                past.push(string(id)?);
-            }
+            storage::json::items(held.get(), &mut |id| {
+                string(id).map(|id| past.push(id)).is_some()
+            })
+            .ok()?;
         }
-        let Some(entries) = body.get("k") else {
+        let Some(entries) = body.key else {
             return Some(Self {
                 scope,
                 position: Place::Start,
@@ -269,18 +274,16 @@ impl Cursor {
             });
         }
         let mut position = Vec::new();
-        for entry in storage::json::array(entries.get()).ok()? {
-            let entry = storage::json::array(entry.get()).ok()?;
-            let field = string(entry.first()?)?;
-            if entry.len() > 2 {
-                return None;
-            }
-            let col = match entry.get(1) {
-                None => ColValue::Undefined,
-                Some(raw) => ColValue::of(Some(&storage::json::value(raw.get()).ok()?)),
+        storage::json::items(entries.get(), &mut |entry| {
+            let Some(([Some(first), second], 1 | 2)) = leading(entry) else {
+                return false;
             };
-            position.push((field, col));
-        }
+            string(first)
+                .zip(col(second))
+                .map(|placed| position.push(placed))
+                .is_some()
+        })
+        .ok()?;
         Some(Self {
             scope,
             position: Place::At(position),
@@ -422,5 +425,51 @@ impl Answer {
             None => exhausted,
             Some(end) => end.is_end() && exhausted,
         }
+    }
+}
+
+/// docs/spec/runtime/dispatch.yaml, Cursored
+fn leading(raw: &storage::json::Raw) -> Option<([Option<&storage::json::Raw>; 2], usize)> {
+    let (mut lead, mut count) = ([None; 2], 0usize);
+    storage::json::items(raw.get(), &mut |item| {
+        if let Some(slot) = lead.get_mut(count) {
+            *slot = Some(item);
+        }
+        count += 1;
+        true
+    })
+    .ok()?;
+    Some((lead, count))
+}
+
+/// docs/spec/runtime/dispatch.yaml, Cursored
+#[derive(Default)]
+struct Body<'t> {
+    scope: Option<&'t storage::json::Raw>,
+    pin: Option<&'t storage::json::Raw>,
+    sealed: Option<&'t storage::json::Raw>,
+    key: Option<&'t storage::json::Raw>,
+    stand: Option<&'t storage::json::Raw>,
+    past: Option<&'t storage::json::Raw>,
+}
+
+impl<'t> Body<'t> {
+    fn read(text: &'t str) -> Option<Self> {
+        let mut body = Self::default();
+        storage::json::fields(text, &mut |name, raw| {
+            let slot = match name {
+                "s" => &mut body.scope,
+                "p" => &mut body.pin,
+                "e" => &mut body.sealed,
+                "k" => &mut body.key,
+                "u" => &mut body.stand,
+                "w" => &mut body.past,
+                _ => return true,
+            };
+            *slot = Some(raw);
+            true
+        })
+        .ok()?;
+        Some(body)
     }
 }
