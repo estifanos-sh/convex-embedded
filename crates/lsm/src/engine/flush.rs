@@ -344,6 +344,7 @@ impl Engine {
         state.retired = Vec::new();
         self.publish(&mut state);
         self.cache.clear();
+        self.cache.closed();
         Self::delete(self.io.as_ref(), &self.name)
     }
 
@@ -362,6 +363,11 @@ impl Engine {
             state.stage = Stage::Fenced { target };
         }
         Ok(target)
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    pub fn hold_close(&self) {
+        self.cache.closing();
     }
 
     /// docs/spec/storage/maintenance.md, Machine

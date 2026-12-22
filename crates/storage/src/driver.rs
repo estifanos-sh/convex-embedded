@@ -917,6 +917,11 @@ impl Driver {
         )
     }
 
+    /// docs/spec/storage/segments.md, Admission
+    pub fn hold_close(&self) {
+        self.engine.hold_close();
+    }
+
     pub fn close_step(&self, durable: bool) -> Result<bool, StorageError> {
         {
             let mut open = self.open.lock();

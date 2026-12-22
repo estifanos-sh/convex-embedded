@@ -195,6 +195,7 @@ impl Engine {
                     state.segments = Arc::new([]);
                     self.publish(&mut state);
                     self.cache.clear();
+                    self.cache.closed();
                 }
                 Ok(Step {
                     work: done + sorted,

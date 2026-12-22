@@ -626,6 +626,7 @@ impl Engine {
     fn end(&self, state: &mut State) {
         state.stage = Stage::Ended;
         self.publish(state);
+        self.cache.closed();
     }
 
     /// docs/spec/storage/segments.md, Pin

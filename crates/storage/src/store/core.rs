@@ -266,6 +266,9 @@ impl EmbeddedStore {
         }
         let durable = !self.path_key.starts_with(":memory:");
         let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if durable {
+                txn.driver.hold_close();
+            }
             // docs/spec/storage/durability.md, Marker
             let disarmed = if durable && txn.driver.committing() {
                 txn.atomic(|| txn.replica_disarm()).map(|_| ())

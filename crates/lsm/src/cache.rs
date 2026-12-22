@@ -18,6 +18,8 @@ pub(crate) struct Cache {
     state: Mutex<Held>,
     /// docs/spec/storage/segments.md, Admission
     step: Mutex<Option<Step>>,
+    /// docs/spec/storage/segments.md, Admission
+    closing: Mutex<Option<Closing>>,
     hits: AtomicU64,
     misses: AtomicU64,
     /// docs/spec/storage/reads.md, Counts
@@ -33,6 +35,9 @@ struct Step {
     units: HashMap<(u64, usize), Unit>,
     bytes: usize,
 }
+
+/// docs/spec/storage/segments.md, Admission
+type Closing = HashMap<(u64, usize), Arc<Block>>;
 
 /// docs/spec/storage/segments.md, Admission
 pub(crate) struct Hold<'c>(&'c Cache);
@@ -239,6 +244,7 @@ impl Cache {
             budget,
             state: Mutex::default(),
             step: Mutex::new(None),
+            closing: Mutex::new(None),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
             decoded: AtomicU64::new(0),
@@ -474,10 +480,12 @@ impl Cache {
 
     /// docs/spec/storage/segments.md, Admission
     pub(crate) fn held_block(&self, segment: u64, block: usize) -> Option<Arc<Block>> {
-        match self.held((segment, block))? {
-            Unit::Block(block) => Some(block),
-            _ => None,
+        if let Some(Unit::Block(block)) = self.held((segment, block)) {
+            return Some(block);
         }
+        let taken = self.close().as_mut()?.remove(&(segment, block))?;
+        self.keep_block(segment, block, &taken);
+        Some(taken)
     }
 
     /// docs/spec/storage/segments.md, Admission
@@ -486,6 +494,31 @@ impl Cache {
         step.as_ref()
             .filter(|step| step.owner == std::thread::current().id())
             .is_some_and(|step| step.units.contains_key(&(segment, block)))
+            || self
+                .close()
+                .as_ref()
+                .is_some_and(|held| held.contains_key(&(segment, block)))
+    }
+
+    fn close(&self) -> std::sync::MutexGuard<'_, Option<Closing>> {
+        self.closing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    pub(crate) fn closing(&self) {
+        self.close().get_or_insert_default();
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    pub(crate) fn closed(&self) {
+        *self.close() = None;
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    pub(crate) fn keep_closing(&self, segment: u64, block: usize, decoded: &Arc<Block>) {
+        if let Some(held) = self.close().as_mut() {
+            held.insert((segment, block), Arc::clone(decoded));
+        }
     }
 
     /// docs/spec/storage/segments.md, Admission

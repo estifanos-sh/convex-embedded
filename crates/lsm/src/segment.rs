@@ -2010,6 +2010,8 @@ impl Segment {
                 self.cache.write(self.id, at, &block, false);
             } else if pass {
                 self.cache.keep_block(self.id, at, &block);
+            } else {
+                self.cache.keep_closing(self.id, at, &block);
             }
             blocks.push(block);
         }
@@ -2041,6 +2043,8 @@ impl Segment {
             self.cache.write(self.id, number, &block, false);
         } else if pass {
             self.cache.keep_block(self.id, number, &block);
+        } else {
+            self.cache.keep_closing(self.id, number, &block);
         }
         Ok(block)
     }
@@ -2251,6 +2255,8 @@ impl Blocks<'_> {
                 .write(segment.id, number, &block, self.read >= CACHED);
         } else if pass {
             segment.cache.keep_block(segment.id, number, &block);
+        } else {
+            segment.cache.keep_closing(segment.id, number, &block);
         }
         reader.unpacked.rotate_right(1);
         reader.unpacked[0] = Some((number, Arc::clone(&block)));
