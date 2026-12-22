@@ -169,8 +169,8 @@ const notesPack = async (stores: string): Promise<string> => {
   return join(stores, "notes.pack");
 };
 
-/** The deployment's modules the oracle and the core's gates run in process: its sweep and its
- * socket. */
+/** The deployment's modules the oracle and the core's gates run in process: its sweep, its
+ * socket and its reserved parts. */
 const oracleBuild = async (): Promise<{ sweep: string; socket: string }> => {
   await workspace.must(workspace.vp, ["build", "--config", "bench/oracle/oracle.config.ts"], {
     cwd: workspace.package,
@@ -536,6 +536,13 @@ const rowsOf = (venue: Venue): readonly Row[] => {
     ["core sized record", core, ["scale", "sized", pack, socket, dir("sized")], "costs"],
     ["core spaced keystroke", core, ["scale", "spaced", notes, socket, dir("spaced")], "costs"],
     ["core rooms down", core, ["scale", "downed", notes, socket, dir("downed")], "costs"],
+    ["core reserved reads", core, ["scale", "reserved", notes, socket, dir("reserved")], "costs"],
+    [
+      "oracle reserved parts",
+      "node",
+      ["--no-warnings", cached("oracle-build/reserved.mjs")],
+      "costs",
+    ],
     ["core created page", core, ["scale", "created", notes, socket, dir("created")], "costs"],
     ["core followed rows", core, ["scale", "followed", notes, socket, dir("followed")], "costs"],
     ["core scrolled list", core, ["scale", "scrolled", notes, socket, dir("scrolled")], "costs"],
