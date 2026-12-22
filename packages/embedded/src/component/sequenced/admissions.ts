@@ -11,6 +11,7 @@ import { Capabilities } from "./capabilities";
 import { Receipts } from "./receipts";
 import { type Claimed, Replicas } from "./replicas";
 import { Secret } from "./secret";
+import type { Stood } from "../stamp";
 import type {
   Admission as AdmissionLaw,
   Retired,
@@ -21,6 +22,12 @@ import type { Hold, Snapshot as SnapshotLaw } from "../../../../../docs/spec/fie
 
 /** {@link Held} */
 export type Settled = Omit<NonNullable<Admission>, "_id">;
+
+/** {@link SnapshotLaw} */
+export interface Viewed {
+  readonly admission: Doc<"admissions"> | null;
+  readonly stood: Stood;
+}
 
 /** {@link Hold} */
 type Row =
@@ -49,11 +56,12 @@ export class Admissions implements Admitted<Logged> {
   constructor(
     private readonly ctx: MutationCtx,
     private readonly held: Admission | undefined,
-    private readonly viewed?: Doc<"admissions"> | null,
+    private readonly viewed?: Viewed,
   ) {
     if (held !== undefined && held !== null)
       this.#row = { kind: "handed", id: held._id, writer: held.writer, owed: {} };
-    else if (viewed !== undefined && viewed !== null) this.found(viewed);
+    else if (viewed?.admission !== undefined && viewed.admission !== null)
+      this.found(viewed.admission);
   }
 
   async next(claimed: Claimed): Promise<Replicas> {
@@ -71,18 +79,18 @@ export class Admissions implements Admitted<Logged> {
   }
 
   /** {@link SnapshotLaw}, {@link Hold} */
-  static async view(
-    this: void,
-    ctx: MutationCtx,
-    writer: string,
-  ): Promise<Doc<"admissions"> | null> {
-    const { writer: snap, at } = await ctx.runQuery(
+  static async view(this: void, ctx: MutationCtx, writer: string): Promise<Viewed> {
+    const {
+      writer: snap,
+      at,
+      stood,
+    } = await ctx.runQuery(
       internal.chunks.view,
       { writer, whole: false, fields: Paged.encode([]) },
       { useStaleSnapshot: true },
     );
     if (at !== ctx.meta.getSnapshotTs()) throw Unpushed.encode({ kind: "unsnapshot" });
-    return await new Snapshot(snap).admission(writer);
+    return { admission: await new Snapshot(snap).admission(writer), stood };
   }
 
   get from(): number {
@@ -97,8 +105,8 @@ export class Admissions implements Admitted<Logged> {
       const { _id: _, ...row } = this.held;
       return row;
     }
-    if (this.viewed === undefined || this.viewed === null) return null;
-    const { _id: _, _creationTime: __, ...row } = this.viewed;
+    if (this.viewed?.admission === undefined || this.viewed.admission === null) return null;
+    const { _id: _, _creationTime: __, ...row } = this.viewed.admission;
     return row;
   }
 

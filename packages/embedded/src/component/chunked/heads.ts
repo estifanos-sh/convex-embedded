@@ -3,8 +3,8 @@ import { type Infer, type Value, v } from "convex/values";
 import type { Room } from "../room";
 import { Matched } from "../../server/matched";
 import { Respelled as Names } from "../../server/respelled";
-import type { Doc, MutationCtx } from "../server";
-import type { Admissions } from "../sequenced/admissions";
+import type { MutationCtx } from "../server";
+import type { Admissions, Viewed } from "../sequenced/admissions";
 import type { HeldAnswer } from "../sequenced/answers";
 import { ensureKind, kindValidator } from "./kind";
 import { type Prepared, type Preparation, Push } from "./push";
@@ -137,7 +137,7 @@ export class Heads {
   }
 
   /** {@link Behind} */
-  async view(): Promise<Doc<"admissions"> | null> {
+  async view(): Promise<Viewed> {
     return await this.#push.admission();
   }
 

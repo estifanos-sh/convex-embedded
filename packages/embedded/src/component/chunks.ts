@@ -40,7 +40,7 @@ import { Receipts } from "./sequenced/receipts";
 import { Meter, readValidator } from "./meter";
 import { handlesValidator } from "./handles";
 import { Reset } from "./reset";
-import { Stamp } from "./stamp";
+import { Stamp, stoodValidator } from "./stamp";
 import { Controls } from "./sequenced/controls";
 import { logPast, ORIGIN, pastOrder } from "./sequenced/log";
 import { ROWS } from "./chunked/fold";
@@ -197,7 +197,8 @@ export const view = internalQuery({
     return v.object({
       snaps: pagedValidator(snapValidator()),
       writer: snapValidator(),
-      stamp: v.string(),
+      /** docs/spec/sync/reset.md, Pushed */
+      stood: stoodValidator(),
       at: v.int64(),
     });
   },
@@ -207,7 +208,8 @@ export const view = internalQuery({
       new ConvexReads(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId]))),
     );
     const written = await check.writer(writer);
-    const stamp = await new Stamp(ctx.db).version();
+    const row = await Stamp.row(ctx.db);
+    const stood = row === null ? null : { wire: row.wire, status: row.status };
     const meter = new Meter(ctx);
     const snaps: Snap[] = [];
     let costliest: Partial<Usage> = {};
@@ -217,7 +219,7 @@ export const view = internalQuery({
       snaps.push(await check.field({ ...asked, kind: ensureKind(asked.kind), writer, whole }));
       costliest = Meter.most(costliest, Meter.usage(metrics), await meter.used());
     }
-    return { snaps: Paged.encode(snaps), writer: written, stamp, at: ctx.meta.getSnapshotTs() };
+    return { snaps: Paged.encode(snaps), writer: written, stood, at: ctx.meta.getSnapshotTs() };
   },
 });
 

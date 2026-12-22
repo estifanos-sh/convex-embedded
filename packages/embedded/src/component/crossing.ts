@@ -42,7 +42,7 @@ import { closedRow, logBorn, logPast, logPrior, ORIGIN as ROOT, pastOrder } from
 import { Outcome } from "./outcome";
 import { Meter } from "./meter";
 import { Spent } from "./spent";
-import { Admissions, type Settled as SettledRow } from "./sequenced/admissions";
+import { Admissions, type Settled as SettledRow, type Viewed } from "./sequenced/admissions";
 import { Replicas } from "./sequenced/replicas";
 import { Room as Rooms } from "./room";
 import { Stamp } from "./stamp";
@@ -503,24 +503,27 @@ export class Cross {
       this.#admitted.kind === "unread" &&
       (record !== undefined || args.partition === undefined)
     ) {
-      let viewed;
+      let viewed: Viewed | undefined;
+      let named;
       try {
-        viewed =
-          record === undefined
-            ? await Replicas.named(this.ctx.db, args.replicaId)
-            : this.#heads === undefined
+        if (record === undefined) named = await Replicas.named(this.ctx.db, args.replicaId);
+        else {
+          viewed =
+            this.#heads === undefined
               ? await Admissions.view(this.ctx, new Writer(new Uint8Array(this.#writer)).hex)
               : await this.#heads.view();
+          named = viewed.admission;
+        }
       } catch (error) {
         if (Unpushed.decode(error)?.kind !== "unsnapshot") throw error;
         return await this.#finish(undefined);
       }
       if (
         args.partition === undefined &&
-        !(await Replicas.binds(this.ctx.db, viewed, args.replicaRoot, args.identity))
+        !(await Replicas.binds(this.ctx.db, named, args.replicaRoot, args.identity))
       )
         return await this.#unbind();
-      if (record !== undefined)
+      if (viewed !== undefined)
         this.#admitted = {
           kind: "viewed",
           admissions: new Admissions(this.ctx, undefined, viewed),

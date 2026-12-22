@@ -1,6 +1,7 @@
 import type { Value } from "convex/values";
 
 import type { Doc } from "../server";
+import type { Stood } from "../stamp";
 import type { HeldVerdicts, Bare } from "../sequenced/answers";
 import type { Admitted, Entry, Logged } from "./log";
 import type { Framed } from "./patched";
@@ -51,7 +52,8 @@ export interface Checked {
   readonly fields: readonly (Stored & { readonly snap: Snap })[];
   readonly writer: Snap;
   readonly at: bigint;
-  readonly stamp: string;
+  /** docs/spec/sync/reset.md, Pushed */
+  readonly stood: Stood;
 }
 
 /** {@link Cut} */

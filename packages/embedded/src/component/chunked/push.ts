@@ -46,6 +46,8 @@ import { Unminted } from "../../server/unminted";
 import { Respelled as Names } from "../../server/respelled";
 import { Paged } from "../../server/paged";
 import type { Checked, Entered, Holds as Holding, Place, Source, Start } from "./source";
+import type { Viewed as Admitting } from "../sequenced/admissions";
+import type { Stood } from "../stamp";
 import { Unpushed } from "./unpushed";
 import type {
   Adopted,
@@ -159,7 +161,9 @@ export class Push {
   readonly #edits = new Map<string, Edited[]>();
   readonly #ops = new Map<string, ArrayBuffer[]>();
   #verdicts: { readonly counter: number; readonly held: HeldAnswer[] } | undefined;
-  #viewed: { readonly fields: Map<string, Viewed>; readonly writer: Snap } | undefined;
+  #viewed:
+    | { readonly fields: Map<string, Viewed>; readonly writer: Snap; readonly stood: Stood }
+    | undefined;
   #caused: string | undefined;
   #admit = new Admit();
   readonly #rows = new Map<string, Set<string>>();
@@ -240,11 +244,16 @@ export class Push {
   }
 
   /** {@link Hold}, {@link Snapshot} */
-  async admission(): Promise<Doc<"admissions"> | null> {
-    return await new Snapshot((await this.#read()).writer).admission(this.call.writer);
+  async admission(): Promise<Admitting> {
+    const { writer, stood } = await this.#read();
+    return { admission: await new Snapshot(writer).admission(this.call.writer), stood };
   }
 
-  async #read(): Promise<{ readonly fields: Map<string, Viewed>; readonly writer: Snap }> {
+  async #read(): Promise<{
+    readonly fields: Map<string, Viewed>;
+    readonly writer: Snap;
+    readonly stood: Stood;
+  }> {
     if (this.#viewed !== undefined) return this.#viewed;
     const read = this.places.filter((place) => !this.#born(place));
     const checked = await this.source.check({
@@ -262,7 +271,7 @@ export class Push {
           current: true,
         });
     }
-    this.#viewed = { fields: viewed, writer: checked.writer };
+    this.#viewed = { fields: viewed, writer: checked.writer, stood: checked.stood };
     return this.#viewed;
   }
 

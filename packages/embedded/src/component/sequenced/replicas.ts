@@ -4,7 +4,7 @@ import { Value } from "../../client/value";
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
 import { Writer } from "../../sequence/writer";
-import { Stamp } from "../stamp";
+import { Stamp, type Stood } from "../stamp";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type {
   Admission,
@@ -25,7 +25,7 @@ import { Ancestry } from "./ancestry";
 import { type Envelope, claimDigest } from "./claim";
 import { Receipts } from "./receipts";
 import { Secret } from "./secret";
-import type { Admissions, Settled as SettledRow } from "./admissions";
+import type { Admissions, Settled as SettledRow, Viewed } from "./admissions";
 import { type Admit, type Admitted as Decided, Outcome } from "../outcome";
 import { hostedError } from "../../lib/error";
 import type { internal } from "../_generated/api";
@@ -336,7 +336,7 @@ export class Replicas {
     claimed: Claimed,
     owner: Admissions,
     held: SettledRow | null | undefined,
-    viewed?: Doc<"admissions"> | null,
+    viewed?: Viewed,
   ): Promise<Replicas> {
     const { db } = ctx;
     const { envelope } = claimed;
@@ -350,9 +350,9 @@ export class Replicas {
     let bound = true;
     if (held === undefined) {
       const [, found] = await Promise.all([
-        Replicas.#stamped(ctx, claimed.epoch),
+        Replicas.#stamped(ctx, claimed.epoch, viewed?.stood),
         // docs/spec/mutations/admission.yaml, Bound
-        viewed ?? Replicas.row(db, writer.hex),
+        viewed === undefined ? Replicas.row(db, writer.hex) : viewed.admission,
       ]);
       row = found === null ? null : Replicas.#held(found);
       if (found !== null) owner.found(found);
@@ -372,7 +372,8 @@ export class Replicas {
   }
 
   /** {@link PushedLaw} */
-  static async #stamped(ctx: MutationCtx, epoch: string | null): Promise<void> {
+  static async #stamped(ctx: MutationCtx, epoch: string | null, stood?: Stood): Promise<void> {
+    if (stood !== undefined && Stamp.current(stood)) return Stamp.pushed(stood, epoch);
     const row = await Stamp.row(ctx.db);
     Stamp.pushed(row, epoch);
     await Stamp.admit(ctx, row);

@@ -1,4 +1,4 @@
-import { ConvexError, type GenericId } from "convex/values";
+import { ConvexError, type GenericId, v } from "convex/values";
 import type { DefaultFunctionArgs, FunctionHandle } from "convex/server";
 
 import {
@@ -9,7 +9,12 @@ import {
 import { Hex } from "../lib/digest";
 import { internal } from "./_generated/api";
 import type { Handles } from "./handles";
-import type { ContractStatus, Resume, SliceStatus } from "./stamped";
+import {
+  type ContractStatus,
+  contractStatusValidator,
+  type Resume,
+  type SliceStatus,
+} from "./stamped";
 import { Secret } from "./sequenced/secret";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type {
@@ -75,6 +80,13 @@ export const CLEARED = [
 /** {@link StampLaw} */
 export type Stance = "current" | "reset" | "stale";
 
+/** {@link Pushed} */
+export type Stood = Pick<Doc<"contracts">, "wire" | "status"> | null;
+
+/** {@link Pushed} */
+export const stoodValidator = () =>
+  v.union(v.null(), v.object({ wire: v.string(), status: contractStatusValidator() }));
+
 /** {@link StampLaw} */
 export class Stamp {
   constructor(private readonly db: QueryCtx["db"]) {}
@@ -87,18 +99,13 @@ export class Stamp {
   async read(): Promise<Stance> {
     const row = await Stamp.row(this.db);
     if (row?.status.kind === "reset") return "reset";
-    if (Stamp.#current(row)) return "current";
+    if (Stamp.current(row)) return "current";
     return (await Stamp.empty(this.db, row)) ? "current" : "stale";
   }
 
-  /** {@link Detected}, {@link Epoch} */
-  static #current(this: void, row: Doc<"contracts"> | null): boolean {
+  /** {@link Detected}, {@link Epoch}, {@link Pushed} */
+  static current(this: void, row: Stood): boolean {
     return row?.wire === CURRENT_WIRE_CONTRACT_ID && row.status.kind === "begun";
-  }
-
-  /** {@link Epoch} */
-  async version(): Promise<string> {
-    return Stamp.#version(await Stamp.row(this.db));
   }
 
   /** {@link Adopted} */
@@ -108,7 +115,7 @@ export class Stamp {
     return version === stamp || (stamp === Stamp.#version(null) && Stamp.#first(row));
   }
 
-  static #version(this: void, row: Doc<"contracts"> | null): string {
+  static #version(this: void, row: Stood): string {
     return [
       row?.wire ?? "",
       row?.status.kind === "reset" ? "reset" : "",
@@ -117,12 +124,12 @@ export class Stamp {
   }
 
   /** {@link Epoch} */
-  static #epoch(this: void, row: Doc<"contracts"> | null): string | undefined {
+  static #epoch(this: void, row: Stood): string | undefined {
     return row === null || row.status.kind === "unbegun" ? undefined : row.status.epoch;
   }
 
   /** {@link Adopted} */
-  static #first(this: void, row: Doc<"contracts"> | null): boolean {
+  static #first(this: void, row: Stood): boolean {
     return row?.status.kind === "begun" && row.status.first;
   }
 
@@ -134,7 +141,7 @@ export class Stamp {
   /** {@link Current} */
   static async admit(this: void, ctx: MutationCtx, read?: Doc<"contracts"> | null): Promise<void> {
     const row = read === undefined ? await Stamp.row(ctx.db) : read;
-    if (Stamp.#current(row)) return;
+    if (Stamp.current(row)) return;
     if (row?.status.kind === "reset" || !(await Stamp.empty(ctx.db, row))) throw stateRefused();
     await Stamp.#stamp(ctx, false);
   }
@@ -146,7 +153,7 @@ export class Stamp {
       await Stamp.#hand(ctx, handles);
       return false;
     }
-    if (Stamp.#current(row)) return true;
+    if (Stamp.current(row)) return true;
     await Stamp.begin(ctx, handles);
     return (await new Stamp(ctx.db).read()) === "current";
   }
@@ -159,7 +166,7 @@ export class Stamp {
   }
 
   /** {@link Pushed}, {@link Adopted} */
-  static pushed(this: void, row: Doc<"contracts"> | null, epoch: string | null): void {
+  static pushed(this: void, row: Stood, epoch: string | null): void {
     const held = Stamp.#epoch(row);
     const refused = epoch === null ? held !== undefined && !Stamp.#first(row) : epoch !== held;
     if (refused)

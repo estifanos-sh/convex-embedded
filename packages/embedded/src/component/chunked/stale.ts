@@ -68,7 +68,7 @@ export class Stale implements Source {
       };
     });
     const snaps: Checked["fields"][number]["snap"][] = [];
-    let read: { writer: Checked["writer"]; stamp: string; at: bigint } | undefined;
+    let read: Pick<Checked, "writer" | "stood" | "at"> | undefined;
     while (snaps.length < asked.length || read === undefined) {
       const page = asked.slice(snaps.length, snaps.length + LIMITS.indexRanges);
       const { snaps: answered, ...rest } = await this.ctx.runQuery(
@@ -85,7 +85,7 @@ export class Stale implements Source {
     }
     return {
       writer: read.writer,
-      stamp: read.stamp,
+      stood: read.stood,
       at: read.at,
       fields: asking.fields.map((field, at) => {
         const snap = snaps[at];
