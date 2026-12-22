@@ -127,10 +127,12 @@ Unpinned:
 
 Pass:
   rule: >-
-    A page is one run of its query, one Convex `paginate` and one subscription (Single), at the
-    count its `paginationOpts` ask, or to the end its journal pins; its read limits and splits are
-    Convex's own (Grown). A query has no clock (its `Date.now` is frozen for the transaction).
-  from: [Single, principles.Convex, principles.Cost]
+    A page is one evaluation of its query, one Convex `paginate` (Single), at the count its
+    `paginationOpts` ask, or to the end its journal pins; its read limits and splits are Convex's
+    own (Grown). A query has no clock (its `Date.now` is frozen for the transaction), and an
+    evaluation is fixed by its snapshot, its journal, its seed and its clock, so every run of one
+    evaluation, each chunk of its answer among them (sync/pages.yaml, Chunked), answers one result.
+  from: [Single, principles.Convex, principles.Cost, principles.Deterministic]
 
 Unnamed:
   rule: >-

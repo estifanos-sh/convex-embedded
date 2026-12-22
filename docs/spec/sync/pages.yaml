@@ -653,7 +653,15 @@ Chunked:
     lets go a chunk (Watch). So every read settles to a wait on Convex's answer to a fresh set or to
     exactly what its slots say, a text lands only checked against its digest, and a fresh set
     answered at the snapshot it was asked under asks for no other (`lean/Embedded/Chunked.lean`,
-    `settle_quiet`, `checked`, `round_mirrors`, `settle_known`, `fresh_answers`). Each
+    `settle_quiet`, `checked`, `round_mirrors`, `settle_known`, `fresh_answers`). A read's chunks
+    slice one evaluation (queries/pagination.yaml, Pass): Convex draws a query's randomness afresh
+    for every run and reads its clock from the run's transaction, so the read draws the handler's
+    `Math.random` and `crypto` from a seed and reads its `Date` at a clock (runtime/globals.yaml,
+    Drawn), both minted by the open's run, which draws the seed from Convex's randomness and reads
+    the clock from its own, and answers them beside its count; every query of a set, chunk 0
+    among them, carries the seed and clock of the open's answer that first named more than one
+    chunk, and a fresh set keeps them, so only a read that is its open again mints new ones. A
+    device never chooses them, as no caller of plain Convex chooses a query's randomness. Each
     chunk is a run of the handler, so a change to a page of n > 1 chunks costs n + 1 runs, the
     open's beside its set's, and a change of the count from n to m costs the open's, the old set's
     n and the new set's m once, as a fresh set costs its n once; n is bounded by Convex's limits alone:
@@ -665,6 +673,8 @@ Chunked:
     [
       Watch,
       queries/pagination.Journal,
+      queries/pagination.Pass,
+      runtime/globals.Drawn,
       Lean,
       principles.Cost,
       principles.OnePath,
