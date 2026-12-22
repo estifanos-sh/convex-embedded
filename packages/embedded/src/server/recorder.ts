@@ -254,7 +254,9 @@ export class Recorder extends Capture implements HostedWriter {
       plain,
       current,
       (field) => Object.hasOwn(plain, root(field)),
-      Object.keys(plain).filter((top) => this.installation.mergeFields.get(table)?.has(top) === true),
+      Object.keys(plain).filter(
+        (top) => this.installation.mergeFields.get(table)?.has(top) === true,
+      ),
     );
     for (const [field, held] of presence) assignField(plain, field, held);
     const patched: GenericDocument = { ...current };
@@ -284,11 +286,10 @@ export class Recorder extends Capture implements HostedWriter {
       patched[EMBEDDED] = placed;
     }
     if (this.#owed !== undefined) {
-      const fresh = new Set([...Object.keys(plain), ...(this.heads.get(table, id)?.keys() ?? [])]);
       bounded(
-        this.headed(table, id, patched, (field) => Object.hasOwn(plain, root(field))),
+        patched,
         id.length,
-        new Set(Object.keys(current ?? {}).filter((field) => !fresh.has(field))),
+        new Set(Object.keys(current ?? {}).filter((field) => !Object.hasOwn(plain, field))),
       );
     }
     this.move(table, current, patched);
@@ -524,7 +525,7 @@ export class Recorder extends Capture implements HostedWriter {
     const rows: Written = new Rows();
     for (const { table, rowId, field, value } of views)
       fieldsOf(rows, table, rowId).set(field, value);
-    for (const { table, id, fields } of this.ledger.unseated(inserted, this.born))
+    for (const { table, id, fields } of this.ledger.unseated(inserted))
       for (const { field, value } of fields) {
         if (value === null || value === undefined || !this.ledger.inserted(id)) {
           fieldsOf(rows, table, id).set(field, value ?? undefined);
@@ -536,24 +537,7 @@ export class Recorder extends Capture implements HostedWriter {
         fieldsOf(rows, table, id).set(field, named);
       }
     for (const [table, id] of rows.entries()) this.ledger.seated(table, id);
-    const put = await this.#put(rows, true);
-    const lifted = inserted ? 0 : await this.#lift();
-    return put + lifted;
-  }
-
-  /** {@link Seated} */
-  async #lift(): Promise<number> {
-    const rows: Written = new Rows();
-    for (const [table, rowId, fields] of this.heads.entries()) {
-      for (const [field, read] of fields) {
-        if (this.ledger.has(table, rowId, field)) continue;
-        fieldsOf(rows, table, rowId).set(field, read);
-        this.raised.add(table, rowId, field);
-        fields.delete(field);
-      }
-      if (fields.size === 0) this.heads.delete(table, rowId);
-    }
-    return rows.size === 0 ? 0 : await this.#put(rows, false);
+    return await this.#put(rows, true);
   }
 
   /** {@link Seated}, {@link Born} */
@@ -562,11 +546,7 @@ export class Recorder extends Capture implements HostedWriter {
     for (const [table, rowId, fields] of this.before.entries()) {
       if (this.ledger.inserted(rowId)) continue;
       for (const [field, value] of fields) {
-        if (
-          !this.stored.has(table, rowId, field) &&
-          !this.born.has(table, rowId, field) &&
-          !this.departed.has(table, rowId, field)
-        )
+        if (!this.stored.has(table, rowId, field) && !this.departed.has(table, rowId, field))
           fieldsOf(rows, table, rowId).set(field, value);
       }
     }

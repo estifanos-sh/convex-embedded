@@ -758,10 +758,7 @@ export class Replays {
     const held = (await capture.ledger.left(table, rowId, name))?.value;
     const left = held === null && emptied !== true ? this.#empty(table, name) : held;
     if (left === null) return { kind: "removed" };
-    if (left === undefined)
-      return capture.lifted(table, rowId, name)
-        ? { kind: "unwritten", lifted: true }
-        : { kind: "unwritten" };
+    if (left === undefined) return { kind: "unwritten" };
     if (emptied === true && head !== undefined && equalValues(left, this.#empty(table, name)))
       return { kind: "wrote", digest: head.digest };
     const { spelling, minted } = unspelling();

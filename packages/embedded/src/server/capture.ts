@@ -45,7 +45,6 @@ import { Cached } from "./cached";
 import type { Views } from "./views";
 import { Lent } from "./lent";
 import type {
-  Born,
   Collected,
   Faithful,
   Hold,
@@ -93,11 +92,6 @@ export class Capture implements HostedReader {
     const row = await this.known(table, id);
     return (row === null ? undefined : fieldValue(row, field)) ?? null;
   });
-  protected readonly heads = new Rows<Map<string, ConvexValue>>();
-  /** {@link Seated} */
-  protected readonly raised = new Cells();
-  /** {@link Born} */
-  protected readonly born = new Cells();
   /** {@link Seated} */
   protected readonly before = new Rows<Map<string, ConvexValue | undefined>>();
   /** {@link Removed} */
@@ -437,7 +431,6 @@ export class Capture implements HostedReader {
       const current = this.#rows.value(table, rowId);
       if (
         this.ledger.inserted(rowId) ||
-        this.born.has(table, rowId, name) ||
         this.stored.has(table, rowId, name) ||
         held === undefined ||
         current === undefined ||
@@ -489,46 +482,6 @@ export class Capture implements HostedReader {
   ): void {
     for (const { table, rowId, field } of fields) this.#restores.delete(table, rowId, field);
     for (const { table, rowId, field } of restored) this.#restores.add(table, rowId, field);
-  }
-
-  head(table: string, rowId: string, field: string, read: ConvexValue, born = false): void {
-    const held = this.heads.get(table, rowId) ?? new Map<string, ConvexValue>();
-    held.set(field, read);
-    this.heads.set(table, rowId, held);
-    if (born) this.born.add(table, rowId, field);
-  }
-
-  /** {@link Snapshot} */
-  protected headed(
-    table: string,
-    id: string,
-    row: GenericDocument,
-    written: (field: string) => boolean,
-  ): GenericDocument {
-    const heads = this.heads.get(table, id);
-    if (heads === undefined) return row;
-    const sized: GenericDocument = { ...row };
-    for (const [field, read] of heads) if (!written(field)) assignField(sized, field, read);
-    return sized;
-  }
-
-  /** {@link Born} */
-  bear(table: string, rowId: string, field: string): void {
-    this.born.add(table, rowId, field);
-  }
-
-  /** {@link Seated} */
-  lifted(table: string, rowId: string, field: string): boolean {
-    return this.raised.has(table, rowId, field);
-  }
-
-  /** {@link Seated} */
-  forget(fields: readonly { table: string; rowId: string; field: string }[]): void {
-    for (const { table, rowId, field } of fields) {
-      const held = this.heads.get(table, rowId);
-      held?.delete(field);
-      if (held?.size === 0) this.heads.delete(table, rowId);
-    }
   }
 
   /** {@link Hold} */
@@ -788,10 +741,6 @@ export class Capture implements HostedReader {
     if (declared === undefined) return { rowId, row, viewing };
     for (const [field, held] of Object.entries((await this.source?.overlay(table, value)) ?? {}))
       assignField(row, field, held ?? DELETE_FIELD);
-    for (const [field, read] of this.heads.get(table, rowId) ?? []) {
-      viewing.delete(field);
-      assignField(row, field, read);
-    }
     for (const [field, written] of this.ledger.written(table, rowId)) {
       viewing.delete(field);
       assignField(row, field, written === null ? DELETE_FIELD : written);

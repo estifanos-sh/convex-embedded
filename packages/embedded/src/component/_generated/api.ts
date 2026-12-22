@@ -127,6 +127,7 @@ import type * as sequenced_taken from "../sequenced/taken.js";
 import type * as sequenced_tree from "../sequenced/tree.js";
 import type * as sequenced_view from "../sequenced/view.js";
 import type * as server from "../server.js";
+import type * as signers from "../signers.js";
 import type * as spent from "../spent.js";
 import type * as staged from "../staged.js";
 import type * as stamp from "../stamp.js";
@@ -265,6 +266,7 @@ const fullApi: ApiFromModules<{
   "sequenced/tree": typeof sequenced_tree;
   "sequenced/view": typeof sequenced_view;
   server: typeof server;
+  signers: typeof signers;
   spent: typeof spent;
   staged: typeof staged;
   stamp: typeof stamp;

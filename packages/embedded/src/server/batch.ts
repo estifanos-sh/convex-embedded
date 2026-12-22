@@ -131,7 +131,6 @@ export const seatValidator = () =>
     entries: v.optional(v.any()),
     bytes: v.number(),
   });
-export type Seat = Infer<ReturnType<typeof seatValidator>>;
 
 /** What a record's handler left of a field held as chunks, absent when that is its `expected`:
  * `kept` where it left the value it read. */

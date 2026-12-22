@@ -1,6 +1,5 @@
 import type { Value } from "convex/values";
 
-import { Cells } from "../lib/cells";
 import { Rows } from "../lib/rows";
 import type { Touched as Row } from "./batch";
 import type { Hold, Inserted } from "../../../../docs/spec/fields/log.yaml";
@@ -243,10 +242,7 @@ export class Ledger {
   }
 
   /** {@link Inserted} */
-  unseated(
-    inserted: boolean,
-    born: Cells = new Cells(),
-  ): Array<{
+  unseated(inserted: boolean): Array<{
     table: string;
     id: string;
     fields: Array<{ field: string; value: Value | undefined }>;
@@ -255,11 +251,9 @@ export class Ledger {
       const written = this.#values.get(table, id);
       const whole =
         !inserted || (written !== undefined && this.#rows.get(written.id)?.inserted === true);
-      if (!whole && born.size === 0) return [];
+      if (!whole) return [];
       const unseated = [...(written?.fields ?? [])].flatMap(([field, entry]) =>
-        entry.seated || !(whole || born.has(table, id, field))
-          ? []
-          : [{ field, value: entry.known ? entry.value : undefined }],
+        entry.seated ? [] : [{ field, value: entry.known ? entry.value : undefined }],
       );
       if (written === undefined || unseated.length === 0) {
         if (whole) this.#unseated.delete(table, id);
