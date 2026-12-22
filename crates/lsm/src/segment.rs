@@ -2016,7 +2016,7 @@ impl Segment {
             return Ok(Run::new(number, vec![block]));
         }
         let pass = admit == Admit::Pass;
-        if pass && let Some(block) = self.cache.held_block(self.id, number) {
+        if let Some(block) = self.cache.held_block(self.id, number, admit) {
             return Ok(Run::new(number, vec![block]));
         }
         let part = self.holding(number, held, admit)?;
@@ -2031,7 +2031,7 @@ impl Segment {
             while last < end
                 && bytes + part.size(last + 1) as usize <= READAHEAD_MAX
                 && !self.cache.peek(self.id, last + 1)
-                && !(pass && self.cache.keeps(self.id, last + 1))
+                && !self.cache.keeps(self.id, last + 1, admit)
             {
                 last += 1;
                 bytes += part.size(last) as usize;
@@ -2073,7 +2073,7 @@ impl Segment {
             } else {
                 #[cfg(feature = "counters")]
                 self.cache.holding(self.id, at, 0);
-                self.cache.keep_closing(self.id, at, &block);
+                self.cache.keep_used(self.id, at, &block, false);
             }
             blocks.push(block);
         }
@@ -2090,7 +2090,7 @@ impl Segment {
             return Ok(block);
         }
         let pass = admit == Admit::Pass;
-        if pass && let Some(block) = self.cache.held_block(self.id, number) {
+        if let Some(block) = self.cache.held_block(self.id, number, admit) {
             return Ok(block);
         }
         let mut bytes = vec![0; size as usize];
@@ -2111,7 +2111,7 @@ impl Segment {
         } else {
             #[cfg(feature = "counters")]
             self.cache.holding(self.id, number, 0);
-            self.cache.keep_closing(self.id, number, &block);
+            self.cache.keep_used(self.id, number, &block, false);
         }
         Ok(block)
     }
@@ -2264,7 +2264,7 @@ impl Blocks<'_> {
             return Ok(block);
         }
         let pass = self.admit == Admit::Pass;
-        if pass && let Some(block) = segment.cache.held_block(segment.id, number) {
+        if let Some(block) = segment.cache.held_block(segment.id, number, self.admit) {
             return Ok(block);
         }
         if let Some((_, block)) = self
@@ -2326,9 +2326,10 @@ impl Blocks<'_> {
         } else if pass {
             segment.cache.keep_block(segment.id, number, &block);
         } else {
+            let long = self.read >= CACHED;
             #[cfg(feature = "counters")]
             segment.cache.holding(segment.id, number, self.read);
-            segment.cache.keep_closing(segment.id, number, &block);
+            segment.cache.keep_used(segment.id, number, &block, long);
         }
         reader.unpacked.rotate_right(1);
         reader.unpacked[0] = Some((number, Arc::clone(&block)));
@@ -2340,7 +2341,7 @@ impl Blocks<'_> {
         let reader = &mut *self.reader;
         let segment = self.segment;
         let part = segment.holding(number, &mut reader.part, self.admit)?;
-        let held = |at: usize| self.admit == Admit::Pass && segment.cache.keeps(segment.id, at);
+        let held = |at: usize| segment.cache.keeps(segment.id, at, self.admit);
         let places = &mut reader.places;
         places.clear();
         let mut bytes = part.size(number) as usize;

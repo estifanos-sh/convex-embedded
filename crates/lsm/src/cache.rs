@@ -20,7 +20,7 @@ pub(crate) struct Cache {
     /// docs/spec/storage/segments.md, Admission
     step: Mutex<Option<Step>>,
     /// docs/spec/storage/segments.md, Admission
-    closing: Mutex<Option<CloseHold>>,
+    used: Mutex<Use>,
     hits: AtomicU64,
     misses: AtomicU64,
     /// docs/spec/storage/reads.md, Counts
@@ -41,7 +41,32 @@ struct Step {
 }
 
 /// docs/spec/storage/segments.md, Admission
-type CloseHold = HashMap<(u64, usize), Arc<Block>>;
+type Blocks = Numbered<Key, Arc<Block>>;
+
+/// docs/spec/storage/segments.md, Admission
+#[derive(Default)]
+enum Use {
+    #[default]
+    Idle,
+    Write(Blocks),
+    Close(Blocks),
+}
+
+impl Use {
+    const fn close(&mut self) -> Option<&mut Blocks> {
+        match self {
+            Self::Close(held) => Some(held),
+            Self::Idle | Self::Write(_) => None,
+        }
+    }
+
+    const fn held(&mut self) -> Option<&mut Blocks> {
+        match self {
+            Self::Write(held) | Self::Close(held) => Some(held),
+            Self::Idle => None,
+        }
+    }
+}
 
 /// docs/spec/storage/segments.md, Admission
 pub(crate) struct Hold<'c>(&'c Cache);
@@ -248,7 +273,7 @@ impl Cache {
             budget,
             state: Mutex::default(),
             step: Mutex::new(None),
-            closing: Mutex::new(None),
+            used: Mutex::default(),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
             decoded: AtomicU64::new(0),
@@ -529,53 +554,99 @@ impl Cache {
     }
 
     /// docs/spec/storage/segments.md, Admission
-    pub(crate) fn held_block(&self, segment: u64, block: usize) -> Option<Arc<Block>> {
+    pub(crate) fn held_block(
+        &self,
+        segment: u64,
+        block: usize,
+        admit: Admit,
+    ) -> Option<Arc<Block>> {
+        match admit {
+            Admit::Cache => return None,
+            Admit::Index => return self.used().held()?.get(&(segment, block)).map(Arc::clone),
+            Admit::Pass => {}
+        }
         if let Some(Unit::Block(block)) = self.held((segment, block)) {
             return Some(block);
         }
-        let taken = self.close().as_mut()?.remove(&(segment, block))?;
+        let taken = match &mut *self.used() {
+            Use::Idle => return None,
+            Use::Write(held) => return held.get(&(segment, block)).map(Arc::clone),
+            Use::Close(held) => held.remove(&(segment, block))?,
+        };
         self.keep_block(segment, block, &taken);
         Some(taken)
     }
 
     /// docs/spec/storage/segments.md, Admission
-    pub(crate) fn keeps(&self, segment: u64, block: usize) -> bool {
+    pub(crate) fn keeps(&self, segment: u64, block: usize, admit: Admit) -> bool {
+        match admit {
+            Admit::Cache => return false,
+            Admit::Index => {
+                return self
+                    .used()
+                    .held()
+                    .is_some_and(|held| held.contains_key(&(segment, block)));
+            }
+            Admit::Pass => {}
+        }
         let step = self.slot();
         step.as_ref()
             .filter(|step| step.owner == std::thread::current().id())
             .is_some_and(|step| step.units.contains_key(&(segment, block)))
             || self
-                .close()
-                .as_ref()
+                .used()
+                .held()
                 .is_some_and(|held| held.contains_key(&(segment, block)))
     }
 
-    fn close(&self) -> std::sync::MutexGuard<'_, Option<CloseHold>> {
-        self.closing.lock().unwrap_or_else(PoisonError::into_inner)
+    fn used(&self) -> std::sync::MutexGuard<'_, Use> {
+        self.used.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    pub(crate) fn writing(&self) {
+        let mut used = self.used();
+        if matches!(*used, Use::Idle) {
+            *used = Use::Write(Blocks::default());
+        }
+    }
+
+    /// docs/spec/storage/segments.md, Admission
+    pub(crate) fn wrote(&self) {
+        let mut used = self.used();
+        if matches!(*used, Use::Write(_)) {
+            *used = Use::Idle;
+        }
     }
 
     /// docs/spec/storage/segments.md, Admission
     pub(crate) fn closing(&self) {
-        self.close().get_or_insert_default();
+        let mut used = self.used();
+        let held = used.held().map(std::mem::take);
+        *used = Use::Close(held.unwrap_or_default());
     }
 
     /// docs/spec/storage/segments.md, Admission
     pub(crate) fn closed(&self) {
-        *self.close() = None;
+        *self.used() = Use::Idle;
     }
 
     /// docs/spec/storage/segments.md, Admission
     #[cfg(feature = "counters")]
     pub(crate) fn held_blocks(&self) -> usize {
-        self.close().as_ref().map_or_default(HashMap::len)
+        self.used().held().map_or_default(|held| held.len())
     }
 
     /// docs/spec/storage/segments.md, Admission
     pub(crate) fn hit(&self, segment: u64, block: usize, admit: Admit, decoded: &Arc<Block>) {
         match admit {
-            Admit::Index => self.keep_closing(segment, block, decoded),
+            Admit::Index => {
+                if let Use::Close(held) = &mut *self.used() {
+                    held.insert((segment, block), Arc::clone(decoded));
+                }
+            }
             Admit::Pass => {
-                if let Some(held) = self.close().as_mut() {
+                if let Some(held) = self.used().close() {
                     held.remove(&(segment, block));
                 }
             }
@@ -584,9 +655,15 @@ impl Cache {
     }
 
     /// docs/spec/storage/segments.md, Admission
-    pub(crate) fn keep_closing(&self, segment: u64, block: usize, decoded: &Arc<Block>) {
-        if let Some(held) = self.close().as_mut() {
-            held.insert((segment, block), Arc::clone(decoded));
+    pub(crate) fn keep_used(&self, segment: u64, block: usize, decoded: &Arc<Block>, long: bool) {
+        match &mut *self.used() {
+            Use::Write(held) if !long => {
+                held.insert((segment, block), Arc::clone(decoded));
+            }
+            Use::Close(held) => {
+                held.insert((segment, block), Arc::clone(decoded));
+            }
+            Use::Idle | Use::Write(_) => {}
         }
     }
 

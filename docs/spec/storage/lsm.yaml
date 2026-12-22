@@ -430,9 +430,12 @@ Transacted:
   rule: >-
     A transaction stages over the engine and its commit is one frame; nothing staged commits
     nothing, and a transaction dropped abandons what it staged. Each read pins the current version,
-    a snapshot's every read the one it pinned. A write's transaction admits no block to the cache
-    (storage/segments.md, Admission). Reads hand values borrowed from the transaction, a memtable,
-    a run or a cached block, and the caller copies what it keeps.
+    a snapshot's every read the one it pinned. A write's transaction admits no block to the cache;
+    it holds what its lookups read and the first two blocks of each scan but one that reads bytes
+    once in sequence, and fetches none of those again, whichever of its reads asks, while a scan's
+    later blocks it drops, so a second scan fetches them again
+    (storage/segments.md, Admission). Reads hand values borrowed from the transaction, a memtable, a
+    run or a cached block, and the caller copies what it keeps.
   from:
     [
       storage/segments.Staged,

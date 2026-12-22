@@ -1560,20 +1560,6 @@
   },
   {
     "side": "scale",
-    "harness": "lsm scale",
-    "gate": "P7 a write transaction fetches no block it holds again",
-    "owner": "link-down (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
-    "cause": "a write transaction's reads admit no block to the cache (docs/spec/storage/segments.md, Admission) and nothing holds what they read, so a lookup repeated, a scan or a batch past it, and a scan's first two blocks repeated each read the block's bytes from the file again"
-  },
-  {
-    "side": "scale",
-    "harness": "core rooms down",
-    "gate": "P7 rooms: a link-down fetches no block twice that its transaction holds",
-    "owner": "link-down (T-01a29e4b-81e4-7007-81d6-8280ae976691)",
-    "cause": "a write transaction's reads admit no block to the cache (docs/spec/storage/segments.md, Admission) and nothing else holds them, so past the cache's budget each lookup reads its block again: at 3,000 rooms a link-down reaches 766 blocks in 21,963 reads, 51,044,729 bytes, fetching a held block again 21,598 times"
-  },
-  {
-    "side": "scale",
     "harness": "core rooms down",
     "gate": "P7 rooms: a room is created at a cost its device's other rooms do not grow",
     "owner": "link-down (T-01a29e4b-81e4-7007-81d6-8280ae976691)",

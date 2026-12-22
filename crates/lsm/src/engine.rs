@@ -1186,8 +1186,10 @@ impl Transaction {
 
 impl Drop for Transaction {
     fn drop(&mut self) {
-        #[cfg(feature = "counters")]
+        // docs/spec/storage/segments.md, Admission
         if self.admit == Admit::Index {
+            self.engine.cache.wrote();
+            #[cfg(feature = "counters")]
             self.engine.cache.ended();
         }
         if self.overlay.roomy() {

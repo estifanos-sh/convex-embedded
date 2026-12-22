@@ -104,16 +104,18 @@ go through and never a block, and a merge's reads, and bytes read once in sequen
 neither, so neither evicts what queries keep reading nor raises the cache past the blocks queries
 hold. A builder admits each partition and filter it seals, as the first write to look through the
 new segment would, within the same budget, and never a block; a segment its engine retires
-unpublished leaves the cache with them. A block or partition already cached is read from the cache whatever the read admits, and a
-hit that admits nothing leaves the cache's order as it was. A maintenance step holds, beside the cache and
-for itself alone, the blocks, partitions and filters its folds and merges read, so a later job of
-the same step reads none of them again; the hold admits nothing to the cache, changes no order, and
-is dropped when the step returns or fails.
+unpublished leaves the cache with them. A block or partition already cached is read from the cache
+whatever the read admits, and a hit that admits nothing leaves the cache's order as it was.
 
-A close's write transaction and the folds that follow it are one use: from the close's first step
-until it ends, the store holds beside the cache, for the close alone, the blocks a write reads. A
-fold's read of a held block takes it, ending that block's hold, and the close's end (closed or
-ended) drops what no fold read; the hold admits nothing to the cache and changes no order.
+A use that admits no block holds some of the blocks it reads, beside the cache and for itself alone,
+and fetches none of those again; the hold admits nothing to the cache, changes no order, and is
+dropped when the use ends. A write transaction is one use, holding what its lookups read and the
+first two blocks of each scan, save one that reads bytes once in sequence, which holds none: a
+scan's later blocks it drops as it passes them, so a second scan fetches them again. A maintenance
+step is one, holding every block, partition and filter its folds and merges read. A close's write
+transaction and the folds that follow it are one, from the close's first step until it is closed or
+ended, holding every block a write reads or hits; a fold's read of a held block takes it, ending
+that block's hold.
 
 ## Pin
 

@@ -40,6 +40,7 @@ impl Engine {
         transaction.admit = Admit::Index;
         #[cfg(feature = "counters")]
         self.cache.begun();
+        self.cache.writing();
         transaction
     }
 
