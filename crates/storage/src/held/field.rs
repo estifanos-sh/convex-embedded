@@ -684,12 +684,20 @@ impl Field {
     }
 
     /// docs/spec/sync/reclaim.yaml, Ahead
-    pub fn past(&mut self, counter: i64) {
-        let held = match self {
-            Self::Text(chars) => &mut chars.counter,
-            Self::Kinds(containers) => &mut containers.counter,
-        };
-        *held = (*held).max(counter);
+    pub fn copied(&mut self, folded: i64, index: Option<u32>) {
+        match self {
+            Self::Text(chars) => chars.counter = chars.counter.max(folded),
+            Self::Kinds(containers) => containers.copied(folded, index),
+        }
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Ahead
+    #[must_use]
+    pub const fn copy(&self) -> Option<u32> {
+        match self {
+            Self::Text(_) => None,
+            Self::Kinds(containers) => containers.copied,
+        }
     }
 
     pub fn recorded(&self) -> Box<dyn Iterator<Item = Recorded<'_>> + '_> {

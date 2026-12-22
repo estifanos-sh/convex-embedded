@@ -719,6 +719,8 @@ pub struct Containers {
     pub owners: Owners,
     pub counter: i64,
     pub offs: i64,
+    /// docs/spec/sync/reclaim.yaml, Ahead
+    pub copied: Option<u32>,
     pub records: BTreeMap<i64, Draft>,
     pub foreign: FxHashMap<Dot, Draft>,
     placed_at: std::collections::BTreeSet<(u64, Dot)>,
@@ -975,6 +977,7 @@ impl Containers {
             owners: Owners::default(),
             counter: 0,
             offs: 1,
+            copied: None,
             records: BTreeMap::new(),
             foreign: FxHashMap::default(),
             placed_at: std::collections::BTreeSet::new(),

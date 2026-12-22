@@ -1034,6 +1034,7 @@ impl<'a> System<'a> {
             Step::Reopen { d } => self.reopen(d, true),
             Step::Idle { d } => self.guard(self.devices.get(d).map_or(Ok(()), Device::idle)),
             Step::Unrelated { d } => self.unrelated(d),
+            Step::Copied { from, to } => self.copied(from, to),
             Step::Ranked { d } => self.ranked(d),
         }
     }
@@ -1316,6 +1317,62 @@ impl<'a> System<'a> {
         }
         device.at = version;
         self.model.send(&format!("copy {slot} at{d}"))
+    }
+
+    /// Device `to` opens a copy of device `from`'s store, closed clean: its files, and the writer,
+    /// index and records `from` holds, its own view the model's of `from`.
+    fn copied(&mut self, from: usize, to: usize) -> Result<(), Failure> {
+        self.arrive(from)?;
+        let kind = self.kind.clone();
+        let source = self.device(from)?;
+        if let Some(store) = source.store.take() {
+            let closed = store.close().map_err(held);
+            self.guard(closed)?;
+        }
+        let source = self.device(from)?;
+        let (db, at) = (source.db.clone(), source.at);
+        let reopened = self.reopened(from, &kind, false)?;
+        self.guard(reopened)?;
+        let target = self.device(to)?;
+        drop(target.store.take());
+        let into = target.db.clone();
+        let copied = copy_store(&db, &into);
+        self.guard(copied)?;
+        let source = self.device(from)?;
+        let copy = Device {
+            index: source.index,
+            writer: source.writer,
+            indexes: source.indexes.clone(),
+            replica: source.replica,
+            opens: source.opens,
+            kept: source.kept,
+            landed: source.landed,
+            db: into,
+            store: None,
+            fields: Fields::new(),
+            held: Held::new(source.writer),
+            online: source.online,
+            queue: source.queue.clone(),
+            records: source.records.clone(),
+            archived: source.archived.clone(),
+            at,
+            flight: None,
+            seeded: None,
+            held_back: None,
+            pushes: source.pushes,
+            copied: source.copied,
+        };
+        let target = self.device(to)?;
+        *target = copy;
+        let reopened = self.reopened(to, &kind, false)?;
+        if let Some(lost) = self.guard(reopened)? {
+            return Err(self.fail("lost", format!("d{}'s copy: {lost}", to + 1)));
+        }
+        for slot in ["at", "fence", "copy"] {
+            let sent = self.model.send(&format!("copy {slot}{from} {slot}{to}"));
+            self.guard(sent)?;
+        }
+        self.hold(to, "view of its copy")
     }
 
     /// The device's push of a mutation that writes no record of the field, once its queue is sent:
@@ -2223,6 +2280,48 @@ fn judged(
     Ok((said, fates))
 }
 
+/// The files of the store at `from`, every one its path names, copied under `into`.
+fn copy_store(from: &str, into: &str) -> Out<()> {
+    let from = std::path::Path::new(from);
+    let dir = from.parent().ok_or("a store path with no directory")?;
+    let name = from
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("a store path with no name")?;
+    let into = std::path::Path::new(into)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("a store path with no name")?;
+    for entry in std::fs::read_dir(dir).map_err(|error| error.to_string())? {
+        let path = entry.map_err(|error| error.to_string())?.path();
+        let Some(file) = path.file_name().and_then(|file| file.to_str()) else {
+            continue;
+        };
+        let Some(rest) = file.strip_prefix(name) else {
+            continue;
+        };
+        let target = dir.join(format!("{into}{rest}"));
+        copy_path(&path, &target)?;
+    }
+    Ok(())
+}
+
+fn copy_path(from: &std::path::Path, into: &std::path::Path) -> Out<()> {
+    if from.is_dir() {
+        std::fs::remove_dir_all(into).ok();
+        std::fs::create_dir_all(into).map_err(|error| error.to_string())?;
+        for entry in std::fs::read_dir(from).map_err(|error| error.to_string())? {
+            let path = entry.map_err(|error| error.to_string())?.path();
+            let name = path.file_name().ok_or("a file with no name")?;
+            copy_path(&path, &into.join(name))?;
+        }
+        return Ok(());
+    }
+    std::fs::copy(from, into)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
 /// `bench-store twin copies`: two copies of one store closed clean, so one writer
 /// (docs/spec/sync/reclaim.yaml, Copies), in a field of each kind, in two orders.
 ///
@@ -2235,10 +2334,16 @@ fn judged(
 /// waits on an answer that waits on it.
 ///
 /// `synced`: the first writes, pushes a mutation that writes no field, and writes again, so its
-/// pushes run past its records; the second syncs before it writes, landing the copy's records as
-/// any writer's, then writes and pushes, pushes no field and writes again. Its next record mints
+/// pushes run past its records; the second syncs twice before it writes, landing the copy's
+/// records as any writer's at one folded record, then writes and pushes, pushes no field and writes again. Its next record mints
 /// past the copy's (Ahead), its push meets the copy's receipt and is answered `taken`, and every
 /// write stands.
+///
+/// `indexed`: the first writes, pushes and lands it, so the field indexes the writer, and the
+/// second opens a copy of its store; the first appends and pushes, the second syncs, landing it as
+/// any writer's, appends, reopens, syncs and appends again before it pushes. Each item it mints
+/// stands beside the copy's, under no index the copy's items hold (Ahead), until its push is
+/// answered `taken` and it rotates.
 fn copies(model: &mut Model) -> bool {
     let write = |d: usize, at: f64| Step::Write {
         d,
@@ -2269,10 +2374,31 @@ fn copies(model: &mut Model) -> bool {
                 push(0),
                 Step::Settle,
                 Step::Sync { d: 1 },
+                Step::Sync { d: 1 },
                 write(1, 0.9),
                 push(1),
                 Step::Unrelated { d: 1 },
                 write(1, 0.7),
+                push(1),
+                Step::Settle,
+            ],
+        ),
+        (
+            "indexed",
+            vec![
+                write(0, 0.5),
+                push(0),
+                Step::Settle,
+                Step::Sync { d: 0 },
+                Step::Copied { from: 0, to: 1 },
+                write(0, 0.99),
+                push(0),
+                Step::Settle,
+                Step::Sync { d: 1 },
+                write(1, 0.99),
+                Step::Reopen { d: 1 },
+                Step::Sync { d: 1 },
+                write(1, 0.98),
                 push(1),
                 Step::Settle,
             ],

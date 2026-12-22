@@ -209,6 +209,7 @@ impl Containers {
             self.unname(own, answered.unwrap_or(i64::MIN));
         }
         self.owners.writer = Some(fresh);
+        self.copied = None;
         self.tie = fresh.tie();
         self.unsaved_owners = true;
         if !self

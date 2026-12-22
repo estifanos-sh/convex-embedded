@@ -35,8 +35,21 @@ impl Containers {
         self.rename(ready, session::index(slot), index);
     }
 
+    /// docs/spec/sync/reclaim.yaml, Ahead
+    pub fn copied(&mut self, folded: i64, index: Option<u32>) {
+        self.counter = self.counter.max(folded);
+        if let Some(index) = index.or(self.own) {
+            self.copied = Some(index);
+            self.own = self.own.filter(|own| *own != index);
+            self.unsaved_owners = true;
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Indexed
     pub(super) fn owned(&mut self, own: u32) {
+        if self.copied == Some(own) {
+            return;
+        }
         let ready = self.ready();
         self.own = Some(own);
         self.rename(ready, UNINDEXED, own);
@@ -182,6 +195,7 @@ impl Containers {
                 }
                 self.owners.writer = Some(writer);
                 self.own = None;
+                self.copied = None;
                 self.unsaved_owners = true;
             }
             None => {

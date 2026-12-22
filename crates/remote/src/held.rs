@@ -524,7 +524,7 @@ enum Admits {
     /// docs/spec/sync/reclaim.yaml, Wait
     Own,
     /// docs/spec/sync/reclaim.yaml, Ahead
-    Any { folded: i64 },
+    Any { folded: i64, own: Option<u32> },
     /// docs/spec/sync/reclaim.yaml, Wait
     Wait,
 }
@@ -1425,6 +1425,7 @@ impl Held {
         let Chunks::Started {
             writer,
             folded: Some(folded),
+            own,
             ..
         } = chunks
         else {
@@ -1440,9 +1441,14 @@ impl Held {
                 answered.is_none_or(|answered| !answered.contains_key(&Dot::own(record.counter)))
             })
             .map(|record| record.counter);
+        let any = Admits::Any {
+            folded: *folded,
+            own: *own,
+        };
         match unanswered {
             Some(oldest) if *folded >= oldest => Admits::Wait,
-            None if *folded > held.counter() => Admits::Any { folded: *folded },
+            None if *folded > held.counter() => any,
+            _ if held.copy().is_some() => any,
             _ => Admits::Own,
         }
     }
@@ -1450,13 +1456,17 @@ impl Held {
     /// docs/spec/sync/reclaim.yaml, Owners
     fn retired_waits(&self, name: &str, held: &Field) -> bool {
         let answered = self.fields.get(name).map(|holding| &holding.pending);
-        held.recorded().any(|record| {
-            held.writer_of(record.counter)
-                .filter(|writer| *writer != self.writer)
-                .and_then(|writer| self.admitted.get(&writer))
-                .is_some_and(|ready| record.mutation.push.is_some_and(|push| push <= *ready))
-                && answered.is_none_or(|answered| !answered.contains_key(&Dot::own(record.counter)))
-        })
+        let owners = held.owners();
+        held.recorded()
+            .take_while(|record| owners.of(record.counter).is_some())
+            .any(|record| {
+                held.writer_of(record.counter)
+                    .filter(|writer| *writer != self.writer)
+                    .and_then(|writer| self.admitted.get(&writer))
+                    .is_some_and(|ready| record.mutation.push.is_some_and(|push| push <= *ready))
+                    && answered
+                        .is_none_or(|answered| !answered.contains_key(&Dot::own(record.counter)))
+            })
     }
 
     /// docs/spec/sync/reclaim.yaml, Wait
@@ -1480,8 +1490,8 @@ impl Held {
         if self.deferred.get(name).is_some_and(|(_, read)| *read <= ts) {
             self.deferred.remove(name);
         }
-        if let Admits::Any { folded } = admits {
-            field(fields, name)?.past(folded);
+        if let Admits::Any { folded, own } = admits {
+            field(fields, name)?.copied(folded, own);
         }
         statused(holding, field(fields, name)?, (at, ts))?;
         let unkeyed = landing(holding, field(fields, name)?, chunks, current, (ts, at))?;

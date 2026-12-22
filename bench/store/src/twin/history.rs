@@ -89,6 +89,12 @@ pub(super) enum Step {
     Unrelated {
         d: usize,
     },
+    /// Device `to`'s store replaced by a copy of device `from`'s, closed clean
+    /// (docs/spec/sync/reclaim.yaml, Copies): the twin's own, as its `copies` arm.
+    Copied {
+        from: usize,
+        to: usize,
+    },
 }
 
 impl Step {
@@ -121,6 +127,7 @@ impl Step {
             Self::Idle { d } => format!("idle d{}", d + 1),
             Self::Ranked { d } => format!("ranked d{}", d + 1),
             Self::Unrelated { d } => format!("unrelated d{}", d + 1),
+            Self::Copied { from, to } => format!("copied d{} to d{}", from + 1, to + 1),
         }
     }
 }
