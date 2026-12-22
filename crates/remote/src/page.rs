@@ -15,6 +15,8 @@ pub struct Open {
     pub function: String,
     pub args: Value,
     pub scoped: Vec<storage::RemotePrint>,
+    /// docs/spec/queries/pagination.yaml, Grown
+    pub before: Option<String>,
 }
 
 impl Open {
@@ -36,6 +38,9 @@ impl Open {
                 })
                 .collect();
             open = open.value("scoped", Value::Array(rows));
+        }
+        if let Some(before) = &self.before {
+            open = open.text("before", before);
         }
         open.read("functionName")
     }
@@ -60,6 +65,7 @@ pub enum PageAnswer {
         page_id: String,
         page: PullPage,
         rows: u64,
+        last: String,
     },
     Withheld {
         refused: String,
@@ -126,18 +132,27 @@ impl PageAnswer {
             "resultItems",
             "withheld",
             "splitRows",
+            "splitLast",
+            "splitWithin",
             "resultHash",
         ])?;
-        let split = fields.optional_count("splitRows")?;
+        let split = (
+            fields.optional_count("splitRows")?,
+            fields.optional_string("splitLast")?,
+        );
         let page = PullPage::fields(&fields, answer, Some(seam))?;
-        Ok(match split {
-            Some(rows) => Self::Split {
+        match split {
+            (Some(rows), Some(last)) => Ok(Self::Split {
                 page_id,
                 page,
                 rows,
-            },
-            None => Self::Rows { page_id, page },
-        })
+                last,
+            }),
+            (None, None) => Ok(Self::Rows { page_id, page }),
+            _ => Err(RemoteError::protocol(
+                "a split answer names its rows and its last row together",
+            )),
+        }
     }
 
     /// docs/spec/sync/pages.yaml, Watch, Fingerprint

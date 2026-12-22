@@ -192,6 +192,8 @@ export class Capture implements HostedWriter {
   paged = { documentsRead: 0, bytesRead: 0, databaseQueries: 0 };
   bounds: Bounds;
   minted: Minted[] = [];
+  /** {@link Grown} */
+  pageIds: readonly string[] = [];
   #paged = false;
   readonly meter: Meter;
   readonly turn = new Turn(this);
@@ -1141,6 +1143,7 @@ export class Capture implements HostedWriter {
   ): Promise<PaginationResult<GenericDocument>> {
     if (this.writes === undefined) this.page();
     const page = await read();
+    this.pageIds = page.page.flatMap(({ _id }) => (typeof _id === "string" ? [_id] : []));
     this.paged.databaseQueries += 1;
     for (const row of page.page) {
       this.paged.documentsRead += 1;

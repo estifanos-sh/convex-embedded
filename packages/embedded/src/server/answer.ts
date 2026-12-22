@@ -109,6 +109,8 @@ export const resultPartValidator = () =>
     withheld: v.optional(v.literal(true)),
     /** {@link Grown} */
     splitRows: v.optional(v.number()),
+    splitLast: v.optional(v.string()),
+    splitWithin: v.optional(v.literal(true)),
     resultHash: v.string(),
   });
 
@@ -117,6 +119,8 @@ export const askValidator = () =>
   v.object({
     /** {@link Scope} */
     scoped: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
+    /** {@link Grown} */
+    before: v.optional(v.string()),
   });
 export type Ask = Infer<ReturnType<typeof askValidator>>;
 
@@ -205,8 +209,8 @@ export class Answer {
     returned: ReadonlySet<QueryRow>,
     minted: readonly Minted[],
     ask: Ask,
-    paged: number,
-    split?: number,
+    paginated: readonly string[],
+    split?: { rows: number; last: string },
   ): Promise<{ answered: Answered; bytes: number }> {
     const crossed = refusal(value);
     if (crossed !== undefined) throw crossed;
@@ -222,7 +226,8 @@ export class Answer {
     sized.set("resultHash", part.resultHash);
     sized.set("part", {
       ...Answer.#part(value, rows, part),
-      ...(split === undefined ? {} : { splitRows: split }),
+      ...(split === undefined ? {} : { splitRows: split.rows, splitLast: split.last }),
+      ...(ask.before === undefined || paginated.includes(ask.before) ? {} : { splitWithin: true }),
     });
     const send = async (held: Sent) => {
       sized.add("changes", Answer.#change(held));
@@ -242,8 +247,11 @@ export class Answer {
     if (!sized.over) return { answered: sized.answered, bytes: sized.bytes };
     /** {@link Grown} */
     const page = record(value);
-    if (paged < 2 || typeof page?.continueCursor !== "string") return await sized.refuse();
+    if (typeof page?.continueCursor !== "string") return await sized.refuse();
     const splitCursor = typeof page.splitCursor === "string" ? page.splitCursor : null;
+    const last = paginated.at(-1);
+    if (splitCursor === null && (paginated.length < 2 || last === undefined))
+      return await sized.refuse();
     return await this.read(
       {
         page: [],
@@ -256,8 +264,8 @@ export class Answer {
       new Set(),
       minted,
       ask,
-      paged,
-      paged,
+      paginated,
+      splitCursor === null && last !== undefined ? { rows: paginated.length, last } : undefined,
     );
   }
 

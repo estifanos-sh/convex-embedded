@@ -25,19 +25,20 @@ import type {
   Watch,
   Withheld,
 } from "../../../../docs/spec/sync/pages.yaml";
-import type { Single } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Grown, Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Refused as Reset } from "../../../../docs/spec/sync/reset.md";
 import type { Scope } from "../../../../docs/spec/sync/peers.yaml";
 import type { Unplaced } from "../../../../docs/spec/queries/watches.yaml";
 
 const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
 
-/** {@link TransportLaw}, {@link Watch}, {@link Scope} */
+/** {@link TransportLaw}, {@link Watch}, {@link Scope}, {@link Grown} */
 export const readRequestValidator = () =>
   v.object({
     kind: v.literal("open"),
     /** {@link Scope} */
     scoped: v.optional(v.array(rowValidator())),
+    before: v.optional(v.string()),
   });
 
 const refusedValidator = () =>
@@ -90,7 +91,10 @@ export class Page {
         this.installation.component,
         name,
         args,
-        request.scoped === undefined ? {} : { scoped: request.scoped },
+        {
+          ...(request.scoped === undefined ? {} : { scoped: request.scoped }),
+          ...(request.before === undefined ? {} : { before: request.before }),
+        },
         this.queries,
         await bounds.ring(),
       );

@@ -1517,8 +1517,10 @@ export class Replay {
 
   /** docs/spec/queries/pagination.yaml, Grown: an open of `padded` over two rows, whose value sits
    * just within Convex's return limit while its answer does not, answered `SplitRequired` with no
-   * cursor of a second page, the device's read at half the count named the split, and each half
-   * answered its one row. */
+   * cursor of a second page but its rows and its last, the device's read at half the count,
+   * naming that last row, ended within the page and named the split, a read of the whole count did
+   * not, and each half answered its one row; a handler's own `splitCursor` is answered as the
+   * split, with no count, one row or two. */
   async overflown(): Promise<Failure | undefined> {
     return await this.#quiet(async () => {
       try {
@@ -1533,28 +1535,63 @@ export class Replay {
           await this.#registry.mutation(App.PUSH, {
             request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
           });
-          const open = async (opts: Record<string, Value>) => {
-            const read = Registry.value(
+          const answered = async (
+            opts: Record<string, Value>,
+            read: Record<string, Value> = {},
+            args: Record<string, Value> = {},
+          ) =>
+            Registry.value(
               await this.#registry.query(`${Transport.READS}/notes:padded`, {
-                [Transport.READ]: { kind: "open" },
-                [Transport.ARGS]: { pad, paginationOpts: { ...paginationOpts, ...opts } },
+                [Transport.READ]: { kind: "open", ...read },
+                [Transport.ARGS]: { pad, ...args, paginationOpts: { ...paginationOpts, ...opts } },
               }),
             );
-            return valueField(read, "result") ?? null;
-          };
+          const open = async (opts: Record<string, Value>) =>
+            valueField(await answered(opts), "result") ?? null;
           const sealed = (cursor: Value | undefined): string => {
             const text = cursor === undefined ? "" : valueText(cursor);
             const e: unknown = record(JSON.parse(text || "null"))?.e;
             return typeof e === "string" ? e : text;
           };
-          const whole = await open({});
+          for (const [opts, rows] of [
+            [{ numItems: 1 }, 1],
+            [{}, 2],
+          ] as const) {
+            const own = await answered(opts, {}, { split: "own", pad: (pad * 2) / rows });
+            const result = valueField(own, "result") ?? null;
+            if (
+              valueField(own, "refused") !== undefined ||
+              valueText(valueField(result, "splitCursor") ?? null) !== "own" ||
+              valueField(own, "splitRows") !== undefined
+            )
+              this.#fail(
+                "refused",
+                `padded's ${rows} rows past the return limit beside the handler's own splitCursor answered ${JSON.stringify(own, int64s).slice(0, 300)}, not that cursor with no count`,
+              );
+          }
+          const placed = await answered({});
+          const whole = valueField(placed, "result") ?? null;
+          const last = valueField(placed, "splitLast");
           if (
             valueText(valueField(whole, "pageStatus")) !== "SplitRequired" ||
-            valueField(whole, "splitCursor") !== null
+            valueField(whole, "splitCursor") !== null ||
+            valueField(placed, "splitRows") !== 2 ||
+            typeof last !== "string"
           )
             this.#fail(
               "refused",
-              `padded's two rows within the return limit, their answer past it, answered ${JSON.stringify(whole, int64s).slice(0, 300)}, not SplitRequired without a cursor`,
+              `padded's two rows within the return limit, their answer past it, answered ${JSON.stringify(placed, int64s).slice(0, 300)}, not SplitRequired without a cursor but its two rows and its last`,
+            );
+          const before = valueText(last ?? null);
+          const half = await answered({ numItems: 1 }, { before });
+          const over = await answered({ numItems: 2 }, { before });
+          if (
+            valueField(half, "splitWithin") !== true ||
+            valueField(over, "splitWithin") !== undefined
+          )
+            this.#fail(
+              "refused",
+              `padded's read of one row before its last answered ${JSON.stringify(half, int64s).slice(0, 200)}, of two ${JSON.stringify(over, int64s).slice(0, 200)}, not splitWithin and none`,
             );
           const split = sealed(valueField(await open({ numItems: 1 }), "continueCursor"));
           const end = sealed(valueField(whole, "continueCursor"));

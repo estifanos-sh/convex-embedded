@@ -219,19 +219,6 @@ impl End {
     }
 
     /// docs/spec/sync/pages.yaml, Stand
-    fn convex(cursor: &str) -> String {
-        storage::json::object(cursor)
-            .ok()
-            .and_then(
-                |body| match storage::json::value(body.get("e")?.get()).ok()? {
-                    Value::String(cursor) => Some(cursor),
-                    _ => None,
-                },
-            )
-            .unwrap_or_else(|| cursor.to_owned())
-    }
-
-    /// docs/spec/sync/pages.yaml, Stand
     fn row(key: &str) -> Option<String> {
         let key = storage::json::array(key).ok()?;
         let field = storage::json::array(key.last()?.get()).ok()?;
@@ -476,6 +463,7 @@ impl HeldPage {
             function: self.function().to_owned(),
             args: self.args().clone(),
             scoped: Vec::new(),
+            before: None,
         }
         .seam()
     }
@@ -660,6 +648,7 @@ struct Read {
 struct Oversized {
     page_id: String,
     page: pull::PullPage,
+    last: String,
     held: HeldPage,
     split: bool,
     since: Since,
@@ -1521,9 +1510,20 @@ impl RowsLane {
         &mut self,
         left: &BTreeSet<Key>,
         held: &BTreeSet<Key>,
-        session: &Session,
+        session: &mut Session,
         pulls: &mut PullLane,
     ) -> RemoteResult<()> {
+        // docs/spec/queries/pagination.yaml, Grown
+        if !left.is_empty() {
+            for (open, halved) in std::mem::take(&mut self.parked) {
+                if left.contains(&halved.oversized.held.scope) {
+                    session.base.unsubscribe(halved.subscriber);
+                    Self::unbind(session, halved.oversized.since);
+                } else {
+                    self.parked.insert(open, halved);
+                }
+            }
+        }
         let scope = &mut pulls.scope;
         self.scoped = true;
         self.unread.append(&mut scope.unread());
@@ -2681,6 +2681,7 @@ impl RowsLane {
             function: held.function().to_owned(),
             args: held.args().to_owned(),
             scoped: Vec::new(),
+            before: None,
         };
         (held, open, pin)
     }
@@ -2752,6 +2753,7 @@ impl RowsLane {
             function,
             args,
             scoped,
+            before: None,
         };
         self.request(session, &request, Then::Rerun { page_id })?;
         Ok(Some(work))
@@ -3704,6 +3706,7 @@ impl RowsLane {
             function: page.function().to_owned(),
             args: page.args().clone(),
             scoped: Self::projected(session, &page.prints)?,
+            before: None,
         };
         let (path, args) = open.read()?;
         let subscriber_id = session.page_read(path, args, journal)?;
@@ -4394,8 +4397,9 @@ impl RowsLane {
                     page_id,
                     page,
                     rows,
+                    last,
                 } => {
-                    self.split(session, (page_id, page, rows), held, !printed)?;
+                    self.split(session, (page_id, page, rows, last), held, !printed)?;
                     continue;
                 }
             };
@@ -4438,7 +4442,7 @@ impl RowsLane {
     fn split(
         &mut self,
         session: &mut Session,
-        (page_id, page, rows): (String, pull::PullPage, u64),
+        (page_id, page, rows, last): (String, pull::PullPage, u64, String),
         held: HeldPage,
         split: bool,
     ) -> RemoteResult<()> {
@@ -4446,6 +4450,7 @@ impl RowsLane {
         let oversized = Oversized {
             page_id,
             page,
+            last,
             held,
             split,
             since,
@@ -4479,9 +4484,7 @@ impl RowsLane {
                     .is_some_and(|watch| watch.subscriber_id == *subscriber)
                     && stamped(subscriber, *stamp)
             }
-            Since::Opened { subscriber, stamp } => {
-                self.standings.contains_key(&oversized.held.scope) && stamped(subscriber, *stamp)
-            }
+            Since::Opened { subscriber, stamp } => stamped(subscriber, *stamp),
             Since::Scoped => self.standings.contains_key(&oversized.held.scope),
         }
     }
@@ -4515,6 +4518,7 @@ impl RowsLane {
             function: oversized.held.function().to_owned(),
             args,
             scoped: Vec::new(),
+            before: Some(oversized.last.clone()),
         };
         let (path, args) = request.read()?;
         self.halved += 1;
@@ -4551,9 +4555,16 @@ impl RowsLane {
         };
         session.base.unsubscribe(subscriber);
         if !self.current(session, &oversized) {
-            Self::unbind(session, oversized.since);
             session.ops.stale = session.ops.stale.saturating_add(1);
-            return Ok(RemoteTick::default());
+            return match oversized.since {
+                Since::Opened { subscriber, .. } => {
+                    self.reopened(session, pulls, oversized.held, subscriber)
+                }
+                since => {
+                    Self::unbind(session, since);
+                    Ok(RemoteTick::default())
+                }
+            };
         }
         let refused = |refused, code, refusal, data| PageAnswer::Refused {
             page_id: oversized.page_id.clone(),
@@ -4569,6 +4580,9 @@ impl RowsLane {
             return self.finish(session, pulls, oversized, answer);
         };
         let read = PageAnswer::decode(value.shared(), String::new(), Value::Null)?;
+        let within = crate::fields::Spans::open(value.shared().bytes(), "a split read's answer")?
+            .optional("splitWithin")
+            .is_some();
         let (page, count) = match read {
             PageAnswer::Refused {
                 refused: text,
@@ -4594,13 +4608,12 @@ impl RowsLane {
         let at = match page.as_ref() {
             Some(page) => {
                 let (cursor, done) = Self::continued(page)?;
-                (!done).then_some(cursor)
+                (within && !done).then_some(cursor)
             }
             None => None,
         };
-        let (whole, _) = Self::continued(&oversized.page)?;
         match at {
-            Some(at) if End::convex(&at) != End::convex(&whole) => {
+            Some(at) => {
                 if let Some(Value::Object(result)) = oversized
                     .page
                     .result
@@ -4627,6 +4640,38 @@ impl RowsLane {
                     None,
                 );
                 self.finish(session, pulls, oversized, answer)
+            }
+        }
+    }
+
+    /// docs/spec/queries/pagination.yaml, Grown
+    fn reopened(
+        &mut self,
+        session: &mut Session,
+        pulls: &mut PullLane,
+        held: HeldPage,
+        subscriber: SubscriberId,
+    ) -> RemoteResult<RemoteTick> {
+        let probes = self.halved;
+        let stamp = session.base.latest_results().stamp(&subscriber);
+        let then = Then::Open {
+            open: Box::new(held),
+            own: false,
+        };
+        match session.base.lift(subscriber) {
+            Some(FunctionResult::Value(value)) => {
+                let read = self.prepare(session, &then, value.shared())?;
+                let tick = self.read(session, pulls, then, read);
+                self.stand(session, subscriber, probes);
+                tick
+            }
+            Some(result) => {
+                let standing = Some((subscriber, stamp.unwrap_or_default()));
+                self.read_refused(session, pulls, &result, then, standing)
+            }
+            None => {
+                session.base.unsubscribe(subscriber);
+                Ok(RemoteTick::default())
             }
         }
     }

@@ -2849,7 +2849,7 @@ impl RemoteDriver {
             };
             if let Err(error) = self
                 .rows
-                .rescope(&left, &held, &self.session, &mut self.pulls)
+                .rescope(&left, &held, &mut self.session, &mut self.pulls)
             {
                 self.scopes.push_front(Scoped::Apply(left, held));
                 if reconcile {

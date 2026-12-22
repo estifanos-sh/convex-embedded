@@ -217,19 +217,21 @@ Grown:
     Convex refuses it. The read's answer, the rows' capabilities, fingerprints and parts beside
     the handler's value, is sized as Convex sizes a return (`getConvexSize`) as it is sent; where
     the value fits and the answer does not, the protocol's overhead never refuses it: the read,
-    one `paginate` (Single), answers `SplitRequired` with its page's own `splitCursor`, else with
-    none and the count of rows its `paginate` returned (`splitRows`), and the device reads the
-    page's range once more at half that count, with no journal and no `endCursor` (Convex reads
-    every row to an `endCursor` whatever the count), so the read ends strictly inside the range:
-    its `continueCursor`, unless Convex's cursor under it is the range's own end, is the
-    `splitCursor`, and a read that reaches the end halves again. The hook splits the page there
-    (Split) and reads each half whole. That read answers the page only while the subscription
-    whose answer it splits stands at that answer: a newer answer, or the page or its scope let
-    go, discards it, so a split never replaces a newer page or restores a released one. A read the
-    handler refuses or withholds answers the page so, and the device never asks the same read
-    again. The handler's value is sized before its answer is built, so a value past the limit is
-    refused `limitExceeded` however few times its answer carries a row; so is a page of one row
-    whose answer is past it.
+    one `paginate` (Single), answers `SplitRequired` with its page's own `splitCursor` where the
+    handler's value names one, whatever its rows; else with none, the count of rows its
+    `paginate` returned (`splitRows`) and the last of them (`splitLast`). The device then reads
+    the page's range once more at half that count, with no journal and no `endCursor` (Convex
+    reads every row to an `endCursor` whatever the count), naming that last row: the read answers
+    whether its own `paginate` stopped before it (`splitWithin`), and only a read that did, not
+    done, names the `splitCursor`, its `continueCursor`; any other halves again. The hook splits
+    the page there (Split) and reads each half whole. That read answers the page only while the
+    subscription whose answer it splits stands at that answer, and only while the scope that
+    asked it is held: a newer watch answer discards it, a newer answer of an open's own read is
+    taken as that open's answer, and a scope let go drops its reads, so a split never replaces a
+    newer page or restores a released one. A read the handler refuses or withholds answers the
+    page so, and the device never asks the same read again. The handler's value is sized before
+    its answer is built, so a value past the limit is refused `limitExceeded` however few times
+    its answer carries a row; so is a page of one row whose answer is past it.
   from: [Pin, Single, principles.Convex, principles.OnePath, runtime/limits/transactions.Line]
 
 Asked:

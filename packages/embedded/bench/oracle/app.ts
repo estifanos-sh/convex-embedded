@@ -444,10 +444,18 @@ const notes = {
   /** docs/spec/queries/pagination.yaml, Grown: a page of `notes` beside `pad` characters a row it
    * returns, so its value can sit just within Convex's return limit while its answer does not. */
   padded: replicated.query({
-    args: { paginationOpts: paginationOptsValidator, pad: v.number() },
-    handler: async (ctx, { paginationOpts, pad }) => {
+    args: {
+      paginationOpts: paginationOptsValidator,
+      pad: v.number(),
+      split: v.optional(v.string()),
+    },
+    handler: async (ctx, { paginationOpts, pad, split }) => {
       const read = await ctx.db.query("notes").paginate(paginationOpts);
-      return { ...read, pad: "x".repeat(pad * read.page.length) };
+      return {
+        ...read,
+        ...(split === undefined ? {} : { splitCursor: split }),
+        pad: "x".repeat(pad * read.page.length),
+      };
     },
   }),
   /** docs/spec/runtime/limits/transactions.yaml, Query: the handler's own index ranges at
