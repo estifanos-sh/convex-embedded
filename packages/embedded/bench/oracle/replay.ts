@@ -83,6 +83,8 @@ import {
   ending,
   optioned,
   Raiser,
+  shifting,
+  Ticks,
   unreadable,
 } from "./app";
 import type { RoomClaim } from "../../src/component/room";
@@ -2307,6 +2309,8 @@ export class Replay {
         answered: [1, 1, "raised", "answered", "answered", "answered"],
         stale: ["threw", 0],
         threw: ["threw", "rejected"],
+        ticked: { a: { n: 1 }, z: { n: 2 } },
+        unsent: [true, 1],
       };
       const page = await this.#landed(`${Transport.READS}/notes:copied`, {
         [Transport.READ]: { kind: "open" },
@@ -2327,13 +2331,31 @@ export class Replay {
       await this.#registry.drain(JOBS);
       const scheduled = this.#row(key).label;
       if (
-        !equalValues(ran, [1, 1, 0, "raised", "threw", "rejected"]) ||
+        !equalValues(ran, [
+          1,
+          1,
+          0,
+          "raised",
+          "threw",
+          "rejected",
+          1,
+          1,
+          true,
+          2,
+          true,
+          "answered",
+          "rejected",
+          "rejected",
+          "rejected",
+          "rejected",
+          0,
+        ]) ||
         called !== "called" ||
         scheduled !== "scheduled"
       )
         this.#red(
           "refused",
-          `copies read its argument, paged, read a mutation's stale option, raised its limits and threw from them ${JSON.stringify(ran)} and labelled its row ${JSON.stringify([called, scheduled])}, where plain Convex reads it once, pages one row, reads no such option, takes the limits its argument raised, throws as it reads them, rejects as it copies them and labels it ["called","scheduled"]`,
+          `copies read its argument, paged, read a mutation's stale option, raised its limits, threw from them and patched what it read ${JSON.stringify(ran)} and labelled its row ${JSON.stringify([called, scheduled])}, where plain Convex reads it once, pages one row, reads no such option, takes the limits its argument raised, throws as it reads them, rejects as it copies them, reads a patch's getter once, by its field's name, refuses a job and a patch at their first fault, each read once, names an absent field in a patch alone, refuses a job at no time or of no function with its argument unread, and labels it ["called","scheduled"]`,
         );
       await this.#registry.mutation("notes:insert", { key: this.#key() });
       for (const system of [false, true])
@@ -2348,6 +2370,42 @@ export class Replay {
               `copiesPaged's ${system ? "system " : ""}page, asked for one row by ${shape} options behind a nested call, held ${JSON.stringify(paged)}, not the one Convex reads as it is called`,
             );
         }
+      const targets = await this.#registry
+        .mutation("notes:targets", { id })
+        .then(Registry.value, (error: unknown) => String(error));
+      const named = [
+        "notes:label",
+        "notes:label",
+        "rows:first",
+        "rows:first",
+        "notes:echo",
+        "notes:echo",
+        "rows:first",
+        true,
+        true,
+        true,
+        true,
+      ];
+      if (!equalValues(targets, named))
+        this.#red(
+          "refused",
+          `targets' jobs and nested calls, their references made another function's by their arguments and after the calls, took ${JSON.stringify(targets)}, where Convex, resolving a job's function before its arguments and a nested call's after them, by the second read of its name, takes ${JSON.stringify(named)}`,
+        );
+      const shifted = new Called();
+      await shifted.run(async (ctx) => {
+        const { runQuery, scheduler } = Called.surface(ctx);
+        await runQuery(shifting("notes:label", "notes:echo"), {});
+        await scheduler.runAfter(0, shifting("notes:label", "notes:echo"), {});
+      });
+      const second = [
+        ...shifted.handed(Asked.nest, "name"),
+        ...shifted.handed(Asked.schedule, "name"),
+      ];
+      if (!equalValues(Registry.value(second), ["notes:echo", "notes:echo"]))
+        this.#red(
+          "refused",
+          `the device's nested call and job, their reference's name another's read again, took ${JSON.stringify(second)}, where Convex takes its second read`,
+        );
       const device = new Called();
       await device.run(async (ctx) => {
         const { db, runQuery, scheduler, storage } = Called.surface(ctx);
@@ -2427,6 +2485,7 @@ export class Replay {
           "refused",
           `the device's nested query and mutation, whose limits then whose limit throws, ended ${threw.join()}, where Convex throws the first and rejects the second`,
         );
+      await this.#ticked();
       let read = 0;
       let touched = 0;
       const options = {
@@ -2468,6 +2527,101 @@ export class Replay {
           `the device's query, whose nested call asked a stale snapshot, read that option ${read} times, its limits and argument ${touched} times, and was told ${JSON.stringify(said)}, where Convex reads the option once, nothing after it, and refuses it`,
         );
     });
+  }
+
+  /** docs/spec/mutations/nested.yaml, Serial: every call of the device's `ctx` takes its value once,
+   * in convex-js's order, whether or not a call waits before it, and a patch's removed fields are
+   * those of the value it took. */
+  async #ticked(): Promise<void> {
+    const own = { a: { n: 1 }, z: { n: 2 } };
+    for (const waiting of [false, true]) {
+      const device = new Called();
+      const removed = new Ticks();
+      await device.run(async (ctx) => {
+        const { db, runQuery, runMutation, scheduler } = Called.surface(ctx);
+        const first = waiting ? runQuery("notes:taken", {}) : Promise.resolve();
+        const { tick } = new Ticks();
+        const calls = [
+          db.patch("notes", "id", {
+            get title() {
+              return tick();
+            },
+            get kept() {
+              return removed.tick() === 1 ? undefined : "read again";
+            },
+            gone: undefined,
+          }),
+          db.insert("notes", new Ticks().under()),
+          db.patch("notes", "id", new Ticks().under()),
+          db.replace("notes", "id", new Ticks().under()),
+          scheduler.runAfter(0, "notes:taken", new Ticks().under()),
+          runQuery("notes:taken", new Ticks().under()),
+          runMutation("notes:taken", new Ticks().under()),
+        ];
+        await Promise.all([first, ...calls]);
+        const bound = new Ticks().under();
+        const query = db.query("notes").withIndex("by_key", (q) => q.eq("key", bound));
+        Object.assign(bound, { a: "changed" });
+        await query.collect();
+      });
+      const acting = new Called();
+      await acting.run(
+        async (ctx) => await Called.surface(ctx).runQuery("notes:taken", new Ticks().under()),
+        "action",
+      );
+      for (const verb of ["patch", "insert", "replace", "runAfter", "runQuery"] as const) {
+        const unsent = new Ticks();
+        const refusing = new Called();
+        const said = await refusing
+          .run(async (ctx) => {
+            const { db, runQuery, scheduler } = Called.surface(ctx);
+            if (waiting) void runQuery("notes:taken", {});
+            const value = unsent.refused();
+            if (verb === "runQuery") await runQuery("notes:taken", value);
+            else if (verb === "runAfter") await scheduler.runAfter(0, "notes:taken", value);
+            else if (verb === "insert") await db.insert("notes", value);
+            else await db[verb]("notes", "id", value);
+          })
+          .then(() => "answered", String);
+        if (!said.includes("does not fit into a 64-bit") || unsent.reads !== 1)
+          this.#red(
+            "refused",
+            `the device's ${verb}${waiting ? " behind a nested call" : ""} of an out-of-range BigInt under a and a throw under z said ${JSON.stringify(said)} after ${unsent.reads} reads, where Convex refuses the BigInt after one`,
+          );
+      }
+      const [patch] = device.taken.filter(({ op }) => op === Asked.patch);
+      const { value, unset } = record(patch?.argument) ?? {};
+      const expect = JSON.stringify([{ title: 1 }, ["kept", "gone"]]);
+      if (JSON.stringify([value, unset]) !== expect)
+        this.#red(
+          "refused",
+          `the device's patch${waiting ? " behind a nested call" : ""}, whose getters answer otherwise read again, took ${JSON.stringify([value, unset])}, where Convex takes ${expect}`,
+        );
+      const [bound] = device.handed(Asked.stream, "query");
+      const took = {
+        insert: device.handed(Asked.insert, "value")[0],
+        patch: device.handed(Asked.patch, "value")[1],
+        replace: device.handed(Asked.replace, "value")[0],
+        runAfter: device.handed(Asked.schedule, "args")[0],
+        runQuery: device.handed(Asked.nest, "args").at(-2),
+        runMutation: device.handed(Asked.nest, "args").at(-1),
+        withIndex: valueField(
+          valueItems(
+            valueField(valueField(Registry.value(bound), "source") ?? null, "range") ?? null,
+          )[0] ?? null,
+          "value",
+        ),
+        action: record(acting.taken.at(-1)?.argument)?.args,
+      };
+      const wrong = Object.entries(took).filter(
+        ([, held]) => JSON.stringify(held) !== JSON.stringify(own),
+      );
+      if (wrong.length > 0)
+        this.#red(
+          "refused",
+          `the device's calls${waiting ? " behind a nested call" : ""} took ${JSON.stringify(Object.fromEntries(wrong))}, where Convex, reading each field's own by name as the call is made, takes ${JSON.stringify(own)}`,
+        );
+    }
   }
 
   /** A tally of one in a keyless room. */

@@ -13,7 +13,7 @@
  * in a mutation of its own, as Convex's scheduler does once the caller commits and its time is
  * due: the deployment's clock moves only at {@link Registry.elapse}.
  */
-import type { GenericDocument, UserIdentity } from "convex/server";
+import { type GenericDocument, getFunctionAddress, type UserIdentity } from "convex/server";
 import { ConvexError, convexToJson, jsonToConvex, type Value } from "convex/values";
 
 import * as chunks from "../../src/component/chunks";
@@ -120,11 +120,13 @@ const COUNTED = "_component/embedded/";
 const HANDLE = "function://";
 
 const named = (reference: unknown): string => {
-  if (typeof reference === "string" && reference.startsWith(HANDLE))
-    return reference.slice(HANDLE.length);
-  const name: unknown = Reflect.get(Object(reference), Symbol.for("functionName"));
+  // convex-js's own lookup, which reads a name twice and a path once.
+  const address: object = getFunctionAddress(reference);
+  const handle: unknown = Reflect.get(address, "functionHandle");
+  if (typeof handle === "string") return handle.slice(HANDLE.length);
+  const name: unknown = Reflect.get(address, "name");
   if (typeof name === "string") return name;
-  const path: unknown = Reflect.get(Object(reference), Symbol.for("toReferencePath"));
+  const path: unknown = Reflect.get(address, "reference");
   if (typeof path !== "string" || !path.startsWith(CHILD))
     throw new EmbeddedInvariantError(`oracle: a reference to no function (${String(path)})`);
   // Another component's function keeps its mount in its name: `auth/public:getSession`.
@@ -430,10 +432,20 @@ export class Registry {
       ...(writable
         ? {
             scheduler: {
-              runAfter: async (delay: number, reference: unknown, args?: unknown) =>
-                await schedule(this.#now + delay, reference, args),
-              runAt: async (at: number, reference: unknown, args?: unknown) =>
-                await schedule(at, reference, args),
+              // convex-js `runAfterSyscallArgs` and `runAtSyscallArgs`: the time is refused before
+              // the function is resolved and the arguments are serialized.
+              runAfter: async (delay: unknown, reference: unknown, args?: unknown) => {
+                if (typeof delay !== "number") throw new Error("`delayMs` must be a number");
+                if (!Number.isFinite(delay)) throw new Error("`delayMs` must be a finite number");
+                if (delay < 0) throw new Error("`delayMs` must be non-negative");
+                return await schedule(this.#now + delay, reference, args);
+              },
+              runAt: async (at: unknown, reference: unknown, args?: unknown) => {
+                const when = at instanceof Date ? at.valueOf() : at;
+                if (typeof when !== "number")
+                  throw new Error("The invoke time must a Date or a timestamp");
+                return await schedule(when, reference, args);
+              },
               cancel: async (id: string) => {
                 await ctx.db.patch(JOBS, id, { state: { kind: "canceled" } });
               },

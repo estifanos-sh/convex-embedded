@@ -8,6 +8,7 @@ import { convexToJson, type JSONValue } from "convex/values";
 import { commitTsPlaceholder } from "../../src/lib/commit";
 import type { NativeRandom } from "../../src/runtime/engine";
 import { Context } from "../../src/runtime/context/context";
+import type { QueryInitializer } from "../../src/runtime/context/query";
 import { Op, type Port } from "../../src/runtime/context/port";
 import { Registered, Registry as Functions } from "../../src/runtime/registry";
 import { Registry } from "./registry";
@@ -16,7 +17,12 @@ type Call = (...args: unknown[]) => Promise<unknown>;
 
 /** The members of a run's `ctx` a run here calls, the writing ones a mutation's. */
 interface Surface {
-  readonly db: { readonly insert: Call };
+  readonly db: {
+    readonly insert: Call;
+    readonly patch: Call;
+    readonly replace: Call;
+    readonly query: (table: string) => QueryInitializer;
+  };
   readonly runQuery: Call;
   readonly runMutation: Call;
   readonly scheduler: { readonly runAfter: Call };
@@ -32,7 +38,7 @@ export class Called implements Port, NativeRandom {
   /** `handler` run as a `kind`'s, and every operation it made taken. */
   async run(
     handler: (ctx: unknown) => Promise<unknown>,
-    kind: "query" | "mutation" = "mutation",
+    kind: "query" | "mutation" | "action" = "mutation",
   ): Promise<unknown> {
     const registered = Registered.decode({ kind, handler });
     if (registered === undefined) return undefined;
@@ -55,6 +61,7 @@ export class Called implements Port, NativeRandom {
 
   #take(op: number, argument: unknown): unknown {
     this.taken.push({ op, argument: convexToJson(Registry.value(argument)) });
+    if (op === Op.next) return { rows: [], done: true };
     return op === Op.nest ? { answered: null } : null;
   }
 

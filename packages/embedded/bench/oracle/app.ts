@@ -276,6 +276,7 @@ const NAMES = [
   "copied",
   "copies",
   "copiesPaged",
+  "targets",
   "gauged",
   "staler",
   "staled",
@@ -445,6 +446,9 @@ const childed = makeFunctionReference<"mutation", { parent: string; key: string 
   "notes:child",
 );
 const echoedRef = makeFunctionReference<"query", Record<string, unknown>, unknown>("notes:echoed");
+const echoedJob = makeFunctionReference<"mutation", Record<string, unknown>, unknown>(
+  "notes:labelled",
+);
 const echoedBare = makeFunctionReference<"query", Record<string, never>, unknown>("notes:echoed");
 const plainBare = makeFunctionReference<"query", Record<string, never>, unknown>("plain:echoed");
 const plainEchoed = makeFunctionReference<"query", Record<string, unknown>, unknown>(
@@ -537,6 +541,48 @@ export class Raiser {
   raise(): void {
     this.options.transactionLimits[this.key] = 9;
     this.options.transactionLimits = { [this.key]: 0 };
+  }
+}
+
+/** docs/spec/mutations/nested.yaml, Serial: getters that each count the reads made so far, theirs
+ * included. convex-js reads an object's own fields in their order, then each field's own by name
+ * (`convexToJsonInternal`). */
+export class Ticks {
+  #reads = 0;
+  readonly tick = (): number => (this.#reads += 1);
+  /** Read under `a`, then under `z`, though written the other way. */
+  under(): { z: { readonly n: number }; a: { readonly n: number } } {
+    return { z: this.leaf(), a: this.leaf() };
+  }
+  /** No Convex value under `a`, and under `z` a throw that Convex, refusing `a` first, never
+   * reaches. */
+  refused(): { z: { readonly n: number }; a: { readonly n: bigint } } {
+    const { tick } = this;
+    return {
+      z: {
+        get n(): never {
+          tick();
+          throw new ConvexError("z");
+        },
+      },
+      a: {
+        get n() {
+          tick();
+          return 2n ** 64n;
+        },
+      },
+    };
+  }
+  get reads(): number {
+    return this.#reads;
+  }
+  leaf(): { readonly n: number } {
+    const { tick } = this;
+    return {
+      get n() {
+        return tick();
+      },
+    };
   }
 }
 
@@ -807,6 +853,23 @@ const spelled = (caught: unknown): string =>
 const labelled = makeFunctionReference<"mutation", { id: string; label: string }, null>(
   "notes:label",
 );
+const labelledEcho = makeFunctionReference<"mutation", { id: string; label: string }, unknown>(
+  "notes:echo",
+);
+/** A component's function by its reference path, as `components` gives it. */
+const pathed = (path: string): typeof labelled => {
+  const held = { ...labelled };
+  Reflect.deleteProperty(held, Symbol.for("functionName"));
+  Reflect.set(held, Symbol.for("toReferencePath"), `_reference/childComponent/embedded/${path}`);
+  return held;
+};
+/** `labelled` whose name is each of `names` in turn as it is read, then the last. */
+export const shifting = (...names: string[]): typeof labelled => {
+  let reads = 0;
+  return Object.defineProperty({ ...labelled }, Symbol.for("functionName"), {
+    get: () => names[Math.min(reads++, names.length - 1)],
+  });
+};
 
 const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
 const manifest = {
@@ -1217,7 +1280,8 @@ const notes = {
   /** docs/spec/mutations/nested.yaml, Serial: how often a nested query read its argument, and what
    * two started beside it answered whose argument and whose limits changed after the calls, what
    * one answered whose argument raised its limits, how a stale one ended and what it read, and how
-   * each of `unreadable` ended. */
+   * each of `unreadable` ended, and one's argument of `Ticks`, and whether one of no
+   * Convex value was refused as such and how often it was read. */
   copied: replicated.query({
     args: {},
     handler: async (ctx) => {
@@ -1277,13 +1341,27 @@ const notes = {
       limits.databaseQueries = 1;
       for (const each of options) each.transactionLimits = { databaseQueries: 1 };
       const answered = await Promise.all(calls);
-      return { ran, answered, stale: [refused, touched], threw };
+      const ticked = await ctx.runQuery(echoedRef, new Ticks().under());
+      const unsent = new Ticks();
+      const said = await ctx.runQuery(echoedRef, unsent.refused()).then(() => "answered", String);
+      return {
+        ran,
+        answered,
+        stale: [refused, touched],
+        threw,
+        ticked,
+        unsent: [said.includes("BigInt"), unsent.reads],
+      };
     },
   }),
   /** docs/spec/mutations/nested.yaml, Serial: how often a nested mutation read its argument, the
    * rows a page asked beside it holds, and how often the calls read a query's stale option, which
    * a mutation's never do, what one answered whose argument raised its limits, and how each of
-   * `unreadable` ended; the row's label is then the one a nested mutation and a
+   * `unreadable` ended, then what a patch of `Ticks` wrote as `detail`, read before the `meta`
+   * written ahead of it, and as `n`, then whether a job and a patch of no Convex value were refused as such and
+   * how often the two were read, whether an insert, a replace and a patch of an absent field
+   * whose name Convex refuses were made, which only a patch names, and how jobs at no time or of no function ended and
+   * how often their argument was read; the row's label is then the one a nested mutation and a
    * scheduled one were each called with, though each argument and option changed after its call. */
   copies: replicated.mutation({
     args: { id: v.id("notes") },
@@ -1338,7 +1416,65 @@ const notes = {
       later.label = "changed";
       asked.numItems = 0;
       await Promise.all(calls);
-      return [ran, await paged, stale, await raise, ...threw];
+      const { tick } = new Ticks();
+      const ticks = new Ticks();
+      const meta = {
+        get m() {
+          return String(ticks.tick());
+        },
+      };
+      await ctx.db.patch("notes", id, { meta, detail: ticks.leaf() });
+      await ctx.db.patch("notes", id, {
+        get n() {
+          return tick();
+        },
+      });
+      const unsent = new Ticks();
+      const refused = unsent.refused();
+      const said = await Promise.all([
+        ctx.scheduler.runAfter(0, echoedJob, refused).then(() => "answered", String),
+        // @ts-expect-error -- docs/spec/runtime/client.yaml, Checked: no Convex value of its type
+        ctx.db.patch("notes", id, { meta: refused.z, detail: refused.a }).then(() => "", String),
+      ]);
+      const unused: object = { $unused: undefined };
+      const whole = { ...FIRST, key: `absent ${id}`, ...unused };
+      const made = await ctx.db.insert("notes", whole).catch(() => null);
+      const absent = [
+        made !== null,
+        await ending(async () => await ctx.db.replace("notes", made ?? id, whole)),
+        await ending(async () => await ctx.db.patch("notes", id, unused)),
+      ];
+      if (made !== null) await ctx.db.delete("notes", made);
+      const unread = new Ticks();
+      const job = {
+        id,
+        get label() {
+          unread.tick();
+          return "scheduled";
+        },
+      };
+      const early = await Promise.all([
+        ending(async () => await ctx.scheduler.runAfter(-1, labelled, job)),
+        // @ts-expect-error -- docs/spec/runtime/shim.yaml, Surfaced: no time, which Convex refuses
+        ending(async () => await ctx.scheduler.runAt("soon", labelled, job)),
+        // @ts-expect-error -- docs/spec/runtime/shim.yaml, Surfaced: no function, which Convex refuses
+        ending(async () => await ctx.scheduler.runAfter(0, 5, job)),
+      ]);
+      const patched = await ctx.db.get(id);
+      return [
+        ran,
+        await paged,
+        stale,
+        await raise,
+        ...threw,
+        patched?.detail?.n ?? null,
+        patched?.n ?? null,
+        said.every((each) => each.includes("BigInt")),
+        unsent.reads,
+        ...absent,
+        ...early,
+        unread.reads,
+      ];
     },
   }),
   /** docs/spec/mutations/nested.yaml, Serial: how many rows a page asked behind a nested call
@@ -1360,6 +1496,65 @@ const notes = {
       asked.numItems = 2;
       await Promise.all(calls);
       return (await paged).page.length;
+    },
+  }),
+  /** docs/spec/mutations/nested.yaml, Serial: the functions its jobs name, by name and by component
+   * path, whose argument makes the reference another's as it is read, then whether a nested query
+   * and mutation ran the function named as they were called, their reference made another's after,
+   * and a mutation the one its argument made it, and a mutation the second of a name's two reads,
+   * which jobs name too, as one of an empty name does its path: convex-js resolves a job's function before its
+   * arguments (`runAfterSyscallArgs`, `runAtSyscallArgs`), a nested call's after (`runUdf`). */
+  targets: replicated.mutation({
+    args: { id: v.id("notes") },
+    handler: async (ctx, { id }) => {
+      const moving = (target: object, next: object) => ({
+        id,
+        get label() {
+          Object.assign(target, next);
+          return "targeted";
+        },
+      });
+      const jobs = [];
+      for (const [first, next] of [
+        [labelled, labelledEcho],
+        [pathed("rows/first"), pathed("rows/next")],
+      ] as const) {
+        const after = { ...first };
+        const at = { ...first };
+        for (const job of [
+          await ctx.scheduler.runAfter(0, after, moving(after, next)),
+          await ctx.scheduler.runAt(0, at, moving(at, next)),
+        ]) {
+          jobs.push((await ctx.db.system.get("_scheduled_functions", job))?.name);
+          await ctx.scheduler.cancel(job);
+        }
+      }
+      const unnamed = Object.assign(pathed("rows/first"), { [Symbol.for("functionName")]: "" });
+      const target = () => shifting("notes:label", "notes:echo");
+      for (const job of [
+        await ctx.scheduler.runAfter(0, target(), { id, label: "targeted" }),
+        await ctx.scheduler.runAt(0, target(), { id, label: "targeted" }),
+        await ctx.scheduler.runAfter(0, unnamed, { id, label: "targeted" }),
+      ]) {
+        jobs.push((await ctx.db.system.get("_scheduled_functions", job))?.name);
+        await ctx.scheduler.cancel(job);
+      }
+      const shifted = await ctx.runMutation(target(), { id, label: "targeted" });
+      const asked = { ...echoedRef };
+      const query = ctx.runQuery(asked, {});
+      Object.assign(asked, count);
+      const called = { ...labelledEcho };
+      const mutation = ctx.runMutation(called, { id, label: "targeted" });
+      Object.assign(called, labelled);
+      const made = { ...labelledEcho };
+      const remade = ctx.runMutation(made, moving(made, labelled));
+      return [
+        ...jobs,
+        typeof (await query) === "object",
+        (await mutation) !== null,
+        (await remade) === null,
+        shifted !== null,
+      ];
     },
   }),
   /** docs/spec/runtime/meta.yaml, Uncharged: the documents its transaction read as it starts and

@@ -6,6 +6,7 @@
  */
 import type { PaginationOptions, PaginationResult } from "convex/server";
 import { filterBuilderImpl } from "convex-js/filter";
+import { convexToJson } from "convex/values";
 
 import { Value } from "../../src/client/value";
 import { Answer } from "../../src/lib/answer";
@@ -986,8 +987,11 @@ class Txn {
       this.#rewrites(table, id, held);
       const doc: Doc = { ...held };
       for (const [key, next] of Object.entries(value))
-        if (next === undefined) Reflect.deleteProperty(doc, key);
-        else doc[key] = next;
+        if (next === undefined) {
+          // convex-js `patchValueToJson` checks a removed field's name as any other's.
+          convexToJson({ [key]: null });
+          Reflect.deleteProperty(doc, key);
+        } else doc[key] = next;
       if (Value.equal(doc, held)) return;
       const refused = this.versions.validator?.(Versions.named(table), doc);
       // Convex's validator refuses a patch with a plain `Error`, which a settle tells from its own
