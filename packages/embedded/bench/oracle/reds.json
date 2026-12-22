@@ -6659,6 +6659,6 @@
       }
     ],
     "owner": "localreds (T-01a29b7a-81fd-7070-83c1-f10d7685d297)",
-    "cause": "plant: a reopen whose open empties a store rot left unreadable installs no pack (crates/kernel/src/instance.rs, reopen)"
+    "cause": "a reopen whose own open empties a store rot left unreadable stands on no generation and installs the pack again (crates/kernel/src/instance.rs, reopen; docs/spec/storage/end.md, Reopen): with the reopen taking the store as unemptied, it installs none and every watch of the device waits on it"
   }
 ]

@@ -154,6 +154,8 @@ impl Core {
             Ok(fresh) => fresh,
             Err(error) => return self.unopened(error),
         };
+        // docs/spec/storage/end.md, Reopen; docs/spec/storage/outbox.md, Recovery
+        let emptied = fresh.store.emptied();
         // docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Watches
         std::mem::swap(&mut fresh.outbox, &mut self.outbox);
         fresh.outbox.sealer.unload();

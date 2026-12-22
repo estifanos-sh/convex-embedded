@@ -107,7 +107,7 @@ impl EmbeddedStore {
         Self::opened(path, selector_key, identity_key, seed, key, now, true)
     }
 
-    #[cfg(feature = "counters")]
+    /// docs/spec/storage/outbox.md, Recovery
     #[must_use]
     pub const fn emptied(&self) -> bool {
         self.emptied.is_some()
