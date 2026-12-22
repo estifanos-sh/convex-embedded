@@ -788,6 +788,7 @@ class Txn {
     },
     system: {
       normalizeId: (table: string, id: string) => this.#id(table, id),
+      query: (table: string) => new Scan(this, table),
       get: async (table: string, id?: string) =>
         this.table(id === undefined ? this.#owner(table) : table).get(id ?? table) ?? null,
     },

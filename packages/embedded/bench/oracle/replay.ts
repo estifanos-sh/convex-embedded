@@ -2018,6 +2018,12 @@ export class Replay {
               "refused",
               `outlived, returning while its nested query still reads a row it does not return, answered ${JSON.stringify(outlived, int64s).slice(0, 300)}, not 1 withholding the row its run read`,
             );
+          const systemed = await opened("systemed");
+          if (valueField(systemed, "result") !== true)
+            this.#fail(
+              "refused",
+              `systemed's system read after a nested query began answered ${JSON.stringify(systemed, int64s).slice(0, 300)}, not after that query answered`,
+            );
           await this.#registry.mutation("notes:label", { id, label: "x".repeat(900 * 1024) });
           await this.#registry.mutation(App.PUSH, {
             request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },

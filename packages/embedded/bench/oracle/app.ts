@@ -251,6 +251,7 @@ const NAMES = [
   "overran",
   "metered",
   "outlived",
+  "systemed",
   "retried",
   "thrown",
   "caught",
@@ -330,6 +331,7 @@ const QUERIES: ReadonlySet<string> = new Set([
   "overran",
   "metered",
   "outlived",
+  "systemed",
   "retried",
   "thrown",
   "caught",
@@ -625,6 +627,21 @@ const notes = {
     handler: (ctx, args) => {
       void ctx.runQuery(bulky, { ...args, pad: 0 });
       return 1;
+    },
+  }),
+  /** docs/spec/mutations/nested.yaml, Serial: whether `several` had answered when a system read
+   * started after it answered. */
+  systemed: replicated.query({
+    args: {},
+    handler: async (ctx) => {
+      let answered = false;
+      const child = ctx.runQuery(several, {}).then(() => {
+        answered = true;
+      });
+      await ctx.db.system.query("_scheduled_functions").first();
+      const seen = answered;
+      await child;
+      return seen;
     },
   }),
   /** docs/spec/queries/pagination.yaml, Single: a page read, then a throw. */
