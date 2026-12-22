@@ -276,6 +276,8 @@ const NAMES = [
   "copied",
   "copies",
   "copiesPaged",
+  "holes",
+  "holed",
   "targets",
   "gauged",
   "staler",
@@ -415,6 +417,8 @@ const QUERIES: ReadonlySet<string> = new Set([
   "drawingThrown",
   "drawings",
   "copied",
+  "holes",
+  "holed",
   "gauged",
   "known",
   "knownOver",
@@ -469,6 +473,9 @@ const bulky = makeFunctionReference<"query", Record<string, Value>, { pad: strin
 const brimmed = makeFunctionReference<"query", Record<string, Value>, string>("notes:brimmed");
 const zeros = makeFunctionReference<"query", Record<string, never>, unknown>("notes:zeros");
 const taken = makeFunctionReference<"query", { s: string; size?: number }, unknown>("notes:taken");
+const holes = makeFunctionReference<"query", Record<string, never>, (number | null)[]>(
+  "notes:holes",
+);
 const draw = makeFunctionReference<"query", Record<string, never>, string>("notes:draw");
 const drawing = makeFunctionReference<"query", Record<string, never>, Draw[]>("notes:drawing");
 const drawingOver = makeFunctionReference<"query", Record<string, never>, Draw[]>(
@@ -1485,6 +1492,22 @@ const notes = {
         unread.reads,
       ];
     },
+  }),
+  /** docs/spec/runtime/client.yaml, Copied: an array with a hole, which its validator is given
+   * as null. */
+  holes: replicated.query({
+    args: {},
+    returns: v.array(v.union(v.null(), v.number())),
+    handler: () => {
+      const list: number[] = [];
+      list[1] = 7;
+      return list;
+    },
+  }),
+  /** docs/spec/runtime/client.yaml, Copied: what `holes` answered a nested call. */
+  holed: replicated.query({
+    args: {},
+    handler: async (ctx): Promise<(number | null)[]> => await ctx.runQuery(holes, {}),
   }),
   /** docs/spec/mutations/nested.yaml, Serial: how many rows a page asked behind a nested call
    * holds, of the notes or of the two jobs it schedules, whose options, of `shape`, asked for one

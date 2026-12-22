@@ -2502,6 +2502,37 @@ export class Replay {
           "refused",
           `targets' jobs and nested calls, their references made another function's by their arguments and after the calls, took ${JSON.stringify(targets)}, where Convex, resolving a job's function before its arguments and a nested call's after them, by the second read of its name, takes ${JSON.stringify(named)}`,
         );
+      const nulled = [null, 7];
+      const holed = await this.#registry
+        .query("notes:holed", {})
+        .then(Registry.value, (error: unknown) => String(error));
+      if (!equalValues(holed, nulled))
+        this.#red(
+          "refused",
+          `holed's nested query, whose declared answer has a hole, answered ${JSON.stringify(holed)}, where Convex sends the hole as null`,
+        );
+      const hollow = new Called();
+      await hollow.run(async (ctx) => {
+        const { db, runQuery, scheduler } = Called.surface(ctx);
+        const list: number[] = [];
+        list[1] = 7;
+        await runQuery("notes:taken", { list });
+        await db.insert("notes", { list });
+        await scheduler.runAfter(0, "notes:taken", { list });
+      });
+      const hollows = [
+        ...hollow.handed(Asked.nest, "args"),
+        ...hollow.handed(Asked.insert, "value"),
+        ...hollow.handed(Asked.schedule, "args"),
+      ];
+      const elements = hollows.map((each) =>
+        Object.keys(Object(Reflect.get(Object(each), "list"))),
+      );
+      if (elements.map(({ length }) => length).join() !== "2,2,2")
+        this.#red(
+          "refused",
+          "the device's nested call, insert and job, each handed an array with a hole, left the hole for the core to refuse, where Convex sends null",
+        );
       const shifted = new Called();
       await shifted.run(async (ctx) => {
         const { runQuery, scheduler } = Called.surface(ctx);

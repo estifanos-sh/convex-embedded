@@ -1,47 +1,23 @@
 /**
  * What a client hands its runner for a call's arguments (docs/spec/runtime/client.yaml, Copied),
  * beside what convex-js's own `convexToJson` reads of the same arguments and keeps of them: a
- * client of each host's kind, one given its runner, as a page's and a thread's are, and one that
- * launches it, as a process's is. What it hands is read as it stands and as a worker's message
- * port delivers it, whose clone keeps only what an enumeration names and refuses a function.
+ * client of each host's kind ({@link Hosts}). What it hands is read as it stands and as a worker's message
+ * port delivers it, whose clone keeps only what an enumeration names and refuses a function, and as
+ * the core's codec carries it.
  */
 import { MessageChannel, receiveMessageOnPort } from "node:worker_threads";
 
 import { convexToJson, type Value } from "convex/values";
 import { makeFunctionReference } from "convex/server";
 
-import {
-  type ClientState,
-  EmbeddedClient,
-  type EmbeddedClientOptions,
-  type EmbeddedRunner,
-} from "../../src/client/client";
-import { Trace } from "../../src/client/trace";
+import type { EmbeddedClient } from "../../src/client/client";
 import { errorMessage } from "../../src/lib/error";
-import { Signal } from "../../src/lib/signal";
+import { Reader } from "../../src/lib/reader";
+import { Writer } from "../../src/lib/writer";
+import { Hosts } from "./hosts";
 
 type Args = Record<string, Value>;
 type Verb = "query" | "mutation" | "action";
-
-/** A client that launches `runner` itself, so a call waits for it. */
-class Launched extends EmbeddedClient {
-  constructor(
-    options: EmbeddedClientOptions,
-    private readonly launching: EmbeddedRunner,
-  ) {
-    super(options);
-  }
-
-  protected override async launch(): Promise<ClientState> {
-    const { launching: runner } = this;
-    return await Promise.resolve({
-      close: async () => {},
-      release: async () => {},
-      runner,
-      persisted: runner.persisted,
-    });
-  }
-}
 
 /** Arguments, the names their getters were read under, in order, and what changes them. */
 interface Asked {
@@ -146,6 +122,36 @@ const growing = (): Asked => {
   return { args: typed({ list }), read };
 };
 
+/** An array's holes, which convex-js's own map leaves and JSON sends as null, one frozen. */
+const holed = (): Asked => {
+  const list: number[] = [];
+  list[1] = 7;
+  const frozen: number[] = [];
+  frozen.length = 2;
+  return { args: typed({ list, frozen: Object.freeze(frozen) }), read: [] };
+};
+
+/** A hole its array's prototype answers and one filled as an element before it is read. */
+const filled = (): Asked => {
+  const read: string[] = [];
+  const inherited: number[] = [];
+  inherited.length = 1;
+  Object.setPrototypeOf(
+    inherited,
+    Object.create(Array.prototype, { 0: { get: () => read.push("0") } }),
+  );
+  const late: number[] = [];
+  late.length = 2;
+  Object.defineProperty(late, 0, {
+    enumerable: true,
+    get: () => {
+      late[1] = 9;
+      return read.push("late");
+    },
+  });
+  return { args: typed({ inherited, late }), read };
+};
+
 /** Plain arguments, every level of which their caller changes once it called. */
 const changed = (): Asked => {
   const args = {
@@ -163,30 +169,21 @@ const changed = (): Asked => {
   return { args, read: [], change };
 };
 
-const CASES = { ordered, refused, sealed, hidden, unlisted, named, growing, changed } as const;
+const CASES = {
+  ordered,
+  refused,
+  sealed,
+  hidden,
+  unlisted,
+  named,
+  growing,
+  holed,
+  filled,
+  changed,
+} as const;
 
 export class Passed {
   readonly #handed: unknown[] = [];
-
-  #runner(): EmbeddedRunner {
-    const take = async (_ref: unknown, args: unknown) => {
-      this.#handed.push(args);
-      return await Promise.resolve(null);
-    };
-    const runner = {
-      local: { configured: false },
-      persisted: new Signal(true),
-      trace: new Trace("oracle"),
-      hosted: () => false,
-      query: take,
-      mutation: take,
-      action: take,
-    };
-    const held: EmbeddedRunner = Reflect.apply((input: EmbeddedRunner) => input, undefined, [
-      runner,
-    ]);
-    return held;
-  }
 
   static async #call(client: EmbeddedClient, verb: Verb, args: Args): Promise<unknown> {
     const name = "notes:passed";
@@ -228,26 +225,33 @@ export class Passed {
         for (const [name, make] of Object.entries(CASES)) {
           const convex = make();
           const sent = Passed.#sent(() => convex.args);
-          const expect = JSON.stringify([sent, sent, convex.read]);
-          const runner = this.#runner();
-          const client = launches ? new Launched({}, runner) : new EmbeddedClient({ runner });
+          const expect = JSON.stringify([sent, sent, sent, convex.read]);
+          const client = Hosts.client(launches, (_, args) => {
+            this.#handed.push(args);
+          });
           this.#handed.length = 0;
           const { args, read, change } = make();
           const called = Passed.#call(client, verb, args).then(() => undefined, errorMessage);
           change?.();
           const failed = await called;
-          const [handed, cloned] = [
+          const [handed, cloned, encoded] = [
             (value: unknown) => value,
             (value: unknown) => Passed.#delivered(value),
+            (value: unknown) => new Reader(Writer.encode((out) => out.value(value))).value(),
           ].map((through) => Passed.#sent(() => typed(Object(through(this.#handed[0])))));
           // Convex's words of a refusal, which the device's follow with their path.
           const refusal =
             failed === undefined ? undefined : failed.includes(sent) ? sent : `refused: ${failed}`;
-          const got = JSON.stringify([refusal ?? handed, refusal ?? cloned, read]);
+          const got = JSON.stringify([
+            refusal ?? handed,
+            refusal ?? cloned,
+            refusal ?? encoded,
+            read,
+          ]);
           await client.close();
           if (got !== expect)
             failures.push(
-              `${verb} of a client ${launches ? "that launches" : "given"} its runner, its arguments ${name}, handed, had cloned and read ${got}, where convex-js's convexToJson sends and reads ${expect}`,
+              `${verb} of a client ${launches ? "that launches" : "given"} its runner, its arguments ${name}, handed, had cloned, had encoded and read ${got}, where convex-js's convexToJson sends and reads ${expect}`,
             );
         }
     return failures;
