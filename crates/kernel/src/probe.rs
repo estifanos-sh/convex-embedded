@@ -125,6 +125,19 @@ impl Core {
         self.store.fields().rendered()
     }
 
+    /// docs/spec/runtime/kernel.yaml, Released, Gated
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn held_answers(&self) -> std::collections::BTreeSet<u32> {
+        self.outbox
+            .held_calls()
+            .filter_map(|call| match call {
+                crate::calls::CallId::Made(call) => Some(call),
+                crate::calls::CallId::Relaunched(_) => None,
+            })
+            .collect()
+    }
+
     /// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/fields/log.yaml, Prepared
     #[cfg(feature = "counters")]
     pub fn held_answered(&self) -> Result<(usize, usize), storage::StorageError> {

@@ -382,6 +382,12 @@ impl Outbox {
         }
     }
 
+    /// docs/spec/runtime/kernel.yaml, Released
+    #[cfg(feature = "counters")]
+    pub(crate) fn held_calls(&self) -> impl Iterator<Item = CallId> {
+        self.held.values().flatten().map(|(_, call, ..)| *call)
+    }
+
     /// docs/spec/runtime/kernel.yaml, Released, Stored
     pub(crate) fn stored(&mut self, call: u32, answer: CoreAnswer) {
         if let Some(mut trace) = self.traced() {

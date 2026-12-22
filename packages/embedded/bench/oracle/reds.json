@@ -5579,5 +5579,99 @@
     ],
     "owner": "final-ids-prefix (T-01a27736-0040-77ec-bfd2-bd8bf33ecf31)",
     "cause": "Bob's push names a replica id retired for sealing that no push of his was ever admitted under, and inserts a block under its prefix: sealing files the id under his root but gives it no prefix, so the deployment refuses the insert (docs/spec/fields/ids.yaml, Prefix; docs/spec/sync/reclaim.yaml, Sealed)"
+  },
+  {
+    "side": "planted",
+    "class": "refused | device # blocks:remove returned where docs/spec/runtime/kernel.yaml, Gated refuses it",
+    "steps": [
+      {
+        "op": "remove",
+        "at": 0,
+        "block": 1
+      },
+      {
+        "op": "signout",
+        "at": 0
+      }
+    ],
+    "entropy": 143,
+    "owner": "oracle-reds (T-01a29b7a-90d2)",
+    "cause": "the oracle ended a call at its account's signout whose run had ended before the move, only its success held until its commit landed, though Gated ends only the calls still waiting as that account and a laid call answers its own run's verdict (docs/spec/runtime/kernel.yaml, Gated, Released)"
+  },
+  {
+    "side": "planted",
+    "class": "refused | device # blocks:type returned where docs/spec/runtime/kernel.yaml, Gated refuses it",
+    "steps": [
+      {
+        "op": "type",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "paste",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "signout",
+        "at": 1
+      }
+    ],
+    "entropy": 129,
+    "owner": "oracle-reds (T-01a29b7a-90d2)",
+    "cause": "seed 129: a keystroke and a paste whose runs ended before the signout's move, their successes held until their commits landed, which the oracle ended with the account though they answer their runs' verdicts (docs/spec/runtime/kernel.yaml, Gated, Released)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # rev:create:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 0,
+        "page": 0,
+        "other": false
+      },
+      {
+        "op": "save",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "signout",
+        "at": 0
+      }
+    ],
+    "entropy": 143,
+    "owner": "oracle-reds (T-01a29b7a-90d2)",
+    "cause": "seed 143: a savepoint whose run waited for rows to load was laid naming no account, so its account's signout did not end it and it ran signed out after the move, which the deployment answered NOT_FOUND; a parked run now keeps the account its call was admitted as (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # rev:create:  {\"code\":\"NOT_FOUND\",\"id\":\"#\"}",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 0,
+        "page": 0,
+        "other": false
+      },
+      {
+        "op": "save",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "save",
+        "at": 0,
+        "page": 0
+      },
+      {
+        "op": "signout",
+        "at": 0
+      }
+    ],
+    "entropy": 143,
+    "owner": "oracle-reds (T-01a29b7a-90d2)",
+    "cause": "a second savepoint readied behind one still loading was laid again naming no account, since only a run that parked bound its call's account, so its account's signout did not end it and it ran signed out; every ready call now carries the account it was admitted as (docs/spec/runtime/kernel.yaml, Gated; Principle 10)"
   }
 ]

@@ -7,7 +7,10 @@
 //! out. The call answers its caller `left`, is never sent while her store stands in another
 //! partition, and stays in the outbox: once she signs in again and the upload lands, her next
 //! session sends it, and the deployment refuses it as taken (docs/spec/sync/auth/switch.yaml,
-//! `PartitionedLane`; docs/spec/sync/auth/partitions.yaml, Unpushed).
+//! `PartitionedLane`; docs/spec/sync/auth/partitions.yaml, Unpushed). Retired: a query made on her
+//! admitted provider and that provider's retire, in one batch with no other provider, answers
+//! `left`, never waiting for a provider that can no longer come (docs/spec/runtime/kernel.yaml,
+//! Gated).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -138,6 +141,51 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Left, String> {
     })
 }
 
+/// What a query made on Alice's admitted provider answered once that provider retired in the same
+/// batch, no other provider standing.
+fn retired(pack: &str, program: &str, dir: &Path) -> Result<Option<String>, String> {
+    let mut world = World {
+        socket: Socket::open(program)?,
+        peers: Vec::new(),
+        links: BTreeMap::new(),
+        dialers: BTreeSet::new(),
+        next: 1,
+        dials: 0,
+        dialed: BTreeMap::new(),
+        unlinked: 0,
+        transmitted: 0,
+        keyed: (0, 0),
+        sent: BTreeMap::new(),
+        late: None,
+    };
+    let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("retired"))?);
+    alice.boot()?;
+    world.peers.push(alice);
+    world.settle()?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let provider = peer.provider;
+    let call = peer.driven.next_call();
+    peer.driven.drive(vec![
+        CoreInput::Call {
+            call,
+            request: CallRequest {
+                stand: Stand::Provider { provider },
+                ..request(
+                    CallKind::Query,
+                    "reads:all",
+                    &object(&[("run", Value::String(RUN.to_owned()))]),
+                )
+            },
+        },
+        CoreInput::Retire { provider },
+    ])?;
+    world.settle()?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let answered = peer.driven.settled(call).map(|answer| kind(&answer));
+    world.socket.close();
+    Ok(answered)
+}
+
 fn kind(answer: &CoreAnswer) -> String {
     match answer {
         CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => format!(
@@ -160,10 +208,11 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness").join("left"),
         PathBuf::from,
     );
-    let measured = measured(pack, program, &dir);
+    let measured =
+        measured(pack, program, &dir).and_then(|left| Ok((left, retired(pack, program, &dir)?)));
     std::fs::remove_dir_all(&dir).ok();
-    let left = match measured {
-        Ok(left) => left,
+    let (left, retired) = match measured {
+        Ok(measured) => measured,
         Err(error) => {
             eprintln!("left: {error}");
             return ExitCode::FAILURE;
@@ -171,9 +220,20 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
     };
     println!(
         "left {}",
-        serde_json::json!({ "answered": left.answered, "sent": left.sent, "landed": left.landed })
+        serde_json::json!({
+            "answered": left.answered,
+            "sent": left.sent,
+            "landed": left.landed,
+            "retired": retired,
+        })
     );
     let passes = [
+        (
+            "queries made on an admitted provider retired in the same batch that answer left",
+            "calls",
+            u64::from(retired.as_deref() == Some("left")),
+            1,
+        ),
         (
             "forwarded calls parked on an upload in flight that answer left when their store signs out",
             "calls",

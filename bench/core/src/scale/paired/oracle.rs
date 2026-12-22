@@ -1085,6 +1085,9 @@ enum Excuse {
     /// Answered with one of any allowance's codes, or its handler's error for
     /// [`Refused::Thrown`], whatever else holds: what every act since the call was made allows.
     Either(Vec<Allowance>),
+    /// Its run ended before a move its account left by, only its answer held: what the world it
+    /// ran in expected of it (docs/spec/runtime/kernel.yaml, Gated, Released).
+    Ran(Expect),
 }
 
 /// Refusals a rule admits, and the rule.
@@ -1111,6 +1114,15 @@ impl Excuse {
                     (ACCOUNT_ENDED, "docs/spec/runtime/kernel.yaml, Gated"),
                     (codes, rule),
                 ]);
+            }
+            Self::Ran(expect) => {
+                let mut allowed = match std::mem::replace(expect, Expect::Returns) {
+                    Expect::Returns => Vec::new(),
+                    Expect::Refuses { codes, rule } => vec![(codes, rule)],
+                    Expect::Either(allowed) => allowed,
+                };
+                allowed.push((codes, rule));
+                *self = Self::Either(allowed);
             }
         }
     }
@@ -2191,6 +2203,7 @@ impl Rooms {
                 }
             }
             Excuse::None | Excuse::Unadmitted => self.expect(at, then, self.taken(then)),
+            Excuse::Ran(expect) => expect,
         }
     }
 
@@ -5172,8 +5185,34 @@ impl Rooms {
                 // A tab of the device's own account reads the token the signout empties.
                 let tab = self.tabs[at]
                     .is_some_and(|tab| !tab.other && self.world.unread(at, Some(tab.provider)));
-                for (_, call, name, excuse, then) in
-                    self.pending.iter_mut().filter(|pending| pending.0 == at)
+                // A call whose run ended before the move, only its answer held, answers its run's
+                // verdict, whatever the signout ends (docs/spec/runtime/kernel.yaml, Gated,
+                // Released).
+                let held = self
+                    .world
+                    .peers
+                    .get(at)
+                    .ok_or("no such device")?
+                    .driven
+                    .core
+                    .held_answers();
+                let mut ran: BTreeMap<u32, Expect> = self
+                    .pending
+                    .iter()
+                    .filter(|pending| pending.0 == at && held.contains(&pending.1))
+                    .map(|(_, call, _, excuse, then)| {
+                        (*call, self.excused(at, excuse.clone(), then))
+                    })
+                    .collect();
+                for pending in self.pending.iter_mut().filter(|pending| pending.0 == at) {
+                    if let Some(expect) = ran.remove(&pending.1) {
+                        pending.3 = Excuse::Ran(expect);
+                    }
+                }
+                for (_, call, name, excuse, then) in self
+                    .pending
+                    .iter_mut()
+                    .filter(|pending| pending.0 == at && !held.contains(&pending.1))
                 {
                     let unnamed = (unread || tab) && self.unread.contains(&(at, *call));
                     // A laid call named as the account signing out ends with it, no other live
@@ -5218,7 +5257,9 @@ impl Rooms {
                 let peer = self.world.peers.get(at).ok_or("no such device")?;
                 if !unread && self.world.renewed(&peer.token) == super::token(peer.user) {
                     for pending in self.pending.iter_mut().filter(|pending| {
-                        pending.0 == at && self.retired.contains(&(at, pending.1))
+                        pending.0 == at
+                            && self.retired.contains(&(at, pending.1))
+                            && !held.contains(&pending.1)
                     }) {
                         pending.3 = Excuse::Ended;
                     }
