@@ -200,8 +200,8 @@ export class Call {
               error: unfiled.error,
               gone: [],
               audiences: [...(unfiled.audiences ?? [])],
-              argued: [...(unfiled.argued ?? [])],
-              files: [...(unfiled.files ?? [])],
+              ...(unfiled.argued === undefined ? {} : { argued: [...unfiled.argued] }),
+              ...(unfiled.files === undefined ? {} : { files: [...unfiled.files] }),
             },
           },
         });
