@@ -35,6 +35,7 @@ import Spec.sync.driver.Follow
 import Spec.sync.keys.Join
 import Spec.sync.keys.Keyed
 import Spec.sync.keys.Condition
+import Spec.sync.pages.Chunked
 import Spec.sync.peers.Connection
 import Spec.sync.peers.Seat
 import Spec.sync.peers.Frame

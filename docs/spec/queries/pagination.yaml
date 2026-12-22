@@ -197,8 +197,8 @@ Single:
     A query makes at most one paginated read, a nested query sharing its caller's
     (`MultiplePaginatedDatabaseQueries`, with Convex's text on both sides), and only a read Convex
     journals spends it: one the SDK refuses its options before it reaches Convex spends none. A
-    nested query's read is its caller's whole: its source, rows, end and the reads it spent cross
-    with it, so the caller's answer sizes and splits it (Grown) as its own. A mutation's own reads
+    nested query's read is its caller's whole: its rows, end and the reads it spent cross with it,
+    so the caller answers it (Grown) as its own. A mutation's own reads
     are any number, and each query it calls holds one of its own; a run over an index spends none,
     streaming it as `queryPage` does.
   from: [principles.Convex]
@@ -220,35 +220,10 @@ Grown:
   rule: >-
     A page's read reads and returns within Convex's own limits, as Convex's `paginate` bounds them:
     a page grown past what one read holds is split by Convex's `pageStatus` and `splitCursor`
-    (Split), and a single run whose handler returns more than Convex's return limit is refused as
-    Convex refuses it. The read's answer, the rows' capabilities, fingerprints and parts beside
-    the handler's value, is sized as Convex sizes a return (`getConvexSize`) as it is sent; where
-    the value fits and the answer does not, the protocol's overhead never refuses it: the read,
-    one `paginate` (Single), answers `SplitRequired` with its page's own `splitCursor` where the
-    handler's value names the one its `paginate` returned, whatever its rows; else with none, the count of rows its
-    `paginate` returned (`splitRows`), and the digest of that `paginate`'s source (table, index
-    range or search index, terms and equality filters, order, filters, start cursor, each
-    callback run once, as Convex runs it) and the ids, in order, of its first rows at each count
-    the device halves to (`splitPrefixes`). The device then reads the page's range once more at
-    half that count, with no journal and no `endCursor` (Convex reads every row to an
-    `endCursor` whatever the count), naming the prefix of that count: the read answers
-    `splitWithin` only where its handler's value carries its `paginate`'s own `continueCursor` and
-    that `paginate`'s source and ids digest to that prefix, so its
-    rows are the first rows of the page's own `paginate` and it ends strictly inside the page,
-    and only such a read, not done, names the `splitCursor`, its `continueCursor`; a read whose
-    rows differ, as under a range or filter the count changes, or that reaches the end, halves
-    the count it asked. The hook splits the page there (Split) and reads each half whole. That read answers
-    the page only while the
-    subscription whose answer it splits stands at that answer, and only while the scope that
-    asked it is held: a newer watch answer discards it, a newer answer of an open's own read is
-    taken as that open's answer, and a scope let go drops its reads, so a split never replaces a
-    newer page or restores a released one. A read proves only a cut, never the page's own error
-    or size, since its handler runs at another count: one the handler refuses or withholds, one
-    that fails, and one that finds no cut down to one row leave the page's own answer standing,
-    `SplitRequired` with no `splitCursor`, as Convex's page that no cursor splits stands (Split),
-    and the device never asks the same read again. The handler's value is sized before
-    its answer is built, so a value past the limit is refused `limitExceeded` however few times
-    its answer carries a row; so is a page of one row whose answer is past it.
+    (Split), and a run whose handler returns more than Convex's return limit is refused
+    `limitExceeded` as Convex refuses it, its value sized before its answer is built. What the
+    read adds beside the handler's value (the rows' capabilities, fingerprints and parts) neither
+    refuses nor splits a page: the answer crosses in chunks (sync/pages.yaml, Chunked).
   from: [Pin, Single, principles.Convex, principles.OnePath, runtime/limits/transactions.Line]
 
 Asked:
