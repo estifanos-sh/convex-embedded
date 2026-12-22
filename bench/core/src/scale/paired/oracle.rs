@@ -2074,16 +2074,22 @@ impl Rooms {
         expect: &Expect,
         then: Then,
     ) {
-        if let Expect::Refuses { rule, .. } = expect {
+        let refused = if let Expect::Refuses { rule, .. } = expect {
             self.failed.push((
                 "refused",
                 format!("device {at} {name} answered {answer:?} where {rule} refuses it"),
             ));
-        }
-        if matches!(answer, CoreAnswer::Left)
-            && let Then::Reacted { comment: id } | Then::Visited { page: id } = then
-        {
-            *self.unrun.entry(id).or_default() += 1;
+            true
+        } else {
+            false
+        };
+        if matches!(answer, CoreAnswer::Left) {
+            if let Then::Reacted { comment: id } | Then::Visited { page: id } = then {
+                *self.unrun.entry(id).or_default() += 1;
+            } else if !refused {
+                self.failed
+                    .push(("left", format!("device {at} {name} answered Left")));
+            }
         }
     }
 
