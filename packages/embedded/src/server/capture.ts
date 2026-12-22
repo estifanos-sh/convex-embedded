@@ -1275,8 +1275,9 @@ export class Capture implements HostedReader {
     const restoring = this.#restoring.delete(row);
     const declared = this.installation.mergeFields.get(table);
     if (!declared) return;
-    for (const [field, definition] of declared) {
-      if (Veiled.decode(value[field]) !== undefined) continue;
+    for (const field of whole ? declared.keys() : Object.keys(value)) {
+      const definition = declared.get(field);
+      if (definition === undefined || Veiled.decode(value[field]) !== undefined) continue;
       const named = Object.hasOwn(value, field) && value[field] !== undefined;
       const removed = !named && (whole || Object.hasOwn(value, field));
       if (!named && !removed) continue;

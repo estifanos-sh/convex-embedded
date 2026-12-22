@@ -250,7 +250,12 @@ export class Recorder extends Capture implements HostedWriter {
     const plain = this.plainValue(table, value);
     const stored = Embedded.decode(current);
     this.cell(table, id, Object.keys(plain), stored);
-    this.#keep(table, plain, current, (field) => Object.hasOwn(plain, root(field)));
+    this.#keep(
+      plain,
+      current,
+      (field) => Object.hasOwn(plain, root(field)),
+      Object.keys(plain).filter((top) => this.installation.mergeFields.get(table)?.has(top) === true),
+    );
     for (const [field, held] of presence) assignField(plain, field, held);
     const patched: GenericDocument = { ...current };
     for (const [field, held] of Object.entries(plain))
@@ -340,16 +345,16 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   #keep(
-    table: string,
     plain: Record<string, unknown>,
     current: GenericDocument | null,
     named: (field: string) => boolean,
+    fields: Iterable<string>,
   ): void {
     if (current === null) return;
     if (named(EMBEDDED))
       if (Object.hasOwn(current, EMBEDDED)) plain[EMBEDDED] = current[EMBEDDED];
       else Reflect.deleteProperty(plain, EMBEDDED);
-    for (const field of this.installation.mergeFields.get(table)?.keys() ?? []) {
+    for (const field of fields) {
       if (!named(field) || Veiled.decode(plain[field]) !== undefined) continue;
       const held = fieldValue(current, field);
       if (held !== undefined) assignField(plain, field, held);
@@ -374,7 +379,12 @@ export class Recorder extends Capture implements HostedWriter {
     this.cell(table, id, Object.keys(next), stored);
     const presence = this.#presence(table, value, true, current);
     this.unkeyed(table, id, current, presence);
-    this.#keep(table, next, current, (field) => !presence.has(field));
+    this.#keep(
+      next,
+      current,
+      (field) => !presence.has(field),
+      this.installation.mergeFields.get(table)?.keys() ?? [],
+    );
     for (const [field, held] of presence) if (held !== undefined) assignField(next, field, held);
     const embedded = next[EMBEDDED] === current?.[EMBEDDED] ? stored : Embedded.decode(next);
     const filed =
@@ -702,7 +712,7 @@ export class Recorder extends Capture implements HostedWriter {
   ): Map<string, ConvexValue | undefined> {
     const out = new Map<string, ConvexValue | undefined>();
     const kinds = this.installation.kinds.get(table);
-    for (const field of this.installation.mergeFields.get(table)?.keys() ?? []) {
+    for (const field of whole ? (kinds?.keys() ?? []) : Object.keys(value)) {
       const kind = HeldKind.decode(kinds?.get(field));
       if (kind === undefined) continue;
       const written: ConvexValue | undefined = value[field];
@@ -719,8 +729,8 @@ export class Recorder extends Capture implements HostedWriter {
     const fields = this.installation.mergeFields.get(table);
     if (!fields || fields.size === 0) return value;
     const plain: T = { ...value };
-    for (const field of fields.keys())
-      if (Veiled.decode(fieldValue(plain, field)) === undefined)
+    for (const field of Object.keys(value))
+      if (fields.has(field) && Veiled.decode(plain[field]) === undefined)
         assignField(plain, field, DELETE_FIELD);
     return plain;
   }
