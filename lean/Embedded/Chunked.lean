@@ -13,7 +13,8 @@ text included, so each subscription keeps beside its slot the answer the deploym
 (`round`). Whether texts spell the digest they name is `spells`, any function.
 
 A read is `own`, its open alone answering a one-chunk answer, or `set`, its chunk queries
-answering and its open's answers unheeded. After a round the device settles the read once
+answering one evaluation of the open; an answer the deployment sends the open of a set is a new
+evaluation, which lets the set go and makes the read its open again. After a round the device settles the read once
 (`settle`) by what its slots say (`says`), in the rule's order: a slot still asked waits, for
 Convex answers every query it is newly asked; a bad slot refuses the read, and so do slots naming
 more than one count or digest, whatever else failed; a failed one answers its failure; slots
@@ -26,8 +27,8 @@ its count, which answers every text at once.
 what its slots say, landed, failed or refused (`Quiet`). `checked` says a read never shows a
 landed answer over a text it holds unchecked. `round_mirrors` and `settle_known` say the slots are
 the deployment's current answers, whatever it left unsent, so what the slots say is what the
-deployment answers. `fresh_answers` says a fresh set's answers never ask for another at one world,
-so no wait repeats itself.
+deployment answers. `fresh_answers` says a fresh set's answers never ask for another at the world
+its open was last sent, so no wait repeats itself.
 -/
 
 namespace Embedded.Chunked
@@ -470,10 +471,11 @@ def hearAll (w : Nat → Input) (i : Nat) : List Query → List Query
   | [] => []
   | q :: qs => q.hear true (w i) :: hearAll w (i + 1) qs
 
-/-- One transition at world `w`: chunk index `i` answers `w i`, the open `w 0`, unheeded in a set. -/
+/-- One transition at world `w`: chunk index `i` answers `w i` and the open `w 0`; a set whose open
+is sent another answer is let go for the open alone. -/
 def round (w : Nat → Input) : Phase → Phase
   | .own o => .own (o.hear true (w 0))
-  | .set o xs => .set (o.hear false (w 0)) (hearAll w 0 xs)
+  | .set o xs => if o.sent = some (w 0) then .set o (hearAll w 0 xs) else .own (o.hear true (w 0))
 
 def Query.Known (q : Query) : Prop := fits q.slot q.sent = true
 
@@ -533,15 +535,25 @@ theorem round_mirrors {w : Nat → Input} (hw : Answers w) {p : Phase} (hp : Kno
     refine ⟨?_, h.1⟩
     show fits _ _ = true; rw [h.2]; exact h.1
   | set o xs =>
-    have hm := hearAll_mirrors hw xs 0 hp.1
-    refine ⟨⟨hm.known, ?_⟩, hm⟩
-    intro q hq
-    cases xs with
-    | nil => simp [hearAll] at hq
-    | cons x rest =>
-      simp only [hearAll, List.head?_cons, Option.mem_def, Option.some.injEq] at hq
-      subst hq
-      exact Or.inr ((hear_sent _ _ _).trans (hear_sent _ _ _).symm)
+    by_cases ho : o.sent = some (w 0)
+    · have e : round w (.set o xs) = .set o (hearAll w 0 xs) := by simp [round, ho]
+      rw [e]
+      have hm := hearAll_mirrors hw xs 0 hp.1
+      refine ⟨⟨hm.known, ?_⟩, hm⟩
+      intro q hq
+      cases xs with
+      | nil => simp [hearAll] at hq
+      | cons x rest =>
+        simp only [hearAll, List.head?_cons, Option.mem_def, Option.some.injEq] at hq
+        subst hq
+        exact Or.inr ((hear_sent _ _ _).trans ho.symm)
+    · have e : round w (.set o xs) = .own (o.hear true (w 0)) := by simp [round, ho]
+      have hf : fits (o.hear true (w 0)).slot (some (w 0)) = true ∧
+          (o.hear true (w 0)).sent = some (w 0) := by
+        unfold Query.hear; rw [if_neg ho]; exact ⟨fits_take (hw 0) _, rfl⟩
+      rw [e]
+      refine ⟨?_, hf.1⟩
+      show fits _ _ = true; rw [hf.2]; exact hf.1
 
 theorem fits_landed {x : State} {a : Option Input} (h : fits x a = true)
     (hn : named x = some (c, d)) : fits (.Landed c d) a = true := by
@@ -691,16 +703,16 @@ theorem hearAll_asked {w : Nat → Input} (hw : Answers w) : ∀ (n i : Nat),
       | _ => simp [take, isAsked, isBad, isFailed, held]
     · exact r.1 q hm
 
-/-- A fresh set, answered at the world it was asked under, lands, fails or refuses the read and
-asks for no other: its first chunk names the count it was asked at, and every text is held. -/
+/-- A fresh set, answered at the world its open was last sent, lands, fails or refuses the read
+and asks for no other: its first chunk names the count it was asked at, and every text is held. -/
 theorem fresh_answers (spells : List Nat → Nat → Bool) {w : Nat → Input} (hw : Answers w)
-    (h0 : w 0 = .Chunk n d t) (hn : 0 < n) (o : Query) (s : Shown) :
+    (h0 : w 0 = .Chunk n d t) (hn : 0 < n) (o : Query) (ho : o.sent = some (w 0)) (s : Shown) :
     awaits (settle spells (round w (fresh o n)) s).1 = false := by
   obtain ⟨ha, hl, hh⟩ := hearAll_asked hw n 0
-  have hr : round w (fresh o n) = .set (o.hear false (w 0)) (hearAll w 0 (asked n)) := rfl
+  have hr : round w (fresh o n) = .set o (hearAll w 0 (asked n)) := by simp [round, fresh, ho]
   rw [hr]
   generalize hearAll w 0 (asked n) = xs at ha hl hh
-  generalize o.hear false (w 0) = o'
+  generalize o = o'
   have hask : (slots xs).any isAsked = false := by
     simp only [slots, List.any_map, List.any_eq_false, Function.comp_def]
     intro q hq; simp [(ha q hq).1]
@@ -755,11 +767,11 @@ def step (ps : Phase × Shown) (w : List Input) : Phase × Shown :=
 def run (ws : List (List Input)) : Phase × Shown :=
   ws.foldl step (.own ⟨.Asked, none⟩, .blank)
 
-/-- Two chunks land; chunk 1 fails; it recovers as chunk 0 turns unreadable; chunk 0 is read
-again while Convex sends chunk 1 no more. -/
+/-- Two chunks land; chunk 1 fails; it recovers as chunk 0 turns unreadable, which the open is
+sent too, so the read is its open again; read again, the open asks a fresh set, which lands. -/
 example : (run [[.Chunk 2 7 3, .Chunk 2 7 4], [.Chunk 2 7 3, .Chunk 2 7 4],
-    [.Chunk 2 7 3, .Fail], [.Malformed, .Chunk 2 7 4], [.Chunk 2 7 3, .Chunk 2 7 4]]).2 =
-      .landed 7 := by decide
+    [.Chunk 2 7 3, .Fail], [.Malformed, .Chunk 2 7 4], [.Chunk 2 7 3, .Chunk 2 7 4],
+    [.Chunk 2 7 3, .Chunk 2 7 4]]).2 = .landed 7 := by decide
 
 /-- Both chunks fail; chunk 1 alone recovers naming one chunk; then chunk 0 does, and the read
 lands it alone. -/
@@ -777,6 +789,12 @@ example : (run [[.Chunk 2 7 3, .Chunk 2 7 4], [.Chunk 2 7 3, .Chunk 2 7 4],
     [.Chunk 2 7 3, .Fail], [.Chunk 2 7 3, .Chunk 2 7 4], [.Chunk 2 7 3, .Chunk 2 7 4]]).2 =
       .landed 7 := by decide
 
+/-- A landed set whose open is sent a new answer, a new evaluation, lands nothing its old set
+answers beside it: the read keeps its answer and asks a fresh set. -/
+example : run [[.Chunk 2 7 3, .Chunk 2 7 4], [.Chunk 2 7 3, .Chunk 2 7 4],
+    [.Chunk 2 9 3, .Chunk 2 9 5]] matches (.set _ [⟨.Asked, none⟩, ⟨.Asked, none⟩], .landed 7) := by
+  decide
+
 /-- A landed chunk's text changes under the same digest: Convex sends it, and the read refuses. -/
 example : (run [[.Chunk 1 7 7], [.Chunk 1 7 5]]).2 = .refused := by decide
 
@@ -786,7 +804,7 @@ example : (run [[.Chunk 2 7 3, .Chunk 2 7 4], [.Chunk 2 7 3, .Chunk 2 7 4],
     [.Chunk 2 7 3, .Chunk 2 7 5], [.Chunk 2 7 3, .Chunk 2 7 5]]).2 = .refused := by decide
 
 /-- Chunks naming two digests, or two counts, refuse the read even beside a failed chunk; its next
-agreeing set lands. -/
+agreeing answer, a new one of the open, asks a fresh set, which lands. -/
 example : (run [[.Chunk 3 7 1, .Chunk 3 7 2, .Chunk 3 7 4],
     [.Chunk 3 7 1, .Chunk 2 7 2, .Fail]]).2 = .refused := by decide
 
@@ -794,6 +812,6 @@ example : (run [[.Chunk 2 7 3, .Chunk 2 7 4], [.Chunk 2 7 3, .Chunk 2 8 4]]).2 =
   decide
 
 example : (run [[.Chunk 2 7 3, .Chunk 2 7 4], [.Chunk 2 7 3, .Chunk 2 8 4],
-    [.Chunk 2 9 4, .Chunk 2 9 5]]).2 = .landed 9 := by decide
+    [.Chunk 2 9 4, .Chunk 2 9 5], [.Chunk 2 9 4, .Chunk 2 9 5]]).2 = .landed 9 := by decide
 
 end Embedded.Chunked

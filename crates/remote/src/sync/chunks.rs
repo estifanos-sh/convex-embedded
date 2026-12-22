@@ -232,6 +232,27 @@ struct Read {
     shown: Shown,
 }
 
+impl Read {
+    /// docs/spec/sync/pages.yaml, Chunked
+    fn hear(&mut self, source: Source, answer: FunctionResult) -> Vec<QueryId> {
+        match (&mut self.phase, source) {
+            (Phase::Own(slot), Source::Own) => *slot = Slot::take(answer, 0),
+            (Phase::Set(set), Source::Set(at)) => {
+                if let Some((_, slot)) = set.get_mut(at) {
+                    *slot = Slot::take(answer, at);
+                }
+            }
+            (Phase::Set(_), Source::Own) => {
+                let dropped = self.phase.queries();
+                self.phase = Phase::Own(Slot::take(answer, 0));
+                return dropped;
+            }
+            (Phase::Own(_), Source::Set(_)) => {}
+        }
+        Vec::new()
+    }
+}
+
 impl Default for Read {
     fn default() -> Self {
         Self {
@@ -307,18 +328,10 @@ impl Chunks {
         let mut settled = Vec::new();
         for (read, staged) in std::mem::take(&mut self.staged) {
             let held = self.reads.entry(read).or_default();
-            for (source, answer) in staged {
-                match (&mut held.phase, source) {
-                    (Phase::Own(slot), Source::Own) => *slot = Slot::take(answer, 0),
-                    (Phase::Set(set), Source::Set(at)) => {
-                        if let Some((_, slot)) = set.get_mut(at) {
-                            *slot = Slot::take(answer, at);
-                        }
-                    }
-                    _ => {}
-                }
-            }
             let mut dropped = Vec::new();
+            for (source, answer) in staged {
+                dropped.extend(held.hear(source, answer));
+            }
             let result = match Says::of(held.phase.slots()) {
                 Says::Wait => None,
                 Says::Refused(why) => {
@@ -357,7 +370,7 @@ impl Chunks {
                             }
                         };
                         if count == 1 {
-                            dropped = held.phase.queries();
+                            dropped.extend(held.phase.queries());
                             held.phase = Phase::Own(Slot::Landed {
                                 chunks: 1,
                                 digest,
@@ -372,7 +385,7 @@ impl Chunks {
                     } else {
                         match together(read, count, drawn.as_ref()) {
                             Ok(queries) => {
-                                dropped = held.phase.queries();
+                                dropped.extend(held.phase.queries());
                                 for (at, query) in queries.iter().enumerate() {
                                     self.of.insert(*query, (read, at));
                                 }

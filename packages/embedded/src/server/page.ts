@@ -93,30 +93,35 @@ export class Page {
     const { page } = this.installation.component.rows;
     const bounds = new Bounds(ctx, page, await ctx.runQuery(page, {}));
     const asked = request.drawn;
-    if (asked !== undefined) {
-      const mac = await Page.#mac(ctx, bounds, name, args, request, asked);
-      /** {@link Compared} */
-      let difference = mac.length ^ asked.mac.length;
-      for (let at = 0; at < mac.length; at += 1)
-        difference |= mac.charCodeAt(at) ^ asked.mac.charCodeAt(at);
-      if (difference !== 0)
-        throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A read's seed or clock is not its open's.");
-    }
+    if (asked !== undefined && (!Number.isSafeInteger(asked.clock) || asked.clock < 0))
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A read's seed or clock is not its open's.");
     const seed = asked?.seed ?? Hex.encode(globalThis.crypto.getRandomValues(new Uint8Array(16)));
     const clock = asked?.clock ?? Math.trunc(getWallTime());
     const answer = await withEntropy(clock, EntropyStream.seeded(seed), () =>
       this.#answer(ctx, bounds, name, args, request),
     );
     const caller = bounds.observed;
-    if (asked !== undefined && asked.caller !== caller)
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A read's seed or clock is not its open's.");
     const chunk = Chunks.encode(answer, request.chunk ?? 0);
+    if (asked !== undefined) {
+      const mac = await Page.#mac(ctx, bounds, name, args, request, chunk.digest, asked);
+      /** {@link Compared} */
+      let difference = (mac.length ^ asked.mac.length) | Number(asked.caller !== caller);
+      for (let at = 0; at < mac.length; at += 1)
+        difference |= mac.charCodeAt(at) ^ asked.mac.charCodeAt(at);
+      if (difference !== 0)
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A read's seed or clock is not its open's.");
+      return { ...chunk, drawn: asked };
+    }
     if (chunk.chunks === 1) return chunk;
-    const drawn = asked ?? {
+    const drawn = {
       seed,
       clock,
       caller,
-      mac: await Page.#mac(ctx, bounds, name, args, request, { seed, clock, caller }),
+      mac: await Page.#mac(ctx, bounds, name, args, request, chunk.digest, {
+        seed,
+        clock,
+        caller,
+      }),
     };
     return { ...chunk, drawn };
   }
@@ -129,10 +134,9 @@ export class Page {
     name: string,
     args: Record<string, unknown>,
     { chunk: _chunk, drawn: _drawn, ...open }: Request,
+    digest: string,
     { seed, clock, caller }: { seed: string; clock: number; caller: boolean },
   ): Promise<string> {
-    if (!Number.isSafeInteger(clock) || clock < 0)
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A read's seed or clock is not its open's.");
     const { caps } = await bounds.ring();
     const sealed = Hasher.keyed(Keyed.DRAWN, new Uint8Array(caps))
       .text(seed)
@@ -141,6 +145,7 @@ export class Page {
       .text(canonicalText(Value.convexJson(args)))
       .text(canonicalText(Value.convexJson(open)))
       .text(caller ? `1${(await ctx.auth.getUserIdentity())?.tokenIdentifier ?? ""}` : "0")
+      .text(digest)
       .finish();
     return Hex.encode(sealed.subarray(0, Seal.BYTES));
   }

@@ -643,8 +643,9 @@ Chunked:
     sends a query's result only once it changes and answers a query set's change in one transition
     at one snapshot, so a slot always names the deployment's current answer to its query, whatever
     it left unsent. A read is its open's slot alone, or a set: where an answer names more than one
-    chunk the device subscribes the whole set, a fresh chunk 0 with every later chunk, together and
-    with the open's journal (queries/pagination.yaml, Journal), and heeds only its slots. After
+    chunk the device subscribes the whole set, a fresh chunk 0 with every later chunk, together and with the open's journal (queries/pagination.yaml, Journal), and heeds its slots
+    and an answer the open is sent, a new evaluation, which lets the set go and makes the read its
+    open again, so a set joins no two evaluations' chunks. After
     each transition the device settles each read it heard from once, by what its slots say: a slot asked waits, for Convex
     answers every query it is newly asked; a bad slot, or slots naming more than one count or
     digest, refuse the read `EMBEDDED_INVARIANT` (errors/codes.yaml, Invariant), never the socket,
@@ -659,25 +660,25 @@ Chunked:
     The page's last answer holds until then (principles.Deterministic), and nothing else adds or
     lets go a chunk (Watch). So every read settles to a wait on Convex's answer to a fresh set or to
     exactly what its slots say, a text lands only checked against its digest, and a fresh set
-    answered at the snapshot it was asked under asks for no other (`lean/Embedded/Chunked.lean`,
+    answered at the evaluation its open was last sent asks for no other (`lean/Embedded/Chunked.lean`,
     `settle_quiet`, `checked`, `round_mirrors`, `settle_known`, `fresh_answers`). A read's chunks
     slice one evaluation (queries/pagination.yaml, Pass): Convex draws a query's randomness afresh
     for every run and reads its clock from the run's transaction, so the read draws the handler's
     `Math.random` and `crypto` from a seed and reads its `Date` at a clock (runtime/globals.yaml,
     Drawn), both minted by the open's run, which draws the seed from Convex's randomness and reads
     the clock from its own, and answers them beside its count; every query of a set, chunk 0
-    among them, carries the seed and clock of the open's answer that first named more than one
-    chunk, and a fresh set keeps them, so only a read that is its open again mints new ones. A
+    among them, carries the seed and clock of the open's answer it was asked from, and a fresh set
+    its slots ask keeps them, so only a read that is its open again runs at new ones. A
     device never chooses them, as no caller of plain Convex chooses a query's randomness: an open
-    that names more than one chunk answers them beside a seal the deployment's own secret keys over
-    the seed, the clock, the query, its arguments and its request, and the caller only where its run
-    read the caller's identity (Caller), which it answers beside them; a set query runs them only
-    once that seal checks and its run reads the caller exactly where the open's did, and is refused
-    `EMBEDDED_INVALID_ARGUMENT` otherwise. An open of one chunk mints none and reads no identity
+    that names more than one chunk answers them beside a seal the deployment's own secret keys over the seed, the clock, the
+    query, its arguments, its request and its text's digest, and the caller only where its run
+    read the caller's identity (Caller), which it answers beside them; a set query answers only where that seal checks over the digest of the
+    text its own run spells, so only over the rows the open's run read, and its run reads the
+    caller exactly where the open's did, and is refused `EMBEDDED_INVALID_ARGUMENT` otherwise. An open of one chunk mints none and reads no identity
     for them, so it is cached as Caller says. Each
-    chunk is a run of the handler, so a change to a page of n > 1 chunks costs n + 1 runs, the
-    open's beside its set's, and a change of the count from n to m costs the open's, the old set's
-    n and the new set's m once, as a fresh set costs its n once; n is bounded by Convex's limits alone:
+    chunk is a run of the handler, so a change to a page of n > 1
+    chunks answered in m costs 1 + n + m runs, the open's, the old set's n, which the seal refuses,
+    and the fresh set's m, none where m is 1, as a fresh set costs its m once; n is bounded by Convex's limits alone:
     the text is one string the run holds within Convex's runtime memory (`runtimeMemoryBytes`), at
     most two UTF-8 bytes a byte it holds, so n is at most twice that memory over a chunk's room,
     and a count past it is refused before anything is subscribed; the growth
