@@ -38,7 +38,7 @@ export const readRequestValidator = () =>
     kind: v.literal("open"),
     /** {@link Scope} */
     scoped: v.optional(v.array(rowValidator())),
-    before: v.optional(v.string()),
+    prefix: v.optional(v.string()),
   });
 
 const refusedValidator = () =>
@@ -93,7 +93,7 @@ export class Page {
         args,
         {
           ...(request.scoped === undefined ? {} : { scoped: request.scoped }),
-          ...(request.before === undefined ? {} : { before: request.before }),
+          ...(request.prefix === undefined ? {} : { prefix: request.prefix }),
         },
         this.queries,
         await bounds.ring(),

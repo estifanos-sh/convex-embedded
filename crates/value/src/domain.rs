@@ -31,6 +31,8 @@ impl Domain {
     pub const FUNCTION_RESULT: Self = Self::new(b"convex-embedded/remote/function-result\0");
     /// A result page's skeleton and the rows it splices in, whole, projected or beside it.
     pub const SKELETON: Self = Self::new(b"convex-embedded/remote/skeleton\0");
+    /// The ids, in order, of a page's first rows as its paginate returned them.
+    pub const SPLIT_PREFIX: Self = Self::new(b"convex-embedded/remote/split-prefix\0");
     /// The pages of a result joined, by their skeletons' digests.
     pub const SKELETON_JOIN: Self = Self::new(b"convex-embedded/remote/skeleton-join\0");
     /// A hosted query subscription's function, arguments and cursor.
@@ -132,6 +134,7 @@ impl Domain {
         ("RESULT_PARTS", Self::RESULT_PARTS),
         ("FUNCTION_RESULT", Self::FUNCTION_RESULT),
         ("SKELETON", Self::SKELETON),
+        ("SPLIT_PREFIX", Self::SPLIT_PREFIX),
         ("SKELETON_JOIN", Self::SKELETON_JOIN),
         ("SUBSCRIPTION_KEY", Self::SUBSCRIPTION_KEY),
         ("PAGE_ID", Self::PAGE_ID),

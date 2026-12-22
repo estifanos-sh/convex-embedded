@@ -16,7 +16,7 @@ pub struct Open {
     pub args: Value,
     pub scoped: Vec<storage::RemotePrint>,
     /// docs/spec/queries/pagination.yaml, Grown
-    pub before: Option<String>,
+    pub prefix: Option<String>,
 }
 
 impl Open {
@@ -39,8 +39,8 @@ impl Open {
                 .collect();
             open = open.value("scoped", Value::Array(rows));
         }
-        if let Some(before) = &self.before {
-            open = open.text("before", before);
+        if let Some(prefix) = &self.prefix {
+            open = open.text("prefix", prefix);
         }
         open.read("functionName")
     }
@@ -65,7 +65,7 @@ pub enum PageAnswer {
         page_id: String,
         page: PullPage,
         rows: u64,
-        last: String,
+        prefixes: Vec<String>,
     },
     Withheld {
         refused: String,
@@ -132,25 +132,25 @@ impl PageAnswer {
             "resultItems",
             "withheld",
             "splitRows",
-            "splitLast",
+            "splitPrefixes",
             "splitWithin",
             "resultHash",
         ])?;
         let split = (
             fields.optional_count("splitRows")?,
-            fields.optional_string("splitLast")?,
+            fields.optional_array("splitPrefixes")?,
         );
         let page = PullPage::fields(&fields, answer, Some(seam))?;
         match split {
-            (Some(rows), Some(last)) => Ok(Self::Split {
+            (Some(rows), Some(prefixes)) => Ok(Self::Split {
                 page_id,
                 page,
                 rows,
-                last,
+                prefixes: crate::pull::strings(Some(prefixes), "a split prefix must be text")?,
             }),
             (None, None) => Ok(Self::Rows { page_id, page }),
             _ => Err(RemoteError::protocol(
-                "a split answer names its rows and its last row together",
+                "a split answer names its rows and their prefixes together",
             )),
         }
     }

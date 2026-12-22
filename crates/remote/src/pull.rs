@@ -176,7 +176,7 @@ pub(crate) fn decode_grant(value: &[u8]) -> RemoteResult<(String, String, i64)> 
     ))
 }
 
-fn strings(items: Option<Items<'_>>, what: &'static str) -> RemoteResult<Vec<String>> {
+pub(crate) fn strings(items: Option<Items<'_>>, what: &'static str) -> RemoteResult<Vec<String>> {
     items.map_or_else(
         || Ok(Vec::new()),
         |items| items.map(|item| text(item, what)).collect(),

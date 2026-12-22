@@ -58,6 +58,11 @@ export const DIGEST_DECLARATION = {
     hash: "sha256",
     about: "A result page's skeleton and the rows it splices in, whole, projected or beside it.",
   },
+  splitPrefix: {
+    path: "remote/split-prefix",
+    hash: "sha256",
+    about: "The ids, in order, of a page's first rows as its paginate returned them.",
+  },
   skeletonJoin: {
     path: "remote/skeleton-join",
     hash: "sha256",

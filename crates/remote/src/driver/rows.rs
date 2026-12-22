@@ -463,7 +463,7 @@ impl HeldPage {
             function: self.function().to_owned(),
             args: self.args().clone(),
             scoped: Vec::new(),
-            before: None,
+            prefix: None,
         }
         .seam()
     }
@@ -648,7 +648,8 @@ struct Read {
 struct Oversized {
     page_id: String,
     page: pull::PullPage,
-    last: String,
+    rows: u64,
+    prefixes: Vec<String>,
     held: HeldPage,
     split: bool,
     since: Since,
@@ -659,6 +660,20 @@ struct Halved {
     oversized: Oversized,
     count: u64,
     subscriber: SubscriberId,
+}
+
+impl Oversized {
+    /// docs/spec/queries/pagination.yaml, Grown
+    fn prefix(&self, count: u64) -> Option<String> {
+        let mut at = (self.rows / 2).max(1);
+        for prefix in &self.prefixes {
+            if at == count {
+                return Some(prefix.clone());
+            }
+            at /= 2;
+        }
+        None
+    }
 }
 
 /// docs/spec/queries/pagination.yaml, Grown
@@ -892,6 +907,7 @@ pub(crate) struct RowsLane {
     rereads: BTreeMap<QueryId, Arc<str>>,
     /// docs/spec/queries/pagination.yaml, Grown
     parked: BTreeMap<u64, Halved>,
+    probing: BTreeSet<(Key, u64)>,
     halved: u64,
     reprinted: BTreeMap<Arc<str>, Vec<String>>,
     /// docs/spec/sync/hosted.yaml, Printed
@@ -1513,16 +1529,8 @@ impl RowsLane {
         session: &mut Session,
         pulls: &mut PullLane,
     ) -> RemoteResult<()> {
-        // docs/spec/queries/pagination.yaml, Grown
-        if !left.is_empty() {
-            for (open, halved) in std::mem::take(&mut self.parked) {
-                if left.contains(&halved.oversized.held.scope) {
-                    session.base.unsubscribe(halved.subscriber);
-                    Self::unbind(session, halved.oversized.since);
-                } else {
-                    self.parked.insert(open, halved);
-                }
-            }
+        for key in left {
+            self.unprobe(session, key);
         }
         let scope = &mut pulls.scope;
         self.scoped = true;
@@ -2206,9 +2214,9 @@ impl RowsLane {
         for watch in std::mem::take(&mut self.watches).into_values() {
             session.base.unsubscribe(watch.subscriber_id);
         }
+        self.probing.clear();
         for parked in std::mem::take(&mut self.parked).into_values() {
-            session.base.unsubscribe(parked.subscriber);
-            Self::unbind(session, parked.oversized.since);
+            Self::drop_probe(session, &parked);
         }
         self.tails.clear(session);
         self.retails.clear();
@@ -2681,7 +2689,7 @@ impl RowsLane {
             function: held.function().to_owned(),
             args: held.args().to_owned(),
             scoped: Vec::new(),
-            before: None,
+            prefix: None,
         };
         (held, open, pin)
     }
@@ -2753,7 +2761,7 @@ impl RowsLane {
             function,
             args,
             scoped,
-            before: None,
+            prefix: None,
         };
         self.request(session, &request, Then::Rerun { page_id })?;
         Ok(Some(work))
@@ -3706,7 +3714,7 @@ impl RowsLane {
             function: page.function().to_owned(),
             args: page.args().clone(),
             scoped: Self::projected(session, &page.prints)?,
-            before: None,
+            prefix: None,
         };
         let (path, args) = open.read()?;
         let subscriber_id = session.page_read(path, args, journal)?;
@@ -4397,9 +4405,9 @@ impl RowsLane {
                     page_id,
                     page,
                     rows,
-                    last,
+                    prefixes,
                 } => {
-                    self.split(session, (page_id, page, rows, last), held, !printed)?;
+                    self.split(session, (page_id, page, rows, prefixes), held, !printed)?;
                     continue;
                 }
             };
@@ -4442,7 +4450,7 @@ impl RowsLane {
     fn split(
         &mut self,
         session: &mut Session,
-        (page_id, page, rows, last): (String, pull::PullPage, u64, String),
+        (page_id, page, rows, prefixes): (String, pull::PullPage, u64, Vec<String>),
         held: HeldPage,
         split: bool,
     ) -> RemoteResult<()> {
@@ -4450,7 +4458,8 @@ impl RowsLane {
         let oversized = Oversized {
             page_id,
             page,
-            last,
+            rows,
+            prefixes,
             held,
             split,
             since,
@@ -4489,6 +4498,27 @@ impl RowsLane {
         }
     }
 
+    /// docs/spec/queries/pagination.yaml, Grown
+    fn unprobe(&mut self, session: &mut Session, key: &Key) {
+        let opens: Vec<u64> = self
+            .probing
+            .range((key.clone(), 0)..=(key.clone(), u64::MAX))
+            .map(|(_, open)| *open)
+            .collect();
+        for open in opens {
+            self.probing.remove(&(key.clone(), open));
+            if let Some(halved) = self.parked.remove(&open) {
+                Self::drop_probe(session, &halved);
+            }
+        }
+    }
+
+    fn drop_probe(session: &mut Session, halved: &Halved) {
+        session.ops.forget(halved.subscriber);
+        session.base.unsubscribe(halved.subscriber);
+        Self::unbind(session, halved.oversized.since);
+    }
+
     fn unbind(session: &mut Session, since: Since) {
         if let Since::Opened { subscriber, .. } = since {
             session.base.unsubscribe(subscriber);
@@ -4518,13 +4548,15 @@ impl RowsLane {
             function: oversized.held.function().to_owned(),
             args,
             scoped: Vec::new(),
-            before: Some(oversized.last.clone()),
+            prefix: oversized.prefix(count),
         };
         let (path, args) = request.read()?;
         self.halved += 1;
         let waiter = Waiter::Halve { open: self.halved };
         let subscriber =
             session.query_args(waiter, path.into_udf_path(), SyncClient::serialize(args))?;
+        self.probing
+            .insert((oversized.held.scope.clone(), self.halved));
         self.parked.insert(
             self.halved,
             Halved {
@@ -4553,6 +4585,7 @@ impl RowsLane {
             session.ops.stale = session.ops.stale.saturating_add(1);
             return Ok(RemoteTick::default());
         };
+        self.probing.remove(&(oversized.held.scope.clone(), open));
         session.base.unsubscribe(subscriber);
         if !self.current(session, &oversized) {
             session.ops.stale = session.ops.stale.saturating_add(1);

@@ -390,6 +390,17 @@ impl Operations {
         }
     }
 
+    /// docs/spec/sync/remote.yaml, Tabled
+    pub(crate) fn forget(&mut self, subscriber: SubscriberId) {
+        if let Some(at) = self
+            .queries
+            .iter()
+            .position(|(held, _)| *held == subscriber)
+        {
+            self.queries.swap_remove(at);
+        }
+    }
+
     pub(crate) fn mutation(&mut self, request: SessionRequestSeqNumber, waiter: Waiter) {
         self.mutations.insert(request, waiter);
     }

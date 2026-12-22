@@ -1525,7 +1525,7 @@ export class Replay {
     return await this.#quiet(async () => {
       try {
         await this.#guard(async () => {
-          for (const key of [this.#key(), this.#key()])
+          for (const key of [this.#key(), this.#key(), this.#key(), this.#key()])
             await this.#registry.mutation("notes:insert", { key });
           const paginationOpts = { numItems: 2, cursor: null };
           const plain = async (pad: number) =>
@@ -1571,27 +1571,34 @@ export class Replay {
           }
           const placed = await answered({});
           const whole = valueField(placed, "result") ?? null;
-          const last = valueField(placed, "splitLast");
+          const [prefix] = valueItems(valueField(placed, "splitPrefixes") ?? null);
           if (
             valueText(valueField(whole, "pageStatus")) !== "SplitRequired" ||
             valueField(whole, "splitCursor") !== null ||
             valueField(placed, "splitRows") !== 2 ||
-            typeof last !== "string"
+            typeof prefix !== "string"
           )
             this.#fail(
               "refused",
-              `padded's two rows within the return limit, their answer past it, answered ${JSON.stringify(placed, int64s).slice(0, 300)}, not SplitRequired without a cursor but its two rows and its last`,
+              `padded's two rows within the return limit, their answer past it, answered ${JSON.stringify(placed, int64s).slice(0, 300)}, not SplitRequired without a cursor but its two rows and their prefix`,
             );
-          const before = valueText(last ?? null);
-          const half = await answered({ numItems: 1 }, { before });
-          const over = await answered({ numItems: 2 }, { before });
+          const probe = { prefix: valueText(prefix ?? null) };
+          const half = await answered({ numItems: 1 }, probe);
+          const over = await answered({ numItems: 2 }, probe);
+          const after = valueField(
+            valueItems(valueField(await plain(0), "page"))[1] ?? null,
+            "_creationTime",
+          );
+          const shift = { below: 2, after: typeof after === "number" ? after : 0 };
+          const shifted = await answered({ numItems: 1 }, probe, { shift });
           if (
             valueField(half, "splitWithin") !== true ||
-            valueField(over, "splitWithin") !== undefined
+            valueField(over, "splitWithin") !== undefined ||
+            valueField(shifted, "splitWithin") !== undefined
           )
             this.#fail(
               "refused",
-              `padded's read of one row before its last answered ${JSON.stringify(half, int64s).slice(0, 200)}, of two ${JSON.stringify(over, int64s).slice(0, 200)}, not splitWithin and none`,
+              `padded's read of its first row answered ${JSON.stringify(half, int64s).slice(0, 200)}, of two ${JSON.stringify(over, int64s).slice(0, 200)}, of the row past its end under a filter its count changes ${JSON.stringify(shifted, int64s).slice(0, 200)}, not splitWithin, none and none`,
             );
           const split = sealed(valueField(await open({ numItems: 1 }), "continueCursor"));
           const end = sealed(valueField(whole, "continueCursor"));

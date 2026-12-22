@@ -448,9 +448,15 @@ const notes = {
       paginationOpts: paginationOptsValidator,
       pad: v.number(),
       split: v.optional(v.string()),
+      shift: v.optional(v.object({ below: v.number(), after: v.number() })),
     },
-    handler: async (ctx, { paginationOpts, pad, split }) => {
-      const read = await ctx.db.query("notes").paginate(paginationOpts);
+    handler: async (ctx, { paginationOpts, pad, split, shift }) => {
+      const notes = ctx.db.query("notes");
+      const read = await (
+        shift === undefined || paginationOpts.numItems >= shift.below
+          ? notes
+          : notes.withIndex("by_creation_time", (q) => q.gt("_creationTime", shift.after))
+      ).paginate(paginationOpts);
       return {
         ...read,
         ...(split === undefined ? {} : { splitCursor: split }),

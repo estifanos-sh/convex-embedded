@@ -40,6 +40,8 @@ export class Domain {
   static readonly FUNCTION_RESULT = new Domain("convex-embedded/remote/function-result");
   /** A result page's skeleton and the rows it splices in, whole, projected or beside it. */
   static readonly SKELETON = new Domain("convex-embedded/remote/skeleton");
+  /** The ids, in order, of a page's first rows as its paginate returned them. */
+  static readonly SPLIT_PREFIX = new Domain("convex-embedded/remote/split-prefix");
   /** The pages of a result joined, by their skeletons' digests. */
   static readonly SKELETON_JOIN = new Domain("convex-embedded/remote/skeleton-join");
   /** A hosted query subscription's function, arguments and cursor. */
@@ -141,6 +143,7 @@ export class Domain {
     ["RESULT_PARTS", Domain.RESULT_PARTS],
     ["FUNCTION_RESULT", Domain.FUNCTION_RESULT],
     ["SKELETON", Domain.SKELETON],
+    ["SPLIT_PREFIX", Domain.SPLIT_PREFIX],
     ["SKELETON_JOIN", Domain.SKELETON_JOIN],
     ["SUBSCRIPTION_KEY", Domain.SUBSCRIPTION_KEY],
     ["PAGE_ID", Domain.PAGE_ID],

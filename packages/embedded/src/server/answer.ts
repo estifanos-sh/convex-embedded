@@ -9,7 +9,7 @@ import type {
 import { Value } from "../client/value";
 import { Writer } from "../lib/writer";
 import { unbase64 } from "../lib/base64";
-import { Hex } from "../lib/digest";
+import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { hashValue } from "../lib/hash";
 import { record } from "../lib/record";
@@ -109,7 +109,7 @@ export const resultPartValidator = () =>
     withheld: v.optional(v.literal(true)),
     /** {@link Grown} */
     splitRows: v.optional(v.number()),
-    splitLast: v.optional(v.string()),
+    splitPrefixes: v.optional(v.array(v.string())),
     splitWithin: v.optional(v.literal(true)),
     resultHash: v.string(),
   });
@@ -120,7 +120,7 @@ export const askValidator = () =>
     /** {@link Scope} */
     scoped: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
     /** {@link Grown} */
-    before: v.optional(v.string()),
+    prefix: v.optional(v.string()),
   });
 export type Ask = Infer<ReturnType<typeof askValidator>>;
 
@@ -210,7 +210,7 @@ export class Answer {
     minted: readonly Minted[],
     ask: Ask,
     paginated: readonly string[],
-    split?: { rows: number; last: string },
+    split?: { rows: number; prefixes: string[] },
   ): Promise<{ answered: Answered; bytes: number }> {
     const crossed = refusal(value);
     if (crossed !== undefined) throw crossed;
@@ -226,8 +226,10 @@ export class Answer {
     sized.set("resultHash", part.resultHash);
     sized.set("part", {
       ...Answer.#part(value, rows, part),
-      ...(split === undefined ? {} : { splitRows: split.rows, splitLast: split.last }),
-      ...(ask.before === undefined || paginated.includes(ask.before) ? {} : { splitWithin: true }),
+      ...(split === undefined ? {} : { splitRows: split.rows, splitPrefixes: split.prefixes }),
+      ...(ask.prefix !== undefined && Answer.prefixes(paginated)[0] === ask.prefix
+        ? { splitWithin: true }
+        : {}),
     });
     const send = async (held: Sent) => {
       sized.add("changes", Answer.#change(held));
@@ -249,9 +251,7 @@ export class Answer {
     const page = record(value);
     if (typeof page?.continueCursor !== "string") return await sized.refuse();
     const splitCursor = typeof page.splitCursor === "string" ? page.splitCursor : null;
-    const last = paginated.at(-1);
-    if (splitCursor === null && (paginated.length < 2 || last === undefined))
-      return await sized.refuse();
+    if (splitCursor === null && paginated.length < 2) return await sized.refuse();
     return await this.read(
       {
         page: [],
@@ -265,8 +265,32 @@ export class Answer {
       minted,
       ask,
       paginated,
-      splitCursor === null && last !== undefined ? { rows: paginated.length, last } : undefined,
+      splitCursor === null
+        ? {
+            rows: paginated.length,
+            prefixes: Answer.prefixes(paginated, Answer.halves(paginated.length)),
+          }
+        : undefined,
     );
+  }
+
+  /** {@link Grown} */
+  static halves(this: void, rows: number): number[] {
+    const counts: number[] = [];
+    for (let count = Math.max(1, Math.floor(rows / 2)); count >= 1; count = Math.floor(count / 2))
+      counts.push(count);
+    return counts;
+  }
+
+  /** {@link Grown} */
+  static prefixes(this: void, ids: readonly string[], counts = [ids.length]): string[] {
+    const hasher = new Hasher(Domain.SPLIT_PREFIX);
+    const at = new Map<number, string>();
+    ids.forEach((id, index) => {
+      hasher.text(id);
+      if (counts.includes(index + 1)) at.set(index + 1, Hex.encode(hasher.copy().finish()));
+    });
+    return counts.map((count) => at.get(count) ?? "");
   }
 
   /** {@link Ranked}, {@link Scope} */
