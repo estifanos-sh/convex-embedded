@@ -212,6 +212,18 @@ impl StorageError {
         })
     }
 
+    /// docs/spec/storage/end.md, Sync
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    #[must_use]
+    pub fn unsure() -> Self {
+        Self::CommitIndeterminate(Box::new(Self::Engine(lsm::Error::Io {
+            file: "outbox".to_owned(),
+            detail: "a durable sync failed and the disk kept some of the writes it covered and lost others".to_owned(),
+        })))
+    }
+
     /// docs/spec/storage/end.md, Corrupt; docs/spec/storage/layout.md, Emptied
     #[cold]
     #[optimize(size)]

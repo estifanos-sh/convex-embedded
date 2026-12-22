@@ -7,15 +7,19 @@ How a store instance ends under the core, and what follows.
 A failed durable sync, or a marker write its host refuses (storage/durability.md, Marker), ends the
 instance, and later calls answer `EMBEDDED_STORE_ENDED`. A flush whose sync failed, and a commit
 whose cut failed (storage/outbox.md, Withdrawn), wait for the reopened store's scan of the outbox
-(Reopen), as Convex's client waits for its server to settle a mutation. The failed sync or cut
-names the frames it left unsure, those laid past what the last sync or fence made durable
-(storage/durability.md, Asked), as far as it was handed, or the cut's own: where the scan
-reads all of them whole, passing no rot among them (storage/outbox.md, Rot), the flush answers done
-and the commit its run's own value, and where the disk lost or rotted any, `EMBEDDED_STORAGE`, what
-it lost not applied (errors/codes.yaml, Storage). A commit whose write failed before any cut was
-tried, a reopen that fails, a close that comes first, and a commit whose value carries its commit
-timestamp, which only its landing names, answer `EMBEDDED_COMMIT_INDETERMINATE`: no failed cut
-names frames of the first, and no store reads the others' (Watches).
+(Reopen), as Convex's client waits for its server to settle a mutation, and each answers by its own
+frames, those the failed sync or cut left unsure: the frames laid past what the last sync or fence
+made durable (storage/durability.md, Asked), as far as it was handed, or the cut's own. Where the
+scan reads all of them whole, the flush answers done and the commit its run's own value; where it
+reads the file they were laid in and none of them whole, each lost or rotted (storage/outbox.md,
+Rot), `EMBEDDED_STORAGE`, none of them applied (errors/codes.yaml, Storage); and where it reads
+some whole and passes others as rot or stops short of them, or reads another file, which a
+compaction may have carried their calls into or out of (storage/outbox.md, Compact),
+`EMBEDDED_COMMIT_INDETERMINATE`. A call answered before the failed sync is
+never answered again. A commit whose write failed before any cut was tried, a reopen that fails, a
+close that comes first, and a commit whose value carries its commit timestamp, which only its
+landing names, answer `EMBEDDED_COMMIT_INDETERMINATE`: no failed cut names frames of the first, and
+no store reads the others' (Watches).
 
 ## Reopen
 

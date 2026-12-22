@@ -63,10 +63,20 @@ pub(super) const WALL_MS: f64 = 1_792_238_400_000.0;
 struct Counted {
     thread: ::host::SyncThread,
     handed: Arc<AtomicU64>,
+    slow: Slow,
 }
+
+/// The fences a slow sync thread holds unsynced, while it is slow ([`Driven::slow`]).
+type Slow = Arc<std::sync::Mutex<Option<Vec<storage::Fence>>>>;
 
 impl kernel::Syncer for Counted {
     fn sync(&self, fence: storage::Fence) {
+        if let Ok(mut slow) = self.slow.lock()
+            && let Some(held) = slow.as_mut()
+        {
+            held.push(fence);
+            return;
+        }
         self.handed.fetch_add(1, Ordering::AcqRel);
         self.thread.sync(fence);
     }
@@ -77,6 +87,7 @@ pub(super) struct Driven {
     /// docs/spec/runtime/host.yaml, Synced: the fences handed to the sync thread, its wakes, and
     /// how many of them the harness took.
     handed: Arc<AtomicU64>,
+    slow: Slow,
     woken: mpsc::Receiver<()>,
     taken: u64,
     pub(super) step: u32,
@@ -268,11 +279,31 @@ impl Driven {
         self.core.fail_sync(fault);
     }
 
-    /// Whether the fault [`Self::fail_sync`] armed has met no sync yet, which this disarms.
-    pub(super) fn unfaulted(&self) -> bool {
-        let waiting = self.core.faulting();
+    /// What the fault [`Self::fail_sync`] armed did once a sync met it, whether the disk kept any
+    /// frame laid since the last sync whole and lost or rotted any; this disarms it.
+    pub(super) fn faulted(&self) -> Option<(bool, bool)> {
+        let fault = self.core.fault();
         self.core.fail_sync(storage::outbox::Fault::Sound);
-        waiting
+        match fault {
+            storage::outbox::Fault::Met { kept, lost } => Some((kept, lost)),
+            _ => None,
+        }
+    }
+
+    /// The host's sync thread holds every fence handed to it from now on, unsynced, so the frames
+    /// laid after the last one it synced pile up (docs/spec/runtime/host.yaml, Synced).
+    pub(super) fn slow(&self) {
+        if let Ok(mut slow) = self.slow.lock() {
+            slow.get_or_insert_with(Vec::new);
+        }
+    }
+
+    /// The disk fails the fences the slow sync thread held, so none of them returns, and the
+    /// thread syncs again.
+    pub(super) fn unslow(&self) {
+        if let Ok(mut slow) = self.slow.lock() {
+            *slow = None;
+        }
     }
 
     /// As [`Self::relaunch_between`], the core ended with no close, as a host's crash or a power
@@ -403,6 +434,7 @@ impl Driven {
     ) -> Result<Self, String> {
         let (wake, woken) = mpsc::channel();
         let handed = Arc::new(AtomicU64::new(0));
+        let slow = Slow::default();
         let thread = ::host::SyncThread::open(move || {
             #[expect(clippy::unused_result_ok, reason = "a harness gone takes no wake")]
             wake.send(()).ok();
@@ -418,12 +450,14 @@ impl Driven {
             Arc::new(Counted {
                 thread,
                 handed: Arc::clone(&handed),
+                slow: Arc::clone(&slow),
             }),
         )
         .map_err(|error| error.to_string())?;
         Ok(Self {
             core,
             handed,
+            slow,
             woken,
             taken: 0,
             step,

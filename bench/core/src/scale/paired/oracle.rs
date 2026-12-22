@@ -587,14 +587,21 @@ pub(super) enum Act {
     Lapse {
         at: usize,
     },
-    /// Device `at`'s host flushes and its disk fails the sync, the frames laid since the last sync
-    /// lost where `lost`: the instance ends and reopens, and the flush answers done once the
-    /// reopened store reads those frames whole, `EMBEDDED_STORAGE` where they were lost, nothing of
-    /// them applied (docs/spec/storage/end.md, Sync). Offered to tapes alone.
+    /// Device `at`'s host sync thread turns slow: it holds every fence handed to it, unsynced,
+    /// until the next [`Act::Unflush`], so the frames laid meanwhile pile up past the last sync that
+    /// returned (docs/spec/runtime/host.yaml, Synced). Offered to tapes alone.
+    Slow {
+        at: usize,
+    },
+    /// Device `at`'s host flushes and its disk fails the sync, doing to the frames laid since the
+    /// last sync what `disk` says: the instance ends and reopens, and the flush answers done once
+    /// the reopened store reads every one of those frames whole, `EMBEDDED_STORAGE` where it reads
+    /// none of them whole, nothing of them applied, and `EMBEDDED_COMMIT_INDETERMINATE` where it
+    /// reads some whole and not others (docs/spec/storage/end.md, Sync). Offered to tapes alone.
     Unflush {
         at: usize,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        lost: bool,
+        #[serde(default, skip_serializing_if = "Disk::kept")]
+        disk: Disk,
     },
     /// The deployment fails every record of `blocks:type` untyped, as Convex fails a mutation
     /// whose handler crosses a transaction limit, a stub's aside, which runs no handler: each such
@@ -629,7 +636,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 85;
+    pub(super) const KINDS: usize = 86;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -719,6 +726,7 @@ impl Act {
             Self::Uncut { .. } => 82,
             Self::Resign { .. } => 83,
             Self::Reissue { .. } => 84,
+            Self::Slow { .. } => 85,
         }
     }
 }
@@ -1127,6 +1135,40 @@ impl Paint {
             Self::Head => (0..length / 2, true),
             Self::Tail => (length / 2..length, true),
             Self::Cleared => (0..length, false),
+        }
+    }
+}
+
+/// What a disk whose sync failed does to the frames laid since the last sync ([`Act::Unflush`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Disk {
+    /// Keeps every one.
+    #[default]
+    Kept,
+    /// Loses every one.
+    Lost,
+    /// Keeps the first and loses every one after it.
+    Prefix,
+    /// Rots the first and keeps every one after it (docs/spec/storage/outbox.md, Rot).
+    Rotted,
+}
+
+impl Disk {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if hands the field by reference"
+    )]
+    const fn kept(&self) -> bool {
+        matches!(self, Self::Kept)
+    }
+
+    const fn fault(self) -> storage::outbox::Fault {
+        match self {
+            Self::Kept => storage::outbox::Fault::Fails,
+            Self::Lost => storage::outbox::Fault::Loses,
+            Self::Prefix => storage::outbox::Fault::Keeps,
+            Self::Rotted => storage::outbox::Fault::Rots,
         }
     }
 }
@@ -1545,6 +1587,12 @@ pub(super) struct Rooms {
     /// device has left since, waits laid for that partition's keys or next session
     /// (docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/auth/partitions.yaml, Unpushed).
     orphaned: Vec<(usize, bool)>,
+    /// Where each device's sync thread turned slow ([`Act::Slow`]): the pages made until then.
+    slowed: [Option<usize>; DEVICES],
+    /// The pages made while a disk that then lost frames held them unsynced: each lost with them
+    /// or not, as the reopened store read them, which the next quiet reads where the deployment
+    /// holds it (principles.NoLoss; docs/spec/storage/end.md, Sync).
+    unkept: Vec<usize>,
     /// The calls whose app went before they settled, each `(device, path)` with how many went:
     /// one its device refuses once no caller is left keeps a `rejected` revision of its own,
     /// which no refusal of the deployment's names (docs/spec/mutations/revisions.yaml, Called).
@@ -1717,6 +1765,8 @@ impl Rooms {
             inside: Default::default(),
             joining: Vec::new(),
             orphaned: Vec::new(),
+            slowed: [None; DEVICES],
+            unkept: Vec::new(),
             foreigners: Vec::new(),
             went: BTreeMap::new(),
             archived: Vec::new(),
@@ -5145,18 +5195,33 @@ impl Rooms {
                 self.uncut_end(at)?;
             }
 
-            Act::Unflush { at, lost } => {
+            Act::Slow { at } => {
+                self.world
+                    .peers
+                    .get(at)
+                    .ok_or("no such device")?
+                    .driven
+                    .slow();
+                self.slowed[at].get_or_insert(self.pages.len());
+            }
+            Act::Unflush { at, disk } => {
                 self.unsynced.extend(
                     self.pending
                         .iter()
                         .filter(|(device, ..)| *device == at)
                         .map(|(_, call, ..)| (at, *call)),
                 );
-                let (answer, met) = self.world.unflush(at, lost)?;
-                let expected = if lost && met {
-                    "EMBEDDED_STORAGE"
-                } else {
-                    "done"
+                let (answer, met) = self.world.unflush(at, disk.fault())?;
+                let since = self.slowed[at].take().unwrap_or(self.pages.len());
+                if matches!(met, Some((_, true))) {
+                    self.unkept.extend(
+                        (since..self.pages.len()).filter(|&page| self.pages[page].by == at),
+                    );
+                }
+                let expected = match met {
+                    Some((true, true)) => "EMBEDDED_COMMIT_INDETERMINATE",
+                    Some((false, true)) => "EMBEDDED_STORAGE",
+                    Some((_, false)) | None => "done",
                 };
                 let answered = match &answer {
                     Some(CoreAnswer::Done) => "done",
@@ -5171,7 +5236,11 @@ impl Rooms {
                         "unflushed",
                         format!(
                             "device {at}'s flush whose sync failed{} answered {answered}, where docs/spec/storage/end.md, Sync answers {expected}",
-                            if lost && met { ", its frames lost" } else { "" }
+                            match met {
+                                Some((true, true)) => ", some of its frames lost",
+                                Some((false, true)) => ", its frames lost",
+                                Some((_, false)) | None => "",
+                            }
                         ),
                     ));
                 }
@@ -6482,8 +6551,10 @@ impl Rooms {
             1,
         ));
         choices.push((Act::Unsync { at }, 1));
-        choices.push((Act::Unflush { at, lost: false }, 0));
-        choices.push((Act::Unflush { at, lost: true }, 0));
+        choices.push((Act::Slow { at }, 0));
+        for disk in [Disk::Kept, Disk::Lost, Disk::Prefix, Disk::Rotted] {
+            choices.push((Act::Unflush { at, disk }, 0));
+        }
         for tear in [Tear::Whole, Tear::Lost, Tear::Rot, Tear::Unstaged] {
             choices.push((
                 Act::Uncut {
@@ -6802,6 +6873,24 @@ impl Rooms {
                     // The class is the first line; what follows is detail.
                     format!("device {at}'s locked screen shows no recovery code\n  {state:?}"),
                 ));
+            }
+        }
+        for page in std::mem::take(&mut self.unkept) {
+            let Some((id, at)) = self
+                .pages
+                .get(page)
+                .filter(|made| made.bin == Bin::Out)
+                .map(|made| (made.id.clone(), made.by))
+            else {
+                continue;
+            };
+            let held = self.deployed(at, "pages:get", &object(&[("id", id)]))?;
+            if !matches!(
+                held.as_ref().and_then(|held| held.get("page")),
+                Some(Value::Object(_))
+            ) && let Some(made) = self.pages.get_mut(page)
+            {
+                made.bin = Bin::Gone;
             }
         }
         // A page a call trashed stands where the deployment holds it, whichever commit landed

@@ -593,8 +593,16 @@ impl EmbeddedStore {
 
     /// docs/spec/storage/end.md, Sync
     #[cfg(feature = "counters")]
-    pub fn faulting(&self) -> bool {
-        self.driver.outbox.lock().faulting()
+    pub fn fault(&self) -> crate::outbox::Fault {
+        self.driver.outbox.lock().fault()
+    }
+
+    /// docs/spec/storage/end.md, Sync
+    #[cfg(feature = "counters")]
+    pub fn carry_fault(&self, ended: &Self) {
+        if let met @ crate::outbox::Fault::Met { .. } = ended.fault() {
+            self.fail_sync(met);
+        }
     }
 
     /// docs/spec/storage/end.md, Sync
@@ -603,7 +611,7 @@ impl EmbeddedStore {
     }
 
     /// docs/spec/storage/end.md, Sync
-    pub fn reaches(&self, unsure: crate::Unsure) -> bool {
+    pub fn reaches(&self, unsure: crate::Unsure) -> crate::Survived {
         self.driver.outbox.lock().reaches(unsure)
     }
 

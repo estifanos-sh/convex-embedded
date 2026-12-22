@@ -3310,7 +3310,7 @@
       {
         "op": "unflush",
         "at": 0,
-        "lost": true
+        "disk": "lost"
       },
       {
         "op": "quiet"
@@ -3319,6 +3319,78 @@
     "entropy": 0,
     "owner": "torn-answer (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
     "cause": "a flush whose sync failed and whose frames the disk lost answered EMBEDDED_COMMIT_INDETERMINATE; the reopened store reads them torn, so it answers EMBEDDED_STORAGE, nothing of them applied (docs/spec/storage/end.md, Sync; docs/spec/errors/codes.yaml, Storage)"
+  },
+  {
+    "side": "planted",
+    "class": "unflushed | device # flush whose sync failed, some of its frames lost answered EMBEDDED_STORAGE, where docs/spec/storage/end.md, Sync answers EMBEDDED_COMMIT_INDETERMINATE",
+    "steps": [
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "slow",
+        "at": 0
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "unflush",
+        "at": 0,
+        "disk": "prefix"
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 0,
+    "owner": "scan-proof (T-01a29b33-0cef-77a1-86df-35a97698c4b8)",
+    "cause": "a flush whose sync failed while the disk kept the first frame laid since the last sync and lost the rest answered EMBEDDED_STORAGE, nothing applied, though the reopened store reads the kept frame and sends its call; some of its writes apply and some do not, so it answers EMBEDDED_COMMIT_INDETERMINATE (docs/spec/storage/end.md, Sync)"
+  },
+  {
+    "side": "planted",
+    "class": "unflushed | device # flush whose sync failed, some of its frames lost answered done, where docs/spec/storage/end.md, Sync answers EMBEDDED_COMMIT_INDETERMINATE",
+    "steps": [
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "slow",
+        "at": 0
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "page",
+        "at": 0
+      },
+      {
+        "op": "unflush",
+        "at": 0,
+        "disk": "rotted"
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 0,
+    "owner": "scan-proof (T-01a29b33-0cef-77a1-86df-35a97698c4b8)",
+    "cause": "a flush whose sync failed while the first frame laid since the last sync rotted answered done, since the reopened store's scan passed the rot and reached the end the ended instance laid; the rot took that frame's writes and the frames after it hold, so it answers EMBEDDED_COMMIT_INDETERMINATE (docs/spec/storage/end.md, Sync; docs/spec/storage/outbox.md, Rot)"
   },
   {
     "side": "planted",

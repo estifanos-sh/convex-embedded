@@ -83,9 +83,9 @@ pub fn torn(stale: usize) -> Result<usize, StorageError> {
 }
 
 /// docs/spec/storage/end.md, Sync: `n` calls laid unsynced, past a maintenance piece's writeback
-/// start, a sync that fails, the middle call's frame rotted on the disk after it: whether the
-/// reopened store's scan answers the failed sync's calls read whole.
-pub fn gapped(n: usize) -> Result<bool, StorageError> {
+/// start, a sync that fails, the middle call's frame rotted on the disk after it: what the
+/// reopened store's scan read of the failed sync's calls.
+pub fn gapped(n: usize) -> Result<storage::Survived, StorageError> {
     let padding = "x".repeat(lsm::STEP / n + 1);
     let memory = lsm::MemoryIo::new();
     let files = || probed(&memory, "gapped", &|file| file);
@@ -124,9 +124,9 @@ pub fn gapped(n: usize) -> Result<bool, StorageError> {
 
 /// docs/spec/storage/end.md, Sync; docs/spec/storage/durability.md, Asked: `n` calls an asked
 /// fence syncs, `n` more appended after its handoff, a flush whose sync fails, then one call rotted
-/// on the disk, the fenced middle one where `fenced`, else the middle of those after: whether the
-/// reopened store's scan answers the failed sync's calls read whole.
-pub fn handed(n: usize, fenced: bool) -> Result<bool, StorageError> {
+/// on the disk, the fenced middle one where `fenced`, else the middle of those after: what the
+/// reopened store's scan read of the failed sync's calls.
+pub fn handed(n: usize, fenced: bool) -> Result<storage::Survived, StorageError> {
     let memory = lsm::MemoryIo::new();
     let files = || probed(&memory, "handed", &|file| file);
     let mut outbox = Outbox::open(files()?, keyed())?;
@@ -169,6 +169,93 @@ pub fn handed(n: usize, fenced: bool) -> Result<bool, StorageError> {
     file.write(at, &[!byte[0]]).map_err(io)?;
     let outbox = Outbox::open(files()?, keyed())?;
     Ok(outbox.reaches(unsure))
+}
+
+/// docs/spec/storage/end.md, Sync: `n` calls synced, compacted into the next epoch, `n` more
+/// appended, a flush whose sync fails, then the new file's region rotted on the disk: what the
+/// reopened store's scan read of the failed sync's calls, and how many of the first calls it
+/// still holds live from the file before the compaction.
+pub fn crossed(n: usize) -> Result<(storage::Survived, usize), StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let files = || probed(&memory, "crossed", &|file| file);
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    let call = |id: String| {
+        Frame::call(
+            id,
+            "probe".to_owned(),
+            "probe:write",
+            &probe_args(&[]),
+            &[],
+            &[],
+            None,
+            crate::probe::CLAIM,
+        )
+    };
+    for at in 0..n {
+        outbox.probe(&[call(format!("first{at}"))])?;
+    }
+    outbox.sync()?;
+    outbox.rows()?;
+    outbox.compact()?;
+    for at in 0..n {
+        outbox.probe(&[call(format!("later{at}"))])?;
+    }
+    outbox.fail(storage::outbox::Fault::Fails);
+    if outbox.sync().is_ok() {
+        return Err(unreadable("the probe's failing sync answered done"));
+    }
+    let unsure = outbox
+        .unsure()
+        .ok_or_else(|| unreadable("the probe's failed sync left nothing unsure"))?;
+    let file = Arc::clone(&outbox.files[outbox.current]);
+    drop(outbox);
+    let at = FRAMES as u64 + HEAD as u64;
+    let mut byte = [0];
+    file.read(at, &mut byte).map_err(io)?;
+    file.write(at, &[!byte[0]]).map_err(io)?;
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    let first = outbox
+        .ids("probe")?
+        .iter()
+        .filter(|id| id.starts_with("first"))
+        .count();
+    Ok((outbox.reaches(unsure), first))
+}
+
+/// docs/spec/storage/outbox.md, Rot: `2r` calls synced, every other one rotted on the disk, the
+/// last whole, then a reopen and a reread of the file: the rotted frames the reread's lookups
+/// visited.
+pub fn alternating(r: usize) -> Result<u64, StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let files = || probed(&memory, "alternating", &|file| file);
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    let mut starts = Vec::with_capacity(2 * r);
+    for at in 0..2 * r {
+        starts.push(outbox.end);
+        outbox.probe(&[Frame::call(
+            format!("alternating{at}"),
+            "probe".to_owned(),
+            "probe:write",
+            &probe_args(&[]),
+            &[],
+            &[],
+            None,
+            crate::probe::CLAIM,
+        )])?;
+    }
+    outbox.sync()?;
+    let file = Arc::clone(&outbox.files[outbox.current]);
+    drop(outbox);
+    for start in starts.iter().step_by(2) {
+        let at = start + HEAD as u64;
+        let mut byte = [0];
+        file.read(at, &mut byte).map_err(io)?;
+        file.write(at, &[!byte[0]]).map_err(io)?;
+    }
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    outbox.release();
+    outbox.rows()?;
+    Ok(outbox.sought())
 }
 
 struct Full {

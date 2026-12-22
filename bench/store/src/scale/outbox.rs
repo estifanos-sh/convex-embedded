@@ -437,32 +437,72 @@ fn full(n: usize) -> Result<bool, String> {
 /// Whether its calls stay live is this gate's (an answer
 /// refused on a disk refusing every write leaves its call in the next open's queue).
 /// docs/spec/storage/end.md, Sync: F67, a failed sync whose calls the disk rotted one of in the
-/// middle, past a maintenance piece's writeback start, is not answered read whole by the reopened
-/// store's scan, though the frames after it are.
+/// middle, past a maintenance piece's writeback start, is answered mixed by the reopened store's
+/// scan, which reads the frames before and after it whole.
 fn gapped(n: usize) -> Result<bool, String> {
-    let read = |calls: usize| crate::probe::gapped(calls).map_err(|error| error.to_string());
+    let read = |calls: usize| {
+        crate::probe::gapped(calls)
+            .map(|read| read == storage::Survived::Mixed)
+            .map_err(|error| error.to_string())
+    };
     Ok(each(
         "F67",
-        "a failed sync's rotted middle call is not read whole",
-        (!read(n)?, !read(10 * n)?),
+        "a failed sync's rotted middle call is read mixed",
+        (read(n)?, read(10 * n)?),
     ))
 }
 
 /// docs/spec/storage/end.md, Sync; docs/spec/storage/durability.md, Asked: F68, a failed sync's
-/// calls are read whole past a rot in a call an asked fence synced before them, and not past a rot
-/// in one laid after that fence was handed.
+/// calls are read whole past a rot in a call an asked fence synced before them, and mixed past a
+/// rot in one laid after that fence was handed.
 fn handed(n: usize) -> Result<bool, String> {
     let read = |calls: usize, fenced: bool| {
         crate::probe::handed(calls, fenced).map_err(|error| error.to_string())
     };
+    let held = |calls: usize| -> Result<bool, String> {
+        Ok(read(calls, true)? == storage::Survived::Whole
+            && read(calls, false)? == storage::Survived::Mixed)
+    };
     Ok(each(
         "F68",
-        "a failed sync reads past a fenced call's rot, never an unfenced one's",
-        (
-            read(n, true)? && !read(n, false)?,
-            read(10 * n, true)? && !read(10 * n, false)?,
-        ),
+        "a failed sync reads past a fenced call's rot whole, an unfenced one's mixed",
+        (held(n)?, held(10 * n)?),
     ))
+}
+
+/// docs/spec/storage/end.md, Sync: F71, a failed sync whose calls follow a compaction into a new
+/// epoch, the new file's region rotted so the reopened store reads the file before it, which still
+/// holds the calls compacted: the scan proves no loss across epochs, so it answers mixed.
+fn crossed(n: usize) -> Result<bool, String> {
+    let read = |calls: usize| {
+        crate::probe::crossed(calls)
+            .map(|(read, first)| read == storage::Survived::Mixed && first == calls)
+            .map_err(|error| error.to_string())
+    };
+    Ok(each(
+        "F71",
+        "a failed sync past a compaction whose region rotted is read mixed",
+        (read(n)?, read(10 * n)?),
+    ))
+}
+
+/// docs/spec/storage/outbox.md, Rot: F72, a reread of a file whose every other frame rotted
+/// looks up each rotted frame the open passed at a cost logarithmic in their number.
+fn alternating(r: usize) -> Result<bool, String> {
+    let read = |rotted: usize| crate::probe::alternating(rotted).map_err(|error| error.to_string());
+    Ok(super::linear(
+        "F72",
+        "outbox reread over alternating rotted frames: lookups",
+        "lookups",
+        r as u64,
+        read(r)?,
+        read(10 * r)?,
+    ))
+}
+
+/// docs/spec/storage/end.md, Sync, and docs/spec/storage/outbox.md, Rot: F67, F68, F71 and F72.
+fn unsure(n: usize) -> Result<bool, String> {
+    Ok(gapped(n)? & handed(n)? & crossed(n)? & alternating(100)?)
 }
 
 fn withdrawn(n: usize) -> Result<bool, String> {
@@ -2222,7 +2262,7 @@ pub fn run(args: &[String]) -> ExitCode {
         scheduled(10),
         failing(4),
         full(n),
-        withdrawn(n).and_then(|pass| Ok(gapped(n.max(3))? & handed(n.max(3))? & pass)),
+        withdrawn(n).and_then(|pass| Ok(unsure(n.max(3))? & pass)),
         filled(n),
         unpaid(1),
         unheaded(10),

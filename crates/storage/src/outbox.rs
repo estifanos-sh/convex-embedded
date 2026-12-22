@@ -2428,8 +2428,8 @@ pub struct Index {
     batched: u64,
     /// docs/spec/storage/outbox.md, Rot
     rot: Option<u64>,
-    /// docs/spec/storage/outbox.md, Rot
-    passed: Vec<u64>,
+    /// docs/spec/storage/outbox.md, Rot; docs/spec/storage/end.md, Sync
+    passed: Vec<(u64, u64)>,
     /// docs/spec/storage/outbox.md, Kept
     itemed: u64,
 }
@@ -2781,7 +2781,7 @@ impl Index {
     fn take_rot(&mut self, at: u64, weight: u64) {
         self.dead += weight;
         self.rot = Some(at);
-        self.passed.push(at);
+        self.passed.push((at, weight));
     }
 
     /// docs/spec/storage/end.md, Torn
@@ -3092,6 +3092,9 @@ pub struct Outbox {
     /// docs/spec/storage/end.md, Sync
     #[cfg(feature = "counters")]
     fault: Fault,
+    /// docs/spec/storage/outbox.md, Rot
+    #[cfg(feature = "counters")]
+    sought: std::cell::Cell<u64>,
 }
 
 /// docs/spec/storage/end.md, Sync
@@ -3107,7 +3110,15 @@ pub struct Unsure {
 struct Reach {
     epoch: u64,
     end: u64,
-    rots: Vec<u64>,
+    rots: Vec<(u64, u64)>,
+}
+
+/// docs/spec/storage/end.md, Sync
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Survived {
+    Whole,
+    Lost,
+    Mixed,
 }
 
 /// docs/spec/storage/end.md, Sync
@@ -3118,6 +3129,13 @@ pub enum Fault {
     Sound,
     Fails,
     Loses,
+    Keeps,
+    /// docs/spec/storage/outbox.md, Rot
+    Rots,
+    Met {
+        kept: bool,
+        lost: bool,
+    },
     /// docs/spec/storage/outbox.md, Withdrawn
     Uncut(Tear),
     /// docs/spec/storage/outbox.md, Withdrawn
@@ -3520,38 +3538,72 @@ impl Outbox {
 
     /// docs/spec/storage/end.md, Sync
     #[cfg(feature = "counters")]
-    pub(crate) fn faulting(&self) -> bool {
-        self.fault != Fault::Sound
+    pub(crate) const fn fault(&self) -> Fault {
+        self.fault
     }
 
     #[cfg(feature = "counters")]
     fn faulted(&mut self) -> Result<(), StorageError> {
-        if matches!(self.fault, Fault::Uncut(_) | Fault::Unstaged) {
+        if !matches!(
+            self.fault,
+            Fault::Fails | Fault::Loses | Fault::Keeps | Fault::Rots
+        ) {
             return Ok(());
         }
-        match std::mem::take(&mut self.fault) {
-            Fault::Sound | Fault::Uncut(_) | Fault::Unstaged => return Ok(()),
-            Fault::Fails => {}
-            Fault::Loses => {
-                let file = self.files[self.current].as_ref();
-                drop(zero(
-                    file,
-                    self.synced,
-                    self.end.saturating_sub(self.synced),
-                ));
-            }
+        let file = self.files[self.current].as_ref();
+        let mut frames = Vec::new();
+        let mut at = self.synced;
+        while at < self.end {
+            frames.push(at);
+            let mut head = [0; 4];
+            file.read(at, &mut head).map_err(io)?;
+            at += u64::from(u32::from_be_bytes(head)) + AROUND as u64;
         }
+        let wipe = |at: u64| drop(zero(file, at, self.end.saturating_sub(at)));
+        let some = !frames.is_empty();
+        let (kept, lost) = match self.fault {
+            Fault::Loses => {
+                wipe(self.synced);
+                (false, some)
+            }
+            Fault::Keeps => {
+                wipe(frames.get(1).copied().unwrap_or(self.end));
+                (some, frames.len() > 1)
+            }
+            Fault::Rots => {
+                if let Some(&first) = frames.first() {
+                    let mut byte = [0];
+                    file.read(first + HEAD as u64, &mut byte).map_err(io)?;
+                    drop(file.write(first + HEAD as u64, &[byte[0] ^ 0x40]));
+                }
+                (frames.len() > 1, some)
+            }
+            _ => (some, false),
+        };
+        self.fault = Fault::Met { kept, lost };
         Err(indeterminate())
     }
 
     /// docs/spec/storage/end.md, Sync
-    pub fn reaches(&self, unsure: Unsure) -> bool {
+    pub fn reaches(&self, unsure: Unsure) -> Survived {
         let Reach { epoch, end, rots } = &self.scanned;
-        *epoch == unsure.epoch
-            && *end >= unsure.to
-            && !rots
-                .iter()
-                .any(|rot| (unsure.from..unsure.to).contains(rot))
+        let Unsure { from, to, .. } = unsure;
+        if *epoch != unsure.epoch {
+            return Survived::Mixed;
+        }
+        let stop = (*end).min(to);
+        let rotted: u64 = rots
+            .iter()
+            .filter(|(at, _)| (from..stop).contains(at))
+            .map(|(_, weight)| weight)
+            .sum();
+        if from >= to || (*end >= to && rotted == 0) {
+            Survived::Whole
+        } else if stop.saturating_sub(from) <= rotted {
+            Survived::Lost
+        } else {
+            Survived::Mixed
+        }
     }
 
     /// docs/spec/storage/end.md, Sync
@@ -3760,6 +3812,8 @@ impl Outbox {
             unsure: None,
             #[cfg(feature = "counters")]
             fault: Fault::Sound,
+            #[cfg(feature = "counters")]
+            sought: std::cell::Cell::new(0),
         }
     }
 
@@ -4529,7 +4583,7 @@ impl Outbox {
         while reader.at() < self.end && (reader.at() == from || reader.at() - from < budget) {
             let at = reader.at();
             let Some(frame) = reader.frame()? else {
-                if !self.index.passed.contains(&at) || !reader.pass()? {
+                if !self.passed(at) || !reader.pass()? {
                     return Err(unreadable("a frame does not read back"));
                 }
                 index.take_rot(at, reader.at() - at);
@@ -4651,6 +4705,24 @@ impl Outbox {
         self.scan_share(&mut reread, u64::MAX)?;
         self.looked(reread.index);
         Ok(())
+    }
+
+    /// docs/spec/storage/outbox.md, Rot
+    fn passed(&self, at: u64) -> bool {
+        self.index
+            .passed
+            .binary_search_by_key(&at, |&(rot, _)| {
+                #[cfg(feature = "counters")]
+                self.sought.set(self.sought.get() + 1);
+                rot
+            })
+            .is_ok()
+    }
+
+    /// docs/spec/storage/outbox.md, Rot
+    #[cfg(feature = "counters")]
+    pub fn sought(&self) -> u64 {
+        self.sought.get()
     }
 
     pub fn rows(&mut self) -> Result<&Rows, StorageError> {

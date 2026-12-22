@@ -176,6 +176,8 @@ impl Core {
         }
         fresh.hosted.carry(&mut self.hosted);
         fresh.unread = self.unread.take();
+        #[cfg(feature = "counters")]
+        fresh.store.carry_fault(&self.store);
         fresh.recovered = std::mem::take(&mut self.recovered);
         #[cfg(feature = "counters")]
         {
@@ -278,10 +280,12 @@ impl Core {
         };
         let read = if self.store.ended() {
             Err(indeterminate())
-        } else if self.store.reaches(unsure) {
-            Ok(())
         } else {
-            Err(StorageError::unlaid())
+            match self.store.reaches(unsure) {
+                storage::Survived::Whole => Ok(()),
+                storage::Survived::Lost => Err(StorageError::unlaid()),
+                storage::Survived::Mixed => Err(StorageError::unsure()),
+            }
         };
         for held in held {
             self.settle_held(held, &read);

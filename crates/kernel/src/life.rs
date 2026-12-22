@@ -90,8 +90,8 @@ impl Core {
 
     /// docs/spec/storage/end.md, Sync
     #[cfg(feature = "counters")]
-    pub fn faulting(&self) -> bool {
-        self.store.faulting()
+    pub fn fault(&self) -> storage::outbox::Fault {
+        self.store.fault()
     }
 
     /// docs/spec/runtime/kernel.yaml, Freed

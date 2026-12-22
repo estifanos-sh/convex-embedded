@@ -73,8 +73,13 @@ Deterministic:
 NoLoss:
   rule: >-
     A mutation the device accepted, laid in the outbox (storage/outbox.md, Parked) or committed
-    durably (storage/durability.md, Commit), is, while the host keeps that storage and its key, applied exactly once, or refused with a typed code and kept on its device as a
-    `rejected` revision; never vanished, applied twice, silently partial, or retried forever. NoLoss governs the durability
+    durably (storage/durability.md, Commit), is, while the host keeps that storage and its key,
+    applied exactly once, or refused with a typed code and kept on its device as a `rejected`
+    revision; never vanished, applied twice, silently partial, or retried forever. Two disk faults
+    alone take a record and what it held: a write the disk dropped before a sync covered it
+    (storage/durability.md, Commit), and a frame that rots (storage/outbox.md, Rot); a flush or
+    commit whose records one of them may have taken answers what the reopened store read
+    (storage/end.md, Sync). NoLoss governs the durability
     of the writes the device accepted, where Convex governs the application's API and semantics:
     where Convex's transport would drop an accepted write, as a closed socket drops what the
     deployment had not finished, the write is kept (runtime/tabs.yaml, Stranded). Every deferred effect is
