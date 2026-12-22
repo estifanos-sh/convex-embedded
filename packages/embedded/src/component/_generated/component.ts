@@ -1120,6 +1120,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     }>;
                   }>;
                   stood?: Array<{
+                    born: Array<string>;
                     keyless: boolean;
                     lineaged: boolean;
                     row: string;

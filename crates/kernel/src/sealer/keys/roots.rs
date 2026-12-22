@@ -699,6 +699,10 @@ impl Keys {
         let mut moved = false;
         // docs/spec/sync/keys.yaml, Ordered; docs/spec/sync/sealer.yaml, Owes
         for ((name, keyed), members) in rooting {
+            // docs/spec/sync/keys.yaml, Borne
+            let Some(carrier) = born.get(&name) else {
+                continue;
+            };
             let (members, owed): (Vec<Grantee>, Vec<Owed>) = members.into_iter().unzip();
             let staged: Vec<Debt> = owed.iter().map(owing).collect();
             let before = self.appended;
@@ -706,10 +710,7 @@ impl Keys {
                 .root_audience(entropy, (&name, keyed), account, &members, owed, None)
                 .is_ok()
             {
-                // docs/spec/sync/keys.yaml, Borne
-                if let Some(carrier) = born.get(&name) {
-                    self.bear(&name, &carrier.clone(), before);
-                }
+                self.bear(&name, &carrier.clone(), before);
                 for each in &staged {
                     self.lift(each);
                 }
