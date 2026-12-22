@@ -173,7 +173,7 @@ impl Watches {
             return Ok(None);
         };
         if let Some(described) = &entry.view.described
-            && described.identity == lens.partition
+            && described.identity == lens.partition()
         {
             return Ok(described.held.as_ref().map(|held| held.key().to_owned()));
         }
@@ -188,7 +188,7 @@ impl Watches {
             self.keep(
                 watch,
                 Some(Described {
-                    identity: lens.partition.to_owned(),
+                    identity: lens.partition().to_owned(),
                     held: None,
                     whole: true,
                 }),
@@ -212,7 +212,7 @@ impl Watches {
         keyed.insert("functionPath", Value::String(entry.request.name.clone()));
         keyed.insert("args", spanned);
         keyed.insert("start", formed.start);
-        keyed.insert("identity", Value::String(lens.partition.to_owned()));
+        keyed.insert("identity", Value::String(lens.partition().to_owned()));
         keyed.insert("schemaHash", Value::String(lens.hashes.0.to_owned()));
         keyed.insert("moduleGraphHash", Value::String(lens.hashes.1.to_owned()));
         let mut key =
@@ -233,7 +233,7 @@ impl Watches {
         self.keep(
             watch,
             Some(Described {
-                identity: lens.partition.to_owned(),
+                identity: lens.partition().to_owned(),
                 held: Some(Held::new(subscription)),
                 whole,
             }),

@@ -1129,7 +1129,7 @@ pub(crate) fn lens<'a>(
 ) -> Lens<'a> {
     Lens {
         registry: handlers.map(Handlers::registry),
-        partition: calls.partition(),
+        calls,
         hashes: handlers.map_or(("", ""), Handlers::hashes),
         client,
     }

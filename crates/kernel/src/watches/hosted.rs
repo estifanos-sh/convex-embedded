@@ -35,9 +35,16 @@ const SPAN: usize = 32;
 /// docs/spec/runtime/dispatch.yaml, Formed
 pub(crate) struct Lens<'a> {
     pub(crate) registry: Option<&'a Registry>,
-    pub(crate) partition: &'a str,
+    pub(crate) calls: &'a crate::calls::Calls,
     pub(crate) hashes: (&'a str, &'a str),
     pub(crate) client: Option<&'a Client>,
+}
+
+impl Lens<'_> {
+    /// docs/spec/runtime/kernel.yaml, Gated
+    pub(crate) fn partition(&self) -> &str {
+        self.calls.partition()
+    }
 }
 
 /// docs/spec/runtime/dispatch.yaml, Reach

@@ -278,7 +278,8 @@ impl Watches {
 
     /// docs/spec/runtime/dispatch.yaml, Formed
     pub(super) fn settled(&mut self, lens: &Lens<'_>, broken: &mut crate::broken::Broken) {
-        if self.hosts.pending.is_empty() && self.hosts.identity.as_deref() == Some(lens.partition) {
+        if self.hosts.pending.is_empty() && self.hosts.identity.as_deref() == Some(lens.partition())
+        {
             return;
         }
         let _settled = self.stepped(
@@ -294,8 +295,8 @@ impl Watches {
 
     /// docs/spec/runtime/dispatch.yaml, Formed
     pub(super) fn settle(&mut self, step: &storage::Step<'_>, lens: &Lens<'_>) {
-        if self.hosts.identity.as_deref() != Some(lens.partition) {
-            self.hosts.identity = Some(lens.partition.to_owned());
+        if self.hosts.identity.as_deref() != Some(lens.partition()) {
+            self.hosts.identity = Some(lens.partition().to_owned());
             let scoped: Vec<Watch> = self.hosts.scoped.iter().copied().collect();
             for watch in scoped {
                 self.keep(watch, None);

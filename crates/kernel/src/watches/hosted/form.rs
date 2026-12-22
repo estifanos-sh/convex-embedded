@@ -345,6 +345,14 @@ impl Watches {
                     Err(error) => self.failed(watch, reads, failed(error), true),
                 }
             }
+            // docs/spec/runtime/kernel.yaml, Admitted
+            done if !self
+                .watched
+                .get(&watch)
+                .is_some_and(|entry| lens.calls.serves(&entry.request.stand)) =>
+            {
+                self.failed(watch, reads, answer_of(done), true)
+            }
             done => {
                 let mut outcome = Err(StorageError::Ended);
                 let job = self.stepped(
@@ -454,7 +462,7 @@ impl Watches {
         let Inbox { moved, withheld } = std::mem::take(&mut view.inbox);
         let moved: Vec<_> = moved.into_iter().collect();
         let withheld: Vec<_> = withheld.into_iter().collect();
-        view.edits.refresh(lens.partition, &moved);
+        view.edits.refresh(lens.partition(), &moved);
         if let Some(Kept {
             entry,
             reading: Some(reading),
