@@ -77,9 +77,32 @@ const named = (reference: unknown): string => {
   return `${rest.slice(0, at)}:${rest.slice(at + 1)}`;
 };
 
-/** A value as it crosses a function call: Convex's JSON and back, `undefined` as `null`. */
-const crossed = (value: unknown): unknown =>
-  value === undefined ? null : jsonToConvex(convexToJson(Registry.value(value)));
+/** A value's nesting as `ConvexValue::nesting` counts it, each array within `MAX_ARRAY_LEN`
+ * (convex-backend `value/src/array.rs`, `check_array_len`). */
+const nesting = (value: Value): number => {
+  if (Array.isArray(value)) {
+    if (value.length > LIMITS.arrayItems)
+      throw new ApplicationError(
+        `Array length is too long (${value.length} > maximum length ${LIMITS.arrayItems})`,
+      );
+    return 1 + Math.max(0, ...value.map(nesting));
+  }
+  if (value === null || typeof value !== "object" || value instanceof ArrayBuffer) return 0;
+  return 1 + Math.max(0, ...Object.values(value).map(nesting));
+};
+
+/** A value as it crosses a function call: Convex's JSON and back, `undefined` as `null`, within
+ * `ConvexValue`'s bounds (convex-backend `value/src/size.rs`, `check_nesting`). */
+const crossed = (value: unknown): unknown => {
+  if (value === undefined) return null;
+  const held = jsonToConvex(convexToJson(Registry.value(value)));
+  const deep = nesting(held);
+  if (deep > LIMITS.valueNesting)
+    throw new ApplicationError(
+      `Value is too nested (nested ${deep} levels deep > maximum nesting ${LIMITS.valueNesting})`,
+    );
+  return held;
+};
 
 export class Registry {
   /** Where the deployment's files read and its uploads post: a host the World answers itself. */
