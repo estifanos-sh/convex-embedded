@@ -276,14 +276,16 @@ export class Keyrings {
     const joining = first?.entry.body.op.op === "invited";
     if (joining && (entries.length !== 1 || call.stage !== undefined))
       throw refused("an `Invited` beside other entries of its call");
-    const { head, seat } = rooting
+    const admitted = rooting
       ? {
           head: await this.#root(ctx, call, first.entry, first.digest, borne),
           seat: "member" as const,
+          named: undefined,
         }
       : joining
-        ? { head: await this.#audience(call.root), seat: "member" as const }
+        ? { head: await this.#audience(call.root), seat: "member" as const, named: undefined }
         : await this.#admitted(call.principal, call.root);
+    const { head, seat } = admitted;
     if (
       call.invite !== undefined &&
       entries.filter(({ entry }) => entry.body.op.op === "invite").length !== 1
@@ -303,7 +305,7 @@ export class Keyrings {
     if (!rooting && head.status.kind === "succeeded" && entries.length > 0)
       throw refused(`keyring ${head.root} is succeeded by ${head.status.successor}`);
     const audience = head.user === undefined;
-    const named = new Named(ctx, head, rooting);
+    const named = admitted.named ?? new Named(ctx, head, rooting);
     const standings = new Standings(ctx);
     const staged = new Staged(ctx, head, named, standings);
     let { length, generations, removals } = head;
@@ -1158,9 +1160,8 @@ export class Keyrings {
     root: string,
     keys: readonly string[],
   ): Promise<Array<{ key: string; relay?: string }>> {
-    const { head, seat } = await this.#admitted(principal, root);
+    const { head, seat, named } = await this.#admitted(principal, root);
     if (head.user !== undefined || seat !== "member") throw refused(DENIED);
-    const named = new Named(this.ctx, head, false);
     const homes: Array<{ key: string; relay?: string }> = [];
     for (const key of new Set(keys)) {
       const listed = await this.ctx.db
@@ -1379,11 +1380,13 @@ export class Keyrings {
   async #admitted(
     principal: string,
     root: string | undefined,
-  ): Promise<{ head: Head; seat: Seat }> {
+  ): Promise<{ head: Head; seat: Seat; named: Named }> {
     const head = root === undefined ? null : await this.#head(root);
-    const seat = head === null ? undefined : await this.#seat(principal, head);
-    if (head === null || seat === undefined) throw refused(DENIED);
-    return { head, seat };
+    if (head === null) throw refused(DENIED);
+    const named = new Named(this.ctx, head, false);
+    const seat = await this.#seat(principal, head, named);
+    if (seat === undefined) throw refused(DENIED);
+    return { head, seat, named };
   }
 
   /** {@link Invited} */
