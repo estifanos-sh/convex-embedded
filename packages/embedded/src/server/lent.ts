@@ -18,7 +18,13 @@ export interface Noted {
 /** {@link Owned}, {@link Hosted} */
 export class Lent implements ProxyHandler<GenericDocument> {
   readonly #own = new Set<string>();
-  readonly #getters = new Map<string, () => unknown>();
+  /** {@link Unreturned} */
+  readonly #lending = new Map<string, { readonly held: unknown; readonly get: () => unknown }>();
+  /** {@link Unreturned} */
+  readonly #unread = new Set<string>();
+  /** {@link Unreturned} */
+  readonly #handed = new Set<string>();
+  #noted: Noted | undefined;
   readonly #target: GenericDocument;
 
   /** {@link Owned} */
@@ -44,10 +50,16 @@ export class Lent implements ProxyHandler<GenericDocument> {
 
   get(target: GenericDocument, key: string | symbol, receiver: unknown): unknown {
     if (key === PLAIN) {
-      for (const field of Object.keys(target)) this.#take(target, field);
+      for (const field of Object.keys(target)) {
+        this.#take(target, field);
+        this.#read(field);
+      }
       return target;
     }
-    if (typeof key === "string") this.#take(target, key);
+    if (typeof key === "string") {
+      this.#take(target, key);
+      this.#read(key);
+    }
     return Reflect.get(target, key, receiver);
   }
 
@@ -55,8 +67,33 @@ export class Lent implements ProxyHandler<GenericDocument> {
     target: GenericDocument,
     key: string | symbol,
   ): PropertyDescriptor | undefined {
-    if (typeof key === "string") this.#take(target, key);
+    if (typeof key === "string") {
+      this.#take(target, key);
+      const lending = this.#lending.get(key);
+      if (lending !== undefined && !Reflect.isExtensible(target) && this.#lent(key))
+        this.#materialize(key, lending.held);
+      this.#read(key);
+    }
     return Reflect.getOwnPropertyDescriptor(target, key);
+  }
+
+  set(target: GenericDocument, key: string | symbol, value: unknown, receiver: unknown): boolean {
+    if (typeof key === "string" && receiver === this.row) {
+      this.#take(target, key);
+      const own = Reflect.getOwnPropertyDescriptor(target, key);
+      if (own !== undefined && "value" in own)
+        return own.writable === true && this.defineProperty(target, key, { value });
+    }
+    return Reflect.set(target, key, value, receiver);
+  }
+
+  deleteProperty(target: GenericDocument, key: string | symbol): boolean {
+    const deleted = Reflect.deleteProperty(target, key);
+    if (deleted && typeof key === "string") {
+      this.#handed.delete(key);
+      this.#unread.delete(key);
+    }
+    return deleted;
   }
 
   defineProperty(
@@ -64,38 +101,87 @@ export class Lent implements ProxyHandler<GenericDocument> {
     key: string | symbol,
     descriptor: PropertyDescriptor,
   ): boolean {
-    if (typeof key === "string") this.#take(target, key);
-    const defined = Reflect.defineProperty(target, key, descriptor);
-    if (defined && typeof key === "string") this.#own.add(key);
-    return defined;
+    if (typeof key !== "string") return Reflect.defineProperty(target, key, descriptor);
+    this.#take(target, key);
+    const lending = this.#lending.get(key);
+    const settles =
+      "value" in descriptor || "writable" in descriptor || descriptor.configurable === false;
+    const lent = lending !== undefined && this.#lent(key);
+    if (lent && settles) this.#materialize(key, lending.held);
+    const accessor = "get" in descriptor || "set" in descriptor;
+    const defined = Reflect.defineProperty(
+      target,
+      key,
+      lent && accessor ? { get: undefined, set: undefined, ...descriptor } : descriptor,
+    );
+    if (!defined) return false;
+    this.#own.add(key);
+    const written = "value" in descriptor || "get" in descriptor || "set" in descriptor;
+    const kept =
+      !written ||
+      (lending !== undefined && Reflect.getOwnPropertyDescriptor(target, key)?.get === lending.get);
+    if (!kept) {
+      this.#handed.delete(key);
+      this.#unread.delete(key);
+    }
+    return true;
   }
 
   /** {@link Unreturned} */
   handed(field: string): boolean {
-    const get = this.#getters.get(field);
-    return get !== undefined && Reflect.getOwnPropertyDescriptor(this.#target, field)?.get === get;
+    return this.#handed.has(field);
+  }
+
+  /** {@link Unreturned} */
+  #lent(top: string): boolean {
+    const get = this.#lending.get(top)?.get;
+    return get !== undefined && Reflect.getOwnPropertyDescriptor(this.#target, top)?.get === get;
+  }
+
+  /** {@link Unreturned} */
+  #read(key: string): void {
+    if (!this.#unread.has(key) || this.#lent(key)) return;
+    this.#unread.delete(key);
+    this.#noted?.note(key);
+  }
+
+  /** {@link Unreturned} */
+  #materialize(top: string, held: unknown): unknown {
+    if (!this.#lent(top)) return this.#target[top];
+    const value = Value.clone(held);
+    Reflect.defineProperty(this.#target, top, {
+      value,
+      writable: true,
+      enumerable: Reflect.getOwnPropertyDescriptor(this.#target, top)?.enumerable === true,
+      configurable: true,
+    });
+    return value;
   }
 
   /** {@link Unreturned} */
   #noting(copy: GenericDocument, top: string, noted: Noted): void {
     const held: unknown = copy[top];
-    let copied: { readonly value: unknown } | undefined;
+    this.#noted = noted;
+    const enumerable = (receiver: object): boolean =>
+      Reflect.getOwnPropertyDescriptor(receiver === this.row ? this.#target : receiver, top)
+        ?.enumerable ?? true;
     const accessors = {
-      get(): unknown {
-        noted.note(top);
-        copied ??= { value: Value.clone(held) };
-        return copied.value;
+      get: (): unknown => {
+        if (this.#unread.delete(top)) noted.note(top);
+        return this.#materialize(top, held);
       },
       set(this: object, value: unknown) {
         Object.defineProperty(this, top, {
           value,
           writable: true,
-          enumerable: true,
+          enumerable: enumerable(this),
           configurable: true,
         });
       },
     };
-    this.#getters.set(top, accessors.get);
+    this.#lending.set(top, { held, get: accessors.get });
+    this.#unread.add(top);
+    this.#handed.add(top);
     Object.defineProperty(copy, top, { ...accessors, enumerable: true, configurable: true });
     this.#own.add(top);
   }
