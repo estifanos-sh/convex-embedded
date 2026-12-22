@@ -23,7 +23,23 @@ struct Local {
     id: Arc<str>,
     deleted: bool,
     /// docs/spec/runtime/dispatch.yaml, Readback
-    hosted: Arc<str>,
+    hosted: Option<Box<str>>,
+}
+
+impl Local {
+    /// docs/spec/runtime/dispatch.yaml, Readback
+    fn hosted(&self) -> &str {
+        self.hosted.as_deref().unwrap_or(&self.id)
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readback
+    fn of(local_id: String, deleted: bool, convex_id: &str) -> Self {
+        Self {
+            hosted: (local_id != convex_id).then(|| Box::from(convex_id)),
+            id: Arc::from(local_id),
+            deleted,
+        }
+    }
 }
 
 /// docs/spec/runtime/dispatch.yaml, Readback
@@ -175,7 +191,7 @@ impl Readback {
             let Some(Some(held)) = self.locals.get(*place as usize) else {
                 continue;
             };
-            let local = mapped(store, table, &held.hosted)?.map(|local| {
+            let local = mapped(store, table, held.hosted())?.map(|local| {
                 if held.id == local.id {
                     Local {
                         id: Arc::clone(&held.id),
@@ -864,16 +880,10 @@ fn mapped(
         .id()
         .mapping(table, id)?
         .and_then(|mapping| match mapping.mapping {
-            IdMappingContent::Mapped { .. } | IdMappingContent::Placed { .. } => Some(Local {
-                id: Arc::from(mapping.local_id),
-                deleted: false,
-                hosted: Arc::from(convex_id),
-            }),
-            IdMappingContent::Deleted { .. } => Some(Local {
-                id: Arc::from(mapping.local_id),
-                deleted: true,
-                hosted: Arc::from(convex_id),
-            }),
+            IdMappingContent::Mapped { .. } | IdMappingContent::Placed { .. } => {
+                Some(Local::of(mapping.local_id, false, convex_id))
+            }
+            IdMappingContent::Deleted { .. } => Some(Local::of(mapping.local_id, true, convex_id)),
             IdMappingContent::Local => None,
         }))
 }
