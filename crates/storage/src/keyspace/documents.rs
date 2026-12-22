@@ -1124,11 +1124,9 @@ impl Documents<'_, '_> {
         _: &Token,
         id: &str,
         mut doc: Doc,
+        held: &Doc,
     ) -> Result<bool, StorageError> {
         let Some(prefix) = self.partition(false)? else {
-            return Ok(false);
-        };
-        let Some(held) = self.fetch(&prefix, id)? else {
             return Ok(false);
         };
         if held.data() == doc.data() {

@@ -15,6 +15,7 @@ use super::{
     IdMap, IdMappingContent, RowChangeOp, RowKey, StorageError, TablePlacement, Txn, WriteBatch,
 };
 use crate::data::{Data, at_path};
+use crate::keyspace::documents::Doc;
 use crate::query::FieldPath;
 use crate::types::{
     CommitChanges, CommitPush, DocumentSize, FieldWrite, MergeFieldKind, RunChange, RunEffects,
@@ -101,7 +102,8 @@ struct Staged {
     cleared: Vec<Arc<str>>,
     creation_time: f64,
     merge_only: bool,
-    data_only: bool,
+    /// docs/spec/storage/layout.md, Documents
+    data_only: Option<Arc<Doc>>,
 }
 
 #[derive(Clone)]
@@ -264,6 +266,9 @@ fn shift(delta: &mut FxHashMap<String, i64>, table: &str, before: i64, after: i6
         }
     }
 }
+
+/// docs/spec/storage/layout.md, Documents
+type Current<'r> = (Cow<'r, Object>, f64, Option<Arc<Doc>>);
 
 enum Undo {
     Row(usize, Touched, Set),
@@ -869,17 +874,26 @@ impl Txn<'_> {
         run: &'r Run,
         runtime: &TableRuntime,
         id: &str,
-    ) -> Result<Option<(Cow<'r, Object>, f64)>, StorageError> {
+    ) -> Result<Option<Current<'r>>, StorageError> {
         if let Some(touched) = run.touched(&runtime.def.name, id) {
-            return Ok(touched
-                .write()
-                .map(|write| (Cow::Borrowed(&write.data), write.creation_time)));
+            return Ok(touched.write().map(|write| {
+                (
+                    Cow::Borrowed(&write.data),
+                    write.creation_time,
+                    write.data_only.clone(),
+                )
+            }));
         }
         let Some(doc) = self.documents(runtime, |documents| documents.read(id))? else {
             return Ok(None);
         };
         let fields = runtime.layout.data.decode(doc.data())?;
-        Ok(Some((Cow::Owned(fields), doc.creation_time())))
+        let creation_time = doc.creation_time();
+        Ok(Some((
+            Cow::Owned(fields),
+            creation_time,
+            Some(Arc::new(doc)),
+        )))
     }
 
     #[inline(never)]
@@ -966,7 +980,7 @@ impl Txn<'_> {
                 cleared: Vec::new(),
                 creation_time,
                 merge_only: false,
-                data_only: false,
+                data_only: None,
             }),
         );
         run.rows[index].fresh = true;
@@ -1000,7 +1014,9 @@ impl Txn<'_> {
         partial: Object,
     ) -> Result<RunWritten, StorageError> {
         let (table, id) = (target.table, target.id);
-        let Some((current, creation_time)) = self.run_current(run, target.runtime, id)? else {
+        let Some((current, creation_time, stored_doc)) =
+            self.run_current(run, target.runtime, id)?
+        else {
             return Err(refused(format!("Update on nonexistent document ID {id}")));
         };
         let read = DocumentSize::fields(&current, target.hosted);
@@ -1038,7 +1054,7 @@ impl Txn<'_> {
                 carried.retain(|held| held != field);
             }
         }
-        let stored = !fresh && previous.is_none_or(|previous| previous.data_only);
+        let stored = !fresh && previous.is_none_or(|previous| previous.data_only.is_some());
         let merge_only = merge_only && previous.is_none_or(|previous| previous.merge_only);
         let set = placed(target.runtime, &written);
         let presence = presence(target.runtime, &written, &partial, &current);
@@ -1075,10 +1091,8 @@ impl Txn<'_> {
         if read > target.room.read || size > target.room.written {
             return Ok(answer);
         }
-        let data_only = match before {
-            Some(before) => before.kept(def, &merged),
-            None => false,
-        };
+        let data_only =
+            stored_doc.filter(|_| before.is_some_and(|before| before.kept(def, &merged)));
         let index = run.touch(
             table,
             id,
@@ -1106,7 +1120,7 @@ impl Txn<'_> {
         replaced: Object,
     ) -> Result<RunWritten, StorageError> {
         let (table, id, def) = (target.table, target.id, &target.runtime.def);
-        let Some((current, creation_time)) = self.run_current(run, target.runtime, id)? else {
+        let Some((current, creation_time, _)) = self.run_current(run, target.runtime, id)? else {
             return Err(refused(format!("Replace on nonexistent document ID {id}")));
         };
         let read = DocumentSize::fields(&current, target.hosted);
@@ -1169,7 +1183,7 @@ impl Txn<'_> {
                 cleared,
                 creation_time,
                 merge_only: false,
-                data_only: false,
+                data_only: None,
             }),
         );
         run.masked(index, set);
@@ -1179,7 +1193,7 @@ impl Txn<'_> {
     #[inline(never)]
     fn run_delete(&self, run: &mut Run, target: &Target<'_>) -> Result<RunWritten, StorageError> {
         let (table, id) = (target.table, target.id);
-        let Some((current, creation_time)) = self.run_current(run, target.runtime, id)? else {
+        let Some((current, creation_time, _)) = self.run_current(run, target.runtime, id)? else {
             return Err(refused(format!("Delete on nonexistent document ID {id}")));
         };
         let read = DocumentSize::fields(&current, target.hosted);
@@ -1476,7 +1490,7 @@ impl Txn<'_> {
     fn run_staged(
         &self,
         row: Spot<'_>,
-        (write, mask): (Staged, Option<&Set>),
+        (mut write, mask): (Staged, Option<&Set>),
         runtime: &TableRuntime,
         pushed: bool,
         edited: Option<&mut FxHashMap<String, Vec<String>>>,
@@ -1497,8 +1511,8 @@ impl Txn<'_> {
             table: row.table.to_owned(),
             document_id: row.id.to_owned(),
         };
-        if write.data_only {
-            built.batch.data_only_ids.push(at());
+        if let Some(stored) = write.data_only.take() {
+            built.batch.data_only.push((at(), stored));
         }
         self.run_fields(row, &write, runtime, built)?;
         let imaged = row.root && pushed;

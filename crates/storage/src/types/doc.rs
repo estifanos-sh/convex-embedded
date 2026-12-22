@@ -399,7 +399,8 @@ pub struct WriteBatch<'a> {
     pub deletes: Vec<DeleteIn>,
     pub field_writes: Vec<FieldWrite>,
     pub fresh_ids: Vec<RowKey>,
-    pub data_only_ids: Vec<RowKey>,
+    /// docs/spec/storage/layout.md, Documents
+    pub(crate) data_only: Vec<(RowKey, std::sync::Arc<crate::keyspace::documents::Doc>)>,
     pub id_mappings: Vec<IdMap>,
     pub schedules: Vec<super::ScheduledJob>,
     pub completes: Option<super::JobCompletion>,

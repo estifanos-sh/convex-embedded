@@ -10,7 +10,7 @@ use super::{
 };
 use crate::data::{Records, Sink};
 use crate::fields::Kinds;
-use crate::keyspace::documents::{Bodies, Documents, Found, Layout, Path, Scan};
+use crate::keyspace::documents::{Bodies, Doc, Documents, Found, Layout, Path, Scan};
 use crate::objects::Objects;
 use crate::outbox::ItemRecord;
 use crate::types::{
@@ -235,7 +235,7 @@ impl EmbeddedStore {
         if options.source == CommitSource::Device
             && (!batch.field_writes.is_empty()
                 || !batch.fresh_ids.is_empty()
-                || !batch.data_only_ids.is_empty()
+                || !batch.data_only.is_empty()
                 || !batch.id_mappings.is_empty()
                 || !batch.file_deletes.is_empty()
                 || batch.schedules.iter().any(|job| !job.local()))
@@ -770,7 +770,7 @@ impl Txn<'_> {
             let Some(first) = run.first() else { continue };
             let table = self.store().runtime(&first.table)?;
             for write in run {
-                if !rows.data_only(&write.table, &write.id) {
+                if rows.data_only(&write.table, &write.id).is_none() {
                     self.creation_time_note(write.creation_time);
                 }
             }
@@ -1008,12 +1008,12 @@ impl Txn<'_> {
         documents: &mut Documents<'_, '_>,
         doc_write: &DocWrite<'_>,
         table: &TableRuntime,
-        data_only: bool,
+        data_only: Option<&Doc>,
     ) -> Result<(), StorageError> {
         let data = &table.layout.data;
-        if data_only {
+        if let Some(stored) = data_only {
             let doc = data.stored(&doc_write.data, doc_write.creation_time, &[])?;
-            if !documents.update_data(&Token(()), &doc_write.id, doc)? {
+            if !documents.update_data(&Token(()), &doc_write.id, doc, stored)? {
                 return Err(StorageError::Invariant(format!(
                     "data-only update target was missing: {} {}",
                     doc_write.table, doc_write.id
