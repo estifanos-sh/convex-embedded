@@ -569,7 +569,7 @@ impl Txn<'_> {
         &self,
         from: Bound<i64>,
     ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
-        self.push_queued_after(from, Self::queued_push)
+        self.push_queued_after(from, Self::queued_reread)
     }
 
     /// docs/spec/sync/keys.yaml, Borne
@@ -603,35 +603,35 @@ impl Txn<'_> {
         &self,
         from: Bound<i64>,
     ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
-        self.push_queued_after(from, Self::queued_push_sent)
+        self.push_queued_after(from, Self::queued_sent)
     }
 
     fn push_queued_after(
         &self,
         from: Bound<i64>,
-        push: fn(&Self, &str) -> Result<Option<crate::push::Push>, StorageError>,
+        finish: fn(&Self, crate::push::Push) -> Result<crate::push::Push, StorageError>,
     ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
         let Some(mutation_id) = self.push_after(from)? else {
             return Ok(None);
         };
         #[cfg(feature = "counters")]
         crate::Walked::enter();
-        let reads = self.queued_reads(&mutation_id)?;
-        let unfolded = self.held_unfolded(&reads)?;
-        let frames = self.queued_frames(&mutation_id)?;
-        let sealed = self.queued_sealed(&mutation_id)?;
-        let push = push(self, &mutation_id)?;
+        let records = self.queued_records(&mutation_id)?;
+        let unfolded = self.held_unfolded(&records.reads)?;
+        let push = records
+            .push
+            .map(|push| finish(self, push))
+            .transpose()?
+            .ok_or_else(missing_envelope)?;
         #[cfg(feature = "counters")]
         crate::Walked::leave();
-        push.map(|push| crate::types::QueuedPush {
+        Ok(Some(crate::types::QueuedPush {
             push,
-            reads,
+            reads: records.reads,
             unfolded,
-            frames,
-            sealed,
-        })
-        .ok_or_else(missing_envelope)
-        .map(Some)
+            frames: records.frames,
+            sealed: records.sealed,
+        }))
     }
 }
 

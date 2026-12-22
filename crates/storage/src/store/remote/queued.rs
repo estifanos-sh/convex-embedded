@@ -439,12 +439,15 @@ impl Txn<'_> {
         &self,
         mutation_id: &str,
     ) -> Result<Option<Push>, StorageError> {
-        let Some(mut push) = self.queued_push_held(mutation_id)? else {
-            return Ok(None);
-        };
+        self.queued_push_held(mutation_id)?
+            .map(|push| self.queued_reread(push))
+            .transpose()
+    }
+
+    pub(in super::super) fn queued_reread(&self, mut push: Push) -> Result<Push, StorageError> {
         let identity = self.identity_key.read();
         self.queued_read(self.driver.generation(), &identity, &mut push)?;
-        Ok(Some(push))
+        Ok(push)
     }
 
     pub(in super::super) fn queued_push_whole(
@@ -483,36 +486,65 @@ impl Txn<'_> {
         &self,
         mutation_id: &str,
     ) -> Result<Option<Push>, StorageError> {
-        let Some(mut push) = self.queued_push_held(mutation_id)? else {
-            return Ok(None);
-        };
+        self.queued_push_held(mutation_id)?
+            .map(|push| self.queued_sent(push))
+            .transpose()
+    }
+
+    /// docs/spec/sync/push.yaml, Queued
+    pub(in super::super) fn queued_sent(&self, mut push: Push) -> Result<Push, StorageError> {
         let identity = self.identity_key.read();
         let generation = self.driver.generation();
         self.queued_named(generation, &identity, &mut push)?;
-        Ok(Some(push))
+        Ok(push)
     }
 
-    /// docs/spec/fields/log.yaml, Reads
-    pub(in super::super) fn queued_reads(
+    /// docs/spec/storage/layout.md, `OriginLog`
+    pub(in super::super) fn queued_records(
         &self,
         mutation_id: &str,
-    ) -> Result<Vec<(String, String)>, StorageError> {
+    ) -> Result<QueuedRecords, StorageError> {
         let identity = self.identity_key.read();
-        let record = self.driver.keys(&mut |keys| {
-            keys.origin_read(
+        let mut records = QueuedRecords::default();
+        self.driver.keys(&mut |keys| {
+            keys.origin_push(
                 keys.generation,
                 &identity,
-                OriginKind::PushReads as i64,
-                mutation_id.as_bytes(),
+                mutation_id,
+                &mut |kind, payload| {
+                    match OriginKind::decode(kind)? {
+                        OriginKind::PushEnvelope => {
+                            let bytes = crate::keyspace::record::Values::new(payload).bytes()?;
+                            records.push = Some(push_decode(mutation_id, bytes)?);
+                        }
+                        OriginKind::PushReads => {
+                            if let crate::types::Origin::PushReads(rows) =
+                                crate::types::Origin::decode(kind, payload)?
+                            {
+                                records.reads = rows;
+                            }
+                        }
+                        OriginKind::PushFrames => {
+                            if let crate::types::Origin::PushFrames(frames) =
+                                crate::types::Origin::decode(kind, payload)?
+                            {
+                                records.frames = frames;
+                            }
+                        }
+                        OriginKind::PushSealed => {
+                            if let crate::types::Origin::PushSealed(sealed) =
+                                crate::types::Origin::decode(kind, payload)?
+                            {
+                                records.sealed = sealed;
+                            }
+                        }
+                        _ => {}
+                    }
+                    Ok(())
+                },
             )
         })?;
-        match record
-            .map(|record| crate::types::Origin::decode(record.kind, &record.payload))
-            .transpose()?
-        {
-            Some(crate::types::Origin::PushReads(rows)) => Ok(rows),
-            _ => Ok(Vec::new()),
-        }
+        Ok(records)
     }
 
     /// docs/spec/sync/peers.yaml, Ranked
@@ -673,4 +705,13 @@ fn unscheduled() -> StorageError {
     StorageError::Invariant(
         "a queued call names a scheduled job its store does not hold".to_owned(),
     )
+}
+
+/// docs/spec/storage/layout.md, `OriginLog`
+#[derive(Default)]
+pub(in super::super) struct QueuedRecords {
+    pub(in super::super) push: Option<Push>,
+    pub(in super::super) reads: Vec<(String, String)>,
+    pub(in super::super) frames: Vec<crate::room::Pushed>,
+    pub(in super::super) sealed: Vec<crate::types::SealedImage>,
 }

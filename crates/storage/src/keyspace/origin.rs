@@ -6,7 +6,7 @@ use super::names::Kind;
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
-use crate::types::OriginRecord;
+use crate::types::{OriginKind, OriginRecord};
 
 fn record_decode(
     identity_key: String,
@@ -25,6 +25,12 @@ fn record_decode(
 }
 
 const RECORD_BYTES: u8 = 0xFF;
+
+/// docs/spec/storage/layout.md, `OriginLog`
+const PUSHED: u64 = 0;
+
+/// docs/spec/storage/layout.md, `OriginLog`
+pub(crate) type Kinds<'v> = dyn FnMut(i64, &[u8]) -> Result<(), StorageError> + 'v;
 
 /// docs/spec/storage/outbox.md, Base
 #[derive(Debug)]
@@ -95,6 +101,32 @@ fn record_key(fields: &mut Fields<'_>) -> Result<Vec<u8>, StorageError> {
     Ok(fields.packed()?.into_bytes())
 }
 
+/// docs/spec/storage/layout.md, `OriginLog`
+fn record_spelled(key: Key, record_key: &[u8]) -> Key {
+    match std::str::from_utf8(record_key) {
+        Ok(text) => key.packed(text),
+        Err(_) => key.tag(RECORD_BYTES).bytes(record_key),
+    }
+}
+
+/// docs/spec/storage/layout.md, `OriginLog`
+fn kind_and_key(fields: &mut Fields<'_>) -> Result<(i64, Vec<u8>), StorageError> {
+    let lead = fields.ordinal()?;
+    if lead == PUSHED {
+        let record_key = record_key(fields)?;
+        return Ok((fields.ordinal()?.cast_signed(), record_key));
+    }
+    Ok((lead.cast_signed(), record_key(fields)?))
+}
+
+/// docs/spec/storage/layout.md, `OriginLog`
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn grouped() -> StorageError {
+    StorageError::Invariant("a push's Origin kind is no range of its own".to_owned())
+}
+
 impl Keys<'_> {
     fn origin_generation(&self, generation: i64) -> Key {
         self.table(Table::Origin)
@@ -107,6 +139,7 @@ impl Keys<'_> {
             .ordinal(self.ordinal(Kind::Identity, identity)?))
     }
 
+    /// docs/spec/storage/layout.md, `OriginLog`
     pub(crate) fn origin_key(
         &self,
         generation: i64,
@@ -114,13 +147,65 @@ impl Keys<'_> {
         kind: i64,
         record_key: &[u8],
     ) -> Result<Key, StorageError> {
-        let key = self
-            .origin_identity(generation, identity)?
-            .ordinal(kind.cast_unsigned());
-        Ok(match std::str::from_utf8(record_key) {
-            Ok(text) => key.packed(text),
-            Err(_) => key.tag(RECORD_BYTES).bytes(record_key),
+        let identity = self.origin_identity(generation, identity)?;
+        Ok(if OriginKind::pushes(kind) {
+            record_spelled(identity.ordinal(PUSHED), record_key).ordinal(kind.cast_unsigned())
+        } else {
+            record_spelled(identity.ordinal(kind.cast_unsigned()), record_key)
         })
+    }
+
+    /// docs/spec/storage/layout.md, `OriginLog`
+    fn origin_kind(&self, generation: i64, identity: &str, kind: i64) -> Result<Key, StorageError> {
+        if OriginKind::pushes(kind) {
+            return Err(grouped());
+        }
+        Ok(self
+            .origin_identity(generation, identity)?
+            .ordinal(kind.cast_unsigned()))
+    }
+
+    /// docs/spec/storage/layout.md, `OriginLog`
+    fn origin_pushed(&self, generation: i64, identity: &str) -> Result<Key, StorageError> {
+        Ok(self.origin_identity(generation, identity)?.ordinal(PUSHED))
+    }
+
+    /// docs/spec/storage/layout.md, `OriginLog`
+    pub(crate) fn origin_pushes(
+        &self,
+        generation: i64,
+        identity: &str,
+    ) -> Result<super::table::Entries, StorageError> {
+        self.entries_under(&self.origin_pushed(generation, identity)?)
+    }
+
+    /// docs/spec/storage/layout.md, `OriginLog`
+    pub(crate) fn origin_push(
+        &mut self,
+        generation: i64,
+        identity: &str,
+        mutation_id: &str,
+        visit: &mut Kinds<'_>,
+    ) -> Result<(), StorageError> {
+        #[cfg(feature = "counters")]
+        crate::Walked::read();
+        let prefix = record_spelled(
+            self.origin_pushed(generation, identity)?,
+            mutation_id.as_bytes(),
+        );
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, value| {
+                let kind = fields.ordinal()?.cast_signed();
+                let mut values = Values::new(value);
+                values.int()?;
+                visit(kind, values.bytes()?)?;
+                Ok(true)
+            },
+        )
     }
 
     pub(crate) fn origin_write(
@@ -166,10 +251,7 @@ impl Keys<'_> {
         identity: &str,
         kind: i64,
     ) -> Result<super::table::Entries, StorageError> {
-        let prefix = self
-            .origin_identity(generation, identity)?
-            .ordinal(kind.cast_unsigned());
-        self.entries_under(&prefix)
+        self.entries_under(&self.origin_kind(generation, identity, kind)?)
     }
 
     pub(crate) fn origin_clear(
@@ -178,9 +260,7 @@ impl Keys<'_> {
         identity: &str,
         kind: i64,
     ) -> Result<(), StorageError> {
-        let prefix = self
-            .origin_identity(generation, identity)?
-            .ordinal(kind.cast_unsigned());
+        let prefix = self.origin_kind(generation, identity, kind)?;
         let cleared = self.clear_held(&prefix);
         self.done(prefix.into());
         cleared
@@ -323,9 +403,12 @@ impl Keys<'_> {
         identity: &str,
         kind: i64,
     ) -> Result<Vec<OriginRecord>, StorageError> {
-        let prefix = self
-            .origin_identity(generation, identity)?
-            .ordinal(kind.cast_unsigned());
+        let pushed = OriginKind::pushes(kind);
+        let prefix = if pushed {
+            self.origin_pushed(generation, identity)?
+        } else {
+            self.origin_kind(generation, identity, kind)?
+        };
         let mut out = Vec::new();
         self.range(
             prefix,
@@ -333,12 +416,10 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut fields, value| {
-                out.push(record_decode(
-                    identity.to_owned(),
-                    kind,
-                    record_key(&mut fields)?,
-                    value,
-                )?);
+                let record_key = record_key(&mut fields)?;
+                if !pushed || fields.ordinal()?.cast_signed() == kind {
+                    out.push(record_decode(identity.to_owned(), kind, record_key, value)?);
+                }
                 Ok(true)
             },
         )?;
@@ -366,8 +447,7 @@ impl Keys<'_> {
             limit,
             &mut |mut fields, value| {
                 let identity = keys.identity_of(&mut fields)?;
-                let kind = fields.ordinal()?.cast_signed();
-                let record_key = record_key(&mut fields)?;
+                let (kind, record_key) = kind_and_key(&mut fields)?;
                 out.push(record_decode(identity, kind, record_key, value)?);
                 held = held.saturating_add(value.len());
                 Ok(held < bytes)
@@ -394,11 +474,9 @@ impl Keys<'_> {
                     lsm::Order::Asc,
                     usize::MAX,
                     &mut |mut fields, _| {
-                        let record = (
-                            keys.identity_of(&mut fields)?,
-                            fields.ordinal()?.cast_signed(),
-                            record_key(&mut fields)?,
-                        );
+                        let identity = keys.identity_of(&mut fields)?;
+                        let (kind, record_key) = kind_and_key(&mut fields)?;
+                        let record = (identity, kind, record_key);
                         held = held.saturating_add(record.0.len() + record.2.len() + 8);
                         doomed.push(record);
                         Ok(held < bytes)
@@ -407,9 +485,7 @@ impl Keys<'_> {
             }
             Some(kind) => {
                 for identity in self.origin_identities(generation)? {
-                    let prefix = self
-                        .origin_identity(generation, &identity)?
-                        .ordinal(kind.cast_unsigned());
+                    let prefix = self.origin_kind(generation, &identity, kind)?;
                     self.range(
                         prefix,
                         None,
@@ -445,9 +521,7 @@ impl Keys<'_> {
         kind: i64,
     ) -> Result<bool, StorageError> {
         for identity in self.origin_identities(generation)? {
-            let prefix = self
-                .origin_identity(generation, &identity)?
-                .ordinal(kind.cast_unsigned());
+            let prefix = self.origin_kind(generation, &identity, kind)?;
             if self.held(&prefix)? {
                 return Ok(true);
             }

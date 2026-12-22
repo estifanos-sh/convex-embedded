@@ -419,18 +419,8 @@ impl Txn<'_> {
             for table in [Table::RemoteEnvelopes, Table::FieldReplica] {
                 entries.extend(keys.entries_under(&keys.scoped(table, identity)?)?);
             }
-            for kind in [
-                OriginKind::PushEnvelope,
-                OriginKind::QueuedBase,
-                OriginKind::QueuedRuntimes,
-                OriginKind::PushAuthor,
-                OriginKind::PushReads,
-                OriginKind::PushFrames,
-                OriginKind::PushWritten,
-                OriginKind::PushSealed,
-                OriginKind::PushForwarded,
-                OriginKind::PushAllocated,
-            ] {
+            entries.extend(keys.origin_pushes(generation, identity)?);
+            for kind in [OriginKind::QueuedBase, OriginKind::QueuedRuntimes] {
                 entries.extend(keys.origin_entries(generation, identity, kind as i64)?);
             }
             for (table, row, field) in &places {

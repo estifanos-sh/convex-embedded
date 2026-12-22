@@ -45,6 +45,26 @@ impl OriginKind {
         Self::RemovedBase,
     ];
 
+    /// docs/spec/storage/layout.md, `OriginLog`
+    pub(crate) const fn pushed(self) -> bool {
+        matches!(
+            self,
+            Self::PushEnvelope
+                | Self::PushAuthor
+                | Self::PushReads
+                | Self::PushFrames
+                | Self::PushWritten
+                | Self::PushSealed
+                | Self::PushForwarded
+                | Self::PushAllocated
+        )
+    }
+
+    /// docs/spec/storage/layout.md, `OriginLog`
+    pub(crate) fn pushes(kind: i64) -> bool {
+        Self::decode(kind).is_ok_and(Self::pushed)
+    }
+
     pub(crate) fn decode(value: i64) -> Result<Self, StorageError> {
         match value {
             5 => Ok(Self::PushEnvelope),
@@ -242,7 +262,14 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
 fn origin_writer_manifest() -> Vec<String> {
     OriginKind::ALL
         .into_iter()
-        .map(|kind| format!("{}={}", kind as i64, origin_structural_encoding(kind)))
+        .map(|kind| {
+            format!(
+                "{}={}:{}",
+                kind as i64,
+                origin_structural_encoding(kind),
+                if kind.pushed() { "push" } else { "kind" }
+            )
+        })
         .collect()
 }
 
