@@ -7,8 +7,8 @@ import * as $app from "../../signin.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "signin").register(["enroll", "read", "require"]);
+const $transports = new Transports($app, "signin").register(["enroll"]);
 
-export const { enroll, read, require } = $transports;
+export const { enroll } = $transports;
 
 export const embeddedRun = new Transports($app, "signin").runs();

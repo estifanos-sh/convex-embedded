@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use lsm::counted::{Counted, SPANS};
+use lsm::counted::{Counted, SLOTS, SPANS, Slot, Slots, Spans, UNITS};
 use lsm::{Engine, Error, File, Io, MemoryIo};
 
 use super::{COUNTERS, Probe, SEGMENT, SPANNED, Sample, judge, overspent, reached};
@@ -24,6 +24,16 @@ pub(super) fn held() -> bool {
     if !distinct() {
         println!(
             "growth: RED control: a unit reached twice in one operation is not reached once, or once in each of two"
+        );
+        held = false;
+    }
+    let (unbegun, begun, between) = placed();
+    if unbegun != 0 || begun > 2 * UNITS || between != 0 || BEGUN.full() {
+        println!(
+            "growth: RED control: placing a reached unit probes {unbegun} slots over {} reaches before any operation, {begun} over {UNITS} reaches in one operation, and {between} over {} reaches after it ended, the table full: {}",
+            3 * UNITS,
+            3 * UNITS,
+            BEGUN.full()
         );
         held = false;
     }
@@ -83,7 +93,38 @@ fn distinct() -> bool {
     let once = SPANS.reached() - before;
     SPANS.begin();
     SPANS.reach(cache, 1, 7);
+    SPANS.end();
     once == 1 && SPANS.reached() - before == 2
+}
+
+/// Units reached where no bench operation measures, as the core's own runs reach them.
+static UNBEGUN: Spans = Spans::new(&UNBEGUN_SLOTS);
+static UNBEGUN_SLOTS: Slots = [const { Slot::vacant() }; SLOTS];
+/// Units one bench operation reaches, then more after it ends.
+static BEGUN: Spans = Spans::new(&BEGUN_SLOTS);
+static BEGUN_SLOTS: Slots = [const { Slot::vacant() }; SLOTS];
+
+/// The slots probed placing three tables' worth of units before any operation, a table's worth in
+/// one operation, and three tables' worth after it ended: none, about one a reach at any fill, and
+/// none (docs/spec/storage/lsm.yaml, Counted).
+fn placed() -> (u64, u64, u64) {
+    let (cache, before) = (UNBEGUN.cache(), UNBEGUN.probed());
+    for unit in 0..3 * UNITS {
+        UNBEGUN.reach(cache, 1, unit);
+    }
+    let unbegun = UNBEGUN.probed() - before;
+    let (cache, before) = (BEGUN.cache(), BEGUN.probed());
+    BEGUN.begin();
+    for unit in 0..UNITS {
+        BEGUN.reach(cache, 1, unit);
+    }
+    BEGUN.end();
+    let begun = BEGUN.probed() - before;
+    let before = BEGUN.probed();
+    for unit in UNITS..4 * UNITS {
+        BEGUN.reach(cache, 1, unit);
+    }
+    (unbegun, begun, BEGUN.probed() - before)
 }
 
 /// One key folded into a segment and read once over files that read every request twice: each
@@ -106,6 +147,7 @@ fn doubled() -> Result<bool, Error> {
     for (at, count) in probe.since(None) {
         counts[at] = count;
     }
+    SPANS.end();
     let read = Sample {
         counts,
         bytes: 1,

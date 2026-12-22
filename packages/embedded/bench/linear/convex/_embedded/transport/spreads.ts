@@ -7,8 +7,8 @@ import * as $app from "../../spreads.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "spreads").register(["place", "rows", "seed", "spread"]);
+const $transports = new Transports($app, "spreads").register(["place", "seed", "spread"]);
 
-export const { place, rows, seed, spread } = $transports;
+export const { place, seed, spread } = $transports;
 
 export const embeddedRun = new Transports($app, "spreads").runs();

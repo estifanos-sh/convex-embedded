@@ -14,27 +14,13 @@ const $transports = new Transports($app, "borns").register([
   "insertUnset",
   "pad",
   "put",
-  "row",
-  "rows",
   "spend",
   "unset",
   "unsetRequired",
   "write",
 ]);
 
-export const {
-  born,
-  clear,
-  insert,
-  insertUnset,
-  pad,
-  put,
-  row,
-  rows,
-  spend,
-  unset,
-  unsetRequired,
-  write,
-} = $transports;
+export const { born, clear, insert, insertUnset, pad, put, spend, unset, unsetRequired, write } =
+  $transports;
 
 export const embeddedRun = new Transports($app, "borns").runs();

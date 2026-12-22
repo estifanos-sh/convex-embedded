@@ -7,8 +7,8 @@ import * as $app from "../../people.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "people").register(["me", "name"]);
+const $transports = new Transports($app, "people").register(["name"]);
 
-export const { me, name } = $transports;
+export const { name } = $transports;
 
 export const embeddedRun = new Transports($app, "people").runs();

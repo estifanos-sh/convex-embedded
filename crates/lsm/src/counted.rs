@@ -413,10 +413,19 @@ pub static RESERVED: AtomicU64 = AtomicU64::new(0);
 pub static RETAINED: AtomicU64 = AtomicU64::new(0);
 
 /// docs/spec/storage/lsm.yaml, Counted
-pub static SPANS: Spans = Spans::new();
+pub static SPANS: Spans = Spans::new(&SLOTS_HELD);
 
 /// docs/spec/storage/lsm.yaml, Counted
-const SLOTS: usize = 1 << 16;
+static SLOTS_HELD: Slots = [const { Slot::vacant() }; SLOTS];
+
+/// docs/spec/storage/lsm.yaml, Counted
+pub const SLOTS: usize = 1 << 17;
+
+/// docs/spec/storage/lsm.yaml, Counted
+pub type Slots = [Slot; SLOTS];
+
+/// docs/spec/storage/lsm.yaml, Counted
+pub const UNITS: u64 = 1 << 16;
 
 /// docs/spec/storage/lsm.yaml, Counted
 pub(crate) const PARTITION: u64 = 1 << 32;
@@ -428,24 +437,30 @@ pub(crate) const TABLE: u64 = 3 << 32;
 const FETCH: u64 = 1 << 62;
 
 /// docs/spec/storage/lsm.yaml, Counted
-struct Slot {
+pub struct Slot {
     owner: AtomicU64,
     unit: AtomicU64,
     epoch: AtomicU64,
 }
 
-/// docs/spec/storage/lsm.yaml, Counted
-static SLOTS_HELD: [Slot; SLOTS] = [const {
-    Slot {
-        owner: AtomicU64::new(0),
-        unit: AtomicU64::new(0),
-        epoch: AtomicU64::new(0),
+impl Slot {
+    #[must_use]
+    pub const fn vacant() -> Self {
+        Self {
+            owner: AtomicU64::new(0),
+            unit: AtomicU64::new(0),
+            epoch: AtomicU64::new(0),
+        }
     }
-}; SLOTS];
+}
 
 /// docs/spec/storage/lsm.yaml, Counted
 pub struct Spans {
-    epoch: AtomicU64,
+    slots: &'static Slots,
+    probed: AtomicU64,
+    epochs: AtomicU64,
+    open: AtomicU64,
+    placed: AtomicU64,
     caches: AtomicU64,
     reached: AtomicU64,
     refetched: AtomicU64,
@@ -453,9 +468,14 @@ pub struct Spans {
 }
 
 impl Spans {
-    const fn new() -> Self {
+    #[must_use]
+    pub const fn new(slots: &'static Slots) -> Self {
         Self {
-            epoch: AtomicU64::new(1),
+            slots,
+            probed: AtomicU64::new(0),
+            epochs: AtomicU64::new(0),
+            open: AtomicU64::new(0),
+            placed: AtomicU64::new(0),
             caches: AtomicU64::new(0),
             reached: AtomicU64::new(0),
             refetched: AtomicU64::new(0),
@@ -465,13 +485,26 @@ impl Spans {
 
     /// docs/spec/storage/lsm.yaml, Counted
     pub fn begin(&self) {
-        self.epoch.fetch_add(1, Ordering::Relaxed);
+        self.placed.store(0, Ordering::Relaxed);
+        let epoch = self.epochs.fetch_add(1, Ordering::Relaxed) + 1;
+        self.open.store(epoch, Ordering::Relaxed);
+    }
+
+    /// docs/spec/storage/lsm.yaml, Counted
+    pub fn end(&self) {
+        self.open.store(0, Ordering::Relaxed);
     }
 
     /// docs/spec/storage/lsm.yaml, Counted
     #[must_use]
     pub fn reached(&self) -> u64 {
         self.reached.load(Ordering::Relaxed)
+    }
+
+    /// docs/spec/storage/lsm.yaml, Counted
+    #[must_use]
+    pub fn probed(&self) -> u64 {
+        self.probed.load(Ordering::Relaxed)
     }
 
     /// docs/spec/storage/lsm.yaml, Counted
@@ -507,16 +540,23 @@ impl Spans {
 
     /// docs/spec/storage/lsm.yaml, Counted
     fn place(&self, cache: u64, segment: u64, unit: u64) -> Option<bool> {
-        let slots = &SLOTS_HELD;
+        let slots = self.slots;
         let owner = cache << 40 | segment;
-        let epoch = self.epoch.load(Ordering::Relaxed);
+        let epoch = self.open.load(Ordering::Relaxed);
+        if epoch == 0 {
+            return None;
+        }
         let hash = (owner ^ unit.rotate_left(29)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        let mut at = usize::try_from(hash >> 48).unwrap_or(0);
+        let mut at = usize::try_from(hash >> (u64::BITS - SLOTS.trailing_zeros())).unwrap_or(0);
         for _ in 0..SLOTS {
             let Some(slot) = slots.get(at) else {
                 break;
             };
+            self.probed.fetch_add(1, Ordering::Relaxed);
             if slot.epoch.load(Ordering::Relaxed) != epoch {
+                if self.placed.fetch_add(1, Ordering::Relaxed) >= UNITS {
+                    break;
+                }
                 slot.owner.store(owner, Ordering::Relaxed);
                 slot.unit.store(unit, Ordering::Relaxed);
                 slot.epoch.store(epoch, Ordering::Relaxed);

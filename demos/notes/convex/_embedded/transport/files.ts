@@ -10,11 +10,9 @@ export const experimental_reuseContext = true;
 const $transports = new Transports($app, "files").register([
   "attach",
   "generateUploadUrl",
-  "list",
   "remove",
-  "resolve",
 ]);
 
-export const { attach, generateUploadUrl, list, remove, resolve } = $transports;
+export const { attach, generateUploadUrl, remove } = $transports;
 
 export const embeddedRun = new Transports($app, "files").runs();

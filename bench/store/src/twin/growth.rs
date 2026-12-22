@@ -306,6 +306,7 @@ impl Probe {
         for (at, count) in self.since(store) {
             spent[at] = count;
         }
+        lsm::counted::SPANS.end();
         if spent[2..7].iter().all(|count| *count == 0) && spent[9] == 0 && spent[14] == 0 {
             return;
         }
@@ -348,6 +349,7 @@ impl Meter {
     }
 
     pub(super) fn end(&mut self, step: usize, before: Spent, bytes: u64, records: u64) {
+        lsm::counted::SPANS.end();
         let closed = CLOSED.take();
         for (op, counts) in STEPPED.take() {
             self.samples.entry(op).or_default().push(Sample {

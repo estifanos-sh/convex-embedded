@@ -94,7 +94,7 @@ Counted:
   rule: >-
     What the engine counts for the bench (file operations by class of file, each write that grows
     a file and each size asked; cipher messages and the nonces drawn while recorded; blocks unpacked and their bytes; the segment units, blocks, partitions, filters and a table
-    at open, that its lookups and scans reach, cached or read, each once a bench operation and cache, an operation reaching more than its table holds
+    at open, that its lookups and scans reach, cached or read, each once a bench operation and cache and none outside one, an operation reaching more than its table holds
     failing the measure; the most bytes a
     maintenance step held; the keys a
     transaction touched; named phases; and the bytes, keys and versions memtables, runs and the

@@ -7,8 +7,8 @@ import * as $app from "../../shapes.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "shapes").register(["page", "seed", "set"]);
+const $transports = new Transports($app, "shapes").register(["seed", "set"]);
 
-export const { page, seed, set } = $transports;
+export const { seed, set } = $transports;
 
 export const embeddedRun = new Transports($app, "shapes").runs();

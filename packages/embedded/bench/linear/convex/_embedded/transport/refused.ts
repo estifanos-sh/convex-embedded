@@ -7,8 +7,8 @@ import * as $app from "../../refused.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "refused").register(["rows", "seed", "set"]);
+const $transports = new Transports($app, "refused").register(["seed", "set"]);
 
-export const { rows, seed, set } = $transports;
+export const { seed, set } = $transports;
 
 export const embeddedRun = new Transports($app, "refused").runs();
