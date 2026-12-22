@@ -636,39 +636,33 @@ export class Keyrings {
     count: number,
     member: string | undefined,
   ): Promise<Value> {
-    const roots = await this.find(principal, name, undefined);
-    const [root] = roots;
-    if (root === undefined) return { roots };
-    const refusal = (error: unknown) => {
-      if (!(error instanceof ConvexError)) throw error;
-      return { message: error.message, data: error.data };
+    const head = await this.#found(principal, name);
+    if (head === undefined) return { roots: [] };
+    const roots = [head.root];
+    const key = Keyrings.key(head);
+    const ring: Record<string, Value> = {
+      roots,
+      from,
+      entries: await this.#log(head, from, count),
     };
-    let entries: Value;
-    try {
-      entries = await this.entries(principal, root, from, count, undefined);
-    } catch (error) {
-      return { roots, from, refused: refusal(error) };
-    }
-    const head = await this.#head(root);
-    const key = head === null ? undefined : Keyrings.key(head);
-    const ring: Record<string, Value> = { roots, from, entries };
     const refusals: Record<string, Value> = {};
     const part = async (name: string, read: () => Promise<Value>): Promise<void> => {
       try {
         ring[name] = await read();
       } catch (error) {
-        refusals[name] = refusal(error);
+        if (!(error instanceof ConvexError)) throw error;
+        refusals[name] = { message: error.message, data: error.data };
       }
     };
-    if (member !== undefined) await part("wrap", () => this.wrap(principal, root, member));
+    if (member !== undefined) await part("wrap", () => this.#wrapTo(principal, head, member));
     if (key !== undefined) {
       await part("recipients", async () => ({
         key,
-        ...(await this.recipients(principal, root, key, "", count)),
+        ...(await this.#recipientsOf(head, key, "", count)),
       }));
       await part("senders", async () => ({
         key,
-        records: await this.senders(principal, root, key, "", count),
+        records: await this.#sendersOf(head, key, "", count),
       }));
       if (refusals["recipients"] !== undefined) refusals["key"] = key;
     }
@@ -1006,12 +1000,28 @@ export class Keyrings {
     via: string | undefined,
     token?: string,
   ): Promise<Infer<ReturnType<typeof entriesValidator>>> {
-    const head = await this.#reader(principal, root, via, token, { from, count });
-    const named = new Named(this.ctx, head._id, false);
+    return await this.#log(
+      await this.#reader(principal, root, via, token, { from, count }),
+      from,
+      count,
+    );
+  }
+
+  /** {@link Appended} */
+  async #log(
+    head: Head,
+    from: number,
+    count: number,
+  ): Promise<Infer<ReturnType<typeof entriesValidator>>> {
     return {
       length: head.length,
       ...(head.status.kind === "succeeded" ? { successor: head.status.successor } : {}),
-      entries: await this.#page(head, named, { from, count }, head.length),
+      entries: await this.#page(
+        head,
+        new Named(this.ctx, head._id, false),
+        { from, count },
+        head.length,
+      ),
     };
   }
 
@@ -1024,12 +1034,26 @@ export class Keyrings {
     count: number,
     token?: string,
   ): Promise<Infer<ReturnType<typeof recipientsValidator>>> {
-    const head = await this.#readable(principal, root, token);
+    return await this.#recipientsOf(
+      await this.#readable(principal, root, token),
+      key,
+      after,
+      count,
+    );
+  }
+
+  /** {@link Retained} */
+  async #recipientsOf(
+    head: Head,
+    key: string,
+    after: string,
+    count: number,
+  ): Promise<Infer<ReturnType<typeof recipientsValidator>>> {
     const logged = await this.ctx.db
       .query("entries")
       .withIndex("by_keyring_and_key", (q) => q.eq("keyring", head._id).eq("key", key))
       .first();
-    if (logged === null) throw refused(`no generation ${key} in keyring ${root}`);
+    if (logged === null) throw refused(`no generation ${key} in keyring ${head.root}`);
     const rows = await this.ctx.db
       .query("wraps")
       .withIndex("by_keyring_and_key_and_filed_and_member", (q) =>
@@ -1050,9 +1074,17 @@ export class Keyrings {
     root: string,
     member: string,
   ): Promise<{ key: string; recipient: ArrayBuffer; bytes: ArrayBuffer } | null> {
-    const head = await this.#member(principal, root);
+    return await this.#wrapTo(principal, await this.#member(principal, root), member);
+  }
+
+  /** {@link Retained} */
+  async #wrapTo(
+    principal: string,
+    head: Head,
+    member: string,
+  ): Promise<{ key: string; recipient: ArrayBuffer; bytes: ArrayBuffer } | null> {
     if (head.user === undefined && !(await this.#owns(principal, member)))
-      throw refused(`a wrap of keyring ${root} to a member not the caller's`);
+      throw refused(`a wrap of keyring ${head.root} to a member not the caller's`);
     const key = Keyrings.key(head);
     if (key === undefined) return null;
     const wrap = await this.ctx.db
@@ -1072,7 +1104,16 @@ export class Keyrings {
     after: string,
     count: number,
   ): Promise<Array<{ sender: string; bytes: ArrayBuffer }>> {
-    const head = await this.#member(principal, root);
+    return await this.#sendersOf(await this.#member(principal, root), key, after, count);
+  }
+
+  /** {@link Sender} */
+  async #sendersOf(
+    head: Head,
+    key: string,
+    after: string,
+    count: number,
+  ): Promise<Array<{ sender: string; bytes: ArrayBuffer }>> {
     const handle = after.slice(0, HANDLE_DIGITS);
     const rows = await this.ctx.db
       .query("senders")
@@ -1123,8 +1164,14 @@ export class Keyrings {
       for await (const account of this.#accounts(user ?? principal)) roots.push(account.root);
       return roots;
     }
+    const head = await this.#found(principal, name);
+    return head === undefined ? [] : [head.root];
+  }
+
+  /** {@link Succeeded} */
+  async #found(principal: string, name: { table: string; row: string }): Promise<Head | undefined> {
     const head = await this.#newest(name.table, name.row);
-    return head !== null && (await this.#seat(principal, head)) !== undefined ? [head.root] : [];
+    return head !== null && (await this.#seat(principal, head)) !== undefined ? head : undefined;
   }
 
   /** {@link Rooted} */

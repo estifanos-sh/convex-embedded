@@ -484,10 +484,6 @@ impl Keys {
             else {
                 continue;
             };
-            if let Some(refusal) = ring.get("refused").and_then(remote::KeyringRefusal::decode) {
-                taken.push(part(&format!("entries:{hex}"), Err(refusal)));
-                continue;
-            }
             if let Some(entries) = ring.get("entries") {
                 let short = entries
                     .get("entries")

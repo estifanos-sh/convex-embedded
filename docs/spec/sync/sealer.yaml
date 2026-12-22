@@ -207,7 +207,8 @@ Asked:
     building them failed; a turn that changed none hands nothing, so a keystroke costs no read set
     whatever the number of audiences held. A needed audience whose log is not held, which this
     device neither signs nor joins by a token, is one read, its ring, named by its row: the
-    deployment finds its root and answers in the same run its entries from where the ring was
+    deployment finds its root, reads the caller's seat in it once, and answers in the same run,
+    under that seat, its entries from where the ring was
     asked, this account's wrap of its newest `Key`, that `Key`'s first page of recipients and of
     sender records, each part the deployment refuses refused as its own read would be, so a cold
     audience costs one run whatever it waits on, and taking that answer asks nothing again; once its log is held, its entries are read from the tip. The reads a turn hands are
