@@ -706,6 +706,8 @@ pub struct RemotePageWriteResult {
     pub filed: Vec<String>,
     /// docs/spec/runtime/dispatch.yaml, Localized
     pub paired: Vec<String>,
+    /// docs/spec/fields/feeds.yaml, Renewed
+    pub unlisted: Vec<String>,
 }
 
 /// docs/spec/storage/ids.md, Unnamed; docs/spec/runtime/dispatch.yaml, Localized

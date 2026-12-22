@@ -2798,6 +2798,11 @@ impl RemoteDriver {
         self.rows.unprint(&written.projection.unprinted);
         let downloads = written.downloads;
         let fed = std::mem::take(&mut written.fed);
+        // docs/spec/fields/feeds.yaml, Renewed
+        self.pulls
+            .paged
+            .moved
+            .extend(std::mem::take(&mut written.unlisted));
         let mut tick = PullLane::written(written, pull_changes, emit_result);
         let mut landed = false;
         for (at, fed) in fed {

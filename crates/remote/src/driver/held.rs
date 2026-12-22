@@ -517,6 +517,7 @@ impl Watch {
             if matches!(response, Response::Renewed) {
                 let names: Vec<Name> = self.names(&row).collect();
                 self.deferred.extend(names);
+                self.reasked.insert(std::sync::Arc::clone(&row));
             }
             self.stirred.insert(row);
         }
@@ -1159,7 +1160,14 @@ impl Watch {
             }
         }
         for name in &paged.moved {
-            names.insert(Name::decode(name)?);
+            let name = Name::decode(name)?;
+            // docs/spec/fields/feeds.yaml, Renewed
+            if let Some(row) = self.rows.get(&name)
+                && self.renewed(row)
+            {
+                self.reasked.insert(std::sync::Arc::clone(row));
+            }
+            names.insert(name);
         }
         // docs/spec/fields/feeds.yaml, Reasked
         let (stored, plain): (Vec<Name>, Vec<Name>) = names.into_iter().partition(|name| {
@@ -1581,10 +1589,12 @@ impl Watch {
                 )
             })
             .collect();
-        let renewed = matches!(
-            self.follows.get(&row).map(|followed| &followed.follow),
-            Some(Follow::Renewed { .. })
-        );
+        // docs/spec/fields/feeds.yaml, Renewed
+        if self.renewed(&row) && self.undisclosed(session, &row)? {
+            self.unread(session, &row);
+            self.unfollow(paged, &row);
+            return Ok(None);
+        }
         let asked = match self.follows.get(&row).map(|followed| &followed.follow) {
             Some(
                 Follow::Asked { versions: held, .. }
@@ -1599,14 +1609,7 @@ impl Watch {
         if asked && wants.iter().all(|want| self.open.contains_key(want)) {
             return Ok(None);
         }
-        let stale: Vec<Want> = self
-            .names(&row)
-            .flat_map(|name| self.chunks_of(name).map(|(want, _)| *want))
-            .collect();
-        for want in &stale {
-            self.close(session, want);
-        }
-        self.stirred.insert(std::sync::Arc::clone(&row));
+        self.unread(session, &row);
         if versions.is_empty() {
             self.unfollow(paged, &row);
             return Ok(None);
@@ -1626,11 +1629,6 @@ impl Watch {
             };
             Ok((placements, page))
         })?;
-        // docs/spec/fields/feeds.yaml, Renewed
-        if renewed && page.is_none() && matches!(placements.first(), Some(Some(_))) {
-            self.unfollow(paged, &row);
-            return Ok(None);
-        }
         let mut fields = Vec::with_capacity(versions.len());
         let mut grants = Vec::with_capacity(versions.len());
         for ((name, asking), placement) in versions.iter().zip(placements) {
@@ -1692,6 +1690,42 @@ impl Watch {
             versions,
             wants: wants.into_iter().zip(grants).collect(),
         }))
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    fn unread(&mut self, session: &mut Session, row: &Row) {
+        let stale: Vec<Want> = self
+            .names(row)
+            .flat_map(|name| self.chunks_of(name).map(|(want, _)| *want))
+            .collect();
+        for want in &stale {
+            self.close(session, want);
+        }
+        self.stirred.insert(std::sync::Arc::clone(row));
+    }
+
+    /// docs/spec/fields/feeds.yaml, Renewed
+    fn renewed(&self, row: &Row) -> bool {
+        matches!(
+            self.follows.get(row).map(|followed| &followed.follow),
+            Some(Follow::Renewed { .. })
+        )
+    }
+
+    /// docs/spec/fields/feeds.yaml, Renewed
+    fn undisclosed(&self, session: &Session, row: &Row) -> RemoteResult<bool> {
+        let names: Vec<Name> = self.names(row).collect();
+        session.store.step(Partition, |store| {
+            for name in names {
+                if let Some((place, ..)) = Self::placed(store, name)? {
+                    return Ok(store
+                        .fields()
+                        .disclosers(&place.table, &place.row)?
+                        .is_empty());
+                }
+            }
+            Ok(false)
+        })
     }
 
     /// docs/spec/sync/driver.yaml, Follow; docs/spec/fields/feeds.yaml, Renewed

@@ -75,6 +75,7 @@ impl Txn<'_> {
                 deleted: 0,
                 entered,
                 exited,
+                unlisted: Vec::new(),
             });
         }
 
@@ -94,6 +95,7 @@ impl Txn<'_> {
         }
 
         let mut projection_deleted = 0;
+        let mut unlisted = Vec::new();
         let mut leaving = exited.iter().cloned().collect::<FxHashSet<_>>();
         leaving.extend(released.iter().cloned());
         for exited in &leaving {
@@ -104,6 +106,7 @@ impl Txn<'_> {
                 continue;
             }
             self.fields_unlisting(exited.clone(), read_at)?;
+            unlisted.extend(self.fields_named(std::slice::from_ref(exited))?);
             if self.membership_projection_delete(exited, projection)? {
                 projection_deleted += 1;
             }
@@ -112,6 +115,7 @@ impl Txn<'_> {
             deleted: projection_deleted,
             entered,
             exited,
+            unlisted,
         })
     }
 

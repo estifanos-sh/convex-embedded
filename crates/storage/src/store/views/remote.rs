@@ -27,6 +27,7 @@ fn unwritten() -> RemotePageWriteResult {
         flipped: Vec::new(),
         filed: Vec::new(),
         paired: Vec::new(),
+        unlisted: Vec::new(),
     }
 }
 
@@ -99,15 +100,9 @@ impl Subscription<'_> {
                 Ok(RemotePageWriteResult {
                     projection,
                     projection_deleted: membered.deleted,
-                    result_changed: None,
-                    stale: false,
                     files,
-                    downloads: false,
-                    fed: Vec::new(),
-                    tailed: Vec::new(),
-                    flipped: Vec::new(),
-                    filed: Vec::new(),
-                    paired: Vec::new(),
+                    unlisted: membered.unlisted,
+                    ..unwritten()
                 })
             })?;
             txn.store()

@@ -176,6 +176,7 @@ impl Txn<'_> {
             deleted: projection_deleted,
             entered,
             exited,
+            unlisted,
         } = self.membership_snapshot_write(
             &pull.subscription,
             (!pull.kept).then_some((
@@ -216,6 +217,7 @@ impl Txn<'_> {
             flipped: Vec::new(),
             filed: Vec::new(),
             paired,
+            unlisted,
         };
         self.fields_page_tails(&pull.tails, &mut written)?;
         Ok(written)

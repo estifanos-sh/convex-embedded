@@ -230,6 +230,7 @@ pub(super) struct Membered {
     pub(super) deleted: usize,
     pub(super) entered: Vec<RemoteMember>,
     pub(super) exited: Vec<RemoteMember>,
+    pub(super) unlisted: Vec<String>,
 }
 
 impl Txn<'_> {}
