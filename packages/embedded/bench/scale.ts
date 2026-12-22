@@ -1159,7 +1159,7 @@ const grownRows = (events: readonly Record<string, unknown>[]): void => {
             (window) =>
               typeof event.timestamp === "number" &&
               window.first <= event.timestamp &&
-              event.timestamp <= window.last,
+              event.timestamp < window.last,
           ),
       )
       .map((event) => Number(event.timestamp))
@@ -1295,7 +1295,7 @@ const stampedRows = (events: readonly Record<string, unknown>[]): void => {
       (event) =>
         typeof event.timestamp === "number" &&
         window.first <= event.timestamp &&
-        event.timestamp <= window.last,
+        event.timestamp < window.last,
     );
     const named = new Map<string, Record<string, unknown>[]>();
     for (const event of inside) {
@@ -2586,6 +2586,16 @@ const devicesAxis = async (size: number): Promise<void> => {
       SAMPLES * size,
     );
   };
+  // The writer holds the list it writes to, as `owner` does through the device's create and edit,
+  // so each side reruns `size` lists and one more a change.
+  await new Promise<void>((listed, failed) => {
+    writer.onUpdate(
+      makeFunctionReference<"query">("pages:list"),
+      list(control),
+      () => listed(),
+      failed,
+    );
+  });
   for (const [named, name, args] of [
     ["create", "pages:create", create(control)],
     ["edit", "pages:editTitle", edit(control, controlSeeded.ids)],
@@ -3139,7 +3149,7 @@ const openedRows = (events: readonly Record<string, unknown>[]): void => {
         text(each.identifier) === "_embedded/read/pages:list" &&
         typeof each.timestamp === "number" &&
         found.first <= each.timestamp &&
-        each.timestamp <= found.last,
+        each.timestamp < found.last,
     ).length;
     const perDevice = Math.round((reads / size) * 100) / 100;
     report({

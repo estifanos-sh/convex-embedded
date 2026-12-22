@@ -5,7 +5,7 @@ import { Table } from "./table.ts";
 import type { Started } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 
-/** A workload's timed part, in epoch seconds. */
+/** A workload's timed part, in epoch seconds: from `first`, up to but not including `last`. */
 export interface Window {
   name: string;
   first: number;
@@ -167,7 +167,7 @@ export class Functions {
       (event) =>
         typeof event.timestamp === "number" &&
         window.first <= event.timestamp &&
-        event.timestamp <= window.last,
+        event.timestamp < window.last,
     );
   }
 
