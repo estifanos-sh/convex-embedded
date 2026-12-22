@@ -13,6 +13,15 @@
 //! (docs/spec/storage/outbox.md, Damaged), and the call answers the same, never sent;
 //! she signs in before she is online, and the call answers `left` and is never run in her account
 //! (docs/spec/sync/auth/switch.yaml, `PartitionedLane`).
+//!
+//! The rewatched rows end a store corrupt under four subscribers of three watches: two of one
+//! hosted list, one of a list no subscriber asks the deployment for, and one hosted list opened
+//! last. The reopened core holds each under the watch it had, runs them in the order they were
+//! opened, hands both subscribers of the shared one a single publication, asks the deployment for
+//! the hosted ones alone, and answers each its own arguments
+//! (docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/storage/end.md, Watches). A query call
+//! waiting for its first answer as the store ends, whose watch no subscriber shares, is asked again
+//! and answers (docs/spec/runtime/kernel.yaml, Found).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -188,6 +197,210 @@ fn measured(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Reopene
     })
 }
 
+/// The subscriber of the rewatched rows closed before the others open.
+const CLOSED: u32 = 70;
+/// The subscribers of the rewatched rows, in the order they open: the last is of the first's list.
+const WATCHED: [(u32, &str, bool); 4] = [
+    (71, "shared", true),
+    (72, "apart", false),
+    (73, "last", true),
+    (74, "shared", true),
+];
+
+/// What the core held and showed of the rewatched rows' subscribers.
+struct Rewatched {
+    /// The core's watch of each subscriber as the store ended, and once it reopened.
+    held: [Vec<Option<u32>>; 2],
+    /// The watches the reopened core opened, in the order it ran them.
+    opened: Vec<u32>,
+    /// Each subscriber's last answer once the reopened core is quiet.
+    listed: Vec<Vec<String>>,
+    /// The publications naming one subscriber of the shared list and not the other.
+    parted: u64,
+    /// What the waiting query call answered.
+    called: Vec<String>,
+}
+
+fn all(run: &str) -> Value {
+    object(&[("run", Value::String(run.to_owned()))])
+}
+
+fn bodies(answer: &CoreAnswer) -> Vec<String> {
+    let CoreAnswer::Returned { value } = answer else {
+        return vec![kind(answer)];
+    };
+    Value::decode(value)
+        .ok()
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| Some(row.get("body")?.as_str()?.to_owned()))
+        .collect()
+}
+
+fn rewatched(pack: &str, program: &str, dir: &Path) -> Result<Rewatched, String> {
+    let mut world = World::open(program)?;
+    let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
+    alice.boot()?;
+    world.peers.push(alice);
+    world.settle()?;
+    for run in ["shared", "apart", "last", "called"] {
+        world.socket.write(
+            "reads:insert",
+            &serde_json::json!({ "run": run, "n": 1, "body": run }),
+        )?;
+    }
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let provider = peer.provider;
+    let watch = |watch: u32, run: &str, hosted: bool| CoreInput::Watch {
+        watch,
+        provider,
+        request: request(CallKind::Query, "reads:all", &all(run)),
+        hosted,
+    };
+    // A watch closed before the others open, so no watch's id is its place among them.
+    peer.driven.drive(vec![
+        watch(CLOSED, "closed", true),
+        CoreInput::Unwatch { watch: CLOSED },
+    ])?;
+    for (subscriber, run, hosted) in WATCHED {
+        peer.driven.drive(vec![watch(subscriber, run, hosted)])?;
+    }
+    world.settle()?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let held = |driven: &Driven| WATCHED.map(|(at, _, _)| driven.core.watch_of(at)).to_vec();
+    let before = held(&peer.driven);
+    let call = peer.driven.next_call();
+    peer.driven.drive(vec![CoreInput::Call {
+        call,
+        request: CallRequest {
+            stand: Stand::Provider { provider },
+            ..request(CallKind::Query, "reads:all", &all("called"))
+        },
+    }])?;
+    if peer.driven.settled(call).is_some() {
+        return Err("the query answered before the store ended".to_owned());
+    }
+    peer.driven.published = Some(Vec::new());
+    peer.driven.corrupted();
+    peer.driven.drive(Vec::new())?;
+    world.settle()?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let mut opened = Vec::new();
+    for (watch, _) in peer.driven.core.watch_causes() {
+        if before.contains(&Some(*watch)) && !opened.contains(watch) {
+            opened.push(*watch);
+        }
+    }
+    let published = peer.driven.published.take().unwrap_or_default();
+    let names = |at: usize, subscribers: &[u32]| subscribers.contains(&WATCHED[at].0);
+    let shown = Rewatched {
+        held: [before, held(&peer.driven)],
+        opened,
+        listed: WATCHED
+            .iter()
+            .map(|(at, _, _)| {
+                published
+                    .iter()
+                    .rev()
+                    .filter(|publication| publication.subscribers.contains(at))
+                    .find_map(|publication| publication.answer.as_ref())
+                    .map_or_default(bodies)
+            })
+            .collect(),
+        parted: published
+            .iter()
+            .filter(|publication| {
+                names(0, &publication.subscribers) != names(3, &publication.subscribers)
+            })
+            .count() as u64,
+        called: peer.driven.settled(call).as_ref().map_or_default(bodies),
+    };
+    world.socket.close();
+    Ok(shown)
+}
+
+/// The rewatched rows, each a count of the subscribers, watches or calls that stand as they did.
+fn rewatching(shown: &Rewatched) -> bool {
+    let [before, after] = &shown.held;
+    let mut distinct: Vec<u32> = before.iter().flatten().copied().collect();
+    distinct.sort_unstable();
+    distinct.dedup();
+    let hosted = |hosted: bool| {
+        WATCHED
+            .iter()
+            .zip(&shown.listed)
+            .filter(|((_, run, asks), listed)| {
+                *asks == hosted
+                    && if hosted {
+                        listed.as_slice() == [(*run).to_owned()]
+                    } else {
+                        listed.is_empty()
+                    }
+            })
+            .count() as u64
+    };
+    let rows = [
+        (
+            "subscribers the reopened core holds under the watch they had",
+            before
+                .iter()
+                .zip(after)
+                .filter(|(before, after)| before.is_some() && before == after)
+                .count() as u64,
+            4,
+        ),
+        (
+            "watches the reopened core runs in the order they were opened",
+            if shown.opened == distinct {
+                distinct.len() as u64
+            } else {
+                0
+            },
+            3,
+        ),
+        (
+            "hosted subscribers the reopened core answers their own list from the deployment",
+            hosted(true),
+            3,
+        ),
+        (
+            "subscribers not hosted the reopened core answers from the emptied store",
+            hosted(false),
+            1,
+        ),
+        (
+            "publications of the reopened core naming one subscriber of a shared watch alone",
+            shown.parted,
+            0,
+        ),
+        (
+            "query calls waiting for a first answer as the store ends that answer their own list",
+            u64::from(shown.called == ["called"]),
+            1,
+        ),
+    ];
+    let mut pass = true;
+    for (name, count, bound) in rows {
+        let stands = count == bound;
+        pass &= stands;
+        println!(
+            "{}",
+            gate(
+                "core reopen watched",
+                name,
+                "count",
+                (1, 1),
+                (count, count),
+                &format!("= {bound}"),
+                stands
+            )
+        );
+    }
+    pass
+}
+
 fn kind(answer: &CoreAnswer) -> String {
     match answer {
         CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => format!(
@@ -236,6 +449,14 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let again = match rewatched(pack, program, &dir.join("rewatched")) {
+        Ok(shown) => rewatching(&shown),
+        Err(error) => {
+            eprintln!("reopened rewatched: {error}");
+            false
+        }
+    };
+    std::fs::remove_dir_all(&dir).ok();
     let [carried, twice, failed, signed, rotted] = shown.as_slice() else {
         return ExitCode::FAILURE;
     };
@@ -307,7 +528,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         );
         pass
     });
-    if passes.into_iter().all(|pass| pass) {
+    if again && passes.into_iter().all(|pass| pass) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

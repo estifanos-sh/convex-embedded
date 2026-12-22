@@ -23,6 +23,11 @@
 //! disclosed fields of it, refiles them as as many others, hears a change to all of them and
 //! closes, and as as many watches each disclose and show one field of it and close: at most twice
 //! as many a field at `10n`.
+//!
+//! The asked row holds, beside a first, `ASKED` watches of `pages:search`, none hosted, each with a query of its own
+//! of `n` and of `10n` bytes: the live bytes the longer arguments add, less the harness's copy of
+//! them, are at most one a byte, for the core holds a watch's request once
+//! (docs/spec/runtime/kernel.yaml, Subscribed; Principle 7).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -43,6 +48,13 @@ const WATCHES: u32 = 1000;
 const PLAIN: u64 = 2;
 const SCANS: u32 = 1_000;
 const FIELDS: u32 = 100;
+/// The watches of the asked row, and the first of them.
+const ASKED: u32 = 8;
+const ASKING: u32 = 100;
+/// The watches whose fixed cost is reported, opened after as many.
+const HOLDING: u32 = 64;
+/// The bytes of each asked watch's query.
+const QUERIES: [usize; 2] = [10_000, 100_000];
 
 /// One size's scroll: the device's live bytes it added, the answer bytes plain's client keeps,
 /// and the rows the lists hold.
@@ -218,6 +230,140 @@ fn scrolled(pack: &str, program: &str, dir: &Path, n: usize) -> Result<Held, Str
     })
 }
 
+/// The live bytes the core holds for `ASKED` watches opened after a first, their queries `size`
+/// bytes each, less the harness's own copy of their arguments, and those arguments' bytes.
+fn asked(pack: &str, program: &str, dir: &Path, size: usize) -> Result<(i64, i64), String> {
+    let mut world = alone(pack, program, "notes", &dir.join(format!("asked-{size}")))?;
+    let space = seeded(&mut world, 1)?.0;
+    warm(&mut world, &space)?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let provider = peer.provider;
+    peer.driven.published = Some(Vec::new());
+    let mut before = HEAP.process().live;
+    let mut bytes = 0;
+    for at in 0..=ASKED {
+        let opts = object(&[("numItems", Value::Float64(PAGE)), ("cursor", Value::Null)]);
+        let query = char::from_digit(at + 10, 36).unwrap_or('a').to_string();
+        let mut asked = request(
+            CallKind::Query,
+            "pages:search",
+            &object(&[
+                ("space", space.clone()),
+                ("query", Value::String(query.repeat(size))),
+                ("paginationOpts", opts),
+            ]),
+        );
+        // As a decoded input holds them, with no room left over.
+        asked.args.shrink_to_fit();
+        bytes += i64::try_from(asked.args.len()).unwrap_or(i64::MAX);
+        peer.driven.drive(vec![CoreInput::Watch {
+            watch: ASKING + at,
+            provider,
+            request: asked,
+            hosted: false,
+        }])?;
+        // The first leaves what one run's script holds, whatever watches follow it.
+        if at == 0 {
+            (before, bytes) = (HEAP.process().live, 0);
+        }
+    }
+    let answered = peer
+        .driven
+        .published
+        .take()
+        .unwrap_or_default()
+        .iter()
+        .filter(|publication| matches!(publication.answer, Some(CoreAnswer::Returned { .. })))
+        .count();
+    if answered != 1 + ASKED as usize {
+        return Err(format!("{answered} of 1 + {ASKED} asked watches answered"));
+    }
+    let live = HEAP.process().live - before - bytes;
+    world.socket.close();
+    Ok((live, bytes))
+}
+
+/// The live bytes the device keeps for each of `HOLDING` watches of `pages:list` that hold the same
+/// one row, each asking a page of its own length, less the harness's copies of their arguments and
+/// answers: what a watch costs whatever it holds. Reported, not gated.
+fn holding(pack: &str, program: &str, dir: &Path) -> Result<u64, String> {
+    let mut world = alone(pack, program, "notes", &dir.join("holding"))?;
+    let space = seeded(&mut world, 1)?.0;
+    warm(&mut world, &space)?;
+    let mut held = 0;
+    let mut watching = |world: &mut World, from: u32, to: u32| -> Result<(), String> {
+        let peer = world.peers.first_mut().ok_or("no device")?;
+        let provider = peer.provider;
+        peer.driven.published = Some(Vec::new());
+        let mut watches = Vec::new();
+        for at in from..to {
+            let items = Value::Float64(f64::from(at + 1));
+            let opts = object(&[("numItems", items), ("cursor", Value::Null)]);
+            let mut asked = request(
+                CallKind::Query,
+                "pages:list",
+                &object(&[("space", space.clone()), ("paginationOpts", opts)]),
+            );
+            asked.args.shrink_to_fit();
+            held += asked.args.len() as u64;
+            watches.push(CoreInput::Watch {
+                watch: ASKING + at,
+                provider,
+                request: asked,
+                hosted: true,
+            });
+        }
+        peer.driven.drive(watches)?;
+        world.settle()?;
+        let peer = world.peers.first_mut().ok_or("no device")?;
+        let published = peer.driven.published.take().unwrap_or_default();
+        for watch in from..to {
+            held += published
+                .iter()
+                .rev()
+                .find(|publication| publication.subscribers.contains(&(ASKING + watch)))
+                .and_then(|publication| match &publication.answer {
+                    Some(CoreAnswer::Returned { value }) => Some(value.len() as u64),
+                    _ => None,
+                })
+                .ok_or("a holding watch answered nothing")?;
+        }
+        Ok(())
+    };
+    watching(&mut world, 0, HOLDING)?;
+    let before = HEAP.process().live;
+    let cache = cached(&world);
+    watching(&mut world, HOLDING, 2 * HOLDING)?;
+    let cached = cached(&world).saturating_sub(cache);
+    let live = u64::try_from(HEAP.process().live - before)
+        .unwrap_or_default()
+        .saturating_sub(held / 2)
+        .saturating_sub(cached);
+    world.socket.close();
+    Ok(live / u64::from(HOLDING))
+}
+
+/// The asked row: the bytes the core holds for each 100 the arguments grew by.
+fn once(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let small = asked(pack, program, dir, QUERIES[0])?;
+    let large = asked(pack, program, dir, QUERIES[1])?;
+    let grown = 100 * (large.0 - small.0) / (large.1 - small.1);
+    let pass = (90..=110).contains(&grown);
+    println!(
+        "{}",
+        gate(
+            "resident",
+            "bytes the core holds for each 100 of a watch's arguments",
+            "bytes",
+            (QUERIES[0] as u64, QUERIES[1] as u64),
+            (grown, grown),
+            "one copy, 90 to 110",
+            pass,
+        )
+    );
+    Ok(pass)
+}
+
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale resident <notes pack> <socket.mjs> [dir]");
@@ -231,7 +377,19 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         .iter()
         .map(|n| scrolled(pack, program, &dir, *n))
         .collect::<Result<Vec<_>, String>>();
+    let once = once(pack, program, &dir);
+    match holding(pack, program, &dir) {
+        Ok(bytes) => println!("resident {}", serde_json::json!({ "bytes a watch": bytes })),
+        Err(error) => eprintln!("resident holding: {error}"),
+    }
     std::fs::remove_dir_all(&dir).ok();
+    let once = match once {
+        Ok(once) => once,
+        Err(error) => {
+            eprintln!("RED resident asked: {error}");
+            false
+        }
+    };
     let [small, large] = match outcome.as_deref() {
         Ok([small, large]) => [small, large],
         Ok(_) => return ExitCode::FAILURE,
@@ -292,7 +450,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             near,
         )
     );
-    if shaped() && grown && near {
+    if shaped() & once && grown && near {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
