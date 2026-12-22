@@ -35,7 +35,7 @@ impl Txn<'_> {
             && !envelope.fields.is_empty()
             && let Some(push) = settling.push(self)?
         {
-            settling.left = self.fields_images(push)?;
+            settling.left = super::super::revision::Left::new(self.fields_images(push)?);
         }
         #[cfg(feature = "counters")]
         drop(read);
@@ -620,6 +620,15 @@ impl Txn<'_> {
         op_id: &str,
         commit_seq: i64,
     ) -> Result<(), StorageError> {
+        if let Some(record) = self.queued_record(op_id)? {
+            let envelope = super::super::codec::push_view(&record)?;
+            self.origin_removed_release(
+                envelope
+                    .after_images
+                    .iter()
+                    .map(crate::push::ImageView::row),
+            )?;
+        }
         self.driver
             .outbox_stage(crate::outbox::Frame::Settled(op_id.to_owned()))?;
         self.header_delete(commit_seq)?;
@@ -740,10 +749,7 @@ impl Txn<'_> {
         mutation_id: &str,
         (table, local_id): (&str, &str),
         accepted: Option<&value::Value>,
-        (own, left): (
-            Option<&Image>,
-            &[(crate::keyspace::fields::FieldPlace, value::Value)],
-        ),
+        (own, left): (Option<&Image>, &super::super::revision::Left),
     ) -> Result<Image, StorageError> {
         let written = self.queued_written(mutation_id)?.unwrap_or_default();
         let rows = written.rows();
@@ -798,11 +804,7 @@ impl Txn<'_> {
             }) => Some(own),
             _ => None,
         };
-        let left: Vec<(&str, &value::Value)> = left
-            .iter()
-            .filter(|((at, row_id, _), _)| at == table && row_id == local_id)
-            .map(|((_, _, field), image)| (field.as_str(), image))
-            .collect();
+        let left = left.of(table, local_id);
         let collaborative = super::super::revision::archive_collaborative(
             &mut row,
             &merge,

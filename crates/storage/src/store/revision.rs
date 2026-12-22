@@ -4,7 +4,7 @@ use super::{
 };
 use std::cell::OnceCell;
 
-use crate::data::Fields;
+use crate::data::{Fields, at_path, put_path};
 use crate::push::PushView;
 use crate::push::{Image, Push};
 use crate::types::{Bound, ColValue};
@@ -17,7 +17,7 @@ const SETTLED: i64 = 0;
 pub(super) struct Archive<'a> {
     pub(super) mutation_id: &'a str,
     pub(super) time: f64,
-    pub(super) left: &'a [((String, String, String), value::Value)],
+    pub(super) left: &'a Left,
     pub(super) refused: Option<Refused<'a>>,
     /// docs/spec/mutations/revisions.yaml, Kept
     pub(super) whole: bool,
@@ -40,13 +40,39 @@ impl<'a> Images<'a> {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Left(Vec<((String, String, String), value::Value)>);
+
+impl Left {
+    pub(super) fn new(mut left: Vec<((String, String, String), value::Value)>) -> Self {
+        left.sort_unstable_by(|(at, _), (other, _)| at.cmp(other));
+        Self(left)
+    }
+
+    pub(super) fn of(&self, table: &str, row: &str) -> Vec<(&str, &value::Value)> {
+        fn at((held, id, _): &(String, String, String)) -> (&str, &str) {
+            (held, id)
+        }
+        let start = self
+            .0
+            .partition_point(|(place, _)| at(place) < (table, row));
+        self.0
+            .get(start..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|(place, _)| at(place) == (table, row))
+            .map(|((_, _, field), image)| (field.as_str(), image))
+            .collect()
+    }
+}
+
 pub(super) struct Subject<'a> {
     pub(super) mutation_id: &'a str,
     pub(super) envelope: Option<&'a PushView<'a>>,
     record: Option<&'a [u8]>,
     whole: &'a OnceCell<Push>,
     images: OnceCell<Images<'a>>,
-    pub(super) left: Vec<((String, String, String), value::Value)>,
+    pub(super) left: Left,
 }
 
 impl<'a> Subject<'a> {
@@ -61,7 +87,7 @@ impl<'a> Subject<'a> {
             record: queued.map(|(record, _)| record),
             whole,
             images: OnceCell::new(),
-            left: Vec::new(),
+            left: Left::default(),
         }
     }
 
@@ -618,12 +644,7 @@ impl Txn<'_> {
             // docs/spec/mutations/revisions.yaml, Named
             let mut value = value.clone();
             if let value::Value::Object(fields) = &mut value {
-                let left: Vec<(&str, &value::Value)> = archive
-                    .left
-                    .iter()
-                    .filter(|((held, row, _), _)| held == table && row == local_id)
-                    .map(|((_, _, named), image)| (named.as_str(), image))
-                    .collect();
+                let left = archive.left.of(table, local_id);
                 archive_left(fields, collaborative, &left);
                 // docs/spec/storage/ids.md, Reached
                 self.local_bind(table, fields)?;
@@ -829,15 +850,15 @@ pub(super) fn archive_collaborative(
     let mut collaborative = Vec::new();
     for field in merge {
         if plain {
-            row.remove(field.as_str());
+            put_path(row, field, None);
         }
-        if let Some(image) = own.and_then(|own| own.get(field.as_str())) {
-            row.insert(field.as_str(), image.clone());
+        if let Some(image) = own.and_then(|own| at_path(own, field)) {
+            put_path(row, field, Some(image.clone()));
             collaborative.push(field.clone());
         }
     }
     for (field, image) in left {
-        row.insert(*field, (*image).clone());
+        put_path(row, field, Some((*image).clone()));
         collaborative.push((*field).to_owned());
     }
     collaborative
@@ -847,7 +868,7 @@ pub(super) fn archive_collaborative(
 fn archive_left(fields: &mut value::Object, named: &[String], left: &[(&str, &value::Value)]) {
     for field in named {
         if let Some((_, image)) = left.iter().find(|(at, _)| at == field) {
-            fields.insert(field.clone(), (*image).clone());
+            put_path(fields, field, Some((*image).clone()));
         }
     }
 }
@@ -859,10 +880,10 @@ fn archive_held<'f>(
     held: Option<&value::Object>,
 ) {
     for field in merge {
-        if !fields.contains_key(field)
-            && let Some(value) = held.and_then(|doc| doc.get(field))
+        if at_path(fields, field).is_none()
+            && let Some(value) = held.and_then(|doc| at_path(doc, field))
         {
-            fields.insert(field, value.clone());
+            put_path(fields, field, Some(value.clone()));
         }
     }
 }
@@ -890,7 +911,13 @@ pub fn archived_nested() -> (bool, bool) {
     landed.insert("meta", meta(&[("title", "landed"), ("m", "kept")]));
     let mut own = Object::new();
     own.insert("meta", meta(&[("title", "own")]));
-    archive_collaborative(&mut landed, std::slice::from_ref(&path), true, Some(&own), &[]);
+    archive_collaborative(
+        &mut landed,
+        std::slice::from_ref(&path),
+        true,
+        Some(&own),
+        &[],
+    );
     let roomed = nested(&landed, "title") == Some(text("own"))
         && nested(&landed, "m") == Some(text("kept"))
         && !landed.contains_key("meta.title");
@@ -899,7 +926,11 @@ pub fn archived_nested() -> (bool, bool) {
     let mut held = Object::new();
     held.insert("meta", meta(&[("title", "held")]));
     let shown = text("mine");
-    archive_left(&mut refused, std::slice::from_ref(&path), &[("meta.title", &shown)]);
+    archive_left(
+        &mut refused,
+        std::slice::from_ref(&path),
+        &[("meta.title", &shown)],
+    );
     archive_held(&mut refused, [path.as_str()], Some(&held));
     let kept = nested(&refused, "title") == Some(shown) && !refused.contains_key("meta.title");
     (roomed, kept)

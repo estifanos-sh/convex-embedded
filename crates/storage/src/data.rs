@@ -569,6 +569,18 @@ pub(crate) fn put_paths(
     Ok(Some(value::Shared::new(bytes)))
 }
 
+pub(crate) fn at_path<'o>(object: &'o Fields, path: &str) -> Option<&'o Value> {
+    let (first, rest) = path
+        .split_once('.')
+        .map_or((path, None), |(h, r)| (h, Some(r)));
+    let found = object.get(first)?;
+    match (rest, found) {
+        (None, found) => Some(found),
+        (Some(rest), Value::Object(inner)) => at_path(inner, rest),
+        _ => None,
+    }
+}
+
 pub(crate) fn put_path(object: &mut Fields, path: &str, value: Option<Value>) {
     match path.split_once('.') {
         None => {

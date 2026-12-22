@@ -148,10 +148,10 @@ impl Txn<'_> {
         local_id: &str,
         deleted: bool,
     ) -> Result<(), StorageError> {
-        let (landed, was) = match self.origin_removed(table, local_id)? {
-            Some((landed, was)) => (landed, was),
-            None => (self.origin_accepted_row(table, local_id)?, false),
-        };
+        let (kept, was) = self
+            .origin_removed(table, local_id)?
+            .unwrap_or((None, false));
+        let landed = self.origin_accepted_row(table, local_id)?.or(kept);
         self.origin_record_put(
             &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
             &Origin::Removed {
@@ -184,6 +184,22 @@ impl Txn<'_> {
             Some(Origin::Removed { landed, deleted }) => Ok(Some((landed, deleted))),
             _ => Ok(None),
         }
+    }
+
+    /// docs/spec/sync/pages.yaml, Dropped
+    pub(super) fn origin_removed_release<'r>(
+        &self,
+        written: impl IntoIterator<Item = (&'r str, &'r str)>,
+    ) -> Result<(), StorageError> {
+        for (table, local_id) in written {
+            if !self.row_has_pending_edit(table, local_id)? {
+                self.origin_delete(
+                    OriginKind::RemovedBase,
+                    &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// docs/spec/fields/log.yaml, Collected

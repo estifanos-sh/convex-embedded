@@ -12,7 +12,7 @@ use sequence::{Kind, SAFE, Step, Writer};
 use value::{Domain, Hasher, Hex, Object, Value};
 
 use super::Txn;
-use crate::data::put_path;
+use crate::data::{at_path, put_path};
 use crate::error::StorageError;
 use crate::fields::{
     Deferred, Fed, Follow, Followed, Grant, Ground, Kept, Logged, Meta, Names, Reach, Renames,
@@ -216,18 +216,6 @@ fn count(value: i64) -> u64 {
 
 fn wire(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
-}
-
-fn at_path<'o>(object: &'o Object, path: &str) -> Option<&'o Value> {
-    let (first, rest) = path
-        .split_once('.')
-        .map_or((path, None), |(h, r)| (h, Some(r)));
-    let found = object.get(first)?;
-    match (rest, found) {
-        (None, found) => Some(found),
-        (Some(rest), Value::Object(inner)) => at_path(inner, rest),
-        _ => None,
-    }
 }
 
 fn paged(row: &value::Shared, path: &str) -> Result<Option<Value>, StorageError> {
@@ -3680,7 +3668,7 @@ impl Txn<'_> {
         let archive = super::revision::Archive {
             mutation_id: &deferred.mutation_id,
             time: deferred.time,
-            left: &[],
+            left: &super::revision::Left::default(),
             whole,
             refused: match archived {
                 super::held::Archived::Refused(rejection, data) => {

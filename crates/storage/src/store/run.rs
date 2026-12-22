@@ -14,7 +14,7 @@ use super::{
     ColValue, CommitMutation, CommitOptions, CommitSource, DeleteIn, DocWrite, EmbeddedStore,
     IdMap, IdMappingContent, RowChangeOp, RowKey, StorageError, TablePlacement, Txn, WriteBatch,
 };
-use crate::data::Data;
+use crate::data::{Data, at_path};
 use crate::query::FieldPath;
 use crate::types::{
     CommitChanges, CommitPush, DocumentSize, FieldWrite, MergeFieldKind, RunChange, RunEffects,
@@ -341,15 +341,6 @@ fn open_run() -> StorageError {
 #[inline(never)]
 fn not_object() -> StorageError {
     refused("expected a Convex object".to_owned())
-}
-
-fn at_path<'v>(fields: &'v Object, path: &str) -> Option<&'v Value> {
-    let mut segments = path.split('.');
-    let mut held = fields.get(segments.next()?)?;
-    for segment in segments {
-        held = held.as_object()?.get(segment)?;
-    }
-    Some(held)
 }
 
 fn without<'o>(fields: &'o Object, skip: &[Arc<str>]) -> Cow<'o, Object> {
