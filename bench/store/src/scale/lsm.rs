@@ -34,7 +34,8 @@
 //!   bytes refused, never `Indeterminate`.
 //! - A builder's scratch (docs/spec/storage/lsm.yaml, Built): its write buffer and index pages are
 //!   reserved once a store, so at `n` and `10n` writes each folded into a segment alone, the scratch
-//!   reserved, and the bytes allocated a write, stay within twice; after a fold of `n` rows of 1 KiB
+//!   reserved, and the bytes allocated a write, stay within twice; a value larger than its write,
+//!   folded alone, grows the write buffer only through a hold; after a fold of `n` rows of 1 KiB
 //!   keys into one segment of many partitions, the scratch keeps one index page a list.
 //! - A close (docs/spec/storage/close.md, Steps): its syncs, time and every cut of it, and every
 //!   cut of a clear's fold and merge, each `Scripted` one, its commits in a spool the cuts
@@ -185,7 +186,7 @@ fn churn(n: u32, deletes: Deletes) -> Result<Churned, Error> {
     })
 }
 
-/// Writes `n` rows a commit each, an idle host running every step after each, so each write folds
+/// Writes `n` rows a commit each, a hide and an idle host running every step after each, so each write folds
 /// into a segment of its own, and answers the builder scratch reserved and the bytes allocated a
 /// write.
 fn stepped(n: u32) -> Result<(u64, u64), Error> {
@@ -200,6 +201,7 @@ fn stepped(n: u32) -> Result<(u64, u64), Error> {
             let mut txn = engine.transaction();
             txn.write(key(at), vec![(at % 251) as u8; VALUE]);
             txn.commit(false)?;
+            engine.maintenance().hidden()?;
             host(&engine, Wake::Idle)?;
         }
         Ok::<_, Error>(())
@@ -207,6 +209,32 @@ fn stepped(n: u32) -> Result<(u64, u64), Error> {
     ran?;
     let reserved = lsm::counted::RESERVED.load(Ordering::Relaxed) - reserved;
     Ok((reserved, usage.allocated / u64::from(n.max(1))))
+}
+
+/// Folds one incompressible value larger than the builder's write alone and answers the times
+/// its write buffer grew past what a hold reserved.
+fn lone() -> Result<u64, Error> {
+    let engine = Arc::new(Engine::spooled(
+        Arc::new(MemoryIo::new()),
+        "lone",
+        Options::default(),
+    )?);
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let value = (0..600_000)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        })
+        .collect::<Vec<u8>>();
+    let mut txn = engine.transaction();
+    txn.write(key(0), value);
+    txn.commit(false)?;
+    let outgrown = lsm::counted::OUTGROWN.load(Ordering::Relaxed);
+    engine.maintenance().hidden()?;
+    host(&engine, Wake::Idle)?;
+    Ok(lsm::counted::OUTGROWN.load(Ordering::Relaxed) - outgrown)
 }
 
 /// The builder's scratch is reserved once a store, not once a segment: at `n` and `10n` writes
@@ -229,6 +257,20 @@ pub fn built(n: u32) -> Result<bool, Error> {
         small.1,
         large.1,
     );
+    let outgrown = lone()?;
+    let held = outgrown == 0;
+    println!(
+        "{}",
+        super::gate(
+            "built",
+            "write buffer growths no hold reserved, one 600,000 B value folded alone",
+            "growths",
+            (1, 1),
+            (outgrown, outgrown),
+            "0",
+            held,
+        )
+    );
     let kept = retained(n)?;
     let reusable = kept <= LISTS;
     println!(
@@ -243,7 +285,7 @@ pub fn built(n: u32) -> Result<bool, Error> {
             reusable,
         )
     );
-    Ok(reserved & allocated & reusable)
+    Ok(reserved & allocated & held & reusable)
 }
 
 /// The page lists a builder's scratch keeps: each `Closed` list's places, its first keys' places

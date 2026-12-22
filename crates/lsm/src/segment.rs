@@ -129,6 +129,7 @@ impl Builder {
         filtered: fn(&[u8]) -> bool,
         cipher: &Arc<Cipher>,
         scratch: Scratch,
+        writes: u64,
     ) -> Result<Self, Error> {
         let file = io.open(&Segment::name(base, id))?;
         file.truncate(0)?;
@@ -138,11 +139,10 @@ impl Builder {
             parts,
         } = scratch;
         out.clear();
-        #[cfg(feature = "counters")]
-        if out.capacity() < WRITE + BLOCK + HEADER + TAG {
-            crate::counted::RESERVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        out.reserve(WRITE + BLOCK + HEADER + TAG);
+        Self::hold(
+            &mut out,
+            usize::try_from(writes).unwrap_or(WRITE).min(WRITE) + BLOCK + HEADER + TAG,
+        );
         Ok(Self {
             id,
             file,
@@ -290,13 +290,17 @@ impl Builder {
         head[4..].copy_from_slice(&length(self.block.len()).to_le_bytes());
         #[cfg(feature = "counters")]
         crate::counted::AEAD.seal(&nonce);
-        self.out.reserve_exact(size);
+        Self::room(&mut self.out, size);
+        #[cfg(feature = "counters")]
+        let capacity = self.out.capacity();
         self.out.extend_from_slice(&head);
         let start = self.out.len();
         self.out.extend_from_slice(packed);
         let data = Block::data(&self.cipher, self.id, at, head);
         let tag = self.cipher.seal(&data, &nonce, &mut self.out[start..]);
         self.out.extend_from_slice(&tag);
+        #[cfg(feature = "counters")]
+        crate::counted::outgrown(capacity, self.out.capacity());
         self.fresh = true;
         self.buffered += packed.len();
         std::mem::swap(&mut self.block, &mut self.last_block);
@@ -346,14 +350,35 @@ impl Builder {
         self.hashes.clear();
     }
 
+    /// docs/spec/storage/lsm.yaml, Built
+    fn hold(out: &mut Vec<u8>, bytes: usize) {
+        #[cfg(feature = "counters")]
+        if out.capacity() < bytes {
+            crate::counted::RESERVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        out.reserve(bytes.saturating_sub(out.len()));
+    }
+
+    /// docs/spec/storage/lsm.yaml, Built
+    fn room(out: &mut Vec<u8>, bytes: usize) {
+        if out.capacity() - out.len() < bytes {
+            Self::hold(out, (WRITE + BLOCK + HEADER + TAG).max(out.len() + bytes));
+        }
+    }
+
     fn seal_unit(&mut self, kind: Kind, position: u64, at: u64) -> usize {
         let nonce = Cipher::at(self.salt, position);
         #[cfg(feature = "counters")]
         crate::counted::AEAD.seal(&nonce);
         let data = Segment::unit_data(kind, &self.cipher, self.id, at);
         let tag = self.cipher.seal(&data, &nonce, &mut self.unit);
+        Self::room(&mut self.out, self.unit.len() + TAG);
+        #[cfg(feature = "counters")]
+        let capacity = self.out.capacity();
         self.out.extend_from_slice(&self.unit);
         self.out.extend_from_slice(&tag);
+        #[cfg(feature = "counters")]
+        crate::counted::outgrown(capacity, self.out.capacity());
         self.unit.len() + TAG
     }
 

@@ -113,6 +113,8 @@ impl Engine {
                 ranges.extend(segment.ranges());
             }
         }
+        let total = mem.as_ref().map_or_default(Mem::work)
+            + members.iter().map(|segment| segment.work).sum::<u64>();
         let scratch =
             std::mem::take(&mut *self.built.lock().unwrap_or_else(PoisonError::into_inner));
         let builder = match Builder::open(
@@ -122,6 +124,7 @@ impl Engine {
             self.options.filtered,
             &self.cipher,
             scratch,
+            total,
         ) {
             Ok(builder) => builder,
             Err(error) => {
@@ -131,8 +134,6 @@ impl Engine {
         };
         let sources = members.len() + usize::from(mem.is_some());
         let readers = members.iter().map(|_| Lane::new(sources)).collect();
-        let total = mem.as_ref().map_or_default(Mem::work)
-            + members.iter().map(|segment| segment.work).sum::<u64>();
         Ok(Job {
             mem,
             members,

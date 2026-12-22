@@ -272,7 +272,9 @@ Built:
     open block, the open partition's block ends and key hashes, and its partitions' first keys and
     places in lists of fixed pages that never move, so a list grows by a bounded amount in any one
     step. It writes closed blocks 256 KiB at a time (an OPFS write costs about 4 µs a call, so 16
-    KiB writes move 3.5 GB/s in Chromium where 256 KiB move 12) and syncs every 8 MiB of entries,
+    KiB writes move 3.5 GB/s in Chromium where 256 KiB move 12), holding room for no more of that
+    write than the entries it folds hold until what it appends outgrows that room, then room for
+    the whole write or for that append, whichever is larger, and syncs every 8 MiB of entries,
     so the sync that finishes a large segment covers only its tail. Its seal writes the open block,
     the open partition, the table whole and the footer, then syncs; the file is a segment only once
     that sync returns, and a builder's salt is drawn as it truncates its file, sealing no other.

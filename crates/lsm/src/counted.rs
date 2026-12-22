@@ -411,6 +411,16 @@ pub static HELD: AtomicU64 = AtomicU64::new(0);
 pub static RESERVED: AtomicU64 = AtomicU64::new(0);
 
 /// docs/spec/storage/lsm.yaml, Built
+pub static OUTGROWN: AtomicU64 = AtomicU64::new(0);
+
+/// docs/spec/storage/lsm.yaml, Built
+pub(crate) fn outgrown(held: usize, now: usize) {
+    if now != held {
+        OUTGROWN.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// docs/spec/storage/lsm.yaml, Built
 pub static RETAINED: AtomicU64 = AtomicU64::new(0);
 
 /// docs/spec/storage/lsm.yaml, Counted
