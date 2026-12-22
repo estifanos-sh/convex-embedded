@@ -3,7 +3,7 @@
 use super::super::Watches;
 use super::super::retained::{Cache, Readback, Retained, Spliced};
 use super::super::scope::Watch;
-use crate::handlers::cursor::{self, Cursor};
+use crate::handlers::cursor::{self, Cursor, Place};
 use crate::handlers::registry::{self};
 use crate::handlers::tracker::Paged;
 use crate::handlers::{Ends, Opened, Pins, Reads};
@@ -13,7 +13,7 @@ use storage::StorageError;
 use value::Value;
 
 use super::{
-    Cover, Kept, Lens, Run, at, ends_at, last, past, provisional, ran, same, seam, withheld,
+    Cover, Kept, Lens, Run, at, ends_at, keyed, last, past, provisional, ran, same, seam, withheld,
 };
 
 impl Watches {
@@ -108,7 +108,11 @@ impl Watches {
                 if let Some(Value::String(ended)) = fields.field(name)
                     && let Some((sealed, stand)) = copied(ended)
                 {
-                    let at = Cursor::copied(sealed, past, stand);
+                    let mut at = Cursor::copied(sealed, past, stand);
+                    // docs/spec/sync/pages.yaml, Stand
+                    if name == "splitCursor" && !keyed(ended) {
+                        at.position = Place::Unplaced;
+                    }
                     fields.set(name, Value::String(at.encode()));
                 }
             }

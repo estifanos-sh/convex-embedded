@@ -1034,12 +1034,16 @@ impl Session<'_, '_> {
                 .end
                 .as_ref()
                 .is_some_and(|end| end.is_start() || end.is_unplaced());
-        if let Some(continue_cursor) = answer.end_cursor.as_ref().filter(|_| unplaced) {
-            paged(self, continue_cursor, false, None);
+        if unplaced {
+            let continue_cursor = answer
+                .end_cursor
+                .clone()
+                .unwrap_or_else(|| Answer::provisional(&scope, &answer.key));
+            paged(self, &continue_cursor, false, None);
             return Ok(page_answer(
                 &Buffer::default(),
                 false,
-                continue_cursor,
+                &continue_cursor,
                 None,
                 None,
             ));

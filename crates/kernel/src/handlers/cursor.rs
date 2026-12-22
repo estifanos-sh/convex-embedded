@@ -217,7 +217,8 @@ impl Cursor {
             return None;
         }
         // docs/spec/runtime/dispatch.yaml, Copied
-        if scope.is_none() && (sealed.is_none() || body.contains_key("k")) {
+        let unplaced = body.get("k").is_some_and(|key| key.get() == "null");
+        if scope.is_none() && (sealed.is_none() || (body.contains_key("k") && !unplaced)) {
             return None;
         }
         let mut stand = Vec::new();
@@ -254,9 +255,12 @@ impl Cursor {
             return None;
         }
         // docs/spec/sync/pages.yaml, Stand
-        if entries.get() == "null" {
+        if unplaced {
+            if !stand.is_empty() {
+                return None;
+            }
             return Some(Self {
-                scope: Some(scope?),
+                scope,
                 position: Place::Unplaced,
                 pin: None,
                 sealed: Some(sealed?),

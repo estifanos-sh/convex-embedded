@@ -397,7 +397,7 @@ impl Watches {
         let unplaced = reads
             .pages
             .iter()
-            .any(|read| read.pinned && !read.is_done && read.window.is_none());
+            .any(|read| !read.is_done && read.window.is_none());
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(Served::run(true));
         };
