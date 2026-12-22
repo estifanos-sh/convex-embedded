@@ -183,7 +183,7 @@ pub(crate) struct Reads {
     /// docs/spec/queries/watches.yaml, Unreturned
     pub(crate) unreturned: bool,
     /// docs/spec/sync/pages.yaml, Unreturned
-    pub(crate) returned: Option<rustc_hash::FxHashSet<Box<str>>>,
+    pub(crate) returned: Option<rustc_hash::FxHashSet<std::sync::Arc<str>>>,
     /// docs/spec/fields/sealed.yaml, Served
     pub(crate) opened: Opened,
     pub(crate) foreign: bool,

@@ -521,7 +521,6 @@ impl<'a, 'e> Session<'a, 'e> {
             op::BUILT => self.built(argument)?,
             op::DISCLOSE => self.disclose(argument),
             op::REVISION => self.revision(argument)?,
-            op::RETURNED => self.returned(argument),
             op::FILE_STORE => self.file_store(argument)?,
             op::FILE_GET => self.file_get(argument)?,
             op::FILE_CHUNK => self.file_chunk(argument)?,
@@ -592,8 +591,14 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     fn answer_with(&mut self, op: u32, args: &[u8]) -> Answer<'_> {
-        let (argument, document) = Self::argument(op, args, self.env.names);
-        match self.op(op, &argument, document) {
+        // docs/spec/sync/pages.yaml, Unreturned
+        let reply = if op == op::RETURNED {
+            Ok(Reply::Value(self.returned(args)))
+        } else {
+            let (argument, document) = Self::argument(op, args, self.env.names);
+            self.op(op, &argument, document)
+        };
+        match reply {
             Ok(Reply::Value(value)) => {
                 self.answer = value.encode();
                 Ok(Answered {
@@ -765,17 +770,39 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// docs/spec/sync/pages.yaml, Unreturned
-    fn returned(&mut self, argument: &Value) -> Value {
-        let ids = argument
-            .get("ids")
-            .and_then(Value::as_array)
-            .map_or_default(|ids| {
-                ids.iter()
-                    .filter_map(Value::as_str)
-                    .map(Box::from)
-                    .collect()
-            });
-        self.state.tracker.returned = Some(ids);
+    fn returned(&mut self, args: &[u8]) -> Value {
+        let tracker = &mut self.state.tracker;
+        let mut ids = rustc_hash::FxHashSet::default();
+        let mut id = String::new();
+        let mut input = Reader::new(args);
+        let mut read = || -> Result<(), value::Refusal> {
+            if input.byte()? != Tag::OBJECT {
+                return Ok(());
+            }
+            for _ in 0..input.count()? {
+                if input.text()? != "ids" {
+                    Value::span(&mut input)?;
+                    continue;
+                }
+                if input.byte()? != Tag::ARRAY {
+                    return Ok(());
+                }
+                for _ in 0..input.count()? {
+                    id.clear();
+                    match input.byte()? {
+                        Tag::ID => value::Minted::read(&mut input)?.push(&mut id),
+                        Tag::STRING => id.push_str(input.text()?),
+                        _ => return Ok(()),
+                    }
+                    ids.insert(tracker.shared(&id));
+                }
+            }
+            Ok(())
+        };
+        if read().is_err() {
+            ids.clear();
+        }
+        tracker.returned = Some(ids);
         Value::Null
     }
 

@@ -1,6 +1,5 @@
 //! docs/spec/storage/layout.md, Objects
 
-use std::borrow::Cow;
 use std::sync::Arc;
 
 use value::{Minted, Object, Reader, Refusal, Tag, Value, Writer};
@@ -23,21 +22,24 @@ pub struct Document<'a> {
     pub stored: bool,
 }
 
-impl<'a> Document<'a> {
-    pub fn id(&self) -> Result<Cow<'a, str>, Refusal> {
+impl Document<'_> {
+    /// docs/spec/storage/ids.md, Minted
+    pub fn id<'b>(&self, out: &'b mut String) -> Result<&'b str, Refusal> {
         let at = self.id;
         let mut input = Reader::new(self.bytes.get(at..).unwrap_or_default());
+        out.clear();
         match input.byte()? {
-            Tag::ID => Ok(Cow::Owned(Minted::read(&mut input)?.text())),
+            Tag::ID => Minted::read(&mut input)?.push(out),
             Tag::STRING => {
                 let id = input.text()?;
                 if Minted::decode(id).is_some() {
                     return Err(input.refusal_at(at, "a minted id behind its own tag"));
                 }
-                Ok(Cow::Borrowed(id))
+                out.push_str(id);
             }
-            _ => Err(input.refusal_at(at, "a document's id")),
+            _ => return Err(input.refusal_at(at, "a document's id")),
         }
+        Ok(out)
     }
 }
 

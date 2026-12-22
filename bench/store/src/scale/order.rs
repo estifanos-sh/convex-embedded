@@ -318,13 +318,14 @@ fn plan(
 impl Read<'_> {
     /// The place each row of `answer` was drawn at.
     fn places(&self, answer: &PlanAnswer, out: &mut Vec<usize>) -> Result<(), StorageError> {
+        let mut id = String::new();
         for document in answer.rows.iter() {
             let id = document
-                .id()
+                .id(&mut id)
                 .map_err(|refusal| StorageError::Invariant(refusal.to_string()))?;
             let at = self
                 .places
-                .get(&*id)
+                .get(id)
                 .ok_or_else(|| StorageError::Invariant(format!("an unknown row {id}")))?;
             out.push(*at);
         }

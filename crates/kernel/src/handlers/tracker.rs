@@ -331,7 +331,7 @@ pub(crate) struct Tracker {
     pub(crate) foreign: bool,
     pub(crate) unreturned: bool,
     /// docs/spec/sync/pages.yaml, Unreturned
-    pub(crate) returned: Option<rustc_hash::FxHashSet<Box<str>>>,
+    pub(crate) returned: Option<rustc_hash::FxHashSet<Arc<str>>>,
     /// docs/spec/runtime/dispatch.yaml, Tracked; docs/spec/fields/sealed.yaml, Served
     pub(crate) opened: super::Opened,
     pub(crate) misses: BTreeSet<String>,
@@ -345,6 +345,14 @@ impl Tracker {
     /// docs/spec/runtime/dispatch.yaml, Tracked
     pub(crate) fn rows(&mut self) -> Docs {
         std::mem::take(&mut self.docs)
+    }
+
+    /// docs/spec/sync/pages.yaml, Unreturned
+    pub(crate) fn shared(&self, id: &str) -> Arc<str> {
+        self.docs
+            .values()
+            .find_map(|ids| ids.get(id).cloned())
+            .unwrap_or_else(|| Arc::from(id))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Tracked

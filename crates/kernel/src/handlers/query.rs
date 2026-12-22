@@ -664,11 +664,14 @@ impl Session<'_, '_> {
             .unnamed(std::mem::take(&mut answer.unnamed));
         let fields = stream.def.merge_fields.len();
         if self.state.mutation && fields > 0 && self.state.meter.replaying() {
+            let mut id = String::new();
             for document in answer.rows.iter() {
-                let id = document.id().map_err(|refusal| page_fault(&refusal))?;
+                let id = document
+                    .id(&mut id)
+                    .map_err(|refusal| page_fault(&refusal))?;
                 self.state
                     .meter
-                    .held(&stream.def.name, &id)
+                    .held(&stream.def.name, id)
                     .map_err(authored)?;
             }
         }
@@ -694,9 +697,12 @@ impl Session<'_, '_> {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("page rows");
         let mutation = self.state.mutation;
+        let mut id = String::new();
         for document in rows.iter().filter(|document| mutation || document.stored) {
-            let id = document.id().map_err(|refusal| page_fault(&refusal))?;
-            self.state.tracker.doc(&def.name, &id);
+            let id = document
+                .id(&mut id)
+                .map_err(|refusal| page_fault(&refusal))?;
+            self.state.tracker.doc(&def.name, id);
         }
         let mut rows = Buffer::adopt(rows);
         Self::hand(def, &mut rows)?;
