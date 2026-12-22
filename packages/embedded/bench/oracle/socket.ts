@@ -221,6 +221,9 @@ interface Subscribed {
   kind?: string;
   /** What its last run read, and the version it read at. */
   read?: { readonly reads: readonly Read[]; readonly at: number };
+  /** Its query journal, as Convex's: where its page's end is pinned, from its first run's answer or
+   * the one its `Add` carried (docs/spec/queries/pagination.yaml, Journal). */
+  journal?: string;
 }
 
 /** A frame's field as a count, or a typed refusal of the frame. */
@@ -566,6 +569,7 @@ class Socket {
     let failed = false;
     if (kind === "lookup") this.#store.unread = this.#unlooked;
     this.#store.queried = [];
+    this.#store.journal = query.journal;
     try {
       const value = convexToJson(
         Registry.value(await this.#registry.query(query.udfPath, query.args)),
@@ -575,7 +579,8 @@ class Socket {
       query.value = text;
       query.kind = kind;
       query.read = { reads: this.#store.queried, at };
-      return { type: "QueryUpdated", value, logLines: [] };
+      query.journal = this.#store.journal;
+      return { type: "QueryUpdated", value, logLines: [], journal: query.journal ?? null };
     } catch (error) {
       const data: unknown = Reflect.get(Object(error), "data");
       failed = true;
@@ -585,6 +590,7 @@ class Socket {
         type: "QueryFailed",
         errorMessage: error instanceof Error ? error.message : String(error),
         logLines: [],
+        journal: query.journal ?? null,
         ...(data === undefined ? {} : { errorData: convexToJson(Registry.value(data)) }),
       };
     } finally {
@@ -653,9 +659,11 @@ class Socket {
         continue;
       }
       const args: unknown = Reflect.get(Object(change), "args");
+      const journal: unknown = Reflect.get(Object(change), "journal");
       const query: Subscribed = {
         udfPath: String(Reflect.get(Object(change), "udfPath")),
         args: jsonToConvex(Array.isArray(args) ? (args[0] ?? {}) : {}),
+        ...(typeof journal === "string" ? { journal } : {}),
       };
       this.#session.queries.set(queryId, query);
       modifications.push({ queryId, ...this.#hand(query, await this.#run(query)) });

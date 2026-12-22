@@ -65,7 +65,8 @@ export interface Site {
 
 /** What a transaction read, as Convex's read set holds it: a point read by id, or an index range
  * up to where its reader stopped (`until`, the last document it took; none where it read to the
- * range's end); with the function that read it and where. */
+ * range's end, which `to` bounds where a page's end cursor does); with the function that read it
+ * and where. */
 export type Read = (
   | { readonly table: string; readonly id: string }
   | {
@@ -75,6 +76,9 @@ export type Read = (
       readonly desc: boolean;
       /** The key the scan started past, exclusive: a cursor's. */
       readonly from?: Key;
+      /** The key the scan stops at, inclusive: a page's end cursor's, which holds when its row is
+       * gone. */
+      readonly to?: Key;
       until?: Doc;
     }
 ) & { readonly by?: string; readonly site?: Site; readonly rewrite?: true };
@@ -334,6 +338,7 @@ class Scan implements AsyncIterable<Doc> {
       bounds: search === undefined ? [...this.#bounds] : [],
       desc: this.#desc,
       ...(search === undefined && this.#after !== undefined ? { from: this.#after } : {}),
+      ...(search === undefined && this.#stop !== undefined ? { to: this.#stop } : {}),
       by: this.txn.versions.by,
       site: Versions.site(),
     };
@@ -438,8 +443,9 @@ class Scan implements AsyncIterable<Doc> {
   }
 
   /**
-   * Convex's `paginate`: `numItems` rows past `cursor`, or, given `endCursor` as a reactive page's
-   * re-run is, every row through it, so the page keeps its bounds while rows come and go.
+   * Convex's `paginate`: `numItems` rows past `cursor`, or, given `endCursor` or a query's journal
+   * as a reactive page's rerun is, every row through it, so the page keeps its bounds while rows
+   * come and go. A query journals the end its page answered.
    */
   async paginate(options: {
     numItems: number;
@@ -448,13 +454,13 @@ class Scan implements AsyncIterable<Doc> {
   }): Promise<{ page: Doc[]; isDone: boolean; continueCursor: string }> {
     const start: Cursor | undefined =
       options.cursor === null ? { kind: "start" } : Scan.decode(options.cursor);
-    const end =
-      options.endCursor === undefined || options.endCursor === null
-        ? undefined
-        : Scan.decode(options.endCursor);
+    const pinned =
+      (options.endCursor ?? (this.txn.writable ? undefined : this.txn.versions.journal)) ||
+      undefined;
+    const end = pinned === undefined ? undefined : Scan.decode(pinned);
     // convex-backend `async_syscall.rs`, `query_page`
     Answer.check(options);
-    if (start === undefined || (options.endCursor && !end))
+    if (start === undefined || (pinned !== undefined && end === undefined))
       throw new EmbeddedInvariantError("oracle store: a cursor this store did not write");
     // docs/spec/queries/pagination.yaml, Single: Convex's journal refuses a query's second page.
     if (!this.txn.writable) {
@@ -464,27 +470,36 @@ class Scan implements AsyncIterable<Doc> {
         );
       this.txn.paginated = true;
     }
+    const answered = await this.#page(start, end, pinned, options.numItems);
+    if (!this.txn.writable) this.txn.versions.journal = answered.continueCursor;
+    return answered;
+  }
+
+  async #page(
+    start: Cursor,
+    end: Cursor | undefined,
+    pinned: string | undefined,
+    numItems: number,
+  ): Promise<{ page: Doc[]; isDone: boolean; continueCursor: string }> {
     const ended = Scan.encode({ kind: "end" });
     if (start.kind === "end") return { page: [], isDone: true, continueCursor: ended };
     this.#after = start.kind === "after" ? start.key : undefined;
     // As Convex's `queryPage`: the scan stops at the page's last row and reads nothing past it, so
     // the page's read range ends at its continue cursor.
     this.#stop = end?.kind === "after" ? end.key : undefined;
-    if (end === undefined && options.numItems <= 0)
-      return { page: [], isDone: false, continueCursor: Scan.encode(start) };
     const page: Doc[] = [];
     for await (const doc of this) {
       page.push(doc);
-      if (end === undefined && page.length >= options.numItems)
+      if (end === undefined && page.length >= numItems)
         return {
           page,
           isDone: false,
           continueCursor: Scan.encode({ kind: "after", key: this.#key(doc) }),
         };
     }
-    if (this.#stop !== undefined && options.endCursor)
-      return { page, isDone: false, continueCursor: options.endCursor };
-    return { page, isDone: true, continueCursor: options.endCursor ?? ended };
+    if (this.#stop !== undefined && pinned !== undefined)
+      return { page, isDone: false, continueCursor: pinned };
+    return { page, isDone: true, continueCursor: pinned ?? ended };
   }
 
   async first(): Promise<Doc | null> {
@@ -923,6 +938,9 @@ export class Versions implements HostedIds {
   };
   /** What the last query read, as a subscription's read set holds it. */
   queried: readonly Read[] = [];
+  /** The running query's journal, as Convex's: the end its page is pinned at, which its `paginate`
+   * reads through, and sets on a first run (docs/spec/queries/pagination.yaml, Journal). */
+  journal: string | undefined;
 
   /** What the deployment's mutations spent (`growth.ts`): every count of {@link counted}, and the
    * documents they read and wrote, the bytes written and the further reads of a push, outside any
@@ -1304,6 +1322,7 @@ export class Versions implements HostedIds {
             doc !== undefined &&
             Scan.within(doc, read.bounds) &&
             (read.from === undefined || Scan.past(fields, doc, read.from, read.desc)) &&
+            (read.to === undefined || !Scan.past(fields, doc, read.to, read.desc)) &&
             (read.until === undefined || Scan.compare(fields, doc, read.until, read.desc) <= 0),
         );
       }),
