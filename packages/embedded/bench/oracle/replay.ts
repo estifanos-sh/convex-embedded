@@ -30,6 +30,11 @@ import { Partition } from "../../src/lib/partition";
 import { record } from "../../src/lib/record";
 import { DocumentSize } from "../../src/lib/size";
 import { Writer } from "../../src/sequence/writer";
+import { Row as Logged } from "../../src/sequence/fold/row";
+import { Frontier } from "../../src/sequence/fold/frontier";
+import { closedRow } from "../../src/component/sequenced/log";
+import { arrayBuffer } from "../../src/component/sequenced/bytes";
+import { commitTsPlaceholder } from "../../src/lib/commit";
 import { Writer as Bytes } from "../../src/lib/writer";
 import { type Anchor, type Op, writeBody, writeWrap } from "../../src/lib/sealed";
 import { type Append, Keyrings, SIGNED_ENTRY } from "../../src/component/keyring";
@@ -1972,7 +1977,9 @@ export class Replay {
    * started `body` under `{cap, upTo}` and its absent `t1` under none. A follow under that
    * capability answers `body` while nothing past `upTo` moved it; once a `jot` changed `body` and
    * added `t1` after the page ran, it answers no state of `body`, as a device whose access ended
-   * reads nothing past its last page, and only a fresh page discloses `t1` and reads them both. */
+   * reads nothing past its last page, and only a fresh page discloses `t1` and reads them both;
+   * docs/spec/fields/feeds.yaml, Tail: a tail under the capability of a device handed no later
+   * page, as one whose access ended, reads what was logged to its `upTo` and nothing after. */
   async disclosed(): Promise<Failure | undefined> {
     return await this.#quiet(async () => {
       try {
@@ -2075,12 +2082,77 @@ export class Replay {
               "read",
               `a follow under the capability a page disclosed at its snapshot answered body ${after}, after body changed past that snapshot`,
             );
+          const tail = async (
+            caps: ReadonlyMap<string, { cap: string; upTo: bigint }>,
+            cursor: Value,
+          ): Promise<{ rows: number; upTo: Value; cursor: Value }> => {
+            const handed = caps.get("body");
+            if (handed === undefined) this.#fail("read", "the page disclosed no body");
+            const answer = Registry.value(
+              await this.#registry.query("embedded:pull", {
+                request: {
+                  kind: "tail",
+                  follows: [
+                    {
+                      table: App.TABLE,
+                      rowId: id,
+                      name: "body",
+                      field: Lineage.ref(App.TABLE, id, "body"),
+                      ...handed,
+                      cursor,
+                    },
+                  ],
+                },
+              }),
+            );
+            const [tailed] = valueItems(valueField(answer, "tails"));
+            return {
+              rows: valueItems(valueField(tailed ?? null, "rows") ?? []).length,
+              upTo: valueField(tailed ?? null, "upTo") ?? null,
+              cursor: valueField(tailed ?? null, "cursor") ?? null,
+            };
+          };
           const fresh = await disclose();
           const renewed = [await follow(fresh, "body"), await follow(fresh, "t1")];
           if (renewed.some((kind) => kind !== "started"))
             this.#fail(
               "read",
               `a follow under a fresh page's capability answered body ${renewed[0]} and t1 ${renewed[1]}`,
+            );
+          const capped = first.get("body")?.upTo;
+          if (capped === undefined) this.#fail("read", "the page disclosed no body");
+          const logged = async (counter: number, ts?: bigint): Promise<void> => {
+            await this.#store.write(async (ctx) => {
+              const empty = closedRow(
+                new Logged(Writer.replica(REPLICA), counter, 0, new Frontier(), []),
+                undefined,
+              );
+              await ctx.db.insert("fieldLog", {
+                field: Lineage.ref(App.TABLE, id, "body"),
+                table: App.TABLE,
+                rowId: id,
+                ts: ts ?? commitTsPlaceholder,
+                seq: counter,
+                writer: empty.writer.hex,
+                counter,
+                row: arrayBuffer(empty.encode()),
+                lead: arrayBuffer(empty.lead(undefined)),
+                verdict: "rendered",
+              });
+            });
+          };
+          await this.#store.write(async (ctx) => {
+            await ctx.db.insert("fieldLive", { field: Lineage.ref(App.TABLE, id, "body") });
+          });
+          await logged(1_000_001, capped);
+          await logged(1_000_002);
+          const kept = await tail(first, null);
+          const rest = await tail(first, kept.cursor);
+          const handed = await tail(await disclose(), null);
+          if (kept.upTo !== capped || kept.rows !== 1 || rest.rows !== 0 || handed.rows !== 2)
+            this.#fail(
+              "read",
+              `a tail under the capability of a device handed no later page read ${kept.rows} rows to ${String(kept.upTo)} and ${rest.rows} past them, one under a fresh page's ${handed.rows}: not the 1 logged at its upTo ${capped} and nothing after`,
             );
         });
         return undefined;
