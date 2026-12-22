@@ -955,6 +955,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     let unrooted = unrootable::run(&mut lines)?;
     let opened = rotations(&mut lines)?;
     let read = kept(&mut lines)?;
+    let shown = shown(&mut lines)?;
     let owed = queued::run(&mut lines)?;
     let floored = withheld::run(&mut lines)?;
     let turned = owing::run(&mut lines)?;
@@ -965,6 +966,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         && unrooted
         && opened
         && read
+        && shown
         && owed
         && floored
         && turned
@@ -1037,6 +1039,41 @@ fn rotations(lines: &mut Vec<String>) -> Result<bool, String> {
         (10, 100),
         per,
         "at most twice from n to 10n generations, and some read",
+        pass,
+    ));
+    Ok(pass)
+}
+
+/// The link codes an unlocked device opens reading its status `reads` times with nothing
+/// moved between, as every core turn's keys report reads it, and whether each read showed the
+/// link (docs/spec/sync/keys.yaml, Linked; docs/spec/runtime/kernel.yaml, Reported).
+fn opened(reads: u64) -> Result<(u64, bool), String> {
+    let mut entropy = Entropy::new([91; 32]);
+    let alice = Account::new(&mut entropy, "alice").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    alice.held(&mut entropy, true, &mut held).map_err(fail)?;
+    let mut device = Sealing::load(&alice.seed, "alice", held)?;
+    device.found(&[alice.root().map_err(fail)?]);
+    let before = device.opens();
+    let mut showed = true;
+    for _ in 0..reads {
+        showed &= device.state().is_some_and(|(_, link, _, _)| link.is_some());
+    }
+    Ok((device.opens() - before, showed))
+}
+
+/// docs/spec/sync/keys.yaml, Linked: a status read `n` and `10n` times opens the link code at
+/// most once, an event the account or its holdings make, never a turn.
+fn shown(lines: &mut Vec<String>) -> Result<bool, String> {
+    let ((small, shown), (large, shown_m)) = (opened(10)?, opened(100)?);
+    let pass = shown && shown_m && small <= 1 && large <= 1;
+    lines.push(bench_trace::gate(
+        "sealer: an unlocked device's status read n times, nothing moved between",
+        "link codes opened",
+        "reads",
+        (10, 100),
+        (small, large),
+        "at most 1, every read showing the link",
         pass,
     ));
     Ok(pass)

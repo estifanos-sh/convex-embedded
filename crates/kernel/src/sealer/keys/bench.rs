@@ -941,6 +941,12 @@ impl Bench {
         self.keys.vouches.get()
     }
 
+    /// docs/spec/sync/keys.yaml, Linked; docs/spec/sync/sealer.yaml, Counted
+    #[must_use]
+    pub fn opens(&self) -> u64 {
+        self.keys.opens.get()
+    }
+
     /// docs/spec/sync/sealer.yaml, Counted
     #[must_use]
     pub fn scanned(&self) -> u64 {

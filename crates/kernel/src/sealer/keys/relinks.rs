@@ -24,6 +24,8 @@ impl Keys {
             key = seal::unlink(&account.root, &key, log.link(at)?, &older).ok()?;
             at -= 1;
         }
+        #[cfg(feature = "counters")]
+        self.opens.set(self.opens.get() + 1);
         Code::open(&account.root, &key, &coded.key, &coded.nonce, &coded.sealed).ok()
     }
 

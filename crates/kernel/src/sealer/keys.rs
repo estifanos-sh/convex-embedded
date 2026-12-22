@@ -1215,6 +1215,9 @@ pub(crate) struct Keys {
     /// docs/spec/sync/sealer.yaml, Counted
     #[cfg(feature = "counters")]
     vouches: std::cell::Cell<u64>,
+    /// docs/spec/sync/keys.yaml, Linked; docs/spec/sync/sealer.yaml, Counted
+    #[cfg(feature = "counters")]
+    pub(crate) opens: std::cell::Cell<u64>,
     /// docs/spec/sync/sealer.yaml, Counted
     #[cfg(feature = "counters")]
     scanned: std::cell::Cell<u64>,
@@ -1615,6 +1618,8 @@ impl Keys {
             added_in: BTreeMap::new(),
             #[cfg(feature = "counters")]
             vouches: std::cell::Cell::new(0),
+            #[cfg(feature = "counters")]
+            opens: std::cell::Cell::new(0),
             #[cfg(feature = "counters")]
             scanned: std::cell::Cell::new(0),
             #[cfg(feature = "counters")]
