@@ -223,7 +223,7 @@ impl Keys<'_> {
             let tip = Tip::decode(&head)?;
             let mut ranges = Vec::new();
             let mut from = i64::MIN;
-            for retired in &tip.owners.retired {
+            for retired in tip.owners.retired() {
                 ranges.push((from, retired.through, retired.writer));
                 from = retired.through;
             }

@@ -365,27 +365,23 @@ impl Chars {
         if let (None, Some(index)) = (self.own, own) {
             self.resolve(&FxHashMap::from_iter([(self.tie, index)]))?;
         }
-        owners::owned(self.owners.retired.len());
-        let retired: FxHashSet<u32> = self
-            .owners
-            .retired
-            .iter()
-            .filter_map(|retired| retired.index)
-            .collect();
-        self.landed(records, made, router, &retired)
+        self.landed(records, made, router)
     }
 
+    /// docs/spec/sync/peers.yaml, Indexed
     fn landed(
         &mut self,
         records: &[(u32, Option<i64>, &[Op])],
         made: Vec<Map>,
         router: Router,
-        retired: &FxHashSet<u32>,
     ) -> Result<(), StorageError> {
         let writer = self.own;
-        self.land(records, made, router, &|index| {
-            writer == Some(index) || retired.contains(&index)
-        })
+        let mine: FxHashSet<u32> = records
+            .iter()
+            .map(|(index, ..)| *index)
+            .filter(|index| writer == Some(*index) || self.owners.holds(*index))
+            .collect();
+        self.land(records, made, router, &|index| mine.contains(&index))
     }
 
     /// docs/spec/sync/peers.yaml, Indexed
@@ -396,25 +392,15 @@ impl Chars {
             }
             return Ok(());
         }
-        let at = self
-            .owners
-            .retired
-            .iter()
-            .position(|retired| retired.writer == writer);
-        owners::owned(at.map_or(self.owners.retired.len(), |at| at + 1));
-        match at.and_then(|at| self.named_at(at, index)) {
+        match self.named_by(writer, index) {
             Some(tie) => self.resolve(&FxHashMap::from_iter([(tie, index)])),
             None => Ok(()),
         }
     }
 
     /// docs/spec/sync/peers.yaml, Indexed
-    fn named_at(&mut self, at: usize, index: u32) -> Option<Tie> {
-        let retired = self.owners.retired.get_mut(at)?;
-        if retired.index.is_some() {
-            return None;
-        }
-        retired.index = Some(index);
+    fn named_by(&mut self, writer: Writer, index: u32) -> Option<Tie> {
+        let retired = self.owners.name(writer, index)?;
         self.unsaved.owned();
         Some(retired.writer.tie())
     }
@@ -481,8 +467,7 @@ impl Chars {
 
     /// docs/spec/sync/reclaim.yaml, Rotate
     pub fn retake(&mut self, through: i64) {
-        if let Some(retired) = self.owners.retired.last_mut() {
-            retired.through = through;
+        if self.owners.retake(through).is_some() {
             self.unsaved.owned();
         }
     }
@@ -515,7 +500,7 @@ impl Chars {
                 return self.own;
             }
             self.owners
-                .retired
+                .retired()
                 .iter()
                 .find(|retired| retired.writer.tie() == tie)
                 .and_then(|retired| retired.index)
@@ -548,7 +533,7 @@ impl Chars {
     pub(super) fn author_as(&self, writer: Option<Writer>) -> (Author, Tie) {
         match writer.and_then(|writer| {
             self.owners
-                .retired
+                .retired()
                 .iter()
                 .find(|retired| retired.writer == writer)
         }) {
@@ -766,7 +751,7 @@ impl Chars {
     pub fn name_ties(&mut self, chunks: &[Chunk]) -> Result<(), StorageError> {
         let unnamed: Vec<(Writer, Tie)> = self
             .owners
-            .retired
+            .retired()
             .iter()
             .filter(|retired| retired.index.is_none())
             .map(|retired| (retired.writer, retired.writer.tie()))
@@ -793,11 +778,7 @@ impl Chars {
         author(run).is_some_and(|author| {
             author.who() == Who::OWN
                 || self.own.is_some_and(|own| author.who() == Who::Index(own))
-                || self.owners.retired.iter().any(|retired| {
-                    retired
-                        .index
-                        .is_some_and(|own| author.who() == Who::Index(own))
-                })
+                || matches!(author.who(), Who::Index(index) if self.owners.holds(index))
         })
     }
 

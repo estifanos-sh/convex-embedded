@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Writer;
 use sequence::chunk::key::Tie;
 use value::{Reader, Refusal, Writer as Bytes};
@@ -31,7 +32,11 @@ impl Retired {
 pub struct Owners {
     pub writer: Option<Writer>,
     /// docs/spec/sync/reclaim.yaml, Owners
-    pub retired: Vec<Retired>,
+    retired: Vec<Retired>,
+    /// docs/spec/principles.yaml, Cost
+    firsts: FxHashMap<Writer, usize>,
+    /// docs/spec/principles.yaml, Cost
+    indexes: FxHashSet<u32>,
     pub framed: Option<Writer>,
     /// docs/spec/sync/peers.yaml, Indexed
     pub spent: BTreeMap<Tie, u32>,
@@ -65,11 +70,65 @@ pub(super) fn exhausted() -> StorageError {
 }
 
 impl Owners {
+    /// docs/spec/sync/reclaim.yaml, Owners
     #[must_use]
+    pub fn retired(&self) -> &[Retired] {
+        owned(self.retired.len());
+        &self.retired
+    }
+
+    /// docs/spec/principles.yaml, Cost
+    fn indexed(&mut self) {
+        self.firsts.clear();
+        self.indexes.clear();
+        for (at, retired) in self.retired.iter().enumerate() {
+            self.firsts.entry(retired.writer).or_insert(at);
+            self.indexes.extend(retired.index);
+        }
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Owners
+    #[must_use]
+    pub fn retires(&self, writer: Writer) -> bool {
+        owned(1);
+        self.firsts.contains_key(&writer)
+    }
+
+    /// docs/spec/sync/peers.yaml, Indexed
+    #[must_use]
+    pub fn holds(&self, index: u32) -> bool {
+        owned(1);
+        self.indexes.contains(&index)
+    }
+
+    /// docs/spec/sync/peers.yaml, Indexed
+    pub fn name(&mut self, writer: Writer, index: u32) -> Option<Retired> {
+        owned(1);
+        let retired = self.retired.get_mut(*self.firsts.get(&writer)?)?;
+        if retired.index.is_some() {
+            return None;
+        }
+        retired.index = Some(index);
+        self.indexes.insert(index);
+        Some(*retired)
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Rotate
+    pub fn retake(&mut self, through: i64) -> Option<Retired> {
+        let retired = self.retired.last_mut()?;
+        let taken = *retired;
+        retired.through = through;
+        Some(taken)
+    }
+
+    #[must_use]
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub fn of(&self, counter: i64) -> Option<&Retired> {
-        self.retired
-            .iter()
-            .find(|retired| counter <= retired.through)
+        owned(1);
+        self.retired.get(
+            self.retired
+                .partition_point(|retired| retired.through < counter),
+        )
     }
 
     #[must_use]
@@ -83,12 +142,6 @@ impl Owners {
         self.of(counter)
             .map(|retired| retired.writer)
             .or(self.writer)
-    }
-
-    pub fn named(&mut self, writer: Writer) -> Option<&mut Retired> {
-        self.retired
-            .iter_mut()
-            .find(|retired| retired.writer == writer)
     }
 
     /// docs/spec/sync/peers.yaml, Indexed
@@ -111,6 +164,8 @@ impl Owners {
             minted,
             framed: self.framed == Some(writer),
         };
+        self.firsts.entry(writer).or_insert(self.retired.len());
+        self.indexes.extend(index);
         self.retired.push(retired);
         Ok(Some(retired))
     }
@@ -170,7 +225,11 @@ impl Owners {
             }
             keeps
         });
-        self.retired.len() != before
+        let spent = self.retired.len() != before;
+        if spent {
+            self.indexed();
+        }
+        spent
     }
 
     /// docs/spec/sync/reclaim.yaml, Owners
@@ -247,12 +306,15 @@ impl Owners {
         for each in &retired {
             taken.hold(each.held);
         }
-        Ok(Self {
+        let mut owners = Self {
             writer,
             retired,
             framed,
             spent,
             taken,
-        })
+            ..Self::default()
+        };
+        owners.indexed();
+        Ok(owners)
     }
 }

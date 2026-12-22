@@ -220,14 +220,10 @@ impl Containers {
             }
             return Ok(());
         }
-        let Some(retired) = self.owners.named(writer) else {
+        let Some(retired) = self.owners.name(writer, index) else {
             return Ok(());
         };
-        if retired.index.is_some() {
-            return Ok(());
-        }
         let held = retired.held;
-        retired.index = Some(index);
         self.unsaved_owners = true;
         self.unkeep();
         for record in self.records.values_mut().chain(self.foreign.values_mut()) {

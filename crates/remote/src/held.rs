@@ -1,6 +1,7 @@
 //! docs/spec/sync/link.yaml, Called, Folded; docs/spec/sync/push.yaml, Serial
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use sequence::Writer;
@@ -558,7 +559,101 @@ enum Admits {
     /// docs/spec/sync/reclaim.yaml, Ahead
     Any { folded: i64, own: Option<u32> },
     /// docs/spec/sync/reclaim.yaml, Wait
-    Wait,
+    Wait { from: i64 },
+}
+
+/// docs/spec/sync/reclaim.yaml, Owners
+#[derive(Clone, Default)]
+struct Passed {
+    waits: BTreeMap<String, BTreeMap<Writer, i64>>,
+    /// docs/spec/principles.yaml, Cost
+    by: BTreeMap<Writer, BTreeSet<String>>,
+    ended: BTreeSet<String>,
+    grown: BTreeSet<Writer>,
+}
+
+impl Passed {
+    fn file(&mut self, name: &str, writer: Writer, start: i64) {
+        crate::visit(1);
+        self.waits
+            .entry(name.to_owned())
+            .or_default()
+            .insert(writer, start);
+        self.by.entry(writer).or_default().insert(name.to_owned());
+    }
+
+    fn end(&mut self, name: &str) {
+        let Some(filed) = self.waits.remove(name) else {
+            return;
+        };
+        crate::visit(filed.len());
+        for writer in filed.keys() {
+            if let Some(names) = self.by.get_mut(writer) {
+                names.remove(name);
+                if names.is_empty() {
+                    self.by.remove(writer);
+                }
+            }
+        }
+    }
+
+    fn unfile(&mut self, name: &str, staged: bool) {
+        self.end(name);
+        if staged {
+            self.ended.insert(name.to_owned());
+        }
+    }
+
+    fn take(&mut self, writer: Writer) -> Vec<(String, i64)> {
+        let names = self.by.remove(&writer).unwrap_or_default();
+        crate::visit(names.len());
+        names
+            .into_iter()
+            .filter_map(|name| {
+                let filed = self.waits.get_mut(&name)?;
+                let start = filed.remove(&writer)?;
+                if filed.is_empty() {
+                    self.waits.remove(&name);
+                }
+                Some((name, start))
+            })
+            .collect()
+    }
+
+    fn of(&self, writer: Writer) -> impl Iterator<Item = (&str, i64)> {
+        self.by
+            .get(&writer)
+            .into_iter()
+            .flatten()
+            .filter_map(move |name| {
+                crate::visit(1);
+                let start = self.waits.get(name)?.get(&writer)?;
+                Some((name.as_str(), *start))
+            })
+    }
+
+    fn absorb(&mut self, staged: Self) {
+        for writer in staged.grown {
+            self.take(writer);
+        }
+        for name in &staged.ended {
+            self.end(name);
+        }
+        for (name, filed) in staged.waits {
+            for (writer, start) in filed {
+                self.file(&name, writer, start);
+            }
+        }
+    }
+}
+
+/// docs/spec/sync/reclaim.yaml, Wait
+#[derive(Clone)]
+struct Deferred {
+    chunks: Chunks,
+    ts: u64,
+    /// docs/spec/sync/reclaim.yaml, Owners
+    from: i64,
 }
 
 impl Hold {
@@ -668,10 +763,12 @@ pub struct Held {
     pub heard: Option<(Writer, u64)>,
     /// docs/spec/sync/reclaim.yaml, Owners
     admitted: BTreeMap<Writer, u64>,
+    /// docs/spec/sync/reclaim.yaml, Owners
+    passed: Passed,
     /// docs/spec/sync/pages.yaml, Applied
     retracting: BTreeSet<(u64, String, i64)>,
     /// docs/spec/sync/reclaim.yaml, Wait
-    deferred: BTreeMap<String, (Chunks, u64)>,
+    deferred: BTreeMap<String, Deferred>,
     /// docs/spec/fields/log.yaml, Flipped
     flipping: BTreeMap<u64, usize>,
     pub counts: Counts,
@@ -696,6 +793,7 @@ impl Held {
             revised: BTreeSet::new(),
             durable: BTreeSet::new(),
             seen: 0,
+            passed: Passed::default(),
             dirty: None,
             moved: None,
             lagged: BTreeSet::new(),
@@ -800,7 +898,7 @@ impl Held {
         let decided = self
             .deferred
             .get(name)
-            .is_some_and(|(chunks, _)| match self.heard {
+            .is_some_and(|Deferred { chunks, .. }| match self.heard {
                 Some((front, _)) if front != self.writer => true,
                 _ => matches!(chunks, Chunks::Started { writer, folded: Some(folded), .. }
                 if *writer == self.writer
@@ -860,7 +958,7 @@ impl Held {
     /// docs/spec/sync/reclaim.yaml, Wait
     pub fn hear(&mut self, fields: &mut Fields, heard: Option<(Writer, u64)>) -> Out<Vec<Settled>> {
         self.heard = heard;
-        self.release(fields)
+        self.release(fields, None)
     }
 
     /// docs/spec/sync/reset.md, Denied
@@ -1127,35 +1225,78 @@ impl Held {
     }
 
     /// docs/spec/sync/reclaim.yaml, Owners
-    fn admit(&mut self, fields: &Fields, name: &str, writer: Writer, admission: Admission) {
+    fn admit(
+        &mut self,
+        fields: &Fields,
+        (name, writer, admission): (&str, Writer, Admission),
+        source: Option<&Self>,
+    ) {
         let (Some(ready), Some(held)) = (admission.ready, fields.get(name)) else {
             return;
         };
-        if held
-            .owners()
-            .retired
-            .iter()
-            .any(|retired| retired.writer == writer)
-        {
-            let admitted = self.admitted.entry(writer).or_default();
-            *admitted = (*admitted).max(ready);
+        if held.owners().retires(writer) {
+            self.admit_ready(writer, ready, source);
         }
     }
 
+    /// docs/spec/sync/reclaim.yaml, Owners
+    fn admit_ready(&mut self, writer: Writer, ready: u64, source: Option<&Self>) {
+        if self.ready(writer, source).is_none_or(|held| held < ready) {
+            self.grow(writer, source);
+        }
+        let admitted = self.admitted.entry(writer).or_default();
+        *admitted = (*admitted).max(ready);
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Owners
+    fn grow(&mut self, writer: Writer, source: Option<&Self>) {
+        let mut starts = self.passed.take(writer);
+        if let Some(source) = source
+            && self.passed.grown.insert(writer)
+        {
+            starts.extend(
+                source
+                    .passed
+                    .of(writer)
+                    .filter(|(name, _)| !self.passed.ended.contains(*name))
+                    .map(|(name, start)| (name.to_owned(), start)),
+            );
+        }
+        for (name, start) in starts {
+            if let Some(deferred) = self.deferred.get_mut(&name) {
+                deferred.from = deferred.from.min(start);
+            }
+        }
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Owners
+    fn ready(&self, writer: Writer, source: Option<&Self>) -> Option<u64> {
+        self.admitted
+            .get(&writer)
+            .into_iter()
+            .chain(source.and_then(|source| source.admitted.get(&writer)))
+            .max()
+            .copied()
+    }
+
     /// docs/spec/sync/link.yaml, Folded
-    fn admit_members(&mut self, fields: &Fields, name: &str, chunks: &Chunks) {
+    fn admit_members(
+        &mut self,
+        fields: &Fields,
+        (name, chunks): (&str, &Chunks),
+        source: Option<&Self>,
+    ) {
         let (Chunks::Started { members, .. }, Some(held)) = (chunks, fields.get(name)) else {
             return;
         };
         for named in members {
-            let retired = held
-                .owners()
-                .retired
-                .iter()
-                .find(|retired| Hex::encode(&retired.writer.0) == named.writer);
-            if let (Some(retired), Some(ready)) = (retired, named.admission.ready) {
-                let admitted = self.admitted.entry(retired.writer).or_default();
-                *admitted = (*admitted).max(ready);
+            let writer = Hex::decode(&named.writer)
+                .and_then(|bytes| bytes.try_into().ok())
+                .map(Writer);
+            if let (Some(writer), Some(ready)) = (writer, named.admission.ready)
+                && held.owners().retires(writer)
+            {
+                self.admit_ready(writer, ready, source);
             }
         }
     }
@@ -1430,15 +1571,24 @@ impl Held {
                 settled.extend(forget_folded(&name, holding, held)?);
             }
         }
-        settled.extend(self.release(fields)?);
+        settled.extend(self.release(fields, None)?);
         Ok(settled)
     }
 
     /// docs/spec/sync/reclaim.yaml, Wait
-    fn admits(&self, name: &str, chunks: &Chunks, held: &Field) -> Admits {
+    fn admits(
+        &self,
+        name: &str,
+        chunks: &Chunks,
+        held: &Field,
+        (source, from): (Option<&Self>, i64),
+        passed: &mut Vec<(Writer, i64)>,
+    ) -> Admits {
+        let mut from = from;
         if let Chunks::Started { .. } = chunks {
-            if self.retired_waits(name, held) {
-                return Admits::Wait;
+            match self.retired_waits(name, held, (source, from), passed) {
+                ControlFlow::Break(from) => return Admits::Wait { from },
+                ControlFlow::Continue(passed) => from = passed,
             }
             if self.heard.is_some_and(|(front, _)| front != self.writer) {
                 return Admits::Own;
@@ -1468,7 +1618,7 @@ impl Held {
             own: *own,
         };
         match unanswered {
-            Some(oldest) if *folded >= oldest => Admits::Wait,
+            Some(oldest) if *folded >= oldest => Admits::Wait { from },
             None if *folded > held.counter() => any,
             _ if held.copy().is_some() => any,
             _ => Admits::Own,
@@ -1476,41 +1626,83 @@ impl Held {
     }
 
     /// docs/spec/sync/reclaim.yaml, Owners
-    fn retired_waits(&self, name: &str, held: &Field) -> bool {
+    fn retired_waits(
+        &self,
+        name: &str,
+        held: &Field,
+        (source, mut from): (Option<&Self>, i64),
+        passed: &mut Vec<(Writer, i64)>,
+    ) -> ControlFlow<i64, i64> {
         let answered = self.fields.get(name).map(|holding| &holding.pending);
         let owners = held.owners();
-        held.recorded()
-            .take_while(|record| owners.of(record.counter).is_some())
-            .any(|record| {
-                held.writer_of(record.counter)
-                    .filter(|writer| *writer != self.writer)
-                    .and_then(|writer| self.admitted.get(&writer))
-                    .is_some_and(|ready| record.mutation.push.is_some_and(|push| push <= *ready))
-                    && answered
-                        .is_none_or(|answered| !answered.contains_key(&Dot::own(record.counter)))
-            })
+        while let Some(first) = held.recorded_from(from).next() {
+            crate::visit(1);
+            let Some(retired) = owners.of(first.counter) else {
+                return ControlFlow::Continue(first.counter);
+            };
+            let through = retired.through;
+            if retired.writer == self.writer {
+                from = through.saturating_add(1);
+                continue;
+            }
+            if let Some(ready) = self.ready(retired.writer, source) {
+                for record in held
+                    .recorded_from(first.counter)
+                    .take_while(|record| record.counter <= through)
+                {
+                    crate::visit(1);
+                    if record.mutation.push.is_some_and(|push| push <= ready)
+                        && answered.is_none_or(|answered| {
+                            !answered.contains_key(&Dot::own(record.counter))
+                        })
+                    {
+                        return ControlFlow::Break(record.counter);
+                    }
+                }
+            }
+            passed.push((retired.writer, first.counter));
+            from = through.saturating_add(1);
+        }
+        ControlFlow::Continue(from)
     }
 
     /// docs/spec/sync/reclaim.yaml, Wait
     fn arrive(
         &mut self,
         fields: &mut Fields,
-        (name, chunks): (&str, Chunks),
+        (name, chunks, from): (&str, Chunks, i64),
         (ts, at): (u64, u64),
+        source: Option<&Self>,
     ) -> Out<Vec<Settled>> {
-        self.admit_members(fields, name, &chunks);
-        let admits = self.admits(name, &chunks, field(fields, name)?);
+        self.admit_members(fields, (name, &chunks), source);
+        let mut passed = Vec::new();
+        let admits = self.admits(
+            name,
+            &chunks,
+            field(fields, name)?,
+            (source, from),
+            &mut passed,
+        );
         let current = (admits == Admits::Own).then_some(self.writer);
         let Some(holding) = self.fields.get_mut(name) else {
             return Ok(Vec::new());
         };
-        if admits == Admits::Wait {
+        if let Admits::Wait { from } = admits {
             self.counts.deferred += 1;
-            self.deferred.insert(name.to_owned(), (chunks, ts));
+            for (writer, start) in passed {
+                self.passed.file(name, writer, start);
+            }
+            self.deferred
+                .insert(name.to_owned(), Deferred { chunks, ts, from });
             return Ok(Vec::new());
         }
-        if self.deferred.get(name).is_some_and(|(_, read)| *read <= ts) {
+        if self
+            .deferred
+            .get(name)
+            .is_some_and(|deferred| deferred.ts <= ts)
+        {
             self.deferred.remove(name);
+            self.passed.unfile(name, source.is_some());
         }
         if let Admits::Any { folded, own } = admits {
             field(fields, name)?.copied(folded, own);
@@ -1521,7 +1713,7 @@ impl Held {
     }
 
     /// docs/spec/sync/reclaim.yaml, Wait
-    fn release(&mut self, fields: &mut Fields) -> Out<Vec<Settled>> {
+    fn release(&mut self, fields: &mut Fields, source: Option<&Self>) -> Out<Vec<Settled>> {
         let mut settled = Vec::new();
         if self.deferred.is_empty() {
             return Ok(settled);
@@ -1529,13 +1721,15 @@ impl Held {
         crate::visit(self.deferred.len());
         self.seen += 1;
         let at = self.seen;
-        for (name, (chunks, ts)) in std::mem::take(&mut self.deferred) {
+        for (name, deferred) in std::mem::take(&mut self.deferred) {
             mark(&mut self.dirty, &name);
-            settled.extend(self.arrive(fields, (&name, chunks), (ts, at))?);
-            let Some(holding) = self.fields.get_mut(&name) else {
+            let Deferred { chunks, ts, from } = deferred;
+            settled.extend(self.arrive(fields, (&name, chunks, from), (ts, at), source)?);
+            if self.deferred.contains_key(&name) {
                 continue;
-            };
-            if !self.deferred.contains_key(&name) {
+            }
+            self.passed.unfile(&name, source.is_some());
+            if let Some(holding) = self.fields.get_mut(&name) {
                 settled.extend(forget_folded(&name, holding, field(fields, &name)?)?);
             }
         }
@@ -1583,9 +1777,10 @@ impl Held {
                 if self
                     .deferred
                     .get(&name)
-                    .is_some_and(|(_, read)| *read <= ts)
+                    .is_some_and(|deferred| deferred.ts <= ts)
                 {
                     self.deferred.remove(&name);
+                    self.passed.unfile(&name, false);
                 }
                 settled.extend(self.unkeyed(&name, unkeyed));
             }
@@ -1737,13 +1932,6 @@ impl Held {
             let Some(old) = self.fields.get(&name) else {
                 continue;
             };
-            if let Some(field) = fields.get(&name) {
-                for owner in &field.owners().retired {
-                    if let Some(ready) = self.admitted.get(&owner.writer) {
-                        edits.admitted.insert(owner.writer, *ready);
-                    }
-                }
-            }
             flipping.extend(old.flips.values().map(|(_, id)| *id));
             edits.fields.insert(
                 name,
@@ -1811,11 +1999,15 @@ impl Held {
             flipping,
         } = delta;
         self.seen = edits.seen;
+        self.passed.absorb(edits.passed);
         self.heard = edits.heard;
         self.counts.deferred += edits.counts.deferred;
         self.deferred = edits.deferred;
         self.revised.extend(edits.revised);
-        self.admitted.extend(edits.admitted);
+        for (writer, ready) in edits.admitted {
+            let admitted = self.admitted.entry(writer).or_default();
+            *admitted = (*admitted).max(ready);
+        }
         for id in flipping {
             self.flipping.remove(&id);
         }
@@ -1853,7 +2045,7 @@ impl Held {
         let chunked: BTreeSet<_> = transition.chunks.iter().map(|(name, _)| name).collect();
         for (writer, name, status, admission) in &transition.status {
             mark(&mut self.dirty, name);
-            self.admit(fields, name, *writer, *admission);
+            self.admit(fields, (name, *writer, *admission), Some(source));
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
@@ -1905,7 +2097,7 @@ impl Held {
                 holding.refused = true;
             }
         }
-        settled.extend(self.release(fields)?);
+        settled.extend(self.release(fields, Some(source))?);
         for name in source.deferred.keys() {
             if !self.deferred.contains_key(name) && touched.binary_search(name).is_err() {
                 self.leaving(source, fields, name, left)?;
@@ -1914,7 +2106,8 @@ impl Held {
         for (name, chunks) in transition.chunks {
             mark(&mut self.dirty, &name);
             if self.fields.contains_key(&name) {
-                settled.extend(self.arrive(fields, (&name, chunks), (ts, at))?);
+                let arrived = (name.as_str(), chunks, i64::MIN);
+                settled.extend(self.arrive(fields, arrived, (ts, at), Some(source))?);
             }
         }
         for name in &transition.current {
@@ -2173,11 +2366,7 @@ fn land(
                 field.foreign(seed) || holding.seeded == Seeded::Owed || stood.replaced(seeded);
             holding.seeded = Seeded::Landed;
             let asked = own.filter(|_| Some(writer) == current);
-            let retired = field
-                .owners()
-                .retired
-                .iter()
-                .any(|retired| retired.writer == writer);
+            let retired = field.owners().retires(writer);
             if let (Some(index), true) = (asked, retired) {
                 field.named_as(writer, index)?;
             }
@@ -2534,11 +2723,7 @@ fn placed_status(
         )?;
     }
     if let Some(index) = admission.index
-        && held
-            .owners()
-            .retired
-            .iter()
-            .any(|retired| retired.writer == writer)
+        && held.owners().retires(writer)
     {
         held.named_as(writer, index)?;
     }

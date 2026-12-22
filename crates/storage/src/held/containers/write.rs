@@ -227,11 +227,10 @@ impl Containers {
 
     /// docs/spec/sync/reclaim.yaml, Rotate
     pub fn retake(&mut self, through: i64) -> Result<Vec<Unkeyed>, StorageError> {
-        let Some(retired) = self.owners.retired.last_mut() else {
+        let Some(retired) = self.owners.retake(through) else {
             return Ok(Vec::new());
         };
         let (last, from, index) = (retired.through, retired.holds(), retired.index);
-        retired.through = through;
         self.unsaved_owners = true;
         if let Some(index) = index {
             self.unname(index, through);
@@ -615,7 +614,7 @@ impl Containers {
 
     /// docs/spec/sync/peers.yaml, Indexed
     pub(super) fn followed(&self, written: &Value) -> Result<Option<Value>, StorageError> {
-        let retired = &self.owners.retired;
+        let retired = self.owners.retired();
         let own = |held: u32| {
             held == super::UNINDEXED
                 || held == self.own_index()

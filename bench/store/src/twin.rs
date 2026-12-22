@@ -1615,7 +1615,7 @@ impl<'a> System<'a> {
         };
         let mut status = Vec::new();
         if let Some(field) = device.fields.get(NAME) {
-            for retired in &field.owners().retired {
+            for retired in field.owners().retired() {
                 let index = device.index_of(retired.writer);
                 let ready = self.deployment.written(retired.writer.tie());
                 status.push((
@@ -2587,7 +2587,7 @@ fn ahead(model: &mut Model) -> bool {
 fn retired() -> bool {
     let mut read = Vec::new();
     for n in [100_u64, 1000] {
-        match followed_retired(n) {
+        match followed_retired(n, (n, true)) {
             Ok(count) => {
                 println!(
                     "retired: n {n}: {count} retired writers, pieces and records read over {} records",
@@ -2610,35 +2610,567 @@ fn retired() -> bool {
             "retired: RED the retired writers a record reads grew more than 2x from n {s} to {l}"
         );
     }
+    held && history() && queue() && deferred() && readmitted() && readmissions() && reversed()
+}
+
+/// The retired writers one delivery of two records by writers that never retired reads as the
+/// field's history of retired writers grows: an edit touches only the writers it names
+/// (docs/spec/principles.yaml, Cost).
+fn history() -> bool {
+    let mut read = Vec::new();
+    for n in [100_u64, 1000] {
+        match followed_retired(n, (1, false))
+            .and_then(|followed| Ok(followed + delivered_retired(n)?))
+        {
+            Ok(count) => {
+                println!(
+                    "retired history: n {n}: {count} retired writers read by one delivery of 2 records and one driver landing naming 2 members and 2 statuses"
+                );
+                read.push(count);
+            }
+            Err(error) => {
+                println!("retired history: RED n {n}: {error}");
+                return false;
+            }
+        }
+    }
+    let [small, large] = read.as_slice() else {
+        return false;
+    };
+    let held = *large <= 2 * small.max(&1);
+    if !held {
+        println!(
+            "retired history: RED one delivery's retired writers read grew more than 2x as the history grew from 100 to 1000"
+        );
+    }
     held
 }
 
-fn followed_retired(n: u64) -> Out<u64> {
+/// The retired writers one driver landing of a page reads on a field whose one retired writer
+/// holds `n` queued records, at `n` 100 and 1000: a landing carries no admission the driver
+/// already holds, so it reads none of the queue (docs/spec/sync/reclaim.yaml, Owners;
+/// docs/spec/principles.yaml, Cost).
+fn queue() -> bool {
+    let mut read = Vec::new();
+    for n in [100_u64, 1000] {
+        match queued_retired(n) {
+            Ok(count) => {
+                println!(
+                    "retired queue: n {n}: {count} retired writers read by one driver landing over one retired writer's {n} queued records"
+                );
+                read.push(count);
+            }
+            Err(error) => {
+                println!("retired queue: RED n {n}: {error}");
+                return false;
+            }
+        }
+    }
+    let [small, large] = read.as_slice() else {
+        return false;
+    };
+    let held = *large <= 2 * small.max(&1);
+    if !held {
+        println!(
+            "retired queue: RED one landing's retired writers read grew more than 2x as the queue grew from 100 to 1000"
+        );
+    }
+    held
+}
+
+/// Reads of the retired writers as the driver lands one page on a field one writer wrote `n`
+/// queued records under before it retired.
+fn queued_retired(n: u64) -> Out<u64> {
+    let field = written([
+        ("twin queue 0".to_owned(), n),
+        ("twin queue 1".to_owned(), 1),
+    ])?;
+    let queued = field.recorded().count() as u64;
+    if queued != n + 1 || field.owners().retired().len() != 1 {
+        return Err(format!(
+            "{queued} records queued, not {}, or not one writer retired",
+            n + 1
+        ));
+    }
+    let mut held = Held::new(Writer::replica("twin queue 1"));
+    held.hold(NAME);
+    let mut fields = Fields::new();
+    fields.insert(NAME.to_owned(), field);
+    let transition = Transition {
+        ts: 1,
+        pages: vec![(
+            NAME.to_owned(),
+            Page {
+                row: None,
+                digest: 1,
+            },
+        )],
+        ..Transition::default()
+    };
+    let before = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed);
+    held.land(&mut fields, transition)
+        .map_err(|error| format!("the driver's landing: {error}"))?;
+    Ok(storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed) - before)
+}
+
+/// The records the driver visits as a started answer waits on one admitted retired writer's `n`
+/// queued records, answered one at a time, at `n` 100 and 1000: each answer resumes the wait at
+/// the record that held it (docs/spec/sync/reclaim.yaml, Wait, Owners;
+/// docs/spec/principles.yaml, Cost).
+fn deferred() -> bool {
+    let mut read = Vec::new();
+    for n in [100_u64, 1000] {
+        match answered_retired(n) {
+            Ok(count) => {
+                println!(
+                    "retired deferred: n {n}: {count} records visited answering one retired writer's {n} queued records under a waiting started answer"
+                );
+                read.push(count / n);
+            }
+            Err(error) => {
+                println!("retired deferred: RED n {n}: {error}");
+                return false;
+            }
+        }
+    }
+    let [small, large] = read.as_slice() else {
+        return false;
+    };
+    let held = *large <= 2 * small.max(&1);
+    if !held {
+        println!(
+            "retired deferred: RED the records one answer visits grew more than 2x as the queue grew from 100 to 1000"
+        );
+    }
+    held
+}
+
+/// Records the driver visits answering, one call each, the `n` queued records a retired writer
+/// admitted through its last push holds while a started answer waits on them.
+fn answered_retired(n: u64) -> Out<u64> {
+    let retired = Writer::replica("twin deferred 0");
+    let current = Writer::replica("twin deferred 1");
+    let (mut driver, mut fields, counters) =
+        waiting(&[(retired, n), (current, 1)], &[(retired, n)])?;
+    let before = remote::HELD_VISITED.load(std::sync::atomic::Ordering::Relaxed);
+    answer_each(&mut driver, &mut fields, &counters[&retired])?;
+    let visited = remote::HELD_VISITED.load(std::sync::atomic::Ordering::Relaxed) - before;
+    if !driver.deferring().is_empty() {
+        return Err("the started answer still waits with every record answered".to_owned());
+    }
+    Ok(visited)
+}
+
+/// A started answer waiting on the second of two retired writers, the first admitted only after:
+/// answering the second's records leaves it waiting on the first's (docs/spec/sync/reclaim.yaml,
+/// Owners).
+fn readmitted() -> bool {
+    let first = Writer::replica("twin deferred 0");
+    let second = Writer::replica("twin deferred 1");
+    let current = Writer::replica("twin deferred 2");
+    let held = waiting(&[(first, 1), (second, 2), (current, 1)], &[(second, 2)]).and_then(
+        |(mut driver, mut fields, counters)| {
+            driver
+                .land(&mut fields, admitting(&[(first, NAME, 1)], Vec::new()))
+                .map_err(|error| format!("the admission: {error}"))?;
+            answer_each(&mut driver, &mut fields, &counters[&second])?;
+            Ok(!driver.deferring().is_empty())
+        },
+    );
+    match held {
+        Ok(true) => {
+            println!("retired readmitted: the started answer waits on the writer admitted after");
+            true
+        }
+        Ok(false) => {
+            println!(
+                "retired readmitted: RED the started answer landed past a retired writer's admitted, unanswered record"
+            );
+            false
+        }
+        Err(error) => {
+            println!("retired readmitted: RED {error}");
+            false
+        }
+    }
+}
+
+type Deferred = (Held, Fields, BTreeMap<Writer, Vec<i64>>);
+
+/// A text the writers wrote in turn, each record riding its own push, each writer but the last
+/// retired, and a driver whose started answer waits on it with `admitted` admitted; with the
+/// queued records of each retired writer.
+fn waiting(writers: &[(Writer, u64)], admitted: &[(Writer, u64)]) -> Out<Deferred> {
+    let field = pushed(writers)?;
+    let owners = field.owners().clone();
+    let mut counters: BTreeMap<Writer, Vec<i64>> = BTreeMap::new();
+    for record in field.recorded() {
+        if let Some(owner) = owners.of(record.counter) {
+            counters
+                .entry(owner.writer)
+                .or_default()
+                .push(record.counter);
+        }
+    }
+    let (current, _) = writers
+        .last()
+        .copied()
+        .ok_or_else(|| "no writer".to_owned())?;
+    let mut driver = Held::new(current);
+    driver.hold(NAME);
+    let mut fields = Fields::new();
+    fields.insert(NAME.to_owned(), field);
+    let admitted: Vec<(Writer, &str, u64)> = admitted
+        .iter()
+        .map(|(writer, ready)| (*writer, NAME, *ready))
+        .collect();
+    driver
+        .land(
+            &mut fields,
+            admitting(
+                &admitted,
+                vec![(NAME.to_owned(), started(PAGE, Vec::new()))],
+            ),
+        )
+        .map_err(|error| format!("the started answer: {error}"))?;
+    if driver.deferring() != [NAME.to_owned()] {
+        return Err("the started answer does not wait on a retired writer".to_owned());
+    }
+    Ok((driver, fields, counters))
+}
+
+const PAGE: Page = Page {
+    row: None,
+    digest: 1,
+};
+
+/// A text the writers wrote in turn, each record riding its own push, each writer but the last
+/// retired.
+fn pushed(writers: &[(Writer, u64)]) -> Out<Field> {
+    let mut text = String::new();
+    let mut field =
+        Field::seed(&sequence::Kind::Text, Some(&Value::String(text.clone()))).map_err(held)?;
+    for (writer, writes) in writers {
+        field.write_as(*writer).map_err(held)?;
+        for push in 1..=*writes {
+            text.push('z');
+            let version = field.sequence();
+            let mutation = Mutation {
+                push: Some(push),
+                ..Mutation::default()
+            };
+            field
+                .write(
+                    &Value::String(text.clone()),
+                    version,
+                    (0, mutation),
+                    &mut || Ok(true),
+                )
+                .map_err(held)?;
+        }
+    }
+    Ok(field)
+}
+
+/// A transition admitting each writer through its push, with `chunks`.
+fn admitting(admitted: &[(Writer, &str, u64)], chunks: Vec<(String, Chunks)>) -> Transition {
+    Transition {
+        ts: 1,
+        chunks,
+        status: admitted
+            .iter()
+            .map(|(writer, name, ready)| {
+                let admission = remote::held::Admission {
+                    ready: Some(*ready),
+                    index: None,
+                    next: None,
+                    sealed: false,
+                };
+                (*writer, (*name).to_owned(), None, admission)
+            })
+            .collect(),
+        ..Transition::default()
+    }
+}
+
+/// Mints, calls and answers each record in its own call.
+fn answer_each(driver: &mut Held, fields: &mut Fields, counters: &[i64]) -> Out<()> {
+    let mut cursor = None;
+    for counter in counters {
+        driver
+            .minted(fields, NAME, *counter, &mut cursor)
+            .map_err(|error| format!("the mint: {error}"))?;
+        driver
+            .fly(fields, &[(NAME.to_owned(), *counter)], false)
+            .map_err(|error| format!("the call: {error}"))?;
+        driver
+            .answer(
+                fields,
+                Answer::Ran {
+                    ts: 2,
+                    verdicts: vec![Verdict::Applied],
+                    chunks: Vec::new(),
+                },
+            )
+            .map_err(|error| format!("the answer: {error}"))?;
+    }
+    Ok(())
+}
+
+/// The records and waits the driver visits as one transition admits `n` retired writers, one in
+/// each of `n` fields whose started answer waits on another retired writer, at `n` 100 and 1000:
+/// each wait resumes its scan from the start once a batch grows an admission, not once per
+/// admission (docs/spec/sync/reclaim.yaml, Owners; docs/spec/principles.yaml, Cost).
+fn readmissions() -> bool {
+    let mut read = Vec::new();
+    for n in [100_u64, 1000] {
+        match admitted_across(n) {
+            Ok(count) => {
+                println!(
+                    "retired readmissions: n {n}: {count} records and waits visited admitting {n} retired writers over {n} waiting fields"
+                );
+                read.push(count / n);
+            }
+            Err(error) => {
+                println!("retired readmissions: RED n {n}: {error}");
+                return false;
+            }
+        }
+    }
+    let [small, large] = read.as_slice() else {
+        return false;
+    };
+    let held = *large <= 2 * small.max(&1);
+    if !held {
+        println!(
+            "retired readmissions: RED the visits one admission costs grew more than 2x as writers and fields grew from 100 to 1000"
+        );
+    }
+    held
+}
+
+/// Visits as one transition admits, in each of `n` fields waiting on a shared admitted retired
+/// writer, the field's own earlier retired writer.
+fn admitted_across(n: u64) -> Out<u64> {
+    let shared = Writer::replica("twin across shared");
+    let current = Writer::replica("twin across current");
+    let mut driver = Held::new(current);
+    let mut fields = Fields::new();
+    let mut waits = Vec::new();
+    let mut late = Vec::new();
+    for at in 0..n {
+        let name = format!("twin across {at}");
+        let own = Writer::replica(&name);
+        fields.insert(
+            name.clone(),
+            pushed(&[(own, 1), (shared, 1), (current, 1)])?,
+        );
+        driver.hold(&name);
+        waits.push((name.clone(), started(PAGE, Vec::new())));
+        late.push((own, name));
+    }
+    let names: Vec<(Writer, &str, u64)> = late
+        .iter()
+        .map(|(_, name)| (shared, name.as_str(), 1))
+        .collect();
+    driver
+        .land(&mut fields, admitting(&names, waits))
+        .map_err(|error| format!("the started answers: {error}"))?;
+    if driver.deferring().len() as u64 != n {
+        return Err("a started answer does not wait on the shared writer".to_owned());
+    }
+    let own: Vec<(Writer, &str, u64)> = late
+        .iter()
+        .map(|(writer, name)| (*writer, name.as_str(), 1))
+        .collect();
+    let before = remote::HELD_VISITED.load(std::sync::atomic::Ordering::Relaxed);
+    driver
+        .land(&mut fields, admitting(&own, Vec::new()))
+        .map_err(|error| format!("the admissions: {error}"))?;
+    let visited = remote::HELD_VISITED.load(std::sync::atomic::Ordering::Relaxed) - before;
+    if driver.deferring().len() as u64 != n {
+        return Err("a started answer stopped waiting".to_owned());
+    }
+    Ok(visited)
+}
+
+/// The records the driver visits as `n` retired writers, one queued record each, are admitted
+/// one a transition from the last to the first while a started answer waits, at `n` 100 and
+/// 1000: each admission resumes the wait at the admitted writer's records, never the field's
+/// first (docs/spec/sync/reclaim.yaml, Owners; docs/spec/principles.yaml, Cost).
+fn reversed() -> bool {
+    let mut read = Vec::new();
+    for n in [100_u64, 1000] {
+        match admitted_reversed(n) {
+            Ok(count) => {
+                println!(
+                    "retired reversed: n {n}: {count} records visited admitting {n} retired writers one a transition, last first"
+                );
+                read.push(count / n);
+            }
+            Err(error) => {
+                println!("retired reversed: RED n {n}: {error}");
+                return false;
+            }
+        }
+    }
+    let [small, large] = read.as_slice() else {
+        return false;
+    };
+    let held = *large <= 2 * small.max(&1);
+    if !held {
+        println!(
+            "retired reversed: RED the records one admission visits grew more than 2x as the retired writers grew from 100 to 1000"
+        );
+    }
+    held
+}
+
+/// Visits as each of the first `n - 1` of `n` retired writers is admitted in its own transition,
+/// from the last to the first, while a started answer waits on the last.
+fn admitted_reversed(n: u64) -> Out<u64> {
+    let mut writers: Vec<(Writer, u64)> = (0..n)
+        .map(|at| (Writer::replica(&format!("twin reversed {at}")), 1))
+        .collect();
+    let last = writers.last().map(|(writer, _)| *writer);
+    writers.push((Writer::replica("twin reversed current"), 1));
+    let last = last.ok_or_else(|| "no retired writer".to_owned())?;
+    let (mut driver, mut fields, _) = waiting(&writers, &[(last, 1)])?;
+    let before = remote::HELD_VISITED.load(std::sync::atomic::Ordering::Relaxed);
+    for (writer, _) in writers.iter().take(writers.len() - 2).rev() {
+        driver
+            .land(&mut fields, admitting(&[(*writer, NAME, 1)], Vec::new()))
+            .map_err(|error| format!("the admission: {error}"))?;
+    }
+    let visited = remote::HELD_VISITED.load(std::sync::atomic::Ordering::Relaxed) - before;
+    if driver.deferring() != [NAME.to_owned()] {
+        return Err("the started answer stopped waiting".to_owned());
+    }
+    Ok(visited)
+}
+
+/// A started answer of no folds by another writer naming `members`.
+fn started(page: Page, members: Vec<remote::held::Named>) -> Chunks {
+    Chunks::Started {
+        control: Version {
+            counter: 1,
+            nonce: 1,
+        },
+        seed: 1,
+        seeded: None,
+        page,
+        writer: Writer::replica("twin other 1"),
+        own: None,
+        members,
+        status: None,
+        folded: None,
+        landing: Delivery::Folds(Vec::new()),
+    }
+}
+
+/// A text field `n + 1` writers wrote in turn, each but the last retired.
+fn retired_field(n: u64) -> Out<Field> {
+    written((0..=n).map(|at| (format!("twin retired {at}"), 1)))
+}
+
+/// A text field the writers wrote in turn, each its count of records, each but the last retired.
+fn written(writers: impl IntoIterator<Item = (String, u64)>) -> Out<Field> {
     let mut text = String::from("a");
     let mut field =
         Field::seed(&sequence::Kind::Text, Some(&Value::String(text.clone()))).map_err(held)?;
-    for at in 0..=n {
+    for (writer, writes) in writers {
+        field.write_as(Writer::replica(&writer)).map_err(held)?;
+        for _ in 0..writes {
+            text.push('z');
+            let version = field.sequence();
+            field
+                .write(
+                    &Value::String(text.clone()),
+                    version,
+                    (0, Mutation::default()),
+                    &mut || Ok(true),
+                )
+                .map_err(held)?;
+        }
+    }
+    Ok(field)
+}
+
+/// Reads of the retired writers as the driver lands one started answer of no folds on a field `n`
+/// writers retired from, their records gone so none stays queued, naming a
+/// retired member and another, each with its ready status and no index, so no retired writer is
+/// named (docs/spec/sync/link.yaml, Folded;
+/// docs/spec/sync/reclaim.yaml, Owners).
+fn delivered_retired(n: u64) -> Out<u64> {
+    let mut field = retired_field(n)?;
+    let counters: Vec<i64> = field.recorded().map(|record| record.counter).collect();
+    for counter in counters {
         field
-            .write_as(Writer::replica(&format!("twin retired {at}")))
-            .map_err(held)?;
-        text.push('z');
-        let version = field.sequence();
-        field
-            .write(
-                &Value::String(text.clone()),
-                version,
-                (0, Mutation::default()),
-                &mut || Ok(true),
-            )
+            .forget(storage::held::Dot::own(counter))
             .map_err(held)?;
     }
+    if field.recorded().next().is_some() || field.owners().retired().len() as u64 != n {
+        return Err("the retired writers' records stay queued, or their writers left".to_owned());
+    }
+    let mut held = Held::new(Writer::replica(&format!("twin retired {n}")));
+    held.hold(NAME);
+    let mut fields = Fields::new();
+    fields.insert(NAME.to_owned(), field);
+    let named = [
+        Writer::replica("twin retired 0"),
+        Writer::replica("twin other 0"),
+    ];
+    let admission = remote::held::Admission {
+        ready: Some(1),
+        index: None,
+        next: None,
+        sealed: false,
+    };
+    let page = Page {
+        row: None,
+        digest: 1,
+    };
+    let transition = Transition {
+        ts: 1,
+        pages: vec![(NAME.to_owned(), page)],
+        chunks: vec![(
+            NAME.to_owned(),
+            started(
+                page,
+                named
+                    .iter()
+                    .map(|writer| remote::held::Named {
+                        writer: value::Hex::encode(&writer.0),
+                        status: None,
+                        admission,
+                        folded: None,
+                    })
+                    .collect(),
+            ),
+        )],
+        status: named
+            .iter()
+            .map(|writer| (*writer, NAME.to_owned(), None, admission))
+            .collect(),
+        ..Transition::default()
+    };
+    let before = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed);
+    held.land(&mut fields, transition)
+        .map_err(|error| format!("the driver's landing: {error}"))?;
+    Ok(storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed) - before)
+}
+
+/// Reads of the retired writers as `pairs` pairs of records land on a field `n` writers retired
+/// from: with `named`, each pair's first record is a retired writer's, naming it, else neither is.
+fn followed_retired(n: u64, (pairs, named): (u64, bool)) -> Out<u64> {
+    let mut field = retired_field(n)?;
     let unnamed = field.owners().unnamed_writers().count() as u64;
     if unnamed != n {
         return Err(format!("{unnamed} retired writers unnamed, not {n}"));
     }
-    let records = (0..2 * n)
+    let records = (0..2 * pairs)
         .map(|at| {
-            let writer = if at % 2 == 0 {
+            let writer = if named && at % 2 == 0 {
                 format!("twin retired {}", at / 2)
             } else {
                 format!("twin other {at}")
@@ -2667,10 +3199,11 @@ fn followed_retired(n: u64) -> Out<u64> {
         )
         .map_err(held)?;
     let read = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed) - before;
-    let named = field.owners().unnamed_writers().count();
-    if named != 0 {
+    let unnamed = field.owners().unnamed_writers().count() as u64;
+    let left = if named { n - pairs } else { n };
+    if unnamed != left {
         return Err(format!(
-            "{named} retired writers left unnamed by their records"
+            "{unnamed} retired writers left unnamed, not {left}"
         ));
     }
     Ok(read)

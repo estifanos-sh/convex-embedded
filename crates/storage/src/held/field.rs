@@ -279,7 +279,7 @@ impl Field {
 
     /// docs/spec/sync/reclaim.yaml, Rotate
     pub fn retake(&mut self, sealed: Writer) -> Result<(Vec<i64>, Vec<Unkeyed>), StorageError> {
-        let retired = &self.owners().retired;
+        let retired = self.owners().retired();
         let Some(at) = retired.iter().position(|retired| retired.writer == sealed) else {
             return Ok((Vec::new(), Vec::new()));
         };
@@ -333,7 +333,7 @@ impl Field {
     #[must_use]
     pub fn stranding(&self, sealed: &[Writer]) -> Vec<(i64, Option<Writer>)> {
         let owners = self.owners();
-        let mut retired = owners.retired.iter().peekable();
+        let mut retired = owners.retired().iter().peekable();
         let mut under = None;
         let mut stranding = Vec::new();
         for record in self.recorded() {
@@ -463,7 +463,7 @@ impl Field {
     pub fn unlisted(&mut self, writer: Writer) {
         let owners = self.owners();
         if !owners
-            .retired
+            .retired()
             .iter()
             .any(|retired| retired.writer == writer && retired.index.is_none())
             || self
@@ -734,48 +734,44 @@ impl Field {
     }
 
     pub fn recorded(&self) -> Box<dyn Iterator<Item = Recorded<'_>> + '_> {
+        self.recorded_from(i64::MIN)
+    }
+
+    pub fn recorded_from(&self, from: i64) -> Box<dyn Iterator<Item = Recorded<'_>> + '_> {
         match self {
-            Self::Text(chars) => Box::new(chars.records.iter().map(|(counter, record)| Recorded {
-                counter,
-                mutation: record.mutation(),
-                stage: record.stage,
-                writer: record.writer(),
-                pair: record.pair(),
-                emptied: record.emptied != Emptied::No,
-            })),
-            Self::Kinds(containers) => {
-                Box::new(containers.records.values().map(|record| Recorded {
+            Self::Text(chars) => {
+                Box::new(
+                    chars
+                        .records
+                        .range(from..)
+                        .map(|(counter, record)| Recorded {
+                            counter,
+                            mutation: record.mutation(),
+                            stage: record.stage,
+                            writer: record.writer(),
+                            pair: record.pair(),
+                            emptied: record.emptied != Emptied::No,
+                        }),
+                )
+            }
+            Self::Kinds(containers) => Box::new(containers.records.range(from..).map(
+                |(_, record)| Recorded {
                     counter: record.counter,
                     mutation: &record.mutation,
                     stage: record.stage,
                     writer: record.writer,
                     pair: record.pair,
                     emptied: record.emptied != Emptied::No,
-                }))
-            }
+                },
+            )),
         }
     }
 
     #[must_use]
     pub fn record(&self, counter: i64) -> Option<Recorded<'_>> {
-        match self {
-            Self::Text(chars) => chars.records.get(&counter).map(|record| Recorded {
-                counter,
-                mutation: record.mutation(),
-                stage: record.stage,
-                writer: record.writer(),
-                pair: record.pair(),
-                emptied: record.emptied != Emptied::No,
-            }),
-            Self::Kinds(containers) => containers.records.get(&counter).map(|record| Recorded {
-                counter,
-                mutation: &record.mutation,
-                stage: record.stage,
-                writer: record.writer,
-                pair: record.pair,
-                emptied: record.emptied != Emptied::No,
-            }),
-        }
+        self.recorded_from(counter)
+            .next()
+            .filter(|record| record.counter == counter)
     }
 
     /// docs/spec/fields/kinds.yaml, Commands

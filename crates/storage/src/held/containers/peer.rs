@@ -236,7 +236,7 @@ impl Containers {
         let writers: Vec<(u32, Tie)> = std::iter::once((self.own_index(), self.tie))
             .chain(
                 self.owners
-                    .retired
+                    .retired()
                     .iter()
                     .map(|retired| (retired.holds(), retired.writer.tie())),
             )
