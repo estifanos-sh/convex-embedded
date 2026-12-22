@@ -4,9 +4,16 @@ import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
 import { Meter } from "../meter";
 import type { Doc, MutationCtx } from "../server";
+import type { Fields } from "../chunked/store";
 import type { Bare, Committed, HeldVerdicts, Receipt } from "./answers";
 import { Paged } from "../../server/paged";
-import type { Reminted, Resend, Retired } from "../../../../../docs/spec/mutations/admission.yaml";
+import type {
+  Amended,
+  Reminted,
+  Resend,
+  Retired,
+  Slot,
+} from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Resent } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Twice } from "../../../../../docs/spec/storage/outbox.md";
 import type { Verdicts } from "../../../../../docs/spec/fields/merge.yaml";
@@ -25,6 +32,8 @@ const FORWARDS = "by_writer_and_ready_and_forwarded_and_part";
 /** {@link Twice} */
 const FORWARDED = "by_writer_and_forwarded_and_part";
 const encoder = new TextEncoder();
+/** {@link Slot}; docs/spec/sync/push.yaml, Durable */
+const SLOT = 2;
 
 /** {@link Twice} */
 type Batched = Extract<Doc<"receipts">, { entries: unknown }>;
@@ -44,19 +53,52 @@ interface Open {
   readonly entries: readonly Receipt[];
 }
 
-type Filed = Stored | Open;
+/** {@link Resend} */
+interface Slotted {
+  readonly kind: "slot";
+  readonly from: number;
+  readonly entries: readonly Receipt[];
+}
+
+type Filed = Stored | Open | Slotted;
 
 /** {@link Resend} {@link Retired} */
 export class Receipts {
   #read: Stored | null = null;
-  readonly #filed: Receipt[] = [];
+  #filed: Receipt[] = [];
+  readonly #paging: Receipt[] = [];
   #bytes = 0;
+  #slot: readonly Receipt[];
+  #moved = false;
 
   constructor(
     private readonly db: MutationCtx["db"],
     readonly writer: string,
+    slot: readonly Receipt[] = [],
     private readonly under?: number,
-  ) {}
+  ) {
+    this.#slot = slot;
+  }
+
+  /** {@link Resend} */
+  static async open(
+    this: void,
+    db: MutationCtx["db"],
+    writer: string,
+  ): Promise<{ receipts: Receipts; row: Doc<"admissions"> | null }> {
+    const row = await db
+      .query("admissions")
+      .withIndex("by_writer", (q) => q.eq("writer", writer))
+      .unique();
+    return { receipts: new Receipts(db, writer, row?.slot), row };
+  }
+
+  /** {@link Resend} */
+  async kept(row: Doc<"admissions"> | null): Promise<void> {
+    const slot = await this.close(row, row?.acked ?? -1);
+    if (row !== null && slot !== undefined)
+      await this.db.patch("admissions", row._id, { slot: slot.slot });
+  }
 
   static alone(this: void, writer: string, receipt: Receipt): Record<string, unknown> {
     return { writer, from: receipt.counter, through: receipt.counter, entries: [receipt] };
@@ -66,7 +108,36 @@ export class Receipts {
   async find(counter: number, acked = -1): Promise<Receipt | null> {
     if (counter <= acked) return null;
     const filed = await this.#holding(counter);
-    return filed?.entries[counter - filed.from] ?? null;
+    const receipt = filed?.entries[counter - filed.from];
+    if (receipt === undefined) return null;
+    const refused: { field: string }[] = [];
+    let flipped: string | undefined;
+    for (const amend of await this.db
+      .query("amends")
+      .withIndex("by_writer_and_counter", (q) => q.eq("writer", this.writer).eq("counter", counter))
+      .collect()) {
+      if (amend.kind === "refused") refused.push({ field: amend.field });
+      else flipped = amend.code;
+    }
+    const fielded =
+      refused.length === 0
+        ? receipt
+        : { ...receipt, fields: [...(receipt.fields ?? []), ...refused] };
+    return flipped === undefined ? fielded : Receipts.#flipped(fielded, flipped);
+  }
+
+  /** {@link Amended}, {@link Flipped} */
+  static #flipped(this: void, receipt: Receipt, code: string): Receipt {
+    const limit = code === "EMBEDDED_INADMISSIBLE";
+    const { effects: _, held, ...rest } = receipt;
+    return {
+      ...rest,
+      outcome: limit ? "limitExceeded" : "rejected",
+      error: limit
+        ? { code, refusal: "limitExceeded", reason: "its fold refused it" }
+        : { code: "EMBEDDED_REJECTED", reason: `its fold refused it ${code}` },
+      held: { each: "x".repeat(held?.each.length ?? 0), code },
+    };
   }
 
   async #holding(counter: number): Promise<Filed | null> {
@@ -77,6 +148,9 @@ export class Receipts {
       counter - open.counter < this.#filed.length
     )
       return { kind: "open", from: open.counter, entries: this.#filed };
+    const slot = this.#slot[0];
+    if (slot !== undefined && slot.counter <= counter && counter - slot.counter < this.#slot.length)
+      return { kind: "slot", from: slot.counter, entries: this.#slot };
     const read = this.#read;
     if (read !== null && read.from <= counter && counter - read.from < read.entries.length)
       return read;
@@ -94,7 +168,7 @@ export class Receipts {
       this.#read = null;
       return null;
     }
-    const docs = await this.#page(doc);
+    const docs = await this.#parted(doc);
     const parts = docs.flatMap(({ entries }) => entries);
     const filed: Stored = {
       kind: "stored",
@@ -129,7 +203,7 @@ export class Receipts {
   }
 
   /** {@link Resend} */
-  async #page(doc: Batched): Promise<Batched[]> {
+  async #parted(doc: Batched): Promise<Batched[]> {
     if ((doc.parts ?? 1) === 1) return [doc];
     const docs = await this.db
       .query("receipts")
@@ -192,28 +266,58 @@ export class Receipts {
     });
   }
 
-  async file(receipt: Receipt): Promise<void> {
+  file(receipt: Receipt): void {
+    this.#filed.push(receipt);
+  }
+
+  /** {@link Slot} {@link Retired} */
+  async close(
+    row: Fields<"admissions"> | null,
+    acked: number,
+  ): Promise<{ slot: Receipt[] | undefined } | undefined> {
+    if (this.#filed.length === 0)
+      return this.#moved
+        ? { slot: this.#slot.length === 0 ? undefined : [...this.#slot] }
+        : undefined;
+    const held = [...this.#slot, ...this.#filed].filter(({ counter }) => counter > acked);
+    let at = Math.max(0, held.length - SLOT);
+    while (
+      at < held.length &&
+      (row === null ||
+        DocumentSize.measure({ ...row, slot: held.slice(at) }, LIMITS.longestId) >
+          LIMITS.documentBytes)
+    )
+      at += 1;
+    for (const receipt of held.slice(0, at)) await this.#page(receipt);
+    await this.#flush();
+    this.#filed = [];
+    this.#slot = held.slice(at);
+    this.#moved = false;
+    return { slot: this.#slot.length === 0 ? undefined : [...this.#slot] };
+  }
+
+  async #page(receipt: Receipt): Promise<void> {
     const bytes = DocumentSize.value(receipt);
-    const last = this.#filed.at(-1);
+    const last = this.#paging.at(-1);
     // docs/spec/runtime/limits/fields.yaml, Batch
     if (
       last !== undefined &&
       (last.counter + 1 !== receipt.counter ||
-        this.#filed.length === LIMITS.arrayItems ||
+        this.#paging.length === LIMITS.arrayItems ||
         this.#bytes + bytes > LIMITS.documentBytes)
     )
-      await this.close();
-    if (this.#filed.length === 0)
+      await this.#flush();
+    if (this.#paging.length === 0)
       this.#bytes = DocumentSize.measure(
         { writer: this.writer, from: receipt.counter, through: receipt.counter, entries: [] },
         LIMITS.longestId,
       );
-    this.#filed.push(receipt);
+    this.#paging.push(receipt);
     this.#bytes += bytes;
   }
 
-  async close(): Promise<void> {
-    await this.#insert(this.#filed.splice(0), this.under);
+  async #flush(): Promise<void> {
+    await this.#insert(this.#paging.splice(0), this.under);
   }
 
   async #insert(entries: Receipt[], under?: number): Promise<void> {
@@ -426,15 +530,18 @@ export class Receipts {
   }
 
   static #same(this: void, a: Filed, b: Filed): boolean {
-    return a === b || (a.kind === "open" && b.kind === "open");
+    return a === b || (a.kind !== "stored" && a.kind === b.kind);
   }
 
   /** {@link Resend} */
   async #patch(filed: Filed, entries: Receipt[]): Promise<void> {
     if (filed.kind === "open") {
-      this.#filed.splice(0);
-      this.#bytes = 0;
-      for (const entry of entries) await this.file(entry);
+      this.#filed = entries;
+      return;
+    }
+    if (filed.kind === "slot") {
+      this.#slot = entries;
+      this.#moved = true;
       return;
     }
     const [doc] = filed.docs;
@@ -448,59 +555,14 @@ export class Receipts {
       return;
     }
     await this.#delete(filed);
-    const packed = new Receipts(this.db, this.writer, filed.through);
-    for (const entry of entries) await packed.file(entry);
-    await packed.close();
+    const packed = new Receipts(this.db, this.writer, undefined, filed.through);
+    for (const entry of entries) await packed.#page(entry);
+    await packed.#flush();
   }
 
   async #delete(filed: Stored): Promise<void> {
     for (const { _id } of filed.docs) await this.db.delete("receipts", _id);
     this.#read = null;
-  }
-
-  /** {@link Flipped}, {@link Resend} */
-  async flip(counter: number, code: string): Promise<void> {
-    const filed = await this.#holding(counter);
-    const at = filed === null ? -1 : counter - filed.from;
-    const entry = filed?.entries[at];
-    if (filed === null || entry === undefined) return;
-    const limit = code === "EMBEDDED_INADMISSIBLE";
-    const { effects: _, held, ...rest } = entry;
-    const entries = [...filed.entries];
-    entries[at] = {
-      ...rest,
-      outcome: limit ? "limitExceeded" : "rejected",
-      error: limit
-        ? { code, refusal: "limitExceeded", reason: "its fold refused it" }
-        : { code: "EMBEDDED_REJECTED", reason: `its fold refused it ${code}` },
-      held: { each: "x".repeat(held?.each.length ?? 0), code },
-    };
-    await this.#patch(filed, entries);
-  }
-
-  /** {@link Resend} {@link Retired} */
-  async refuse(counter: number, field: string): Promise<void> {
-    const filed = await this.#holding(counter);
-    const at = filed === null ? -1 : counter - filed.from;
-    const entry = filed?.entries[at];
-    if (filed === null || entry === undefined) return;
-    const entries = [...filed.entries];
-    entries[at] = { ...entry, fields: [...(entry.fields ?? []), { field }] };
-    if (entries.length === 1 || filed.kind === "open") return await this.#patch(filed, entries);
-    await this.#delete(filed);
-    let low = 0;
-    let high = entries.length;
-    while (high - low > 1) {
-      const middle = (low + high) >>> 1;
-      if (at < middle) {
-        await this.#insert(entries.slice(middle, high), filed.through);
-        high = middle;
-      } else {
-        await this.#insert(entries.slice(low, middle), filed.through);
-        low = middle;
-      }
-    }
-    await this.#insert(entries.slice(low, high), filed.through);
   }
 
   /** {@link Retired} {@link Reminted} */
@@ -511,16 +573,22 @@ export class Receipts {
       .withIndex(FORWARDS, (q) => q.eq("writer", this.writer).gte("ready", -1).lte("ready", acked))
       .take(2);
     if (forwarded !== undefined) await this.db.delete("receipts", forwarded._id);
+    // {@link Amended}
+    const [amend, amended] = await this.db
+      .query("amends")
+      .withIndex("by_writer_and_counter", (q) => q.eq("writer", this.writer).lte("counter", acked))
+      .take(2);
+    if (amend !== undefined) await this.db.delete("amends", amend._id);
+    const behind = owed !== undefined || amended !== undefined;
     const first = Receipts.#batched(
       await this.db
         .query("receipts")
         .withIndex(INDEX, (q) => q.eq("writer", this.writer).gt("through", retired))
         .first(),
     );
-    if (first === null || first.through > acked)
-      return { through: retired, owed: owed !== undefined };
-    for (const { _id } of await this.#page(first)) await this.db.delete("receipts", _id);
-    return { through: first.through, owed: owed !== undefined };
+    if (first === null || first.through > acked) return { through: retired, owed: behind };
+    for (const { _id } of await this.#parted(first)) await this.db.delete("receipts", _id);
+    return { through: first.through, owed: behind };
   }
 
   /** {@link Retired} */
@@ -538,6 +606,13 @@ export class Receipts {
       .query("receipts")
       .withIndex(FORWARDS, (q) => q.eq("writer", writer).gte("ready", -1).lte("ready", acked))) {
       await ctx.db.delete("receipts", _id);
+      if ((await meter.shortfall(line)) !== undefined) return after;
+    }
+    // {@link Amended}
+    for await (const { _id } of ctx.db
+      .query("amends")
+      .withIndex("by_writer_and_counter", (q) => q.eq("writer", writer).lte("counter", acked))) {
+      await ctx.db.delete("amends", _id);
       if ((await meter.shortfall(line)) !== undefined) return after;
     }
     for await (const doc of ctx.db

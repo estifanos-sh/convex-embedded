@@ -1171,7 +1171,11 @@ export class System {
     ]);
     const restore = ctx.mark();
     try {
-      const receipts: Receipts = Reflect.construct(Receipts, [ctx.db, device.writer]);
+      const { receipts, row }: Awaited<ReturnType<typeof Receipts.open>> = await Reflect.apply(
+        Receipts.open,
+        undefined,
+        [ctx.db, device.writer],
+      );
       const bases = {
         stale: (): boolean => true,
         stood: async (table: string, rowId: string) =>
@@ -1209,14 +1213,14 @@ export class System {
         wrote: left.kind === "wrote" ? [{ table: PLACE.table, rowId: PLACE.rowId }] : [],
         held: [{ ...held, left }],
       });
-      await receipts.file({
+      receipts.file({
         counter: record.counter,
         at: ctx.db.vars.commitTs,
         claim: "",
         seed: new ArrayBuffer(0),
         outcome: "merge",
       });
-      await receipts.close();
+      await receipts.kept(row);
       const answer = await this.#deployment.push(ctx, checked, carry.take());
       await carry.enter(answer);
       const verdict = Paged.decode(answer.record?.held ?? [])[0];

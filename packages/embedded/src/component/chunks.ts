@@ -290,7 +290,9 @@ export const log = mutation({
     const log = new Log(store, store);
     const decoded = Paged.decode(rows);
     if (marked === true) return Paged.encode(await log.insert(args.writer, decoded));
-    await new Receipts(ctx.db, args.writer).hold(Paged.decode(verdicts ?? []));
+    const { receipts, row } = await Receipts.open(ctx.db, args.writer);
+    await receipts.hold(Paged.decode(verdicts ?? []));
+    await receipts.kept(row);
     const stood = args.trusted === undefined || (await new Stamp(ctx.db).since(args.trusted.stamp));
     return Paged.encode(
       await log.write({ ...args, rows: decoded, forget: Paged.decode(forget) }, stood),

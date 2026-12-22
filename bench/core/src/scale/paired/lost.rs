@@ -9,7 +9,8 @@
 //! docs/spec/mutations/admission.yaml, Resend).
 //!
 //! - `core lost answer`: a call its device ran (`attachments:attach`), replayed under its claim:
-//!   the deployment files no receipt again, and the row stands once.
+//!   the deployment runs it no more, answers it from its receipt, never `acked`, and the row
+//!   stands once.
 //! - `core lost forward`: a call the deployment decides (`reads:claim` of a row the device holds
 //!   and the deployment no longer does, so the device's run refuses it), forwarded again: the
 //!   deployment refuses none of it.
@@ -19,7 +20,8 @@
 //!   minted owned by that writer's prefix, and each row stands once, the text whole.
 //! - `core lost renamed`: a call its device ran offline under a writer the deployment never
 //!   admitted, replayed under the device's own writer, whose answer is lost and whose store empties
-//!   again: the second replay claims the writer the first ran under, and the row stands once.
+//!   again: the second replay claims the writer the first ran under, the deployment runs it once
+//!   and answers the second from its receipt, never `acked`, and the row stands once.
 //! - `core lost reforwarded`: the same of a call the deployment decides, forwarded offline over
 //!   a row the deployment removed before it ran: the second forward names the writer the first ran
 //!   under, and the deployment refuses none of it.
@@ -134,9 +136,15 @@ fn answer(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
             1,
         ),
         (
-            "receipts the deployment filed again for a call it answered",
-            "receipts",
-            sum(&|push| push["tabled"]["written"]["receipts"].as_u64()),
+            "runs the deployment made again of a call it answered",
+            "runs",
+            sum(&|push| push["stepped"]["calls"].as_u64()),
+            0,
+        ),
+        (
+            "answers told acked of a call whose receipt the deployment keeps",
+            "answers",
+            sum(&|push| push["acked"].as_u64()),
             0,
         ),
         ("rows the call stands as", "rows", rows, 1),
@@ -311,13 +319,22 @@ fn renamed(pack: &str, program: &str, dir: &Path) -> Result<Counted, String> {
     world.socket.close();
     Ok(vec![
         (
-            "receipts the deployment filed for one call",
-            "receipts",
+            "runs the deployment made of one call",
+            "runs",
             replayed
                 .iter()
-                .filter_map(|push| push["tabled"]["written"]["receipts"].as_u64())
+                .filter_map(|push| push["stepped"]["calls"].as_u64())
                 .sum(),
             1,
+        ),
+        (
+            "answers told acked of a call whose receipt the deployment keeps",
+            "answers",
+            replayed
+                .iter()
+                .filter_map(|push| push["acked"].as_u64())
+                .sum(),
+            0,
         ),
         ("rows the call stands as", "rows", rows, 1),
     ])

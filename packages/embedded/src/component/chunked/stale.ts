@@ -14,6 +14,7 @@ import type { Address } from "../../sequence/chunk/fold";
 import type { Version } from "./version";
 import type { Ask, Checked, Entered, Holds, Kept, Logs, Row, Source, Stored } from "./source";
 import { Unpushed } from "./unpushed";
+import { Amends } from "../sequenced/amends";
 
 import { hostedError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
@@ -136,7 +137,6 @@ export class Stale implements Source {
   async hold(
     fields: readonly Holds[],
     keep: { bytes: number; documents: number },
-    admitted: Admitted<Logged>,
   ): Promise<{ held: ReadonlySet<string>; entered: readonly Entered[] }> {
     const kept = { ...keep };
     const snapped: Rowed[] = [];
@@ -177,10 +177,11 @@ export class Stale implements Source {
       pages.push({ page, drafted });
       from += answered;
     }
+    const amends = new Amends(this.ctx.db);
     for (const { page, drafted } of pages) {
       await this.#write(Paged.decode(drafted.writes));
       for (const { writer, counter, code } of Paged.decode(drafted.flips))
-        await admitted.receipts(writer).flip(counter, code);
+        await amends.file({ writer, counter, kind: "flipped", code });
       reserve.bytesWritten += drafted.reserve.bytesWritten;
       reserve.documentsWritten += drafted.reserve.documentsWritten;
       await this.#entered(
@@ -196,7 +197,6 @@ export class Stale implements Source {
       const store = new ConvexStore(
         this.ctx,
         new Map(live.map(({ each }) => [each.place.field, each.place.rowId])),
-        admitted,
       );
       const folded = await new Holder(store, new Frames(this.ctx.db)).run(
         Paged.encode(live.map(({ each, row }) => Stale.#asked(each, row))),
@@ -263,7 +263,7 @@ export class Stale implements Source {
 
   /** {@link Hold} */
   async log(logs: Logs, verdicts: readonly Kept[], admitted: Admitted<Logged>): Promise<void> {
-    await admitted.receipts(logs.writer).hold(verdicts);
+    await (await admitted.receipts(logs.writer)).hold(verdicts);
     await new Log(new ConvexStore(this.ctx), admitted).write({
       ...logs,
       forget: logs.forget.flatMap((id) => {

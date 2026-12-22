@@ -123,7 +123,6 @@ export interface Source {
   hold(
     fields: readonly Holds[],
     keep: { bytes: number; documents: number },
-    admitted: Admitted<Logged>,
   ): Promise<{ held: ReadonlySet<string>; entered: readonly Entered[] }>;
   /** {@link Hold} */
   log(logs: Logs, verdicts: readonly Kept[], admitted: Admitted<Logged>): Promise<void>;

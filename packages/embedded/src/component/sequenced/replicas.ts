@@ -197,7 +197,7 @@ export class Replicas {
       previous = counter;
     }
     const readyThrough = row?.readyThrough ?? -1;
-    const receipts = new Receipts(db, writer.hex);
+    const receipts = new Receipts(db, writer.hex, row?.slot);
     const found: (Receipt | null)[] = [];
     for (const { counter } of asked.records)
       found.push(counter <= readyThrough ? await receipts.find(counter, row?.acked) : null);
@@ -259,6 +259,7 @@ export class Replicas {
         ended: "sealed",
         ...(acked === undefined ? {} : { acked }),
         collection: "started",
+        slot: undefined,
       });
       if (row.collection === "idle")
         await scheduler.runAfter(0, RETIRE, { writer, after: row.retiredThrough ?? -1 });
@@ -397,7 +398,7 @@ export class Replicas {
     const receipt =
       !bound || row === null || counter > (row.readyThrough ?? -1)
         ? null
-        : await owner.receipts(row.writer).find(counter, row.acked);
+        : await (await owner.receipts(row.writer)).find(counter, row.acked);
     return new Replicas(db, row, writer, claimed, receipt, owner, !bound);
   }
 
@@ -570,7 +571,7 @@ export class Replicas {
       this.owner.settle(held);
       this.#settled = { ...this.row, ...held };
     }
-    await this.owner.receipts(hex).file(kept);
+    (await this.owner.receipts(hex)).file(kept);
     return Replicas.#receipted(kept, counter);
   }
 

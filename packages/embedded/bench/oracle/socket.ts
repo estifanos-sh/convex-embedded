@@ -362,6 +362,9 @@ type Counted = {
   tabled: Tabled;
   sent: number;
   answered: number;
+  /** The answers the push told `acked`, a record at or below its writer's admitted counter whose
+   * receipt it found none of (docs/spec/mutations/admission.yaml, Resend, Slot). */
+  acked: number;
   /** Each record the push refused, by its refusal where typed and its code otherwise
    * (docs/spec/sync/push.yaml, Refused). */
   refusals: string[];
@@ -370,7 +373,10 @@ type Counted = {
 };
 
 /** What a scheduled job's transaction spent: by name, its calls and documents. */
-type Ran = Omit<Counted, "sent" | "answered" | "refusals" | "segments" | "stepped" | "bytes"> & {
+type Ran = Omit<
+  Counted,
+  "sent" | "answered" | "acked" | "refusals" | "segments" | "stepped" | "bytes"
+> & {
   name: string;
 };
 
@@ -769,6 +775,7 @@ class Socket {
               (Reflect.get(Object(request), "record") === undefined ? 0 : 1) +
               length(Reflect.get(Object(request), "asked")),
             answered: length(Reflect.get(Object(value), "answers")),
+            acked: Socket.#acked(value),
           },
           String(Reflect.get(Object(request), "replicaId")),
         );
@@ -868,6 +875,13 @@ class Socket {
         Reflect.get(Object(error), "code");
       return [String(refusal)];
     });
+  }
+
+  static #acked(this: void, value: unknown): number {
+    const answers: unknown = Reflect.get(Object(value), "answers");
+    return (Array.isArray(answers) ? answers : []).filter(
+      (answer: unknown) => Reflect.get(Object(answer), "outcome") === "acked",
+    ).length;
   }
 
   /** Keeps the push that just committed, with the commits since its device's push before it,

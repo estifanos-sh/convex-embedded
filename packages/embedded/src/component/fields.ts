@@ -78,6 +78,7 @@ import {
   spelledRow,
 } from "./sequenced/log";
 import { Render } from "./sequenced/render";
+import { Amends } from "./sequenced/amends";
 import { Receipts } from "./sequenced/receipts";
 import { Replicas } from "./sequenced/replicas";
 import { type Rendered, Room as Rooms } from "./room";
@@ -1780,6 +1781,7 @@ export const flip = mutation({
       next.push({ field: doc.field, opened, doc });
     }
     let flipped = false;
+    const amends = new Amends(ctx.db);
     for (const { field, opened, doc } of next) {
       if (doc.verdict === "refused" || opened.shown.knows(doc.writer, doc.counter)) continue;
       await logAbove(ctx.db, field, doc.writer, doc.counter);
@@ -1788,7 +1790,12 @@ export const flip = mutation({
         ...(await spelledRow(ctx.db, field, new Row(writer, counter, stamp, frontier, []))),
         verdict: "refused",
       });
-      await new Receipts(ctx.db, writer.hex).refuse(counter - 1, field);
+      await amends.file({
+        writer: writer.hex,
+        counter: counter - 1,
+        kind: "refused",
+        field,
+      });
       flipped = true;
     }
     const handed = new Map((holds ?? []).map((each) => [each.name, each]));

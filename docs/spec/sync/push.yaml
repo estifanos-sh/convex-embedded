@@ -30,7 +30,9 @@ Batch:
     transaction, limits, conflicts and failure are that record's alone, so a conflict retries one
     record and a failure refuses one record. A call costs what its record's mutation costs on plain
     Convex, plus the log rows of the collaborative fields it wrote, each the size of the record's
-    ops there, and a constant number of the writer's own documents; nothing grows with the records
+    ops there, and a constant number of the writer's own documents: its admission row, which holds
+    its newest receipts, and a receipt page only for one past them its writer has not acknowledged
+    (mutations/admission.yaml, Slot); nothing grows with the records
     queued beside it, the rows other writers logged or the size of a field it writes, so nothing
     measures a room or cuts a batch.
   from: [principles.Convex, principles.OnePath, principles.Cost, runtime/limits/transactions.Line]
@@ -227,8 +229,10 @@ Lost:
     than the device's oldest, from a failed query, or after a call committed, so the device lays
     no failure on a record for one alone (Resent). A call whose answer was lost goes again on the
     next socket as it was, its ids bound as its sender holds them (storage/ids.md, Bound), and a
-    committed record is answered from its receipt, whose claim no spelling of its ids changes
-    (mutations/admission.yaml, Claim), or reclaimed once the receipt retired (sync/reclaim.yaml,
+    committed record is answered from its receipt, the one its writer's admission row holds or a
+    page it moved to, an own or a carried record's alike (mutations/admission.yaml, Resend), whose
+    claim no spelling of its ids changes (mutations/admission.yaml, Claim), or reclaimed once the
+    receipt retired (sync/reclaim.yaml,
     Settled). A receipt keeps the commit timestamp of the call that settled its record, and an
     answer from it names that timestamp (`at`), which the device settles the record at in place of
     the resend's own: the rows that record wrote are the deployment's from that commit, so a page
@@ -261,7 +265,9 @@ Durable:
     settlement made durable, so a power cut that takes a settlement back finds its receipt and the
     record's true outcome (Lost). A reopened store names none until its next fence. A call finding
     a sequencer batch of answers unnamed asks a fence when none is asked (storage/durability.md,
-    Asked) and goes at once, so no call waits on a sync and a run costs one sync per batch.
+    Asked) and goes at once, so no call waits on a sync and a run costs one sync per batch. A
+    record's answer is so first named by the call after next, which sizes the receipts a writer's
+    admission row holds (mutations/admission.yaml, Slot).
   from: [Lost, principles.NoLoss, principles.Cost]
 
 Untyped:

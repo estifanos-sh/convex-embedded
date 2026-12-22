@@ -6,6 +6,7 @@ import { Meter } from "./meter";
 import { Controls } from "./sequenced/controls";
 import { ORIGIN, type Past, logPast } from "./sequenced/log";
 import { View } from "./sequenced/view";
+import type { Receipt } from "./sequenced/answers";
 import { Writer } from "../sequence/writer";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { CLEARED, Contract } from "./contract";
@@ -156,17 +157,27 @@ export class Reset {
     doc: Doc<(typeof CLEARED)[number] | (typeof SCRUBBED)[number]>,
   ): Promise<void> {
     if ("collection" in doc) {
-      if (doc.logged !== undefined || doc.deployed !== undefined)
-        await ctx.db.patch("admissions", doc._id, { logged: undefined, deployed: undefined });
+      const slot = doc.slot?.map(Reset.#scrubbed);
+      const scrubbed = slot?.some((entry, at) => entry !== doc.slot?.[at]) === true;
+      if (doc.logged !== undefined || doc.deployed !== undefined || scrubbed)
+        await ctx.db.patch("admissions", doc._id, {
+          logged: undefined,
+          deployed: undefined,
+          ...(scrubbed ? { slot } : {}),
+        });
       return;
     }
     if (!("through" in doc && "entries" in doc)) return;
-    if (!doc.entries.some((entry) => "held" in entry || "bare" in entry || "keyed" in entry))
-      return;
-    const entries = doc.entries.map(
-      ({ held: _held, bare: _bare, keyed: _keyed, ...entry }) => entry,
-    );
+    const entries = doc.entries.map(Reset.#scrubbed);
+    if (entries.every((entry, at) => entry === doc.entries[at])) return;
     await ctx.db.patch("receipts", doc._id, { entries });
+  }
+
+  /** {@link Kept} */
+  static #scrubbed(this: void, receipt: Receipt): Receipt {
+    if (!("held" in receipt || "bare" in receipt || "keyed" in receipt)) return receipt;
+    const { held: _held, bare: _bare, keyed: _keyed, ...rest } = receipt;
+    return rest;
   }
 
   /** {@link Ids} */

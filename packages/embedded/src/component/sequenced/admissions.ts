@@ -131,7 +131,7 @@ export class Admissions implements Admitted<Logged> {
 
   /** {@link Retired} {@link Convex} */
   async retire(writer: string, retired: number, acked: number): Promise<number> {
-    const { through, owed } = await this.receipts(writer).retire(retired, acked);
+    const { through, owed } = await (await this.receipts(writer)).retire(retired, acked);
     if (owed && (await this.#merged(writer))?.collection === "idle") {
       this.settle({ collection: "started" });
       await this.ctx.scheduler.runAfter(0, internal.steps.retire, { writer, after: retired });
@@ -139,11 +139,13 @@ export class Admissions implements Admitted<Logged> {
     return through;
   }
 
-  /** {@link Held} */
-  receipts(writer: string): Receipts {
-    let receipts = this.#receipts.get(writer);
-    if (receipts === undefined)
-      this.#receipts.set(writer, (receipts = new Receipts(this.ctx.db, writer)));
+  /** {@link Held}; docs/spec/mutations/admission.yaml, Slot */
+  async receipts(writer: string): Promise<Receipts> {
+    const held = this.#receipts.get(writer);
+    if (held !== undefined) return held;
+    const row = await this.#merged(writer);
+    const receipts = new Receipts(this.ctx.db, writer, row?.slot);
+    this.#receipts.set(writer, receipts);
     return receipts;
   }
 
@@ -222,9 +224,13 @@ export class Admissions implements Admitted<Logged> {
     return (this.#row = { kind: "whole", id: _id, row: whole, owed: row.owed });
   }
 
-  /** {@link Held} */
+  /** {@link Held}; docs/spec/mutations/admission.yaml, Resend */
   async file(): Promise<void> {
-    for (const receipts of this.#receipts.values()) await receipts.close();
+    for (const [writer, receipts] of this.#receipts) {
+      const row = await this.#merged(writer);
+      const slot = await receipts.close(row, row?.acked ?? -1);
+      if (slot !== undefined) this.settle({ slot: slot.slot });
+    }
   }
 
   /** {@link Hold} */

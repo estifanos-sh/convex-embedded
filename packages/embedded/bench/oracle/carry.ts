@@ -359,8 +359,9 @@ export class Carry {
           // As a push's run does, the record's receipt is filed before its push keeps its
           // verdicts and bare fields on it.
           if (inserting) {
-            const receipts: Receipts = Reflect.construct(Receipts, [ctx.db, WRITER]);
-            await receipts.file({
+            const { receipts, row }: Awaited<ReturnType<typeof Receipts.open>> =
+              await Reflect.apply(Receipts.open, undefined, [ctx.db, WRITER]);
+            receipts.file({
               counter,
               at: ctx.db.vars.commitTs,
               claim: "c".repeat(64),
@@ -375,7 +376,7 @@ export class Carry {
                 revisions: [],
               },
             });
-            await receipts.close();
+            await receipts.kept(row);
           }
           handled = spent();
         };

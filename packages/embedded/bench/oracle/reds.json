@@ -1562,8 +1562,8 @@
     "side": "scale",
     "harness": "enterprise scale",
     "gate": "pages create pushed: documents its push reads and writes beside plain create",
-    "owner": "push-reads (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
-    "cause": "at 80 and 800 notes a create's embedded:push reads 26-30 documents and writes 7-8 where plain create reads 3-4 and writes 3: the push patches each row its run created with its room units (call.ts #enter), one read a row, for Convex's patch reads the row it rewrites even where its own transaction inserted it (convex-backend `database/src/transaction.rs`, `patch_inner` calls `get_inner`), and the units are rendered only after the step, by the component's verification and field fold over its own tables, so the run's insert cannot carry them; it re-reads each born row for #grants and re-reads the stamp in its transaction (Keyrings.open) (docs/spec/fields/log.yaml, Snapshot)"
+    "owner": "receipt-slot (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "at 800 and 8,000 notes a create's embedded:push reads 12.6-12.8 documents and writes 7.6-7.8 where plain create reads 3.3 and writes 2, its record owning its admission row and 2 mints rows: 286 of 320 pushes still page one receipt, for the device names `acked` only as a fence ends, 15 times in 333 pushes (every 12-32), so its writer's unacknowledged receipts outrun the admission row's slot of two (docs/spec/sync/push.yaml, Durable; docs/spec/mutations/admission.yaml, Slot); the rest is the push's own reads beside its run (docs/spec/fields/log.yaml, Snapshot)"
   },
   {
     "side": "scale",

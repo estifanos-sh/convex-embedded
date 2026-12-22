@@ -1253,15 +1253,15 @@ const grownRows = (events: readonly Record<string, unknown>[]): void => {
 
 /**
  * The documents a create's push reads and writes a run beside plain Convex's create, from `events`:
- * red past plain's, plus the record's own admission and receipt and the `mints` row of each row
- * its create inserts, which reads none (docs/spec/fields/log.yaml, Snapshot;
- * fields/lineage.yaml, Filed; Principle 7).
+ * red past plain's, plus the record's own admission row, which holds its receipt in its slot, and
+ * the `mints` row of each row its create inserts, which reads none (docs/spec/fields/log.yaml,
+ * Snapshot; fields/lineage.yaml, Filed; mutations/admission.yaml, Slot; Principle 7).
  */
 const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
   for (const window of windows) {
     const size = /^pages (\d+) pushed$/.exec(window.name)?.[1];
     if (size === undefined) continue;
-    const own = 2 + (inserted.get(Number(size))?.size ?? 0);
+    const own = 1 + (inserted.get(Number(size))?.size ?? 0);
     const side = (named: string, from: string) => {
       const found = windows.find((one) => one.name === from);
       let runs = 0;

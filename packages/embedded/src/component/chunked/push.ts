@@ -847,7 +847,6 @@ export class Push {
               bytes: after.bytesWritten ?? 0,
               documents: after.documentsWritten ?? 0,
             },
-            admitted,
           );
     const holds = new Set([...folded.held, ...bare.map(({ holding }) => holding.place.field)]);
     const landed: Landed[] = bare.map(({ holding }) => ({

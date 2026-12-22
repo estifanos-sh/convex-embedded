@@ -33,7 +33,13 @@ import { type History, Random, type Step } from "./history";
 import type { Kind } from "./model";
 import type { Kind as Shape } from "../../src/sequence/schema";
 import { type Metered, System } from "./system";
-import { Versions } from "./store";
+import { type Ctx, Versions } from "./store";
+import { Receipts } from "../../src/component/sequenced/receipts";
+import { Replicas } from "../../src/component/sequenced/replicas";
+import type { Receipt } from "../../src/component/sequenced/answers";
+import { Retirement } from "../../src/component/retirement";
+import { ConvexStore } from "../../src/component/chunked/store";
+import { ReplicaName } from "../../src/component/replicaname";
 import { Capture } from "../../src/server/capture";
 import { Run } from "../../src/server/run";
 import { Installation } from "../../src/server/installation";
@@ -90,6 +96,10 @@ const CHUNKED = 100;
 const ROOMED = 100;
 /** {@link Growth.carried}'s rows, and fields of a row, one record names, at `s`. */
 const CARRIED = 100;
+/** docs/spec/mutations/admission.yaml, Amended: the refused fields of one receipt. */
+const AMENDS = 100;
+/** docs/spec/mutations/admission.yaml, Amended: the bytes a live writer's slot holds. */
+const SLOTTED = 800;
 /** {@link Growth.judged}'s chain of records, one a call, at `s`. */
 const CHAINED = 100;
 /** The transports the records of {@link Growth.answered} run through. */
@@ -859,6 +869,180 @@ export class Growth {
         `growth: ${red ? "RED deployment" : "deployment"} ${name} at once, the first of a row its run inserted: ${documents} document(s) read, stamps ${[...new Set(stamps)].join(", ")} of ${stamps.length}`,
       );
     }
+    return { failed };
+  }
+
+  /** docs/spec/mutations/admission.yaml, Slot, Amended: a writer's slot is empty once a seal or a
+   * retirement's step ends it, so no resend finds its receipt there; a fold's amend of a sealed or
+   * retired writer files nothing; a fold's amends of a live writer read none of its slot; and a
+   * resend's answer from a receipt with `n` and `10n` refused
+   * fields copies them a field, not a field an amend */
+  static async receipted(
+    this: void,
+    found: (red: Red) => void,
+    print: (line: string) => void,
+  ): Promise<{ failed: number }> {
+    const replica = "c2".repeat(16);
+    const writer = ReplicaName.held(replica).writer.hex;
+    const root = "r".repeat(64);
+    const receipt: Receipt = {
+      counter: 0,
+      at: 1n,
+      claim: "c".repeat(64),
+      seed: new ArrayBuffer(32),
+      outcome: "merge",
+      effects: { inserts: "", schedules: [], uploads: [], revisions: [] },
+    };
+    const admitted = (db: Ctx["db"]): Promise<unknown> =>
+      db.insert("admissions", {
+        writer,
+        root,
+        readyThrough: 0,
+        clock: 0,
+        collection: "idle",
+        slot: [receipt],
+      });
+    const opened = async (db: Ctx["db"]) => {
+      const { receipts, row }: Awaited<ReturnType<typeof Receipts.open>> = await Reflect.apply(
+        Receipts.open,
+        undefined,
+        [db, writer],
+      );
+      return { slot: row?.slot?.length ?? 0, found: await receipts.find(0, -1) };
+    };
+    const amends = async (ctx: Ctx): Promise<number> => {
+      const fold: ConvexStore = Reflect.construct(ConvexStore, [ctx]);
+      await fold.flip(writer, 0, "EMBEDDED_REJECTED");
+      await fold.flip(writer, 1, "EMBEDDED_INADMISSIBLE");
+      return (await ctx.db.query("amends").collect()).length;
+    };
+    const scheduler = { runAfter: async () => undefined };
+    let failed = 0;
+    for (const end of ["seal", "retire"] as const) {
+      const store = new Versions();
+      const left = await store.write(async (ctx) => {
+        await admitted(ctx.db);
+        if (end === "seal")
+          await Reflect.apply(Replicas.seal, undefined, [
+            { db: ctx.db, scheduler },
+            { root, retired: [replica] },
+          ]);
+        else {
+          await ctx.db.insert("retired", { writer });
+          await Reflect.apply(Replicas.retire, undefined, [ctx.db, writer]);
+          await Reflect.construct(Retirement, [ctx]).step(writer, replica);
+        }
+        return { ...(await opened(ctx.db)), amends: await amends(ctx) };
+      });
+      const red = left.slot > 0 || left.found !== null || left.amends > 0;
+      if (red) failed += 1;
+      print(
+        `growth: ${red ? "RED deployment" : "deployment"} a writer's ${end}: slot ${left.slot}, resend of counter 0 ${left.found === null ? "none" : left.found.outcome}, late amends filed ${left.amends}`,
+      );
+    }
+    const filed = async (n: number, bytes: number): Promise<number> => {
+      const store = new Versions();
+      return await store.write(async (ctx) => {
+        await ctx.db.insert("admissions", {
+          writer,
+          root,
+          readyThrough: n,
+          clock: 0,
+          collection: "idle",
+          slot: [{ ...receipt, effects: { ...receipt.effects, inserts: "i".repeat(bytes) } }],
+        });
+        const fold: ConvexStore = Reflect.construct(ConvexStore, [ctx]);
+        const before = ctx.used.bytesRead;
+        for (let counter = 0; counter < n; counter += 1)
+          await fold.flip(writer, counter, "EMBEDDED_REJECTED");
+        const read = ctx.used.bytesRead - before;
+        if ((await ctx.db.query("amends").collect()).length !== n)
+          throw new TypeError(`a fold filed fewer than its ${n} amends`);
+        return read;
+      });
+    };
+    const filing = new Judged(
+      [[await filed(AMENDS, SLOTTED), AMENDS]],
+      [[await filed(10 * AMENDS, 10 * SLOTTED), 10 * AMENDS]],
+    );
+    if (filing.red) {
+      failed += 1;
+      found({
+        side: "deployment",
+        kind: "list",
+        axis: "fields",
+        op: "amend filed",
+        counter: "bytesRead",
+        small: filing.small,
+        big: filing.big,
+        growth: filing.growth,
+        units: filing.units,
+        seed: 0,
+      });
+    }
+    print(
+      `growth: ${filing.red ? "RED deployment" : "deployment"} a fold's amends ${AMENDS} -> ${10 * AMENDS} beside a live slot of ${SLOTTED} -> ${10 * SLOTTED} B: read ${filing.small} -> ${filing.big} B, ${filing.growth.toFixed(2)}x an amend`,
+    );
+    const array: unknown = Reflect.get(Array.prototype, "values");
+    if (typeof array !== "function") throw new TypeError("Array.prototype.values is gone");
+    const iterate = Array.prototype[Symbol.iterator];
+    let copied = 0;
+    const counting = function* (this: unknown[]): ArrayIterator<unknown> {
+      for (const each of Reflect.apply(array, this, [])) {
+        copied += 1;
+        yield each;
+      }
+    };
+    const counted = async (n: number): Promise<number> => {
+      const store = new Versions();
+      return await store.write(async (ctx) => {
+        await admitted(ctx.db);
+        for (let at = 0; at < n; at += 1)
+          await ctx.db.insert("amends", { writer, counter: 0, kind: "refused", field: `f${at}` });
+        const { receipts }: Awaited<ReturnType<typeof Receipts.open>> = await Reflect.apply(
+          Receipts.open,
+          undefined,
+          [ctx.db, writer],
+        );
+        const rows = await ctx.db.query("amends").collect();
+        if (rows.length !== n) throw new TypeError(`${rows.length} amends of ${n}`);
+        copied = 0;
+        Reflect.set(Array.prototype, Symbol.iterator, counting);
+        let answered: Receipt | null;
+        try {
+          answered = await receipts.find(0, -1);
+        } finally {
+          Reflect.set(Array.prototype, Symbol.iterator, iterate);
+        }
+        if (answered?.fields?.length !== n)
+          throw new TypeError(
+            `a resend answered ${answered?.fields?.length} of ${n} refused fields`,
+          );
+        return copied;
+      });
+    };
+    const judged = new Judged(
+      [[await counted(AMENDS), AMENDS]],
+      [[await counted(10 * AMENDS), 10 * AMENDS]],
+    );
+    if (judged.red) {
+      failed += 1;
+      found({
+        side: "deployment",
+        kind: "list",
+        axis: "fields",
+        op: "resend amended",
+        counter: "copied",
+        small: judged.small,
+        big: judged.big,
+        growth: judged.growth,
+        units: judged.units,
+        seed: 0,
+      });
+    }
+    print(
+      `growth: ${judged.red ? "RED deployment" : "deployment"} a resend's refused fields ${AMENDS} -> ${10 * AMENDS}: copied ${judged.small} -> ${judged.big}, ${judged.growth.toFixed(2)}x a field`,
+    );
     return { failed };
   }
 

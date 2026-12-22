@@ -3,6 +3,7 @@ import type { DocumentByName, WithoutSystemFields } from "convex/server";
 import type { CommitTsPlaceholder } from "convex/values";
 
 import type { DataModel, Doc, Id, MutationCtx } from "../server";
+import { Amends } from "../sequenced/amends";
 import { Receipts } from "../sequenced/receipts";
 import type { Admitted } from "./log";
 import { ConvexReads } from "./reads";
@@ -81,20 +82,19 @@ export interface Store extends Reads, Writes {
 
 /** docs/spec/fields/log.yaml, Hold */
 export interface Receipted {
-  receipts(writer: string): Receipts;
+  receipts(writer: string): Promise<Receipts>;
 }
 
 export class ConvexStore extends ConvexReads implements Store, Admitted<Doc<"admissions">> {
-  private readonly receipted: Receipted;
-
   constructor(
     private readonly writer: MutationCtx,
     rowIds?: ReadonlyMap<string, string>,
-    receipted?: Receipted,
   ) {
     super(writer, rowIds);
-    this.receipted = receipted ?? this;
+    this.#amends = new Amends(writer.db);
   }
+
+  readonly #amends: Amends;
 
   /** docs/spec/fields/log.yaml, Hold */
   override head(field: string): Promise<Doc<"chunkHeads"> | null> {
@@ -153,12 +153,13 @@ export class ConvexStore extends ConvexReads implements Store, Admitted<Doc<"adm
     return ConvexStore.nonce();
   }
 
-  receipts(writer: string): Receipts {
-    return new Receipts(this.writer.db, writer);
+  /** docs/spec/mutations/admission.yaml, Resend */
+  async receipts(writer: string): Promise<Receipts> {
+    return (await Receipts.open(this.writer.db, writer)).receipts;
   }
 
   async flip(writer: string, counter: number, code: string): Promise<void> {
-    await this.receipted.receipts(writer).flip(counter, code);
+    await this.#amends.file({ writer, counter, kind: "flipped", code });
   }
 
   static nonce(this: void): string {

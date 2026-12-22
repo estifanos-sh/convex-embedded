@@ -90,6 +90,7 @@ import type * as roots from "../roots.js";
 import type * as rows from "../rows.js";
 import type * as sequenced_absorbed from "../sequenced/absorbed.js";
 import type * as sequenced_admissions from "../sequenced/admissions.js";
+import type * as sequenced_amends from "../sequenced/amends.js";
 import type * as sequenced_ancestry from "../sequenced/ancestry.js";
 import type * as sequenced_answers from "../sequenced/answers.js";
 import type * as sequenced_author from "../sequenced/author.js";
@@ -237,6 +238,7 @@ const fullApi: ApiFromModules<{
   rows: typeof rows;
   "sequenced/absorbed": typeof sequenced_absorbed;
   "sequenced/admissions": typeof sequenced_admissions;
+  "sequenced/amends": typeof sequenced_amends;
   "sequenced/ancestry": typeof sequenced_ancestry;
   "sequenced/answers": typeof sequenced_answers;
   "sequenced/author": typeof sequenced_author;

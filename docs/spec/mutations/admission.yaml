@@ -178,7 +178,7 @@ Resend:
     counter `acked`, which retired its receipt, `acked`. The deployment takes the `replayed` mark
     as the push states it (Bound), for no push names which of its root's writers its store retired
     (a recovered store's newest writer may have pushed nothing yet). A held field's minted rows are no part
-    of the claim; one resent with rows minted again is answered as Reminted says. A writer keeps its receipts in pages by counter range, each within Convex's 1,024 fields and 1 MiB a document, beside its admission naming its next counter: each call patches the page of its record's counter with its outcome and the admission with the next (sync/push.yaml, Behind), and a resend of a filed counter is answered from that page, so a writer's documents grow only with the receipts `acked` has not covered, which leave as it covers them (Retired), never with the records it pushed (principles.Cost). A receipt keeps its
+    of the claim; one resent with rows minted again is answered as Reminted says. A writer keeps its receipts on its admission row (Slot) and, past what the row holds, in pages by counter range, each within Convex's 1,024 fields and 1 MiB a document. A resend of a filed counter is answered from the row's receipt or its page with every amend of it applied (Amended), so a writer's documents grow only with the receipts `acked` has not covered, which leave as it covers them (Retired), never with the records it pushed (principles.Cost). A receipt keeps its
     inserted rows as one string, each insert's hosted id at its ordinal's place joined by `,`, and
     no verdict of a collaborative field, which the settle decides and the push never answers
     (fields/merge.yaml, Verdicts); a receipt past Convex's document bounds alone goes as the documents its counter's lists
@@ -231,10 +231,10 @@ Asked:
 Retired:
   rule: >-
     A push whose acknowledgement passes the one its replica's admission row holds records it there
-    as its record settles, in the settle's own component call, and the same call deletes at most one receipt page (Resend), the first past the admission row's `retiredThrough` that acknowledgement covers whole, with the held rows its receipts keep (Reminted), and advances `retiredThrough` past it, so a call's retirement is bounded whatever its acknowledgement jumped, and the pages it leaves go one a call after; a page the acknowledgement covers in part stays whole, and a counter at or below `acked` answers `acked` whatever pages remain. Every settle reads and writes the row,
+    as its record settles, in the settle's own component call, and the same call deletes at most one receipt page (Resend) and at most one amend (Amended) at or below it, the first past the admission row's `retiredThrough` that acknowledgement covers whole, with the held rows its receipts keep (Reminted), and advances `retiredThrough` past it, so a call's retirement is bounded whatever its acknowledgement jumped, and the pages it leaves go one a call after; a page the acknowledgement covers in part stays whole, and a counter at or below `acked` answers `acked` whatever pages remain. Every settle reads and writes the row,
     so Convex commits a writer's acknowledgements one after another, each past the one before; a
     carried push names no `acked` and drops none, so the receipts it filed wait for its author's
-    own `acked`. A writer sealed (sync/reclaim.yaml, Sealed), which no push of it follows, is acknowledged through its last admitted counter, and its receipt pages go by a collection pass, bounded a step as Collected's are (fields/log.yaml, Collected). A writer has one pass at a time: its admission row holds its collection, `idle` or `collecting`, a settle or a seal starts a pass only from `idle`, each step collects through the `acked` the row holds as the step reads it, and the step that finds nothing left sets it `idle` again, so settles that commit together start no second chain. `replicas:retire` is one fact: a retired row of the
+    own `acked`. A writer sealed (sync/reclaim.yaml, Sealed), which no push of it follows, is acknowledged through its last admitted counter, and its receipt pages and amends go by a collection pass, bounded a step as Collected's are (fields/log.yaml, Collected). A writer has one pass at a time: its admission row holds its collection, `idle` or `collecting`, a settle or a seal starts a pass only from `idle`, each step collects through the `acked` the row holds as the step reads it, and the step that finds nothing left sets it `idle` again, so settles that commit together start no second chain. `replicas:retire` is one fact: a retired row of the
     replica's writer and of the key its directory row named, which replaces that row, and its writer's admission row ending `retired` as a seal ends it `sealed`, a writer with none given one that names no root and admitted no record, so neither the
     replica nor that key lists again, under any replica, and no member wants its device again
     (sync/peers.yaml, Members); no reset clears it, as none clears the directory, and its own pushes
@@ -242,6 +242,37 @@ Retired:
     Retired), so a replica that pushed for years retires in bounded transactions and its
     retirement never fails at Convex's write limit.
   from: [Resend, Carried, principles.Cost]
+
+Slot:
+  rule: >-
+    A writer's admission row, which names its next counter and which every call of it reads and
+    patches, holds the receipts of its two newest settled records that its `acked` has not covered,
+    two being what sync/push.yaml, Durable, leaves unacknowledged while fences keep up: a call names
+    an answer only once a fence begun after it ended, so a record's answer is first named by the
+    call after next. A call settling a record moves out the receipts that drop below the two:
+    dropped where `acked` covers them, and otherwise into the writer's pages, whoever pushed them
+    (a carried push names no `acked`, Carried); a receipt the row cannot hold beside its fields goes
+    to a page with every older one. So a device's own push writes its receipt with the admission
+    row and pages none while fences keep up, a burst that outruns them pages one receipt a record,
+    and no push rewrites more than two receipts (sync/push.yaml, Batch). A change to Durable's lag
+    changes the two. A seal (sync/reclaim.yaml, Sealed) and a retirement's step (Retired) empty the
+    slot in the transaction that ends the writer, so no receipt of an ended writer answers a resend.
+  from: [Resend, Retired, sync/push.Durable, sync/push.Batch, principles.Cost, principles.OnePath]
+
+Amended:
+  rule: >-
+    A fold never writes a receipt or its writer's admission row, which only that writer's calls
+    write, so it conflicts with no push (fields/log.yaml, Spelled): a record a fold refuses whole,
+    or a field of one it refuses, gets an amend (writer, counter, and the code it flipped to or the
+    field), and a resend's answer from the counter's receipt applies its amends in the order they
+    were filed (Resend; fields/log.yaml, Flipped), its fields copied once however many amends it
+    has. An amend at or below its writer's `acked` names no receipt any resend reads and goes as its
+    pages go (Retired). A fold amending a record of a writer sealed (sync/reclaim.yaml, Sealed) or
+    retired (Retired) writes nothing, as a sealed writer's push writes nothing, for no resend of it
+    is answered from a receipt again, so no amend outlives its writer's collection. A fold asks
+    whether a writer ended once, by seeking its admission row among the ended ones, so a live
+    writer's row, which its pushes rewrite, is never in the fold's reads and its slot is never read.
+  from: [Resend, Retired, fields/log.Flipped, sync/reclaim.Sealed, principles.Cost]
 
 Carried:
   rule: >-
