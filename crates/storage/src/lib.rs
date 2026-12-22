@@ -137,29 +137,7 @@ pub(crate) fn unread() -> bool {
     }
 }
 #[cfg(feature = "counters")]
-pub static PHASES: std::sync::OnceLock<Hooks> = std::sync::OnceLock::new();
-#[cfg(feature = "counters")]
-pub type Hooks = (fn(&'static str), fn());
-#[cfg(feature = "counters")]
-#[must_use]
-pub struct Phase;
-#[cfg(feature = "counters")]
-impl Phase {
-    pub fn enter(label: &'static str) -> Self {
-        if let Some((enter, _)) = PHASES.get() {
-            enter(label);
-        }
-        Self
-    }
-}
-#[cfg(feature = "counters")]
-impl Drop for Phase {
-    fn drop(&mut self) {
-        if let Some((_, leave)) = PHASES.get() {
-            leave();
-        }
-    }
-}
+pub use lsm::counted::{Hooks, PHASES, Phase};
 #[cfg(feature = "counters")]
 pub fn touched(
     work: &mut dyn FnMut() -> Result<(), StorageError>,

@@ -231,12 +231,16 @@ impl Keys<'_> {
         identity: &str,
         subscription: &str,
     ) -> Result<Vec<RemoteMember>, StorageError> {
-        let mut out = Vec::new();
         let Some(page) = self.membership_page(identity, subscription)? else {
-            return Ok(out);
+            return Ok(Vec::new());
         };
         let prefix = self.scoped(Table::Memberships, identity)?.ordinal(page);
+        self.members(prefix)
+    }
+
+    pub(super) fn members(&mut self, prefix: Key) -> Result<Vec<RemoteMember>, StorageError> {
         let keys = &*self;
+        let mut out = Vec::new();
         self.range(
             prefix,
             None,

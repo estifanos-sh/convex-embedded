@@ -2,7 +2,7 @@
 // core's `CoreInput` writer and `CoreEffect` reader, and the receiver table as `Calls` over a
 // `Transport`. It is `typescript.ts` for a host that holds its values as Kotlin classes.
 import type { Exchange, Expression, Fields, Operation, Shape } from "./model.ts";
-import { pascal } from "./rust.ts";
+import { camel, indented, pascal } from "./rust.ts";
 
 /** Types are named in full: a variant that shares a type's name would otherwise shadow it. */
 const WIRE = "sh.estifanos.convex.embedded.wire";
@@ -84,24 +84,6 @@ const optional = (expression: Expression): boolean =>
 const method = (path: string): string => path.split(".").at(-1) ?? path;
 const quote = (text: string): string => JSON.stringify(text).replaceAll("$", "\\$");
 const identifier = (name: string): string => (KEYWORDS.has(name) ? `\`${name}\`` : name);
-const camel = (name: string): string => name.slice(0, 1).toLowerCase() + name.slice(1);
-
-/** The text with each line indented by the braces open at it, two spaces a level. */
-const indented = (text: string): string => {
-  let depth = 0;
-  return text
-    .split("\n")
-    .map((line) => {
-      const trimmed = line.trim();
-      if (trimmed === "") return "";
-      const opens = (trimmed.match(/\{/g) ?? []).length;
-      const closes = (trimmed.match(/\}/g) ?? []).length;
-      const level = trimmed.startsWith("}") ? depth - 1 : depth;
-      depth += opens - closes;
-      return `${"  ".repeat(Math.max(0, level))}${trimmed}`;
-    })
-    .join("\n");
-};
 
 export class Kotlin {
   readonly binding: Exchange;
@@ -341,21 +323,14 @@ export class Kotlin {
   }
 
   table(): string {
-    const grouped = new Map<string, Operation[]>();
-    for (const operation of this.binding.operations) {
-      const receiver = operation.path.includes(".") ? operation.path.split(".")[0] : "";
-      grouped.set(receiver, [...(grouped.get(receiver) ?? []), operation]);
-    }
-    const root = grouped.get("") ?? [];
-    grouped.delete("");
-    const nouns = [...grouped.keys()];
-    const receivers = [...grouped].map(([name, ops]) => this.receiver(name, ops)).join("");
+    const { root, receivers } = this.binding;
+    const nouns = [...receivers.keys()];
     const members = nouns
       .map((name) => `val ${camel(name)} = ${pascal(name)}Calls(transport)\n`)
       .join("");
     const bodies = root.map((op) => this.implementation(op)).join("\n");
     return (
-      receivers +
+      [...receivers].map(([name, ops]) => this.receiver(name, ops)).join("") +
       "/** The receiver table over any transport: each call encoded, sent, answered. */\n" +
       `class Calls(private val transport: Transport) {\n${members}\n${bodies}}\n`
     );

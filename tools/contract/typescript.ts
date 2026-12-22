@@ -384,15 +384,8 @@ export class TypeScript {
   }
 
   table(): string {
-    const grouped = new Map<string, Operation[]>();
-    for (const operation of this.binding.operations) {
-      const receiver = operation.path.includes(".") ? operation.path.split(".")[0] : "";
-      grouped.set(receiver, [...(grouped.get(receiver) ?? []), operation]);
-    }
-    const root = grouped.get("") ?? [];
-    grouped.delete("");
-    const nouns = [...grouped.keys()];
-    const receivers = [...grouped].map(([name, ops]) => this.receiver(name, ops)).join("");
+    const { root, receivers } = this.binding;
+    const nouns = [...receivers.keys()];
     const top = root.map((op) => `${this.signature(op)}: ${this.returns(op)};\n`).join("");
     const listed = nouns.map((name) => `${name}(): Native${pascal(name)};\n`).join("");
     const makers = nouns
@@ -404,7 +397,7 @@ export class TypeScript {
       .join("");
     const bodies = root.map((op) => this.implementation(op)).join("");
     return (
-      receivers +
+      [...receivers].map(([name, ops]) => this.receiver(name, ops)).join("") +
       "/** The receiver table an artifact answers: one receiver per port noun. */\n" +
       `export interface NativePort {\n${top}close(): Promise<void>;\n${listed}}\n\n` +
       "/** The receiver table over any transport: each call encoded, sent, answered. */\n" +

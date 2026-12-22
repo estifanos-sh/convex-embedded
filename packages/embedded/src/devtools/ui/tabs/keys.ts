@@ -1,52 +1,13 @@
 /// <reference lib="dom" />
 
-import { handle } from "../../../client/handle";
 import { Hex } from "../../../lib/digest";
 import type { KeysReport, KeysState } from "../../../storage/call";
-import type { PanelClient } from "../../panel";
-import { badge, el, empty, metrics, replace, section, table } from "../dom";
-import type { Tab } from "../app";
+import { badge, el, empty, metrics, section, table } from "../dom";
 import type { Observed } from "../../../../../../docs/spec/sync/keys.yaml";
 import type { Reports } from "../../../../../../docs/spec/runtime/client.yaml";
 
 /** {@link Reports} {@link Observed} */
-export class KeysTab implements Tab {
-  readonly id = "keys";
-  readonly label = "Keys";
-  private stop: (() => void) | undefined;
-  private readonly body = el("div", { className: "ce-page-body" });
-
-  constructor(private readonly client: Pick<PanelClient, typeof handle>) {}
-
-  open(host: HTMLElement): void {
-    host.replaceChildren(el("section", { className: "ce-page" }, this.body));
-  }
-
-  close(): void {
-    this.show(false);
-  }
-
-  /** {@link Reports} */
-  show(active: boolean): void {
-    if (active) {
-      this.stop ??= this.client[handle].keys.subscribe(() => this.render());
-      this.render();
-    } else {
-      this.stop?.();
-      this.stop = undefined;
-    }
-  }
-
-  private render(): void {
-    const keys = this.client[handle].keys.get();
-    replace(
-      this.body,
-      keys === undefined ? empty("Waiting for the core's first keys report.") : report(keys),
-    );
-  }
-}
-
-function report(keys: KeysReport): HTMLElement {
+export function keys(keys: KeysReport): HTMLElement {
   return el(
     "div",
     {},

@@ -155,7 +155,7 @@ export function placed(current: string, base: string | undefined, next: string) 
 }
 
 /** How many leading and trailing values `left` and `right` share, never overlapping. */
-function shared(left: readonly string[], right: readonly string[]) {
+export function shared(left: ArrayLike<string>, right: ArrayLike<string>) {
   let prefix = 0;
   while (prefix < left.length && prefix < right.length && left[prefix] === right[prefix]) prefix++;
   let suffix = 0;

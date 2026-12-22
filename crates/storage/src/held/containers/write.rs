@@ -21,6 +21,7 @@ use std::collections::VecDeque;
 use value::Value;
 
 use super::rekey::{Rekey, Theirs};
+use super::send::ids;
 use super::{Containers, Docs, Draft, Head, Landed, Layer, Retired, Seed, Traces, undeclared};
 use crate::held::align::Snakes;
 
@@ -1212,37 +1213,7 @@ fn respell(op: &mut Op, run: &dyn Fn(&mut Run), id: &dyn Fn(&mut ItemId)) {
     for span in op.spans_mut() {
         run(&mut span.run);
     }
-    match op {
-        Op::Put { items, .. } => {
-            for item in items.iter_mut() {
-                id(&mut item.id);
-            }
-        }
-        Op::Nest { parent, items, .. } => {
-            for item in items.iter_mut() {
-                id(&mut item.id);
-            }
-            if let Some(parent) = parent {
-                id(parent);
-            }
-        }
-        Op::Drop { id: item }
-        | Op::Set { id: item, .. }
-        | Op::Move { id: item, .. }
-        | Op::Keyed {
-            item: Some(item), ..
-        } => id(item),
-        Op::Hang {
-            id: item, parent, ..
-        } => {
-            id(item);
-            if let Some(parent) = parent {
-                id(parent);
-            }
-        }
-        Op::Ahead(inner) => respell(inner, run, id),
-        _ => {}
-    }
+    ids(op, &mut |item| id(item));
 }
 
 /// docs/spec/fields/log.yaml, Reseeded; docs/spec/fields/held.yaml, Released

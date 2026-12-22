@@ -322,7 +322,7 @@ impl Containers {
     }
 }
 
-fn ids(op: &mut Op, id: &mut dyn FnMut(&mut ItemId)) {
+pub(super) fn ids(op: &mut Op, id: &mut dyn FnMut(&mut ItemId)) {
     match op {
         Op::Put { items, .. } => {
             for item in items {

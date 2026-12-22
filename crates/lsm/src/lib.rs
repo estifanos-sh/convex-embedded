@@ -33,6 +33,7 @@ mod sorted;
 #[cfg(feature = "counters")]
 mod spool;
 mod staged;
+mod treap;
 mod version;
 
 pub use block::{Packer, unpack};

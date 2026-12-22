@@ -1,100 +1,63 @@
 /// <reference lib="dom" />
 
-import { handle } from "../../../client/handle";
 import { Hex } from "../../../lib/digest";
 import type { PeersLink } from "../../../storage/call";
 import type { Peers } from "../../../storage/peer";
-import type { PanelClient } from "../../panel";
-import { badge, el, empty, metrics, replace, section, table } from "../dom";
-import type { Tab } from "../app";
+import { badge, el, empty, metrics, section, table } from "../dom";
 import type { Observed } from "../../../../../../docs/spec/sync/peers.yaml";
 import type { Panel, Reports } from "../../../../../../docs/spec/runtime/client.yaml";
 
 /** {@link Reports} {@link Observed} */
-export class PeersTab implements Tab {
-  readonly id = "peers";
-  readonly label = "Peers";
-  private stop: (() => void) | undefined;
-  private readonly body = el("div", { className: "ce-page-body" });
-
-  constructor(private readonly client: Pick<PanelClient, typeof handle>) {}
-
-  open(host: HTMLElement): void {
-    host.replaceChildren(el("section", { className: "ce-page" }, this.body));
-  }
-
-  close(): void {
-    this.show(false);
-  }
-
-  /** {@link Reports} */
-  show(active: boolean): void {
-    if (active) {
-      this.stop ??= this.client[handle].peers.subscribe(() => this.render());
-      this.render();
-    } else {
-      this.stop?.();
-      this.stop = undefined;
-    }
-  }
-
-  private render(): void {
-    const peers = this.client[handle].peers.get();
-    replace(
-      this.body,
-      peers === undefined
-        ? empty("Waiting for the core's first peers report.")
-        : el(
-            "div",
-            {},
-            endpoint(peers),
-            section(
-              "Members",
-              peers.members.length === 0
-                ? empty("No other device of this account is named by its keyring.")
-                : table(
-                    ["Key", "Relay", "Addresses", "Link", "Dialed", "State"],
-                    peers.members.map((member) => [
-                      short(member.key),
-                      member.relay ?? "",
-                      `${member.v4} v4 · ${member.v6} v6`,
-                      member.link === undefined ? "" : String(member.link.link),
-                      member.link === undefined ? "" : member.link.dialed ? "dialed" : "accepted",
-                      member.link === undefined ? badge("unlinked") : state(member.link),
-                    ]),
-                  ),
-            ),
-            peers.strangers.length === 0
-              ? null
-              : section(
-                  "Links to no member",
-                  table(
-                    ["Link", "Key", "Dialed", "State"],
-                    peers.strangers.map((link) => [
-                      String(link.link),
-                      short(link.key),
-                      link.dialed ? "dialed" : "accepted",
-                      state(link),
-                    ]),
-                  ),
-                ),
-            section(
-              "Routes",
-              peers.routes.length === 0
-                ? empty("No author's frames are routed yet.")
-                : table(
-                    ["Scope", "Author", "Upstream link", "Held through"],
-                    peers.routes.map((route) => [
-                      route.room,
-                      `${route.member.account}.${route.member.device}`,
-                      route.link === undefined ? "" : String(route.link),
-                      String(route.held),
-                    ]),
-                  ),
-            ),
+export function peers(peers: Peers): HTMLElement {
+  return el(
+    "div",
+    {},
+    endpoint(peers),
+    section(
+      "Members",
+      peers.members.length === 0
+        ? empty("No other device of this account is named by its keyring.")
+        : table(
+            ["Key", "Relay", "Addresses", "Link", "Dialed", "State"],
+            peers.members.map((member) => [
+              short(member.key),
+              member.relay ?? "",
+              `${member.v4} v4 · ${member.v6} v6`,
+              member.link === undefined ? "" : String(member.link.link),
+              member.link === undefined ? "" : member.link.dialed ? "dialed" : "accepted",
+              member.link === undefined ? badge("unlinked") : state(member.link),
+            ]),
           ),
-    );
-  }
+    ),
+    peers.strangers.length === 0
+      ? null
+      : section(
+          "Links to no member",
+          table(
+            ["Link", "Key", "Dialed", "State"],
+            peers.strangers.map((link) => [
+              String(link.link),
+              short(link.key),
+              link.dialed ? "dialed" : "accepted",
+              state(link),
+            ]),
+          ),
+        ),
+    section(
+      "Routes",
+      peers.routes.length === 0
+        ? empty("No author's frames are routed yet.")
+        : table(
+            ["Scope", "Author", "Upstream link", "Held through"],
+            peers.routes.map((route) => [
+              route.room,
+              `${route.member.account}.${route.member.device}`,
+              route.link === undefined ? "" : String(route.link),
+              String(route.held),
+            ]),
+          ),
+    ),
+  );
 }
 
 function endpoint(peers: Peers): HTMLElement {

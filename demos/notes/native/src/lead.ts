@@ -5,6 +5,7 @@ import type { Block, BlockId, Body } from "./body";
 import { client } from "./client";
 
 import { mapped, type Rich } from "../../lib/rich";
+import { shared } from "../../lib/title";
 import { Signal } from "../../lib/signal";
 import { PageTitle } from "../../lib/titles";
 
@@ -27,15 +28,8 @@ type LeadState = { readonly kind: "head" } | { readonly kind: "joined"; readonly
  * field had.
  */
 function spliced(before: string, next: string, caret: number) {
-  let from = 0;
-  while (from < before.length && from < next.length && before[from] === next[from]) from++;
-  let suffix = 0;
-  while (
-    suffix + from < before.length &&
-    suffix + from < next.length &&
-    before[before.length - suffix - 1] === next[next.length - suffix - 1]
-  )
-    suffix++;
+  const { prefix, suffix } = shared(before, next);
+  let from = prefix;
   let to = before.length - suffix;
   const length = next.length - suffix - from;
   if (to === from)

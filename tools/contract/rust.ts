@@ -148,6 +148,25 @@ export const pascal = (name: string): string =>
     .map((part) => part.slice(0, 1).toUpperCase() + part.slice(1))
     .join("");
 
+export const camel = (name: string): string => name.slice(0, 1).toLowerCase() + name.slice(1);
+
+/** The text with each line indented by the braces open at it, two spaces a level. */
+export const indented = (text: string): string => {
+  let depth = 0;
+  return text
+    .split("\n")
+    .map((line) => {
+      const trimmed = line.trim();
+      if (trimmed === "") return "";
+      const opens = (trimmed.match(/\{/g) ?? []).length;
+      const closes = (trimmed.match(/\}/g) ?? []).length;
+      const level = trimmed.startsWith("}") ? depth - 1 : depth;
+      depth += opens - closes;
+      return `${"  ".repeat(Math.max(0, level))}${trimmed}`;
+    })
+    .join("\n");
+};
+
 export class Rust {
   readonly binding: Exchange;
   readonly header: string;

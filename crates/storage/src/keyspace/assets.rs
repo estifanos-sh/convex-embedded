@@ -524,23 +524,9 @@ impl Keys<'_> {
         member: &RemoteMember,
         file: &str,
     ) -> Result<(), StorageError> {
-        let (table, row) = (member.table.as_str(), member.server_document_id.as_str());
-        let key = self
-            .keyed(
-                Table::FileHolders,
-                identity,
-                &[subscription, table, row, file],
-            )?
-            .into_bytes();
-        self.write(key, Vec::new());
-        let key = self
-            .keyed(
-                Table::FileHoldersByFile,
-                identity,
-                &[file, subscription, table, row],
-            )?
-            .into_bytes();
-        self.write(key, Vec::new());
+        for key in self.file_holder_keys(identity, subscription, member, file)? {
+            self.write(key, Vec::new());
+        }
         Ok(())
     }
 
@@ -551,24 +537,34 @@ impl Keys<'_> {
         member: &RemoteMember,
         file: &str,
     ) -> Result<(), StorageError> {
+        for key in self.file_holder_keys(identity, subscription, member, file)? {
+            self.delete(key);
+        }
+        Ok(())
+    }
+
+    fn file_holder_keys(
+        &self,
+        identity: &str,
+        subscription: &str,
+        member: &RemoteMember,
+        file: &str,
+    ) -> Result<[Vec<u8>; 2], StorageError> {
         let (table, row) = (member.table.as_str(), member.server_document_id.as_str());
-        let key = self
-            .keyed(
+        Ok([
+            self.keyed(
                 Table::FileHolders,
                 identity,
                 &[subscription, table, row, file],
             )?
-            .into_bytes();
-        self.delete(key);
-        let key = self
-            .keyed(
+            .into_bytes(),
+            self.keyed(
                 Table::FileHoldersByFile,
                 identity,
                 &[file, subscription, table, row],
             )?
-            .into_bytes();
-        self.delete(key);
-        Ok(())
+            .into_bytes(),
+        ])
     }
 
     pub(crate) fn file_holder_first(

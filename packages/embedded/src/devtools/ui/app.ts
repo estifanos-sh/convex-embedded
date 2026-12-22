@@ -1,12 +1,14 @@
 /// <reference lib="dom" />
 
+import { handle } from "../../client/handle";
 import type { PanelClient } from "../panel";
 import type { Spans } from "../spans";
 import { el, styleText } from "./dom";
 import { ActivityTab } from "./tabs/activity";
 import { DataTab } from "./tabs/data";
-import { KeysTab } from "./tabs/keys";
-import { PeersTab } from "./tabs/peers";
+import { keys } from "./tabs/keys";
+import { peers } from "./tabs/peers";
+import { ReportTab } from "./tabs/report";
 import { ReplicationTab } from "./tabs/replication";
 import type { Panel } from "../../../../../docs/spec/runtime/client.yaml";
 
@@ -37,8 +39,8 @@ export class App implements Frame {
       new ActivityTab(spans),
       new DataTab(client),
       new ReplicationTab(client, spans),
-      new PeersTab(client),
-      new KeysTab(client),
+      new ReportTab("peers", "Peers", client[handle].peers, peers),
+      new ReportTab("keys", "Keys", client[handle].keys, keys),
     ];
   }
 

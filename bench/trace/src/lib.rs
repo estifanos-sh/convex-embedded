@@ -28,7 +28,6 @@ pub use heap::phases;
 /// Counts the work inside each named phase of the store, read with [`phases::take`]; the first use
 /// of its thread's tables allocates, which the caller's measures never see.
 pub fn phased() {
-    storage::PHASES.get_or_init(|| (heap::phases::enter, heap::phases::leave));
     lsm::counted::PHASES.get_or_init(|| (heap::phases::enter, heap::phases::leave));
     phases::enter("warmed");
     phases::leave();

@@ -470,19 +470,7 @@ impl Keys<'_> {
         identity: &str,
         key: &str,
     ) -> Result<Vec<String>, StorageError> {
-        let prefix = self.keyed(Table::ResultsLeft, identity, &[key])?;
-        let mut positions = Vec::new();
-        self.range(
-            prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, _| {
-                positions.push(fields.text()?);
-                Ok(true)
-            },
-        )?;
-        Ok(positions)
+        self.positions(Table::ResultsLeft, identity, key)
     }
 
     pub(crate) fn result_positions(
@@ -490,7 +478,16 @@ impl Keys<'_> {
         identity: &str,
         key: &str,
     ) -> Result<Vec<String>, StorageError> {
-        let prefix = self.keyed(Table::Results, identity, &[key])?;
+        self.positions(Table::Results, identity, key)
+    }
+
+    fn positions(
+        &mut self,
+        table: Table,
+        identity: &str,
+        key: &str,
+    ) -> Result<Vec<String>, StorageError> {
+        let prefix = self.keyed(table, identity, &[key])?;
         let mut positions = Vec::new();
         self.range(
             prefix,
@@ -556,22 +553,7 @@ impl Keys<'_> {
         position: &str,
     ) -> Result<Vec<RemoteMember>, StorageError> {
         let prefix = self.kept_key(identity, key, position)?;
-        let keys = &*self;
-        let mut out = Vec::new();
-        self.range(
-            prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, _| {
-                out.push(RemoteMember {
-                    table: keys.table_of(&mut fields)?,
-                    server_document_id: fields.packed()?,
-                });
-                Ok(true)
-            },
-        )?;
-        Ok(out)
+        self.members(prefix)
     }
 
     pub(crate) fn result_member_disclosed(

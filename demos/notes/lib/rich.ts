@@ -1,6 +1,6 @@
 import type { Value } from "convex/values";
 
-import { placed } from "./title.ts";
+import { placed, shared } from "./title.ts";
 
 /** A mark over the scalars `from` to `to` of a block's text, keyed as BlockNote keys its styles. */
 export type Mark = { from: number; to: number; key: string; value: Value };
@@ -137,16 +137,7 @@ export function stamp(content: Rich): number {
  */
 export function mapped(current: string, base: string | undefined, at: number): number {
   if (base === undefined || base === current) return at;
-  let prefix = 0;
-  while (prefix < base.length && prefix < current.length && base[prefix] === current[prefix])
-    prefix++;
-  let suffix = 0;
-  while (
-    suffix + prefix < base.length &&
-    suffix + prefix < current.length &&
-    base[base.length - suffix - 1] === current[current.length - suffix - 1]
-  )
-    suffix++;
+  const { prefix, suffix } = shared(base, current);
   if (at <= prefix) return at;
   if (at >= base.length - suffix) return at + current.length - base.length;
   return current.length - suffix;
@@ -164,15 +155,7 @@ export function rewritten(seen: { stamp?: number }, content: Rich) {
 
 /** The span of `from` that `to` replaces, and what replaces it. */
 function splice(from: string, to: string): { start: number; end: number; inserted: string } {
-  let start = 0;
-  while (start < from.length && start < to.length && from[start] === to[start]) start++;
-  let tail = 0;
-  while (
-    tail + start < from.length &&
-    tail + start < to.length &&
-    from[from.length - tail - 1] === to[to.length - tail - 1]
-  )
-    tail++;
+  const { prefix: start, suffix: tail } = shared(from, to);
   return { start, end: from.length - tail, inserted: to.slice(start, to.length - tail) };
 }
 

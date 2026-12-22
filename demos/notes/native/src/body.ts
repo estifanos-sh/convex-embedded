@@ -16,7 +16,7 @@ import { paragraph, type Kind } from "../../lib/kinds";
 import type { Row } from "../../lib/opener";
 import { mapped, rebased, typed, type MarkValue, type Rich } from "../../lib/rich";
 import { Signal } from "../../lib/signal";
-import { Title } from "../../lib/title";
+import { Title, shared } from "../../lib/title";
 import { Upload as Stored } from "../../lib/upload";
 import { client, failures, upload } from "./client";
 import { device, type Picked } from "./device";
@@ -47,16 +47,7 @@ export type Drag =
 const loose: Drag = { kind: "none" };
 
 function cursorAfter(base: string, next: string): number {
-  let prefix = 0;
-  while (prefix < base.length && prefix < next.length && base[prefix] === next[prefix]) prefix++;
-  let suffix = 0;
-  while (
-    suffix + prefix < base.length &&
-    suffix + prefix < next.length &&
-    base[base.length - suffix - 1] === next[next.length - suffix - 1]
-  )
-    suffix++;
-  return next.length - suffix;
+  return next.length - shared(base, next).suffix;
 }
 
 function spanOf({ start, end }: Caret): string | null {

@@ -3,7 +3,7 @@
 // `Transport`. It is `kotlin.ts` for a host that holds its values as Swift types, each nested in
 // the `Wire` namespace so a declared name never shadows one of Foundation's or Combine's.
 import type { Exchange, Expression, Fields, Operation, Shape } from "./model.ts";
-import { pascal } from "./rust.ts";
+import { camel, indented, pascal } from "./rust.ts";
 
 const TYPES: Record<string, string> = {
   bool: "Bool",
@@ -106,26 +106,8 @@ const KEYWORDS = new Set([
 ]);
 
 const method = (path: string): string => path.split(".").at(-1) ?? path;
-const camel = (name: string): string => name.slice(0, 1).toLowerCase() + name.slice(1);
 const identifier = (name: string): string => (KEYWORDS.has(name) ? `\`${name}\`` : name);
 const variant = (name: string): string => identifier(camel(pascal(name)));
-
-/** The text with each line indented by the braces open at it, two spaces a level. */
-const indented = (text: string): string => {
-  let depth = 0;
-  return text
-    .split("\n")
-    .map((line) => {
-      const trimmed = line.trim();
-      if (trimmed === "") return "";
-      const opens = (trimmed.match(/\{/g) ?? []).length;
-      const closes = (trimmed.match(/\}/g) ?? []).length;
-      const level = trimmed.startsWith("}") ? depth - 1 : depth;
-      depth += opens - closes;
-      return `${"  ".repeat(Math.max(0, level))}${trimmed}`;
-    })
-    .join("\n");
-};
 
 export class Swift {
   readonly binding: Exchange;
@@ -380,15 +362,8 @@ export class Swift {
   }
 
   table(): string {
-    const grouped = new Map<string, Operation[]>();
-    for (const operation of this.binding.operations) {
-      const receiver = operation.path.includes(".") ? operation.path.split(".")[0] : "";
-      grouped.set(receiver, [...(grouped.get(receiver) ?? []), operation]);
-    }
-    const root = grouped.get("") ?? [];
-    grouped.delete("");
-    const nouns = [...grouped.keys()];
-    const receivers = [...grouped].map(([name, ops]) => this.receiver(name, ops)).join("");
+    const { root, receivers } = this.binding;
+    const nouns = [...receivers.keys()];
     const members = nouns
       .map(
         (name) =>
@@ -397,7 +372,7 @@ export class Swift {
       .join("");
     const bodies = root.map((op) => this.implementation(op)).join("\n");
     return (
-      receivers +
+      [...receivers].map(([name, ops]) => this.receiver(name, ops)).join("") +
       "/// The receiver table over any transport: each call encoded, sent, answered.\n" +
       `struct Calls {\nlet transport: Transport\n\n${members}\n${bodies}}\n`
     );

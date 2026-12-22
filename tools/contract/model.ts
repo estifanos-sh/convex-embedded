@@ -230,6 +230,22 @@ export class Exchange {
     return binding.valid ? binding : undefined;
   }
 
+  /** The operations no receiver groups, called on the table itself. */
+  get root(): Operation[] {
+    return this.operations.filter((operation) => !operation.path.includes("."));
+  }
+
+  /** The operations grouped by the receiver their path names first, in declared order. */
+  get receivers(): Map<string, Operation[]> {
+    const grouped = new Map<string, Operation[]>();
+    for (const operation of this.operations) {
+      const [receiver, ...rest] = operation.path.split(".");
+      if (receiver === undefined || rest.length === 0) continue;
+      grouped.set(receiver, [...(grouped.get(receiver) ?? []), operation]);
+    }
+    return grouped;
+  }
+
   get valid(): boolean {
     const declared = new Set(this.shapes.map((shape) => shape.name));
     const items = [...this.shapes, ...this.operations];
