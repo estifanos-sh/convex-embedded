@@ -2610,7 +2610,13 @@ fn retired() -> bool {
             "retired: RED the retired writers a record reads grew more than 2x from n {s} to {l}"
         );
     }
-    held && history() && queue() && deferred() && readmitted() && readmissions() && reversed()
+    held && history()
+        && queue()
+        && deferred()
+        && readmitted()
+        && readmissions()
+        && reversed()
+        && text()
 }
 
 /// The retired writers one delivery of two records by writers that never retired reads as the
@@ -3047,6 +3053,100 @@ fn admitted_reversed(n: u64) -> Out<u64> {
         return Err("the started answer stopped waiting".to_owned());
     }
     Ok(visited)
+}
+
+/// The pieces and records one retired writer's naming reads as the text it is named in grows from
+/// 100 to 1000 characters a named writer typed, each before the last: a naming reads only the
+/// cells keyed under an unnamed writer (docs/spec/sync/peers.yaml, Indexed;
+/// docs/spec/principles.yaml, Cost).
+fn text() -> bool {
+    let mut read = Vec::new();
+    for n in [100_u64, 1000] {
+        match named_in(n) {
+            Ok(count) => {
+                println!(
+                    "retired text: n {n}: {count} pieces and records read naming one retired writer in a text of {n} characters"
+                );
+                read.push(count);
+            }
+            Err(error) => {
+                println!("retired text: RED n {n}: {error}");
+                return false;
+            }
+        }
+    }
+    let [small, large] = read.as_slice() else {
+        return false;
+    };
+    let held = *large <= 2 * small.max(&1);
+    if !held {
+        println!(
+            "retired text: RED one naming's pieces and records read grew more than 2x as the text grew from 100 to 1000"
+        );
+    }
+    held
+}
+
+/// Reads as one record naming the retired writer that typed one character lands on a text another
+/// writer, named, then typed `n` characters into, each before the last, their records answered.
+fn named_in(n: u64) -> Out<u64> {
+    let mut field =
+        Field::seed(&sequence::Kind::Text, Some(&Value::String(String::new()))).map_err(held)?;
+    let mut text = String::new();
+    for (writer, typed, index) in [("twin named 0", 1, None), ("twin named 1", n, Some(2))] {
+        let writer = Writer::replica(writer);
+        field.write_as(writer).map_err(held)?;
+        if let Some(index) = index {
+            field.named_as(writer, index).map_err(held)?;
+        }
+        for at in 0..typed {
+            text.insert(0, if at % 2 == 0 { 'x' } else { 'y' });
+            let version = field.sequence();
+            field
+                .write(
+                    &Value::String(text.clone()),
+                    version,
+                    (0, Mutation::default()),
+                    &mut || Ok(true),
+                )
+                .map_err(held)?;
+        }
+    }
+    let counters: Vec<i64> = field.recorded().map(|record| record.counter).collect();
+    for counter in counters {
+        field
+            .forget(storage::held::Dot::own(counter))
+            .map_err(held)?;
+    }
+    if field.owners().unnamed_writers().count() != 1 {
+        return Err("not one retired writer unnamed".to_owned());
+    }
+    let records = [Landed {
+        writer: Writer::replica("twin named 0"),
+        index: 1,
+        counter: 1,
+        edits: Vec::new(),
+        rank: None,
+    }];
+    let Field::Text(chars) = &mut field else {
+        return Err("a text seeded another kind".to_owned());
+    };
+    let before = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed);
+    chars
+        .followed(
+            &[Answered {
+                records: &records,
+                entries: &[],
+                version: 1,
+            }],
+            None,
+        )
+        .map_err(held)?;
+    let read = storage::held::OWNED.load(std::sync::atomic::Ordering::Relaxed) - before;
+    if field.owners().unnamed_writers().count() != 0 {
+        return Err("the retired writer stays unnamed".to_owned());
+    }
+    Ok(read)
 }
 
 /// A started answer of no folds by another writer naming `members`.

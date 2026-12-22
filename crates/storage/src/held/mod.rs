@@ -977,7 +977,7 @@ impl Chars {
         owners::owned(self.records.len());
         let pieces: Vec<(Handle, u32, Run, i64)> = self
             .view
-            .pieces()
+            .owned()
             .inspect(|_| owners::owned(1))
             .filter_map(|piece| match self.view.key(piece) {
                 Some((run, off)) if run.iter().any(named) => {

@@ -6,7 +6,7 @@ use std::hash::Hasher;
 use std::rc::Rc;
 
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::key::{El, Inc, Key, Run};
+use sequence::chunk::key::{El, Inc, Key, Run, Who};
 use sequence::chunk::router::Router;
 use sequence::chunk::text::{Chars, Seg, Text, byte, count};
 use sequence::shared::Shared;
@@ -326,39 +326,59 @@ struct Origins {
     free: Vec<u32>,
 }
 
+/// docs/spec/sync/peers.yaml, Indexed
+const OWNED: u32 = 1 << 31;
+
+const fn slot(origin: u32) -> usize {
+    (origin & !OWNED) as usize
+}
+
 impl Origins {
     fn get(&self, origin: u32) -> Option<&Origin> {
-        self.slots.get(origin as usize)?.as_ref()
+        self.slots.get(slot(origin))?.as_ref()
     }
 
     fn add(&mut self, run: Run, off: i64, cells: u64) -> Result<u32, StorageError> {
+        let owned = if run.iter().any(|element| {
+            element.tie().is_some()
+                && element
+                    .author()
+                    .is_some_and(|author| author.who() == Who::OWN)
+        }) {
+            OWNED
+        } else {
+            0
+        };
         let origin = Some(Origin { run, off, cells });
         if let Some(at) = self.free.pop()
             && let Some(slot) = self.slots.get_mut(at as usize)
         {
             *slot = origin;
-            return Ok(at);
+            return Ok(at | owned);
         }
-        let at = u32::try_from(self.slots.len()).map_err(|_| StorageError::crowded())?;
+        let at = u32::try_from(self.slots.len())
+            .ok()
+            .filter(|at| at & OWNED == 0)
+            .ok_or_else(StorageError::crowded)?;
         self.slots.push(origin);
-        Ok(at)
+        Ok(at | owned)
     }
 
     fn hold(&mut self, origin: u32, cells: u64) {
-        if let Some(Some(held)) = self.slots.get_mut(origin as usize) {
+        if let Some(Some(held)) = self.slots.get_mut(slot(origin)) {
             held.cells += cells;
         }
     }
 
     fn release(&mut self, origin: u32, cells: u64) {
-        let Some(slot) = self.slots.get_mut(origin as usize) else {
+        let Some(at) = self.slots.get_mut(slot(origin)) else {
             return;
         };
-        if let Some(held) = slot {
+        if let Some(held) = at {
             held.cells = held.cells.saturating_sub(cells);
             if held.cells == 0 {
-                *slot = None;
-                self.free.push(origin);
+                *at = None;
+                self.free.push(origin & !OWNED);
             }
         }
     }
@@ -369,6 +389,8 @@ pub struct Count {
     pub items: u64,
     pub shown: u64,
     pub keyed: u64,
+    /// docs/spec/sync/peers.yaml, Indexed
+    pub owned: u64,
 }
 
 impl Total for Count {
@@ -376,12 +398,14 @@ impl Total for Count {
         items: 0,
         shown: 0,
         keyed: 0,
+        owned: 0,
     };
 
     fn add(&mut self, other: &Self) {
         self.items += other.items;
         self.shown += other.shown;
         self.keyed += other.keyed;
+        self.owned += other.owned;
     }
 
     fn items(&self) -> u64 {
@@ -460,6 +484,10 @@ impl Unit for Piece {
             items,
             shown: if self.hidden == 0 { items } else { 0 },
             keyed: if self.keyed() { items } else { 0 },
+            owned: match self.origin() {
+                Some((origin, _)) if origin & OWNED != 0 => items,
+                _ => 0,
+            },
         }
     }
 }
@@ -1094,6 +1122,11 @@ impl View {
 
     pub fn pieces(&self) -> impl Iterator<Item = &Piece> {
         self.tree.spans()
+    }
+
+    /// docs/spec/sync/peers.yaml, Indexed
+    pub fn owned(&self) -> impl Iterator<Item = &Piece> {
+        self.tree.kept(&|sum| sum.owned > 0, false)
     }
 
     pub fn pieces_rev(&self) -> impl Iterator<Item = &Piece> {
