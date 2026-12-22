@@ -9,12 +9,11 @@ use binding::WatchChange;
 use storage::ColValue;
 use value::Value;
 
-use crate::few::Few;
 use crate::handlers::tracker::{ReadEnd, ReadMatch, ReadPoint, ReadSet, ReadShown, match_order};
 
 use super::intervals::{End, Intervals};
 use super::order;
-use super::records::{Fielded, Filers, Records, Row};
+use super::records::{Fielded, Filers, Records, Row, Slot, Valued};
 
 pub(crate) type Reader = u32;
 
@@ -51,12 +50,10 @@ struct Index {
 type ByTable<T> = BTreeMap<String, T>;
 type Set = BTreeSet<Reader>;
 /// docs/spec/runtime/dispatch.yaml, Readers
-type Scans = BTreeMap<Box<[u8]>, Few<Scan>>;
-/// docs/spec/runtime/dispatch.yaml, Readers
 type Shapes = BTreeMap<usize, Arc<Matcher>>;
 
 /// docs/spec/runtime/dispatch.yaml, Readers
-struct Point {
+pub(super) struct Point {
     reader: Reader,
     residual: Arc<ReadMatch>,
 }
@@ -86,7 +83,7 @@ impl PartialEq for Point {
 impl Eq for Point {}
 
 /// docs/spec/runtime/dispatch.yaml, Readers
-struct Scan {
+pub(super) struct Scan {
     point: Point,
     matcher: Arc<Matcher>,
 }
@@ -117,6 +114,18 @@ impl PartialEq for Scan {
 
 impl Eq for Scan {}
 
+/// docs/spec/runtime/dispatch.yaml, Readers
+struct Scanned {
+    table: u32,
+    fields: ByTable<Counted>,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Readers
+struct Counted {
+    field: u32,
+    scans: usize,
+}
+
 #[derive(Default)]
 pub(crate) struct Readers {
     /// docs/spec/runtime/dispatch.yaml, Readers
@@ -131,7 +140,8 @@ pub(crate) struct Readers {
     pub(super) records: Records,
     /// docs/spec/runtime/dispatch.yaml, Readers
     field_numbers: BTreeMap<String, u32>,
-    points: ByTable<ByTable<Scans>>,
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    scanned: ByTable<Scanned>,
     windows: ByTable<ByTable<Index>>,
     /// docs/spec/runtime/dispatch.yaml, Readers
     filed: BTreeMap<(Reader, usize), (u64, Option<End>)>,
@@ -481,21 +491,34 @@ impl Readers {
                 .entry(Arc::as_ptr(&point.r#match).addr())
                 .or_insert_with(|| Arc::new(Matcher::new(&point.r#match))),
         );
+        let table = u32::try_from(self.number(&point.table)).unwrap_or(u32::MAX);
+        let field = self.field(&point.field);
         let value = ColValue::from(point.value.clone());
-        self.points
-            .entry(point.table.to_string())
-            .or_default()
-            .entry(point.field.to_string())
-            .or_default()
-            .entry(key(&value).into_boxed_slice())
-            .or_default()
-            .insert(Scan {
-                point: Point {
-                    reader,
-                    residual: Arc::clone(&point.r#match),
+        let mut filed = false;
+        self.records.with_by(Valued::of(&value).probe(), |row| {
+            filed = row.scan(
+                Slot { table, field },
+                Scan {
+                    point: Point {
+                        reader,
+                        residual: Arc::clone(&point.r#match),
+                    },
+                    matcher,
                 },
-                matcher,
-            });
+            );
+        });
+        if filed {
+            self.scanned
+                .entry(point.table.to_string())
+                .or_insert_with(|| Scanned {
+                    table,
+                    fields: ByTable::new(),
+                })
+                .fields
+                .entry(point.field.to_string())
+                .or_insert(Counted { field, scans: 0 })
+                .scans += 1;
+        }
     }
 
     fn delete_points(&mut self, reader: Reader, reads: &ReadSet) {
@@ -505,26 +528,35 @@ impl Readers {
     }
 
     fn delete_point(&mut self, reader: Reader, point: &ReadPoint) {
-        let value = key(&ColValue::from(point.value.clone()));
-        let Some(fields) = self.points.get_mut(&*point.table) else {
+        let Some(scanned) = self.scanned.get_mut(&*point.table) else {
             return;
         };
-        if let Some(values) = fields.get_mut(&*point.field) {
-            if let Some(entries) = values.get_mut(value.as_slice()) {
-                entries.remove(&Point {
+        let Some(counted) = scanned.fields.get_mut(&*point.field) else {
+            return;
+        };
+        let slot = Slot {
+            table: scanned.table,
+            field: counted.field,
+        };
+        let value = ColValue::from(point.value.clone());
+        let mut removed = false;
+        self.records.held_by(Valued::of(&value).probe(), |row| {
+            removed = row.unscan(
+                slot,
+                &Point {
                     reader,
                     residual: Arc::clone(&point.r#match),
-                });
-                if entries.is_empty() {
-                    values.remove(value.as_slice());
-                }
+                },
+            );
+        });
+        if removed {
+            counted.scans -= 1;
+            if counted.scans == 0 {
+                scanned.fields.remove(&*point.field);
             }
-            if values.is_empty() {
-                fields.remove(&*point.field);
+            if scanned.fields.is_empty() {
+                self.scanned.remove(&*point.table);
             }
-        }
-        if fields.is_empty() {
-            self.points.remove(&*point.table);
         }
     }
 
@@ -572,7 +604,7 @@ impl Readers {
         }
     }
     pub(crate) fn stabs(&self, table: &str) -> bool {
-        self.windows.contains_key(table) || self.points.contains_key(table)
+        self.windows.contains_key(table) || self.scanned.contains_key(table)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
@@ -629,9 +661,17 @@ impl Readers {
                 }
             });
         }
-        for (field, values) in self.points.get(table).into_iter().flatten() {
+        let Some(scanned) = self.scanned.get(table) else {
+            return;
+        };
+        for (field, counted) in &scanned.fields {
             let value = ColValue::of(order::field(document, field));
-            for scan in values.get(key(&value).as_slice()).into_iter().flatten() {
+            let slot = Slot {
+                table: scanned.table,
+                field: counted.field,
+            };
+            let row = self.records.find(Valued::of(&value).probe());
+            for scan in row.into_iter().flat_map(|row| row.scans(slot)) {
                 let reader = scan.point.reader;
                 if !into.contains(&reader) && held.meets(&scan.matcher) {
                     into.insert(reader);
@@ -681,20 +721,6 @@ fn end(end: &ReadEnd) -> End {
     End {
         key: end.key.iter().cloned().map(ColValue::from).collect(),
         after: end.after,
-    }
-}
-
-/// docs/spec/runtime/dispatch.yaml, Readers
-fn key(value: &ColValue) -> Vec<u8> {
-    match value {
-        ColValue::Undefined => vec![0],
-        ColValue::Null => vec![1],
-        ColValue::Integer(value) => [&[2][..], &value.to_be_bytes()].concat(),
-        ColValue::PendingCommitTs => [&[2][..], &i64::MAX.to_be_bytes()].concat(),
-        ColValue::Real(value) => [&[3][..], &value.to_bits().to_be_bytes()].concat(),
-        ColValue::Bool(value) => vec![4, u8::from(*value)],
-        ColValue::Text(value) => [&[5][..], value.as_bytes()].concat(),
-        ColValue::Compound(_) => value.encode_key(),
     }
 }
 

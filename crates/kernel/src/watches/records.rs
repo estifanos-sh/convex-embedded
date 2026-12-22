@@ -1,20 +1,135 @@
 //! docs/spec/runtime/dispatch.yaml, Readers
 
 use std::borrow::Borrow;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
+use hashbrown::{Equivalent, HashMap};
+use rustc_hash::FxBuildHasher;
+use storage::ColValue;
 
 use super::heard::Filed;
-use super::readers::Reader;
+use super::readers::{Point, Reader, Scan};
 use crate::few::Few;
 use crate::handlers::tracker::ReadSet;
 
 pub(super) type Filers = Few<Reader>;
 
+/// docs/spec/runtime/dispatch.yaml, Readers
+#[derive(Clone, PartialEq, Eq)]
+enum Key {
+    Text(Arc<str>),
+    Value(Arc<[u8]>),
+}
+
+impl Key {
+    fn probe(&self) -> Probe<'_> {
+        match self {
+            Self::Text(text) => Probe::Text(text),
+            Self::Value(bytes) => Probe::Value(bytes),
+        }
+    }
+}
+
+impl Hash for Key {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.probe().hash(state);
+    }
+}
+
+/// docs/spec/runtime/dispatch.yaml, Readers
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Probe<'a> {
+    Text(&'a str),
+    Value(&'a [u8]),
+}
+
+impl Probe<'_> {
+    fn key(self) -> Key {
+        match self {
+            Self::Text(text) => Key::Text(Arc::from(text)),
+            Self::Value(bytes) => Key::Value(Arc::from(bytes)),
+        }
+    }
+}
+
+impl Equivalent<Key> for Probe<'_> {
+    fn equivalent(&self, key: &Key) -> bool {
+        *self == key.probe()
+    }
+}
+
+/// docs/spec/runtime/dispatch.yaml, Readers
+pub(super) enum Valued<'v> {
+    Text(&'v str),
+    Value(Vec<u8>),
+}
+
+impl<'v> Valued<'v> {
+    pub(super) fn of(value: &'v ColValue) -> Self {
+        let bytes = match value {
+            ColValue::Text(text) => return Self::Text(text),
+            ColValue::Undefined => vec![0],
+            ColValue::Null => vec![1],
+            ColValue::Integer(value) => [&[2][..], &value.to_be_bytes()].concat(),
+            ColValue::PendingCommitTs => [&[2][..], &i64::MAX.to_be_bytes()].concat(),
+            ColValue::Real(value) => [&[3][..], &value.to_bits().to_be_bytes()].concat(),
+            ColValue::Bool(value) => vec![4, u8::from(*value)],
+            ColValue::Compound(_) => value.encode_key(),
+        };
+        Self::Value(bytes)
+    }
+
+    pub(super) fn probe(&self) -> Probe<'_> {
+        match self {
+            Self::Text(text) => Probe::Text(text),
+            Self::Value(bytes) => Probe::Value(bytes),
+        }
+    }
+}
+
+/// docs/spec/runtime/dispatch.yaml, Readers
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Slot {
+    pub(super) table: u32,
+    pub(super) field: u32,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Readers
+struct Scanned {
+    slot: Slot,
+    scans: Few<Scan>,
+}
+
+impl Borrow<Slot> for Box<Scanned> {
+    fn borrow(&self) -> &Slot {
+        &self.slot
+    }
+}
+
+impl Ord for Scanned {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.slot.cmp(&other.slot)
+    }
+}
+
+impl PartialOrd for Scanned {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Scanned {
+    fn eq(&self, other: &Self) -> bool {
+        self.slot == other.slot
+    }
+}
+
+impl Eq for Scanned {}
+
 /// docs/spec/runtime/dispatch.yaml, Readers; docs/spec/queries/watches.yaml, Copied, Unreturned
 pub(super) struct Row {
-    id: Arc<str>,
+    id: Key,
     pub(super) readers: Filers,
     /// docs/spec/runtime/dispatch.yaml, Readers; docs/spec/queries/watches.yaml, Copied
     fields: Few<Keyed>,
@@ -26,11 +141,14 @@ pub(super) struct Row {
     edits: Filers,
     /// docs/spec/queries/watches.yaml, Unreturned
     results: Filers,
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    scans: Few<Box<Scanned>>,
 }
 
 impl Row {
     const fn is_empty(&self) -> bool {
-        self.readers.is_empty()
+        self.scans.is_empty()
+            && self.readers.is_empty()
             && self.fields.is_empty()
             && self.unnamed.is_empty()
             && self.paired.is_empty()
@@ -118,6 +236,39 @@ impl Eq for Keyed {}
 
 impl Row {
     /// docs/spec/runtime/dispatch.yaml, Readers
+    pub(super) fn scans(&self, slot: Slot) -> impl Iterator<Item = &Scan> {
+        self.scans
+            .get(&slot)
+            .into_iter()
+            .flat_map(|scanned| &scanned.scans)
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    pub(super) fn scan(&mut self, slot: Slot, scan: Scan) -> bool {
+        let mut scanned = self.scans.take(&slot).unwrap_or_else(|| {
+            Box::new(Scanned {
+                slot,
+                scans: Few::Empty,
+            })
+        });
+        let filed = scanned.scans.insert(scan);
+        self.scans.insert(scanned);
+        filed
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    pub(super) fn unscan(&mut self, slot: Slot, point: &Point) -> bool {
+        let Some(mut scanned) = self.scans.take(&slot) else {
+            return false;
+        };
+        let removed = scanned.scans.remove(point);
+        if !scanned.scans.is_empty() {
+            self.scans.insert(scanned);
+        }
+        removed
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
     pub(super) fn field(&self, field: u32) -> Option<&Field> {
         self.fields.get(&Number(field)).map(|keyed| &keyed.field)
     }
@@ -151,29 +302,40 @@ impl Row {
 /// docs/spec/runtime/dispatch.yaml, Readers
 #[derive(Default)]
 pub(super) struct Records {
-    numbers: FxHashMap<Arc<str>, u32>,
+    numbers: HashMap<Key, u32, FxBuildHasher>,
     rows: Vec<Option<Row>>,
     free: Vec<u32>,
 }
 
 impl Records {
     pub(super) fn get(&self, id: &str) -> Option<&Row> {
-        self.rows.get(*self.numbers.get(id)? as usize)?.as_ref()
+        self.find(Probe::Text(id))
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    pub(super) fn find(&self, key: Probe<'_>) -> Option<&Row> {
+        self.rows.get(*self.numbers.get(&key)? as usize)?.as_ref()
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
     pub(super) fn enter(&mut self, id: &Arc<str>) -> u32 {
-        if let Some(number) = self.numbers.get(&**id) {
+        self.number_of(Probe::Text(id), || Key::Text(Arc::clone(id)))
+    }
+
+    fn number_of(&mut self, probe: Probe<'_>, key: impl FnOnce() -> Key) -> u32 {
+        if let Some(number) = self.numbers.get(&probe) {
             return *number;
         }
+        let id = key();
         let row = Row {
-            id: Arc::clone(id),
+            id: id.clone(),
             readers: Filers::Empty,
             fields: Few::Empty,
             unnamed: Filers::Empty,
             paired: Filers::Empty,
             edits: Filers::Empty,
             results: Filers::Empty,
+            scans: Few::Empty,
         };
         let number = if let Some(number) = self.free.pop() {
             if let Some(slot) = self.rows.get_mut(number as usize) {
@@ -185,7 +347,7 @@ impl Records {
             self.rows.push(Some(row));
             number
         };
-        self.numbers.insert(Arc::clone(id), number);
+        self.numbers.insert(id, number);
         number
     }
 
@@ -197,9 +359,20 @@ impl Records {
 
     /// docs/spec/runtime/dispatch.yaml, Readers
     pub(super) fn held(&mut self, id: &str, change: impl FnOnce(&mut Row)) {
-        if let Some(number) = self.numbers.get(id).copied() {
+        self.held_by(Probe::Text(id), change);
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    pub(super) fn held_by(&mut self, key: Probe<'_>, change: impl FnOnce(&mut Row)) {
+        if let Some(number) = self.numbers.get(&key).copied() {
             self.change(number, change);
         }
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    pub(super) fn with_by(&mut self, key: Probe<'_>, change: impl FnOnce(&mut Row)) {
+        let number = self.number_of(key, || key.key());
+        self.change(number, change);
     }
 
     fn change(&mut self, number: u32, change: impl FnOnce(&mut Row)) {
@@ -221,7 +394,7 @@ impl Records {
     /// docs/spec/runtime/dispatch.yaml, Readers
     pub(super) fn share(&self, reads: &mut ReadSet) {
         let share = |id: &mut Arc<str>| {
-            if let Some((held, _)) = self.numbers.get_key_value(&**id)
+            if let Some((Key::Text(held), _)) = self.numbers.get_key_value(&Probe::Text(id))
                 && !Arc::ptr_eq(held, id)
             {
                 *id = Arc::clone(held);
@@ -238,11 +411,14 @@ impl Records {
     }
 
     pub(super) fn number(&self, id: &str) -> Option<u32> {
-        self.numbers.get(id).copied()
+        self.numbers.get(&Probe::Text(id)).copied()
     }
 
     pub(super) fn id(&self, number: u32) -> Option<&str> {
-        self.rows.get(number as usize)?.as_ref().map(|row| &*row.id)
+        match &self.rows.get(number as usize)?.as_ref()?.id {
+            Key::Text(id) => Some(id),
+            Key::Value(_) => None,
+        }
     }
 
     /// docs/spec/queries/watches.yaml, Unreturned
