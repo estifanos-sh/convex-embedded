@@ -71,7 +71,10 @@ const css = [
   "",
   ":root {",
   "  color-scheme: light dark;",
-  ...tokens.map((token) => `  --${kebab(token.path)}: ${token.light};`),
+  ...tokens.map(
+    (token) =>
+      `  --${kebab(token.path)}: ${token.light === token.dark ? token.light : `light-dark(${token.light}, ${token.dark})`};`,
+  ),
   ...pairs(space).map(([name, value]) => `  --space-${name}: ${value}px;`),
   ...pairs(radius).map(([name, value]) => `  --radius-${name}: ${value}px;`),
   ...pairs(type.size).map(([name, value]) => `  --type-${kebab([name])}: ${rem(value)};`),
@@ -99,12 +102,6 @@ const css = [
   ...Object.entries(elevation).map(
     ([name, { y, blur }]) => `  --elevation-${name}: 0 ${y}px ${blur}px var(--shadow-${name});`,
   ),
-  "}",
-  "",
-  "@media (prefers-color-scheme: dark) {",
-  "  :root {",
-  ...tokens.map((token) => `    --${kebab(token.path)}: ${token.dark};`),
-  "  }",
   "}",
   "",
 ].join("\n");
