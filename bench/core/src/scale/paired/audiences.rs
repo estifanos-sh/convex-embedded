@@ -660,12 +660,14 @@ fn edged(at: (&str, &str, &Path)) -> Result<[bool; 7], String> {
     .map(gated))
 }
 
-/// What `vaults:serial`'s read of a row it patched, before that patch was awaited, beside an owed
-/// write, answered, as the deployment's row records it, gated (docs/spec/mutations/nested.yaml,
+/// What `vaults:serial` leaves in a row it wrote: a read of a row patched before that patch was
+/// awaited, as the run's first operation and beside an owed write; a patch and a replace whose
+/// value changed before they were awaited; a patch whose getter is read once; and an indexed read of a row inserted before that
+/// insert was awaited, each as the deployment's row records it, gated (docs/spec/mutations/nested.yaml,
 /// Serial).
 fn serial((pack, program, dir): (&str, &str, &Path)) -> bool {
-    let read = || -> Result<String, String> {
-        let (mut world, pay) = opened(pack, program, &dir.join("serial"))?;
+    let read = |kind: &str, row: usize| -> Result<String, String> {
+        let (mut world, pay) = opened(pack, program, &dir.join(format!("serial-{kind}")))?;
         let named = vaults(&mut world, &pay, (2, 0), "serial")?;
         let (Some(vault), Some(other)) = (named.first(), named.get(1)) else {
             return Err("the deployment holds no two vaults".to_owned());
@@ -678,30 +680,46 @@ fn serial((pack, program, dir): (&str, &str, &Path)) -> bool {
                 ("vault", Value::String(vault.clone())),
                 ("other", Value::String(other.clone())),
                 ("n", Value::Float64(2.0)),
+                ("kind", Value::String(kind.to_owned())),
             ]),
         )?;
         world.settle()?;
+        let id = if row == 0 { vault } else { other };
         let run = world
             .socket
             .rows("vaults")?
             .iter()
-            .find(|row| row["_id"] == vault.as_str())
-            .and_then(|row| row["run"].as_str().map(str::to_owned))
+            .find(|held| held["_id"] == id.as_str())
+            .and_then(|held| held["run"].as_str().map(str::to_owned))
             .unwrap_or_default();
         world.socket.close();
         Ok(run)
     };
-    let seen = read().unwrap_or_else(|error| {
-        eprintln!("audiences: {error}");
-        String::new()
+    let cases = [
+        ("first", 0, "seen:other2"),
+        ("owed", 0, "seen:other2"),
+        ("patched", 1, "owned2"),
+        ("replaced", 1, "owned2"),
+        ("inserted", 0, "seen:fresh2"),
+        ("getter", 0, "pages:2"),
+    ];
+    let seen = cases.map(|(kind, row, _)| {
+        read(kind, row).unwrap_or_else(|error| {
+            eprintln!("audiences: {error}");
+            String::new()
+        })
     });
-    println!("audiences serial {seen}");
+    println!("audiences serial {}", seen.join(" "));
     counted(
         "calls",
         (
-            "calls reading a row they patched before the patch was awaited, beside an owed write, whose read answers the patched row",
-            u64::from(seen == "seen:other2"),
-            1,
+            "calls whose write or read before an earlier write was awaited answers as called: a read of the patched row as the run's first operation and beside an owed write, a patch and a replace keeping the value they were handed, a getter read once, an indexed read of the inserted row",
+            cases
+                .iter()
+                .zip(&seen)
+                .filter(|((_, _, want), seen)| want == seen)
+                .count() as u64,
+            cases.len() as u64,
         ),
     )
 }

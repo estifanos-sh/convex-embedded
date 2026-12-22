@@ -62,7 +62,11 @@ Serial:
     started together each begin once the one before returned, their arguments built then; nested
     queries and mutations take their turns alike; and a database, storage, scheduler or `ctx.meta`
     call made after a nested call runs once that call settled, so it lands in the run's own frame
-    and a nested query made before its caller's insert reads none of it. A synchronous call
+    and a nested query made before its caller's insert reads none of it. Every operation of a run
+    sees the ones invoked before it, from its first: an insert, patch, replace or delete takes its
+    turn and copies its value as it is called, before it awaits anything, so a read made before
+    that write is awaited answers it and a value changed after the call is not written, as
+    Convex's FIFO syscalls do. A synchronous call
     (`normalizeId`, a query's open, `getSnapshotTs`) names the run's frame. The run settles only
     once every call it started has, as Convex runs every pending syscall before a function returns,
     so it waits on no call that cannot end; a call started after that, which only an event no

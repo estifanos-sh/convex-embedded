@@ -127,11 +127,17 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   async insert<T extends string>(table: T, handed: GenericDocument): Promise<GenericId<T>> {
-    if (this.hosted.has(table))
-      return await this.turn.after(() => this.writes.insert(table, handed));
+    if (this.hosted.has(table)) {
+      const value = owned(handed);
+      return await this.turn.write(() => this.writes.insert(table, value));
+    }
     ensureReplicatedTable(this.installation.tableNames, table);
-    const declared = this.installation.mergeFields.get(table);
     const value = Capture.bare(owned(handed));
+    return await this.turn.write(() => this.#insert(table, value));
+  }
+
+  async #insert<T extends string>(table: T, value: GenericDocument): Promise<GenericId<T>> {
+    const declared = this.installation.mergeFields.get(table);
     if (declared !== undefined)
       for (const field of declared.keys()) {
         const held = fieldValue(value, field);
@@ -144,11 +150,9 @@ export class Recorder extends Capture implements HostedWriter {
       new Embedded({}, undefined, undefined, lineage, await this.lineages.refs(table, value)).value,
     );
     const written = filed === undefined ? value : { ...value, [EMBEDDED]: filed };
-    const id = await this.turn.after(() =>
-      this.writes.insert(table, written).catch((error: unknown) => {
-        throw limited(error);
-      }),
-    );
+    const id = await this.writes.insert(table, written).catch((error: unknown) => {
+      throw limited(error);
+    });
     await this.#plain(table, value, null, id);
     if (lineage !== undefined) this.lineages.inserted(table, id, lineage);
     this.inserted.set(id, written);
@@ -216,11 +220,15 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   async patch(...address: Address<PatchValue<GenericDocument>>): Promise<void> {
-    await this.turn.after(() => this.#patch(address), false);
+    const [table, id, value] = this.write(address);
+    await this.turn.write(() => this.#patch(table, id, value), false);
   }
 
-  async #patch(address: Address<PatchValue<GenericDocument>>): Promise<void> {
-    const [table, id, value] = this.write(address);
+  async #patch(
+    table: string,
+    id: GenericId<string>,
+    value: PatchValue<GenericDocument>,
+  ): Promise<void> {
     if (this.hosted.has(table)) return await this.writes.patch(table, id, value);
     const current = await this.row(table, id);
     await this.#plain(table, value, current, id);
@@ -349,11 +357,11 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   async replace(...address: Address<GenericDocument>): Promise<void> {
-    await this.turn.after(() => this.#replace(address));
+    const [table, id, value] = this.write(address);
+    await this.turn.write(() => this.#replace(table, id, value));
   }
 
-  async #replace(address: Address<GenericDocument>): Promise<void> {
-    const [table, id, value] = this.write(address);
+  async #replace(table: string, id: GenericId<string>, value: GenericDocument): Promise<void> {
     if (this.hosted.has(table)) return await this.writes.replace(table, id, value);
     this.undefer(table, id);
     await this.#plain(table, value, null, id);
@@ -403,13 +411,11 @@ export class Recorder extends Capture implements HostedWriter {
   async delete(
     ...address: [id: GenericId<string>] | [table: string, id: GenericId<string>]
   ): Promise<void> {
-    await this.turn.after(() => this.#delete(address));
+    const [table, id] = address.length === 2 ? address : this.located(address[0]);
+    await this.turn.write(() => this.#delete(table, id));
   }
 
-  async #delete(
-    address: [id: GenericId<string>] | [table: string, id: GenericId<string>],
-  ): Promise<void> {
-    const [table, id] = address.length === 2 ? address : this.located(address[0]);
+  async #delete(table: string, id: GenericId<string>): Promise<void> {
     if (this.hosted.has(table)) return await this.writes.delete(table, id);
     this.ledger.track(table, id, true);
     this.ledger.drop(table, id);
@@ -736,8 +742,8 @@ export class Recorder extends Capture implements HostedWriter {
 /** {@link Owned} */
 function owned<V extends PatchValue<GenericDocument>>(value: V): V {
   const copy: V = { ...value };
-  for (const field of Object.keys(value)) {
-    const held: unknown = value[field];
+  for (const field of Object.keys(copy)) {
+    const held: unknown = copy[field];
     if (typeof held === "object" && held !== null) assignField(copy, field, Value.clone(held));
   }
   return copy;

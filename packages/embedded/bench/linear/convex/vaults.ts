@@ -269,18 +269,71 @@ export const later = replicated.mutation({
 });
 
 /**
- * `vault`'s plain `run` and `pages` written, then `other`'s `run` patched and, before that patch is
- * awaited, `other` read: the read is the patch's next call, so it answers the patched row, which
- * `vault`'s `run` records (mutations/nested.yaml, Serial).
+ * Where `first` or `owed` (`vault`'s plain `run` and `pages` written first), `other`'s `run`
+ * patched and, before that patch is awaited, `other` read: the read is the patch's next call, so
+ * it answers the patched row, which `vault`'s `run` records. Where `patched` or `replaced`, `other`
+ * written with a value the handler changes before awaiting the write: the row keeps the value as
+ * called, and where `getter` a value read from a getter once keeps that read. Where `inserted`, a fresh vault inserted and, before that insert is awaited, its run
+ * queried by index: the query answers the inserted row (mutations/nested.yaml, Serial).
  */
 export const serial = replicated.mutation({
-  args: { vault: v.id("vaults"), other: v.id("vaults"), n: v.number() },
-  handler: async (ctx, { vault, other, n }) => {
-    await ctx.db.patch("vaults", vault, { run: `serial${n}`, pages: [{ n }] });
+  args: {
+    vault: v.id("vaults"),
+    other: v.id("vaults"),
+    n: v.number(),
+    kind: v.union(
+      v.literal("first"),
+      v.literal("owed"),
+      v.literal("patched"),
+      v.literal("replaced"),
+      v.literal("inserted"),
+      v.literal("getter"),
+    ),
+  },
+  handler: async (ctx, { vault, other, n, kind }) => {
+    if (kind === "patched" || kind === "replaced") {
+      const held = await ctx.db.get("vaults", other);
+      if (held === null) return null;
+      const value = { run: `owned${n}`, kind: held.kind };
+      const written =
+        kind === "patched"
+          ? ctx.db.patch("vaults", other, value)
+          : ctx.db.replace("vaults", other, value);
+      value.run = `spoiled${n}`;
+      await written;
+      return null;
+    }
+    if (kind === "getter") {
+      const pages = [{ n }];
+      let reads = 0;
+      const value = {
+        get pages() {
+          reads += 1;
+          return reads === 1 ? pages : undefined;
+        },
+      };
+      const written = ctx.db.patch("vaults", other, value);
+      pages[0] = { n: n * 21 };
+      await written;
+      const held = await ctx.db.get("vaults", other);
+      await ctx.db.patch("vaults", vault, { run: `pages:${held?.pages?.[0]?.n ?? "none"}` });
+      return null;
+    }
+    if (kind === "inserted") {
+      const inserted = ctx.db.insert("vaults", { run: `fresh${n}`, kind: "open" });
+      const seen = await ctx.db
+        .query("vaults")
+        .withIndex("by_run", (q) => q.eq("run", `fresh${n}`))
+        .first();
+      await inserted;
+      await ctx.db.patch("vaults", vault, { run: `seen:${seen?.run ?? "none"}` });
+      return null;
+    }
+    if (kind === "owed") await ctx.db.patch("vaults", vault, { run: `serial${n}`, pages: [{ n }] });
     const patched = ctx.db.patch("vaults", other, { run: `other${n}` });
     const seen = await ctx.db.get("vaults", other);
     await patched;
-    await ctx.db.patch("vaults", vault, { run: `seen:${seen?.run ?? "none"}` });
+    await ctx.db.patch("vaults", vault, { run: `seen:${seen?.run ?? "none"}`, pages: [{ n }] });
     return null;
   },
 });

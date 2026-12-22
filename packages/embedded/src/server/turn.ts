@@ -54,9 +54,14 @@ export class Turn {
     });
   }
 
+  /** {@link Serial} */
+  after<T>(work: () => Promise<T>): Promise<T> {
+    return this.#queued === 0 && !this.owed.owes ? work() : this.queue(work);
+  }
+
   /** {@link Serial}, {@link Hold} */
-  after<T>(work: () => Promise<T>, flushes = true): Promise<T> {
-    return this.#queued === 0 && !this.owed.owes ? work() : this.queue(work, flushes);
+  write<T>(work: () => Promise<T>, flushes = true): Promise<T> {
+    return this.queue(work, flushes);
   }
 
   readonly #settled = (): undefined => {
