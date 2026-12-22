@@ -481,8 +481,12 @@ pub(super) enum Act {
     /// Device `at`'s account signs out with its writes still unpushed, the world settles, and it
     /// signs in again: its partition's writes wait unpushed while it is out and land once it is
     /// back (docs/spec/sync/auth/partitions.yaml, Answered, Unpushed; switch.yaml, Refused).
+    /// `answered`, the token reads its core still waits on are answered in the turn that clears
+    /// it, ahead of the clear (docs/spec/runtime/kernel.yaml, Admitted, Turn). No seed draws it.
     Signout {
         at: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        answered: bool,
     },
     /// Device `at`'s app relaunched in the background before the device's first unlock, its
     /// keychain refusing every slot read until the app opens again, a read the store standing
@@ -3882,7 +3886,7 @@ impl Rooms {
                 Some((at, "unsynced"))
             }
             Act::Expire { at } => Some((at, "expired")),
-            Act::Signout { at } => Some((at, "signout")),
+            Act::Signout { at, .. } => Some((at, "signout")),
             Act::Backup { at } => Some((at, "backup")),
             Act::Rewind { at, .. } => Some((at, "rewound")),
             Act::Crash { at } => Some((at, "crash")),
@@ -4921,7 +4925,7 @@ impl Rooms {
                     fresh: true,
                 }])?;
             }
-            Act::Signout { at } => {
+            Act::Signout { at, answered } => {
                 self.admissions[at] = Admission::Unadmitted(self.admissions[at].stands());
                 // docs/spec/runtime/kernel.yaml, Gated
                 let identified = self
@@ -4990,18 +4994,22 @@ impl Rooms {
                     }
                 }
                 let mut held = String::new();
+                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                let mut tokens = if answered { reads(peer) } else { Vec::new() };
                 for source in [false, true] {
                     let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
                     std::mem::swap(&mut peer.token, &mut held);
                     let call = peer.driven.next_call();
                     let provider = peer.provider;
                     let before = peer.driven.identified;
-                    peer.driven.drive(vec![CoreInput::Auth {
+                    let mut inputs = std::mem::take(&mut tokens);
+                    inputs.push(CoreInput::Auth {
                         call,
                         provider,
                         source,
                         fresh: true,
-                    }])?;
+                    });
+                    peer.driven.drive(inputs)?;
                     if source {
                         self.signing[at] =
                             (peer.driven.identified == before).then_some((before, stood));
@@ -6463,7 +6471,15 @@ impl Rooms {
             ));
         }
         choices.push((Act::Expire { at }, 1));
-        choices.push((Act::Signout { at }, 1));
+        choices.push((
+            Act::Signout {
+                at,
+                answered: false,
+            },
+            1,
+        ));
+        // Offered unweighted: a draw never takes it, so a seed's history stays what it was.
+        choices.push((Act::Signout { at, answered: true }, 0));
         choices.push((Act::Unslot { at }, 1));
         if self.tabs[at].is_some() {
             choices.push((Act::Retire { at, late: false }, 1));
@@ -8092,10 +8108,28 @@ impl Rooms {
         if let Some(found) = self.landed() {
             return Ok(Some(("landed", found)));
         }
+        if let Some(found) = self.granted() {
+            return Ok(Some(("granted", found)));
+        }
         if let Some(found) = self.disclosed(&stood) {
             return Ok(Some(("disclosed", found)));
         }
         Ok(self.check())
+    }
+
+    /// Whether every call a device's core served ran under the identity and partition its store
+    /// stood in as it served it, never a grant a change of identity or gate in its turn ended
+    /// (**granted**; docs/spec/runtime/kernel.yaml, Admitted, Gated). What it found where one did
+    /// not.
+    fn granted(&self) -> Option<String> {
+        self.world.peers.iter().enumerate().find_map(|(at, peer)| {
+            let ungranted = peer.driven.core.ungranted();
+            (ungranted > 0).then(|| {
+                format!(
+                    "device {at} served {ungranted} calls under a grant its store no longer stood in"
+                )
+            })
+        })
     }
 
     /// Whether every answer the step published to a device's view of a space (`spaces:get`) was
@@ -8561,4 +8595,28 @@ fn stood(provider: u32, request: CallRequest) -> CallRequest {
         stand: Stand::Provider { provider },
         ..request
     }
+}
+
+/// The token reads `peer`'s core still waits on, taken from the world and answered with the token
+/// its tab or its account holds now (docs/spec/runtime/kernel.yaml, Admitted).
+fn reads(peer: &mut super::Peer) -> Vec<CoreInput<'static>> {
+    let mut tokens = Vec::new();
+    if let Some(heard) = peer.driven.heard.as_mut() {
+        heard.retain(|effect| {
+            let CoreEffect::Auth { op, provider, .. } = effect else {
+                return true;
+            };
+            let token = match &peer.tab {
+                Some((tab, token)) if tab == provider => token.clone(),
+                _ => peer.token.clone(),
+            };
+            tokens.push(CoreInput::Token {
+                op: *op,
+                token: (!token.is_empty()).then_some(token),
+                failure: None,
+            });
+            false
+        });
+    }
+    tokens
 }

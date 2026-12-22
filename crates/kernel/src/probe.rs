@@ -198,6 +198,13 @@ impl Core {
         self.calls.recalls()
     }
 
+    /// docs/spec/runtime/kernel.yaml, Gauged, Gated
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub const fn ungranted(&self) -> u64 {
+        self.calls.ungranted()
+    }
+
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     #[must_use]

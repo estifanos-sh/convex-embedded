@@ -245,6 +245,9 @@ pub(crate) struct Calls {
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     recalls: u64,
+    /// docs/spec/runtime/kernel.yaml, Gauged, Gated
+    #[cfg(feature = "counters")]
+    ungranted: u64,
 }
 
 impl Calls {
@@ -271,6 +274,8 @@ impl Calls {
             visits: 0,
             #[cfg(feature = "counters")]
             recalls: 0,
+            #[cfg(feature = "counters")]
+            ungranted: 0,
         }
     }
 
@@ -348,6 +353,15 @@ impl Calls {
                 self.arrive(waiting, (store, &mut *broken), outbox);
             }
             self.ready.extend(arrived);
+        }
+        #[cfg(feature = "counters")]
+        {
+            let ungranted = self.ready.iter().filter(|ready| {
+                ready.partition != self.stands.key
+                    || ready.identity != self.stands.identity
+                    || !matches!(self.verdict(&ready.request.stand), Verdict::Serve)
+            });
+            self.ungranted += u64::try_from(ungranted.count()).unwrap_or(u64::MAX);
         }
         (std::mem::take(&mut self.ready), waiters)
     }
@@ -1127,6 +1141,11 @@ impl Calls {
     #[cfg(feature = "counters")]
     pub(crate) const fn recalls(&self) -> u64 {
         self.recalls
+    }
+
+    #[cfg(feature = "counters")]
+    pub(crate) const fn ungranted(&self) -> u64 {
+        self.ungranted
     }
 
     #[cfg(feature = "counters")]
