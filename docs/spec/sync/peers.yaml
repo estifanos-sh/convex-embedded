@@ -198,14 +198,15 @@ Members:
     its key, the partition key of the principal it signed in as and its home relay, which the device
     writes through `embedded:push` under its live token with its key's signature of that partition
     key and the key (domain `directory`), and beside it the device's sealing public
-    (sync/seal.yaml, Requested), kept as a document of its own that goes with the row. A key's first row names no relay, as its endpoint opens at
-    a relay only once the directory lists the key (Admitted), and the row it writes next names that
-    relay. A row replayed under another principal's token, or from a
+    (sync/seal.yaml, Requested), kept as a document of its own that goes with the row. A key's row
+    names its home relay, the first relay the directory's answer lists, or none where it lists
+    none, so one row lists the key at the relay its endpoint opens at once the directory lists it
+    (Admitted). A row replayed under another principal's token, or from a
     key its caller does not hold, is refused `EMBEDDED_PEER_REFUSED` with reason `identity` and
     writes nothing, and a signed-out caller, a retired replica or a key one listed
     (mutations/admission.yaml, Retired), or a replica bound to another principal, holds none. A
-    device writes its row only when the directory it reads lacks its key at its endpoint's relay:
-    once, and again when the relay changes, never on a reopen that changed neither, and a refusal
+    device writes its row only when the directory it reads lacks its key at its home relay:
+    once, and again when the home relay changes, never on a reopen that changed neither, and a refusal
     holds only for the listing it answered; `replicas:retire` deletes it, and so does the
     transaction that appends the account log's `Remove` of the device (Admitted). The account log's `Remove`
     of a device (sync/keys.yaml, Keyring), which only the account's own devices sign, removes it from
@@ -218,9 +219,14 @@ Members:
     the room's logs give its author (Ranked), so a device whose row a new key replaced or a
     `Remove` deleted still has the records it framed admitted. The directory itself needs no pin: a frame carries only rows and fields the
     deployment may read, so a device the deployment adds learns nothing it could not, and the
-    account log, which it cannot write, decides who is removed. A device reads its own
-    principal's rows, through `embedded:pull`, while its endpoint is open, and the book keeps
-    them for when the deployment is out of reach; of another principal's rows it reads only the home
+    account log, which it cannot write, decides who is removed. Each write or delete of a
+    principal's row takes the principal's next change, one past the highest its rows and
+    tombstones hold, and a deleted row leaves its key's tombstone at that change, one a key,
+    which a later row of the key deletes. A device reads its own principal's rows, through
+    `embedded:pull`, while its endpoint is open, from the change its last answer reached: a
+    session's first answer holds every row, each later one only the rows and tombstones past it,
+    so a member joining costs each other device one read of what changed. The book keeps them for
+    when the deployment is out of reach; of another principal's rows it reads only the home
     relays of its rooms' co-members (Homes). The device's wanted set is derived from them and
     from the rooms it holds (Room): the members of its account scope, the principal the store
     stands in, less this device, the keys of each held room, and none while its endpoint is
@@ -257,8 +263,9 @@ Book:
   rule: >-
     Each device keeps one address book in its store, an entry a directory member (Members) holding
     its principal, its home relay and the addresses the local network's DNS-SD resolved for it,
-    rewritten whole for a principal by each directory answer of that principal and kept for when
-    the deployment is out of reach. DNS-SD only supplies addresses for a key, so the book, and every
+    set for a principal by each directory answer of that principal and kept for when the
+    deployment is out of reach: a session's first answer rewrites the principal's members whole,
+    and each later one writes the rows it holds and drops the keys it tombstones. DNS-SD only supplies addresses for a key, so the book, and every
     host's DNS-SD beneath it, holds addresses only for the keys this device wants to dial, the
     members of its open session and of each room it holds (Room), less itself: a resolve of any other key is ignored and holds
     nothing, so what anyone on the link can make a device hold is bounded by the keys it wants and

@@ -668,7 +668,7 @@ Listened:
     on an event: the device's key arriving, the network returning, the home relay moving, or the
     relay socket's reconnect coming due, the clock Principle 3 leaves the peer transport
     (sync/peers.yaml, Relayed), which a failed listen holds as its own wait, doubling with each
-    failure in a row and cleared by an open, and the core's wake names (Woken). The listing (the relay, the partition's key, the device's key and its proof) and the
+    failure in a row and cleared by an open, and the core's wake names (Woken). The listing (the partition's key, the device's key and its proof) and the
     keys browsed for are derived again only on an event: the endpoint opening or closing, the
     rooms' members moving, or the key or partition changing (sync/peers.yaml, Book); a seat that
     failed part way is seated again at the next turn (sync/peers.yaml, Room).

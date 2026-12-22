@@ -429,9 +429,11 @@ Keyrings:
 
 Listed:
   rule: >-
-    The directory's rows are read only while the core hands a listing, and the device's row is
-    written only when an answer lacks the listing's key at its relay; a refused row is not written
-    again until the listing changes, and a write ends on the watch answering with the row. Each
+    The directory's rows are read only while the core hands a listing, through one subscription
+    asking from the change its last answer reached, replaced when an answer moves it, and the
+    device's row is written only when the book lacks the listing's key at the home relay the
+    answer names; a refused row is not written again until the listing or that relay changes, and
+    a write ends on the watch answering with the row. Each
     held room's ask of its co-members' home relays is one subscription, replaced when its keys move.
   from: [sync/peers.Members, sync/peers.Homes, principles.Events]
 
