@@ -20,7 +20,7 @@ import { Numbers } from "./numbers";
 import { Value } from "../client/value";
 import { Embedded } from "../schema/embedded";
 import { Mentions } from "../component/sequenced/mentions";
-import { claimedEnvelope, claimedMints, type Envelope } from "../component/sequenced/claim";
+import { claimedMints, type Envelope } from "../component/sequenced/claim";
 import type {
   Filed,
   Lineage,
@@ -242,8 +242,9 @@ export class Lineages {
     return record(new Mentions(args).respell(hosted)) ?? args;
   }
 
-  /** {@link ClaimLaw} {@link Behind} */
-  async claimed(envelope: Envelope): Promise<Envelope> {
+  /** {@link ClaimLaw} {@link Behind}: the hosted id of each lineage `envelope` names that this
+   * run knows. */
+  async claims(envelope: Envelope): Promise<Map<string, string>> {
     const minted = [...claimedMints(envelope)].map(([lineage, table]) => ({ table, lineage }));
     const unseen = minted.filter(
       ({ table, lineage }) =>
@@ -259,7 +260,7 @@ export class Lineages {
         typeof found === "string" ? found : held?.kind === "inserted" ? held.id : undefined;
       if (named !== undefined) hosted.set(lineage, named);
     }
-    return claimedEnvelope(envelope, hosted);
+    return hosted;
   }
 
   /** {@link Unhosted} */

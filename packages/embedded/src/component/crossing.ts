@@ -858,7 +858,14 @@ export class Cross {
     const admissions = this.#admissions;
     let answered: Awaited<ReturnType<typeof logged>> | undefined;
     if (pending !== undefined) {
-      const { tails: sent, ...record } = pending.ran.push;
+      const { tails: sent, hosted, ...unclaimed } = pending.ran.push;
+      const record = {
+        ...unclaimed,
+        envelope: claimedEnvelope(
+          new Envelopes(this.args.replicaId, this.args.contractId).encode(pending.pushed),
+          new Map(hosted.map(({ lineage, id }) => [lineage, id])),
+        ),
+      };
       const handed = new Map<string, Handed>();
       for (const { field, tail } of sent)
         handed.set(field, (handed.get(field) ?? new Handed()).merge(tail));

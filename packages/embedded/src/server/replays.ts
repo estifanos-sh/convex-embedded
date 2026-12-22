@@ -600,13 +600,15 @@ export class Replays {
       writer,
       ...(identity === undefined ? {} : { identity }),
       root: step.replicaRoot,
-      envelope: await capture.lineages.claimed(
-        new Envelopes(step.replicaId, contractId).encode({
-          ...pushed,
-          args: authored,
-          functionName,
-        } satisfies Pushed),
-      ),
+      hosted: [
+        ...(await capture.lineages.claims(
+          new Envelopes(step.replicaId, contractId).encode({
+            ...pushed,
+            args: authored,
+            functionName,
+          } satisfies Pushed),
+        )),
+      ].map(([lineage, id]) => ({ lineage, id })),
       clock: pushed.clock,
       minted: pushed.minted,
       ...(step.moved === undefined ? {} : { moved: step.moved }),

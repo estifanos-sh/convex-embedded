@@ -706,7 +706,13 @@ export type HeldValue = Infer<ReturnType<typeof heldValueValidator>>;
 /** {@link Hold} */
 export const steppedValidator = () =>
   v.object({
-    push: v.object({ ...loggingValidator().fields, tails: tailsValidator() }),
+    /** {@link Hold}: its envelope rebuilt by the crossing from the record it holds, respelled by
+     * `hosted`, so its arguments cross once. */
+    push: v.object({
+      ...loggingValidator().omit("envelope").fields,
+      hosted: v.array(v.object({ lineage: v.string(), id: v.string() })),
+      tails: tailsValidator(),
+    }),
     kinds: v.array(v.object({ field: v.string(), kind: v.any() })),
     /** {@link Rendered} */
     digests: v.array(v.object({ field: v.string(), digest: v.string() })),
