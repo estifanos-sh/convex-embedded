@@ -1201,6 +1201,73 @@ const grownRows = (events: readonly Record<string, unknown>[]): void => {
   }
 };
 
+/**
+ * The documents a create's push reads and writes a run beside plain Convex's create, from `events`:
+ * red past plain's, plus the record's own admission and receipt (docs/spec/fields/log.yaml,
+ * Snapshot; Principle 7).
+ */
+const pushedCountRows = (events: readonly Record<string, unknown>[]): void => {
+  const OWN = 2;
+  for (const window of windows) {
+    const size = /^pages (\d+) pushed$/.exec(window.name)?.[1];
+    if (size === undefined) continue;
+    const side = (named: string, from: string) => {
+      const found = windows.find((one) => one.name === from);
+      let runs = 0;
+      let unmetered = 0;
+      let reads = 0;
+      let writes = 0;
+      for (const event of events) {
+        if (text(event.identifier) !== named || typeof event.timestamp !== "number") continue;
+        if (
+          found === undefined ||
+          event.timestamp < found.first ||
+          event.timestamp > found.last + 5
+        )
+          continue;
+        const usage = record(event.usageStats);
+        const read = Number(usage?.databaseReadDocuments);
+        const wrote = Number(usage?.databaseWriteDocuments);
+        if (!Number.isFinite(read) || !Number.isFinite(wrote)) {
+          unmetered += 1;
+          continue;
+        }
+        runs += 1;
+        reads += read;
+        writes += wrote;
+      }
+      const per = (value: number): number => Math.round((value / runs) * 10) / 10;
+      return { runs, unmetered, reads: per(reads), writes: per(writes) };
+    };
+    const push = side("embedded:push", window.name);
+    const plain = side("plain:create", `pages ${size} plain create`);
+    const unread = [push, plain].some(({ runs, unmetered }) => runs < SAMPLES || unmetered > 0);
+    const over = push.reads > plain.reads + OWN || push.writes > plain.writes + OWN;
+    report({
+      axis: "pages",
+      size: Number(size),
+      operation: "create pushed: documents its push reads and writes beside plain create",
+      counted: {
+        pushReads: push.reads,
+        pushWrites: push.writes,
+        plainReads: plain.reads,
+        plainWrites: plain.writes,
+        pushRuns: push.runs,
+        plainRuns: plain.runs,
+      },
+      ...(unread
+        ? {
+            red: `the logs hold ${push.runs} metered pushes and ${plain.runs} metered plain creates (${push.unmetered + plain.unmetered} without usage) where each side ran ${SAMPLES}`,
+          }
+        : over
+          ? {
+              red: `the push read ${push.reads} and wrote ${push.writes} where plain create read ${plain.reads} and wrote ${plain.writes}, and its record owns ${OWN} more`,
+            }
+          : {}),
+    });
+  }
+};
+
 const stampedRows = (events: readonly Record<string, unknown>[]): void => {
   for (const size of stampedSizes) {
     const window = windows.find((one) => one.name === `pages ${size} stamped`);
@@ -2985,6 +3052,7 @@ try {
     });
   stampedRows(completions);
   grownRows(completions);
+  pushedCountRows(completions);
   absorbedRows(completions);
   openedRows(completions);
   for (const [row, { window, units }] of counting) {

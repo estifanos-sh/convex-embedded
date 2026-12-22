@@ -1654,6 +1654,13 @@
   {
     "side": "scale",
     "harness": "enterprise scale",
+    "gate": "pages create pushed: documents its push reads and writes beside plain create",
+    "owner": "push-reads (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "at 80 and 800 notes a create's embedded:push reads 26-30 documents and writes 7-8 where plain create reads 3-4 and writes 3: the push re-reads each born row after its run (call.ts #enter, then #grants), re-verifies its own device's room signer against the space keyring every push (room.ts #device, 6 documents), re-reads the stamp in its transaction (Keyrings.open) and appends its writer's mints pages (docs/spec/fields/log.yaml, Snapshot; sync/push.yaml, Chained)"
+  },
+  {
+    "side": "scale",
+    "harness": "enterprise scale",
     "gate": "web grow: the held list's pulls beside plain Convex's list",
     "owner": "held-split (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
     "cause": "at --web 10000 --bulk the held pages:list's first half never re-splits while the fill writes every 0.64 s: its second-generation halves never answer, so the hook's split never completes and the half grows to the whole space (146-182 pulls, 101,297-101,427 documents, the most one pull read 8,068-8,532, 2 pulls past the 1 s limit, where plain Convex's list ran 338 times over 48,794-49,827 documents, at most 420 a run); after 9.5 s no query the hook holds receives a new value though the pulls of their ranges answer (docs/spec/queries/pagination.yaml, Halves)"
