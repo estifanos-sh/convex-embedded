@@ -119,3 +119,35 @@ impl Ord for ResultKey {
         self.0.result_cache_key.cmp(&other.0.result_cache_key)
     }
 }
+
+/// docs/spec/sync/remote.yaml, Scoped
+#[cfg(feature = "counters")]
+pub struct Unpinned {
+    _scope: Scope,
+}
+
+#[cfg(feature = "counters")]
+impl Unpinned {
+    /// docs/spec/sync/remote.yaml, Scoped
+    #[must_use]
+    pub fn ending(end: String) -> RemoteSubscription {
+        RemoteSubscription {
+            pull_fn: "pages:list".into(),
+            pull_args: value::Value::Null,
+            result_cache_key: "result".into(),
+            cursor: None,
+            end: Some(Box::new(value::Value::String(end))),
+        }
+    }
+
+    /// docs/spec/sync/remote.yaml, Scoped
+    #[must_use]
+    pub fn new(width: usize) -> Self {
+        let mut scope = Scope::default();
+        for end in ["w".repeat(width), "s".to_owned()] {
+            let subscription = Arc::new(Self::ending(end));
+            scope.insert(Key::of(&subscription), subscription);
+        }
+        Self { _scope: scope }
+    }
+}

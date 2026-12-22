@@ -329,13 +329,7 @@ impl Pinned {
     }
 
     fn held(end: String) -> Held {
-        Held::new(RemoteSubscription {
-            pull_fn: "pages:list".into(),
-            pull_args: value::Value::Null,
-            result_cache_key: "result".into(),
-            cursor: None,
-            end: Some(Box::new(value::Value::String(end))),
-        })
+        Held::new(remote::Unpinned::ending(end))
     }
 
     /// docs/spec/runtime/dispatch.yaml, Scoped
@@ -353,5 +347,27 @@ impl Pinned {
             scope.release(watch, &Self::held("s".to_owned()));
         }
         encoded() - before
+    }
+}
+
+/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/dispatch.yaml, Scoped
+#[cfg(feature = "counters")]
+pub struct Unpinned {
+    _scope: Scope,
+}
+
+#[cfg(feature = "counters")]
+impl Unpinned {
+    /// docs/spec/runtime/dispatch.yaml, Scoped
+    #[must_use]
+    pub fn new(width: usize) -> Self {
+        let mut scope = Scope::default();
+        let wide = Pinned::held("w".repeat(width));
+        scope.hold(0, &wide);
+        scope.write(false);
+        scope.hold(1, &Pinned::held("s".to_owned()));
+        scope.release(0, &wide);
+        scope.write(false);
+        Self { _scope: scope }
     }
 }

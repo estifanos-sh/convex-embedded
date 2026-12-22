@@ -23,6 +23,8 @@ pub mod upload;
 
 pub use claims::Claims;
 pub use config::{ConvexClientHeader, DeploymentUrl, RemoteConfig};
+#[cfg(feature = "counters")]
+pub use driver::Unpinned;
 pub use driver::clock::{Cause, Wake};
 pub use driver::{
     AcceptedIdentity, ActionEnd, Answered, Card, CarriedAnswer, Carry, Command, Effect, Forward,

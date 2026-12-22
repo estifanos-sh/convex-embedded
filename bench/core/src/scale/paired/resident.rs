@@ -32,6 +32,11 @@
 //! wide: at most twice as many at `10n`, for a pin is digested once as it is formed
 //! (docs/spec/runtime/dispatch.yaml, Scoped).
 //!
+//! Two more hold a page ending at a pin of `n` and of `10n` bytes and then one of the same result
+//! ending at a short pin, the first released: the bytes the kernel's scope and the driver's keep are
+//! at most twice as many at `10n`, for neither keeps a subscription nothing holds
+//! (docs/spec/runtime/dispatch.yaml, Scoped; docs/spec/sync/remote.yaml, Scoped).
+//!
 //! The asked rows hold, beside a first, `ASKED` watches of `pages:search`, none hosted, each
 //! with a query of its own of `n` and of `10n` bytes: the live bytes the longer arguments add,
 //! less the harness's copy of them, are one a byte, for the core holds a watch's request once
@@ -621,6 +626,53 @@ fn pinned() -> bool {
     grown
 }
 
+/// The live bytes `held` keeps.
+fn weighed<T>(held: impl FnOnce() -> T) -> u64 {
+    let before = HEAP.process().live;
+    let held = held();
+    let live = HEAP.process().live - before;
+    drop(held);
+    u64::try_from(live).unwrap_or_default()
+}
+
+/// The rows: bytes each scope keeps of a released wide end pin beside a held short one.
+fn unpinned() -> bool {
+    let [small, large] = QUERIES;
+    let mut pass = true;
+    for (name, per) in [
+        (
+            "bytes the kernel's scope keeps once a wide end pin left a short one's result",
+            (
+                weighed(|| kernel::Unpinned::new(small)),
+                weighed(|| kernel::Unpinned::new(large)),
+            ),
+        ),
+        (
+            "bytes the driver's scope keeps once a wide end pin left a short one's result",
+            (
+                weighed(|| remote::Unpinned::new(small)),
+                weighed(|| remote::Unpinned::new(large)),
+            ),
+        ),
+    ] {
+        let grown = per.0 > 0 && per.1 <= 2 * per.0;
+        pass &= grown;
+        println!(
+            "{}",
+            gate(
+                "resident",
+                name,
+                "bytes",
+                (small as u64, large as u64),
+                per,
+                "<= 2x",
+                grown
+            )
+        );
+    }
+    pass
+}
+
 /// The two shape rows: each prints its gate line, and both pass.
 fn shaped() -> bool {
     let sizes = (u64::from(SCANS), 10 * u64::from(SCANS));
@@ -636,7 +688,7 @@ fn shaped() -> bool {
             (small.closed(), large.closed()),
         ),
     ];
-    let mut pass = fielded() & sparse() & pinned();
+    let mut pass = fielded() & sparse() & pinned() & unpinned();
     for (name, (at, at_m)) in rows {
         let per = (at / sizes.0, at_m / sizes.1);
         let grown = per.1 <= 2 * per.0.max(1);

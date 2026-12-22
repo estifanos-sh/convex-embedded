@@ -29,7 +29,7 @@ pub(crate) use self::hosted::{Lens, Reach, Uploaded};
 #[cfg(feature = "counters")]
 pub use self::readers::{Fields, Pointed, Refiled, Sparse};
 #[cfg(feature = "counters")]
-pub use self::scope::Pinned;
+pub use self::scope::{Pinned, Unpinned};
 
 struct Watched {
     /// docs/spec/runtime/kernel.yaml, Watched

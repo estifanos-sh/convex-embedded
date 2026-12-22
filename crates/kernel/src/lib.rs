@@ -92,7 +92,7 @@ use crate::slot::Slot;
 #[cfg(feature = "counters")]
 pub use crate::watches::Queued;
 #[cfg(feature = "counters")]
-pub use crate::watches::{Fields, Pinned, Pointed, Refiled, Sparse};
+pub use crate::watches::{Fields, Pinned, Pointed, Refiled, Sparse, Unpinned};
 /// docs/spec/runtime/dispatch.yaml, Readers
 #[cfg(feature = "counters")]
 pub static SHAPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
