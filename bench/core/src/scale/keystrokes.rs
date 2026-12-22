@@ -868,7 +868,11 @@ fn renders(pack: &str, dir: &Path) -> Result<bool, String> {
 /// beyond the commit's: the rerun reads every row its page returns under Convex's semantics
 /// (docs/spec/queries/pagination.yaml, Reached), one index scan with the key past the pinned end,
 /// the page's 64 bodies and a result digest, a floor of 66 and 1.6x of the page and its two
-/// extra reads, and the commit's operations are held to 1.6x of its floor of 10. A keystroke
+/// extra reads, and the commit's operations are held to 1.6x of its floor of 10. That floor
+/// keeps the read of the row's base: the base is the row as the first push the queue holds of it
+/// left it, which the run never reads (it reads the row with every queued patch applied), and
+/// holding whole rows from one commit to the next is per-row state memory does not hold
+/// (docs/spec/storage/outbox.md, Base, Index) and would trade bounded memory for one read. A keystroke
 /// patches a row its device already holds, so its writes' floor is a patch's 4 (the row, its
 /// dirty head, the queue's header and the field counter), not an insert's 6. Its push is appended
 /// to the queue without reading it; the commit then moves what four readers of the queue hold, each
