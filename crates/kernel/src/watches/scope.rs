@@ -7,7 +7,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use remote::{Key, RemoteScope, RemoteSubscription, ResultKey};
-use value::Value;
+use value::Digest;
 
 use crate::few::Few;
 
@@ -23,17 +23,20 @@ impl Held {
     pub(super) fn new(subscription: RemoteSubscription) -> Self {
         Self {
             pull: Key::of(&subscription),
-            canonical: Canonical(Arc::new(subscription)),
+            canonical: Canonical {
+                pin: subscription.pin().map(Arc::new),
+                subscription: Arc::new(subscription),
+            },
         }
     }
 
     pub(super) fn subscription(&self) -> &RemoteSubscription {
-        &self.canonical.0
+        &self.canonical.subscription
     }
 
     /// docs/spec/sync/pages.yaml, Unreturned
     pub(super) fn shared(&self) -> Arc<RemoteSubscription> {
-        Arc::clone(&self.canonical.0)
+        Arc::clone(&self.canonical.subscription)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Scoped
@@ -49,15 +52,14 @@ impl Held {
 
 /// docs/spec/runtime/dispatch.yaml, Scoped
 #[derive(Clone)]
-struct Canonical(Arc<RemoteSubscription>);
+struct Canonical {
+    subscription: Arc<RemoteSubscription>,
+    pin: Option<Arc<Digest>>,
+}
 
 impl Canonical {
     fn key(&self) -> &str {
-        &self.0.result_cache_key
-    }
-
-    fn end(&self) -> Option<Vec<u8>> {
-        self.0.end.as_deref().map(Value::encode)
+        &self.subscription.result_cache_key
     }
 }
 
@@ -79,7 +81,7 @@ impl Ord for Canonical {
     fn cmp(&self, other: &Self) -> Ordering {
         self.key()
             .cmp(other.key())
-            .then_with(|| self.end().cmp(&other.end()))
+            .then_with(|| self.pin.cmp(&other.pin))
     }
 }
 
@@ -297,13 +299,13 @@ impl Scope {
             let replaced = std::mem::replace(&mut pull.sent, least.clone());
             if let Some(least) = least {
                 self.read(least.key(), |read| read.told = read.told.send());
-                scope.hold.push(least.0);
+                scope.hold.push(least.subscription);
             } else {
                 self.pulls.remove(&key);
                 // docs/spec/sync/pages.yaml, Held
                 scope
                     .leave
-                    .extend(replaced.iter().map(|sent| Arc::clone(&sent.0)));
+                    .extend(replaced.iter().map(|sent| Arc::clone(&sent.subscription)));
             }
             if let Some(replaced) = replaced {
                 self.read(replaced.key(), |read| read.told = read.told.unsend());

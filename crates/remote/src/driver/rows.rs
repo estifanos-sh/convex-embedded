@@ -3422,11 +3422,7 @@ impl RowsLane {
 
     /// docs/spec/sync/remote.yaml, Opened
     fn pin(subscription: &RemoteSubscription) -> Pin {
-        subscription.end.as_ref().map(|end| {
-            let mut hash = value::Hasher::new(value::Domain::VALUE);
-            hash.value(end);
-            Box::new(hash.finish())
-        })
+        subscription.pin().map(Box::new)
     }
 
     /// docs/spec/queries/pagination.yaml, Journal

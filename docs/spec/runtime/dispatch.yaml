@@ -385,16 +385,16 @@ Scoped:
     The hosted subscriptions the watches form are held once each, counting the watches holding them,
     and gathered by pull key (function, arguments and cursor), for the replication client keys a
     subscription so, beside the one the client was last sent under it: under one pull key they stand
-    in their canonical order, by retained result's key and then end pin. A scope write sends the
-    pull keys whose holding moved since the client was last told, or every one to a client that
-    holds nothing, each the least canonical subscription held under it, and releases what it was
-    sent, so a write costs what moved, never the scope held. A retained result's watches, and
-    whether the client was sent or landed it, are one record under its key. A subscription formed
-    again as it was moves nothing. A retained result is the copy the deployment answers now only
-    once the client landed its page since it was told to hold it (queries/watches.yaml, Call); a
-    closing watch leaves the scope and its indexes while its retained result stays (sync/pages.yaml,
-    Closed), and a clear of the partition reruns every watch from loading
-    (sync/auth/partitions.yaml, Clear).
+    in their canonical order, by retained result's key and then the digest of their end pin, taken
+    once as each is formed. A scope write sends the pull keys whose holding moved since the client
+    was last told, or every one to a client that holds nothing, each the least canonical
+    subscription held under it, and releases what it was sent, so a write costs what moved, never
+    the scope held. A retained result's watches, and whether the client was sent or landed it, are
+    one record under its key. A subscription formed again as it was moves nothing. A retained result
+    is the copy the deployment answers now only once the client landed its page since it was told to
+    hold it (queries/watches.yaml, Call); a closing watch leaves the scope and its indexes while its
+    retained result stays (sync/pages.yaml, Closed), and a clear of the partition reruns every watch
+    from loading (sync/auth/partitions.yaml, Clear).
   from: [queries/watches.Call, sync/pages.Closed, principles.Cost]
 
 Formed:

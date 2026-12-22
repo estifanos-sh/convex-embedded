@@ -90,6 +90,16 @@ impl RemoteSubscription {
         value::Hex::encode(&remote_subscription_key(self))
     }
 
+    /// docs/spec/sync/remote.yaml, Opened
+    #[must_use]
+    pub fn pin(&self) -> Option<value::Digest> {
+        self.end.as_deref().map(|end| {
+            let mut hash = value::Hasher::new(value::Domain::VALUE);
+            hash.value(end);
+            hash.finish()
+        })
+    }
+
     /// docs/spec/sync/remote.yaml, Scoped
     #[must_use]
     pub fn paged(&self) -> bool {
