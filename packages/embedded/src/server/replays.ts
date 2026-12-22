@@ -393,6 +393,15 @@ export class Replays {
     return out;
   }
 
+  /** docs/spec/fields/log.yaml, Prepared: the digest of each held argument the run was handed. */
+  static #argued(this: void, pushed: Step["pushed"], handed: Record<string, unknown>) {
+    const argued = new Map<string, string>();
+    for (const { argument } of pushed.held ?? [])
+      if (argument !== undefined && Object.hasOwn(handed, argument))
+        argued.set(argument, digest(handed[argument]));
+    return argued;
+  }
+
   /** {@link Rooted} */
   async #handled(
     ctx: Ctx,
@@ -426,6 +435,11 @@ export class Replays {
         kind: "refused",
         error: await Runs.refusal(ctx, error, limit),
         audiences,
+        argued: [...Replays.#argued(pushed, handed)].map(([argument, digest]) => ({
+          argument,
+          digest,
+        })),
+        files: run.files.claims,
       });
     }
     const inserts = Inserts.match(
@@ -671,11 +685,7 @@ export class Replays {
     const unspelling = (): Unspelled => (unspelled ??= Replays.#unspelled(minted));
     const bornNow = new Rows<true>();
     for (const { table, id } of inserts.taken) bornNow.set(table, id, true);
-    // docs/spec/fields/log.yaml, Prepared
-    const argued = new Map<string, string>();
-    for (const { argument } of pushed.held ?? [])
-      if (argument !== undefined && Object.hasOwn(handed, argument))
-        argued.set(argument, digest(handed[argument]));
+    const argued = Replays.#argued(pushed, handed);
     const expected = new Map<string, Expected>(
       (pushed.held ?? []).flatMap(({ field, argument }) => {
         const handedDigest = argument === undefined ? undefined : argued.get(argument);

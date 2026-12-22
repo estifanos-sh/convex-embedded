@@ -742,7 +742,7 @@ export const steppedValidator = () =>
     /** docs/spec/fields/log.yaml, Prepared */
     born: v.array(bornValidator()),
     /** docs/spec/fields/log.yaml, Prepared */
-    argued: v.array(v.object({ argument: v.string(), digest: v.string() })),
+    argued: arguedValidator(),
     /** {@link Files} */
     files: v.array(claimValidator()),
     /** {@link Rooted} */
@@ -775,6 +775,10 @@ export const crossingValidator = () =>
             gone: v.array(droppedValidator()),
             /** {@link Rooted} */
             audiences: v.optional(v.array(deferralValidator().fields.root)),
+            /** docs/spec/fields/log.yaml, Prepared */
+            argued: v.optional(arguedValidator()),
+            /** docs/spec/files/storage.yaml, Replayed */
+            files: v.optional(v.array(claimValidator())),
           }),
         ),
       }),
@@ -853,6 +857,10 @@ export const countersValidator = () =>
     contexts: v.number(),
   });
 export type Counters = Infer<ReturnType<typeof countersValidator>>;
+
+/** docs/spec/fields/log.yaml, Prepared: a run's digest of each held argument it was handed. */
+export const arguedValidator = () =>
+  v.array(v.object({ argument: v.string(), digest: v.string() }));
 
 /**
  * A file a device's run stored, by its ordinal among the files the run stored: what the replica's

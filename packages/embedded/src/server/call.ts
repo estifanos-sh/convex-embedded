@@ -195,7 +195,13 @@ export class Call {
           ...crossing,
           record: {
             ...record,
-            unrun: { error: unfiled.error, gone: [], audiences: [...(unfiled.audiences ?? [])] },
+            unrun: {
+              error: unfiled.error,
+              gone: [],
+              audiences: [...(unfiled.audiences ?? [])],
+              argued: [...(unfiled.argued ?? [])],
+              files: [...(unfiled.files ?? [])],
+            },
           },
         });
       case "prepare":

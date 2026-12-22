@@ -1,7 +1,7 @@
 import { ConvexError, type Value } from "convex/values";
 
 import type { Refused } from "./sequenced/answers";
-import type { Deferral } from "../server/batch";
+import type { Claim, Deferral } from "../server/batch";
 import { record } from "../lib/record";
 import { decodeValue } from "../runtime/context/values";
 import type { Hold } from "../../../../docs/spec/fields/log.yaml";
@@ -15,6 +15,10 @@ export type Unfile =
       readonly kind: "refused";
       readonly error: Refused;
       readonly audiences?: readonly Deferral["root"][];
+      /** docs/spec/fields/log.yaml, Prepared */
+      readonly argued?: readonly { readonly argument: string; readonly digest: string }[];
+      /** docs/spec/files/storage.yaml, Replayed */
+      readonly files?: readonly Claim[];
     };
 
 /** {@link Unfile} */
@@ -34,6 +38,21 @@ export class Unfiled {
                   refuse: [...refuse],
                   message,
                 })),
+                ...(unfile.argued === undefined
+                  ? {}
+                  : {
+                      argued: unfile.argued.map(({ argument, digest }) => ({ argument, digest })),
+                    }),
+                ...(unfile.files === undefined
+                  ? {}
+                  : {
+                      files: unfile.files.map(({ ordinal, storageId, sha256, size }) => ({
+                        ordinal,
+                        storageId,
+                        sha256,
+                        size,
+                      })),
+                    }),
               }
             : { kind: unfile.kind },
     });
@@ -54,9 +73,17 @@ export class Unfiled {
       case "refused": {
         const error = Unfiled.#refused(data.error);
         const audiences = Unfiled.#audiences(data.audiences);
-        return error === undefined || audiences === undefined
+        const argued = Unfiled.#argued(data.argued);
+        const files = Unfiled.#files(data.files);
+        return error === undefined || audiences === undefined || argued === null || files === null
           ? undefined
-          : { kind: data.kind, error, audiences };
+          : {
+              kind: data.kind,
+              error,
+              audiences,
+              ...(argued === undefined ? {} : { argued }),
+              ...(files === undefined ? {} : { files }),
+            };
       }
       default:
         return undefined;
@@ -91,6 +118,46 @@ export class Unfiled {
       )
         return undefined;
       out.push({ table: root.table, row: root.row, refuse, message: root.message });
+    }
+    return out;
+  }
+
+  /** `null` where `input` is no list of argued digests. */
+  static #argued(
+    this: void,
+    input: unknown,
+  ): { argument: string; digest: string }[] | null | undefined {
+    if (input === undefined) return undefined;
+    if (!Array.isArray(input)) return null;
+    const out: { argument: string; digest: string }[] = [];
+    for (const each of input) {
+      const argued = record(each);
+      if (typeof argued?.argument !== "string" || typeof argued.digest !== "string") return null;
+      out.push({ argument: argued.argument, digest: argued.digest });
+    }
+    return out;
+  }
+
+  /** `null` where `input` is no list of file claims. */
+  static #files(this: void, input: unknown): Claim[] | null | undefined {
+    if (input === undefined) return undefined;
+    if (!Array.isArray(input)) return null;
+    const out: Claim[] = [];
+    for (const each of input) {
+      const claim = record(each);
+      if (
+        typeof claim?.ordinal !== "number" ||
+        typeof claim.storageId !== "string" ||
+        typeof claim.sha256 !== "string" ||
+        typeof claim.size !== "number"
+      )
+        return null;
+      out.push({
+        ordinal: claim.ordinal,
+        storageId: claim.storageId,
+        sha256: claim.sha256,
+        size: claim.size,
+      });
     }
     return out;
   }

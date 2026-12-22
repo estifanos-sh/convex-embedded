@@ -637,7 +637,7 @@ export class Cross {
       await this.#resent(pushed, resent ?? [], stood ?? []);
       return undefined;
     }
-    if (unrun !== undefined) {
+    if (unrun !== undefined && unrun.argued === undefined) {
       await this.#refuse(
         pushed,
         (await this.#audited(unrun.audiences ?? [])) ?? unrun.error,
@@ -665,6 +665,26 @@ export class Cross {
         return undefined;
       }
       prepared = preparation.held;
+    }
+    if (unrun !== undefined) {
+      if (heads !== undefined && (pushed.held ?? []).length > 0) await heads.unrun(pushed);
+      const stale = await this.#stale(pushed, prepared, unrun.argued ?? [], unrun.files ?? []);
+      if (stale && pushed.prepared !== true) {
+        this.#answer({ outcome: "stale", readyThrough: this.#through ?? -1, rows: [] });
+        return undefined;
+      }
+      await this.#refuse(
+        pushed,
+        stale
+          ? await Runs.refusal(
+              this.ctx,
+              hostedError("EMBEDDED_INVARIANT", "a record prepared first went stale"),
+              undefined,
+            )
+          : ((await this.#audited(unrun.audiences ?? [])) ?? unrun.error),
+        unrun.gone,
+      );
+      return undefined;
     }
     const ran = await this.#step(pushed, prepared);
     if (ran === undefined) {
@@ -736,18 +756,30 @@ export class Cross {
     }
   }
 
-  /** {@link Hold}, {@link Rooted}, docs/spec/fields/log.yaml, Prepared; docs/spec/files/storage.yaml, Replayed */
-  async #check(pushed: Sent, prepared: readonly Prepared[], ran: Ran): Promise<void> {
-    const handed = new Map(ran.argued.map(({ argument, digest }) => [argument, digest]));
-    const files = await this.#files(pushed, ran.files);
-    const stale =
+  /** docs/spec/fields/log.yaml, Prepared; docs/spec/files/storage.yaml, Replayed: whether the run
+   * was handed an argument or stored a file other than the one its crossing prepares. */
+  async #stale(
+    pushed: Sent,
+    prepared: readonly Prepared[],
+    argued: Ran["argued"],
+    claims: Ran["files"],
+  ): Promise<boolean> {
+    const handed = new Map(argued.map(({ argument, digest }) => [argument, digest]));
+    const files = await this.#files(pushed, claims);
+    return (
       prepared.some(
         ({ argument, expected }) =>
           argument !== undefined && handed.get(argument) !== digest(expected ?? null),
       ) ||
-      ran.files.some(
+      claims.some(
         ({ sha256, size }, at) => files[at]?.sha256 !== sha256 || files[at]?.size !== size,
-      );
+      )
+    );
+  }
+
+  /** {@link Hold}, {@link Rooted}, docs/spec/fields/log.yaml, Prepared; docs/spec/files/storage.yaml, Replayed */
+  async #check(pushed: Sent, prepared: readonly Prepared[], ran: Ran): Promise<void> {
+    const stale = await this.#stale(pushed, prepared, ran.argued, ran.files);
     if (stale && pushed.prepared === true)
       throw Unfiled.encode({
         kind: "refused",
