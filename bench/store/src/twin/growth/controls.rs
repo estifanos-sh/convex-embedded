@@ -7,7 +7,7 @@ use std::sync::Arc;
 use lsm::counted::{Counted, SLOTS, SPANS, Slot, Slots, Spans, UNITS};
 use lsm::{Engine, Error, File, Io, MemoryIo};
 
-use super::{COUNTERS, Probe, SEGMENT, SPANNED, Sample, judge, overspent, reached};
+use super::{ANSWERED, COUNTERS, PUSH, Probe, SEGMENT, SPANNED, Sample, judge, overspent, reached};
 
 /// The operation the controls' samples are judged as.
 const CONTROL: &str = "control";
@@ -34,6 +34,18 @@ pub(super) fn held() -> bool {
             3 * UNITS,
             3 * UNITS,
             BEGUN.full()
+        );
+        held = false;
+    }
+    if !product() {
+        println!(
+            "growth: RED control: a landing whose records and answer bytes each grow tenfold allocating a hundredfold is no red, or allocating tenfold is"
+        );
+        held = false;
+    }
+    if !wire() {
+        println!(
+            "growth: RED control: a landing's answer bytes growing a hundredfold over a tenfold value, element count and record count is no red, or growing tenfold is"
         );
         held = false;
     }
@@ -66,6 +78,7 @@ fn sample(reads: u64, spanned: u64) -> Sample {
         counts,
         bytes: 1,
         records: 1,
+        elements: 1,
     }
 }
 
@@ -81,6 +94,60 @@ fn zeroed() -> bool {
         red |= counter == SEGMENT && judged.red();
     });
     red
+}
+
+/// A landing's sample: its allocations, answer bytes, records, value bytes and elements carried.
+fn landed(allocations: u64, answered: u64, records: u64, bytes: u64, elements: u64) -> Sample {
+    let mut counts = [0; COUNTERS.len()];
+    counts[0] = allocations;
+    counts[ANSWERED] = answered;
+    Sample {
+        counts,
+        bytes,
+        records,
+        elements,
+    }
+}
+
+/// Whether `counter` of a push is red with `small` samples at `s` and `big` at `10s`.
+fn red(counter: &str, small: Sample, big: Sample) -> bool {
+    let small = BTreeMap::from([(PUSH, vec![small; 6])]);
+    let big = BTreeMap::from([(PUSH, vec![big; 6])]);
+    let mut red = false;
+    judge(&small, &big, &mut |_, judged_counter, judged| {
+        red |= judged_counter == counter && judged.red();
+    });
+    red
+}
+
+/// A push whose records and answer bytes both grow tenfold: allocating a hundredfold is red,
+/// for no product of its inputs stands for one of them, and allocating tenfold is not.
+fn product() -> bool {
+    let small = landed(1_000, 1_000, 10, 1_000, 10);
+    red(
+        "allocations",
+        small,
+        landed(100_000, 10_000, 100, 10_000, 100),
+    ) && !red(
+        "allocations",
+        small,
+        landed(10_000, 10_000, 100, 10_000, 100),
+    )
+}
+
+/// A push's answer bytes, judged against the inputs that are not the wire: growing a hundredfold
+/// over a tenfold value, element count and record count is red, and growing tenfold is not.
+fn wire() -> bool {
+    let small = landed(1_000, 1_000, 10, 1_000, 10);
+    red(
+        "answer bytes",
+        small,
+        landed(10_000, 100_000, 100, 10_000, 100),
+    ) && !red(
+        "answer bytes",
+        small,
+        landed(10_000, 10_000, 100, 10_000, 100),
+    )
 }
 
 /// One unit reached twice in an operation counts once, and again in the next operation.
@@ -152,6 +219,7 @@ fn doubled() -> Result<bool, Error> {
         counts,
         bytes: 1,
         records: 1,
+        elements: 1,
     };
     Ok(overspent(&reached([read].iter())) > 0)
 }

@@ -85,8 +85,7 @@ export class Signers {
     };
   }
 
-  /** {@link Staged}: the row at `at` is the one appended there, or else the staged run's the first
-   * entry appended past it joined to the log. */
+  /** {@link Staged} */
   async #entry(keyring: Id<"keyrings">, at: number): Promise<Doc<"entries"> | undefined> {
     const appended = await this.ctx.db
       .query("entries")

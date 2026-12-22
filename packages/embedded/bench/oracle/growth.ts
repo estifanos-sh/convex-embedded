@@ -6,10 +6,10 @@
  * unsent (queued), and the writers the field's dictionary names; and through {@link Carry}, the rows and the fields
  * of a row one record names. Every probed operation's counted work is attributed to its kind
  * (`Versions.metered`: index ranges, point reads, documents read and written, bytes written,
- * component calls and the bytes crossing them) and divided by what it carries: the records of a
- * push or a settle, and by the row value's bytes for a counter an operation spends on the row's
- * value whole ({@link WHOLE}). A kind whose median per-unit count grows more than
- * twofold for a tenfold axis, and by at least {@link SLACK} counts, is red: it names the kind,
+ * component calls and the bytes crossing them) and judged against each input it carries, apart:
+ * the records of a push or a settle, and the row value's bytes for a counter an operation spends
+ * on the row's value whole ({@link WHOLE}). A kind whose median count per unit of each input grows
+ * more than twofold for a tenfold axis, and by at least {@link SLACK} counts, is red: it names the kind,
  * the axis, the counter, both values and the seed, unless {@link Baseline} lists it. The device
  * side is the twin's
  * (`bench/store/src/twin/growth.rs`), over the same histories. JavaScript allocations are not
@@ -116,17 +116,19 @@ const ROUNDS = 6;
 const SEED = 1;
 /** The least a red count grows by, so a count of one more (a tree a level deeper) is not red. */
 const SLACK = 2;
-/** The counters each operation spends on the row's value whole, judged per byte of it: a hosted
- * write takes the value whole and writes the row, reading only the chunks its changed runs cover
+/** The counters each operation spends on the row's value whole, each judged against the operation's
+ * records and the row's value bytes apart and red only where it outgrows both: a hosted write takes
+ * the value whole and writes the row, reading only the chunks its changed runs cover
  * (docs/spec/fields/log.yaml, Intervals); a settle writes the row. A landing is judged by what its
- * answer carries in bytes and documents, every counter it spends on that answer per answer byte:
- * the bytes hold the runs and the characters it lands together, so a count that grows with the
- * writers or the items is judged against both (docs/spec/principles.yaml, Cost). Here the answer
- * bytes are the row's value: a push, and a refused write's push, hands its replayed handler the row
- * (the wire), and a sync's output is the field whole. Every other count of theirs is judged per
- * operation. The device's sweep (`bench/store/src/twin/growth.rs`, `LANDS`, `REOPEN`) judges a held
- * reopen too, by the row's value bytes and the pending records and kept landing spans it places
- * again, as a held field keeps each landing since its first own record pending
+ * answer carries in bytes and documents, each counter against its records and its answer bytes
+ * apart, red only where it outgrows both, and the answer bytes themselves against inputs that are
+ * not the wire: the bytes hold the runs and the characters it lands together, so a count that grows
+ * with the writers or the items is judged against both (docs/spec/principles.yaml, Cost). Here the
+ * answer bytes are the row's value: a push, and a refused write's push, hands its replayed handler
+ * the row (the wire), and a sync's output is the field whole. Every other count of theirs is judged
+ * per record. The device's sweep (`bench/store/src/twin/growth.rs`, `LANDS`, `REOPEN`) judges a
+ * held reopen too, against the row's value bytes and the pending records and kept landing spans it
+ * places again, as a held field keeps each landing since its first own record pending
  * (docs/spec/mutations/revisions.yaml, Shown); the deployment has no reopen. */
 const WHOLE: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["push", new Set(["wire"])],
@@ -349,6 +351,11 @@ const median = (values: readonly number[]): number => {
       : ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2;
 };
 
+/** The independent inputs a counter is judged against, each apart ({@link WHOLE}): the records an
+ * operation carries, and the bytes of the row's value. */
+const RECORDS = (sample: Sample): number => Math.max(1, sample.records);
+const BYTES = (sample: Sample): number => Math.max(1, sample.bytes);
+
 /** Operations judged against another at the same size, never across sizes: a write of two
  * far-apart edits reads at most what two writes of one edit read (docs/spec/fields/log.yaml,
  * Intervals), however far apart; a tree's one-edit write reads its node's path to the root, which
@@ -469,12 +476,13 @@ export class Growth {
       if (PAIRED.has(op)) continue;
       const grown = big.get(op) ?? [];
       for (const counter of COUNTERS) {
-        const units = (sample: Sample): number =>
-          Math.max(1, sample.records) *
-          (WHOLE.get(op)?.has(counter) === true ? Math.max(1, sample.bytes) : 1);
-        const pick = (samples: readonly Sample[]) =>
-          samples.map((sample) => [sample.counts[counter], units(sample)] as const);
-        const judged = new Judged(pick(at), pick(grown));
+        const inputs: readonly ((sample: Sample) => number)[] =
+          WHOLE.get(op)?.has(counter) === true ? [RECORDS, BYTES] : [RECORDS];
+        const pick = (samples: readonly Sample[], input: (sample: Sample) => number) =>
+          samples.map((sample) => [sample.counts[counter], input(sample)] as const);
+        const judged = inputs
+          .map((input) => new Judged(pick(at, input), pick(grown, input)))
+          .reduce((least, each) => (each.growth < least.growth ? each : least));
         if (judged.small === 0 && judged.big === 0) continue;
         pairs += 1;
         found(op, counter, judged);

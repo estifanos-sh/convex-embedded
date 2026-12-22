@@ -8,10 +8,11 @@
 //! answer and landing, the store's commit and open; never the harness's model, tokens or the
 //! deployment's stand-in) is attributed to its kind: allocations and bytes allocated (the counting
 //! allocator), the engine's lookups and steps, the store's file writes, bytes written and reads,
-//! the ops a call sends and the answer bytes it lands. Each count is divided by the records the
-//! operation carries and, for one landing an answer of the field whole ([`LANDS`]), by what its
-//! answer carries in bytes, and for a reopen ([`REOPEN`]) by the row value's bytes. A kind whose median per-unit count grows more than
-//! twofold for a tenfold axis, and by at least [`SLACK`] counts, is red, unless [`Baseline`]
+//! the ops a call sends and the answer bytes it lands. Each count is judged against every
+//! independent input the operation touches ([`inputs`]), apart: its records, and for one landing an
+//! answer of the field whole ([`LANDS`]) what its answer carries in bytes, and for a reopen
+//! ([`REOPEN`]) the row value's bytes. A kind whose median count per unit of each input grows more
+//! than twofold for a tenfold axis, and by at least [`SLACK`] counts, is red, unless [`Baseline`]
 //! lists it.
 
 use std::cell::Cell;
@@ -89,15 +90,17 @@ pub(super) const KINDS: [Kind; 7] = [
 const ROUNDS: usize = 6;
 const SEED: u32 = 1;
 const SLACK: f64 = 2.0;
-/// The operations that land an answer of the field whole: a sync, and a push or a refused write's
-/// push, whose answer from the twin's deployment carries every chunk of the field
-/// (`twin/deployment.rs`, `chunks`). A landing is judged by what its answer carries in bytes and
-/// documents, every counter it spends on that answer per answer byte: the bytes hold the runs and
-/// the characters it lands together, so a count that grows with the writers or the items is judged
-/// against both (docs/spec/principles.yaml, Cost). Here the answer bytes are the chunks the answer
-/// carries.
+/// The operations that land an answer of the field whole: a sync, and a push or a refused
+/// write's push, whose answer from the twin's deployment carries every chunk of the field
+/// (`twin/deployment.rs`, `chunks`). A landing is judged by what its answer carries in bytes
+/// and documents, each counter against its records and its answer bytes apart, red only where
+/// it outgrows both, and the answer bytes themselves against inputs that are not the wire: the
+/// bytes hold the runs and the characters it lands together, so a count that grows with the
+/// writers or the items is judged against both (docs/spec/principles.yaml, Cost). Here the
+/// answer bytes are the chunks the answer carries, judged against its records, the row's value
+/// and the elements it carries ([`inputs`]).
 const LANDS: [&str; 4] = [PUSH, REFUSE, "sync", "sync:held"];
-/// The place of `answer bytes` among [`COUNTERS`], the unit of a landing ([`LANDS`]).
+/// The place of `answer bytes` among [`COUNTERS`], an input of a landing ([`LANDS`]).
 const ANSWERED: usize = 8;
 /// A held device's push and the landing of its answer.
 const PUSH: &str = "push";
@@ -111,7 +114,7 @@ const REFUSE: &str = "refuse";
 const CLOSE: &str = "close:held";
 /// The held device's open after its close, which runs a due compaction of the outbox whole, its
 /// writes within the bytes the open read (docs/spec/storage/outbox.md, Compact). It places the
-/// field whole again with no answer, every counter judged per byte of the row's value, its records
+/// field whole again with no answer, every counter judged against the row's value bytes, its records
 /// the pending records and the kept landing spans it places again, for a held field keeps each
 /// landing since its first own record pending (docs/spec/mutations/revisions.yaml, Shown).
 const REOPEN: &str = "reopen:held";
@@ -181,6 +184,9 @@ thread_local! {
     static SPENT: Cell<Spent> = const { Cell::new([0; COUNTERS.len()]) };
     /// A close's counts and the bytes it closes, judged apart from the open after it.
     static CLOSED: Cell<Option<(Spent, u64)>> = const { Cell::new(None) };
+    /// The elements the answers an operation landed carried: a text's segments, a list's items,
+    /// the ids, slots and values beside them, and a fold's edits (`twin/deployment.rs`, `chunks`).
+    static CARRIED: Cell<u64> = const { Cell::new(0) };
     /// The maintenance steps run since the step's meter last looked, each with its frames.
     static STEPPED: Cell<Vec<(&'static str, Spent)>> = const { Cell::new(Vec::new()) };
 }
@@ -195,6 +201,11 @@ fn spend(counts: &[(usize, u64)]) {
         }
         spent.set(held);
     });
+}
+
+/// `elements` more an answer of the twin's deployment carries.
+pub(super) fn carry(elements: usize) {
+    CARRIED.with(|carried| carried.set(carried.get() + elements as u64));
 }
 
 /// The ops a call sent and the answer bytes it landed.
@@ -334,12 +345,14 @@ impl Probe {
     }
 }
 
-/// One probed operation's counts, the row value's bytes after it, and the records it carried.
+/// One probed operation's counts, the row value's bytes after it, the records it carried and the
+/// elements the answers it landed carried.
 #[derive(Clone, Copy)]
 struct Sample {
     counts: Spent,
     bytes: u64,
     records: u64,
+    elements: u64,
 }
 
 /// A history's probed steps, by the operation kind each is judged as, and their samples.
@@ -351,6 +364,7 @@ pub(super) struct Meter {
 impl Meter {
     pub(super) fn begin() -> Spent {
         lsm::counted::SPANS.begin();
+        CARRIED.set(0);
         SPENT.with(Cell::get)
     }
 
@@ -362,6 +376,7 @@ impl Meter {
                 counts,
                 bytes: 0,
                 records: 1,
+                elements: 0,
             });
         }
         let Some(Some(label)) = self.labels.get(step) else {
@@ -380,12 +395,14 @@ impl Meter {
                 counts: closed,
                 bytes: closes,
                 records: 1,
+                elements: 0,
             });
         }
         self.samples.entry(label).or_default().push(Sample {
             counts,
             bytes,
             records,
+            elements: CARRIED.get(),
         });
     }
 }
@@ -614,6 +631,47 @@ impl Judged {
     }
 }
 
+/// One input an operation's counter is judged against: a sample's units of it.
+type Input = fn(&Sample) -> f64;
+
+/// The independent inputs the counter at `index` of `op` is judged against, each apart: a pair is
+/// red only where its count outgrows every one, so it is held to the fastest of what it touches and
+/// a product of inputs never stands for one. A landing ([`LANDS`]) touches its records and the bytes
+/// its answer carries; those bytes themselves are judged against the inputs that are not the wire,
+/// its records, the row's value and the elements the answer carries. A reopen or a close touches its
+/// records and the row's value or the bytes it closes.
+fn inputs(op: &str, index: usize) -> &'static [Input] {
+    if LANDS.contains(&op) && index == ANSWERED {
+        &[records, valued, carried]
+    } else if LANDS.contains(&op) {
+        &[records, answered]
+    } else if op == REOPEN || op == CLOSE {
+        &[records, valued]
+    } else {
+        &[records]
+    }
+}
+
+#[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+fn records(sample: &Sample) -> f64 {
+    sample.records.max(1) as f64
+}
+
+#[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+fn answered(sample: &Sample) -> f64 {
+    sample.counts[ANSWERED].max(1) as f64
+}
+
+#[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+fn valued(sample: &Sample) -> f64 {
+    sample.bytes.max(1) as f64
+}
+
+#[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+fn carried(sample: &Sample) -> f64 {
+    sample.elements.max(1) as f64
+}
+
 #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
 fn judge(
     small: &BTreeMap<&'static str, Vec<Sample>>,
@@ -631,28 +689,22 @@ fn judge(
             .enumerate()
             .filter(|(_, counter)| ![FETCHED, WALL, SPANNED].contains(*counter))
         {
-            let units = |sample: &Sample| {
-                let records = sample.records.max(1) as f64;
-                if LANDS.contains(op) {
-                    records * sample.counts[ANSWERED].max(1) as f64
-                } else if *op == REOPEN || *op == CLOSE {
-                    records * sample.bytes.max(1) as f64
-                } else {
-                    records
-                }
-            };
-            let pick = |samples: &[Sample]| -> Vec<(f64, f64)> {
+            let pick = |samples: &[Sample], input: Input| -> Vec<(f64, f64)> {
                 samples
                     .iter()
                     .map(|sample| {
                         (
                             sample.counts.get(index).copied().unwrap_or(0) as f64,
-                            units(sample),
+                            input(sample),
                         )
                     })
                     .collect()
             };
-            let judged = Judged::new(&pick(at), &pick(grown));
+            let judged = inputs(op, index)
+                .iter()
+                .map(|input| Judged::new(&pick(at, *input), &pick(grown, *input)))
+                .min_by(|a, b| a.growth.total_cmp(&b.growth))
+                .unwrap_or_else(|| Judged::new(&pick(at, records), &pick(grown, records)));
             let judged = if (*op == REOPEN || *op == WRITTEN || *op == PUSH || *op == REFUSE)
                 && *counter == WALKED
             {

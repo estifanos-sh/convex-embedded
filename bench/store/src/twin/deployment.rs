@@ -419,6 +419,13 @@ impl Deployment {
             });
         }
         if let Some(folds) = self.reached(since) {
+            super::growth::carry(
+                folds
+                    .iter()
+                    .flat_map(|kept| &kept.followed.records)
+                    .map(|landed| landed.edits.len())
+                    .sum(),
+            );
             return Ok(self.answer((writer, index), Delivery::Folds(folds)));
         }
         let mut containers = Vec::with_capacity(self.docs.len());
@@ -460,15 +467,22 @@ impl Deployment {
                 if since.is_some_and(|since| written <= since) {
                     continue;
                 }
+                super::growth::carry(
+                    chunk.text.segs.len()
+                        + chunk.items.as_ref().map_or(0, |items| items.list.len()),
+                );
                 encoded.push((chunk.inc, chunk.encode().map_err(|e| e.to_string())?));
             }
             for ids in docs.ids.values() {
+                super::growth::carry(ids.entries.len());
                 encoded.push((ids.number, ids.encode().map_err(|e| e.to_string())?));
             }
             for slots in docs.slots.values() {
+                super::growth::carry(slots.entries.len());
                 encoded.push((slots.number, slots.encode()));
             }
             for values in docs.values.values() {
+                super::growth::carry(values.entries.len());
                 encoded.push((values.number, values.encode()));
             }
         }
