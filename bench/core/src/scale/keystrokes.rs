@@ -347,6 +347,87 @@ fn narrow(pack: &str, program: &str, dir: &Path, count: u32) -> Result<u64, Stri
     Ok(per(steps, count))
 }
 
+/// A body view of row 0 of a run, opened ahead of the run's list so its run comes first in a
+/// turn, and a view of row 0 itself left, whose page no longer counts; the deployment then moves
+/// row 0 out of the run. In the turn the list's new answer lands, before its held copy is filed
+/// again, row 0 is one no counted page returns, so the body view answers the deployment's copy,
+/// `null`, and never runs over the left page's copy of row 0 (docs/spec/queries/watches.yaml,
+/// Upgraded). The body view's answers after the move that showed row 0's body, and whether its
+/// last answer was other than `null`.
+fn stale(pack: &str, program: &str, dir: &Path) -> Result<[u64; 2], String> {
+    let mut driven = Driven::opened(pack, dir, true, &|_| Ok(()))?;
+    let mut socket = Socket::open(program)?;
+    let run = || Value::String(STALE.to_owned());
+    socket.write(
+        SEED,
+        &serde_json::json!({ "run": STALE, "count": 4, "bytes": 64 }),
+    )?;
+    socket.answer(&mut driven)?;
+    driven.published = Some(Vec::new());
+    let watch = |watch: u32, name: &str, args: &Value| CoreInput::Watch {
+        watch,
+        provider: 0,
+        request: request(CallKind::Query, name, args),
+        hosted: true,
+    };
+    let list = object(vec![
+        ("run", run()),
+        (
+            "paginationOpts",
+            object(vec![
+                ("numItems", Value::Float64(16.0)),
+                ("cursor", Value::Null),
+            ]),
+        ),
+    ]);
+    driven.drive(vec![
+        watch(
+            2,
+            "watch:body",
+            &object(vec![("run", run()), ("n", Value::Float64(0.0))]),
+        ),
+        watch(1, "watch:paged", &list),
+    ])?;
+    socket.answer(&mut driven)?;
+    let first = answered(&driven, 1)
+        .and_then(|answer| answer.get("page")?.as_array()?.first()?.get("_id").cloned())
+        .ok_or("the list answered no row 0")?;
+    driven.drive(vec![watch(3, "watch:get", &object(vec![("id", first)]))])?;
+    socket.answer(&mut driven)?;
+    driven.drive(vec![CoreInput::Unwatch { watch: 3 }])?;
+    socket.answer(&mut driven)?;
+    let from = driven.published.as_ref().map_or(0, Vec::len);
+    socket.write(
+        "watch:move",
+        &serde_json::json!({ "run": STALE, "n": 0, "into": "moved", "to": 0 }),
+    )?;
+    socket.moved(&mut driven)?;
+    socket.answer(&mut driven)?;
+    socket.close();
+    let answers: Vec<Option<Value>> = driven
+        .published
+        .iter()
+        .flatten()
+        .skip(from)
+        .filter(|publication| publication.subscribers.contains(&2))
+        .map(|publication| match &publication.answer {
+            Some(CoreAnswer::Returned { value }) => Value::decode(value).ok(),
+            _ => None,
+        })
+        .collect();
+    let shown = answers
+        .iter()
+        .flatten()
+        .filter(|value| value.as_str().is_some())
+        .count() as u64;
+    println!(
+        "typing stale body view: {} answers after the move, {shown} showing the moved row",
+        answers.len()
+    );
+    let null = matches!(answers.last(), Some(Some(Value::Null)));
+    Ok([shown, u64::from(!null)])
+}
+
 /// The reads, writes and scans of `keystrokes` more keystrokes, by the keyspace each lies in.
 fn keystroked(
     driven: &mut Driven,
@@ -729,6 +810,9 @@ fn rewrites(pack: &str, dir: &Path) -> Result<bool, String> {
 }
 
 const SEED: &str = "watch:seed";
+
+/// The run [`stale`] seeds.
+const STALE: &str = "stale";
 /// The rows one seeding call of the deployment inserts.
 const SEEDED: usize = 500;
 
@@ -934,6 +1018,23 @@ fn gates(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         u64::from(n),
         strays,
         strays_m,
+    );
+    let [shown, unanswered] = stale(pack, program, &dir.join("stale"))?;
+    pass &= super::none(
+        "Typing",
+        "answers of a view showing a row its list dropped while no counted page holds it",
+        "answers",
+        1,
+        shown,
+        shown,
+    );
+    pass &= super::none(
+        "Typing",
+        "views whose last answer after the move is not the deployment's",
+        "views",
+        1,
+        unanswered,
+        unanswered,
     );
     let points = 100;
     let [narrow_n, narrow_m] = [points, 10 * points]

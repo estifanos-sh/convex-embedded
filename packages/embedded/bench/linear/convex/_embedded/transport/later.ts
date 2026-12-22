@@ -7,8 +7,8 @@ import * as $app from "../../later.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "later").register(["edit", "put"]);
+const $transports = new Transports($app, "later").register(["edit", "jobs", "put"]);
 
-export const { edit, put } = $transports;
+export const { edit, jobs, put } = $transports;
 
 export const embeddedRun = new Transports($app, "later").runs();

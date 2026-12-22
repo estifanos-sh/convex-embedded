@@ -10,15 +10,37 @@ export const experimental_reuseContext = true;
 const $transports = new Transports($app, "structured").register([
   "add",
   "append",
+  "block",
   "create",
+  "held",
+  "listing",
   "move",
+  "outline",
+  "page",
   "place",
   "remove",
   "rename",
   "retitle",
+  "snapshot",
   "type",
 ]);
 
-export const { add, append, create, move, place, remove, rename, retitle, type } = $transports;
+export const {
+  add,
+  append,
+  block,
+  create,
+  held,
+  listing,
+  move,
+  outline,
+  page,
+  place,
+  remove,
+  rename,
+  retitle,
+  snapshot,
+  type,
+} = $transports;
 
 export const embeddedRun = new Transports($app, "structured").runs();

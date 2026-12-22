@@ -7,8 +7,8 @@ import * as $app from "../../owned.js";
 
 export const experimental_reuseContext = true;
 
-const $transports = new Transports($app, "owned").register(["add", "seed"]);
+const $transports = new Transports($app, "owned").register(["add", "mine", "seed", "whoami"]);
 
-export const { add, seed } = $transports;
+export const { add, mine, seed, whoami } = $transports;
 
 export const embeddedRun = new Transports($app, "owned").runs();
