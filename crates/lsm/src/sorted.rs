@@ -213,6 +213,8 @@ pub(crate) struct Draft {
     node: Option<u32>,
     stamp: u64,
     left: u64,
+    /// docs/spec/storage/segments.md, Sorted
+    pub(crate) near: Vec<(u64, crate::segment::Near)>,
 }
 
 impl Draft {
@@ -225,6 +227,7 @@ impl Draft {
             node: sealed.first(),
             stamp,
             left: work,
+            near: Vec::new(),
         }
     }
 
@@ -252,6 +255,7 @@ impl Draft {
             node,
             left,
             stamp,
+            ..
         } = self;
         if let Some(from) = *node {
             *node = sealed.newest(from, &mut |key, at, value| {

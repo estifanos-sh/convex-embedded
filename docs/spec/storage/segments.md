@@ -167,7 +167,9 @@ entries and the
 memtable's newest versions, the memtable's winning a key both hold, an entry its log's range
 deletions hide left out, a deletion of the memtable's left out where it hides nothing below the log
 (the frozen log's newest version of its key, else the entry the newest segment holding the key
-holds, as a merge keeps a deletion only where it hides something older, docs/spec/storage/lsm.yaml, Planned), so the
+holds, as a merge keeps a deletion only where it hides something older, docs/spec/storage/lsm.yaml, Planned;
+the sort keeps, from one commit's share to the next, the partition, filter and block each segment's
+search last reached, so a share does not read again what the one before it read), so the
 run holds no deletion of a key written and deleted since the log began, which would grow it, and
 every later sort, with the history, a block of the run whose keys all lie below the memtable's next key and that
 no range deletion stamped after the run touches laid in whole, its entries and their tally as they

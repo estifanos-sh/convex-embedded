@@ -94,6 +94,27 @@ pub(crate) fn hidden(
 }
 
 /// docs/spec/storage/segments.md, Sorted
+fn resume(older: &[Arc<Segment>], held: &mut [Near], kept: &mut Vec<(u64, Near)>) {
+    for (segment, near) in older.iter().zip(held) {
+        if let Some(at) = kept.iter().position(|(id, _)| *id == segment.id) {
+            *near = kept.swap_remove(at).1;
+        }
+    }
+    kept.clear();
+}
+
+/// docs/spec/storage/segments.md, Sorted
+fn keep(older: &[Arc<Segment>], held: &mut [Near], kept: &mut Vec<(u64, Near)>) {
+    kept.clear();
+    kept.extend(
+        older
+            .iter()
+            .zip(held)
+            .map(|(segment, near)| (segment.id, std::mem::take(near))),
+    );
+}
+
+/// docs/spec/storage/segments.md, Sorted
 pub(crate) struct Below<'a> {
     frozen: Option<&'a Mem>,
     segments: &'a [Arc<Segment>],
@@ -113,6 +134,16 @@ impl<'a> Below<'a> {
             filtered,
             held: segments.iter().map(|_| Near::default()).collect(),
         }
+    }
+
+    /// docs/spec/storage/segments.md, Sorted
+    pub(crate) fn resume(&mut self, kept: &mut Vec<(u64, Near)>) {
+        resume(self.segments, &mut self.held, kept);
+    }
+
+    /// docs/spec/storage/segments.md, Sorted
+    pub(crate) fn keep(&mut self, kept: &mut Vec<(u64, Near)>) {
+        keep(self.segments, &mut self.held, kept);
     }
 
     pub(crate) fn hides(&mut self, key: &[u8]) -> Result<bool, Error> {
@@ -233,9 +264,10 @@ impl Mem {
         let Some(Sealed::Drafted(sealed, _, draft)) = &mut self.sealed else {
             return Ok(false);
         };
-        let Some(sorted) =
-            draft.advance(sealed, self.sorted.as_deref(), &self.ranges, below, budget)?
-        else {
+        below.resume(&mut draft.near);
+        let advanced = draft.advance(sealed, self.sorted.as_deref(), &self.ranges, below, budget);
+        below.keep(&mut draft.near);
+        let Some(sorted) = advanced? else {
             return Ok(false);
         };
         self.sorted = Some(Arc::new(sorted));
