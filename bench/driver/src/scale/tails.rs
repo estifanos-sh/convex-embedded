@@ -12,6 +12,10 @@
 //! - `rotated`: two pages of two fields each; each round answers every tail `more` with its cursor
 //!   moved, then both pages again in one transition. Gated: each tail read a page sends over the
 //!   same fields starts one field further on than the last that page sent.
+//! - `raced`: a row only a page disclosed, its field written on the device, is opened under the
+//!   page's capability `A`; the store is granted `B` at the same `upTo`, then the open is refused.
+//!   Gated: `B` stays held, the refusal is reported, and the field's waiting write is pushed once
+//!   its tail answers under `B`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -326,10 +330,136 @@ fn rotated(dir: &Path) -> Result<[usize; 2], String> {
     Ok([judged, kept])
 }
 
+/// The requests the driver sent of `kind`, of those that `carry`.
+fn sent(deployment: &Deployment, kind: &str, carry: &str) -> usize {
+    deployment
+        .requests
+        .iter()
+        .filter(|request| request["kind"] == kind && request.get(carry).is_some())
+        .count()
+}
+
+/// The driver woken for a commit its store made beside it.
+fn woken(deployment: &mut Deployment, call: u64) -> Result<(), String> {
+    deployment.input(remote::Input::Call {
+        call,
+        command: remote::Command::Pull {
+            local_progress: true,
+        },
+    });
+    deployment.drain()
+}
+
+/// A field whose writes wait on a page's row is opened under the capability the page handed,
+/// `A`; the store is granted `B` at the same `upTo`, as another open's answer grants it, before
+/// the open is refused (a page's `B` waits aside while the row's write does, sync/pages.yaml,
+/// Paired). Whether the store still holds `B`, the refusals the driver reported, and the device's
+/// records pushed once the field's tail answers again under `B`.
+fn raced(dir: &Path) -> Result<(bool, usize, usize), String> {
+    let (store, entropy) = store(dir, "raced")?;
+    prepare(&store, &super::counter::schema()).map_err(failed)?;
+    let mut deployment = carrying(Arc::clone(&store), entropy, 1, Operations::default())?;
+    deployment.hold_page(0, &page(0, "A", "h"));
+    deployment.drain()?;
+    let row = deployment
+        .rows
+        .first()
+        .cloned()
+        .ok_or("the page changed no row")?;
+    patched(&store, &row).map_err(failed)?;
+    woken(&mut deployment, 9)?;
+    let unread = |follow: &serde_json::Value| {
+        serde_json::json!({
+            "field": follow["field"],
+            "rows": [],
+            "prefix": 0,
+            "cursor": { "ts": 10, "seq": 0 },
+            "more": false,
+            "named": [],
+            "upTo": 1,
+        })
+    };
+    answer(&mut deployment, &unread)?;
+    if sent(&deployment, "open", "fields") != 1 {
+        return Err("the field was not opened under A".to_owned());
+    }
+    let open = *deployment.pushes.last().ok_or("no open on the wire")?;
+    let granted = (
+        TABLE.to_owned(),
+        row.clone(),
+        FIELD.to_owned(),
+        "B".to_owned(),
+        1,
+    );
+    store.fields().grant_all(&[granted]).map_err(failed)?;
+    woken(&mut deployment, 10)?;
+    let before = deployment.causes.len();
+    deployment.feed(&format!(
+        r#"{{"type":"MutationResponse","requestId":{open},"success":false,"result":"refused","logLines":[],"errorData":{{"code":"EMBEDDED_INVALID_ARGUMENT","refusal":"capabilityForeign"}}}}"#
+    ));
+    deployment.drain()?;
+    let reported = deployment.causes[before..]
+        .iter()
+        .filter(|cause| cause.code.as_deref() == Some("EMBEDDED_INVALID_ARGUMENT"))
+        .count();
+    let held = store.fields().grant(TABLE, &row, FIELD).map_err(failed)?;
+    answer(&mut deployment, &unread)?;
+    Ok((
+        held == Some(("B".to_owned(), 1)),
+        reported,
+        sent(&deployment, "push", "record"),
+    ))
+}
+
+/// One record the device runs, patching `row`'s `items` to one other item.
+fn patched(store: &EmbeddedStore, row: &str) -> Result<(), StorageError> {
+    store.run().start(RunStart {
+        device: false,
+        args: Some(Value::Object(Object::new())),
+        call: None,
+        push: Some(RunPush {
+            mutation_id: "m1".to_owned(),
+            function: "notes:edit".to_owned(),
+            id_paths: Vec::new(),
+            schema_hash: "0".repeat(64),
+            module_graph_hash: "0".repeat(64),
+            handed: None,
+            declared: Vec::new(),
+            parked: false,
+        }),
+    })?;
+    let mut item = Object::new();
+    item.insert("title", Value::Array(vec![Value::String("y".to_owned())]));
+    let mut written = Object::new();
+    written.insert(FIELD, Value::Array(vec![Value::Object(item)]));
+    store.run().write(
+        &RunWrite::Patch {
+            table: TABLE.to_owned(),
+            id: row.to_owned(),
+            unset: Vec::new(),
+            time: None,
+            root: true,
+        },
+        RunRoom {
+            read: usize::MAX,
+            written: usize::MAX,
+        },
+        &Value::Object(written).encode(),
+    )?;
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    Ok(())
+}
+
 fn gates(dir: &Path) -> Result<bool, String> {
     let [asked, reported, kept, standing, reasked] = refused(dir)?;
     let reports = failing(dir)?;
     let [judged, starts] = rotated(dir)?;
+    let (stood, opened, pushed) = raced(dir)?;
     let verdicts = [
         (
             "a tail read's refused entries: refusals reported, capabilities kept, reads standing on them, reads under the capability handed next",
@@ -342,6 +472,11 @@ fn gates(dir: &Path) -> Result<bool, String> {
             "a tail read the deployment failed: diagnostics reported",
             format!("{reports}"),
             reports > 0,
+        ),
+        (
+            "an open refused under the capability it sent after the store was granted another: the other held, refusals reported, the waiting write pushed",
+            format!("{stood}, {opened} reported, {pushed} pushed"),
+            stood && opened == 1 && pushed > 0,
         ),
         (
             "successive tail reads of a page over the same fields alike: pairs starting at the same field",

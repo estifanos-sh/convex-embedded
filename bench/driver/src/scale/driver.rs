@@ -727,6 +727,8 @@ pub struct Deployment {
     pub refusals: usize,
     /// Each diagnostic the driver's ticks reported, in order.
     pub causes: Vec<remote::RemoteMutationCause>,
+    /// Each row the driver's ticks reported changed, by its local id, in order.
+    pub rows: Vec<String>,
     /// The `rejected` revisions the driver's ticks reported kept.
     pub revisions: usize,
     /// Each revision the driver's ticks reported, by its archived id.
@@ -836,6 +838,7 @@ impl Deployment {
             logged: Vec::new(),
             refusals: 0,
             causes: Vec::new(),
+            rows: Vec::new(),
             revisions: 0,
             revised: Vec::new(),
             rendered: 0,
@@ -1249,11 +1252,13 @@ impl Deployment {
     }
 
     fn caused(&mut self, tick: &remote::RemoteTick) {
-        self.causes
-            .extend(tick.events.iter().filter_map(|event| match event {
-                remote::TickEvent::Diagnostic(cause) => Some(cause.clone()),
-                _ => None,
-            }));
+        for event in &tick.events {
+            match event {
+                remote::TickEvent::Diagnostic(cause) => self.causes.push(cause.clone()),
+                remote::TickEvent::Row(row) => self.rows.push(row.id.clone()),
+                _ => {}
+            }
+        }
     }
 
     fn revised(&mut self, tick: &remote::RemoteTick) {
