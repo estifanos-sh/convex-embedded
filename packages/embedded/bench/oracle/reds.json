@@ -6628,13 +6628,6 @@
   {
     "side": "compat",
     "harness": "runtime gate",
-    "gate": "runtime:returnsProxyArray",
-    "owner": "handler-hole (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
-    "cause": "the value encoder (crates/runtime/src/walk.rs, object) takes only an array that is no Proxy as an array, so a mutation returning a Proxy of one is refused as no plain object, where Convex reads it as `Array.isArray` does"
-  },
-  {
-    "side": "compat",
-    "harness": "runtime gate",
     "gate": "runtime:returnsLargeQueried",
     "owner": "long-return (T-01a29e68-36cd-76c3-a7b0-162f833e14dc)",
     "cause": "the core measures a nested call's arguments only for a mutation's nested mutation (crates/kernel/src/handlers/meter.rs, called), so a device's nested query takes arguments past Convex's 16 MiB, which Convex refuses as `Arguments for ... are too large`"

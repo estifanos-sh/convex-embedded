@@ -1,5 +1,7 @@
 /** {@link Installed} */
 
+import type { Value } from "convex/values";
+
 import type { Forged } from "../../../../docs/spec/errors/codes.yaml";
 import type { NativeShim } from "./chunks";
 import type { Described } from "./registry";
@@ -341,6 +343,11 @@ export interface NativeModule {
 }
 
 /** {@link Recorded} */
+export type Steps = readonly (string | number)[];
+/** {@link Recorded} */
+export type Placed = readonly [answer: unknown, steps: Steps];
+
+/** {@link Recorded} */
 export interface ScriptEntry {
   run(name: string, args: unknown): unknown;
   /** {@link Recorded} */
@@ -349,6 +356,10 @@ export interface ScriptEntry {
   invalid(value: unknown): string;
   /** {@link Forged} */
   decoded(text: string): unknown;
+  /** {@link Recorded} */
+  mapped(list: Value[], root: Value, steps: Steps): unknown;
+  /** {@link Recorded} */
+  joined(value: Value, answers: readonly Placed[]): Value | undefined;
   /** {@link Recorded} */
   commitTs: unknown;
 }

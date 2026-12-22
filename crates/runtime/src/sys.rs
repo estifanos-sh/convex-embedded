@@ -26,8 +26,8 @@ pub(crate) const JS_PROP_CONFIGURABLE_WRITABLE: c_int = 0b011;
 pub(crate) const JS_PROP_CONFIGURABLE_WRITABLE_ENUMERABLE: c_int = 0b111;
 pub(crate) const JS_PROP_CONFIGURABLE_ENUMERABLE: c_int = 0b101;
 pub(crate) const JS_PROP_GETSET: c_int = 1 << 4;
+pub(crate) const JS_PROP_ENUMERABLE: c_int = 1 << 2;
 pub(crate) const JS_GPN_STRING_MASK: c_int = 1;
-pub(crate) const JS_GPN_ENUM_ONLY: c_int = 1 << 4;
 pub(crate) const JS_CFUNC_GENERIC: c_int = 0;
 pub(crate) const JS_CFUNC_GENERIC_MAGIC: c_int = 1;
 pub(crate) const JS_CFUNC_CONSTRUCTOR_OR_FUNC: c_int = 4;
@@ -333,6 +333,7 @@ unsafe extern "C" {
         obj: JSValue,
         prop: JSAtom,
     ) -> c_int;
+    pub(crate) fn JS_AtomToString(ctx: *mut JSContext, atom: JSAtom) -> JSValue;
     pub(crate) fn JS_AtomToCStringLen(
         ctx: *mut JSContext,
         plen: *mut usize,

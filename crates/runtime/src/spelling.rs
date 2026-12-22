@@ -7,6 +7,24 @@ use std::ptr;
 use crate::native::Text;
 use crate::sys::{self, JSAtom, JSClassID, JSContext, JSValue};
 
+/// docs/spec/runtime/engine.yaml, Encoded, Returned
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+pub(crate) fn unproxied(ctx: *mut JSContext, value: JSValue) -> JSValue {
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
+    let mut at = unsafe { sys::JS_DupValue(ctx, value) };
+    // SAFETY: docs/spec/runtime/engine.yaml, Freed
+    while unsafe { sys::JS_IsProxy(at) } {
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        let target = unsafe { sys::JS_GetProxyTarget(ctx, at) };
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        unsafe { sys::JS_FreeValue(ctx, at) };
+        at = target;
+    }
+    at
+}
+
 /// docs/spec/runtime/engine.yaml, Returned
 const NAMES: [&str; 12] = [
     "Uint8ClampedArray",
@@ -252,20 +270,11 @@ impl Speller {
     #[optimize(size)]
     #[inline(never)]
     pub(crate) fn described(&self, ctx: *mut JSContext, thrown: JSValue) -> String {
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let mut receiver = unsafe { sys::JS_DupValue(ctx, thrown) };
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        while unsafe { sys::JS_IsProxy(receiver) } {
+        let receiver = unproxied(ctx, thrown);
+        if receiver.is_exception() {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            let target = unsafe { sys::JS_GetProxyTarget(ctx, receiver) };
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeValue(ctx, receiver) };
-            if target.is_exception() {
-                // SAFETY: docs/spec/runtime/engine.yaml, Freed
-                unsafe { sys::JS_FreeValue(ctx, sys::JS_GetException(ctx)) };
-                return "null".to_owned();
-            }
-            receiver = target;
+            unsafe { sys::JS_FreeValue(ctx, sys::JS_GetException(ctx)) };
+            return "null".to_owned();
         }
         let text = self.receiver(ctx, receiver);
         // SAFETY: docs/spec/runtime/engine.yaml, Freed

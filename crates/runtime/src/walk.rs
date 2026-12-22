@@ -302,13 +302,19 @@ struct Layout {
     table: *mut sys::JSPropertyEnum,
     count: u32,
     names: Vec<u8>,
-    keys: Vec<(usize, usize, JSAtom)>,
+    keys: Vec<(usize, usize, usize)>,
 }
 
 /// docs/spec/runtime/engine.yaml, Encoded
-type Spare = (Vec<u8>, Vec<(usize, usize, JSAtom)>);
+type Spare = (Vec<u8>, Vec<(usize, usize, usize)>);
 
 impl Layout {
+    /// docs/spec/runtime/engine.yaml, Encoded
+    fn entries(&self) -> &[sys::JSPropertyEnum] {
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        unsafe { std::slice::from_raw_parts(self.table, self.count as usize) }
+    }
+
     fn free(self, ctx: *mut JSContext, spare: &mut Vec<Spare>) {
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         unsafe {
@@ -331,6 +337,10 @@ pub(crate) struct Encoder {
     /// docs/spec/runtime/engine.yaml, Encoded
     layouts: FxHashMap<*const sys::JSShape, Layout>,
     spare: Vec<Spare>,
+    /// docs/spec/runtime/engine.yaml, Encoded
+    answers: Vec<JSValue>,
+    /// docs/spec/runtime/engine.yaml, Encoded
+    held: Vec<JSValue>,
 }
 
 /// docs/spec/runtime/engine.yaml, Encoded
@@ -341,6 +351,43 @@ pub(crate) struct Realm {
     pub(crate) object_prototype: JSValue,
 }
 
+/// docs/spec/runtime/engine.yaml, Encoded
+#[derive(Clone, Copy)]
+enum Place<'a> {
+    Root(JSValue),
+    Field(&'a Place<'a>, JSAtom),
+    Item(&'a Place<'a>, u32),
+}
+
+impl Place<'_> {
+    /// docs/spec/runtime/engine.yaml, Encoded
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn steps(self, ctx: *mut JSContext) -> (JSValue, JSValue) {
+        let mut steps = Vec::new();
+        let mut at = self;
+        let root = loop {
+            at = match at {
+                Self::Root(root) => break root,
+                Self::Field(under, name) => {
+                    // SAFETY: docs/spec/runtime/engine.yaml, Freed
+                    steps.push(unsafe { sys::JS_AtomToString(ctx, name) });
+                    *under
+                }
+                Self::Item(under, index) => {
+                    steps.push(JSValue::number(f64::from(index)));
+                    *under
+                }
+            };
+        };
+        let count = c_int::try_from(steps.len()).unwrap_or(0);
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        let steps = unsafe { sys::JS_NewArrayFrom(ctx, count, steps.as_ptr()) };
+        (root, steps)
+    }
+}
+
 impl Encoder {
     /// docs/spec/runtime/engine.yaml, Encoded
     pub(crate) fn encode(&mut self, realm: Realm, value: JSValue) -> Result<(), Unencodable> {
@@ -349,7 +396,10 @@ impl Encoder {
             self.out.push(Tag::NULL);
             return Ok(());
         }
-        let written = self.value(realm, value, 0);
+        let mut written = self.value(realm, value, 0, Place::Root(value));
+        if !self.answers.is_empty() {
+            written = self.joined(realm, written);
+        }
         for (_, layout) in self.layouts.drain() {
             layout.free(realm.ctx, &mut self.spare);
         }
@@ -358,7 +408,13 @@ impl Encoder {
         written
     }
 
-    fn value(&mut self, realm: Realm, value: JSValue, depth: usize) -> Result<(), Unencodable> {
+    fn value(
+        &mut self,
+        realm: Realm,
+        value: JSValue,
+        depth: usize,
+        place: Place<'_>,
+    ) -> Result<(), Unencodable> {
         match value.tag() {
             sys::JS_TAG_NULL => self.out.push(Tag::NULL),
             sys::JS_TAG_BOOL => self.out.push(if value.int32() == 0 {
@@ -370,7 +426,7 @@ impl Encoder {
             sys::JS_TAG_FLOAT64 => self.float(value.float64()),
             sys::JS_TAG_BIG_INT | sys::JS_TAG_SHORT_BIG_INT => self.bigint(realm.ctx, value)?,
             sys::JS_TAG_STRING | sys::JS_TAG_STRING_ROPE => self.string(realm.ctx, value)?,
-            sys::JS_TAG_OBJECT => self.object(realm, value, depth)?,
+            sys::JS_TAG_OBJECT => self.object(realm, value, depth, place)?,
             sys::JS_TAG_UNDEFINED => {
                 return Err(Unencodable::Kind("undefined is not a Convex value"));
             }
@@ -440,7 +496,13 @@ impl Encoder {
         self.out.extend_from_slice(bytes);
     }
 
-    fn object(&mut self, realm: Realm, value: JSValue, depth: usize) -> Result<(), Unencodable> {
+    fn object(
+        &mut self,
+        realm: Realm,
+        value: JSValue,
+        depth: usize,
+        place: Place<'_>,
+    ) -> Result<(), Unencodable> {
         let ctx = realm.ctx;
         if depth >= Limits::VALUE_NESTING {
             return Err(Unencodable::Depth);
@@ -449,9 +511,13 @@ impl Encoder {
             self.out.push(Tag::COMMIT_TS);
             return Ok(());
         }
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        if unsafe { sys::JS_IsArray(value) } {
-            return self.array(realm, value, depth);
+        if Self::listed(ctx, value)? {
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            return if unsafe { sys::JS_IsProxy(value) } {
+                self.mapped(realm, value, place)
+            } else {
+                self.array(realm, value, depth, place)
+            };
         }
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         if unsafe { sys::JS_IsArrayBuffer(value) } {
@@ -471,6 +537,9 @@ impl Encoder {
         }
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let prototype = unsafe { sys::JS_GetPrototype(ctx, value) };
+        if prototype.is_exception() {
+            return Err(Unencodable::Thrown);
+        }
         let plain =
             prototype.tag() == sys::JS_TAG_NULL || prototype.ptr() == realm.object_prototype.ptr();
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
@@ -481,10 +550,120 @@ impl Encoder {
                 "only plain objects, arrays and ArrayBuffers are Convex values",
             ));
         }
-        self.fields(realm, value, depth)
+        self.fields(realm, value, depth, place)
     }
 
-    fn array(&mut self, realm: Realm, value: JSValue, depth: usize) -> Result<(), Unencodable> {
+    /// docs/spec/runtime/engine.yaml, Encoded
+    fn listed(ctx: *mut JSContext, value: JSValue) -> Result<bool, Unencodable> {
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        if !unsafe { sys::JS_IsProxy(value) } {
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            return Ok(unsafe { sys::JS_IsArray(value) });
+        }
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        let prototype = unsafe { sys::JS_GetPrototype(ctx, value) };
+        if prototype.is_exception() {
+            return Err(Unencodable::Thrown);
+        }
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        unsafe { sys::JS_FreeValue(ctx, prototype) };
+        let target = crate::spelling::unproxied(ctx, value);
+        if target.is_exception() {
+            return Err(Unencodable::Thrown);
+        }
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        let listed = unsafe { sys::JS_IsArray(target) };
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        unsafe { sys::JS_FreeValue(ctx, target) };
+        Ok(listed)
+    }
+
+    /// docs/spec/runtime/engine.yaml, Encoded
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn mapped(
+        &mut self,
+        realm: Realm,
+        value: JSValue,
+        place: Place<'_>,
+    ) -> Result<(), Unencodable> {
+        let ctx = realm.ctx;
+        let (root, steps) = place.steps(ctx);
+        if steps.is_exception() {
+            return Err(Unencodable::Thrown);
+        }
+        let mut handed = [value, root, steps];
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        let answer = unsafe {
+            let mapped = crate::engine::state(ctx).mapped;
+            sys::JS_Call(ctx, mapped, JSValue::UNDEFINED, 3, handed.as_mut_ptr())
+        };
+        if answer.is_exception() {
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            unsafe { sys::JS_FreeValue(ctx, steps) };
+            return Err(Unencodable::Thrown);
+        }
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        let placed = unsafe { sys::JS_NewArrayFrom(ctx, 2, [answer, steps].as_ptr()) };
+        if placed.is_exception() {
+            return Err(Unencodable::Thrown);
+        }
+        self.answers.push(placed);
+        self.out.push(Tag::NULL);
+        Ok(())
+    }
+
+    /// docs/spec/runtime/engine.yaml, Encoded
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn joined(
+        &mut self,
+        realm: Realm,
+        written: Result<(), Unencodable>,
+    ) -> Result<(), Unencodable> {
+        let ctx = realm.ctx;
+        let answers = std::mem::take(&mut self.answers);
+        if written.is_err() {
+            for placed in answers {
+                // SAFETY: docs/spec/runtime/engine.yaml, Freed
+                unsafe { sys::JS_FreeValue(ctx, placed) };
+            }
+            return written;
+        }
+        let count = c_int::try_from(answers.len()).unwrap_or(0);
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        let whole = unsafe {
+            let answers = sys::JS_NewArrayFrom(ctx, count, answers.as_ptr());
+            let mut handed = [crate::engine::rebuilt(ctx, &self.out), answers];
+            let joined = crate::engine::state(ctx).joined;
+            let whole = sys::JS_Call(ctx, joined, JSValue::UNDEFINED, 2, handed.as_mut_ptr());
+            for held in handed {
+                sys::JS_FreeValue(ctx, held);
+            }
+            whole
+        };
+        if whole.is_exception() {
+            return Err(Unencodable::Thrown);
+        }
+        if whole.is_undefined() {
+            return Err(Unencodable::Kind(""));
+        }
+        self.out.clear();
+        let written = self.value(realm, whole, 0, Place::Root(whole));
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        unsafe { sys::JS_FreeValue(ctx, whole) };
+        written
+    }
+
+    fn array(
+        &mut self,
+        realm: Realm,
+        value: JSValue,
+        depth: usize,
+        place: Place<'_>,
+    ) -> Result<(), Unencodable> {
         let mut len = 0;
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         if unsafe { sys::JS_GetLength(realm.ctx, value, &raw mut len) } < 0 {
@@ -506,7 +685,7 @@ impl Encoder {
             if item.is_exception() {
                 return Err(Unencodable::Thrown);
             }
-            let written = self.value(realm, item, depth + 1);
+            let written = self.value(realm, item, depth + 1, Place::Item(&place, index));
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_FreeValue(realm.ctx, item) };
             written?;
@@ -530,16 +709,34 @@ impl Encoder {
     }
 
     /// docs/spec/runtime/engine.yaml, Encoded
-    fn fields(&mut self, realm: Realm, value: JSValue, depth: usize) -> Result<(), Unencodable> {
+    fn fields(
+        &mut self,
+        realm: Realm,
+        value: JSValue,
+        depth: usize,
+        place: Place<'_>,
+    ) -> Result<(), Unencodable> {
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let shape = unsafe { sys::JS_GetShapeId(value) };
-        let layout = if let Some(layout) = self.layouts.remove(&shape) {
+        let (shape, proxied) = unsafe { (sys::JS_GetShapeId(value), sys::JS_IsProxy(value)) };
+        let kept = if proxied {
+            None
+        } else {
+            self.layouts.remove(&shape)
+        };
+        let layout = if let Some(layout) = kept {
             layout
         } else {
             let spare = self.spare.pop().unwrap_or_default();
             Self::layout(realm.ctx, value, spare)?
         };
-        let written = self.write_fields(realm, value, &layout, depth);
+        let base = self.held.len();
+        let written = self
+            .hold(realm.ctx, value, &layout)
+            .and_then(|()| self.write_fields(realm, &layout, base, depth, place));
+        for held in self.held.drain(base..) {
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            unsafe { sys::JS_FreeValue(realm.ctx, held) };
+        }
         if layout.shape.is_null() {
             layout.free(realm.ctx, &mut self.spare);
         } else if let Some(old) = self.layouts.insert(shape, layout) {
@@ -549,10 +746,53 @@ impl Encoder {
     }
 
     /// docs/spec/runtime/engine.yaml, Encoded
+    fn hold(
+        &mut self,
+        ctx: *mut JSContext,
+        value: JSValue,
+        layout: &Layout,
+    ) -> Result<(), Unencodable> {
+        for entry in layout.entries() {
+            let field = if layout.shape.is_null() && !Self::enumerable(ctx, value, entry.atom)? {
+                JSValue::UNDEFINED
+            } else {
+                // SAFETY: docs/spec/runtime/engine.yaml, Freed
+                unsafe { sys::JS_GetProperty(ctx, value, entry.atom) }
+            };
+            if field.is_exception() {
+                return Err(Unencodable::Thrown);
+            }
+            self.held.push(field);
+        }
+        Ok(())
+    }
+
+    /// docs/spec/runtime/engine.yaml, Encoded
+    fn enumerable(ctx: *mut JSContext, value: JSValue, name: JSAtom) -> Result<bool, Unencodable> {
+        let mut descriptor = std::mem::MaybeUninit::<sys::JSPropertyDescriptor>::uninit();
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        let found = unsafe { sys::JS_GetOwnProperty(ctx, descriptor.as_mut_ptr(), value, name) };
+        if found < 0 {
+            return Err(Unencodable::Thrown);
+        }
+        if found == 0 {
+            return Ok(false);
+        }
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        unsafe {
+            let descriptor = descriptor.assume_init();
+            sys::JS_FreeValue(ctx, descriptor.getter);
+            sys::JS_FreeValue(ctx, descriptor.setter);
+            sys::JS_FreeValue(ctx, descriptor.value);
+            Ok(descriptor.flags & sys::JS_PROP_ENUMERABLE != 0)
+        }
+    }
+
+    /// docs/spec/runtime/engine.yaml, Encoded
     fn layout(ctx: *mut JSContext, value: JSValue, spare: Spare) -> Result<Layout, Unencodable> {
         let mut table = std::ptr::null_mut();
         let mut count = 0;
-        let flags = sys::JS_GPN_STRING_MASK | sys::JS_GPN_ENUM_ONLY;
+        let flags = sys::JS_GPN_STRING_MASK;
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         if unsafe { sys::JS_GetOwnPropertyNames(ctx, &raw mut table, &raw mut count, value, flags) }
             < 0
@@ -570,7 +810,7 @@ impl Encoder {
             names,
             keys,
         };
-        for entry in entries {
+        for (index, entry) in entries.iter().enumerate() {
             let mut len = 0;
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
             let text = unsafe { sys::JS_AtomToCStringLen(ctx, &raw mut len, entry.atom) };
@@ -584,7 +824,7 @@ impl Encoder {
                 .extend_from_slice(unsafe { std::slice::from_raw_parts(text.cast(), len) });
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
             unsafe { sys::JS_FreeCString(ctx, text) };
-            layout.keys.push((start, layout.names.len(), entry.atom));
+            layout.keys.push((start, layout.names.len(), index));
         }
         let names = &layout.names;
         layout
@@ -600,32 +840,27 @@ impl Encoder {
     fn write_fields(
         &mut self,
         realm: Realm,
-        value: JSValue,
         layout: &Layout,
+        base: usize,
         depth: usize,
+        place: Place<'_>,
     ) -> Result<(), Unencodable> {
-        let ctx = realm.ctx;
         self.out.push(Tag::OBJECT);
         let count_at = self.out.len();
         let total = layout.keys.len() as u64;
         Writer::varint(&mut self.out, total);
         let mut kept = 0u64;
-        for &(start, end, atom) in &layout.keys {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            let field = unsafe { sys::JS_GetProperty(ctx, value, atom) };
-            if field.is_exception() {
-                return Err(Unencodable::Thrown);
-            }
+        for &(start, end, index) in &layout.keys {
+            let field = self.held[base + index];
             if field.is_undefined() {
                 continue;
             }
+            let atom = layout.entries()[index].atom;
             let name_at = self.out.len();
             let name = &layout.names[start..end];
             Writer::varint(&mut self.out, name.len() as u64);
             self.out.extend_from_slice(name);
-            let written = self.value(realm, field, depth + 1);
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeValue(ctx, field) };
+            let written = self.value(realm, field, depth + 1, Place::Field(&place, atom));
             if let Err(error) = written {
                 self.out.truncate(name_at);
                 return Err(error);

@@ -89,11 +89,11 @@ Warm:
   rule: >-
     An engine is one QuickJS runtime and one context, warm for its life: the open evaluates the
     pack's entry module at the open clock and seed, which defines `__script` (its `run`, called with
-    a function's name and arguments; `describe`; `invalid`; and `commitTs`, the object a pending
-    commit timestamp is built as), takes those members and deletes `__script` from the global
-    object, so no application module reaches it. A module is read from the pack at its first import
-    or call, by name, and is that same module after; `Intl` reads the same pack's `icu` section an
-    item at its first use. A function's name is interned once for the engine's life.
+    a function's name and arguments; `describe`; `invalid`; `mapped`; `joined`; and `commitTs`, the
+    object a pending commit timestamp is built as), takes those members and deletes `__script` from
+    the global object, so no application module reaches it. A module is read from the pack at its
+    first import or call, by name, and is that same module after; `Intl` reads the same pack's `icu`
+    section an item at its first use. A function's name is interned once for the engine's life.
   from: [runtime/handlers.Owned, runtime/modules.Lazy, runtime/intl.Untouched]
 
 Port:
@@ -281,13 +281,18 @@ Encoded:
   rule: >-
     A JavaScript value is written as the value encoding straight into one kept buffer: an object's
     own enumerable string-keyed fields, `undefined` ones left out, in ascending UTF-8 order of their
-    names, the layout read once a shape when that shape holds only data properties. An array's hole,
-    an index neither it nor its prototypes hold, is null and never read, as Convex sends it, and
-    refused in an array longer than Convex admits, since holes cost their array nothing. A function,
-    a symbol, an `undefined` element, a class instance or a `BigInt` past 64 bits is refused as a
-    kind Convex does not store, a value nested deeper than Convex admits as too deep, and a getter
-    or proxy that throws as thrown. An encode a getter runs may call the port, which encodes into a
-    buffer of its own.
+    names, the layout read once a shape when that shape holds only data properties, every field read
+    in the object's own order before one is converted, as `Object.entries` reads them. A proxy of an
+    array is an array, as `Array.isArray` has it, and written as Convex writes one: convex-js
+    converts it at its place in the whole value, which its errors name, calling the array's own
+    `map`; what each `map` answers is kept as it is until the whole value is converted, then the
+    whole is spelled as JSON text once, each answer at its own key, and read back as Convex JSON. An
+    array's hole, an index neither it nor its prototypes hold, is null and never read, as Convex
+    sends it, and refused in an array longer than Convex admits, since holes cost their array
+    nothing. A function, a symbol, an `undefined` element, a class instance or a `BigInt` past 64
+    bits is refused as a kind Convex does not store, a value nested deeper than Convex admits as too
+    deep, and a getter or proxy that throws as thrown. An encode a getter runs may call the port,
+    which encodes into a buffer of its own.
   from: [runtime/value.Encoded, runtime/limits/documents.Document]
 
 Natives:

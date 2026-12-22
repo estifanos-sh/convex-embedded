@@ -76,6 +76,10 @@ pub(crate) struct State {
     invalid: JSValue,
     /// docs/spec/runtime/engine.yaml, Returned
     decoded: JSValue,
+    /// docs/spec/runtime/engine.yaml, Encoded
+    pub(crate) mapped: JSValue,
+    /// docs/spec/runtime/engine.yaml, Encoded
+    pub(crate) joined: JSValue,
     /// docs/spec/runtime/engine.yaml, Registered
     #[cfg(feature = "compile")]
     describe: JSValue,
@@ -479,6 +483,8 @@ impl Engine {
             entry: JSValue::UNDEFINED,
             invalid: JSValue::UNDEFINED,
             decoded: JSValue::UNDEFINED,
+            mapped: JSValue::UNDEFINED,
+            joined: JSValue::UNDEFINED,
             #[cfg(feature = "compile")]
             describe: JSValue::UNDEFINED,
             names: FxHashMap::default(),
@@ -659,6 +665,8 @@ impl Engine {
             let run = sys::JS_GetPropertyStr(ctx, entry, c"run".as_ptr());
             let invalid = sys::JS_GetPropertyStr(ctx, entry, c"invalid".as_ptr());
             let decoded = sys::JS_GetPropertyStr(ctx, entry, c"decoded".as_ptr());
+            let mapped = sys::JS_GetPropertyStr(ctx, entry, c"mapped".as_ptr());
+            let joined = sys::JS_GetPropertyStr(ctx, entry, c"joined".as_ptr());
             #[cfg(feature = "compile")]
             let describe = sys::JS_GetPropertyStr(ctx, entry, c"describe".as_ptr());
             let placeholder = sys::JS_GetPropertyStr(ctx, entry, c"commitTs".as_ptr());
@@ -668,6 +676,8 @@ impl Engine {
             state.entry = run;
             state.invalid = invalid;
             state.decoded = decoded;
+            state.mapped = mapped;
+            state.joined = joined;
             #[cfg(feature = "compile")]
             {
                 state.describe = describe;
@@ -1430,6 +1440,8 @@ impl Drop for Engine {
                 state.entry,
                 state.invalid,
                 state.decoded,
+                state.mapped,
+                state.joined,
             ] {
                 sys::JS_FreeValue(ctx, value);
             }

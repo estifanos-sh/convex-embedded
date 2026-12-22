@@ -223,7 +223,7 @@
     "tools/contract/kotlin.ts:149-160|tools/contract/swift.ts:191-202",
     "packages/embedded/src/sequence/fold/field.ts:467-472|packages/embedded/src/sequence/fold/field.ts:473-478",
     "packages/embedded/src/runtime/globals/intl/duration.ts:102-106|packages/embedded/src/runtime/globals/intl/duration.ts:97-101",
-    "packages/embedded/src/runtime/engine.ts:104-122|packages/embedded/src/storage/peer.ts:20-38",
+    "packages/embedded/src/runtime/engine.ts:106-124|packages/embedded/src/storage/peer.ts:20-38",
     "packages/embedded/src/component/sequenced/lists.ts:200-209|packages/embedded/src/component/sequenced/lists.ts:56-65",
     "packages/embedded/src/runtime/globals/crypto.ts:7-15|packages/embedded/src/runtime/globals/events/target.ts:36-45",
     "tools/contract/digests.ts:119-128|tools/contract/digests.ts:92-100",

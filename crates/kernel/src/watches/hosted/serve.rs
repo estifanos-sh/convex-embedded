@@ -357,7 +357,14 @@ impl Watches {
             return Ok(Served::run(false));
         };
         let mut edits = std::mem::take(&mut entry.view.edits);
-        let served = self.answer(step, watch, returned, reads, (&mut kept, &mut edits, own), lens);
+        let served = self.answer(
+            step,
+            watch,
+            returned,
+            reads,
+            (&mut kept, &mut edits, own),
+            lens,
+        );
         if let Some(entry) = self.watched.get_mut(&watch) {
             entry.view.retained = Some(kept);
             entry.view.edits = edits;
