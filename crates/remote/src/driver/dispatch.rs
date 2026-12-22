@@ -145,6 +145,35 @@ impl Ready {
     }
 }
 
+/// docs/spec/sync/remote.yaml, Keyless
+#[derive(Default, PartialEq, Eq)]
+pub(crate) enum Keys {
+    #[default]
+    Free,
+    /// docs/spec/sync/remote.yaml, Keyless
+    Keyless { field: String, counter: i64 },
+    /// docs/spec/sync/remote.yaml, Keyless
+    Keyed,
+}
+
+impl Keys {
+    /// docs/spec/sync/remote.yaml, Keyless
+    pub(crate) fn keyable(&mut self) {
+        if matches!(self, Self::Keyless { .. }) {
+            *self = Self::Free;
+        }
+    }
+
+    /// docs/spec/sync/remote.yaml, Keyless
+    pub(crate) fn keyed(&mut self) -> bool {
+        let keyed = *self == Self::Keyed;
+        if keyed {
+            *self = Self::Free;
+        }
+        keyed
+    }
+}
+
 /// docs/spec/sync/remote.yaml, Batched; docs/spec/sync/push.yaml, Batch
 #[derive(Default)]
 struct Mints {
@@ -160,7 +189,7 @@ impl Mints {
         store: &storage::Step<'_>,
         held: &mut Held,
         envelope: &PushEnvelope,
-    ) -> RemoteResult<bool> {
+    ) -> RemoteResult<Option<(String, i64)>> {
         let fields = store.fields();
         for entry in &envelope.held {
             let keyed = fields.minted(&entry.held, |holds| {
@@ -183,10 +212,10 @@ impl Mints {
                 && !Self::unborn(store, &entry.table, &entry.row_id)?
                 && !Self::deleted(store, &entry.table, &entry.row_id)?
             {
-                return Ok(false);
+                return Ok(Some((entry.held.clone(), entry.counter)));
             }
         }
-        Ok(true)
+        Ok(None)
     }
 
     /// docs/spec/fields/feeds.yaml, Reasked
@@ -316,6 +345,8 @@ const UNKEYED: &str =
 enum Next {
     /// docs/spec/sync/remote.yaml, Batched
     Hold,
+    /// docs/spec/sync/remote.yaml, Keyless
+    Keyless { field: String, counter: i64 },
     /// docs/spec/sync/reclaim.yaml, Sealed
     Drained,
     /// docs/spec/fields/log.yaml, Prepared; docs/spec/sync/push.yaml, Batch; docs/spec/mutations/admission.yaml, Asked
@@ -558,8 +589,8 @@ pub(crate) struct PushLane {
     left: Vec<storage::LeftHeld>,
     /// docs/spec/sync/peers.yaml, Ranked
     pub(crate) followed: Vec<String>,
-    /// docs/spec/fields/log.yaml, Unlanded
-    pub(crate) keyed: bool,
+    /// docs/spec/sync/remote.yaml, Keyless
+    pub(crate) keys: Keys,
     /// docs/spec/fields/sequencer.yaml, Lag
     gone: BTreeSet<String>,
     /// docs/spec/fields/log.yaml, Hold
@@ -734,6 +765,7 @@ impl PushLane {
     /// docs/spec/mutations/admission.yaml, Unbound
     pub(crate) fn rebind(&mut self) {
         self.unbound = false;
+        self.keys = Keys::Free;
     }
 
     /// docs/spec/sync/remote.yaml, Settled
@@ -931,7 +963,9 @@ impl PushLane {
         }
         let transitions = self.watch.transitions;
         let turned = self.watch.turn(session, held, paged, &mut tick);
-        self.keyed |= self.watch.transitions != transitions && held.waited();
+        if self.watch.transitions != transitions && matches!(self.keys, Keys::Keyless { .. }) {
+            self.keys = Keys::Keyed;
+        }
         #[cfg(feature = "counters")]
         if self.watch.transitions != transitions {
             crate::keyless(false);
@@ -1227,6 +1261,7 @@ impl PushLane {
                             return self.failed(tick, error);
                         }
                         self.answered = self.answered.wrapping_add(1);
+                        self.keys.keyable();
                         #[cfg(feature = "counters")]
                         crate::keyless(false);
                         continue;
@@ -1283,6 +1318,7 @@ impl PushLane {
                 match written {
                     Ok((written, answered, unkeyed)) => {
                         self.answered = self.answered.wrapping_add(1);
+                        self.keys.keyable();
                         #[cfg(feature = "counters")]
                         crate::keyless(false);
                         if let Some(held) = self.held.as_mut() {
@@ -1632,7 +1668,7 @@ impl PushLane {
         let Some(epoch) = session.epoch()? else {
             return Ok(tick);
         };
-        if !self.due(session, &mut tick)? {
+        if !self.due(session, &mut tick)? || matches!(self.keys, Keys::Keyless { .. }) {
             return Ok(tick);
         }
         let current_replica = session.replica()?;
@@ -1695,6 +1731,10 @@ impl PushLane {
             )
         })? {
             Next::Hold => return Ok(tick),
+            Next::Keyless { field, counter } => {
+                self.keys = Keys::Keyless { field, counter };
+                return Ok(tick);
+            }
             Next::Drained if !sealing.is_empty() => (Vec::new(), None, None),
             Next::Drained => {
                 self.drained();
@@ -1853,8 +1893,7 @@ impl PushLane {
         let mut record = None;
         let mut minting = Mints::default();
         let mut queued = Some(front);
-        #[cfg(feature = "counters")]
-        let mut keyless = false;
+        let mut keyless = None;
         while let Some(item) = queued.take() {
             if fields.landing(&item.push)? {
                 break;
@@ -1899,12 +1938,9 @@ impl PushLane {
             }
             let mut unkeyed = false;
             if went != Entry::Asked {
-                if !Mints::keys(store, held, &envelope)? {
+                if let Some(unkeyed) = Mints::keys(store, held, &envelope)? {
                     Mints::behind(store, held)?;
-                    #[cfg(feature = "counters")]
-                    {
-                        keyless = asked.is_empty() && record.is_none();
-                    }
+                    keyless = Some(unkeyed);
                     break;
                 }
                 unkeyed = Mints::unkeyed(store, &mut envelope)?;
@@ -1958,8 +1994,13 @@ impl PushLane {
         }
         if asked.is_empty() && record.is_none() {
             #[cfg(feature = "counters")]
-            crate::keyless(keyless);
-            return Ok(Next::Hold);
+            crate::keyless(keyless.is_some());
+            return Ok(
+                keyless.map_or(Next::Hold, |(field, counter)| Next::Keyless {
+                    field,
+                    counter,
+                }),
+            );
         }
         let held = if minting.entries.is_empty() {
             // docs/spec/fields/log.yaml, Prepared

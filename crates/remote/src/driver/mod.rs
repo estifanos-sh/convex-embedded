@@ -1607,6 +1607,7 @@ impl RemoteDriver {
                 // docs/spec/sync/remote.yaml, Owed
                 if *local_progress {
                     self.uploads.owe();
+                    self.pushes.keys.keyable();
                     #[cfg(feature = "counters")]
                     crate::keyless(false);
                 }
@@ -2453,10 +2454,9 @@ impl RemoteDriver {
                 self.pushes
                     .held_turn(&mut self.session, &mut self.pulls.paged)?,
             );
-            if self.pushes.keyed && !self.replay.fenced() {
+            if self.pushes.keys.keyed() && !self.replay.fenced() {
                 tick.merge(self.pushes.dispatch(&mut self.session)?);
             }
-            self.pushes.keyed = false;
             if self.fields_turn(names)? {
                 self.settle_and_dispatch(names, tick)?;
             }
@@ -2536,10 +2536,9 @@ impl RemoteDriver {
     }
 
     fn keyed(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
-        if self.pushes.keyed && !self.replay.fenced() {
+        if self.pushes.keys.keyed() && !self.replay.fenced() {
             tick.merge(self.pushes.dispatch(&mut self.session)?);
         }
-        self.pushes.keyed = false;
         if let Some(through) = self
             .session
             .results_ts

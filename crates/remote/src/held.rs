@@ -659,8 +659,6 @@ pub struct Held {
     moved: Option<BTreeSet<String>>,
     lagged: BTreeSet<String>,
     /// docs/spec/sync/link.yaml, Folded
-    waiting: bool,
-    /// docs/spec/sync/link.yaml, Folded
     behind: Option<(i64, String)>,
     /// docs/spec/sync/reclaim.yaml, Wait
     pub heard: Option<(Writer, u64)>,
@@ -697,7 +695,6 @@ impl Held {
             dirty: None,
             moved: None,
             lagged: BTreeSet::new(),
-            waiting: false,
             behind: None,
             heard: None,
             admitted: BTreeMap::new(),
@@ -823,7 +820,6 @@ impl Held {
             }
             None | Some((None, _)) => held.seeded(),
         };
-        self.waiting |= !keyed;
         Ok(keyed)
     }
 
@@ -836,11 +832,6 @@ impl Held {
     /// docs/spec/sync/link.yaml, Folded
     pub fn walked(&mut self, push: (i64, String)) {
         self.behind = Some(push);
-    }
-
-    /// docs/spec/sync/link.yaml, Folded
-    pub fn waited(&mut self) -> bool {
-        std::mem::take(&mut self.waiting)
     }
 
     /// docs/spec/sync/link.yaml, Called
@@ -1107,7 +1098,6 @@ impl Held {
             return Ok(true);
         }
         self.name(fields, name)?;
-        self.waiting = true;
         Ok(false)
     }
 
