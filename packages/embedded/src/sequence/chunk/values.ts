@@ -65,9 +65,6 @@ export class Values {
   }
 
   static decode(this: void, bytes: Uint8Array, number: Inc): Values {
-    const reader = new Reader(bytes);
-    const values = Values.read(reader, number);
-    reader.finish();
-    return values;
+    return Reader.whole(bytes, (reader) => Values.read(reader, number));
   }
 }

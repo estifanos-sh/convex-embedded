@@ -92,6 +92,17 @@ impl<'a> Reader<'a> {
         Ok(array)
     }
 
+    /// docs/spec/runtime/value.yaml, Encoded
+    pub fn whole<T>(
+        bytes: &'a [u8],
+        read: impl FnOnce(&mut Self) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let mut reader = Self::new(bytes);
+        let out = read(&mut reader)?;
+        reader.finish()?;
+        Ok(out)
+    }
+
     pub fn finish(&self) -> Result<(), Refusal> {
         if self.at == self.bytes.len() {
             Ok(())

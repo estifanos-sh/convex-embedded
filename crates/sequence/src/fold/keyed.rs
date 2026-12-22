@@ -134,7 +134,37 @@ impl Register {
 }
 
 #[derive(Default)]
-pub(super) struct Map(pub BTreeMap<String, Register>, pub bool);
+pub(super) struct Registers<K>(pub BTreeMap<K, Register>, pub bool);
+
+pub(super) type Map = Registers<String>;
+
+pub(super) type Set = Registers<Vec<u8>>;
+
+impl<K: Ord> Registers<K> {
+    pub(super) fn register(&mut self, key: K) -> &mut Register {
+        self.0.entry(key).or_default()
+    }
+
+    pub(super) fn drop<Q: Ord + ?Sized>(&mut self, rows: &Rows, key: &Q, row: u32, index: u32)
+    where
+        K: std::borrow::Borrow<Q>,
+    {
+        if let Some(register) = self.0.get_mut(key) {
+            register.drop(rows, row, index);
+            if register.is_empty() {
+                self.0.remove(key);
+            }
+        }
+    }
+
+    pub(super) fn reached(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> bool {
+        self.1 || reached(self.0.values(), rows, seen, work)
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty() && !self.1
+    }
+}
 
 fn reached<'a>(
     registers: impl Iterator<Item = &'a Register>,
@@ -149,7 +179,7 @@ fn reached<'a>(
     reached
 }
 
-impl Map {
+impl Registers<String> {
     /// docs/spec/fields/merge.yaml, Seed
     pub(super) fn encode(&self, out: &mut Bytes, declared: &dyn Fn(&str) -> bool) {
         let kept: Vec<_> = self
@@ -174,19 +204,6 @@ impl Map {
         Ok(out)
     }
 
-    pub(super) fn drop(&mut self, rows: &Rows, key: &str, row: u32, index: u32) {
-        if let Some(register) = self.0.get_mut(key) {
-            register.drop(rows, row, index);
-            if register.is_empty() {
-                self.0.remove(key);
-            }
-        }
-    }
-
-    pub(super) fn reached(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> bool {
-        self.1 || reached(self.0.values(), rows, seen, work)
-    }
-
     pub(super) fn plain(&self, rows: &Rows, seen: &Seen, work: &mut Work, out: &mut Object) {
         for (key, register) in &self.0 {
             if let Some(value) = register.value(rows, seen, work) {
@@ -196,10 +213,7 @@ impl Map {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Set(pub BTreeMap<Vec<u8>, Register>, pub bool);
-
-impl Set {
+impl Registers<Vec<u8>> {
     pub(super) fn encode(&self, out: &mut Bytes) {
         let members: Vec<&Value> = self.0.values().filter_map(Register::winner).collect();
         out.bool(members.is_empty() && (self.1 || !self.0.is_empty()));
@@ -219,21 +233,7 @@ impl Set {
     }
 
     pub(super) fn member(&mut self, value: &Value) -> &mut Register {
-        self.0.entry(Key::of(value)).or_default()
-    }
-
-    pub(super) fn drop(&mut self, rows: &Rows, value: &Value, row: u32, index: u32) {
-        let key = Key::of(value);
-        if let Some(register) = self.0.get_mut(&key) {
-            register.drop(rows, row, index);
-            if register.is_empty() {
-                self.0.remove(&key);
-            }
-        }
-    }
-
-    pub(super) fn reached(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> bool {
-        self.1 || reached(self.0.values(), rows, seen, work)
+        self.register(Key::of(value))
     }
 
     pub(super) fn members(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> Vec<Value> {

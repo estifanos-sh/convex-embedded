@@ -348,10 +348,7 @@ export class Chunk {
   }
 
   static decode(bytes: Uint8Array, inc: Inc): Chunk {
-    const reader = new Reader(bytes);
-    const chunk = Chunk.read(reader, inc);
-    reader.finish();
-    return chunk;
+    return Reader.whole(bytes, (reader) => Chunk.read(reader, inc));
   }
 
   static readList(reader: Reader, inc: Inc): Chunk {
@@ -364,10 +361,7 @@ export class Chunk {
   }
 
   static decodeList(bytes: Uint8Array, inc: Inc): Chunk {
-    const reader = new Reader(bytes);
-    const chunk = Chunk.readList(reader, inc);
-    reader.finish();
-    return chunk;
+    return Reader.whole(bytes, (reader) => Chunk.readList(reader, inc));
   }
 
   get runs(): readonly [number, number] {

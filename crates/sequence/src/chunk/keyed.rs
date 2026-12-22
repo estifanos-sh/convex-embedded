@@ -426,10 +426,7 @@ impl Slots {
     }
 
     pub fn decode(bytes: &[u8], number: Inc) -> Result<Self, Refusal> {
-        let mut reader = Reader::new(bytes);
-        let slots = Self::read(&mut reader, number)?;
-        reader.finish()?;
-        Ok(slots)
+        Reader::whole(bytes, |reader| Self::read(reader, number))
     }
 }
 

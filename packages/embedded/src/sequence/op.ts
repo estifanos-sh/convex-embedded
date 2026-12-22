@@ -162,8 +162,5 @@ function readEdits(reader: Reader): Edit[] {
 }
 
 export function decodeEdits(bytes: Uint8Array): Edit[] {
-  const reader = new Reader(bytes);
-  const edits = readEdits(reader);
-  reader.finish();
-  return edits;
+  return Reader.whole(bytes, readEdits);
 }

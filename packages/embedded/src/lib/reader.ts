@@ -75,6 +75,14 @@ export class Reader {
     return this.refuse(expected);
   }
 
+  /** {@link Encoded} */
+  static whole<T>(this: void, bytes: Uint8Array, read: (reader: Reader) => T): T {
+    const reader = new Reader(bytes);
+    const out = read(reader);
+    reader.finish();
+    return out;
+  }
+
   finish(): void {
     if (this.at !== this.message.length) this.fault("trailing", "the end of the message");
   }

@@ -323,8 +323,11 @@ export class Fold {
       held = this.#held.take(inc, () => this.#counted(this.reader.read(inc)));
       if (this.content === "marks") this.#named.count(held, -1);
     }
-    const journal = this.#journal;
-    if (journal !== undefined && !journal.chunks.has(inc)) journal.chunks.set(inc, held.clone());
+    return Fold.#journaled(this.#journal?.chunks, inc, held);
+  }
+
+  static #journaled<K, T extends { clone(): T }>(was: Map<K, T> | undefined, key: K, held: T): T {
+    if (was !== undefined && !was.has(key)) was.set(key, held.clone());
     return held;
   }
 
@@ -674,10 +677,7 @@ export class Fold {
     const slots = this.#slots.take(number, () =>
       this.#counted(this.reader.slots?.(number) ?? unindexed()),
     );
-    const journal = this.#journal;
-    if (journal !== undefined && !journal.slots.has(number))
-      journal.slots.set(number, slots.clone());
-    return slots;
+    return Fold.#journaled(this.#journal?.slots, number, slots);
   }
 
   #restock(
@@ -769,9 +769,7 @@ export class Fold {
     const ids = this.#ids.take(number, () =>
       this.#counted(this.reader.ids?.(number) ?? unindexed()),
     );
-    const journal = this.#journal;
-    if (journal !== undefined && !journal.ids.has(number)) journal.ids.set(number, ids.clone());
-    return ids;
+    return Fold.#journaled(this.#journal?.ids, number, ids);
   }
 
   #locate(id: ItemId, docs: Set<Doc>): Span | undefined {

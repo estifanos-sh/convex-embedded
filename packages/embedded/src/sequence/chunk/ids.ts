@@ -35,43 +35,42 @@ export class Ids {
     this.sets.splice(at, found ? 1 : 0, { id, key, rank });
   }
 
-  #sought(id: ItemId): readonly [boolean, number] {
-    const at = point(this.kept, (kept) => kept.id.order(id) < 0);
-    return [this.kept[at]?.id.order(id) === 0, at];
+  static #found(
+    this: void,
+    held: readonly { readonly id: ItemId }[],
+    id: ItemId,
+  ): readonly [boolean, number] {
+    const at = point(held, (each) => each.id.order(id) < 0);
+    return [held[at]?.id.order(id) === 0, at];
   }
 
   awaits(id: ItemId): Kept | undefined {
-    const [found, at] = this.#sought(id);
+    const [found, at] = Ids.#found(this.kept, id);
     return found ? this.kept[at] : undefined;
   }
 
   keep(kept: Kept): void {
-    const [found, at] = this.#sought(kept.id);
+    const [found, at] = Ids.#found(this.kept, kept.id);
     this.kept.splice(at, found ? 1 : 0, kept);
   }
 
   met(id: ItemId): Kept | undefined {
-    const [found, at] = this.#sought(id);
+    const [found, at] = Ids.#found(this.kept, id);
     return found ? this.kept.splice(at, 1)[0] : undefined;
   }
 
-  #search(id: ItemId): readonly [boolean, number] {
-    const at = point(this.entries, (entry) => entry.id.order(id) < 0);
-    return [this.entries[at]?.id.order(id) === 0, at];
-  }
-
   get(id: ItemId): Placed | undefined {
-    const [found, at] = this.#search(id);
+    const [found, at] = Ids.#found(this.entries, id);
     return found ? this.entries[at] : undefined;
   }
 
   set(placed: Placed): void {
-    const [found, at] = this.#search(placed.id);
+    const [found, at] = Ids.#found(this.entries, placed.id);
     this.entries.splice(at, found ? 1 : 0, placed);
   }
 
   remove(id: ItemId): void {
-    const [found, at] = this.#search(id);
+    const [found, at] = Ids.#found(this.entries, id);
     if (found) this.entries.splice(at, 1);
     const lo = this.sets.findIndex((set) => set.id.order(id) >= 0);
     if (lo < 0) return;
@@ -205,9 +204,6 @@ export class Ids {
   }
 
   static decode(this: void, bytes: Uint8Array, number: Inc): Ids {
-    const reader = new Reader(bytes);
-    const ids = Ids.read(reader, number);
-    reader.finish();
-    return ids;
+    return Reader.whole(bytes, (reader) => Ids.read(reader, number));
   }
 }

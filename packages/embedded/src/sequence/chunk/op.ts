@@ -229,9 +229,6 @@ export class Row {
   }
 
   static decode(this: void, bytes: Uint8Array, places: number, own: Tie): Row {
-    const reader = new Reader(bytes);
-    const ops = readOps(reader, nameTable(places, own));
-    reader.finish();
-    return new Row(ops);
+    return new Row(Reader.whole(bytes, (reader) => readOps(reader, nameTable(places, own))));
   }
 }

@@ -487,10 +487,7 @@ impl Ids {
     }
 
     pub fn decode(bytes: &[u8], number: Inc) -> Result<Self, Refusal> {
-        let mut reader = Reader::new(bytes);
-        let ids = Self::read(&mut reader, number)?;
-        reader.finish()?;
-        Ok(ids)
+        Reader::whole(bytes, |reader| Self::read(reader, number))
     }
 }
 

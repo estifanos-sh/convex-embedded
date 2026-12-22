@@ -63,6 +63,16 @@ pub(super) enum Asked<T> {
     Answered(Option<T>),
 }
 
+impl<T: Clone> Asked<T> {
+    fn answered(&self, absent: impl FnOnce() -> Moved) -> Result<T, Moved> {
+        match self {
+            Self::Unanswered => Err(Moved::Waits),
+            Self::Answered(None) => Err(absent()),
+            Self::Answered(Some(held)) => Ok(held.clone()),
+        }
+    }
+}
+
 /// docs/spec/sync/sealer.yaml, Restated
 pub(super) enum Act {
     /// docs/spec/sync/keys.yaml, Linked
@@ -609,12 +619,7 @@ impl Keys {
                     return Moved::Done;
                 }
                 let root = *root;
-                if appended.is_some_and(|id| self.proposals.contains_key(&id))
-                    || !self.settled(&root)
-                {
-                    return Moved::Waits;
-                }
-                let Some(log) = self.holdings.accounts.get(&root) else {
+                let Some(log) = self.standing(&root, *appended) else {
                     return Moved::Waits;
                 };
                 if !log
@@ -623,10 +628,9 @@ impl Keys {
                 {
                     return unknown();
                 }
-                let held = match wrap {
-                    Asked::Unanswered => return Moved::Waits,
-                    Asked::Answered(None) => return unknown(),
-                    Asked::Answered(Some(held)) => held.clone(),
+                let held = match wrap.answered(unknown) {
+                    Ok(held) => held,
+                    Err(moved) => return moved,
                 };
                 match self.join_account(entropy, &root, link, &held) {
                     Ok(id) => {
@@ -647,12 +651,7 @@ impl Keys {
                     return Moved::Done;
                 }
                 let root = *root;
-                if appended.is_some_and(|id| self.proposals.contains_key(&id))
-                    || !self.settled(&root)
-                {
-                    return Moved::Waits;
-                }
-                let Some(log) = self.holdings.accounts.get(&root) else {
+                let Some(log) = self.standing(&root, *appended) else {
                     return Moved::Waits;
                 };
                 if !log
@@ -661,10 +660,9 @@ impl Keys {
                 {
                     return unknown();
                 }
-                let held = match wrap {
-                    Asked::Unanswered => return Moved::Waits,
-                    Asked::Answered(None) => return unknown(),
-                    Asked::Answered(Some(held)) => held.clone(),
+                let held = match wrap.answered(unknown) {
+                    Ok(held) => held,
+                    Err(moved) => return moved,
                 };
                 if fresh.is_none() {
                     *fresh = self
@@ -734,20 +732,16 @@ impl Keys {
                 {
                     return Moved::Done;
                 }
-                let public = match public {
-                    Asked::Unanswered => return Moved::Waits,
-                    Asked::Answered(None) => {
-                        return refused(
-                            "EMBEDDED_INVALID_ARGUMENT",
-                            "keys.unlock: the deployment answered no key under the name the request carries",
-                        );
-                    }
-                    Asked::Answered(Some(public)) => public.clone(),
+                let public = match public.answered(|| {
+                    refused(
+                        "EMBEDDED_INVALID_ARGUMENT",
+                        "keys.unlock: the deployment answered no key under the name the request carries",
+                    )
+                }) {
+                    Ok(public) => public,
+                    Err(moved) => return moved,
                 };
-                if appended.is_some_and(|id| self.proposals.contains_key(&id))
-                    || !self.settled(&own)
-                    || self.stale()
-                {
+                if self.appending(*appended) || !self.settled(&own) || self.stale() {
                     return Moved::Waits;
                 }
                 match self.approve(entropy, &own, request, public) {
@@ -798,7 +792,7 @@ impl Keys {
                     log.members()
                         .any(|member| member.kind == Kind::Device && member.key == device)
                 });
-                if !named || appended.is_some_and(|id| self.proposals.contains_key(&id)) {
+                if !named || self.appending(*appended) {
                     return Moved::Waits;
                 }
                 if !self.settled(&own) {
@@ -817,6 +811,18 @@ impl Keys {
                 }
             }
         }
+    }
+
+    fn appending(&self, appended: Option<u64>) -> bool {
+        appended.is_some_and(|id| self.proposals.contains_key(&id))
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered
+    fn standing(&self, root: &Digest, appended: Option<u64>) -> Option<&Log> {
+        if self.appending(appended) || !self.settled(root) {
+            return None;
+        }
+        self.holdings.accounts.get(root)
     }
 
     /// docs/spec/sync/keys.yaml, Ordered
@@ -1091,6 +1097,48 @@ impl Keys {
         }
     }
 
+    /// docs/spec/sync/keys.yaml, Linked; docs/spec/sync/keys.yaml, Recovery
+    fn opened(
+        &self,
+        root: &Digest,
+        by: &Device,
+        wrap: &Wrap,
+    ) -> Result<((Key, seal::Holder), bool, Digest), seal::SealError> {
+        let log = self
+            .holdings
+            .accounts
+            .get(root)
+            .ok_or(seal::SealError::Malformed("an account log"))?;
+        let opened = log.unwrap(by.holder(), wrap)?;
+        let labeled = log.label(&self.device.key()).is_none();
+        let ring = self
+            .rings
+            .get(root)
+            .ok_or(seal::SealError::Malformed("an account log"))?;
+        let prev = ring.tip().ok_or(seal::SealError::Malformed("a tip"))?;
+        Ok((opened, labeled, prev))
+    }
+
+    /// docs/spec/sync/keys.yaml, Linked; docs/spec/sync/keys.yaml, Recovery
+    fn sealed(
+        &mut self,
+        entropy: &mut Entropy,
+        root: &Digest,
+        key: &Key,
+        labeled: bool,
+        entries: &mut Vec<Entry>,
+        mut ops: Vec<Op>,
+    ) -> Result<(Vec<Vec<u8>>, value::Value), seal::SealError> {
+        let (linked, link_wrap) = self.linking(entropy, root, key)?;
+        ops.push(linked);
+        if labeled {
+            let device = self.device.key();
+            let (nonce, sealed) = seal::label(entropy, root, key, &device, &self.label)?;
+            ops.push(Op::Labeled { nonce, sealed });
+        }
+        Ok((self.signed(entries, None, ops)?, link_wrap))
+    }
+
     /// docs/spec/sync/keys.yaml, Linked
     fn join_account(
         &mut self,
@@ -1099,18 +1147,7 @@ impl Keys {
         link: &Device,
         wrap: &Wrap,
     ) -> Result<u64, seal::SealError> {
-        let log = self
-            .holdings
-            .accounts
-            .get(root)
-            .ok_or(seal::SealError::Malformed("an account log"))?;
-        let (key, holder) = log.unwrap(link.holder(), wrap)?;
-        let labeled = log.label(&self.device.key()).is_none();
-        let ring = self
-            .rings
-            .get(root)
-            .ok_or(seal::SealError::Malformed("an account log"))?;
-        let prev = ring.tip().ok_or(seal::SealError::Malformed("a tip"))?;
+        let ((key, holder), labeled, prev) = self.opened(root, link, wrap)?;
         let device = self.device.key();
         let added = Entry::signed(
             link,
@@ -1128,19 +1165,14 @@ impl Keys {
         )?;
         let mut bytes = vec![encoded(&added, Entry::encode)];
         let mut entries = vec![added];
-        let mut ops = vec![Op::Remove {
+        let ops = vec![Op::Remove {
             member: Member {
                 kind: Kind::Link,
                 key: link.key(),
             },
         }];
-        let (linked, link_wrap) = self.linking(entropy, root, &key)?;
-        ops.push(linked);
-        if labeled {
-            let (nonce, sealed) = seal::label(entropy, root, &key, &device, &self.label)?;
-            ops.push(Op::Labeled { nonce, sealed });
-        }
-        bytes.extend(self.signed(&mut entries, None, ops)?);
+        let (signed, link_wrap) = self.sealed(entropy, root, &key, labeled, &mut entries, ops)?;
+        bytes.extend(signed);
         let recipient = *self.device.holder().public();
         let own = seal::wrap(entropy, root, self.device.holder().published(), &key)?;
         self.counted.wrapped += 1;
@@ -1237,18 +1269,7 @@ impl Keys {
         wrap: &Wrap,
         code: &Code,
     ) -> Result<u64, seal::SealError> {
-        let log = self
-            .holdings
-            .accounts
-            .get(root)
-            .ok_or(seal::SealError::Malformed("an account log"))?;
-        let (older, _) = log.unwrap(rescue.holder(), wrap)?;
-        let labeled = log.label(&self.device.key()).is_none();
-        let ring = self
-            .rings
-            .get(root)
-            .ok_or(seal::SealError::Malformed("an account log"))?;
-        let prev = ring.tip().ok_or(seal::SealError::Malformed("a tip"))?;
+        let ((older, _), labeled, prev) = self.opened(root, rescue, wrap)?;
         let device = self.device.key();
         let gone = Member {
             kind: Kind::Recovery,
@@ -1290,7 +1311,7 @@ impl Keys {
         committed.sort_by_key(|each| each.member.key);
         let key = Key::fresh(entropy)?;
         let holder = key.holder()?;
-        let mut ops = vec![
+        let ops = vec![
             Op::Add {
                 member: Member {
                     kind: Kind::Recovery,
@@ -1307,13 +1328,8 @@ impl Keys {
                 prev: Some(seal::link(entropy, root, &key, &older)?),
             },
         ];
-        let (linked, link_wrap) = self.linking(entropy, root, &key)?;
-        ops.push(linked);
-        if labeled {
-            let (nonce, sealed) = seal::label(entropy, root, &key, &device, &self.label)?;
-            ops.push(Op::Labeled { nonce, sealed });
-        }
-        bytes.extend(self.signed(&mut entries, None, ops)?);
+        let (signed, link_wrap) = self.sealed(entropy, root, &key, labeled, &mut entries, ops)?;
+        bytes.extend(signed);
         let own = seal::wrap(entropy, root, self.device.holder().published(), &key)?;
         let rescued = seal::wrap(entropy, root, next.holder().published(), &key)?;
         self.counted.wrapped += 2;

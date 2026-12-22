@@ -371,9 +371,7 @@ impl Row {
     pub fn read(bytes: &[u8], names: &mut Names) -> Result<Self, Refusal> {
         #[cfg(feature = "counters")]
         let _ops = crate::Phase::enter("rows: ops");
-        let mut reader = Reader::new(bytes);
-        let ops = read_ops(&mut reader, names)?;
-        reader.finish()?;
+        let ops = Reader::whole(bytes, |reader| read_ops(reader, names))?;
         Ok(Self { ops })
     }
 }

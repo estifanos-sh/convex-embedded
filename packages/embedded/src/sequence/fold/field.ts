@@ -1761,7 +1761,7 @@ export class Fold {
         break;
       case "add":
       case "remove":
-        if (container.kind === "set") container.set.drop(rows, form.value, row, index);
+        if (container.kind === "set") container.set.drop(rows, keyText(form.value), row, index);
         break;
       case "count":
         if (container.kind === "count") container.count.drop(rows, row, index);
@@ -1785,9 +1785,9 @@ export class Fold {
         : held.kind === "list"
           ? held.list.length === 0 && held.list.items.size === 0
           : held.kind === "map"
-            ? held.map.keys.size === 0 && !held.map.collapsed
+            ? held.map.empty
             : held.kind === "set"
-              ? held.set.keys.size === 0 && !held.set.collapsed
+              ? held.set.empty
               : held.kind === "count"
                 ? held.count.empty
                 : held.cell.empty;

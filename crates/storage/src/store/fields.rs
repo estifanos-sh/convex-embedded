@@ -319,6 +319,24 @@ impl Txn<'_> {
         self.store().owed.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    fn fields_written(
+        &self,
+        identity: &str,
+        write: FieldWrite,
+        fresh: &FxHashSet<&RowKey>,
+    ) -> Result<(FieldPlace, Value, Option<Meta>, bool), StorageError> {
+        let FieldWrite { row, field, value } = write;
+        if let Some(refusal) = value::Large::refusal(value.size()) {
+            return Err(too_large(refusal));
+        }
+        let inserted = fresh.contains(&row);
+        let place = (row.table, row.document_id, field);
+        let stored = self
+            .driver
+            .keys(&mut |keys| keys.field_meta_read(at_place(identity, &place)))?;
+        Ok((place, value, stored, inserted))
+    }
+
     fn fields_identity(&self) -> std::sync::Arc<str> {
         #[cfg(feature = "counters")]
         let _identity = crate::Phase::enter("fields_identity");
@@ -689,17 +707,8 @@ impl Txn<'_> {
         let mut unshown = Vec::new();
         let mut rendered = Vec::new();
         for ((write, absent), base) in edits.into_iter().zip(absent).zip(held) {
-            let FieldWrite { row, field, value } = write;
-            let place = (row.table, row.document_id, field);
+            let (place, value, stored, inserted) = self.fields_written(&identity, write, &fresh)?;
             let at = at_place(&identity, &place);
-            if let Some(refusal) = value::Large::refusal(value.size()) {
-                return Err(too_large(refusal));
-            }
-            let stored = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
-            let inserted = fresh.contains(&RowKey {
-                table: place.0.clone(),
-                document_id: place.1.clone(),
-            });
             let starts = stored.is_none() && (*absent || inserted);
             if starts && matches!(value, Value::Null) {
                 continue;
@@ -927,19 +936,9 @@ impl Txn<'_> {
         let fresh: FxHashSet<&RowKey> = fresh.iter().collect();
         let mut rendered = Vec::new();
         for (write, absent) in edits.into_iter().zip(absent) {
-            let FieldWrite { row, field, value } = write;
-            let place = (row.table, row.document_id, field);
+            let (place, value, stored, inserted) = self.fields_written(&identity, write, &fresh)?;
             let at = at_place(&identity, &place);
-            if let Some(refusal) = value::Large::refusal(value.size()) {
-                return Err(too_large(refusal));
-            }
-            let stored = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
-            let starts = stored.is_none()
-                && (*absent
-                    || fresh.contains(&RowKey {
-                        table: place.0.clone(),
-                        document_id: place.1.clone(),
-                    }));
+            let starts = stored.is_none() && (*absent || inserted);
             if starts && matches!(value, Value::Null) {
                 continue;
             }
@@ -1408,79 +1407,67 @@ impl Txn<'_> {
             return Ok(false);
         };
         let writer = self.fields_writer()?.1;
-        let names = self.driver.keys(&mut |keys| keys.field_names_read(there))?;
         let rows = self.fields_local_rows(there)?;
         let runtime = self.store().runtime(&place.0)?;
-        let mut shadow = Fold::new(kind.clone(), Fold::TOP);
         let mut frontier = stand;
-        for (ordinal, logged) in (0_u64..).zip(rows) {
-            let Some(row) = Self::shadowed(&mut shadow, logged)? else {
-                continue;
-            };
-            let Some(typed) = self
-                .driver
-                .keys(&mut |keys| keys.field_typed_read(there, ordinal))?
-            else {
-                continue;
-            };
-            let Some(mut push) = self.queued_push_held(&typed.mutation_id)? else {
-                continue;
-            };
-            self.fields_rendering();
-            let mut value = shadow.value(None).map_err(engine)?;
-            names.real(kind, &mut value);
-            let value = self.lineage(&runtime, &place.2, value)?;
-            let dot = push.counter + 1;
-            let mint = count(push.clock) + typed.offset;
-            let reserved = row.ops.iter().map(sequence::fold::Op::minted).sum::<u64>();
-            let authored = self.fields_fold(place, kind, &mut |fold| {
-                let ops = fold
-                    .rewrite(
-                        Some(&frontier),
-                        (&writer, dot),
-                        (&writer, mint),
-                        reserved,
-                        &value,
-                    )
-                    .map_err(engine)?;
-                Ok(Row {
-                    writer,
-                    counter: dot,
-                    stamp: PENDING,
-                    frontier: frontier.clone(),
-                    ops,
-                })
+        let compiled =
+            self.fields_shadows(there, kind, rows, &mut |row, typed, mut push, value| {
+                let value = self.lineage(&runtime, &place.2, value)?;
+                let dot = push.counter + 1;
+                let mint = count(push.clock) + typed.offset;
+                let reserved = row.ops.iter().map(sequence::fold::Op::minted).sum::<u64>();
+                let authored = self.fields_fold(place, kind, &mut |fold| {
+                    let ops = fold
+                        .rewrite(
+                            Some(&frontier),
+                            (&writer, dot),
+                            (&writer, mint),
+                            reserved,
+                            &value,
+                        )
+                        .map_err(engine)?;
+                    Ok(Row {
+                        writer,
+                        counter: dot,
+                        stamp: PENDING,
+                        frontier: frontier.clone(),
+                        ops,
+                    })
+                })?;
+                if authored
+                    .ops
+                    .iter()
+                    .map(sequence::fold::Op::minted)
+                    .sum::<u64>()
+                    != reserved
+                {
+                    self.fields_let_go(place)?;
+                    return Ok(false);
+                }
+                frontier.raise(writer, dot);
+                let number = meta.next;
+                meta.next += 1;
+                meta.known.raise(writer, dot);
+                self.driver.keys(&mut |keys| {
+                    keys.field_row_write(at, number, &Logged::Held(authored.clone()))?;
+                    keys.field_own_write(at, &writer, dot, number)
+                })?;
+                self.fields_flipped(place)?;
+                let argument = argument(&push.args, &|arg| digest_of(arg) == typed.digest);
+                push.fields.push(crate::push::FieldRow {
+                    table: place.0.clone(),
+                    row_id: place.1.clone(),
+                    field: place.2.clone(),
+                    row: authored.encode(),
+                    digest: typed.digest,
+                    argument,
+                    expected: None,
+                });
+                self.queued_push_held_write(&typed.mutation_id, &push)?;
+                Ok(true)
             })?;
-            if authored
-                .ops
-                .iter()
-                .map(sequence::fold::Op::minted)
-                .sum::<u64>()
-                != reserved
-            {
-                self.fields_let_go(place)?;
-                return Ok(false);
-            }
-            frontier.raise(writer, dot);
-            let number = meta.next;
-            meta.next += 1;
-            meta.known.raise(writer, dot);
-            self.driver.keys(&mut |keys| {
-                keys.field_row_write(at, number, &Logged::Held(authored.clone()))?;
-                keys.field_own_write(at, &writer, dot, number)
-            })?;
-            self.fields_flipped(place)?;
-            let argument = argument(&push.args, &|arg| digest_of(arg) == typed.digest);
-            push.fields.push(crate::push::FieldRow {
-                table: place.0.clone(),
-                row_id: place.1.clone(),
-                field: place.2.clone(),
-                row: authored.encode(),
-                digest: typed.digest,
-                argument,
-                expected: None,
-            });
-            self.queued_push_held_write(&typed.mutation_id, &push)?;
+        if !compiled {
+            return Ok(false);
         }
         self.fields_forget_local(&local)?;
         Ok(true)
@@ -1495,6 +1482,39 @@ impl Txn<'_> {
             })
         })?;
         Ok(rows)
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded; docs/spec/mutations/revisions.yaml, Named
+    fn fields_shadows(
+        &self,
+        there: Place<'_>,
+        kind: &Kind,
+        rows: Vec<Logged>,
+        each: &mut dyn FnMut(Row, Typed, crate::push::Push, Value) -> Result<bool, StorageError>,
+    ) -> Result<bool, StorageError> {
+        let names = self.driver.keys(&mut |keys| keys.field_names_read(there))?;
+        let mut shadow = Fold::new(kind.clone(), Fold::TOP);
+        for (ordinal, logged) in (0_u64..).zip(rows) {
+            let Some(row) = Self::shadowed(&mut shadow, logged)? else {
+                continue;
+            };
+            let Some(typed) = self
+                .driver
+                .keys(&mut |keys| keys.field_typed_read(there, ordinal))?
+            else {
+                continue;
+            };
+            let Some(push) = self.queued_push_held(&typed.mutation_id)? else {
+                continue;
+            };
+            self.fields_rendering();
+            let mut value = shadow.value(None).map_err(engine)?;
+            names.real(kind, &mut value);
+            if !each(row, typed, push, value)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn shadowed(shadow: &mut Fold, logged: Logged) -> Result<Option<Row>, StorageError> {
@@ -1571,27 +1591,11 @@ impl Txn<'_> {
             return Ok(());
         }
         let kind = self.fields_kind(&place.0, &place.2)?;
-        let names = self.driver.keys(&mut |keys| keys.field_names_read(there))?;
-        let mut shadow = Fold::new(kind.clone(), Fold::TOP);
-        for (ordinal, logged) in (0_u64..).zip(rows) {
-            if Self::shadowed(&mut shadow, logged)?.is_none() {
-                continue;
-            }
-            let Some(typed) = self
-                .driver
-                .keys(&mut |keys| keys.field_typed_read(there, ordinal))?
-            else {
-                continue;
-            };
-            let Some(mut push) = self.queued_push_held(&typed.mutation_id)? else {
-                continue;
-            };
-            self.fields_rendering();
-            let mut value = shadow.value(None).map_err(engine)?;
-            names.real(&kind, &mut value);
+        self.fields_shadows(there, &kind, rows, &mut |_, typed, mut push, value| {
             self.fields_show(&mut push.after_images, place, value)?;
             self.queued_push_held_write(&typed.mutation_id, &push)?;
-        }
+            Ok(true)
+        })?;
         Ok(())
     }
 

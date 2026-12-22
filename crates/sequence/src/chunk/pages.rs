@@ -1031,15 +1031,7 @@ impl<T> Pages<T> {
         while rest.len() > 0 {
             level.push(Rc::new(Node::leaf(rest.by_ref().take(NODE).collect())));
         }
-        while level.len() > 1 {
-            let mut up = Vec::with_capacity(level.len().div_ceil(NODE));
-            let mut rest = level.into_iter();
-            while rest.len() > 0 {
-                up.push(Rc::new(Node::branch(rest.by_ref().take(NODE).collect())));
-            }
-            level = up;
-        }
-        Self { root: level.pop() }
+        Self::stacked(level)
     }
 
     #[must_use]
@@ -1071,7 +1063,7 @@ impl<T> Pages<T> {
             };
         }
         let top = level.iter().map(|(_, height)| *height).max().unwrap_or(0);
-        let mut level: Vec<Rc<Node<T>>> = level
+        let level: Vec<Rc<Node<T>>> = level
             .into_iter()
             .map(|(mut root, height)| {
                 for _ in height..top {
@@ -1080,6 +1072,10 @@ impl<T> Pages<T> {
                 root
             })
             .collect();
+        Self::stacked(level)
+    }
+
+    fn stacked(mut level: Vec<Rc<Node<T>>>) -> Self {
         while level.len() > 1 {
             let mut up = Vec::with_capacity(level.len().div_ceil(NODE));
             let mut rest = level.into_iter();

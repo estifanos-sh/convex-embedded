@@ -280,9 +280,6 @@ export class Slots {
   }
 
   static decode(this: void, bytes: Uint8Array, number: Inc): Slots {
-    const reader = new Reader(bytes);
-    const slots = Slots.read(reader, number);
-    reader.finish();
-    return slots;
+    return Reader.whole(bytes, (reader) => Slots.read(reader, number));
   }
 }

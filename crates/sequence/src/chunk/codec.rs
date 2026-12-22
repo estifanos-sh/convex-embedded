@@ -639,10 +639,9 @@ impl Chunk {
     }
 
     pub fn stored(bytes: &[u8], inc: Inc) -> Result<Self, Refusal> {
-        let mut reader = Reader::new(bytes);
-        let chunk = Self::read_spelled(&mut reader, inc, &mut Names::stored())?;
-        reader.finish()?;
-        Ok(chunk)
+        Reader::whole(bytes, |reader| {
+            Self::read_spelled(reader, inc, &mut Names::stored())
+        })
     }
 
     pub fn read(reader: &mut Reader<'_>, inc: Inc) -> Result<Self, Refusal> {
@@ -690,17 +689,11 @@ impl Chunk {
     }
 
     pub fn decode_list(bytes: &[u8], inc: Inc) -> Result<Self, Refusal> {
-        let mut reader = Reader::new(bytes);
-        let chunk = Self::read_list(&mut reader, inc)?;
-        reader.finish()?;
-        Ok(chunk)
+        Reader::whole(bytes, |reader| Self::read_list(reader, inc))
     }
 
     pub fn decode(bytes: &[u8], inc: Inc) -> Result<Self, Refusal> {
-        let mut reader = Reader::new(bytes);
-        let chunk = Self::read(&mut reader, inc)?;
-        reader.finish()?;
-        Ok(chunk)
+        Reader::whole(bytes, |reader| Self::read(reader, inc))
     }
 
     #[must_use]

@@ -94,10 +94,7 @@ impl Values {
     }
 
     pub fn decode(bytes: &[u8], number: Inc) -> Result<Self, Refusal> {
-        let mut reader = Reader::new(bytes);
-        let values = Self::read(&mut reader, number)?;
-        reader.finish()?;
-        Ok(values)
+        Reader::whole(bytes, |reader| Self::read(reader, number))
     }
 }
 

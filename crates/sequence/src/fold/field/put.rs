@@ -10,6 +10,7 @@ use super::super::text::Holds;
 use super::super::text::Text;
 use crate::error::Error;
 use crate::id::{Id, SAFE, Writer};
+use crate::key::Key;
 use crate::op::{Change, Edit, Path, Step};
 use crate::schema::Kind;
 use crate::values::Values;
@@ -200,7 +201,7 @@ impl Fold {
                 let path = Step::child(&op.path, Step::Item(first.add(offset)));
                 if let Container::Map(map) = Self::made(&mut self.containers, &self.kind, &path) {
                     for (key, value) in fields.iter() {
-                        map.0.entry(key.to_owned()).or_default().push(
+                        map.register(key.to_owned()).push(
                             &self.rows,
                             row,
                             index,
@@ -317,16 +318,12 @@ impl Fold {
             (Form::Retract { items }, Container::List(held)) => {
                 held.retract(items, row, &mut scope);
             }
-            (Form::Assign { key, value }, Container::Map(held)) => held
-                .0
-                .entry(key.clone())
-                .or_default()
-                .push(rows, row, index, Some(value.clone())),
+            (Form::Assign { key, value }, Container::Map(held)) => {
+                held.register(key.clone())
+                    .push(rows, row, index, Some(value.clone()));
+            }
             (Form::Unset { key }, Container::Map(held)) => {
-                held.0
-                    .entry(key.clone())
-                    .or_default()
-                    .push(rows, row, index, None);
+                held.register(key.clone()).push(rows, row, index, None);
             }
             (Form::Add { value }, Container::Set(held)) => {
                 held.member(value)
@@ -400,7 +397,7 @@ impl Fold {
                 true
             }
             (Form::Add { value } | Form::Remove { value }, Container::Set(held)) => {
-                held.drop(rows, value, row, index);
+                held.drop(rows, &Key::of(value), row, index);
                 true
             }
             (Form::Count { .. }, Container::Count(held)) => {
@@ -421,8 +418,8 @@ impl Fold {
         let empty = match containers.get(path) {
             Some(Container::Text(text)) => text.pos.len() == 0,
             Some(Container::List(list)) => list.len() == 0 && list.items.is_empty(),
-            Some(Container::Map(map)) => map.0.is_empty() && !map.1,
-            Some(Container::Set(set)) => set.0.is_empty() && !set.1,
+            Some(Container::Map(map)) => map.is_empty(),
+            Some(Container::Set(set)) => set.is_empty(),
             Some(Container::Count(count)) => count.is_empty(),
             Some(Container::Cell(register)) => register.is_empty(),
             None => false,
