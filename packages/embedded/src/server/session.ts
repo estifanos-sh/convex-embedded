@@ -11,6 +11,7 @@ import {
 } from "convex/server";
 import { type Infer, v } from "convex/values";
 
+import { Value } from "../client/value";
 import { referencePath } from "./hosted";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Hold } from "../../../../docs/spec/fields/log.yaml";
@@ -48,7 +49,8 @@ export class Session {
       : { session, answer: await ctx.runQuery(GET_SESSION, { sessionId: session }) };
   }
 
-  /** {@link Hold}: `ctx` with every read of `read`'s session answered by it. */
+  /** {@link Hold}: `ctx` with every read of `read`'s session answered by a copy of it of its own,
+   * as Convex answers each read. */
   static served<Ctx extends Pick<GenericQueryCtx<GenericDataModel>, "runQuery">>(
     this: void,
     ctx: Ctx,
@@ -56,7 +58,7 @@ export class Session {
   ): Ctx {
     if (read === undefined) return ctx;
     const named = referencePath(GET_SESSION);
-    const answer: Promise<FunctionReturnType<typeof GET_SESSION>> = Promise.resolve(read.answer);
+    const { answer }: { answer: FunctionReturnType<typeof GET_SESSION> } = read;
     const runQuery = <
       Query extends
         | FunctionReference<"query", "public" | "internal">
@@ -68,7 +70,7 @@ export class Session {
       referencePath(query) === named &&
       Reflect.get(Object(args[0]), "sessionId") === read.session &&
       Reflect.get(Object(args[1]), "useStaleSnapshot") !== true
-        ? answer
+        ? Promise.resolve(Value.clone(answer))
         : ctx.runQuery(query, ...args);
     return { ...ctx, runQuery };
   }
