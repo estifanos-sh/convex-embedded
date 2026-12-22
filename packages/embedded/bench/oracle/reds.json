@@ -1204,7 +1204,7 @@
       }
     ],
     "owner": "lost-rejected (T-01a29381-9a89-7236-a7cd-1d2092d50a42)",
-    "cause": "a page created while an in-place sign-in waits for its provider's admission is laid in the outbox, marked gated, before it waits, and the relaunched app's first token provider runs it on its admission (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked); a gated mutation held in memory alone is answered EMBEDDED_CLOSED at the relaunch and never runs"
+    "cause": "a page created while an in-place sign-in's token is unread is laid in the outbox, marked gated naming no account, before it waits; a relaunch loses the source whose read alone binds it, so the open ends it signedOut, kept as a rejected revision, never guessed from the partition or the next sign-in (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked); a gated mutation held in memory alone is answered EMBEDDED_CLOSED at the relaunch and leaves nothing"
   },
   {
     "side": "planted",
@@ -5780,12 +5780,702 @@
     "side": "planted",
     "class": "act | device #: arrive numbered no provider",
     "steps": [
-      { "op": "title", "at": 1, "page": 0 },
-      { "op": "expire", "at": 1 },
-      { "op": "tab", "at": 1, "page": 0, "other": true }
+      {
+        "op": "title",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "expire",
+        "at": 1
+      },
+      {
+        "op": "tab",
+        "at": 1,
+        "page": 0,
+        "other": true
+      }
     ],
     "entropy": 148,
     "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
     "cause": "seed 148: a title's commit asks a marker write its host has not performed when the expire's sign-in drives, so the tab's arrival answer waits behind it (docs/spec/storage/durability.md, Marker); the oracle read the arrival's answer from one drive and called it unnumbered, where the tab now waits for its device's host to perform what its core asked"
+  },
+  {
+    "side": "planted",
+    "class": "identity | device #'s comments:react ran as session-alice, an account none of its calls was bound to",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 0,
+        "other": true
+      },
+      {
+        "op": "react",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "serve",
+        "at": 0
+      },
+      {
+        "op": "reauth",
+        "at": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 0,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "a react laid while the sign-in to another account read its token was bound to that account by its admission and waited to load; the sign-in back laid it again naming none, so it ran as the account signed in after it (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "identity | device #'s rev:create ran as session-alice, an account none of its calls was bound to",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 1,
+        "page": 0,
+        "other": false
+      },
+      {
+        "op": "save",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "reauth",
+        "at": 1,
+        "other": true
+      },
+      {
+        "op": "backup",
+        "at": 0
+      },
+      {
+        "op": "rewind",
+        "at": 0,
+        "late": true
+      }
+    ],
+    "entropy": 56,
+    "owner": "oracle-reds (T-01a29b7a-90d2-732d-85bf-da1729d0e26a)",
+    "cause": "a loading call made as its provider's admitted account followed that provider into a sign-in that replaced its source (crates/kernel/src/calls.rs, replaced; docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "refused | device # rev:create returned where docs/spec/runtime/kernel.yaml, Gated refuses it",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 1,
+        "page": 0,
+        "other": false
+      },
+      {
+        "op": "save",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "reauth",
+        "at": 1
+      },
+      {
+        "op": "signout",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 56,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "a loading call bound to its account by a sign-in that replaced its provider's source with the same account's lost its provider, so that account's signout passed it by and it ran after the sign-in again (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "left | device # blocks:insert answered Left",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 1,
+        "page": 0,
+        "other": false
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "again",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "retire",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 56,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "a tab's call served as its admitted account waited to load naming none, and the tab's retire left it on a provider gone, so its wake answered Left where it waits for a provider naming its account (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # rev:create: {\"code\":\"NOT_FOUND\",\"id\":\"j5700000000000000000000000090vzg\"}",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 1,
+        "page": 0,
+        "other": false
+      },
+      {
+        "op": "save",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "signout",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 56,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "a loading call made as its provider's admitted account named none, and a clear with no sign-in between bound it to no account, so the clear passed it by and it ran after the sign-in again where its account's signout ends it signedOut (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "identity | device #'s rev:create ran as session-alice, an account none of its calls was bound to",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 1,
+        "page": 0,
+        "other": true
+      },
+      {
+        "op": "save",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "reauth",
+        "at": 1,
+        "other": true
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 56,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "a save served as bob's admitted provider named no account; a tab's admission moved the store to alice with the save still loading, and the sign-in replacing bob's source named it from the store, alice, or passed it by, so it ran as alice (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "identity | device #'s rev:create ran as session-alice, an account none of its calls was bound to",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 1,
+        "page": 0,
+        "other": true
+      },
+      {
+        "op": "save",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "reauth",
+        "at": 1,
+        "other": true
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 56,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "a save served as bob's admitted provider named no account; a tab's admission moved the store to alice with the save moved to its provider's gate by a load wake, and the sign-in replacing bob's source named it from the store, alice, or passed it by, so it ran as alice (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # blocks:insert: EMBEDDED_REJECTED The account this call was made as signed out on this device before the call ran.",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 1,
+        "page": 0,
+        "other": false
+      },
+      {
+        "op": "again",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "retire",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 56,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "the oracle judged only a tab's first call unnamed at its retire, though a second call the tab made before its read answered was unnamed too and ends signedOut (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "called | device # keeps a revision of call # (Some(\"blocks:insert\") Some(\"EMBEDDED_REJECTED\")) the deployment refused as None, or keeps it twice",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 1,
+        "page": 0,
+        "other": true
+      },
+      {
+        "op": "again",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "retire",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 56,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "the oracle judged only another account's tab's first call unnamed at its retire, so the signedOut revision a second unnamed call keeps was taken for one the deployment refused (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "identity | device #'s rev:create ran as session-alice, an account none of its calls was bound to",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 1,
+        "page": 0,
+        "other": true
+      },
+      {
+        "op": "save",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "reauth",
+        "at": 1,
+        "other": true
+      },
+      {
+        "op": "crash",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 56,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "a loading call its admission served as the account the store stood in was laid naming none, so the open after a power cut named it after the account the store stood in by then; its admission now lays it naming its account (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked)"
+  },
+  {
+    "side": "planted",
+    "class": "refused | device # pages:create returned where docs/spec/runtime/kernel.yaml, Gated refuses it",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 1,
+        "other": false
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "reauth",
+        "at": 1,
+        "other": false
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 56,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "a call made while its source's token was unread ran on the admission of the source that replaced it, whose read never bound it; it now ends signedOut (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "refused | device # blocks:insert returned where docs/spec/runtime/kernel.yaml, Gated refuses it",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 1,
+        "page": 0,
+        "other": false
+      },
+      {
+        "op": "resign",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 56,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "a tab's call made while its source's token was unread ran on the admission of the source installed again over it; it now ends signedOut (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment holds # untrashed pages of the # made and # whose app went before they settled",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "relaunch",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 56,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "a call laid naming no account while its source's token was unread was bound by that read and moved to ready in the turn the token admitted its provider; the regate of the calls the read renamed left ready out, so its frame stayed unnamed and the relaunch ended a bound call signedOut. A regate lays the ready calls too (docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked)"
+  },
+  {
+    "side": "planted",
+    "class": "act | device #: arrive numbered no provider",
+    "steps": [
+      {
+        "op": "type",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "type",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "reauth",
+        "at": 0
+      },
+      {
+        "op": "tab",
+        "at": 0,
+        "page": 0,
+        "other": true
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 94,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "seed 94: the number a second tab's arrival was given waited in the outbox behind the device's own client, which owed its views' answers to the commit its keystrokes made, so the host never heard which provider to sign in; an arrival's number leaves as it settles, as the store's own answers do (docs/spec/runtime/kernel.yaml, Released, Admitted)"
+  },
+  {
+    "side": "planted",
+    "class": "identity | device #'s blocks:insert ran as session-bob, an account none of its calls was bound to",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 1,
+        "page": 0,
+        "other": false
+      },
+      {
+        "op": "again",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "resign",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 56,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "the oracle kept an unread call's credit after the source installed again over it ended it signedOut, and its sign-in transfer crossed devices and moved ended or bound calls, so a run of that path as any account passed identity; an ended call keeps no credit and a transfer moves only this device's calls its wait made that still wait unbound (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "identity | device #'s blocks:insert ran as session-bob, an account none of its calls was bound to",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 1,
+        "page": 0,
+        "other": false
+      },
+      {
+        "op": "again",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "crash",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 56,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "a reopen dropped the unread calls it ended and their markers but kept their credit, so a run of that path as any account passed identity; a reopen ends them as every other end does (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "identity | device #'s blocks:insert ran as session-bob, an account none of its calls was bound to",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 1,
+        "page": 0,
+        "other": true
+      },
+      {
+        "op": "again",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "retire",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 56,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "a retire after the tab's read named its calls dropped their unread markers without binding their credit to the account the read named, so a run as any account passed identity; a retire binds them as a source installed again does (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "identity | device #'s blocks:insert ran as session-bob, an account none of its calls was bound to",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 1,
+        "page": 0,
+        "other": true
+      },
+      {
+        "op": "again",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "crash",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 56,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "a reopen dropped the markers of calls whose read was answered without binding their credit to the account that read named, so a run as any account passed identity; a reopen binds them first and ends only those whose read went unanswered (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "identity | device #'s blocks:insert ran as session-bob, an account none of its calls was bound to",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 1,
+        "page": 0,
+        "other": false
+      },
+      {
+        "op": "reauth",
+        "at": 1,
+        "other": true
+      },
+      {
+        "op": "serve",
+        "at": 1
+      },
+      {
+        "op": "crash",
+        "at": 1
+      },
+      {
+        "op": "reauth",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 56,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "an unread call was bound at a later crash, retire or resign to an account rebuilt from the device, not to the subject of the token that answered its read: a same-account tab's read answered with the co-member's token after a reauth credited the device's own account. A call is bound as its host delivers its provider's token, to the account that token names, and every end ends the rest (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "refused | device #'s blocks:insert returned where docs/spec/runtime/kernel.yaml, Gated refuses it",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 1,
+        "page": 0,
+        "other": false
+      },
+      {
+        "op": "again",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "signout",
+        "at": 1,
+        "answered": true
+      },
+      {
+        "op": "retire",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 56,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "a sign-out that answers the token reads its core waits on delivered a token the oracle never recorded, so a later retire ended the unread call its read had already bound and expected signedOut where the call ran as the token's account. Every token the host answers is recorded as delivered, through one answer path (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "written | device #'s pages:create: EMBEDDED_REJECTED The account this call was made as signed out on this device before the call ran.",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "expire",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 56,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "an expired token installed a new source while a call made unread on the old provider still waited, and the oracle left that call unread instead of ending it, so the kernel's signedOut read as a lost write. Every source change binds the calls the tokens delivered before it name and ends the rest (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "refused | device #'s pages:create returned where docs/spec/runtime/kernel.yaml, Gated refuses it",
+    "steps": [
+      {
+        "op": "expire",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "expire",
+        "at": 1
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 56,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "an expiry whose token had already expired installed no source, yet the oracle ended the device's unread calls before it looked, so the call the kernel still ran was expected signedOut. A source change ends its unread calls only once it installs a source (docs/spec/runtime/kernel.yaml, Gated)"
+  },
+  {
+    "side": "planted",
+    "class": "identity | device #'s pages:create kept an unread credit after the signout that ended its call",
+    "steps": [
+      {
+        "op": "reauth",
+        "at": 1
+      },
+      {
+        "op": "page",
+        "at": 1
+      },
+      {
+        "op": "signout",
+        "at": 1,
+        "answered": false
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 56,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "cause": "a sign-out's clear settled an unread call signedOut and the oracle collected it before accounting for the clear, so its unread credit stayed and the identity check accepted any later subject for that path. The clear binds the tokens delivered before it and ends the rest before anything settles (docs/spec/runtime/kernel.yaml, Gated)"
   }
 ]

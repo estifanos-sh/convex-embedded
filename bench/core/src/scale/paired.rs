@@ -197,6 +197,9 @@ struct Peer {
     /// A second tab's token provider and the token its own source answers, while the tab is
     /// open: a tab signs in as the account it chose (docs/spec/runtime/kernel.yaml, Gated).
     tab: Option<(u32, String)>,
+    /// The token reads the host answered since the oracle last took them, each by its provider
+    /// and the token it delivered (docs/spec/runtime/kernel.yaml, Gated).
+    answered: Vec<(u32, String)>,
     /// The routes the device's rooms report: none once no room seats it.
     rooms: usize,
     /// The slot reads the host holds unanswered, each `(op, name, count)`, while it holds any: a
@@ -216,6 +219,32 @@ struct Peer {
 }
 
 impl Peer {
+    /// The host's answer to its core's token read `op` for `provider`: the token its tab holds
+    /// for that provider, else its own, renewed first to `renewed` where given, recorded as
+    /// delivered (docs/spec/runtime/kernel.yaml, Gated, Admitted).
+    pub(super) fn answer(
+        &mut self,
+        op: u32,
+        provider: u32,
+        renewed: Option<&str>,
+    ) -> CoreInput<'static> {
+        let token = match &self.tab {
+            Some((tab, token)) if *tab == provider => token.clone(),
+            _ => {
+                if let Some(renewed) = renewed {
+                    renewed.clone_into(&mut self.token);
+                }
+                self.token.clone()
+            }
+        };
+        self.answered.push((provider, token.clone()));
+        CoreInput::Token {
+            op,
+            token: (!token.is_empty()).then_some(token),
+            failure: None,
+        }
+    }
+
     fn new(user: &'static str, session: u32, driven: Driven) -> Self {
         Self {
             user,
@@ -250,6 +279,7 @@ impl Peer {
             ended: Vec::new(),
             token: token(user),
             lapse: Lapse::Valid,
+            answered: Vec::new(),
             rooms: 0,
             unanswered: None,
             seats: Vec::new(),
@@ -706,22 +736,12 @@ impl World {
                     provider,
                     force_refresh_token,
                 } => {
-                    let token = match &peer.tab {
-                        Some((tab, token)) if *tab == provider => token.clone(),
-                        _ => {
-                            // A forced fetch renews a token past its lifetime, as a provider's
-                            // refresh does.
-                            if force_refresh_token {
-                                peer.token.clone_from(&renewed);
-                            }
-                            peer.token.clone()
-                        }
-                    };
-                    inputs.push(CoreInput::Token {
+                    // A forced fetch renews a token past its lifetime, as a provider's refresh does.
+                    inputs.push(peer.answer(
                         op,
-                        token: (!token.is_empty()).then_some(token),
-                        failure: None,
-                    });
+                        provider,
+                        force_refresh_token.then_some(renewed.as_str()),
+                    ));
                 }
                 CoreEffect::Upload { op, upload } => {
                     if let Some(held) = &mut peer.posting {
