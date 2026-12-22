@@ -6529,5 +6529,37 @@
     "entropy": 154,
     "owner": "disclosure (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
     "cause": "12ecb4cf, fixed by withheld-final: an answer naming no row its run read marked every kept watch withheld, so offline the blocks list kept the deployment's last answer and a device's own insert never showed (docs/spec/queries/watches.yaml, Holds, Unreturned)"
+  },
+  {
+    "side": "planted",
+    "class": "lost | the deployment holds no block oracle-# device # made by blocks:split amid offline",
+    "steps": [
+      {
+        "op": "network",
+        "at": 1,
+        "online": false
+      },
+      {
+        "op": "split",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "remove",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "network",
+        "at": 1,
+        "online": true
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 0,
+    "owner": "oracle (T-01a29263-1ba9)",
+    "cause": "plant: a refused record settles every row it wrote (crates/storage/src/store/remote/settle.rs, remote_push_reject; docs/spec/mutations/revisions.yaml, Archive): settling only its first row, or only the rest, Bob's offline split of a block Alice removed keeps the rejected revision of one half alone, its insert or its patch of the source"
   }
 ]

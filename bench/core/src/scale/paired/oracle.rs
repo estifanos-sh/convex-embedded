@@ -1588,7 +1588,8 @@ struct Block {
     made: Option<Made>,
     /// A line of a paste: held by every check, picked by no act on a block.
     pasted: bool,
-    /// The row its making call returned, as its device names it.
+    /// The row as its devices name it: the one its making call returned, or a seeded block's
+    /// lineage (docs/spec/storage/ids.md, First).
     row: Option<Value>,
 }
 
@@ -1876,11 +1877,17 @@ impl Rooms {
             pasted: false,
             titled: Some(0),
         }];
+        let rows = world.socket.rows("blocks")?;
         let mut blocks = Vec::new();
         for key in held {
             let Value::String(key) = key else {
                 return Err("a block key that is no string".to_owned());
             };
+            let row = rows
+                .iter()
+                .find(|row| row["key"].as_str() == Some(&key))
+                .and_then(lineage)
+                .map(|id| Value::String(id.to_owned()));
             blocks.push(Block {
                 page: 0,
                 key,
@@ -1889,7 +1896,7 @@ impl Rooms {
                 from: None,
                 made: None,
                 pasted: false,
-                row: None,
+                row,
             });
         }
         let samples = samples(&mut world.socket, &space)?;
@@ -4464,7 +4471,7 @@ impl Rooms {
                 };
                 let made = self.pages.len();
                 self.pages.push(page);
-                for (key, text) in blocks {
+                for (key, text, row) in blocks {
                     self.blocks.push(Block {
                         page: made,
                         key,
@@ -4473,7 +4480,7 @@ impl Rooms {
                         from: None,
                         made: None,
                         pasted: false,
-                        row: None,
+                        row: Some(row),
                     });
                 }
                 self.view(at, made, false)?;
@@ -7796,7 +7803,13 @@ impl Rooms {
                     .made
                     .as_ref()
                     .is_some_and(|by| !self.own(by.by) || self.ousted(by.by));
-                !held && !parted && !self.gone(*block) && !self.trashed(made.page) && !unsaved(made)
+                // A split of a block removed elsewhere is refused, and its device keeps the
+                // refusal of both rows it wrote (docs/spec/mutations/revisions.yaml, Archive).
+                !held
+                    && !parted
+                    && !self.removed(*block)
+                    && !self.trashed(made.page)
+                    && !unsaved(made)
             })
             .map(|(block, _)| block)
             .collect();
@@ -7829,15 +7842,9 @@ impl Rooms {
         let mut lost = Vec::new();
         // Each split's source is walked once for every refused split of it.
         let mut sources: BTreeMap<(usize, String, String), Patches> = BTreeMap::new();
-        // docs/spec/storage/ids.md, First: a device names a row by its lineage.
         let lineages: BTreeMap<&str, &str> = blocks
             .iter()
-            .filter_map(|row| {
-                let lineage = row["embedded"]["lineage"]
-                    .as_str()
-                    .or_else(|| row["_id"].as_str());
-                Some((row["key"].as_str()?, lineage?))
-            })
+            .filter_map(|row| Some((row["key"].as_str()?, lineage(row)?)))
             .collect();
         for block in missing {
             match self.making(block, &records)? {
@@ -8687,16 +8694,23 @@ impl Rooms {
     /// waiting: a call made after it runs over it, on the device or at the deployment.
     fn gone(&self, block: usize) -> bool {
         let mut at = Some(block);
-        while let Some(made) = at.and_then(|block| self.blocks.get(block)) {
-            let waiting = self.pending.iter().any(
-                |pending| matches!(pending.then, Then::Remove { block: removed } if Some(removed) == at),
-            );
-            if !matches!(made.removed, Removal::Kept) || waiting {
+        while let Some(block) = at {
+            if self.removed(block) {
                 return true;
             }
-            at = made.from;
+            at = self.blocks.get(block).and_then(|made| made.from);
         }
         false
+    }
+
+    /// Whether block `block` itself was removed, or a removal of it is waiting.
+    fn removed(&self, block: usize) -> bool {
+        self.blocks.get(block).is_some_and(|made| {
+            !matches!(made.removed, Removal::Kept)
+                || self.pending.iter().any(
+                    |pending| matches!(pending.then, Then::Remove { block: removed } if removed == block),
+                )
+        })
     }
 
     /// The first check that failed: its name and what it found.
@@ -9239,7 +9253,7 @@ fn blocked(
 }
 
 /// A sample page and its blocks' keys and texts.
-type Sample = (Page, Vec<(String, String)>);
+type Sample = (Page, Vec<(String, String, Value)>);
 
 /// A table's rows, each its `_id` and its cells' texts (`blocks.table`).
 type TableRows = Vec<(String, Vec<String>)>;
@@ -9303,6 +9317,7 @@ fn samples(socket: &mut Socket, space: &Value) -> Result<Vec<Sample>, String> {
                 Some((
                     block["key"].as_str()?.to_owned(),
                     block["text"].as_str()?.to_owned(),
+                    Value::String(lineage(block)?.to_owned()),
                 ))
             })
             .collect();
@@ -9381,6 +9396,14 @@ fn archived(revision: &Value, row: &str, key: &str) -> bool {
             .and_then(|value| value.get("key"))
             .and_then(Value::as_str)
             == Some(key)
+}
+
+/// The id devices name a deployment row by: its lineage, the id its first device gave it
+/// (docs/spec/storage/ids.md, First).
+fn lineage(row: &serde_json::Value) -> Option<&str> {
+    row["embedded"]["lineage"]
+        .as_str()
+        .or_else(|| row["_id"].as_str())
 }
 
 /// Whether `revision` is the `rejected` revision of block `row`, keyed `key`, a split's patch of it
