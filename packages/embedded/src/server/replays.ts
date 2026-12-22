@@ -167,10 +167,9 @@ export class Replays {
     const guarded = Transport.ctx(
       Meter.guard(
         ctx,
-        installation.loads,
-        new Loaded(ctx.meta, {
+        new Loaded(ctx.meta, installation.loads, {
           kind: "handed",
-          modules: "join" in transport ? transport.join.loaded : [],
+          mask: "join" in transport ? transport.join.loaded : "",
         }),
         opened,
         [],
@@ -293,7 +292,7 @@ export class Replays {
       await Nest.within(metered, join.budget);
       return joined;
     } catch (error) {
-      const modules = (await Loaded.decode(metered)?.modules()) ?? [];
+      const modules = Loaded.decode(metered)?.delta ?? "";
       try {
         await Nest.within(metered, join.budget);
       } catch (spent) {

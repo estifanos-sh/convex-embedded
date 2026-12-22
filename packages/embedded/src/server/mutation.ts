@@ -75,7 +75,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
     },
     handler: async (ctx: Ctx, authored: Record<string, unknown>) =>
       await run.hosted(
-        Meter.guard(ctx, installation.loads, new Loaded(ctx.meta, { kind: "unstarted" })),
+        Meter.guard(ctx, new Loaded(ctx.meta, installation.loads, { kind: "unstarted" })),
         authored,
       ),
   });

@@ -195,8 +195,16 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
         }: { [Transport.FIELD]: unknown; [Transport.ARGS]: Record<string, unknown> },
       ): Promise<unknown> => {
         const start = await ctx.meta.getTransactionMetrics();
-        const { token, watched, transport, budget, drawn, framed, loaded } =
-          nestedQueryCrossing.decode(crossed);
+        const {
+          token,
+          watched,
+          transport,
+          budget,
+          drawn,
+          framed,
+          loaded,
+          stale: snapshot,
+        } = nestedQueryCrossing.decode(crossed);
         const { chunk, seen, tape, spare, stale } = framed ?? {};
         const evaluation = Evaluation.decode(drawn);
         const readings = new Readings(seen, tape);
@@ -205,8 +213,11 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
           Transport.ctx(
             Meter.guard(
               base,
-              run.installation.loads,
-              new Loaded(base.meta, { kind: "handed", modules: loaded }),
+              new Loaded(
+                base.meta,
+                run.installation.loads,
+                snapshot === true ? { kind: "unstarted" } : { kind: "handed", mask: loaded },
+              ),
             ),
             visibility,
           ),
@@ -230,7 +241,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
                 evaluation,
                 readings,
               );
-        const modules = (await Loaded.decode(guarded)?.modules()) ?? [];
+        const modules = snapshot === true ? "" : (Loaded.decode(guarded)?.delta ?? "");
         try {
           await Nest.within(guarded, budget);
         } catch (error) {

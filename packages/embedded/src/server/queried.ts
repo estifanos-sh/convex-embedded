@@ -72,8 +72,7 @@ export class Queried {
     const ctx = Transport.ctx(
       Meter.guard(
         called,
-        installation.loads,
-        new Loaded(called.meta, { kind: "handed", modules: [] }),
+        new Loaded(called.meta, installation.loads, { kind: "handed", mask: "" }),
       ),
       this.visibility,
       this.name,

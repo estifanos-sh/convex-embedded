@@ -222,7 +222,7 @@ export class Run {
     this.#refuse();
     const { rows, fields } = this.capture.ledger.answer;
     const { restores, admitted, deferrals, cancels } = this.capture;
-    const loaded = (await Loaded.decode(this.ctx)?.modules()) ?? [];
+    const loaded = Loaded.decode(this.ctx)?.delta ?? "";
     return {
       embeddedJoined: this.counters,
       named: this.capture.lineages.learned(this.#handed),
@@ -330,12 +330,10 @@ export class Run {
   async #guard(called: unknown): Promise<TransactionMetrics> {
     const metrics = await this.ctx.meta.getTransactionMetrics();
     const spent = Meter.spent(metrics, this.#standing);
-    const { loads } = this.installation;
-    const loaded = Loaded.decode(this.ctx);
-    const load = (await loaded?.held(loads, called)) ?? loads.of(called);
+    const load =
+      (await Loaded.decode(this.ctx)?.held(called)) ?? this.installation.loads.of(called);
     Meter.held(spent, Meter.plus(load, this.#owing()));
     this.opened.covered?.add(Meter.module(called));
-    await loaded?.took(called);
     return metrics;
   }
 
@@ -529,7 +527,7 @@ export class Run {
     const replay = this.#snapshot(key);
     const token = Nest.token();
     const loaded = Loaded.decode(this.ctx);
-    const modules = (await loaded?.modules()) ?? [];
+    const modules = (await loaded?.mask()) ?? "";
     const carried = {
       [Transport.ARGS]: args,
       [Transport.FIELD]: mutationTransportCrossing.encode({

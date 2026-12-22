@@ -60,6 +60,8 @@ export const nestedQueryValidator = () =>
     framed: v.optional(framedValidator()),
     /** docs/spec/runtime/limits/transactions.yaml, Guarded */
     loaded: loadedValidator(),
+    /** docs/spec/runtime/meta.yaml, Uncharged */
+    stale: v.optional(v.literal(true)),
   });
 export const nestedQueryCrossing = new Crossed(nestedQueryValidator);
 
@@ -173,8 +175,8 @@ export class Nest {
             remaining: Nest.listed(Nest.#room(metrics)),
           };
     const place = framed ? this.capture.readings?.nested() : undefined;
-    const loaded = Loaded.decode(this.ctx);
-    const modules = (await loaded?.modules()) ?? [];
+    const loaded = stale ? undefined : Loaded.decode(this.ctx);
+    const modules = (await loaded?.mask()) ?? "";
     const given = place?.tape;
     let taken: Tape | undefined = given;
     const carry = (chunk: number, tape: Tape | undefined, spare: number) => ({
@@ -197,6 +199,7 @@ export class Nest {
         ...(transport === undefined ? {} : { transport }),
         ...(handed === undefined ? {} : { budget: handed }),
         loaded: modules,
+        ...(stale ? { stale: true as const } : {}),
       }),
     });
     const spare = LIMITS.functionArgumentBytes - DocumentSize.value([carry(0, given, 0)]);
@@ -355,7 +358,7 @@ export class Nest {
     error: unknown,
     token: string,
     capture: Capture | undefined,
-    loaded: readonly string[],
+    loaded: string,
   ): unknown {
     const spelled = Nest.#spelled(error);
     const tape = capture?.readings?.recorded;
@@ -366,7 +369,7 @@ export class Nest {
       ...(tape === undefined || tape.length === 0 ? {} : { tape: tapeCrossing.encode(tape) }),
       ...(past === undefined ? {} : { past }),
       ...(capture?.bounds.observed === true ? { caller: true } : {}),
-      ...(loaded.length === 0 ? {} : { loaded: [...loaded] }),
+      ...(loaded === "" ? {} : { loaded }),
     };
     if ("built" in spelled)
       return new ConvexError(Value.check({ ...carried, built: spelled.built }));
@@ -397,12 +400,10 @@ export class Nest {
 
   /** {@link Forged}, {@link SupersededLaw} */
   /** {@link Guarded} */
-  static loads(this: void, error: unknown, token: string): string[] {
+  static loads(this: void, error: unknown, token: string): string {
     const data = error instanceof ConvexError ? record(error.data) : undefined;
     const loaded = data?.[Nest.TOKEN] === token ? data.loaded : undefined;
-    return Array.isArray(loaded)
-      ? loaded.flatMap((module: unknown) => (typeof module === "string" ? [module] : []))
-      : [];
+    return typeof loaded === "string" ? loaded : "";
   }
 
   static answered(this: void, error: unknown, token: string, capture: Capture): unknown {

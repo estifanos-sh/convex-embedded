@@ -19,7 +19,6 @@ import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { Overrun } from "./overrun";
 import type { Loaded } from "./loaded";
-import type { Loads } from "./loads";
 import type {
   Born,
   Hold,
@@ -405,7 +404,6 @@ export class Meter {
   static guard(
     this: void,
     ctx: Ctx,
-    loads: Loads,
     loaded: Loaded,
     opened?: Opened,
     settles?: readonly unknown[],
@@ -413,7 +411,6 @@ export class Meter {
   static guard(
     this: void,
     ctx: Reader,
-    loads: Loads,
     loaded: Loaded,
     opened?: Opened,
     settles?: readonly unknown[],
@@ -421,7 +418,6 @@ export class Meter {
   static guard(
     this: void,
     ctx: Ctx | Reader,
-    loads: Loads,
     loaded: Loaded,
     opened?: Opened,
     settles: readonly unknown[] = [],
@@ -438,7 +434,7 @@ export class Meter {
       ...args: ArgsAndOptions<Query, AdvancedRunQueryOptions>
     ): Promise<FunctionReturnType<Query>> => {
       if (Reflect.get(Object(args[1]), "useStaleSnapshot") !== true)
-        await meter.#call(loads, loaded, covered, free, query);
+        await meter.#call(loaded, covered, free, query);
       Meter.#open(opened);
       return await ctx.runQuery(query, ...args);
     };
@@ -451,7 +447,7 @@ export class Meter {
       mutation: Mutation,
       ...args: ArgsAndOptions<Mutation, { transactionLimits?: TransactionLimits }>
     ): Promise<FunctionReturnType<Mutation>> => {
-      await meter.#call(loads, loaded, covered, free, mutation);
+      await meter.#call(loaded, covered, free, mutation);
       Meter.#open(opened);
       return await ctx.runMutation(mutation, ...args);
     };
@@ -464,14 +460,13 @@ export class Meter {
   }
 
   async #call(
-    loads: Loads,
     loaded: Loaded,
     covered: Set<string>,
     free: ReadonlySet<string>,
     called: unknown,
   ): Promise<void> {
     if (!covered.delete(Meter.module(called)) && !free.has(Meter.#path(called)))
-      await this.hold(await loaded.held(loads, called));
+      await this.hold(await loaded.held(called));
     await loaded.took(called);
   }
 

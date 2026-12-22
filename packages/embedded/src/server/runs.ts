@@ -30,8 +30,7 @@ export class Runs {
     const guarded = Transport.ctx(
       Meter.guard(
         this.ctx,
-        target.installation.loads,
-        new Loaded(this.ctx.meta, { kind: "handed", modules: [] }),
+        new Loaded(this.ctx.meta, target.installation.loads, { kind: "handed", mask: "" }),
         opened,
         [],
       ),

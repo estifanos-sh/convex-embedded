@@ -864,7 +864,7 @@ export const joinReplayValidator = () =>
 export type JoinReplay = Infer<ReturnType<typeof joinReplayValidator>>;
 
 /** docs/spec/runtime/limits/transactions.yaml, Guarded */
-export const loadedValidator = () => v.array(v.string());
+export const loadedValidator = () => v.string();
 
 /**
  * What a replicated mutation's nested call of another carries to the callee's transport: how far
