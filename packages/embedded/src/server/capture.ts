@@ -103,13 +103,9 @@ export class Capture implements HostedReader {
   /** {@link Collected}, {@link Gone} */
   readonly dropped: { table: string; rowId: string; fields: string[] }[] = [];
   private readonly nested = new Map<string, QueryRow>();
-  /** {@link Hold} */
-  readonly #handed = new Rows<true>();
-  /** {@link Hold} */
-  readonly #transaction = new Rows<true>();
+  /** {@link Hold}, {@link Written} */
+  readonly #holding = new Rows<{ handed: boolean; transacted: boolean; read: boolean }>();
   readonly #members = new Map<string, QueryRow>();
-  /** {@link Written} */
-  readonly #read = new Rows<true>();
   /** {@link Written} */
   protected readonly replaced = new Rows<true>();
   /** {@link Ranked} */
@@ -496,14 +492,23 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Hold} */
+  #hold(table: string, rowId: string): { handed: boolean; transacted: boolean; read: boolean } {
+    const held = this.#holding.get(table, rowId);
+    if (held !== undefined) return held;
+    const fresh = { handed: false, transacted: false, read: false };
+    this.#holding.set(table, rowId, fresh);
+    return fresh;
+  }
+
+  /** {@link Hold} */
   handed(table: string, rowId: string): boolean {
-    return this.#handed.has(table, rowId);
+    return this.#holding.get(table, rowId)?.handed === true;
   }
 
   /** {@link Hold} */
   transacted(table: string, rowId: string): boolean {
     return (
-      this.#transaction.has(table, rowId) ||
+      this.#holding.get(table, rowId)?.transacted === true ||
       this.before.has(table, rowId) ||
       this.ledger.plain(rowId)
     );
@@ -622,14 +627,14 @@ export class Capture implements HostedReader {
       // docs/spec/fields/log.yaml, Inserted
       const current: GenericDocument = { ...written, _id: id, _creationTime: 0 };
       this.#rows.inserted(table, id, current);
-      this.#transaction.set(table, id, true);
+      this.#hold(table, id).transacted = true;
       this.lineages.learn(table, id);
       return current;
     }
     const snapped = this.ledger.inserted(id) ? undefined : await this.source?.read(table, id);
     const current = snapped === undefined ? await this.real.get(table, id) : snapped;
     if (snapped === undefined) {
-      this.#transaction.set(table, id, true);
+      this.#hold(table, id).transacted = true;
       this.#rows.read(table, id, current);
     } else this.#rows.stood(table, id, current);
     if (current !== null) this.lineages.learn(table, id);
@@ -660,7 +665,7 @@ export class Capture implements HostedReader {
     const entry = this.#rows.get(table, id);
     if (entry !== undefined && entry.kind !== "stood") return this.#rows.value(table, id) ?? null;
     const current = await this.real.get(table, id);
-    this.#transaction.set(table, id, true);
+    this.#hold(table, id).transacted = true;
     this.#rows.read(table, id, current);
     if (current !== null) this.lineages.learn(table, id);
     return current;
@@ -762,13 +767,14 @@ export class Capture implements HostedReader {
     queried: boolean,
     met: readonly string[],
   ): GenericDocument {
-    this.#handed.set(table, rowId, true);
-    if (queried) this.#transaction.set(table, rowId, true);
+    const held = this.#hold(table, rowId);
+    held.handed = true;
+    held.read = true;
+    if (queried) held.transacted = true;
     const entry = this.#rows.get(table, rowId);
     if (queried && (entry === undefined || entry.kind === "stood"))
       this.#rows.read(table, rowId, stored);
     else if (queried) this.#rows.stamped(table, rowId, stored);
-    this.#read.set(table, rowId, true);
     const handed = new Lent(this.views, table, stored, viewing, row).row;
     return this.installation.roomed(table) ? this.#watch(table, rowId, handed, met) : handed;
   }
@@ -806,7 +812,7 @@ export class Capture implements HostedReader {
 
   add(rows: QueryRow[]): void {
     for (const row of rows) {
-      this.#handed.set(row.table, row.rowId, true);
+      this.#hold(row.table, row.rowId).handed = true;
       if (!this.#members.has(row.rowId)) this.#members.set(row.rowId, row);
       this.nested.set(row.rowId, row);
       for (const { field } of row.merged) this.#note(row.rowId, root(field));
@@ -1096,7 +1102,8 @@ export class Capture implements HostedReader {
       if (
         current === null
           ? inserted
-          : !inserted && (this.#read.has(table, id) || !this.replaced.has(table, id))
+          : !inserted &&
+            (this.#holding.get(table, id)?.read === true || !this.replaced.has(table, id))
       )
         continue;
       const change = digests.change(
