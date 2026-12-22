@@ -15,6 +15,7 @@ import type { JSONValue } from "convex/values";
 import { ensureReplicatedIndex } from "../schema/define";
 import type { Capture } from "./capture";
 import { Range } from "./range";
+import { Searched } from "./searched";
 import type { Grown, Pass, Single } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Stand } from "../../../../docs/spec/sync/pages.yaml";
 import type { Deployment } from "../../../../docs/spec/mutations/replay.yaml";
@@ -61,7 +62,7 @@ interface Source {
   predicates: readonly ((row: GenericDocument) => boolean)[];
   read: readonly string[];
   /** {@link Grown} */
-  spelled: readonly JSONValue[] | undefined;
+  spelled: readonly JSONValue[];
 }
 
 type Target =
@@ -76,7 +77,7 @@ export class ProjectedQuery implements HostedQuery {
     private target: Target,
     private readonly source: Source = {
       index: "by_creation_time",
-      range: Range.record(undefined),
+      range: new Range(),
       order: "asc",
       predicates: [],
       read: [],
@@ -95,10 +96,13 @@ export class ProjectedQuery implements HostedQuery {
   withIndex(...args: Parameters<HostedQuery["withIndex"]>): Query<GenericTableInfo> {
     ensureReplicatedIndex(this.capture.placements, this.table, args[0]);
     if (this.target.kind !== "initial") this.invalidChain("withIndex", ...args);
-    const recorded = Range.record(args[1]);
+    const { inner } = this.target;
+    const { range: recorded, result } = Range.forwarded(args[1], (callback) =>
+      inner.withIndex(args[0], callback),
+    );
     const range = this.capture.reads === undefined ? this.source.range : recorded;
     return this.next(
-      { kind: "indexed", inner: this.target.inner.withIndex(args[0], args[1]) },
+      { kind: "indexed", inner: result },
       { index: args[0], range, spelled: this.#spell(["withIndex", args[0], recorded.spelled]) },
     );
   }
@@ -108,9 +112,12 @@ export class ProjectedQuery implements HostedQuery {
   ): OrderedQuery<GenericTableInfo> {
     ensureReplicatedIndex(this.capture.placements, this.table, args[0]);
     if (this.target.kind !== "initial") this.invalidChain("withSearchIndex", ...args);
+    const [index, search] = args;
+    const initial = this.target.inner;
+    const searched = Searched.encode(search, (built) => initial.withSearchIndex(index, built));
     return this.next(
-      { kind: "ordered", inner: this.target.inner.withSearchIndex(args[0], args[1]) },
-      { spelled: undefined },
+      { kind: "ordered", inner: searched.result },
+      { spelled: this.#spell(["withSearchIndex", index, searched.value]) },
     );
   }
 
@@ -123,12 +130,15 @@ export class ProjectedQuery implements HostedQuery {
   }
 
   filter(predicate: Parameters<HostedQuery["filter"]>[0]): this {
-    if (this.target.kind === "initial")
-      this.target = { kind: "initial", inner: this.target.inner.filter(predicate) };
-    else if (this.target.kind === "indexed")
-      this.target = { kind: "indexed", inner: this.target.inner.filter(predicate) };
-    else this.target = { kind: "ordered", inner: this.target.inner.filter(predicate) };
-    const encoded = Filter.encode(predicate);
+    const target = this.target;
+    const { value: encoded, result } = Filter.encode(predicate, (forwarded) => {
+      if (target.kind === "initial")
+        return { kind: "initial" as const, inner: target.inner.filter(forwarded) };
+      if (target.kind === "indexed")
+        return { kind: "indexed" as const, inner: target.inner.filter(forwarded) };
+      return { kind: "ordered" as const, inner: target.inner.filter(forwarded) };
+    });
+    this.target = result;
     const expression = Expression.decode(encoded);
     const test = (row: GenericDocument): boolean => {
       try {
@@ -144,8 +154,8 @@ export class ProjectedQuery implements HostedQuery {
   }
 
   /** {@link Grown} */
-  #spell(step: JSONValue): readonly JSONValue[] | undefined {
-    return this.source.spelled === undefined ? undefined : [...this.source.spelled, step];
+  #spell(step: JSONValue): readonly JSONValue[] {
+    return [...this.source.spelled, step];
   }
 
   get #met(): string[] {
@@ -158,9 +168,7 @@ export class ProjectedQuery implements HostedQuery {
     const page = await this.capture.turn.after(
       async () =>
         await this.capture.paginated(
-          this.source.spelled === undefined
-            ? undefined
-            : JSON.stringify([this.table, this.source.spelled, options.cursor ?? null]),
+          JSON.stringify([this.table, this.source.spelled, options.cursor ?? null]),
           () => this.target.inner.paginate(options),
         ),
     );

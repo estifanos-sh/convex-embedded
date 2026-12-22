@@ -14,6 +14,8 @@ ignores:
   # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
   - packages/embedded/src/client/filter.ts # 1 hit; the filter callback typed by convex-js's FilterBuilder gets ours
   - packages/embedded/src/server/range.ts # 1 hit; convex-js's IndexRangeBuilder stand-in
+  - packages/embedded/src/server/searched.ts # 1 hit; convex-js's SearchFilterBuilder stand-in
+  - packages/embedded/src/lib/forwarded.ts # 1 hit; the stand-in handed to the callback convex-js types by its own builder
   - packages/embedded/src/server/seek.ts # 1 hit; convex-js's query builder stand-in
 rule:
   pattern: $X as unknown as $T

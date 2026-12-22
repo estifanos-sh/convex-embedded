@@ -207,7 +207,9 @@ const schema = defineEmbeddedSchema({
     grid: v.optional(e.list(v.array(v.array(v.int64())))),
     label: v.optional(v.string()),
     opened: v.optional(v.union(v.bytes(), v.object({ at: v.bytes() }))),
-  }).index("by_key", ["key"]),
+  })
+    .index("by_key", ["key"])
+    .searchIndex("search_key", { searchField: "key" }),
   blocks: replicatedTable({
     key: v.string(),
     order: e.list(v.id("blocks")),
@@ -450,15 +452,22 @@ const notes = {
       split: v.optional(v.string()),
       shift: v.optional(v.object({ below: v.number(), after: v.number() })),
       swap: v.optional(v.object({ below: v.number(), key: v.string() })),
+      twice: v.optional(v.array(v.string())),
+      search: v.optional(v.string()),
     },
-    handler: async (ctx, { paginationOpts, pad, split, shift, swap }) => {
+    handler: async (ctx, { paginationOpts, pad, split, shift, swap, twice, search }) => {
       const notes = ctx.db.query("notes");
+      let asked = 0;
       const read = await (
-        swap !== undefined && paginationOpts.numItems < swap.below
-          ? notes.withIndex("by_key", (q) => q.gte("key", swap.key))
-          : shift === undefined || paginationOpts.numItems >= shift.below
-            ? notes
-            : notes.withIndex("by_creation_time", (q) => q.gt("_creationTime", shift.after))
+        search !== undefined
+          ? notes.withSearchIndex("search_key", (q) => q.search("key", search))
+          : twice !== undefined
+            ? notes.withIndex("by_key", (q) => q.gte("key", twice[asked++] ?? ""))
+            : swap !== undefined && paginationOpts.numItems < swap.below
+              ? notes.withIndex("by_key", (q) => q.gte("key", swap.key))
+              : shift === undefined || paginationOpts.numItems >= shift.below
+                ? notes
+                : notes.withIndex("by_creation_time", (q) => q.gt("_creationTime", shift.after))
       ).paginate(paginationOpts);
       return {
         ...read,

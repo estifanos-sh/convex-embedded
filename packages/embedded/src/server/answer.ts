@@ -224,9 +224,7 @@ export class Answer {
     const part = resultPart(value, rows, returned, minted);
     /** {@link Grown} */
     const read =
-      paged?.source !== undefined && record(value)?.continueCursor === paged.cursor
-        ? { ...paged, source: paged.source }
-        : undefined;
+      paged !== undefined && record(value)?.continueCursor === paged.cursor ? paged : undefined;
     const sized = new Sized(this.ctx.meta);
     sized.set("resultHash", part.resultHash);
     sized.set("part", {
@@ -258,7 +256,10 @@ export class Answer {
     /** {@link Grown} */
     const page = record(value);
     if (typeof page?.continueCursor !== "string") return await sized.refuse();
-    const splitCursor = typeof page.splitCursor === "string" ? page.splitCursor : null;
+    const splitCursor =
+      typeof page.splitCursor === "string" && page.splitCursor === read?.split
+        ? page.splitCursor
+        : null;
     if (splitCursor === null && (read === undefined || read.ids.length < 2))
       return await sized.refuse();
     return await this.read(

@@ -82,10 +82,11 @@ import type { Page } from "../../../../docs/spec/runtime/limits/transactions.yam
 
 /** {@link Grown} */
 export interface PageRead {
-  readonly source: string | undefined;
+  readonly source: string;
   readonly ids: readonly string[];
   readonly cursor: string;
   readonly done: boolean;
+  readonly split: string | null;
 }
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
@@ -1147,7 +1148,7 @@ export class Capture implements HostedWriter {
   }
 
   async paginated(
-    source: string | undefined,
+    source: string,
     read: () => Promise<PaginationResult<GenericDocument>>,
   ): Promise<PaginationResult<GenericDocument>> {
     if (this.writes === undefined) this.page();
@@ -1157,6 +1158,7 @@ export class Capture implements HostedWriter {
       ids: page.page.flatMap(({ _id }) => (typeof _id === "string" ? [_id] : [])),
       cursor: page.continueCursor,
       done: page.isDone,
+      split: page.splitCursor ?? null,
     };
     this.paged.databaseQueries += 1;
     for (const row of page.page) {

@@ -1519,8 +1519,8 @@ export class Replay {
    * just within Convex's return limit while its answer does not, answered `SplitRequired` with no
    * cursor of a second page but its rows and its last, the device's read at half the count,
    * naming that last row, ended within the page and named the split, a read of the whole count did
-   * not, and each half answered its one row; a handler's own `splitCursor` is answered as the
-   * split, with no count, one row or two. */
+   * not, and each half answered its one row; a `splitCursor` its `paginate` did not mint is
+   * probed, a range callback runs once, and a search is split as an index read is. */
   async overflown(): Promise<Failure | undefined> {
     return await this.#quiet(async () => {
       try {
@@ -1561,15 +1561,46 @@ export class Replay {
             const own = await answered(opts, {}, { split: "own", pad: (pad * 2) / rows });
             const result = valueField(own, "result") ?? null;
             if (
-              valueField(own, "refused") !== undefined ||
-              valueText(valueField(result, "splitCursor") ?? null) !== "own" ||
-              valueField(own, "splitRows") !== undefined
+              valueText(valueField(result, "splitCursor") ?? null) === "own" ||
+              (rows === 2 && valueField(own, "splitRows") !== 2)
             )
               this.#fail(
                 "refused",
-                `padded's ${rows} rows past the return limit beside the handler's own splitCursor answered ${JSON.stringify(own, int64s).slice(0, 300)}, not that cursor with no count`,
+                `padded's ${rows} rows past the return limit beside a splitCursor its paginate did not mint answered ${JSON.stringify(own, int64s).slice(0, 300)}, not probed`,
               );
           }
+          const twice = Registry.value(
+            await this.#registry.query("notes:padded", {
+              paginationOpts: { numItems: 1, cursor: null },
+              pad: 0,
+              twice: [keys[0] ?? "", keys[2] ?? ""],
+            }),
+          );
+          const first = valueField(valueItems(valueField(twice, "page"))[0] ?? null, "key");
+          if (first !== keys[0])
+            this.#fail(
+              "refused",
+              `padded's range callback, its bound the next of ${JSON.stringify([keys[0], keys[2]])} each call, read from ${JSON.stringify(first)}, not ${String(keys[0])}: it ran more than once`,
+            );
+          const searched = await answered({}, {}, { search: keys[0] ?? "" });
+          const [found] = valueItems(valueField(searched, "splitPrefixes") ?? null);
+          const within =
+            found === undefined
+              ? undefined
+              : await answered(
+                  { numItems: 1 },
+                  { prefix: valueText(found) },
+                  { search: keys[0] ?? "" },
+                );
+          if (
+            valueField(searched, "splitRows") !== 2 ||
+            within === undefined ||
+            valueField(within, "splitWithin") !== true
+          )
+            this.#fail(
+              "refused",
+              `padded's search of two rows within the return limit, their answer past it, answered ${JSON.stringify(searched, int64s).slice(0, 300)}, then ${JSON.stringify(within ?? null, int64s).slice(0, 200)}, not SplitRequired with its two rows, its probe within`,
+            );
           const placed = await answered({});
           const whole = valueField(placed, "result") ?? null;
           const [prefix] = valueItems(valueField(placed, "splitPrefixes") ?? null);
