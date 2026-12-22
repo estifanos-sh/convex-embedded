@@ -201,6 +201,7 @@ fn job(id: String, name: &str, kind: ScheduledFunctionKind, state: ScheduledStat
         created_time: 1,
         updated_time: 2,
         error: (state == ScheduledState::Failed).then(|| "Uncaught Error: sample".to_owned()),
+        call: (state == ScheduledState::Pending).then(|| "call:sample".to_owned()),
     }
 }
 

@@ -33,6 +33,7 @@ fn encode(job: &ScheduledJob) -> Vec<u8> {
         .int(job.created_time)
         .int(job.updated_time)
         .opt_text(job.error.as_deref())
+        .opt_text(job.call.as_deref())
         .into_bytes()
 }
 
@@ -57,6 +58,7 @@ fn decode(job_id: String, bytes: &[u8]) -> Result<ScheduledJob, StorageError> {
         created_time: values.int()?,
         updated_time: values.int()?,
         error: values.opt_text()?,
+        call: values.opt_text()?,
     })
 }
 

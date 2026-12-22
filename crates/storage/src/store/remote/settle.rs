@@ -161,6 +161,7 @@ impl Txn<'_> {
             projections,
             revisions,
         } = *applied;
+        self.schedule_settled(schedules.iter().map(|mapping| mapping.local_id.as_str()))?;
         self.schedule_remote_complete(schedules, settlement.now_ms)?;
         // docs/spec/mutations/settlement.yaml, Atomic
         let mut dropped_rows = Vec::new();
@@ -573,6 +574,7 @@ impl Txn<'_> {
             ),
             RemoteSettlementOutcome::Applied { .. } => (String::new(), None),
         };
+        self.schedule_settled(schedules.iter().map(String::as_str))?;
         for job_id in schedules {
             self.schedule_fail(job_id, settlement.now_ms, &error)?;
         }

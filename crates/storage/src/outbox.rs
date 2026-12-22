@@ -329,6 +329,7 @@ impl Allocated {
                     created_time,
                     updated_time: created_time,
                     error: None,
+                    call: None,
                 })
             })
             .collect::<Result<_, value::Refusal>>()?;
@@ -582,6 +583,7 @@ const ROW: u8 = 0;
 const GONE: u8 = 1;
 const REJECTED: u8 = 2;
 const RETRACTED: u8 = 3;
+const JOB: u8 = 4;
 /// docs/spec/storage/outbox.md, Items
 const MINTED: u8 = 0x10;
 
@@ -630,6 +632,12 @@ impl ItemRecord {
         self.key(RETRACTED, "", id);
     }
 
+    /// docs/spec/mutations/scheduler.yaml, Ended
+    pub fn job(&mut self, id: &str, fields: &[u8]) {
+        self.key(JOB, crate::keyspace::schedules::SCHEDULED_FUNCTIONS, id);
+        self.out.bytes(fields);
+    }
+
     #[must_use]
     pub fn finish(self) -> Vec<u8> {
         self.out.finish()
@@ -669,6 +677,7 @@ impl<'a> Item<'a> {
             let (created, fields) = match kind {
                 ROW | REJECTED => (input.f64().map_err(shape)?, input.slice().map_err(shape)?),
                 GONE | RETRACTED => (0.0, &[][..]),
+                JOB => (0.0, input.slice().map_err(shape)?),
                 _ => return Err(unreadable("an item of a kind this version does not hold")),
             };
             items.push(Self {
@@ -709,9 +718,16 @@ impl<'a> Item<'a> {
                     json::write_object(&fields, out);
                 });
             }
-            REJECTED => {
-                let fields = value()?;
-                rejected_payload(identity, &self.id, out, &mut |out| {
+            REJECTED | JOB => {
+                let (kind, fields) = if self.kind == JOB {
+                    let Ok(Value::Object(fields)) = Value::decode(self.fields) else {
+                        return Err(unreadable("an item's fields are not an object"));
+                    };
+                    ("job", fields)
+                } else {
+                    ("rejected", value()?)
+                };
+                valued_payload((kind, identity), &self.id, out, &mut |out| {
                     json::write_object(&fields, out);
                 });
             }
@@ -1247,6 +1263,8 @@ pub enum Keep {
     Rejected { id: String, value: Value },
     /// docs/spec/storage/outbox.md, Kept
     Retracted { id: String },
+    /// docs/spec/storage/outbox.md, Kept; docs/spec/mutations/scheduler.yaml, Ended
+    Job { id: String, value: Value },
 }
 
 /// docs/spec/storage/outbox.md, Items
@@ -1303,6 +1321,16 @@ impl Keep {
         }
         if let Some(id) = field("retracted") {
             return Ok(Self::Retracted { id: string(id)? });
+        }
+        if let Some(job) = field("job") {
+            let parts = json::array(job)?;
+            let [id, value] = parts.as_slice() else {
+                return Err(unreadable("a kept job is not [job, value]"));
+            };
+            return Ok(Self::Job {
+                id: string(id.get())?,
+                value: held(value.get(), whole)?,
+            });
         }
         if let Some(pair) = field("pair") {
             let parts = json::array(pair)?;
@@ -1371,6 +1399,7 @@ impl Keep {
         match self {
             Self::Row { table, id, .. } | Self::Gone { table, id } => Some((table, id)),
             Self::Rejected { id, .. } | Self::Retracted { id } => Some(("", id)),
+            Self::Job { id, .. } => Some((crate::keyspace::schedules::SCHEDULED_FUNCTIONS, id)),
             Self::File { .. } | Self::Pair { .. } => None,
         }
     }
@@ -1388,13 +1417,15 @@ pub fn gone_payload(identity: &str, table: &str, id: &str, out: &mut String) {
 }
 
 /// docs/spec/storage/outbox.md, Items
-pub fn rejected_payload(
-    identity: &str,
+pub fn valued_payload(
+    (kind, identity): (&str, &str),
     id: &str,
     out: &mut String,
     value: &mut dyn FnMut(&mut String),
 ) {
-    out.push_str("{\"rejected\":[");
+    out.push_str("{\"");
+    out.push_str(kind);
+    out.push_str("\":[");
     json::write_text(id, out);
     out.push(',');
     value(out);
@@ -2202,7 +2233,8 @@ impl Items {
                 | Keep::Pair { .. }
                 | Keep::Gone { .. }
                 | Keep::Rejected { .. }
-                | Keep::Retracted { .. } => 0,
+                | Keep::Retracted { .. }
+                | Keep::Job { .. } => 0,
             };
             self.open = true;
             return Ok(Some(keep));
@@ -5306,10 +5338,17 @@ impl Outbox {
                 Some(Keep::Pair { table, from, to }) => {
                     writer.plain(&mut |out| pair_payload(&identity, &table, &from, &to, out))?;
                 }
-                Some(Keep::Rejected { id, mut value }) => {
+                Some(keep @ (Keep::Rejected { .. } | Keep::Job { .. })) => {
+                    let (kind, id, mut value) = match keep {
+                        Keep::Job { id, value } => ("job", id, value),
+                        Keep::Rejected { id, value } => ("rejected", id, value),
+                        _ => continue,
+                    };
                     rename(&mut value, bound);
                     writer.plain(&mut |out| {
-                        rejected_payload(&identity, &id, out, &mut |out| json::write(&value, out));
+                        valued_payload((kind, &identity), &id, out, &mut |out| {
+                            json::write(&value, out);
+                        });
                     })?;
                 }
                 Some(Keep::Gone { table, id }) => {

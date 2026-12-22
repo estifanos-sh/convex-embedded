@@ -26,6 +26,16 @@ fn rejected(origin: Option<&value::Value>) -> bool {
     matches!(origin, Some(value::Value::String(origin)) if origin == "rejected")
 }
 
+/// docs/spec/storage/outbox.md, Kept
+pub(super) enum Carry<'b> {
+    Row(f64, &'b [u8]),
+    Gone,
+    Rejected(f64, &'b [u8]),
+    Retracted,
+    /// docs/spec/mutations/scheduler.yaml, Ended
+    Job(Vec<u8>),
+}
+
 #[cfg(feature = "counters")]
 pub(super) fn sample(
     keys: &mut crate::keyspace::Keys<'_>,
@@ -846,12 +856,6 @@ impl Txn<'_> {
     /// docs/spec/storage/outbox.md, Kept
     #[inline(never)]
     fn items_carry(&self, batch: &WriteBatch) -> Result<(), StorageError> {
-        enum Carry<'b> {
-            Row(f64, &'b [u8]),
-            Gone,
-            Rejected(f64, &'b [u8]),
-            Retracted,
-        }
         let mut items: BTreeMap<(&str, &str), Carry<'_>> = BTreeMap::new();
         for write in &batch.doc_writes {
             if write.table != REVISIONS {
@@ -899,6 +903,14 @@ impl Txn<'_> {
                 items.insert((&delete.table, &delete.id), Carry::Gone);
             }
         }
+        self.items_lay(&items)
+    }
+
+    /// docs/spec/storage/outbox.md, Kept, Restored
+    pub(super) fn items_lay(
+        &self,
+        items: &BTreeMap<(&str, &str), Carry<'_>>,
+    ) -> Result<(), StorageError> {
         if items.is_empty() {
             return Ok(());
         }
@@ -908,7 +920,7 @@ impl Txn<'_> {
             if !keys.restore_owes(&identity)? {
                 return Ok(());
             }
-            for ((table, id), carry) in &items {
+            for ((table, id), carry) in items {
                 let table = if table.is_empty() { REVISIONS } else { table };
                 let gone = matches!(carry, Carry::Gone | Carry::Retracted);
                 keys.restore_skip(&identity, (table, id), gone)?;
@@ -916,12 +928,13 @@ impl Txn<'_> {
             Ok(())
         })?;
         let mut record = ItemRecord::new(&identity);
-        for ((table, id), carry) in items {
+        for (&(table, id), carry) in items {
             match carry {
-                Carry::Row(created, fields) => record.row(table, id, created, fields),
+                Carry::Row(created, fields) => record.row(table, id, *created, fields),
                 Carry::Gone => record.gone(table, id),
-                Carry::Rejected(created, fields) => record.rejected(id, created, fields),
+                Carry::Rejected(created, fields) => record.rejected(id, *created, fields),
                 Carry::Retracted => record.retracted(id),
+                Carry::Job(fields) => record.job(id, fields),
             }
         }
         self.driver.outbox_items(record)

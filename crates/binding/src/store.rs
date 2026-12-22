@@ -165,6 +165,7 @@ impl TryFrom<ScheduledJob> for storage::ScheduledJob {
             created_time: job.created_time,
             updated_time: job.updated_time,
             error: job.error,
+            call: None,
         })
     }
 }

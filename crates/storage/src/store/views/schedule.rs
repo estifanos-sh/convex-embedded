@@ -108,7 +108,8 @@ impl Lease<'_> {
             txn.atomic(|| {
                 let identity = txn.identity_key.read();
                 let owner = txn.store().owner();
-                txn.driver.keys(&mut |keys| {
+                let mut ended = Vec::new();
+                let leased = txn.driver.keys(&mut |keys| {
                     let mut failed = Vec::new();
                     for job in keys.schedule_orphaned(&identity, owner, local)? {
                         if job.kind == ScheduledFunctionKind::Action {
@@ -120,6 +121,7 @@ impl Lease<'_> {
                                 ..job
                             };
                             keys.schedule_write(&identity, &job)?;
+                            ended.push(job);
                         }
                     }
                     let Some(candidate) =
@@ -136,7 +138,12 @@ impl Lease<'_> {
                     };
                     keys.schedule_write(&identity, &updated)?;
                     Ok((Some(updated), failed))
-                })
+                })?;
+                drop(identity);
+                for job in &ended {
+                    txn.schedule_kept(job)?;
+                }
+                Ok(leased)
             })
         })
     }

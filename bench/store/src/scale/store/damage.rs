@@ -85,6 +85,7 @@ pub fn scheduled(dir: &Path, n: usize, ended: Ended) -> Result<u64, StorageError
                 created_time: 1,
                 updated_time: 1,
                 error: None,
+                call: None,
             }],
             ..RunEffects::default()
         };

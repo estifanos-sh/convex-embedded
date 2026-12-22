@@ -5,6 +5,7 @@ use rustc_hash::FxHashSet;
 use super::scoped;
 use crate::arena::Arenas;
 use crate::keyspace::names::Kind;
+use crate::keyspace::schedules::SCHEDULED_FUNCTIONS;
 use crate::outbox::{
     At, Carried, Filed, Forward, Frame, Items, Keep, Latest, Outcome, Pinned, Restored,
 };
@@ -383,7 +384,7 @@ impl Outbox<'_> {
                 let now_ms = crate::clock::millis(txn.store().clock.lock().next());
                 let local_schedules = call.allocated.ids();
                 let mut batch = replayed_batch(&inserts, now_ms);
-                batch.schedules = call.allocated.schedules;
+                batch.schedules = txn.replayed_jobs(call.allocated.schedules, &replayed.id)?;
                 let written = crate::types::Writes {
                     images: after_images.clone(),
                     unset: Vec::new(),
@@ -528,6 +529,7 @@ impl Txn<'_> {
 impl Restore<'_> {
     fn pending(&self) -> bool {
         !self.restored.is_empty()
+            || !self.jobs.is_empty()
             || !self.device.doc_writes.is_empty()
             || !self.remote.doc_writes.is_empty()
     }
@@ -539,6 +541,8 @@ struct Restore<'a> {
     remote: WriteBatch<'a>,
     /// docs/spec/storage/ids.md, Reset
     pairs: Vec<(String, String, String)>,
+    /// docs/spec/mutations/scheduler.yaml, Ended
+    jobs: Vec<crate::types::ScheduledJob>,
     restored: Vec<(u64, u64)>,
     bytes: usize,
 }
@@ -671,6 +675,10 @@ impl Txn<'_> {
                     }
                 }
                 Keep::Gone { .. } | Keep::Retracted { .. } => {}
+                // docs/spec/mutations/scheduler.yaml, Ended
+                Keep::Job { id, value } => {
+                    written += self.restore_job(&mut rows, items, latest, id, value)?;
+                }
                 Keep::Pair { table, from, to } => {
                     if self.store().validate_id_mapping_table(&table).is_err() {
                         continue;
@@ -797,6 +805,54 @@ impl Txn<'_> {
         }
     }
 
+    /// docs/spec/storage/outbox.md, Replay
+    fn replayed_jobs(
+        &self,
+        jobs: Vec<crate::types::ScheduledJob>,
+        call: &str,
+    ) -> Result<Vec<crate::types::ScheduledJob>, StorageError> {
+        let mut unheld = Vec::with_capacity(jobs.len());
+        for mut job in jobs {
+            if self.schedule_read(&job.job_id)?.is_none() {
+                job.call = Some(call.to_owned());
+                unheld.push(job);
+            }
+        }
+        Ok(unheld)
+    }
+
+    /// docs/spec/mutations/scheduler.yaml, Ended
+    fn restore_job(
+        &self,
+        rows: &mut Restore<'_>,
+        items: &mut Items,
+        latest: &Latest,
+        id: String,
+        mut value: Value,
+    ) -> Result<usize, StorageError> {
+        let extent = items.done()?;
+        let key = (SCHEDULED_FUNCTIONS.to_owned(), id);
+        if latest.get(&key) != Some(&extent.0)
+            || self.driver.keys(&mut |keys| {
+                keys.restore_skips(items.identity(), (SCHEDULED_FUNCTIONS, &key.1))
+            })?
+        {
+            return Ok(0);
+        }
+        self.driver
+            .outbox_read(&mut |outbox| outbox.rename(items.identity(), &mut value));
+        let held = self.schedule_read(&key.1)?;
+        let Some(job) = crate::types::ScheduledJob::decode(key.1, &value) else {
+            return Ok(0);
+        };
+        if !held.is_none_or(|held| held.state == crate::types::ScheduledState::Pending) {
+            return Ok(0);
+        }
+        rows.bytes += job.name.len();
+        rows.jobs.push(job);
+        Ok(1)
+    }
+
     fn restore_row(
         &self,
         rows: &mut Restore<'_>,
@@ -868,9 +924,13 @@ impl Txn<'_> {
         let remote = std::mem::take(&mut rows.remote);
         let restored = std::mem::take(&mut rows.restored);
         let pairs = std::mem::take(&mut rows.pairs);
+        let jobs = std::mem::take(&mut rows.jobs);
         rows.bytes = 0;
         self.atomic(|| {
             self.id_keep(&pairs)?;
+            for job in &jobs {
+                self.schedule_write(job)?;
+            }
             for (mut batch, source) in [
                 (device, CommitSource::Device),
                 (remote, CommitSource::Remote),

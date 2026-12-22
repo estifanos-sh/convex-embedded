@@ -298,7 +298,8 @@ impl Play {
                     | Keep::Pair { from: id, .. }
                     | Keep::Gone { id, .. }
                     | Keep::Rejected { id, .. }
-                    | Keep::Retracted { id } => id,
+                    | Keep::Retracted { id }
+                    | Keep::Job { id, .. } => id,
                 };
                 index += 1;
                 if even && index % 2 == 1 {
@@ -803,7 +804,7 @@ fn verify(
                     }
                     named.insert(id);
                 }
-                Keep::Rejected { id, .. } => {
+                Keep::Rejected { id, .. } | Keep::Job { id, .. } => {
                     named.insert(id);
                 }
                 Keep::Gone { .. } | Keep::Retracted { .. } => {}

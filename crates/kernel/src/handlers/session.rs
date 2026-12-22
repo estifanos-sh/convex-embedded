@@ -1724,18 +1724,14 @@ impl<'a, 'e> Session<'a, 'e> {
             _ => Value::Object(Object::new()),
         };
         let now = self.env.now.now_ms();
-        let job = ScheduledJob {
-            job_id: self.env.ids.fresh("_scheduled_functions"),
-            kind,
-            name: name.to_owned(),
+        #[expect(clippy::cast_possible_truncation, reason = "a time in milliseconds")]
+        let due = (ts * 1000.0).trunc() as i64;
+        let job = ScheduledJob::pending(
+            self.env.ids.fresh("_scheduled_functions"),
+            (kind, name),
             args,
-            #[expect(clippy::cast_possible_truncation, reason = "a time in milliseconds")]
-            due_time: (ts * 1000.0).trunc() as i64,
-            state: storage::ScheduledState::Pending,
-            created_time: now,
-            updated_time: now,
-            error: None,
-        };
+            (due, now),
+        );
         self.state.meter.schedule(&job.args).map_err(authored)?;
         let id = job.job_id.clone();
         self.state.effects.schedules.push(&id, job);

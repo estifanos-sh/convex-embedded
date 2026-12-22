@@ -2690,21 +2690,17 @@ impl Handlers {
         };
         let _ = run;
         let now = cx.now.now_ms();
-        let job = storage::ScheduledJob {
-            job_id: self.ids.fresh("_scheduled_functions"),
-            kind,
-            name: name.to_owned(),
-            args: argument
+        #[expect(clippy::cast_possible_truncation, reason = "a time in milliseconds")]
+        let due = (ts * 1000.0).trunc() as i64;
+        let job = storage::ScheduledJob::pending(
+            self.ids.fresh("_scheduled_functions"),
+            (kind, name),
+            argument
                 .get("args")
                 .cloned()
                 .unwrap_or_else(|| Value::Object(Object::new())),
-            #[expect(clippy::cast_possible_truncation, reason = "a time in milliseconds")]
-            due_time: (ts * 1000.0).trunc() as i64,
-            state: storage::ScheduledState::Pending,
-            created_time: now,
-            updated_time: now,
-            error: None,
-        };
+            (due, now),
+        );
         cx.store.schedule().write(&job).map_err(authored)?;
         out.commits.push(Commit {
             change: WatchChange {

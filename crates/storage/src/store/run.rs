@@ -651,6 +651,9 @@ impl Run {
     ) -> Option<CommitPush> {
         let push = self.push.as_ref()?;
         let mut args = self.args.take()?;
+        for job in &mut effects.schedules {
+            job.call = Some(push.mutation_id.clone());
+        }
         let local_schedules = effects
             .schedules
             .iter()

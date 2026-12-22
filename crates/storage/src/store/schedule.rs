@@ -1,4 +1,6 @@
+use super::documents::Carry;
 use super::{IdMap, IdMappingContent, ScheduledJob, ScheduledState, StorageError, Txn};
+use crate::keyspace::schedules::SCHEDULED_FUNCTIONS;
 
 impl Txn<'_> {
     pub(super) fn schedule_transition(
@@ -9,7 +11,45 @@ impl Txn<'_> {
         now_ms: i64,
         error: Option<&str>,
     ) -> Result<Option<ScheduledJob>, StorageError> {
-        self.atomic(|| self.schedule_state(job_id, expected, state, now_ms, error))
+        self.atomic(|| {
+            let job = self.schedule_state(job_id, expected, state, now_ms, error)?;
+            if let Some(job) = &job {
+                self.schedule_kept(job)?;
+            }
+            Ok(job)
+        })
+    }
+
+    /// docs/spec/storage/outbox.md, Kept; docs/spec/mutations/scheduler.yaml, Ended
+    pub(super) fn schedule_kept(&self, job: &ScheduledJob) -> Result<(), StorageError> {
+        let Some(call) = &job.call else {
+            return Ok(());
+        };
+        if !job.state.finished() || !self.driver.outbox_read(&mut |outbox| outbox.holds(call))? {
+            return Ok(());
+        }
+        let items = std::collections::BTreeMap::from([(
+            (SCHEDULED_FUNCTIONS, job.job_id.as_str()),
+            Carry::Job(job.kept().encode()),
+        )]);
+        self.items_lay(&items)
+    }
+
+    /// docs/spec/storage/outbox.md, Kept; docs/spec/mutations/scheduler.yaml, Ended
+    pub(super) fn schedule_settled<'j>(
+        &self,
+        jobs: impl Iterator<Item = &'j str>,
+    ) -> Result<(), StorageError> {
+        let mut items = std::collections::BTreeMap::new();
+        for id in jobs {
+            if self
+                .schedule_read(id)?
+                .is_some_and(|job| job.state.finished())
+            {
+                items.insert((SCHEDULED_FUNCTIONS, id), Carry::Gone);
+            }
+        }
+        self.items_lay(&items)
     }
 
     #[inline(never)]
