@@ -8,20 +8,25 @@ import { record, text } from "../../src/lib/record.ts";
 interface Relayed {
   readonly client: WebSocket;
   readonly deployment: WebSocket;
+  /** The query ids this socket subscribed as a writer's markers read, each once it answered. */
+  readonly markers: Map<number, boolean>;
 }
 
 /**
  * A relay between the client and its deployment, standing in the device process for the network:
  * `unplug` ends every socket as a dropped network does and holds what the client sends next until
  * `replug`, so a write the bench makes meanwhile lands before the client subscribes again; and it
- * records whether each page read the client subscribed since carried Convex's query journal. The
+ * records whether each page read the client subscribed since carried Convex's query journal, and
+ * counts the transitions that moved a markers read past its first answer, each a rerun
+ * (docs/spec/sync/reclaim.yaml, Ahead). The
  * client's own socket lives in its worker, out of the device's reach, so the relay is the seam.
  */
 export class Plug {
   readonly url: string;
   readonly #relayed = new Set<Relayed>();
-  #held: [WebSocket, WebSocket.RawData][] | undefined;
+  #held: [Relayed, WebSocket.RawData][] | undefined;
   journals: boolean[] = [];
+  markers = 0;
 
   private constructor(url: string) {
     this.url = url;
@@ -74,18 +79,21 @@ export class Plug {
   }
 
   private relay(client: WebSocket, deployment: WebSocket): void {
-    const relayed = { client, deployment };
+    const relayed = { client, deployment, markers: new Map<number, boolean>() };
     this.#relayed.add(relayed);
     const opened = new Promise<void>((open) => deployment.once("open", () => open()));
     client.on("message", (data, binary) => {
       if (this.#held !== undefined) {
-        this.#held.push([deployment, data]);
+        this.#held.push([relayed, data]);
         return;
       }
-      if (!binary) this.saw(data.toString());
+      if (!binary) this.saw(data.toString(), relayed.markers);
       void opened.then(() => deployment.send(data, { binary }));
     });
-    deployment.on("message", (data, binary) => client.send(data, { binary }));
+    deployment.on("message", (data, binary) => {
+      if (!binary) this.moved(data.toString(), relayed.markers);
+      client.send(data, { binary });
+    });
     const end = () => {
       this.#relayed.delete(relayed);
       client.terminate();
@@ -97,13 +105,33 @@ export class Plug {
     deployment.on("error", end);
   }
 
-  private saw(frame: string): void {
+  private saw(frame: string, markers: Map<number, boolean>): void {
     if (!frame.includes("ModifyQuerySet")) return;
     const changes = record(JSON.parse(frame))?.modifications;
     for (const change of Array.isArray(changes) ? changes : []) {
       const added = record(change);
       if (added?.type === "Add" && text(added.udfPath)?.startsWith("_embedded/read/") === true)
         this.journals.push(typeof added.journal === "string");
+      const [args] = Array.isArray(added?.args) ? added.args : [];
+      if (
+        added?.type === "Add" &&
+        added.udfPath === "embedded:pull" &&
+        typeof added.queryId === "number" &&
+        record(record(args)?.request)?.kind === "markers"
+      )
+        markers.set(added.queryId, false);
+    }
+  }
+
+  private moved(frame: string, markers: Map<number, boolean>): void {
+    if (markers.size === 0 || !frame.includes('"Transition"')) return;
+    const changes = record(JSON.parse(frame))?.modifications;
+    for (const change of Array.isArray(changes) ? changes : []) {
+      const moved = record(change);
+      if (moved?.type !== "QueryUpdated" || typeof moved.queryId !== "number") continue;
+      const answered = markers.get(moved.queryId);
+      if (answered === true) this.markers += 1;
+      if (answered === false) markers.set(moved.queryId, true);
     }
   }
 
@@ -119,8 +147,8 @@ export class Plug {
   replug(): void {
     const held = this.#held ?? [];
     this.#held = undefined;
-    for (const [deployment, data] of held) {
-      this.saw(data.toString());
+    for (const [{ deployment, markers }, data] of held) {
+      this.saw(data.toString(), markers);
       if (deployment.readyState === WebSocket.OPEN) deployment.send(data);
       else deployment.once("open", () => deployment.send(data));
     }
