@@ -890,11 +890,13 @@ export const effectValidator = () =>
   });
 
 /** docs/spec/fields/sealed.yaml, Rooted */
+export const cancelValidator = () =>
+  v.object({ table: v.string(), rowId: v.string(), field: v.optional(v.string()) });
+export type Cancel = Infer<ReturnType<typeof cancelValidator>>;
+
+/** docs/spec/fields/sealed.yaml, Rooted */
 export const deferralValidator = () =>
-  v.object({
-    table: v.string(),
-    rowId: v.string(),
-    field: v.optional(v.string()),
+  cancelValidator().extend({
     root: v.object({
       table: v.string(),
       row: v.string(),
@@ -939,6 +941,8 @@ export const joinedValidator = () =>
     unmetered: readValidator(),
     /** docs/spec/sync/peers.yaml, Superseded */
     read: v.optional(v.array(cellValidator())),
+    /** docs/spec/fields/sealed.yaml, Rooted */
+    cancelled: v.optional(v.array(cancelValidator())),
     value: v.any(),
     refused: v.optional(v.string()),
   });

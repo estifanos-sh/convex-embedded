@@ -27,7 +27,7 @@ import type { Minted, Paginated, QueryRow } from "./query";
 import { Bounds } from "./bounds";
 import { Ledger } from "./ledger";
 import type { Change, Digests } from "./digests";
-import type { Deferral, Root } from "./batch";
+import type { Cancel, Deferral, Root } from "./batch";
 import { digest } from "../component/chunked/version";
 import { Meter } from "../component/meter";
 import { UnitRow } from "../component/unitrow";
@@ -73,6 +73,10 @@ export type PatchValue<T> = { [P in keyof T]?: undefined extends T[P] ? T[P] | u
 
 /** {@link Rendered} */
 type Deferred = Deferral["root"];
+/** docs/spec/fields/sealed.yaml, Rooted */
+type Cancelled =
+  | { readonly kind: "row" }
+  | { readonly kind: "fields"; readonly fields: Set<string> };
 
 export class Capture implements HostedReader {
   protected readonly real: HostedReader;
@@ -136,6 +140,7 @@ export class Capture implements HostedReader {
   protected readonly deferred = {
     fields: new Rows<Map<string, Deferred>>(),
     rows: new Rows<Deferred>(),
+    cancelled: new Rows<Cancelled>(),
   };
   /** {@link Rooted} */
   readonly #roots = new Rows<Root["rooted"]>();
@@ -283,7 +288,17 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Rooted} */
-  defers(deferrals: readonly Deferral[]): void {
+  get cancels(): Cancel[] {
+    return [...this.deferred.cancelled.entries()].flatMap(([table, rowId, cancelled]) =>
+      cancelled.kind === "row"
+        ? [{ table, rowId }]
+        : [...cancelled.fields].map((field) => ({ table, rowId, field })),
+    );
+  }
+
+  /** {@link Rooted} */
+  defers(deferrals: readonly Deferral[], cancels: readonly Cancel[]): void {
+    for (const { table, rowId, field } of cancels) this.undefer(table, rowId, field);
     for (const { table, rowId, field, root } of deferrals)
       if (field === undefined) this.deferred.rows.set(table, rowId, root);
       else Capture.#defer(this.deferred, table, rowId, field, root);
@@ -304,8 +319,18 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Rooted} */
-  protected undefer(table: string, rowId: string): void {
-    this.deferred.fields.delete(table, rowId);
+  protected undefer(table: string, rowId: string, field?: string): void {
+    const { fields, cancelled } = this.deferred;
+    if (field === undefined) {
+      fields.delete(table, rowId);
+      cancelled.set(table, rowId, { kind: "row" });
+      return;
+    }
+    fields.get(table, rowId)?.delete(field);
+    const held = cancelled.get(table, rowId);
+    if (held === undefined)
+      cancelled.set(table, rowId, { kind: "fields", fields: new Set([field]) });
+    else if (held.kind === "fields") held.fields.add(field);
   }
 
   /** {@link Rooted} */

@@ -340,7 +340,8 @@ Rooted:
     writes, so they are read where the parent's own are, and a nested call that
     throws takes its checks back with its writes (mutations/nested.yaml, Seated). A check
     stands for the value the write left last: a later write of the field, or the row's replace or
-    delete, takes it back. A plain sealed argument is refused before its handler runs unless its
+    delete, takes it back, a nested call's included, which hands what it took back beside its
+    checks, so the run it joined drops those before it takes the nested call's own. A plain sealed argument is refused before its handler runs unless its
     audience row states itself keyless, so no handler holds a keyed audience's plaintext; its roots
     are read in that same one call. A row the deployment's own code inserts stays unrooted, keyed,
     until a member's device
