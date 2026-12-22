@@ -93,6 +93,63 @@ export const returnsInvalidValue = queryGeneric({
   handler: async () => ({ fn: answer, nested: [undefined] }),
 });
 
+// docs/spec/runtime/engine.yaml, Encoded
+export const returnsHoles = queryGeneric({
+  args: {},
+  handler: async () => {
+    const mixed: number[] = [];
+    mixed[1] = 7;
+    const empty: number[] = [];
+    empty.length = 2;
+    const inherited: number[] = [];
+    inherited.length = 2;
+    Object.setPrototypeOf(inherited, Object.create(Array.prototype, { 0: { value: 5 } }));
+    return { mixed, empty, inherited, nested: [{ mixed }] };
+  },
+});
+
+export const returnsDeletedElement = mutationGeneric({
+  args: {},
+  handler: async () => {
+    const list = [0, 7];
+    return {
+      get first() {
+        Object.defineProperty(list, 0, {
+          configurable: true,
+          enumerable: true,
+          get: () => {
+            Reflect.deleteProperty(list, 0);
+            return undefined;
+          },
+        });
+        return 1;
+      },
+      list,
+    };
+  },
+});
+
+export const returnsUnreadHole = mutationGeneric({
+  args: {},
+  handler: async () => {
+    const list: number[] = [];
+    list[1] = 7;
+    const unread = new Proxy(Array.prototype, {
+      has: (target, key) => key !== "0" && Reflect.has(target, key),
+      get: (target, key) => {
+        if (key === "0") throw new Error("a hole was read");
+        return Reflect.get(target, key);
+      },
+    });
+    return { list: Object.setPrototypeOf(list, unread) };
+  },
+});
+
+export const returnsUndefinedElement = queryGeneric({
+  args: {},
+  handler: async () => ({ list: [1, undefined] }),
+});
+
 // docs/spec/runtime/engine.yaml, Returned
 export const returnGrownByGetter = queryGeneric({
   args: {},
