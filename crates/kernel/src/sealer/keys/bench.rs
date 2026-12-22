@@ -90,7 +90,7 @@ impl Bench {
     ) -> Result<Vec<u8>, String> {
         let keys = &self.keys;
         let resolved = crate::broken::stepped(store, |step| {
-            crate::sealer::resolved(step, keys, audience.0)
+            crate::sealer::resolved(step, keys, &[audience])
         })
         .map_err(|error| error.to_string())?;
         self.keys

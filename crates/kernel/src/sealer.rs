@@ -1669,17 +1669,27 @@ impl Sealer {
         store: &storage::Step<'_>,
         (audience, row): (&str, &str),
     ) -> Result<bool, Unsealed> {
-        let asking = self.stance.online();
-        let Some(keys) = self.held.keys_mut() else {
-            return Err(self.unkeyed(store));
-        };
-        let resolved = resolved(store, keys, audience).map_err(Failure::from)?;
+        let (asking, keys, resolved) = self.resolver(store, &[(audience, row)])?;
         keys.keyless(
             (audience, row),
             &|_, row| resolved.get(row).cloned(),
             asking,
         )
         .map_err(|unsealed| unsealed_of(&unsealed, audience, row))
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted
+    fn resolver(
+        &mut self,
+        store: &storage::Step<'_>,
+        rows: &[(&str, &str)],
+    ) -> Result<(bool, &mut Keys, BTreeMap<String, String>), Unsealed> {
+        let asking = self.stance.online();
+        let Some(keys) = self.held.keys_mut() else {
+            return Err(self.unkeyed(store));
+        };
+        let resolved = resolved(store, keys, rows).map_err(Failure::from)?;
+        Ok((asking, keys, resolved))
     }
 
     /// docs/spec/fields/sealed.yaml, Call, Bound
@@ -1849,7 +1859,7 @@ impl Sealer {
         let Some(keys) = self.held.keys_mut() else {
             return Ok(Value::Null);
         };
-        let resolved = resolved(store, keys, audience)?;
+        let resolved = resolved(store, keys, &[(audience, row)])?;
         let resolve = |_: &str, row: &str| resolved.get(row).cloned();
         match keys.keyless((audience, row), &resolve, false) {
             Ok(true) => return Ok(Value::Array(vec![plain.clone()])),
@@ -2128,22 +2138,11 @@ impl Sealer {
     ) -> Result<Option<Vec<u8>>, Unsealed> {
         let audience = audience.to_owned();
         let row = self.audience_row(store, entropy, (table, field), (&audience, row))?;
-        let asking = self.stance.online();
-        let Some(keys) = self.held.keys_mut() else {
-            return Err(self.unkeyed(store));
-        };
-        let resolved = resolved(store, keys, &audience).map_err(Failure::from)?;
         // docs/spec/fields/sealed.yaml, Audience, Image
-        if keys
-            .keyless(
-                (&audience, &row),
-                &|_, row| resolved.get(row).cloned(),
-                asking,
-            )
-            .map_err(|unsealed| unsealed_of(&unsealed, &audience, &row))?
-        {
+        if self.keyless_row(store, (&audience, &row))? {
             return Ok(None);
         }
+        let (asking, keys, resolved) = self.resolver(store, &[(&audience, &row)])?;
         keys.seal(
             entropy,
             (&audience, &row),
@@ -2235,7 +2234,8 @@ impl Sealer {
                     loading: asking,
                 });
             };
-            let resolved = resolved(store, keys, &audience).map_err(Failure::from)?;
+            let resolved = resolved(store, keys, &[(&audience, &from), (&audience, &to)])
+                .map_err(Failure::from)?;
             let resolve = |_: &str, row: &str| resolved.get(row).cloned();
             // docs/spec/fields/sealed.yaml, Audience
             let kinds = (
@@ -2262,7 +2262,8 @@ impl Sealer {
         }
         let mut swaps = Vec::with_capacity(moved.len());
         for (field, audience, from, to, envelope) in moved {
-            let resolved = resolved(store, keys, &audience).map_err(Failure::from)?;
+            let resolved = resolved(store, keys, &[(&audience, &from), (&audience, &to)])
+                .map_err(Failure::from)?;
             let sealed = resealed(
                 keys,
                 entropy,
@@ -3376,14 +3377,21 @@ pub(crate) fn hosted_in(
 pub(crate) fn resolved(
     store: &storage::Step<'_>,
     keys: &Keys,
-    table: &str,
+    rows: &[(&str, &str)],
 ) -> Result<BTreeMap<String, String>, StorageError> {
     let mut resolved = BTreeMap::new();
-    for (table, row) in keys.owed_rows(table) {
-        #[cfg(feature = "counters")]
-        keys.resolving();
-        if let Some(hosted) = hosted(store, table, row)? {
-            resolved.insert(row.to_owned(), hosted);
+    for &(table, row) in rows {
+        let names = [
+            Some(row.to_owned()),
+            named(store, table, row)?,
+            hosted(store, table, row)?,
+        ];
+        for name in names.into_iter().flatten() {
+            for (table, row) in keys.owed_about(&(table.to_owned(), name)) {
+                if let Some(hosted) = hosted(store, &table, &row)? {
+                    resolved.insert(row, hosted);
+                }
+            }
         }
     }
     Ok(resolved)

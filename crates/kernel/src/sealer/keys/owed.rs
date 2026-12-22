@@ -105,26 +105,17 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Trusted
-    /// docs/spec/sync/keys.yaml, Trusted; docs/spec/sync/sealer.yaml, Counted
-    #[cfg(feature = "counters")]
-    pub(crate) fn resolving(&self) {
-        self.resolving.set(self.resolving.get() + 1);
-    }
-
-    /// docs/spec/sync/keys.yaml, Trusted
-    pub(crate) fn owed_rows<'a>(
-        &'a self,
-        table: &'a str,
-    ) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
-        self.owed
-            .values()
-            .filter(move |owed| owed.table == table)
-            .flat_map(|owed| {
-                std::iter::once((owed.table.as_str(), owed.row.as_str())).chain(
-                    (!owed.members.is_empty())
-                        .then_some((owed.members.as_str(), owed.member.as_str())),
-                )
-            })
+    pub(crate) fn owed_about(&self, name: &(String, String)) -> Vec<(String, String)> {
+        let mut rows = Vec::new();
+        for owed in self.owed.about(name) {
+            #[cfg(feature = "counters")]
+            self.resolving.set(self.resolving.get() + 1);
+            rows.push((owed.table.clone(), owed.row.clone()));
+            if !owed.members.is_empty() {
+                rows.push((owed.members.clone(), owed.member.clone()));
+            }
+        }
+        rows
     }
 
     /// docs/spec/sync/keys.yaml, Added

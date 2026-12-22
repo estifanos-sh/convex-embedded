@@ -322,7 +322,7 @@ impl Sealer {
             )),
             loading: asking || keying,
         })?;
-        let resolved = super::resolved(store, keys, audience.0).map_err(Failure::from)?;
+        let resolved = super::resolved(store, keys, &[audience]).map_err(Failure::from)?;
         let (bound, generation, key) = keys
             .sealing(
                 entropy,
