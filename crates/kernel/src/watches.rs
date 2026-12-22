@@ -128,6 +128,25 @@ pub(crate) struct Due {
 }
 
 impl Watches {
+    /// docs/spec/sync/remote.yaml, Turn
+    pub(crate) fn turn(&mut self, now: value::Time) -> remote::Turn<'_> {
+        remote::Turn {
+            now,
+            names: &mut self.readers,
+        }
+    }
+
+    /// docs/spec/sync/pages.yaml, Fingerprint
+    pub(crate) fn names(&mut self) -> &mut dyn storage::Namer {
+        &mut self.readers
+    }
+
+    /// docs/spec/sync/pages.yaml, Fingerprint
+    #[cfg(feature = "counters")]
+    pub(crate) const fn printed(&self) -> (u64, u64) {
+        self.readers.records.named()
+    }
+
     pub(crate) fn new(store: Arc<EmbeddedStore>) -> Self {
         Self {
             store,

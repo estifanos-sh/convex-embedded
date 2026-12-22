@@ -142,7 +142,7 @@ impl WriteQueue {
 }
 
 /// docs/spec/sync/pages.yaml, Unchanged
-pub(crate) type Prints = (Arc<[storage::RemotePrint]>, Arc<[storage::RemotePrint]>);
+pub(crate) type Changed = (Arc<[storage::RemotePrint]>, Arc<[storage::RemotePrint]>);
 
 #[derive(Default)]
 pub(crate) struct PullLane {
@@ -159,7 +159,7 @@ impl PullLane {
         session: &Session,
         page: pull::PullPage,
         subscription: &str,
-        removed: Option<Prints>,
+        removed: Option<Changed>,
     ) -> RemoteResult<(storage::RemotePageWrite, usize)> {
         let rows = |members: &[pull::PullMember]| {
             members

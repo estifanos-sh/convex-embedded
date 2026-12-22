@@ -68,11 +68,16 @@ pub(super) struct Row {
     fields: Few<Keyed>,
     /// docs/spec/runtime/dispatch.yaml, Readers
     scans: Few<Box<Scanned>>,
+    /// docs/spec/sync/pages.yaml, Fingerprint
+    named: u32,
 }
 
 impl Row {
     const fn is_empty(&self) -> bool {
-        self.scans.is_empty() && self.holders.0.is_empty() && self.fields.is_empty()
+        self.scans.is_empty()
+            && self.holders.0.is_empty()
+            && self.fields.is_empty()
+            && self.named == 0
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
@@ -379,6 +384,12 @@ pub(super) struct Records {
     numbers: HashMap<Key, u32, FxBuildHasher>,
     rows: Vec<Option<Row>>,
     free: Vec<u32>,
+    /// docs/spec/sync/pages.yaml, Fingerprint
+    #[cfg(feature = "counters")]
+    names: u64,
+    /// docs/spec/sync/pages.yaml, Fingerprint
+    #[cfg(feature = "counters")]
+    misnamed: u64,
 }
 
 impl Records {
@@ -406,6 +417,7 @@ impl Records {
             holders: Holders::default(),
             fields: Few::Empty,
             scans: Few::Empty,
+            named: 0,
         };
         let number = if let Some(number) = self.free.pop() {
             if let Some(slot) = self.rows.get_mut(number as usize) {
@@ -461,6 +473,38 @@ impl Records {
         }
     }
 
+    /// docs/spec/sync/pages.yaml, Fingerprint
+    pub(super) fn name(&mut self, id: &Arc<str>) -> u32 {
+        let number = self.enter(id);
+        self.rename(number);
+        number
+    }
+
+    /// docs/spec/sync/pages.yaml, Fingerprint
+    pub(super) fn rename(&mut self, number: u32) {
+        self.change(number, |row| row.named = row.named.saturating_add(1));
+        #[cfg(feature = "counters")]
+        {
+            self.names += 1;
+        }
+    }
+
+    /// docs/spec/sync/pages.yaml, Fingerprint
+    pub(super) fn unname(&mut self, number: u32) {
+        #[cfg(feature = "counters")]
+        match self.rows.get(number as usize) {
+            Some(Some(row)) if row.named > 0 => self.names -= 1,
+            _ => self.misnamed += 1,
+        }
+        self.change(number, |row| row.named = row.named.saturating_sub(1));
+    }
+
+    /// docs/spec/sync/pages.yaml, Fingerprint
+    #[cfg(feature = "counters")]
+    pub(super) const fn named(&self) -> (u64, u64) {
+        (self.names, self.misnamed)
+    }
+
     /// docs/spec/runtime/dispatch.yaml, Readers
     pub(super) fn share(&self, reads: &mut ReadSet) {
         let share = |id: &mut Arc<str>| self.intern(id);
@@ -511,11 +555,16 @@ impl Records {
         self.numbers.get(&Probe::Text(id)).copied()
     }
 
-    pub(super) fn id(&self, number: u32) -> Option<&str> {
+    /// docs/spec/sync/pages.yaml, Fingerprint
+    pub(super) fn named_id(&self, number: u32) -> Option<&Arc<str>> {
         match &self.rows.get(number as usize)?.as_ref()?.id {
             Key::Text(id) => Some(id),
             Key::Value(_) => None,
         }
+    }
+
+    pub(super) fn id(&self, number: u32) -> Option<&str> {
+        self.named_id(number).map(|id| &**id)
     }
 
     /// docs/spec/queries/watches.yaml, Unreturned

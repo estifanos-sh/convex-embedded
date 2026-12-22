@@ -131,8 +131,8 @@ struct Counted {
 #[derive(Default)]
 pub(crate) struct Readers {
     /// docs/spec/runtime/dispatch.yaml, Readers
-    numbers: ByTable<usize>,
-    tables: Vec<Filers>,
+    numbers: BTreeMap<Arc<str>, usize>,
+    tables: Vec<(Arc<str>, Filers)>,
     /// docs/spec/runtime/dispatch.yaml, Readers
     marks: Vec<(usize, bool)>,
     whole: ByTable<Filers>,
@@ -356,13 +356,14 @@ impl Readers {
             return *number;
         }
         let number = self.tables.len();
-        self.numbers.insert(table.to_owned(), number);
-        self.tables.push(Filers::default());
+        let name: Arc<str> = Arc::from(table);
+        self.numbers.insert(Arc::clone(&name), number);
+        self.tables.push((name, Filers::default()));
         number
     }
 
     fn enter_number(&mut self, reader: Reader, number: usize) {
-        if let Some(readers) = self.tables.get_mut(number) {
+        if let Some((_, readers)) = self.tables.get_mut(number) {
             readers.insert(reader);
         }
     }
@@ -374,7 +375,7 @@ impl Readers {
     }
 
     fn leave_number(&mut self, reader: Reader, number: usize) {
-        if let Some(readers) = self.tables.get_mut(number) {
+        if let Some((_, readers)) = self.tables.get_mut(number) {
             readers.remove(&reader);
         }
     }
@@ -384,6 +385,7 @@ impl Readers {
         self.numbers
             .get(table)
             .and_then(|number| self.tables.get(*number))
+            .map(|(_, readers)| readers)
     }
 
     fn add_whole(&mut self, reader: Reader, reads: &ReadSet) {
@@ -1112,5 +1114,30 @@ impl Fields {
         readers.reach(&change, &mut Set::new());
         readers.refile(1, &second, &ReadSet::empty(), false);
         crate::FIELDED.load(std::sync::atomic::Ordering::Relaxed) - before
+    }
+}
+
+impl storage::Namer for Readers {
+    fn name(&mut self, table: &str, id: &Arc<str>) -> storage::Name {
+        storage::Name {
+            table: u32::try_from(self.number(table)).unwrap_or(u32::MAX),
+            record: self.records.name(id),
+        }
+    }
+
+    fn rename(&mut self, name: storage::Name) {
+        self.records.rename(name.record);
+    }
+
+    fn unname(&mut self, name: storage::Name) {
+        self.records.unname(name.record);
+    }
+
+    fn table(&self, name: storage::Name) -> Option<&Arc<str>> {
+        self.tables.get(name.table as usize).map(|(table, _)| table)
+    }
+
+    fn id(&self, name: storage::Name) -> Option<&Arc<str>> {
+        self.records.named_id(name.record)
     }
 }

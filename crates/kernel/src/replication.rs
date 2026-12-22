@@ -309,8 +309,12 @@ pub static UNOPENED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn unopened(client: Client, operations: &mut remote::Operations) -> Failure {
-    *operations = client.retire();
+fn unopened(
+    client: Client,
+    operations: &mut remote::Operations,
+    watches: &mut crate::watches::Watches,
+) -> Failure {
+    *operations = client.retire(watches);
     Failure::from(RemoteError::Transport(
         "the bench failed this client's open".to_owned(),
     ))
@@ -559,7 +563,7 @@ impl Core {
                 |left| left.checked_sub(1),
             );
             match failing {
-                Ok(_) => Err(unopened(client, operations)),
+                Ok(_) => Err(unopened(client, operations, &mut self.watches)),
                 Err(_) => Ok(client),
             }
         });
@@ -596,7 +600,7 @@ impl Core {
             return;
         }
         if let ClientState::Active(client) = std::mem::take(&mut self.client) {
-            self.client = ClientState::Idle(client.retire());
+            self.client = ClientState::Idle(client.retire(&mut self.watches));
         }
         self.replication.attach = match self.replication.attach {
             Attach::Reopened | Attach::Reasked(_) => Attach::Reopened,

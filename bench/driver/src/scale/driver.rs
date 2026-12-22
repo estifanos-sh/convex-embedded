@@ -87,6 +87,7 @@ use storage::{
 };
 use value::Object;
 
+use super::names::Driven;
 use crate::HEAP;
 use crate::fixture::device::schema;
 
@@ -136,7 +137,7 @@ pub fn open(
     store: Arc<EmbeddedStore>,
     entropy: value::Entropy,
     operations: Operations,
-) -> Result<RemoteDriver, String> {
+) -> Result<Driven, String> {
     let config = RemoteConfig::new(
         DeploymentUrl::parse("http://127.0.0.1:9").map_err(|error| error.to_string())?,
     );
@@ -149,12 +150,13 @@ pub fn open(
         0,
         false,
     )
+    .map(Driven::new)
     .map_err(|error| error.to_string())
 }
 
 /// Connects the socket `driver` opened for: the socket, and the frame that answers its opening
 /// identity read signed out.
-pub fn connecting(driver: &mut RemoteDriver) -> Result<(u32, String, Vec<Effect>), String> {
+pub fn connecting(driver: &mut Driven) -> Result<(u32, String, Vec<Effect>), String> {
     let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
     driver.input(
         value::Time::ZERO,
@@ -170,7 +172,7 @@ pub fn connecting(driver: &mut RemoteDriver) -> Result<(u32, String, Vec<Effect>
 
 /// [`connecting`], the identity answered: the session attached, as a core's start leaves it,
 /// and every effect since the socket opened, its first flight among them.
-fn attached(driver: &mut RemoteDriver) -> Result<(u32, Vec<Effect>), String> {
+fn attached(driver: &mut Driven) -> Result<(u32, Vec<Effect>), String> {
     let (socket, identity, mut effects) = connecting(driver)?;
     driver.input(
         value::Time::ZERO,
@@ -185,7 +187,7 @@ fn attached(driver: &mut RemoteDriver) -> Result<(u32, Vec<Effect>), String> {
 
 /// [`attached`], its socket then lost: the socket the driver opens next, not yet connected, on
 /// which it sends again what the lost one left unanswered.
-fn reconnecting(driver: &mut RemoteDriver) -> Result<u32, String> {
+fn reconnecting(driver: &mut Driven) -> Result<u32, String> {
     let (socket, _) = attached(driver)?;
     driver.input(
         value::Time::ZERO,
@@ -386,7 +388,7 @@ pub fn inserting(
 pub fn linked(
     store: Arc<EmbeddedStore>,
     entropy: value::Entropy,
-) -> Result<(RemoteDriver, u32, Vec<Effect>), String> {
+) -> Result<(Driven, u32, Vec<Effect>), String> {
     scoped(store, entropy, Vec::new())
 }
 
@@ -405,7 +407,7 @@ pub fn scoped(
     store: Arc<EmbeddedStore>,
     mut entropy: value::Entropy,
     hold: Vec<Arc<RemoteSubscription>>,
-) -> Result<(RemoteDriver, u32, Vec<Effect>), String> {
+) -> Result<(Driven, u32, Vec<Effect>), String> {
     let mut driver = open(
         store,
         value::Entropy::new(entropy.read()),
@@ -724,7 +726,7 @@ pub type Pages = BTreeMap<String, serde_json::Value>;
 /// page of one row per scope entry, and later changes every page whose watch it answers in one
 /// transition.
 pub struct Deployment {
-    pub(super) driver: RemoteDriver,
+    pub(super) driver: Driven,
     /// The driver's store, read beside it.
     pub store: Arc<EmbeddedStore>,
     socket: u32,
@@ -844,7 +846,7 @@ impl Deployment {
     }
 
     /// A deployment answering `driver`, whose socket `socket` it has yet to connect.
-    pub fn new(driver: RemoteDriver, store: Arc<EmbeddedStore>, socket: u32) -> Self {
+    pub fn new(driver: Driven, store: Arc<EmbeddedStore>, socket: u32) -> Self {
         Self {
             driver,
             store,
@@ -907,7 +909,7 @@ impl Deployment {
     }
 
     /// The held fields' pairs the driver took from page answers.
-    pub const fn paged(&self) -> u64 {
+    pub fn paged(&self) -> u64 {
         self.driver.paged()
     }
 
@@ -2515,7 +2517,7 @@ pub fn response(request: u64, answers: &str) -> String {
 
 pub const NONE: &str = r#"{"outcome":"none","readyThrough":0,"rows":[],"effects":{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}"#;
 
-fn accepted(driver: &mut RemoteDriver) -> Result<(), String> {
+fn accepted(driver: &mut Driven) -> Result<(), String> {
     driver
         .effects()
         .iter()
@@ -3994,7 +3996,7 @@ fn shared(
         value::Entropy::new(entropy.read()),
         Operations::default(),
     )?;
-    let subscribe = |driver: &mut RemoteDriver, query: u64| {
+    let subscribe = |driver: &mut Driven, query: u64| {
         driver.input(
             value::Time::ZERO,
             Input::Call {
@@ -4425,12 +4427,88 @@ pub fn run(groups: &[String]) -> ExitCode {
     }
 }
 
+/// The record names one watched page's prints keep a row it holds once the deployment answered it
+/// `n` times, each answer adding one row, every replaced page's prints released; the names left
+/// once the driver retires; and the prints dropped without their names released or released past
+/// their names (docs/spec/sync/pages.yaml, Fingerprint).
+fn renamed(dir: &Path, n: usize) -> Result<(usize, usize, u64), String> {
+    let unreleased = remote::UNRELEASED.load(std::sync::atomic::Ordering::Relaxed);
+    let mut deployment = watching(dir, &format!("named-{n}"), 1, None)?;
+    let (query, id) = deployment
+        .watching
+        .first()
+        .cloned()
+        .ok_or("no page is watched")?;
+    let query_set = deployment.version.0;
+    for answer in 0..n {
+        let page = Deployment::page(Some(&id), 1 + answer, "n", "x");
+        deployment.transition(query_set, &[(query, page)]);
+        deployment.drain()?;
+    }
+    let live = deployment.driver.names.live();
+    let misnamed = deployment.driver.names.misnamed;
+    let retired = deployment.driver.released();
+    let dropped =
+        remote::UNRELEASED.load(std::sync::atomic::Ordering::Relaxed) - unreleased + misnamed;
+    Ok((live, retired, dropped))
+}
+
+/// The names rows: a page answered 100 and 1,000 times keeps one name a row it holds, retiring
+/// keeps none, and no print is dropped with its name held.
+fn named(dir: &Path) -> Result<bool, String> {
+    let n = 100;
+    let (live, retired, dropped) = renamed(dir, n)?;
+    let (live_m, retired_m, dropped_m) = renamed(dir, 10 * n)?;
+    let mut held = report(
+        "names: a page answered n times",
+        "live names",
+        n,
+        as_i64(live),
+        as_i64(live_m),
+        "one a held row, n + 1",
+        live == n + 1 && live_m == 10 * n + 1,
+    );
+    held &= report(
+        "names: retired",
+        "live names",
+        n,
+        as_i64(retired),
+        as_i64(retired_m),
+        "0",
+        retired == 0 && retired_m == 0,
+    );
+    held &= report(
+        "names: prints dropped unreleased or released twice",
+        "names",
+        n,
+        i64::try_from(dropped).unwrap_or(i64::MAX),
+        i64::try_from(dropped_m).unwrap_or(i64::MAX),
+        "0",
+        dropped == 0 && dropped_m == 0,
+    );
+    let (small, large) = (
+        remote::driver::Unprinted::new(u32::try_from(10 * n).unwrap_or(u32::MAX)).touched(),
+        remote::driver::Unprinted::new(u32::try_from(100 * n).unwrap_or(u32::MAX)).touched(),
+    );
+    held &= report(
+        "names: a rewrite removing each row of a page one at a time",
+        "slots a removal",
+        10 * n,
+        i64::try_from(small).unwrap_or(i64::MAX),
+        i64::try_from(large).unwrap_or(i64::MAX),
+        "<= 2x",
+        large <= 2 * small.max(1),
+    );
+    Ok(held)
+}
+
 /// A group of the driver's gates, run against the gates' directory.
 type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 9] = [
+const GROUPS: [Group; 10] = [
+    ("named", named),
     ("placed", placed),
     ("paired", paired),
     ("held", held),

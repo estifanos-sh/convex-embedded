@@ -312,9 +312,9 @@ impl Core {
         let store = &*self.store;
         let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None);
         self.watches.write(&lens, client, &mut self.broken);
-        client.list(now, self.peers.listing());
-        client.home(now, self.peers.rooms.asks());
-        client.keyed(now, self.slot.told());
+        client.list(now, self.peers.listing(), &mut self.watches);
+        client.home(now, self.peers.rooms.asks(), &mut self.watches);
+        client.keyed(now, self.slot.told(), &mut self.watches);
         let sealer = &mut self.outbox.sealer;
         let shared = (self.broken).read(&self.store, &mut self.budgets.withheld, |step| {
             sealer.withheld(step)
@@ -330,9 +330,10 @@ impl Core {
             step.fields().wanting()
         });
         if wanting == Some(true) {
-            client.wanted(now);
+            client.wanted(now, &mut self.watches);
         }
-        client.keyrings(now, self.outbox.sealer.asks(&self.store, &mut self.broken));
+        let asks = self.outbox.sealer.asks(&self.store, &mut self.broken);
+        client.keyrings(now, asks, &mut self.watches);
         client.run(
             now,
             (store, &mut self.outbox, &mut self.watches, &mut self.broken),
@@ -356,7 +357,8 @@ impl Core {
             });
             if let Some(now_withheld) = again.filter(|again| *again != withheld) {
                 // docs/spec/sync/keys.yaml, Borne
-                client.keyrings(now, self.outbox.sealer.asks(&self.store, &mut self.broken));
+                let asks = self.outbox.sealer.asks(&self.store, &mut self.broken);
+                client.keyrings(now, asks, &mut self.watches);
                 client.share(
                     now,
                     (now_withheld, None),

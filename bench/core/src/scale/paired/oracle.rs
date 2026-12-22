@@ -8932,10 +8932,28 @@ impl Rooms {
         if let Some(found) = self.granted() {
             return Ok(Some(("granted", found)));
         }
+        if let Some(found) = self.printed() {
+            return Ok(Some(("named", found)));
+        }
         if let Some(found) = self.disclosed(matches!(act, Act::Quiet))? {
             return Ok(Some(("disclosed", found)));
         }
         Ok(self.check())
+    }
+
+    /// Whether a device's record names match its held page prints (**named**;
+    /// docs/spec/sync/pages.yaml, Fingerprint): a device with no client keeps no print's name, and
+    /// no release finds its record's name already gone, so no number a print keeps can come to
+    /// name another row once its record's slot is reused. What it found where one did not.
+    fn printed(&self) -> Option<String> {
+        self.world.peers.iter().enumerate().find_map(|(at, peer)| {
+            let (names, misnamed) = peer.driven.core.named();
+            (names > 0 || misnamed > 0).then(|| {
+                format!(
+                    "device {at} keeps {names} print names with no client and released {misnamed} names it did not hold"
+                )
+            })
+        })
     }
 
     /// Whether every call a device's core served ran under the identity and partition its store

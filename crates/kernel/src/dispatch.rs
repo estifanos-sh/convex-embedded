@@ -751,7 +751,11 @@ impl Core {
         if !self.landings.is_empty()
             && let ClientState::Active(client) = &mut self.client
         {
-            client.keyrings(now, self.outbox.sealer.asks(&self.store, &mut self.broken));
+            client.keyrings(
+                now,
+                self.outbox.sealer.asks(&self.store, &mut self.broken),
+                &mut self.watches,
+            );
         }
         while let Some(Tail { settles, commit }) = self.landings.pop_front() {
             let mut lent = &self.outbox.sealer;

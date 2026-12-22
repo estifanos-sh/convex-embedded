@@ -693,6 +693,30 @@ pub struct RemotePrint {
     pub id: std::sync::Arc<str>,
 }
 
+/// docs/spec/sync/pages.yaml, Fingerprint
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Name {
+    pub table: u32,
+    pub record: u32,
+}
+
+/// docs/spec/sync/pages.yaml, Fingerprint
+pub trait Namer {
+    fn name(&mut self, table: &str, id: &std::sync::Arc<str>) -> Name;
+    fn rename(&mut self, name: Name);
+    fn unname(&mut self, name: Name);
+    fn table(&self, name: Name) -> Option<&std::sync::Arc<str>>;
+    fn id(&self, name: Name) -> Option<&std::sync::Arc<str>>;
+
+    fn spell(&self, print: [u8; 8], name: Name) -> Option<RemotePrint> {
+        Some(RemotePrint {
+            print,
+            table: std::sync::Arc::clone(self.table(name)?),
+            id: std::sync::Arc::clone(self.id(name)?),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemotePageAttempt {
     pub subscription: String,

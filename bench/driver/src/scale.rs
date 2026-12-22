@@ -9,6 +9,7 @@ pub mod directory;
 pub mod driver;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod edge;
+pub mod names;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod read;
 #[cfg(not(target_arch = "wasm32"))]

@@ -27,7 +27,7 @@ pub use driver::clock::{Cause, Wake};
 pub use driver::{
     AcceptedIdentity, ActionEnd, Answered, Card, CarriedAnswer, Carry, Command, Effect, Forward,
     Home, Input, KeyringAnswer, KeyringAppend, KeyringRead, KeyringRefusal, Lent, Named,
-    Operations, RemoteCursor, RemoteDriver, RemoteScope, RemoteSubscription, Route,
+    Operations, RemoteCursor, RemoteDriver, RemoteScope, RemoteSubscription, Route, Turn,
 };
 pub use error::{Behind, Halt, RemoteError, RemoteExit, Said};
 pub use push::{Hosted, RuntimeWireIdentity};
@@ -56,6 +56,14 @@ pub static RESOLVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 /// docs/spec/sync/link.yaml, Counted
 #[cfg(feature = "counters")]
 pub static HELD_VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// docs/spec/sync/pages.yaml, Rewritten
+#[cfg(feature = "counters")]
+pub static UNPRINTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// docs/spec/sync/pages.yaml, Fingerprint
+#[cfg(feature = "counters")]
+pub static UNRELEASED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// docs/spec/sync/link.yaml, Counted
 #[inline]

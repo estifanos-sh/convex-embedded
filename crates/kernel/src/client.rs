@@ -235,13 +235,18 @@ impl Client {
     }
 
     /// docs/spec/sync/peers.yaml, Members
-    pub(crate) fn list(&mut self, now: Time, listing: Option<&remote::Card>) {
-        self.driver.list(now, listing);
+    pub(crate) fn list(
+        &mut self,
+        now: Time,
+        listing: Option<&remote::Card>,
+        watches: &mut Watches,
+    ) {
+        self.driver.list(watches.turn(now), listing);
     }
 
     /// docs/spec/sync/peers.yaml, Homes
-    pub(crate) fn home(&mut self, now: Time, asked: &[remote::Home]) {
-        self.driver.home(now, asked);
+    pub(crate) fn home(&mut self, now: Time, asked: &[remote::Home], watches: &mut Watches) {
+        self.driver.home(watches.turn(now), asked);
     }
 
     /// docs/spec/sync/peers.yaml, Released, Ranked; docs/spec/sync/pages.yaml, Unreturned
@@ -261,23 +266,23 @@ impl Client {
         {
             return;
         }
-        self.driver.asked(now, asked);
-        self.driver.followed(now, moved.followed);
-        self.driver.placed(now, moved.placed);
-        self.driver.left(now, moved.left);
+        self.driver.asked(watches.turn(now), asked);
+        self.driver.followed(watches.turn(now), moved.followed);
+        self.driver.placed(watches.turn(now), moved.placed);
+        self.driver.left(watches.turn(now), moved.left);
         for effect in self.driver.effects() {
             self.release(effect, store, outbox, watches, broken);
         }
     }
 
     /// docs/spec/fields/log.yaml, Followed
-    pub(crate) fn wanted(&mut self, now: Time) {
-        self.driver.wanted(now);
+    pub(crate) fn wanted(&mut self, now: Time, watches: &mut Watches) {
+        self.driver.wanted(watches.turn(now));
     }
 
     /// docs/spec/fields/ids.yaml, Owner
-    pub(crate) fn keyed(&mut self, now: Time, key: Option<[u8; 32]>) {
-        self.driver.key(now, key);
+    pub(crate) fn keyed(&mut self, now: Time, key: Option<[u8; 32]>, watches: &mut Watches) {
+        self.driver.key(watches.turn(now), key);
     }
 
     /// docs/spec/sync/peers.yaml, Return; docs/spec/sync/keys.yaml, Ordered
@@ -287,7 +292,7 @@ impl Client {
         (below, asked): (Option<u64>, Option<u64>),
         (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
     ) {
-        self.driver.share(now, below, asked);
+        self.driver.share(watches.turn(now), below, asked);
         for effect in self.driver.effects() {
             self.release(effect, store, outbox, watches, broken);
         }
@@ -298,9 +303,15 @@ impl Client {
     }
 
     /// docs/spec/sync/keys.yaml, Held; docs/spec/sync/sealer.yaml, Asked
-    pub(crate) fn keyrings(&mut self, now: Time, asks: Option<crate::sealer::Asks>) {
+    pub(crate) fn keyrings(
+        &mut self,
+        now: Time,
+        asks: Option<crate::sealer::Asks>,
+        watches: &mut Watches,
+    ) {
         if let Some((reads, appends, reloaded)) = asks {
-            self.driver.keyrings(now, reads, appends, reloaded);
+            self.driver
+                .keyrings(watches.turn(now), reads, appends, reloaded);
         }
     }
 
@@ -315,7 +326,7 @@ impl Client {
         records: Vec<remote::Carry>,
         (store, outbox, watches, broken): (&EmbeddedStore, &mut Outbox, &mut Watches, &mut Broken),
     ) {
-        self.driver.carry(now, records);
+        self.driver.carry(watches.turn(now), records);
         for effect in self.driver.effects() {
             self.release(effect, store, outbox, watches, broken);
         }
@@ -399,8 +410,8 @@ impl Client {
         self.driver.operations_mut()
     }
 
-    pub(crate) fn retire(self) -> Operations {
-        self.driver.retire()
+    pub(crate) fn retire(self, watches: &mut Watches) -> Operations {
+        self.driver.retire(watches.names())
     }
 
     /// docs/spec/runtime/kernel.yaml, Woken
@@ -669,10 +680,7 @@ impl Client {
         for (at, socket, text) in std::mem::take(&mut self.frames).into_iter().rev() {
             frames.push_front((at, socket, Cow::Owned(text)));
         }
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.driver.resume(now))) {
-            self.driver
-                .panicked(RemoteExit::panic(payload.as_ref(), None));
-        }
+        self.guarded(watches.turn(now), RemoteDriver::resume);
         while !self.driver.interrupted() {
             let frame_first = match (frames.front(), self.waiting.front()) {
                 (Some((at, socket, _)), waiting) => {
@@ -709,10 +717,7 @@ impl Client {
             .is_some_and(|(_, socket, _)| self.driver.holds(*socket));
         self.hold(frames);
         self.driver.queued(now, held);
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.driver.due(now))) {
-            self.driver
-                .panicked(RemoteExit::panic(payload.as_ref(), None));
-        }
+        self.guarded(watches.turn(now), RemoteDriver::due);
         for effect in self.driver.effects() {
             self.release(effect, store, outbox, watches, broken);
         }
@@ -759,12 +764,21 @@ impl Client {
         {
             self.provider = self.authenticates.pop_front().flatten();
         }
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.driver.input(now, input))) {
-            self.driver
-                .panicked(RemoteExit::panic(payload.as_ref(), None));
-        }
+        self.guarded(watches.turn(now), |driver, turn| driver.input(turn, input));
         for effect in self.driver.effects() {
             self.release(effect, store, outbox, watches, broken);
+        }
+    }
+
+    /// docs/spec/storage/close.md, Settled; docs/spec/sync/remote.yaml, Ended
+    fn guarded(
+        &mut self,
+        turn: remote::Turn<'_>,
+        step: impl FnOnce(&mut RemoteDriver, remote::Turn<'_>),
+    ) {
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| step(&mut self.driver, turn))) {
+            self.driver
+                .panicked(RemoteExit::panic(payload.as_ref(), None));
         }
     }
 

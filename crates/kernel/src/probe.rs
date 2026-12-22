@@ -300,6 +300,17 @@ impl Core {
         self.hosted.visits()
     }
 
+    /// docs/spec/sync/pages.yaml, Fingerprint
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub const fn named(&self) -> (u64, u64) {
+        let (names, misnamed) = self.watches.printed();
+        match &self.client {
+            ClientState::Active(_) => (0, misnamed),
+            ClientState::Idle(_) => (names, misnamed),
+        }
+    }
+
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     #[must_use]
