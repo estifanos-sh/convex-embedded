@@ -151,6 +151,8 @@ pub(crate) struct Fan {
     leased: BTreeMap<(u32, String), u32>,
     /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Urls
     moved: Vec<(u32, Leases)>,
+    #[cfg(feature = "counters")]
+    visits: u64,
 }
 
 /// docs/spec/runtime/kernel.yaml, Subscribed
@@ -373,6 +375,12 @@ impl Fan {
         Some(!self.shared.get(&watch)?.hosted.is_empty())
     }
 
+    /// docs/spec/runtime/kernel.yaml, Gauged
+    #[cfg(feature = "counters")]
+    pub(crate) const fn visits(&self) -> u64 {
+        self.visits
+    }
+
     #[cfg(feature = "counters")]
     pub(crate) fn watch_of(&self, subscriber: u32) -> Option<u32> {
         self.subscribers
@@ -415,11 +423,14 @@ impl Fan {
     pub(crate) fn owe(&mut self, subscriber: u32) -> Option<u32> {
         let Subscribed { client, watch } = *self.subscribers.get(&subscriber)?;
         let shown = self.shared.get_mut(&watch)?.debts.get_mut(&client)?;
-        if !shown
-            .owed
-            .iter()
-            .any(|owed| owed.waiting.contains(&subscriber))
-        {
+        let waits = shown.owed.iter().any(|owed| {
+            #[cfg(feature = "counters")]
+            {
+                self.visits += 1;
+            }
+            owed.waiting.contains(&subscriber)
+        });
+        if !waits {
             return None;
         }
         shown.next = shown.next.wrapping_add(1);
@@ -442,6 +453,10 @@ impl Fan {
         let mut released = Vec::new();
         let next = shown.next;
         shown.owed.retain_mut(|owed| {
+            #[cfg(feature = "counters")]
+            {
+                self.visits += 1;
+            }
             if through
                 .is_none_or(|through| next.wrapping_sub(owed.id) >= next.wrapping_sub(through))
             {

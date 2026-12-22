@@ -8,7 +8,8 @@
 //! - `leases`: two clients' `n` subscribers each of one list of files hold and give up each client's
 //!   URLs (docs/spec/queries/watches.yaml, Urls): held once a client, at its first subscriber; one
 //!   an edit drops given up once each of the client's subscribers told it was shown or left; and
-//!   the rest as its last subscriber closes or it departs;
+//!   the rest as its last subscriber closes or it departs. `n` edits queued for two subscribers
+//!   cost a debt visited a number told, and none to the one owing nothing as it asks again;
 //! - R4 `unlanded read`: `n` watches of a row another replica minted whose row has not landed,
 //!   and a write to the table, reruns none;
 //! - R4 `landed read`: `n` watches of a hosted id no mapping names, and the settlement of the
@@ -169,13 +170,13 @@ fn moved(
     Ok((urls, owed))
 }
 
-/// Three files stored, each named by a row of the list, and what its URL names it.
-fn stored(driven: &mut Driven) -> Result<(Vec<Value>, Vec<String>), String> {
+/// `count` files stored, each named by a row of the list, and what its URL names it.
+fn stored(driven: &mut Driven, count: u32) -> Result<(Vec<Value>, Vec<String>), String> {
     let mut bytes = Object::new();
     bytes.insert("bytes", Value::Float64(16.0));
     let bytes = Value::Object(bytes);
     let (mut files, mut names) = (Vec::new(), Vec::new());
-    for at in 0..3 {
+    for at in 0..count {
         let file = driven
             .call(CallKind::Action, "local/files:fileStore", &bytes)?
             .ok_or("fileStore did not settle")?;
@@ -297,7 +298,7 @@ fn leases(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
         attached(&mut driven, "first")?,
         attached(&mut driven, "second")?,
     );
-    let (files, names) = stored(&mut driven)?;
+    let (files, names) = stored(&mut driven, 3)?;
     let mut wrong = 0;
     for (name, turn, expected) in history(clients, n) {
         let moved = moved(&mut driven, &names, turn, &files)?;
@@ -319,6 +320,79 @@ fn leased(pack: &str, dir: &Path) -> Result<bool, String> {
         leases(pack, dir, 2)?,
         leases(pack, dir, 20)?,
     ))
+}
+
+/// What two subscribers of one list cost the core of the `n` edits that each dropped a file of it.
+struct Drained {
+    /// The debts visited as each told it was shown the edits, one by one and in their order.
+    told: u64,
+    /// Those visited as the one owing none asked for the answer again, the other owing all.
+    asked: u64,
+}
+
+/// docs/spec/queries/watches.yaml, Urls: every edit's file is given up as the second tells its
+/// number, none before.
+fn drained(pack: &str, dir: &Path, n: u32) -> Result<Drained, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("watched-drained-{n}")))?;
+    let (files, names) = stored(&mut driven, n)?;
+    for at in [FIRST, SECOND] {
+        watch(
+            &mut driven,
+            at,
+            "attachments:urls",
+            &watch_args("leases", &[]),
+        )?;
+    }
+    for (at, number) in (0..files.len()).zip(1..) {
+        let (urls, owed) = moved(&mut driven, &names, Turn::Unlink(at), &files)?;
+        if !urls.is_empty() || owed != [number] {
+            return Err(format!(
+                "edit {number} moved {urls:?} and owed {owed:?}, not its own number alone"
+            ));
+        }
+    }
+    let show = |driven: &mut Driven, watch: u32, gives: bool| -> Result<u64, String> {
+        let before = driven.core.debt_visits();
+        for (at, owed) in (0..files.len()).zip(1..) {
+            let turn = Turn::Drive(vec![CoreInput::Shown { watch, owed }]);
+            let (urls, _) = moved(driven, &names, turn, &files)?;
+            let given: &[(Vec<usize>, Vec<usize>)] = &[(Vec::new(), vec![at])];
+            if urls != if gives { given } else { &[] } {
+                return Err(format!("watch {watch} shown edit {owed} moved {urls:?}"));
+            }
+        }
+        Ok(driven.core.debt_visits() - before)
+    };
+    let first = show(&mut driven, FIRST, false)?;
+    let before = driven.core.debt_visits();
+    driven.drive(vec![CoreInput::Unheld { watch: FIRST }])?;
+    let asked = driven.core.debt_visits() - before;
+    Ok(Drained {
+        told: first + show(&mut driven, SECOND, true)?,
+        asked,
+    })
+}
+
+fn drains(pack: &str, dir: &Path) -> Result<bool, String> {
+    let n = 100;
+    let (small, large) = (drained(pack, dir, n)?, drained(pack, dir, 10 * n)?);
+    let told = super::linear(
+        "leases",
+        "url debts told",
+        "debts visited as two subscribers show n edits one by one",
+        u64::from(n),
+        small.told,
+        large.told,
+    );
+    let asked = super::flat(
+        "leases",
+        "url debts asked",
+        "debts visited as one owing none asks again beside one owing n",
+        u64::from(n),
+        small.asked,
+        large.asked,
+    );
+    Ok(told && asked)
 }
 
 fn unlanded(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
@@ -405,6 +479,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             files_large.1,
         );
         pass &= leased(pack, &dir)?;
+        pass &= drains(pack, &dir)?;
         pass &= super::none(
             "R4",
             "unlanded read",

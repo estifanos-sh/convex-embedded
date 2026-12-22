@@ -261,6 +261,13 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     #[must_use]
+    pub const fn debt_visits(&self) -> u64 {
+        self.outbox.fan.visits()
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gauged
+    #[cfg(feature = "counters")]
+    #[must_use]
     pub const fn call_visits(&self) -> u64 {
         self.calls.visits()
     }
