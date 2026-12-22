@@ -4849,5 +4849,27 @@
     "entropy": 169,
     "owner": "oracle-reds (T-01a29b7a-90d2)",
     "cause": "the oracle allowed no end to a reaction pending at a corrupt end, whose barrier its unreadable store cannot name (docs/spec/sync/reset.md, Carried; docs/spec/mutations/online.yaml, Offline)"
+  },
+  {
+    "side": "planted",
+    "class": "disclosed | device #'s view answered space # as bob's membership, standing in Some(\"alice\") then Some(\"alice\")",
+    "steps": [
+      {
+        "op": "tab",
+        "at": 0,
+        "page": 0,
+        "other": true
+      },
+      {
+        "op": "quiet"
+      },
+      {
+        "op": "stop",
+        "at": 0
+      }
+    ],
+    "entropy": 1,
+    "owner": "oracle (T-01a29263-1ba9-7060-acde-0fc6fe676af3)",
+    "cause": "seed 1: a host's stop judges a provider awaiting while another account's tab holds the store offline, and its spaces:get view, refused as unadmitted, fell back to the landed copy of the store's partition, the other account's membership; red until a refused run publishes its refusal (docs/spec/runtime/kernel.yaml, Admitted; principles.yaml, Authorization)"
   }
 ]

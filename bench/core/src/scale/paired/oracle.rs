@@ -8035,6 +8035,7 @@ impl Rooms {
 
     /// The step `act` taken and checked: the check that failed, if one did.
     pub(super) fn step(&mut self, act: &Act) -> Result<Option<(&'static str, String)>, String> {
+        let stood: [Option<&'static str>; DEVICES] = std::array::from_fn(|at| self.account(at));
         self.act(act)?;
         for at in 0..DEVICES {
             if !self.online(at) {
@@ -8044,7 +8045,54 @@ impl Rooms {
         if let Some(found) = self.landed() {
             return Ok(Some(("landed", found)));
         }
+        if let Some(found) = self.disclosed(&stood) {
+            return Ok(Some(("disclosed", found)));
+        }
         Ok(self.check())
+    }
+
+    /// Whether every answer the step published to a device's view of a space (`spaces:get`) was
+    /// the membership of the account its device stood in before or after the step, never another
+    /// account's (**disclosed**): a view is made as its device's provider, so a tab signed in to
+    /// another account leaves it loading (Principle 6; docs/spec/runtime/kernel.yaml, Admitted;
+    /// sync/auth/switch.yaml, `PartitionedLane`). What it found where one was not.
+    fn disclosed(&mut self, stood: &[Option<&'static str>; DEVICES]) -> Option<String> {
+        let mut found = None;
+        for (at, was) in stood.iter().enumerate() {
+            let now = self.account(at);
+            let spaces: Vec<u32> = self
+                .pages
+                .iter()
+                .filter_map(|page| page.views.get(at)?.as_ref())
+                .map(|view| view.blocks + 1)
+                .collect();
+            let Some(peer) = self.world.peers.get_mut(at) else {
+                continue;
+            };
+            let driven = &mut peer.driven;
+            let published = driven.published.as_deref().unwrap_or_default();
+            let unread = published.get(driven.read..).unwrap_or_default();
+            found = found.or_else(|| {
+                unread.iter().find_map(|publication| {
+                    let Some(CoreAnswer::Returned { value }) = &publication.answer else {
+                        return None;
+                    };
+                    let watch = publication
+                        .subscribers
+                        .iter()
+                        .find(|watch| spaces.contains(watch))?;
+                    let answered = Value::decode(value).ok()?;
+                    let user = answered.get("member")?.get("user")?.as_str()?;
+                    (Some(user) != *was && Some(user) != now).then(|| {
+                        format!(
+                            "device {at}'s view answered space {watch} as {user}'s membership, standing in {was:?} then {now:?}"
+                        )
+                    })
+                })
+            });
+            driven.read = published.len();
+        }
+        found
     }
 
     /// Whether each view, at the end of every core turn the step took, agreed (**landed**): a

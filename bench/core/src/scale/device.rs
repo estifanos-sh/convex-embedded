@@ -95,6 +95,8 @@ pub(super) struct Driven {
     /// The publications the core released, each with the subscribers it named, kept only for a
     /// gate that reads them.
     pub(super) published: Option<Vec<Publication>>,
+    /// How many of `published` a gate already read: none for a fresh core.
+    pub(super) read: usize,
     /// The token reads, closes, ticks, moves, statuses, ends and traces the core answered with,
     /// kept only for a gate that reads them.
     pub(super) heard: Option<Vec<CoreEffect>>,
@@ -432,6 +434,7 @@ impl Driven {
             wire: Vec::new(),
             plays,
             published: None,
+            read: 0,
             heard: None,
             peered: None,
             others: None,
