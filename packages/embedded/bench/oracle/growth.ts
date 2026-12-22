@@ -21,6 +21,7 @@ import { DocumentSize } from "../../src/lib/size";
 import { Applies } from "./applies";
 import { Bundled } from "./bundled";
 import { Carry, type Stand } from "./carry";
+import { Passed } from "./passed";
 import { Replay } from "./replay";
 import { Builders } from "./builders";
 import { Transport } from "../../src/server/transport";
@@ -2112,6 +2113,7 @@ export class Growth {
       ...(await new Replay(SEED).copied()),
       ...(await new Replay(SEED).staled()),
       ...(await new Replay(SEED).knowing()),
+      ...(await new Passed().run()).map((message) => ({ check: "passed", message })),
     ];
     for (const failure of failures)
       print(
