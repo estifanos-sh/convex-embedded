@@ -1335,6 +1335,7 @@ export class Versions implements HostedIds {
       return txn.room(metric);
     if (metric === "documentsWritten") return LIMITS.documentsWritten;
     if (metric === "bytesWritten") return LIMITS.bytesWritten;
+    if (metric === "functionsScheduled") return LIMITS.functionsScheduled;
     return Number.MAX_SAFE_INTEGER;
   }
 
