@@ -30,7 +30,7 @@ use crate::push::Image;
 use crate::types::SealedImage;
 
 /// docs/spec/storage/outbox.md, Version
-const VERSION: u8 = 19;
+const VERSION: u8 = 20;
 /// docs/spec/storage/outbox.md, Records
 const SETTLED: u8 = 3;
 const SETTLED_TEXT: usize = "{\"settled\":[]}".len();
