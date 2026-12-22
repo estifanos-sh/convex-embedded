@@ -614,6 +614,7 @@ const entries = {
     retry: { kind: "mutation", placement: "replicated", visibility: "public" },
     second: { kind: "mutation", placement: "replicated", visibility: "public" },
     spoilPages: { kind: "mutation", placement: "replicated", visibility: "internal" },
+    stamps: { kind: "mutation", placement: "replicated", visibility: "public" },
     stat: { kind: "mutation", placement: "replicated", visibility: "public" },
     unlink: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
@@ -649,7 +650,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "8396b7bcfcc1abe28136e590a6628797a05d9ecd757f1cd9bac483e300ecc074";
+export const moduleGraphHash = "02eeeba9df3f0881cb2d6c1bc13915b783a2f5cf25ddf0166dcd51a4433e9588";
 
 export const schemaHash = "b886198d77f1c48f16c0bcecde66de0a54c0152cc1984d288c78cd35eedbd274";
 

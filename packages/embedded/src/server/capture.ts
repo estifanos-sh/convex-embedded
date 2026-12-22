@@ -40,6 +40,7 @@ import { HeldKind } from "./held";
 import { disclosedOf } from "./settles";
 import { Veiled } from "./veiled";
 import { Turn } from "./turn";
+import { Cached } from "./cached";
 import type { Views } from "./views";
 import type {
   Born,
@@ -91,11 +92,6 @@ interface Deferred {
   readonly refuse: readonly Root["rooted"][];
   readonly message: string;
 }
-
-/** {@link Inserted} */
-type Stamp =
-  | { readonly kind: "unstamped" }
-  | { readonly kind: "asked"; readonly read: Promise<GenericDocument | null> };
 
 export class Capture implements HostedReader {
   protected readonly real: HostedReader;
@@ -165,7 +161,7 @@ export class Capture implements HostedReader {
     { readonly key: string; readonly accessors: Map<string, unknown> }
   >();
   #sealed = false;
-  readonly #rows = new Map<string, GenericDocument | null>();
+  readonly #rows = new Cached();
   /** {@link Answered} */
   protected readonly inserted = new Map<string, GenericDocument>();
   /** {@link Rooted} */
@@ -177,10 +173,6 @@ export class Capture implements HostedReader {
     string,
     { table: string; row: string; rooted: Root["rooted"] | Promise<Root["rooted"]> }
   >();
-  /** {@link Snapshot} */
-  readonly #snapshot = new Set<string>();
-  /** {@link Inserted} */
-  readonly #unstamped = new Map<string, Stamp>();
   readonly lineages: Lineages;
   readonly reads: Reads | undefined;
   bounds: Bounds;
@@ -341,8 +333,7 @@ export class Capture implements HostedReader {
       if (root.read === undefined) continue;
       const key = memberKey(root.table, root.read.rowId);
       if (this.#rows.has(key)) continue;
-      this.#rows.set(key, root.read.row);
-      this.#snapshot.add(key);
+      this.#rows.stood(key, root.read.row);
       this.lineages.learn(root.table, root.read.rowId);
     }
   }
@@ -394,7 +385,7 @@ export class Capture implements HostedReader {
     next: GenericDocument,
     written?: readonly string[],
   ): boolean {
-    if (current === null || this.#snapshot.has(memberKey(table, id))) return true;
+    if (current === null || this.#rows.get(memberKey(table, id))?.kind === "stood") return true;
     if (written === undefined) return !Value.equal(current, next);
     return [...written.filter((field) => field !== EMBEDDED), EMBEDDED].some(
       (field) => !Value.equal(current[field], next[field]),
@@ -402,13 +393,9 @@ export class Capture implements HostedReader {
   }
 
   protected wrote(table: string, id: string, row: GenericDocument | null | undefined): void {
-    const key = memberKey(table, id);
-    this.#snapshot.delete(key);
     this.inserted.delete(id);
-    if (row === undefined) this.#unstamped.delete(key);
     if (row === undefined) this.source?.forget([{ table, rowId: id }]);
-    if (row === undefined) this.#rows.delete(key);
-    else this.#rows.set(key, row);
+    this.#rows.wrote(memberKey(table, id), row);
   }
 
   /** {@link Seated} */
@@ -466,7 +453,7 @@ export class Capture implements HostedReader {
       const key = memberKey(table, rowId);
       const at = `${key}\u0000${name}`;
       const held = this.before.get(key);
-      const current = this.#rows.get(key);
+      const current = this.#rows.value(key);
       if (
         inserted.has(key) ||
         this.born.has(at) ||
@@ -497,7 +484,7 @@ export class Capture implements HostedReader {
     const out = new Map<string, Seat>();
     for (const at of this.departed) {
       const [table = "", rowId = "", name = ""] = at.split("\u0000");
-      const held = this.#rows.get(memberKey(table, rowId));
+      const held = this.#rows.value(memberKey(table, rowId));
       const current =
         held === undefined || held === null ? held : this.#unstood(table, rowId, held);
       const value: unknown = current?.[name];
@@ -516,7 +503,7 @@ export class Capture implements HostedReader {
   async again(rows: readonly { table: string; rowId: string }[]): Promise<void> {
     for (const { table, rowId } of rows) {
       const id = this.real.normalizeId(table, rowId);
-      if (id === null) this.#rows.set(memberKey(table, rowId), null);
+      if (id === null) this.#rows.read(memberKey(table, rowId), null);
       else await this.row(table, id);
     }
   }
@@ -663,7 +650,7 @@ export class Capture implements HostedReader {
   }
 
   async known(table: string, id: string): Promise<GenericDocument | null> {
-    const held = this.#rows.get(memberKey(table, id));
+    const held = this.#rows.value(memberKey(table, id));
     if (held !== undefined) return held;
     const found = this.real.normalizeId(table, id);
     return found === null ? null : this.row(table, found);
@@ -746,78 +733,63 @@ export class Capture implements HostedReader {
   }
 
   async visible(table: string, id: string): Promise<GenericDocument | null> {
-    const row = await this.known(table, id);
+    await this.known(table, id);
     await this.#stamp(table, id);
-    return await this.#held(table, this.#rows.get(memberKey(table, id)) ?? row);
+    return await this.#held(table, this.#rows.value(memberKey(table, id)) ?? null);
   }
 
   /** {@link Owned} */
   async row(table: string, id: GenericId<string>): Promise<GenericDocument | null> {
     const key = memberKey(table, id);
-    const cached = this.#rows.get(key);
+    const cached = this.#rows.value(key);
     if (cached !== undefined) return cached;
     const written = this.ledger.inserted(id) ? this.inserted.get(id) : undefined;
     if (written !== undefined) {
       // docs/spec/fields/log.yaml, Inserted
       const current: GenericDocument = { ...written, _id: id, _creationTime: 0 };
-      this.#unstamped.set(key, { kind: "unstamped" });
+      this.#rows.inserted(key, current);
       this.#transaction.add(key);
-      this.#rows.set(key, current);
       this.lineages.learn(table, id);
       return current;
     }
     const snapped = this.ledger.inserted(id) ? undefined : await this.source?.read(table, id);
     const current = snapped === undefined ? await this.real.get(table, id) : snapped;
-    (snapped === undefined ? this.#transaction : this.#snapshot).add(key);
-    this.#rows.set(key, current);
+    if (snapped === undefined) {
+      this.#transaction.add(key);
+      this.#rows.read(key, current);
+    } else this.#rows.stood(key, current);
     if (current !== null) this.lineages.learn(table, id);
     return current;
   }
 
   /** {@link Inserted} */
-  async #stamp(table: string, id: string): Promise<boolean> {
+  async #stamp(table: string, id: string): Promise<void> {
     const key = memberKey(table, id);
-    const stamp = this.#unstamped.get(key);
-    if (stamp === undefined) return false;
-    const found = this.real.normalizeId(table, id);
-    const read =
-      stamp.kind === "asked"
-        ? stamp.read
-        : found === null
-          ? Promise.resolve(null)
-          : this.real.get(table, found);
-    if (stamp.kind === "unstamped") this.#unstamped.set(key, { kind: "asked", read });
+    const read = this.#rows.ask(key, async () => {
+      const found = this.real.normalizeId(table, id);
+      return found === null ? null : await this.real.get(table, found);
+    });
+    if (read === undefined) return;
     let stored: GenericDocument | null;
     try {
       stored = await read;
     } catch (error) {
-      if (this.#pending(key, read)) this.#unstamped.set(key, { kind: "unstamped" });
+      this.#rows.answered(key, read, undefined);
       throw error;
     }
-    if (!this.#pending(key, read)) return true;
-    this.#unstamped.delete(key);
-    const cached = this.#rows.get(key);
-    if (stored !== null && cached !== undefined && cached !== null)
-      this.#rows.set(key, { ...cached, _creationTime: stored._creationTime });
-    return true;
-  }
-
-  #pending(key: string, read: Promise<GenericDocument | null>): boolean {
-    const stamp = this.#unstamped.get(key);
-    return stamp?.kind === "asked" && stamp.read === read;
+    this.#rows.answered(key, read, stored);
   }
 
   /** {@link Hold} */
   async #joined(table: string, id: GenericId<string>): Promise<GenericDocument | null> {
     const key = memberKey(table, id);
     if (!this.#rows.has(key) && this.ledger.inserted(id)) await this.row(table, id);
-    if (await this.#stamp(table, id)) return this.#rows.get(key) ?? null;
-    const cached = this.#rows.get(key);
-    if (cached !== undefined && !this.#snapshot.has(key)) return cached;
+    await this.#stamp(table, id);
+    const entry = this.#rows.get(key);
+    if (entry !== undefined && entry.kind !== "stood") return this.#rows.value(key) ?? null;
     const current = await this.real.get(table, id);
-    this.#snapshot.delete(key);
     this.#transaction.add(key);
-    this.#rows.set(key, current);
+    this.#rows.read(key, current);
     if (current !== null) this.lineages.learn(table, id);
     return current;
   }
@@ -936,13 +908,9 @@ export class Capture implements HostedReader {
     const key = memberKey(table, rowId);
     this.#handed.add(key);
     if (queried) this.#transaction.add(key);
-    if (queried && (!this.#rows.has(key) || this.#snapshot.has(key))) {
-      this.#rows.set(key, stored);
-      this.#snapshot.delete(key);
-    }
-    const cached = this.#rows.get(key);
-    if (queried && this.#unstamped.delete(key) && cached !== undefined && cached !== null)
-      this.#rows.set(key, { ...cached, _creationTime: stored._creationTime });
+    const entry = this.#rows.get(key);
+    if (queried && (entry === undefined || entry.kind === "stood")) this.#rows.read(key, stored);
+    else if (queried) this.#rows.stamped(key, stored);
     this.#read.add(key);
     const handed = Value.clone(Capture.bare(row));
     this.#view(handed, table, stored, viewing);
@@ -1132,7 +1100,7 @@ export class Capture implements HostedReader {
 
   /** {@link Ranked} */
   left(table: string, id: string): GenericDocument | undefined {
-    return this.#rows.get(memberKey(table, id)) ?? this.inserted.get(id) ?? undefined;
+    return this.#rows.value(memberKey(table, id)) ?? this.inserted.get(id) ?? undefined;
   }
 
   /** {@link SupersededLaw} */
@@ -1272,14 +1240,10 @@ export class Capture implements HostedReader {
     this.source?.forget(rows);
     if (rows === undefined) {
       this.#rows.clear();
-      this.#snapshot.clear();
-      this.#unstamped.clear();
       this.inserted.clear();
     } else
       for (const { table, rowId } of rows) {
         this.#rows.delete(memberKey(table, rowId));
-        this.#snapshot.delete(memberKey(table, rowId));
-        this.#unstamped.delete(memberKey(table, rowId));
         this.inserted.delete(rowId);
       }
   }

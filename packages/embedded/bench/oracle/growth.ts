@@ -627,7 +627,7 @@ export class Growth {
   }
 
   /** {@link Inserted}: the first reads of a row the run inserted, a revision's alone, beside a get in
-   * either order and two gets at once, read the row once for the `_creationTime` Convex stamped, which each
+   * either order, two gets and a hundred reads at once and beside a delete, read the row once for the `_creationTime` Convex stamped, which each
    * answers. */
   static async stamped(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
@@ -648,11 +648,33 @@ export class Growth {
         read: (capture, id) => [capture.visible("notes", id), capture.get("notes", id)],
       },
       {
+        name: "a hundred gets and revision's reads",
+        read: (capture, id) =>
+          Array.from({ length: 100 }, (_, at) =>
+            at % 2 === 0 ? capture.get("notes", id) : capture.visible("notes", id),
+          ),
+      },
+      {
         name: "two gets",
         read: (capture, id) => [capture.get("notes", id), capture.get("notes", id)],
       },
     ];
     let failed = 0;
+    let deleted: unknown = "unread";
+    await store.write(async (ctx) => {
+      const run: Run = Reflect.construct(Run, [ctx, installation, undefined]);
+      const id = await run.capture.insert("notes", { n: 0 });
+      await run.capture.patch("notes", id, { n: 1 });
+      const [, after] = await Promise.all([
+        run.capture.delete("notes", id),
+        run.capture.visible("notes", id),
+      ]);
+      deleted = after;
+    });
+    if (deleted !== null) failed += 1;
+    print(
+      `growth: ${deleted === null ? "deployment" : "RED deployment"} a revision's read beside a delete of a row its run inserted and patched: ${deleted === null ? "none" : JSON.stringify(deleted)}`,
+    );
     for (const { name, read } of reads) {
       let documents = 0;
       let stamps: unknown[] = [];
@@ -672,7 +694,7 @@ export class Growth {
         stamps.some((each) => each !== stamp);
       if (red) failed += 1;
       print(
-        `growth: ${red ? "RED deployment" : "deployment"} ${name} at once, the first of a row its run inserted: ${documents} document(s) read, stamps ${stamps.join(", ")}`,
+        `growth: ${red ? "RED deployment" : "deployment"} ${name} at once, the first of a row its run inserted: ${documents} document(s) read, stamps ${[...new Set(stamps)].join(", ")} of ${stamps.length}`,
       );
     }
     return { failed };
