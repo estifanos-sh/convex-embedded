@@ -2062,13 +2062,14 @@ export class Replay {
             [Transport.READ]: { kind: "open" },
             [Transport.ARGS]: { id },
           });
+          const withheld = Hex.encode(new Hasher(Domain.UNRETURNED).text(`notes|${id}`).finish());
           if (
             valueField(outlived, "result") !== 1 ||
-            valueField(outlived, "withheld") === undefined
+            valueText(valueField(outlived, "withheld") ?? null) !== withheld
           )
             this.#fail(
               "refused",
-              `outlived, returning while its nested query still reads a row it does not return, answered ${JSON.stringify(outlived, int64s).slice(0, 300)}, not 1 withholding the row its run read`,
+              `outlived, returning while its nested query still reads a row it does not return, answered ${JSON.stringify(outlived, int64s).slice(0, 300)}, not 1 withholding the row its run read, ${withheld}`,
             );
           const systemed = await opened("systemed");
           if (valueField(systemed, "result") !== true)
