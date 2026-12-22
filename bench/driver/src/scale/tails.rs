@@ -20,6 +20,9 @@
 //! - `burst`: `n` and `10n` equal rows handed `B`, every tail under `A` refused in one answer.
 //!   Gated: the same page reads for both, each row holding `B`; refused under what the page last
 //!   handed, none.
+//! - `crowded`: `n` and `10n` pages listing one row of as many fields, each page having handed
+//!   `B`, every field refused under `A` in one answer. Gated: one page read for both, each field
+//!   holding `B`, and the pages listing the row read once each to choose it.
 //! - `failed`: a tail read the deployment fails whole. Gated: the driver reports it.
 //! - `rotated`: two pages of two fields each; each round answers every tail `more` with its cursor
 //!   moved, then both pages again in one transition. Gated: each tail read a page sends over the
@@ -55,6 +58,8 @@ const FIELD: &str = "items";
 const ROUNDS: usize = 6;
 /// The rows `burst` refuses in one answer, then ten times as many.
 const BURST: usize = 20;
+/// The pages listing `crowded`'s row and the fields it holds, then ten times as many.
+const CROWD: usize = 3;
 
 #[expect(
     clippy::needless_pass_by_value,
@@ -68,9 +73,14 @@ fn hosted(row: usize) -> String {
     format!("r{row}")
 }
 
-/// One pushed record inserting `rows` rows of `notes`, each `items` one item whose `title` is a
-/// list, which the field log keeps.
-fn inserted(store: &EmbeddedStore, rows: usize) -> Result<(), StorageError> {
+/// The first `n` fields of a `notes` row, `items` the first.
+fn named(n: usize) -> impl Iterator<Item = String> {
+    std::iter::once(FIELD.to_owned()).chain((1..n).map(|at| format!("{FIELD}{at}")))
+}
+
+/// One pushed record inserting `rows` rows of `notes`, each of its first `fields` fields one item
+/// whose `title` is a list, which the field log keeps.
+fn inserted(store: &EmbeddedStore, rows: usize, fields: usize) -> Result<(), StorageError> {
     store.run().start(RunStart {
         device: false,
         args: Some(Value::Object(Object::new())),
@@ -87,10 +97,12 @@ fn inserted(store: &EmbeddedStore, rows: usize) -> Result<(), StorageError> {
         }),
     })?;
     for row in 0..rows {
-        let mut item = Object::new();
-        item.insert("title", Value::Array(vec![Value::String("x".to_owned())]));
         let mut written = Object::new();
-        written.insert(FIELD, Value::Array(vec![Value::Object(item)]));
+        for field in named(fields) {
+            let mut item = Object::new();
+            item.insert("title", Value::Array(vec![Value::String("x".to_owned())]));
+            written.insert(field.as_str(), Value::Array(vec![Value::Object(item)]));
+        }
         store.run().write(
             &RunWrite::Insert {
                 table: TABLE.to_owned(),
@@ -115,9 +127,25 @@ fn inserted(store: &EmbeddedStore, rows: usize) -> Result<(), StorageError> {
 
 /// A store whose `rows` inserts landed under hosted ids.
 fn settled(dir: &Path, name: &str, rows: usize) -> Result<Arc<EmbeddedStore>, String> {
+    wide(dir, name, rows, 1)
+}
+
+/// [`settled`], each row of `fields` fields.
+fn wide(dir: &Path, name: &str, rows: usize, fields: usize) -> Result<Arc<EmbeddedStore>, String> {
     let (store, entropy) = store(dir, name)?;
-    prepare(&store, &super::counter::schema()).map_err(failed)?;
-    inserted(&store, rows).map_err(failed)?;
+    let mut schema = super::counter::schema();
+    for table in &mut schema.tables {
+        let table = Arc::make_mut(table);
+        let merged = table.merge_fields.first().ok_or("notes merges no field")?;
+        table.merge_fields = named(fields)
+            .map(|field| storage::MergeFieldDef {
+                field,
+                ..merged.clone()
+            })
+            .collect();
+    }
+    prepare(&store, &schema).map_err(failed)?;
+    inserted(&store, rows, fields).map_err(failed)?;
     let mut deployment = carrying(Arc::clone(&store), entropy, 0, Operations::default())?;
     deployment.drain()?;
     let request = *deployment
@@ -448,6 +476,78 @@ fn burst(dir: &Path, n: usize, newer: bool) -> Result<[u64; 3], String> {
     Ok([
         (deployment.answered.len() - before) as u64,
         work.values().flatten().sum(),
+        kept,
+    ])
+}
+
+/// The page `at` listing row `0` alone, each of its `fields` fields disclosed under `cap`.
+fn page_crowded(at: usize, fields: usize, (cap, up_to): (&str, i64)) -> String {
+    let row = hosted(0);
+    let values: serde_json::Map<String, serde_json::Value> = named(fields)
+        .map(|field| (field, serde_json::json!([{ "title": ["x"] }])))
+        .collect();
+    let caps: Vec<serde_json::Value> = named(fields)
+        .map(|field| serde_json::json!({ "field": field, "tag": cap }))
+        .collect();
+    serde_json::json!({
+        "changes": [[{ "table": TABLE, "rowId": row, "fields": values, "caps": caps }]],
+        "files": [],
+        "result": { "page": [null], "isDone": true, "continueCursor": "c" },
+        "resultRows": [{ "path": "/page/0", "table": TABLE, "rowId": row }],
+        "resultHash": format!("{cap}{at}"),
+        "upTo": up_to,
+    })
+    .to_string()
+}
+
+/// One row of `n` fields listed by `n` pages, each handed `A` then `B` equal; the tail the pages
+/// share refuses every field under `A` in one answer. The page reads that cost, the reads of the
+/// pages listing the row, and the fields then holding `B`.
+fn crowded(dir: &Path, n: usize) -> Result<[u64; 3], String> {
+    let store = wide(dir, &format!("crowded-{n}"), 1, n)?;
+    let mut deployment = carrying(
+        Arc::clone(&store),
+        value::Entropy::new([3; 32]),
+        n,
+        Operations::default(),
+    )?;
+    for at in 0..n {
+        deployment.hold_page(at, &page_crowded(at, n, ("A", 1)));
+    }
+    deployment.drain()?;
+    let mut again = Vec::with_capacity(n);
+    for at in 0..n {
+        let page = page_crowded(at, n, ("B", 2));
+        deployment.hold_page(at, &page);
+        again.push((watched(&deployment, at)?, page));
+    }
+    let set = deployment.version.0;
+    deployment.transition(set, &again);
+    deployment.drain()?;
+    let before = deployment.answered.len();
+    let mut refused = Ok(0);
+    let work = storage::operated(&mut || {
+        refused = foreign(&mut deployment);
+        Ok(())
+    })
+    .map_err(failed)?;
+    if refused? != n {
+        return Err(format!(
+            "the pages' one tail read did not name {n} fields refused"
+        ));
+    }
+    let local = crate::fixture::minted(TABLE, 0);
+    let mut kept = 0;
+    for field in named(n) {
+        let grant = store
+            .fields()
+            .grant(TABLE, &local, &field)
+            .map_err(failed)?;
+        kept += u64::from(grant == Some((capped("B"), 2)));
+    }
+    Ok([
+        (deployment.answered.len() - before) as u64,
+        work.get("Subscriptions").map_or(0, |[reads, ..]| *reads),
         kept,
     ])
 }
@@ -868,6 +968,8 @@ fn gates(dir: &Path) -> Result<bool, String> {
     let few = burst(dir, BURST, true)?;
     let many = burst(dir, 10 * BURST, true)?;
     let spent = burst(dir, BURST, false)?;
+    let near = crowded(dir, CROWD)?;
+    let far = crowded(dir, 10 * CROWD)?;
     let verdicts = [
         (
             "a tail read's refused entries: refusals reported, capabilities kept, reads standing on them, reads under the capability handed next",
@@ -934,6 +1036,12 @@ fn gates(dir: &Path) -> Result<bool, String> {
                 && many[1] <= 20 * few[1]
                 && few[2] == BURST as u64
                 && many[2] == 10 * BURST as u64,
+        ),
+        (
+            "every field of a row of n and 10n fields as many pages list refused in one answer under older capabilities than the pages handed: page reads, reads of the pages listing it, fields holding the newer",
+            format!("{near:?} -> {far:?}"),
+            near == [1, CROWD as u64, CROWD as u64]
+                && far == [1, 10 * CROWD as u64, 10 * CROWD as u64],
         ),
         (
             "tails refused under the capabilities their page last handed: page reads, store operations, rows holding another",
