@@ -211,6 +211,9 @@ pub struct Driver {
     pub outbox: Arc<Guarded<Outbox>>,
     #[cfg(feature = "counters")]
     unsynced: AtomicBool,
+    /// docs/spec/sync/pages.yaml, Untaken
+    #[cfg(feature = "counters")]
+    untake: AtomicBool,
     /// docs/spec/storage/durability.md, Asked
     begun: AtomicU64,
     /// docs/spec/storage/durability.md, Asked
@@ -568,6 +571,8 @@ impl Driver {
             outbox,
             #[cfg(feature = "counters")]
             unsynced: AtomicBool::new(false),
+            #[cfg(feature = "counters")]
+            untake: AtomicBool::new(false),
             begun: AtomicU64::new(0),
             fences: AtomicU64::new(0),
         })
@@ -754,6 +759,18 @@ impl Driver {
             (step.work as u64).div_ceil(FRAME) + reserved,
             step.remaining.div_ceil(FRAME),
         ))
+    }
+
+    /// docs/spec/sync/pages.yaml, Untaken
+    #[cfg(feature = "counters")]
+    pub(crate) fn untake(&self) {
+        self.untake.store(true, Ordering::Release);
+    }
+
+    /// docs/spec/sync/pages.yaml, Untaken
+    #[cfg(feature = "counters")]
+    pub(crate) fn untaken(&self) -> bool {
+        self.untake.swap(false, Ordering::AcqRel)
     }
 
     pub fn synchronous(&self, full: bool) {

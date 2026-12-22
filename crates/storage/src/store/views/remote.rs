@@ -114,6 +114,12 @@ impl Subscription<'_> {
 
 impl HeldPage<'_> {
     /// docs/spec/sync/pages.yaml, Untaken
+    #[cfg(feature = "counters")]
+    pub fn untake(&self) {
+        self.store.driver.untake();
+    }
+
+    /// docs/spec/sync/pages.yaml, Untaken
     pub fn write(&self, units: &[&[RemoteHeldWrite]]) -> Result<Vec<HeldWritten>, StorageError> {
         self.store.read(|txn| {
             let mut clock = None;
@@ -467,6 +473,10 @@ impl Txn<'_> {
                     keys.held_page_land(&identity, &held.record, &held.receipt.page_id, over)
                 })?;
                 written.push(result);
+            }
+            #[cfg(feature = "counters")]
+            if self.driver.untaken() {
+                return Ok(None);
             }
             Ok(Some(written))
         });

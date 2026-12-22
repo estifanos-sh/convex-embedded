@@ -63,9 +63,9 @@ pub(super) struct Row {
     id: Key,
     /// docs/spec/runtime/dispatch.yaml, Readers, Localized; docs/spec/storage/ids.md, Unnamed;
     /// docs/spec/queries/watches.yaml, Unreturned
-    holders: Holders,
+    holders: Holders<()>,
     /// docs/spec/runtime/dispatch.yaml, Readers; docs/spec/queries/watches.yaml, Copied
-    fields: Few<Keyed>,
+    fields: Holders<Number>,
     /// docs/spec/runtime/dispatch.yaml, Readers
     scans: Few<Box<Scanned>>,
     /// docs/spec/sync/pages.yaml, Fingerprint
@@ -76,23 +76,23 @@ impl Row {
     const fn is_empty(&self) -> bool {
         self.scans.is_empty()
             && self.holders.0.is_empty()
-            && self.fields.is_empty()
+            && self.fields.0.is_empty()
             && self.named == 0
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
     pub(super) fn hold(&mut self, role: Role, watch: Reader) {
-        self.holders.hold(role, watch);
+        self.holders.hold((), role, watch);
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
     pub(super) fn drop(&mut self, role: Role, watch: Reader) {
-        self.holders.drop(role, watch);
+        self.holders.drop((), role, watch);
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
     pub(super) fn holding(&self, roles: &[Role]) -> impl Iterator<Item = Reader> + use<'_> {
-        self.holders.holding(roles)
+        self.holders.holding((), roles)
     }
 }
 
@@ -124,12 +124,13 @@ impl Role {
 
 /// docs/spec/runtime/dispatch.yaml, Readers
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Holder {
+struct Holder<K> {
+    key: K,
     roles: u8,
     watch: Reader,
 }
 
-impl Holder {
+impl<K: Copy> Holder<K> {
     /// docs/spec/runtime/dispatch.yaml, Readers
     fn read(self) -> (u8, Reader) {
         #[cfg(feature = "counters")]
@@ -138,128 +139,90 @@ impl Holder {
     }
 }
 
-impl Ord for Holder {
+impl<K: Ord> Ord for Holder<K> {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         #[cfg(feature = "counters")]
         crate::HELD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.roles
-            .cmp(&other.roles)
+        self.key
+            .cmp(&other.key)
+            .then(self.roles.cmp(&other.roles))
             .then(self.watch.cmp(&other.watch))
     }
 }
 
-impl PartialOrd for Holder {
+impl<K: Ord> PartialOrd for Holder<K> {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
 /// docs/spec/runtime/dispatch.yaml, Readers
-#[derive(Default)]
-struct Holders(Few<Holder>);
+struct Holders<K>(Few<Holder<K>>);
 
-impl Holders {
-    const LAST: Holder = Holder {
-        roles: u8::MAX,
-        watch: Reader::MAX,
-    };
+impl<K> Default for Holders<K> {
+    fn default() -> Self {
+        Self(Few::Empty)
+    }
+}
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
-    fn holding(&self, roles: &[Role]) -> impl Iterator<Item = Reader> + use<'_> {
-        let mask = Role::mask(roles);
-        let mut from = Some(1u8);
-        let mut current = None;
-        std::iter::from_fn(move || {
-            loop {
-                if let Some(held) = current.as_mut().and_then(Iterator::next) {
-                    let held: &Holder = held;
-                    return Some(held.read().1);
-                }
-                let start = from?;
-                let first = self
-                    .0
-                    .range(
-                        &Holder {
-                            roles: start,
-                            watch: 0,
-                        },
-                        &Self::LAST,
-                    )
-                    .next()?;
-                let (set, _) = first.read();
-                from = set.checked_add(1);
-                current = (set & mask != 0).then(|| {
-                    self.0.range(
-                        &Holder {
-                            roles: set,
-                            watch: 0,
-                        },
-                        &Holder {
-                            roles: set,
-                            watch: Reader::MAX,
-                        },
-                    )
-                });
-            }
-        })
+impl<K: Copy + Ord> Holders<K> {
+    const fn at(key: K, roles: u8, watch: Reader) -> Holder<K> {
+        Holder { key, roles, watch }
     }
 
-    fn roles(&self, watch: Reader) -> Option<u8> {
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    fn sets(&self, key: K) -> impl Iterator<Item = u8> + use<'_, K> {
         let mut from = Some(1u8);
-        while let Some(start) = from {
+        std::iter::from_fn(move || {
             let first = self
                 .0
                 .range(
-                    &Holder {
-                        roles: start,
-                        watch: 0,
-                    },
-                    &Self::LAST,
+                    &Self::at(key, from?, 0),
+                    &Self::at(key, u8::MAX, Reader::MAX),
                 )
                 .next()?;
             let (set, _) = first.read();
-            if self.0.get(&Holder { roles: set, watch }).is_some() {
-                return Some(set);
-            }
             from = set.checked_add(1);
-        }
-        None
+            Some(set)
+        })
     }
 
-    fn hold(&mut self, role: Role, watch: Reader) {
-        let roles = self.roles(watch).unwrap_or(0);
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    fn holding(&self, key: K, roles: &[Role]) -> impl Iterator<Item = Reader> + use<'_, K> {
+        let mask = Role::mask(roles);
+        self.sets(key)
+            .filter(move |set| set & mask != 0)
+            .flat_map(move |set| {
+                self.0
+                    .range(&Self::at(key, set, 0), &Self::at(key, set, Reader::MAX))
+                    .map(|held| held.read().1)
+            })
+    }
+
+    fn roles(&self, key: K, watch: Reader) -> Option<u8> {
+        self.sets(key)
+            .find(|set| self.0.get(&Self::at(key, *set, watch)).is_some())
+    }
+
+    fn hold(&mut self, key: K, role: Role, watch: Reader) {
+        let roles = self.roles(key, watch).unwrap_or(0);
         if roles & role.bit() == 0 {
-            self.0.remove(&Holder { roles, watch });
-            self.0.insert(Holder {
-                roles: roles | role.bit(),
-                watch,
-            });
+            self.0.remove(&Self::at(key, roles, watch));
+            self.0.insert(Self::at(key, roles | role.bit(), watch));
         }
     }
 
-    fn drop(&mut self, role: Role, watch: Reader) {
-        let Some(roles) = self.roles(watch).filter(|roles| roles & role.bit() != 0) else {
+    fn drop(&mut self, key: K, role: Role, watch: Reader) {
+        let Some(roles) = self
+            .roles(key, watch)
+            .filter(|roles| roles & role.bit() != 0)
+        else {
             return;
         };
-        self.0.remove(&Holder { roles, watch });
+        self.0.remove(&Self::at(key, roles, watch));
         if roles != role.bit() {
-            self.0.insert(Holder {
-                roles: roles & !role.bit(),
-                watch,
-            });
+            self.0.insert(Self::at(key, roles & !role.bit(), watch));
         }
-    }
-}
-
-/// docs/spec/runtime/dispatch.yaml, Readers; docs/spec/queries/watches.yaml, Copied
-#[derive(Default)]
-pub(super) struct Field {
-    holders: Holders,
-}
-
-impl Field {
-    pub(super) fn readers(&self) -> impl Iterator<Item = Reader> + use<'_> {
-        self.holders.holding(&[Role::Read, Role::Shown])
     }
 }
 
@@ -280,38 +243,6 @@ impl PartialOrd for Number {
         Some(self.cmp(other))
     }
 }
-
-/// docs/spec/runtime/dispatch.yaml, Readers
-struct Keyed {
-    number: Number,
-    field: Field,
-}
-
-impl Borrow<Number> for Keyed {
-    fn borrow(&self) -> &Number {
-        &self.number
-    }
-}
-
-impl Ord for Keyed {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.number.cmp(&other.number)
-    }
-}
-
-impl PartialOrd for Keyed {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl PartialEq for Keyed {
-    fn eq(&self, other: &Self) -> bool {
-        self.number == other.number
-    }
-}
-
-impl Eq for Keyed {}
 
 impl Row {
     /// docs/spec/runtime/dispatch.yaml, Readers
@@ -347,34 +278,65 @@ impl Row {
         removed
     }
 
-    /// docs/spec/runtime/dispatch.yaml, Readers
-    pub(super) fn field(&self, field: u32) -> Option<&Field> {
-        self.fields.get(&Number(field)).map(|keyed| &keyed.field)
+    /// docs/spec/runtime/dispatch.yaml, Readers; docs/spec/queries/watches.yaml, Copied
+    pub(super) fn readers(&self, field: u32) -> impl Iterator<Item = Reader> + use<'_> {
+        self.fields
+            .holding(Number(field), &[Role::Read, Role::Shown])
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
     pub(super) fn file(&mut self, fields: &[u32], kind: Role, reader: Reader) {
         for field in fields {
-            let number = Number(*field);
-            let mut keyed = self.fields.take(&number).unwrap_or_else(|| Keyed {
-                number,
-                field: Field::default(),
-            });
-            keyed.field.holders.hold(kind, reader);
-            self.fields.insert(keyed);
+            self.fields.hold(Number(*field), kind, reader);
         }
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
     pub(super) fn unfile(&mut self, fields: &[u32], kind: Role, reader: Reader) {
         for field in fields {
-            if let Some(mut keyed) = self.fields.take(&Number(*field)) {
-                keyed.field.holders.drop(kind, reader);
-                if !keyed.field.holders.0.is_empty() {
-                    self.fields.insert(keyed);
-                }
-            }
+            self.fields.drop(Number(*field), kind, reader);
         }
+    }
+}
+
+/// docs/spec/runtime/dispatch.yaml, Readers
+#[derive(Default)]
+struct Slab {
+    chunks: Vec<Box<[Option<Row>]>>,
+    len: u32,
+}
+
+impl Slab {
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    const ALLOCATION_GRANULARITY: u32 = 256;
+
+    fn get(&self, number: u32) -> Option<&Row> {
+        self.chunks
+            .get((number / Self::ALLOCATION_GRANULARITY) as usize)?
+            .get((number % Self::ALLOCATION_GRANULARITY) as usize)?
+            .as_ref()
+    }
+
+    fn slot(&mut self, number: u32) -> Option<&mut Option<Row>> {
+        self.chunks
+            .get_mut((number / Self::ALLOCATION_GRANULARITY) as usize)?
+            .get_mut((number % Self::ALLOCATION_GRANULARITY) as usize)
+    }
+
+    fn push(&mut self, row: Row) -> u32 {
+        let number = self.len;
+        if number.is_multiple_of(Self::ALLOCATION_GRANULARITY) {
+            self.chunks.push(
+                std::iter::repeat_with(|| None)
+                    .take(Self::ALLOCATION_GRANULARITY as usize)
+                    .collect(),
+            );
+        }
+        if let Some(slot) = self.slot(number) {
+            *slot = Some(row);
+        }
+        self.len = self.len.saturating_add(1);
+        number
     }
 }
 
@@ -382,7 +344,7 @@ impl Row {
 #[derive(Default)]
 pub(super) struct Records {
     numbers: HashMap<Key, u32, FxBuildHasher>,
-    rows: Vec<Option<Row>>,
+    rows: Slab,
     free: Vec<u32>,
     /// docs/spec/sync/pages.yaml, Fingerprint
     #[cfg(feature = "counters")]
@@ -399,7 +361,7 @@ impl Records {
 
     /// docs/spec/runtime/dispatch.yaml, Readers
     pub(super) fn find(&self, key: Probe<'_>) -> Option<&Row> {
-        self.rows.get(*self.numbers.get(&key)? as usize)?.as_ref()
+        self.rows.get(*self.numbers.get(&key)?)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
@@ -415,19 +377,17 @@ impl Records {
         let row = Row {
             id: id.clone(),
             holders: Holders::default(),
-            fields: Few::Empty,
+            fields: Holders::default(),
             scans: Few::Empty,
             named: 0,
         };
         let number = if let Some(number) = self.free.pop() {
-            if let Some(slot) = self.rows.get_mut(number as usize) {
+            if let Some(slot) = self.rows.slot(number) {
                 *slot = Some(row);
             }
             number
         } else {
-            let number = u32::try_from(self.rows.len()).unwrap_or(u32::MAX);
-            self.rows.push(Some(row));
-            number
+            self.rows.push(row)
         };
         self.numbers.insert(id, number);
         number
@@ -458,7 +418,7 @@ impl Records {
     }
 
     fn change(&mut self, number: u32, change: impl FnOnce(&mut Row)) {
-        let Some(slot) = self.rows.get_mut(number as usize) else {
+        let Some(slot) = self.rows.slot(number) else {
             return;
         };
         let Some(row) = slot.as_mut() else {
@@ -492,8 +452,8 @@ impl Records {
     /// docs/spec/sync/pages.yaml, Fingerprint
     pub(super) fn unname(&mut self, number: u32) {
         #[cfg(feature = "counters")]
-        match self.rows.get(number as usize) {
-            Some(Some(row)) if row.named > 0 => self.names -= 1,
+        match self.rows.get(number) {
+            Some(row) if row.named > 0 => self.names -= 1,
             _ => self.misnamed += 1,
         }
         self.change(number, |row| row.named = row.named.saturating_sub(1));
@@ -557,7 +517,7 @@ impl Records {
 
     /// docs/spec/sync/pages.yaml, Fingerprint
     pub(super) fn named_id(&self, number: u32) -> Option<&Arc<str>> {
-        match &self.rows.get(number as usize)?.as_ref()?.id {
+        match &self.rows.get(number)?.id {
             Key::Text(id) => Some(id),
             Key::Value(_) => None,
         }

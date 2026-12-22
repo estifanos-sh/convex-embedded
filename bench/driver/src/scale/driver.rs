@@ -66,7 +66,7 @@
 //!   result arriving once: the allocations, bytes allocated and peak bytes of the transition, and
 //!   the bytes the driver keeps afterwards, stay those of one result whatever `n` is, and a
 //!   subscriber joining late costs what an `Arc` costs, whatever the result holds.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -4485,13 +4485,10 @@ pub fn run(groups: &[String]) -> ExitCode {
     }
 }
 
-/// The record names one watched page's prints keep a row it holds once the deployment answered it
-/// `n` times, each answer adding one row, every replaced page's prints released; the names left
-/// once the driver retires; and the prints dropped without their names released or released past
-/// their names (docs/spec/sync/pages.yaml, Fingerprint).
-fn renamed(dir: &Path, n: usize) -> Result<(usize, usize, u64), String> {
-    let unreleased = remote::UNRELEASED.load(std::sync::atomic::Ordering::Relaxed);
-    let mut deployment = watching(dir, &format!("named-{n}"), 1, None)?;
+/// One watched page the deployment answered `n` times, each answer adding one row, with its query
+/// and page id.
+fn grown(dir: &Path, name: &str, n: usize) -> Result<(Deployment, u64, String), String> {
+    let mut deployment = watching(dir, name, 1, None)?;
     let (query, id) = deployment
         .watching
         .first()
@@ -4503,12 +4500,68 @@ fn renamed(dir: &Path, n: usize) -> Result<(usize, usize, u64), String> {
         deployment.transition(query_set, &[(query, page)]);
         deployment.drain()?;
     }
+    Ok((deployment, query, id))
+}
+
+/// The record names one watched page's prints keep a row it holds once the deployment answered it
+/// `n` times, each answer adding one row, every replaced page's prints released; the names left
+/// once the driver retires; and the prints dropped without their names released or released past
+/// their names (docs/spec/sync/pages.yaml, Fingerprint).
+fn renamed(dir: &Path, n: usize) -> Result<(usize, usize, u64), String> {
+    let unreleased = remote::UNRELEASED.load(std::sync::atomic::Ordering::Relaxed);
+    let (deployment, ..) = grown(dir, &format!("named-{n}"), n)?;
     let live = deployment.driver.names.live();
     let misnamed = deployment.driver.names.misnamed;
     let retired = deployment.driver.released();
     let dropped =
         remote::UNRELEASED.load(std::sync::atomic::Ordering::Relaxed) - unreleased + misnamed;
     Ok((live, retired, dropped))
+}
+
+/// The names one watched page keeps once the held write of its next answer rolls back, after `n`
+/// answers each adding one row, before the page is asked again; the rows its prints spell other
+/// than the page's before the rollback, then, once it is asked again and answered one more row
+/// that reuses the rolled-back row's slot, other than those rows and the two added; and the names
+/// dropped unreleased, released past their prints or left once the driver retires
+/// (docs/spec/sync/pages.yaml, Untaken, Fingerprint).
+fn untaken(dir: &Path, n: usize) -> Result<(usize, usize, u64), String> {
+    let unreleased = remote::UNRELEASED.load(std::sync::atomic::Ordering::Relaxed);
+    let (mut deployment, query, id) = grown(dir, &format!("untaken-{n}"), n)?;
+    let query_set = deployment.version.0;
+    let spelled = |deployment: &Deployment| -> BTreeSet<(String, String)> {
+        deployment
+            .driver
+            .spelled(&deployment.driver.names)
+            .into_iter()
+            .collect()
+    };
+    let mut held = spelled(&deployment);
+    deployment
+        .driver
+        .untake_held()
+        .map_err(|error| error.to_string())?;
+    deployment.transition(
+        query_set,
+        &[(query, Deployment::page(Some(&id), 1 + n, "n", "x"))],
+    );
+    let asked = deployment.sent();
+    let kept = deployment.driver.names.live();
+    let mut misspelled = held.symmetric_difference(&spelled(&deployment)).count();
+    deployment.reply(&asked)?;
+    deployment.drain()?;
+    deployment.transition(
+        query_set,
+        &[(query, Deployment::page(Some(&id), 2 + n, "n", "x"))],
+    );
+    deployment.drain()?;
+    held.extend([1 + n, 2 + n].map(|at| ("notes".to_owned(), format!("r{at}"))));
+    misspelled += held.symmetric_difference(&spelled(&deployment)).count();
+    let misnamed = deployment.driver.names.misnamed;
+    let retired = deployment.driver.released();
+    let dropped = remote::UNRELEASED.load(std::sync::atomic::Ordering::Relaxed) - unreleased
+        + misnamed
+        + retired as u64;
+    Ok((kept, misspelled, dropped))
 }
 
 /// The names rows: a page answered 100 and 1,000 times keeps one name a row it holds, retiring
@@ -4553,6 +4606,35 @@ fn named(dir: &Path) -> Result<bool, String> {
         i64::try_from(dropped_m).unwrap_or(i64::MAX),
         "0",
         dropped == 0 && dropped_m == 0,
+    );
+    let (kept, misspelled, untaken_dropped) = untaken(dir, n)?;
+    let (kept_m, misspelled_m, untaken_dropped_m) = untaken(dir, 10 * n)?;
+    held &= report(
+        "names: a page's next held write rolled back",
+        "live names",
+        n,
+        as_i64(kept),
+        as_i64(kept_m),
+        "the page's before it, n + 1",
+        kept == n + 1 && kept_m == 10 * n + 1,
+    );
+    held &= report(
+        "names: a rolled-back write, then answers reusing its row's slot",
+        "rows spelled other than the page's",
+        n,
+        as_i64(misspelled),
+        as_i64(misspelled_m),
+        "0",
+        misspelled == 0 && misspelled_m == 0,
+    );
+    held &= report(
+        "names: prints a rolled-back write dropped unreleased or released twice",
+        "names",
+        n,
+        i64::try_from(untaken_dropped).unwrap_or(i64::MAX),
+        i64::try_from(untaken_dropped_m).unwrap_or(i64::MAX),
+        "0",
+        untaken_dropped == 0 && untaken_dropped_m == 0,
     );
     let (small, large) = (
         remote::driver::Unprinted::new(u32::try_from(10 * n).unwrap_or(u32::MAX)).touched(),

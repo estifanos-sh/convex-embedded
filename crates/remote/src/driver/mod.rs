@@ -780,6 +780,21 @@ impl RemoteDriver {
         self.session.store.refuse();
     }
 
+    /// docs/spec/sync/pages.yaml, Untaken
+    #[cfg(feature = "counters")]
+    pub fn untake_held(&self) -> RemoteResult<()> {
+        self.session.store.step(Partition, |store| {
+            store.remote().held().untake();
+            Ok(())
+        })
+    }
+
+    /// docs/spec/sync/pages.yaml, Fingerprint
+    #[cfg(feature = "counters")]
+    pub fn spelled(&self, names: &dyn Namer) -> Vec<(String, String)> {
+        self.rows.spelled(names)
+    }
+
     /// docs/spec/storage/close.md, Settled
     #[cfg(feature = "counters")]
     pub const fn refuse_close(&mut self) {

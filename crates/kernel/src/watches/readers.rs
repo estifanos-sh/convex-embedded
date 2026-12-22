@@ -621,10 +621,8 @@ impl Readers {
                 let held = self.records.get(row.id.as_str());
                 let whole_by = self.whole_fields.get(table);
                 for field in fields {
-                    if let (Some(number), Some(held)) = (self.field_numbers.get(field), held)
-                        && let Some(field) = held.field(*number)
-                    {
-                        into.extend(field.readers());
+                    if let (Some(number), Some(held)) = (self.field_numbers.get(field), held) {
+                        into.extend(held.readers(*number));
                     }
                     extend(into, whole_by.and_then(|whole_by| whole_by.get(field)));
                 }
