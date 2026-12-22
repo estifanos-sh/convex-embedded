@@ -1599,21 +1599,35 @@ enum Maker {
     /// The refused insert, its making no split of a block its device lists.
     Kept,
     /// The refused insert of a split, kept once `from`, the block it split, holds a `rejected`
-    /// revision under `mutation` too on page `page`, found by its lineage.
+    /// revision under `mutation` too on page `page`, found by its lineage; `absent`, the id the
+    /// deployment's `NOT_FOUND` refusal named.
     Split {
         at: usize,
         page: Value,
         from: usize,
         mutation: String,
+        absent: Option<String>,
     },
 }
 
-/// The refused splits of one source on one device's page: the source's lineage, each mutation
-/// whose patch of the source must be kept, and the blocks it made.
+/// Whether a split's device could hold the deployment's copy of the block it split, which the
+/// split's `rejected` revision of that block stands on (docs/spec/mutations/revisions.yaml,
+/// Archive).
+#[derive(Clone, Copy)]
+enum Landed {
+    /// The deployment refused the split `NOT_FOUND` naming the block: it held none.
+    Never,
+    Maybe,
+}
+
+/// The refused splits of one source on one device's page: the source's key and lineage, each
+/// mutation whose patch of the source must be kept, whether its device could hold the source's
+/// landed copy, and the blocks it made.
 struct Patches {
     page: Value,
+    key: String,
     row: String,
-    wanted: BTreeMap<String, Vec<usize>>,
+    wanted: BTreeMap<String, (Landed, Vec<usize>)>,
 }
 
 /// Whether a block was removed (docs/spec/mutations/online.yaml, Offline).
@@ -7786,8 +7800,8 @@ impl Rooms {
             })
             .map(|(block, _)| block)
             .collect();
-        let records: BTreeSet<(String, String, String)> = if missing.is_empty() {
-            BTreeSet::new()
+        let records: BTreeMap<(String, String, String), Option<String>> = if missing.is_empty() {
+            BTreeMap::new()
         } else {
             self.world
                 .socket
@@ -7795,6 +7809,7 @@ impl Rooms {
                 .iter()
                 .flat_map(|record| {
                     let named = record["mutation"].as_str().zip(record["path"].as_str());
+                    let absent = record["missing"].as_str().map(str::to_owned);
                     record["inserts"]
                         .as_array()
                         .into_iter()
@@ -7802,7 +7817,10 @@ impl Rooms {
                         .filter_map(serde_json::Value::as_str)
                         .filter_map(move |row| {
                             named.map(|(mutation, path)| {
-                                (mutation.to_owned(), path.to_owned(), row.to_owned())
+                                (
+                                    (mutation.to_owned(), path.to_owned(), row.to_owned()),
+                                    absent.clone(),
+                                )
                             })
                         })
                 })
@@ -7830,43 +7848,58 @@ impl Rooms {
                     page,
                     from,
                     mutation,
+                    absent,
                 } => {
                     let source = self.blocks.get(from).and_then(|from| {
-                        lineages
+                        let row = lineages
                             .get(from.key.as_str())
                             .map(|row| (*row).to_owned())
-                            .or_else(|| from.row.as_ref()?.as_str().map(str::to_owned))
+                            .or_else(|| from.row.as_ref()?.as_str().map(str::to_owned))?;
+                        Some((from.key.clone(), row))
                     });
-                    let (Some(named), Some(row)) = (page.as_str(), source) else {
+                    let (Some(named), Some((key, row))) = (page.as_str(), source) else {
                         lost.push(block);
                         continue;
+                    };
+                    let landed = if absent.as_deref() == Some(key.as_str()) {
+                        Landed::Never
+                    } else {
+                        Landed::Maybe
                     };
                     sources
                         .entry((at, named.to_owned(), row.clone()))
                         .or_insert_with(|| Patches {
                             page: page.clone(),
+                            key,
                             row,
                             wanted: BTreeMap::new(),
                         })
                         .wanted
                         .entry(mutation)
-                        .or_default()
+                        .or_insert_with(|| (landed, Vec::new()))
+                        .1
                         .push(block);
                 }
             }
         }
         for ((at, ..), mut patches) in sources {
-            let Patches { page, row, wanted } = &mut patches;
+            let Patches {
+                page,
+                key,
+                row,
+                wanted,
+            } = &mut patches;
             let source = Value::String(row.clone());
             self.block_revisions(at, page, &source, &mut |revision| {
                 if let Some(mutation) = revision.get("mutationId").and_then(Value::as_str)
-                    && patched(revision, row)
+                    && let Some((landed, _)) = wanted.get(mutation)
+                    && patched(revision, row, (key, *landed))
                 {
                     wanted.remove(mutation);
                 }
                 wanted.is_empty()
             })?;
-            lost.extend(patches.wanted.into_values().flatten());
+            lost.extend(patches.wanted.into_values().flat_map(|(_, blocks)| blocks));
         }
         lost.sort_unstable();
         for block in lost {
@@ -8155,7 +8188,7 @@ impl Rooms {
     fn making(
         &mut self,
         block: usize,
-        records: &BTreeSet<(String, String, String)>,
+        records: &BTreeMap<(String, String, String), Option<String>>,
     ) -> Result<Maker, String> {
         let Some(made) = self.blocks.get(block) else {
             return Ok(Maker::Unkept);
@@ -8179,18 +8212,15 @@ impl Rooms {
             found = revision
                 .get("mutationId")
                 .and_then(Value::as_str)
-                .filter(|mutation| {
-                    archived(revision, &lineage, &key)
-                        && records.contains(&(
-                            (*mutation).to_owned(),
-                            call.to_owned(),
-                            lineage.clone(),
-                        ))
-                })
-                .map(str::to_owned);
+                .filter(|_| archived(revision, &lineage, &key))
+                .and_then(|mutation| {
+                    let named = (mutation.to_owned(), call.to_owned(), lineage.clone());
+                    let absent = records.get(&named)?;
+                    Some((named.0, absent.clone()))
+                });
             found.is_some()
         })?;
-        let Some(mutation) = found else {
+        let Some((mutation, absent)) = found else {
             return Ok(Maker::Unkept);
         };
         Ok(match from {
@@ -8200,6 +8230,7 @@ impl Rooms {
                 page: id,
                 from,
                 mutation,
+                absent,
             },
         })
     }
@@ -9352,13 +9383,20 @@ fn archived(revision: &Value, row: &str, key: &str) -> bool {
             == Some(key)
 }
 
-/// Whether `revision` is the `rejected` revision of block `row` a split's patch of it left: on a
-/// co-member's room block with no landed copy it holds only what the split wrote, never the value
-/// the co-member's write rendered (docs/spec/mutations/revisions.yaml, Archive).
-fn patched(revision: &Value, row: &str) -> bool {
+/// Whether `revision` is the `rejected` revision of block `row`, keyed `key`, a split's patch of it
+/// left: the block's landed copy with what the split wrote over it, so its key is the landed
+/// copy's where its device could hold one and absent where the deployment held none, never a value
+/// another account's write rendered (docs/spec/mutations/revisions.yaml, Archive; Principle 6).
+fn patched(revision: &Value, row: &str, (key, landed): (&str, Landed)) -> bool {
+    let kept = revision.get("value").and_then(|value| value.get("key"));
     rejected(revision).is_some()
         && revision.get("table").and_then(Value::as_str) == Some("blocks")
         && revision.get("rowId").and_then(Value::as_str) == Some(row)
+        && match (kept, landed) {
+            (None, _) => true,
+            (Some(kept), Landed::Maybe) => kept.as_str() == Some(key),
+            (Some(_), Landed::Never) => false,
+        }
 }
 
 /// A revision's refusal code, where it is the `rejected` revision of a write the deployment

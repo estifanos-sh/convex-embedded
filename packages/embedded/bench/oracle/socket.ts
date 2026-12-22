@@ -53,7 +53,7 @@
  * waited (`{"frames": [], "chains": [writer]}`); `{"refused": true}` each forward the deployment
  * refused (`{"frames": [], "refused": [{seat, mutation, path, args, code}]}`, {@link
  * Socket.refused}); `{"rejected": true}` each pushed record the deployment refused
- * (`{"frames": [], "rejected": [{seat, mutation, path, inserts, code}]}`, {@link
+ * (`{"frames": [], "rejected": [{seat, mutation, path, inserts, code, missing}]}`, {@link
  * Socket.rejected}); `{"applied": true}` each application mutation a device core's push ran and
  * the subject it ran as (`{"frames": [], "applied": [{seat, path, subject}]}`, {@link
  * Socket.applied}); `{"pulls": true}` each query's runs
@@ -435,13 +435,14 @@ class Socket {
   }[] = [];
   /** Each record a device core's session pushed that the deployment refused, in order: the seat
    * that sent it, its mutation id (the seed its device laid it under), function, the ids it
-   * minted for the rows it inserted, and the refusal's code. */
+   * minted for the rows it inserted, the refusal's code, and the id a `NOT_FOUND` refusal names. */
   readonly rejected: {
     seat: number;
     mutation: string;
     path: string;
     inserts: string[];
     code: JSONValue;
+    missing: string | null;
   }[] = [];
   /** Each record a device core's session pushed, by its writer and counter: its mutation id (the
    * seed its device laid it under), function and the ids it minted for the rows it inserted. */
@@ -1026,13 +1027,14 @@ class Socket {
       const pushed = this.#records.get(`${writer} ${String(counters[at])}`);
       if ((outcome !== "rejected" && outcome !== "limitExceeded") || pushed === undefined) continue;
       const error: unknown = Reflect.get(Object(answer), "error");
-      const code: unknown =
-        Reflect.get(Object(Reflect.get(Object(error), "data")), "code") ??
-        Reflect.get(Object(error), "code");
+      const data: unknown = Reflect.get(Object(error), "data");
+      const code: unknown = Reflect.get(Object(data), "code") ?? Reflect.get(Object(error), "code");
+      const missing: unknown = code === "NOT_FOUND" ? Reflect.get(Object(data), "id") : undefined;
       this.rejected.push({
         seat: this.#seat,
         ...pushed,
         code: typeof code === "string" ? code : null,
+        missing: typeof missing === "string" ? missing : null,
       });
     }
   }
