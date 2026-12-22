@@ -739,9 +739,10 @@ fn chained(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String>
 }
 
 /// A page of `watch:heads`, whose rows name their `n` alone and so are withheld, over a run of 12
-/// rows another watch holds whole; the page chained from it offline at its provisional end; and,
-/// back online, a page of another list starting at the end its copy landed: a fault unless both
-/// the others run again as that page pins its own (docs/spec/sync/pages.yaml, Stand).
+/// rows another watch holds whole; the page chained from it offline at its provisional end; back
+/// online, a page of another list starting at the end its copy landed and one asked to end there
+/// by its `endCursor`; and then one more starting there: a fault unless all four run again as that
+/// page pins its own (docs/spec/sync/pages.yaml, Stand).
 fn withheld(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
     let mut world = alone(pack, program, "bench", &dir.join("withheld"))?;
     world.peers.first_mut().ok_or("no device")?.driven.published = Some(Vec::new());
@@ -758,6 +759,10 @@ fn withheld(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String
     let whole = Listed::Watched { filtered: false };
     opened(&mut world, 5003, &whole, &paging(100, Value::Null, 3))?;
     let end = continued(&world, 5000)?;
+    opened(&mut world, 5004, &Listed::Heads, &paging(5, end.clone(), 4))?;
+    let [items, start, list] = paging(4, Value::Null, 5);
+    let half = [items, start, ("endCursor", end.clone()), list];
+    opened(&mut world, 5005, &Listed::Heads, &half)?;
     let peer = world.peers.first().ok_or("no device")?;
     let before = peer.driven.core.watch_causes().len();
     opened(&mut world, 5002, &Listed::Heads, &paging(2, end, 2))?;
@@ -770,14 +775,25 @@ fn withheld(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String
         .map(|(watch, _)| Some(*watch))
         .collect();
     let mut faults = Vec::new();
-    for (at, page) in [(5000, "ending"), (5001, "starting")] {
+    for (at, page) in [
+        (5000, "ending"),
+        (5001, "chained"),
+        (5004, "starting"),
+        (5005, "asked to end"),
+    ] {
         if !again.contains(&core.watch_of(at)) {
             faults.push(format!(
                 "the page {page} at a withheld row did not run again as another page starting there pinned"
             ));
         }
     }
-    for (at, rows) in [(5000, 0..4), (5001, 4..7), (5002, 4..6)] {
+    for (at, rows) in [
+        (5000, 0..4),
+        (5001, 4..7),
+        (5002, 4..6),
+        (5004, 4..9),
+        (5005, 0..4),
+    ] {
         let listed = numbers(&world, at);
         if listed.as_deref() != Some(&rows.collect::<Vec<_>>()) {
             faults.push(format!(
