@@ -5,6 +5,10 @@
 //! - Q2 `job write`: `n` watches of a job each, and one more job scheduled, reruns none;
 //! - R3 `file write`: `n` watches of the URL of a file each, and one more file stored, reruns
 //!   none;
+//! - `leases`: two clients' `n` subscribers each of one list of files hold and give up each client's
+//!   URLs (docs/spec/queries/watches.yaml, Urls): held once a client, at its first subscriber; one
+//!   an edit drops given up once each of the client's subscribers told it was shown or left; and
+//!   the rest as its last subscriber closes or it departs;
 //! - R4 `unlanded read`: `n` watches of a row another replica minted whose row has not landed,
 //!   and a write to the table, reruns none;
 //! - R4 `landed read`: `n` watches of a hosted id no mapping names, and the settlement of the
@@ -18,10 +22,10 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreInput};
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
 use value::{Minted, Object, Value};
 
-use super::device::{Driven, id, request};
+use super::device::{Driven, id, request, watch_args};
 
 fn watch(driven: &mut Driven, at: u32, name: &str, args: &Value) -> Result<(), String> {
     driven.drive(vec![CoreInput::Watch {
@@ -84,6 +88,237 @@ fn file_write(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64), String> {
     let unrelated = driven.core.watch_runs() - before;
     let url = driven.call(CallKind::Query, "attachments:link", &id(first))?;
     Ok((unrelated, u64::from(matches!(url, Some(Value::String(_))))))
+}
+
+/// A client of the core attached through a worker of its own.
+fn attached(driven: &mut Driven, worker: &str) -> Result<u32, String> {
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Attach {
+        call,
+        worker: worker.to_owned(),
+        client: worker.to_owned(),
+        generation: 1,
+        hosted: false,
+        carries: false,
+        held: false,
+        reset: false,
+        carried: Vec::new(),
+    }])?;
+    match driven.settled(call) {
+        Some(CoreAnswer::Attached { provider, .. }) => Ok(provider),
+        _ => Err(format!("{worker} attached as no provider")),
+    }
+}
+
+/// One turn of the lease history.
+enum Turn {
+    Drive(Vec<CoreInput<'static>>),
+    /// The file deleted, which an edit of the list drops.
+    Unlink(usize),
+}
+
+/// What a turn moved: each `Urls` effect's files held and given up, by their place in the list,
+/// and the numbers its publications owe a `shown` of.
+type Moved = (Vec<(Vec<usize>, Vec<usize>)>, Vec<u32>);
+
+fn moved(
+    driven: &mut Driven,
+    names: &[String],
+    turn: Turn,
+    files: &[Value],
+) -> Result<Moved, String> {
+    driven.others = Some(Vec::new());
+    driven.published = Some(Vec::new());
+    match turn {
+        Turn::Drive(inputs) => driven.drive(inputs)?,
+        Turn::Unlink(at) => {
+            let file = files.get(at).ok_or("no such file")?;
+            driven.call(CallKind::Mutation, "vaults:unlink", &id(file.clone()))?;
+        }
+    }
+    let places = |urls: &[String]| {
+        let mut places: Vec<usize> = urls
+            .iter()
+            .map(|url| {
+                names
+                    .iter()
+                    .position(|name| name == url)
+                    .unwrap_or(usize::MAX)
+            })
+            .collect();
+        places.sort_unstable();
+        places
+    };
+    let urls = driven
+        .others
+        .take()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|effect| match effect {
+            CoreEffect::Urls { held, released } => Some((places(held), places(released))),
+            _ => None,
+        })
+        .collect();
+    let owed = driven
+        .published
+        .take()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|publication| publication.owed)
+        .collect();
+    Ok((urls, owed))
+}
+
+/// Three files stored, each named by a row of the list, and what its URL names it.
+fn stored(driven: &mut Driven) -> Result<(Vec<Value>, Vec<String>), String> {
+    let mut bytes = Object::new();
+    bytes.insert("bytes", Value::Float64(16.0));
+    let bytes = Value::Object(bytes);
+    let (mut files, mut names) = (Vec::new(), Vec::new());
+    for at in 0..3 {
+        let file = driven
+            .call(CallKind::Action, "local/files:fileStore", &bytes)?
+            .ok_or("fileStore did not settle")?;
+        let Value::Object(mut args) = watch_args("leases", &[("n", f64::from(at))]) else {
+            return Err("the row's arguments are no object".to_owned());
+        };
+        args.insert("file", file.clone());
+        driven.call(
+            CallKind::Mutation,
+            "attachments:attach",
+            &Value::Object(args),
+        )?;
+        let Some(Value::String(url)) =
+            driven.call(CallKind::Query, "attachments:link", &id(file.clone()))?
+        else {
+            return Err("a stored file has no URL".to_owned());
+        };
+        names.push(url.rsplit('/').next().unwrap_or_default().to_owned());
+        files.push(file);
+    }
+    Ok((files, names))
+}
+
+const FIRST: u32 = 1;
+const SECOND: u32 = 1000;
+
+/// The history: each turn's name, its act and what it moves.
+fn history((first, second): (u32, u32), n: u32) -> Vec<(&'static str, Turn, Moved)> {
+    let open = |provider: u32, from: u32| {
+        let watches = (from..from + n).map(|watch| CoreInput::Watch {
+            watch,
+            provider,
+            request: request(
+                CallKind::Query,
+                "attachments:urls",
+                &watch_args("leases", &[]),
+            ),
+            hosted: false,
+        });
+        Turn::Drive(watches.collect())
+    };
+    let shown = |watches: std::ops::Range<u32>, owed: u32| {
+        Turn::Drive(
+            watches
+                .map(|watch| CoreInput::Shown { watch, owed })
+                .collect(),
+        )
+    };
+    let close = |watches: std::ops::Range<u32>| {
+        Turn::Drive(watches.map(|watch| CoreInput::Unwatch { watch }).collect())
+    };
+    let last = FIRST + n - 1;
+    let held = |files: &[usize]| (files.to_vec(), Vec::new());
+    let given = |files: &[usize]| (Vec::new(), files.to_vec());
+    vec![
+        (
+            "the first client's open",
+            open(first, FIRST),
+            (vec![held(&[0, 1, 2])], vec![]),
+        ),
+        (
+            "the second's open",
+            open(second, SECOND),
+            (vec![held(&[0, 1, 2])], vec![]),
+        ),
+        ("one file is deleted", Turn::Unlink(0), (vec![], vec![1, 1])),
+        ("another is", Turn::Unlink(1), (vec![], vec![2, 2])),
+        (
+            "all but one of the first's show both",
+            shown(FIRST..last, 2),
+            (vec![], vec![]),
+        ),
+        (
+            "its last shows one",
+            shown(last..last + 1, 1),
+            (vec![given(&[0])], vec![]),
+        ),
+        (
+            "its last shows both",
+            shown(last..last + 1, 2),
+            (vec![given(&[1])], vec![]),
+        ),
+        (
+            "all but one of the first's close",
+            close(FIRST..last),
+            (vec![], vec![]),
+        ),
+        (
+            "all but one of the second's close",
+            close(SECOND..SECOND + n - 1),
+            (vec![], vec![]),
+        ),
+        (
+            "the second client departs",
+            Turn::Drive(vec![CoreInput::Gone {
+                worker: "second".to_owned(),
+            }]),
+            (vec![given(&[0, 1]), given(&[2])], vec![]),
+        ),
+        (
+            "the first's last closes",
+            close(last..last + 1),
+            (vec![given(&[2])], vec![]),
+        ),
+        (
+            "the first client's open again",
+            open(first, FIRST),
+            (vec![held(&[2])], vec![]),
+        ),
+    ]
+}
+
+/// Two clients' `n` subscribers each of one list of three files, two of them then deleted: the
+/// turns that moved other URLs, or owed other numbers, than `docs/spec/queries/watches.yaml`, Urls
+/// says.
+fn leases(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("watched-leases-{n}")))?;
+    let clients = (
+        attached(&mut driven, "first")?,
+        attached(&mut driven, "second")?,
+    );
+    let (files, names) = stored(&mut driven)?;
+    let mut wrong = 0;
+    for (name, turn, expected) in history(clients, n) {
+        let moved = moved(&mut driven, &names, turn, &files)?;
+        if moved != expected {
+            let (moved, expected) = (serde_json::json!(moved), serde_json::json!(expected));
+            eprintln!("leases of {n}: as {name}, {moved}, not {expected}");
+            wrong += 1;
+        }
+    }
+    Ok(wrong)
+}
+
+fn leased(pack: &str, dir: &Path) -> Result<bool, String> {
+    Ok(super::none(
+        "leases",
+        "leased urls",
+        "turns that moved another client's or subscriber's file URLs, or owed another number",
+        2,
+        leases(pack, dir, 2)?,
+        leases(pack, dir, 20)?,
+    ))
 }
 
 fn unlanded(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
@@ -169,6 +404,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             files.1,
             files_large.1,
         );
+        pass &= leased(pack, &dir)?;
         pass &= super::none(
             "R4",
             "unlanded read",

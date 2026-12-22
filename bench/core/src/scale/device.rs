@@ -196,6 +196,9 @@ pub(super) struct Publication {
     pub(super) subscribers: Vec<u32>,
     pub(super) answer: Option<CoreAnswer>,
     pub(super) bytes: Option<u64>,
+    /// The number the subscribers owe a `shown` of, once they show it
+    /// (docs/spec/queries/watches.yaml, Urls).
+    pub(super) owed: Option<u32>,
     /// How many of the core's `identities` it had reported as it published this.
     pub(super) identity: usize,
     /// Each subscriber's watch made as a provider, as it stood when this was published: that
@@ -776,6 +779,7 @@ impl Driven {
                         answer,
                         edits,
                         puts,
+                        owed,
                         ..
                     } => {
                         publishing = true;
@@ -829,6 +833,7 @@ impl Driven {
                                 recipients,
                                 answer,
                                 bytes,
+                                owed,
                                 identity: identities.len(),
                             });
                         }
