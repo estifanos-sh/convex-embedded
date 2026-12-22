@@ -675,6 +675,72 @@ export const returnsProxyArgument = mutationGeneric({
     }),
 });
 
+export const returnsArrayAccessed = mutationGeneric({
+  args: {},
+  handler: async () => {
+    let reads = 0;
+    return Object.defineProperty([0], "map", {
+      get: () => {
+        reads += 1;
+        const read = reads;
+        return () => [read];
+      },
+    });
+  },
+});
+
+export const returnsProxyArgumentsTaken = mutationGeneric({
+  handler: async (_ctx, args: Record<string, unknown>) => args,
+});
+
+export const returnsProxyArguments = mutationGeneric({
+  args: {},
+  handler: async (ctx) => {
+    const shared = [1];
+    return await ctx.runMutation(
+      makeFunctionReference<"mutation">("runtime:returnsProxyArgumentsTaken"),
+      {
+        a: answering(() => ({ toJSON: (key: string) => key })),
+        b: answering(() => ({ x: undefined, y: 1 })),
+        c: answering(() => shared),
+        d: answering(() => {
+          shared.push(2);
+          return 0;
+        }),
+      },
+    );
+  },
+});
+
+export const returnsProxyArgumentCaught = mutationGeneric({
+  args: {},
+  handler: async (ctx) =>
+    await ctx.runMutation(makeFunctionReference<"mutation">("runtime:returnsProxyArgumentsTaken"), {
+      a: new Proxy([0], {
+        get: (target, key) =>
+          key === "map"
+            ? (each: (item: unknown, at: number) => unknown) => {
+                try {
+                  each([answering(() => 9), undefined], 0);
+                } catch {}
+                return 3;
+              }
+            : Reflect.get(target, key),
+      }),
+      b: answering(() => [4]),
+    }),
+});
+
+export const returnsProxyPatched = mutationGeneric({
+  args: {},
+  handler: async (ctx) => {
+    const id = await ctx.db.insert("items", { n: 1, tag: "kept", nested: { b: [0] } });
+    await ctx.db.patch(id, { tag: undefined, nested: answering(() => ({ b: [2] })) });
+    const row = await ctx.db.get(id);
+    return { tag: row?.tag ?? null, nested: row?.nested ?? null };
+  },
+});
+
 export const returnsProxyPrototypes = mutationGeneric({
   args: {},
   handler: async () => {

@@ -66,7 +66,8 @@ Serial:
     before its caller's insert reads none of it. Every call Convex serializes, nested or not, takes its
     values and options once, as it is made, before it draws a seed (Random) or waits its turn: an
     object's own enumerable string keys are read once, in their order, then each field's own by
-    name, a patch's removed fields among them, as `convexToJson` reads them. So a value changed
+    name, a patch's removed fields among them, as `convexToJson` reads them, and a list by its own
+    `map`, whose answer is kept at its key until the whole call is spelled as JSON text once. So a value changed
     after the call is not sent, and one that is no Convex value is refused as the call is made, at
     the first fault that order meets, with nothing after it read and nothing drawn. A write takes its turn as it is called, so a read made before it is awaited answers it.
     A synchronous call (`normalizeId`, a query's

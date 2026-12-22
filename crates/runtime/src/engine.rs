@@ -68,6 +68,8 @@ pub(crate) struct State {
     encoder: Encoder,
     placeholder: JSValue,
     object_prototype: JSValue,
+    /// docs/spec/runtime/engine.yaml, Encoded
+    array_map: JSValue,
     /// docs/spec/runtime/engine.yaml, Returned
     spelling: Speller,
     date: JSValue,
@@ -400,6 +402,7 @@ impl State {
             ctx,
             placeholder: self.placeholder,
             object_prototype: self.object_prototype,
+            array_map: self.array_map,
         }
     }
 
@@ -478,6 +481,7 @@ impl Engine {
             encoder: Encoder::default(),
             placeholder: JSValue::UNDEFINED,
             object_prototype: JSValue::UNDEFINED,
+            array_map: JSValue::UNDEFINED,
             spelling: Speller::default(),
             date: JSValue::UNDEFINED,
             entry: JSValue::UNDEFINED,
@@ -572,6 +576,11 @@ impl Engine {
             let state = state(ctx);
             state.object_prototype = sys::JS_GetPropertyStr(ctx, object, c"prototype".as_ptr());
             sys::JS_FreeValue(ctx, object);
+            let array = sys::JS_GetPropertyStr(ctx, global, c"Array".as_ptr());
+            let prototype = sys::JS_GetPropertyStr(ctx, array, c"prototype".as_ptr());
+            state.array_map = sys::JS_GetPropertyStr(ctx, prototype, c"map".as_ptr());
+            sys::JS_FreeValue(ctx, prototype);
+            sys::JS_FreeValue(ctx, array);
             state.spelling = Speller::open(ctx, global);
 
             let original = sys::JS_GetPropertyStr(ctx, global, c"Date".as_ptr());
@@ -1436,6 +1445,7 @@ impl Drop for Engine {
             for value in [
                 state.placeholder,
                 state.object_prototype,
+                state.array_map,
                 state.date,
                 state.entry,
                 state.invalid,

@@ -86,7 +86,16 @@ export class Script {
       Reflect.set(Object(held), last, answer);
     }
     const text = JSON.stringify(whole.json);
-    return text === undefined ? undefined : jsonToConvex(JSON.parse(text));
+    return text === undefined ? undefined : Script.#read(text);
+  }
+
+  /** {@link Encoded} */
+  static #read(this: void, text: string): Value | undefined {
+    try {
+      return jsonToConvex(JSON.parse(text));
+    } catch {
+      return undefined;
+    }
   }
 
   /** {@link Unreturned} */

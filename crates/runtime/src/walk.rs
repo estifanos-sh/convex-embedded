@@ -349,6 +349,7 @@ pub(crate) struct Realm {
     pub(crate) ctx: *mut JSContext,
     pub(crate) placeholder: JSValue,
     pub(crate) object_prototype: JSValue,
+    pub(crate) array_map: JSValue,
 }
 
 /// docs/spec/runtime/engine.yaml, Encoded
@@ -511,9 +512,13 @@ impl Encoder {
             self.out.push(Tag::COMMIT_TS);
             return Ok(());
         }
-        if Self::listed(ctx, value)? {
-            // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            return if unsafe { sys::JS_IsProxy(value) } {
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        if unsafe { sys::JS_IsProxy(value) } {
+            return self.mapped(realm, value, place);
+        }
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        if unsafe { sys::JS_IsArray(value) } {
+            return if Self::mapping(realm, value)? {
                 self.mapped(realm, value, place)
             } else {
                 self.array(realm, value, depth, place)
@@ -554,28 +559,54 @@ impl Encoder {
     }
 
     /// docs/spec/runtime/engine.yaml, Encoded
-    fn listed(ctx: *mut JSContext, value: JSValue) -> Result<bool, Unencodable> {
+    fn mapping(realm: Realm, value: JSValue) -> Result<bool, Unencodable> {
+        let ctx = realm.ctx;
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        if !unsafe { sys::JS_IsProxy(value) } {
+        let (name, mut at) = unsafe {
+            (
+                sys::JS_NewAtom(ctx, c"map".as_ptr()),
+                sys::JS_DupValue(ctx, value),
+            )
+        };
+        let own = loop {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            return Ok(unsafe { sys::JS_IsArray(value) });
+            if at.tag() == sys::JS_TAG_NULL || unsafe { sys::JS_IsProxy(at) } {
+                break Ok(true);
+            }
+            let mut descriptor = std::mem::MaybeUninit::<sys::JSPropertyDescriptor>::uninit();
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            let found = unsafe { sys::JS_GetOwnProperty(ctx, descriptor.as_mut_ptr(), at, name) };
+            if found < 0 {
+                break Err(Unencodable::Thrown);
+            }
+            if found > 0 {
+                // SAFETY: docs/spec/runtime/engine.yaml, Freed
+                break Ok(unsafe {
+                    let descriptor = descriptor.assume_init();
+                    let builtin = descriptor.flags & sys::JS_PROP_GETSET == 0
+                        && descriptor.value.is_object()
+                        && descriptor.value.ptr() == realm.array_map.ptr();
+                    sys::JS_FreeValue(ctx, descriptor.getter);
+                    sys::JS_FreeValue(ctx, descriptor.setter);
+                    sys::JS_FreeValue(ctx, descriptor.value);
+                    !builtin
+                });
+            }
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            let next = unsafe { sys::JS_GetPrototype(ctx, at) };
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            unsafe { sys::JS_FreeValue(ctx, at) };
+            at = next;
+            if at.is_exception() {
+                break Err(Unencodable::Thrown);
+            }
+        };
+        // SAFETY: docs/spec/runtime/engine.yaml, Freed
+        unsafe {
+            sys::JS_FreeValue(ctx, at);
+            sys::JS_FreeAtom(ctx, name);
         }
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let prototype = unsafe { sys::JS_GetPrototype(ctx, value) };
-        if prototype.is_exception() {
-            return Err(Unencodable::Thrown);
-        }
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_FreeValue(ctx, prototype) };
-        let target = crate::spelling::unproxied(ctx, value);
-        if target.is_exception() {
-            return Err(Unencodable::Thrown);
-        }
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let listed = unsafe { sys::JS_IsArray(target) };
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        unsafe { sys::JS_FreeValue(ctx, target) };
-        Ok(listed)
+        own
     }
 
     /// docs/spec/runtime/engine.yaml, Encoded
@@ -717,13 +748,8 @@ impl Encoder {
         place: Place<'_>,
     ) -> Result<(), Unencodable> {
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let (shape, proxied) = unsafe { (sys::JS_GetShapeId(value), sys::JS_IsProxy(value)) };
-        let kept = if proxied {
-            None
-        } else {
-            self.layouts.remove(&shape)
-        };
-        let layout = if let Some(layout) = kept {
+        let shape = unsafe { sys::JS_GetShapeId(value) };
+        let layout = if let Some(layout) = self.layouts.remove(&shape) {
             layout
         } else {
             let spare = self.spare.pop().unwrap_or_default();

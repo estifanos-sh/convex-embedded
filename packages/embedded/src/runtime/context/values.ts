@@ -1,5 +1,11 @@
 import type { PaginationOptions } from "convex/server";
-import { CommitTsPlaceholder, convexToJson, type Value } from "convex/values";
+import {
+  CommitTsPlaceholder,
+  convexToJson,
+  jsonToConvex,
+  type JSONValue,
+  type Value,
+} from "convex/values";
 import { fieldRefusal, Value as Values } from "../../client/value";
 import { compare } from "../../lib/compare";
 import { hostedError, inadmissible } from "../../lib/error";
@@ -9,6 +15,12 @@ import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Document } from "../../../../../docs/spec/runtime/limits/documents.yaml";
 import type { Stale } from "../../../../../docs/spec/runtime/meta.yaml";
 import type { Checked, Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
+
+/** {@link Serial} */
+interface Answer {
+  readonly steps: readonly (string | number)[];
+  readonly answer: unknown;
+}
 
 /** {@link Checked} */
 interface Walk {
@@ -45,11 +57,29 @@ export function argsOf(args: unknown): Record<string, unknown> {
 /** {@link Serial} {@link Checked} */
 class Capture {
   readonly #trail: string[] = [];
+  readonly #steps: (string | number)[] = [];
+  readonly #answers: Answer[] = [];
 
   constructor(
     private readonly original: unknown,
     private readonly refused: "plain" | "hosted",
   ) {}
+
+  /** {@link Serial} */
+  whole(value: unknown, absent: "dropped" | "kept"): unknown {
+    const taken = this.take(value, absent);
+    if (this.#answers.length === 0) return taken;
+    const sent: JSONValue = JSON.parse(
+      JSON.stringify(this.#embedded(taken, this.#answers.splice(0), 0)),
+    );
+    const read = jsonToConvex(sent);
+    const fields = record(taken);
+    const out = record(read);
+    if (fields !== undefined && out !== undefined)
+      for (const [key, entry] of Object.entries(fields))
+        if (entry === undefined) Values.put(out, key, undefined);
+    return read;
+  }
 
   take(value: unknown, absent: "dropped" | "kept"): unknown {
     if (value === null) return value;
@@ -69,10 +99,7 @@ class Capture {
     }
     if (value instanceof ArrayBuffer) return value.slice(0);
     if (value instanceof CommitTsPlaceholder) return value;
-    if (Array.isArray(value))
-      return Array.from({ length: value.length }, (_, at) =>
-        at in value ? this.#under(`[${at}]`, value[at]) : null,
-      );
+    if (Array.isArray(value)) return this.#listed(value);
     const fields = Values.plain(value);
     if (fields === undefined) this.#unsupported(value);
     const entries = Object.entries(fields);
@@ -83,16 +110,59 @@ class Capture {
     for (const [key, entry] of entries) {
       if (entry === undefined && absent === "dropped") continue;
       this.#named(key);
-      if (entry !== undefined) Values.put(out, key, this.#under(`.${key}`, entry));
+      if (entry !== undefined) Values.put(out, key, this.#under(`.${key}`, key, entry));
     }
     return out;
   }
 
-  #under(step: string, value: unknown): unknown {
+  /** {@link Serial} */
+  #listed(list: unknown[]): unknown {
+    const map: unknown = Reflect.get(list, "map");
+    if (map === Array.prototype.map)
+      return Array.from({ length: list.length }, (_, at) =>
+        at in list ? this.#under(`[${at}]`, at, list[at]) : null,
+      );
+    const steps = [...this.#steps];
+    const answer: unknown = Reflect.apply(Function.prototype.call, map, [
+      list,
+      (item: unknown, at: number) => {
+        const from = this.#answers.length;
+        try {
+          return this.#embedded(
+            this.#under(`[${at}]`, at, item),
+            this.#answers.slice(from),
+            steps.length + 1,
+          );
+        } finally {
+          this.#answers.splice(from);
+        }
+      },
+    ]);
+    this.#answers.push({ steps, answer });
+    return null;
+  }
+
+  /** {@link Serial} */
+  #embedded(value: unknown, answers: readonly Answer[], from: number): unknown {
+    const whole: { json: unknown } = { json: VALUES.check(value) };
+    for (const { steps, answer } of answers) {
+      const path = ["json", ...steps.slice(from)];
+      const last = path.pop() ?? "json";
+      const held = path.reduce<unknown>((at, step) => Reflect.get(Object(at), step), whole);
+      Reflect.set(Object(held), last, answer);
+    }
+    return whole.json;
+  }
+
+  #under(step: string, key: string | number, value: unknown): unknown {
     this.#trail.push(step);
-    const taken = this.take(value, "dropped");
-    this.#trail.pop();
-    return taken;
+    this.#steps.push(key);
+    try {
+      return this.take(value, "dropped");
+    } finally {
+      this.#steps.pop();
+      this.#trail.pop();
+    }
   }
 
   /** {@link Serial} {@link Document} */
@@ -133,7 +203,7 @@ export function captured(
   absent: "dropped" | "kept" = "dropped",
   refused: "plain" | "hosted" = "plain",
 ): unknown {
-  return new Capture(value, refused).take(value, absent);
+  return new Capture(value, refused).whole(value, absent);
 }
 
 /** {@link Serial} */
