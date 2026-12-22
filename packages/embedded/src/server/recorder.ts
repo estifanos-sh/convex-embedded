@@ -152,7 +152,7 @@ export class Recorder extends Capture implements HostedWriter {
     await this.#plain(table, value, null, id);
     if (lineage !== undefined) this.lineages.inserted(table, id, lineage);
     this.inserted.set(id, written);
-    this.cell(table, id, Object.keys(value), null);
+    this.cell(table, id, Object.keys(value), Embedded.decode(null));
     this.ledger.insert(table, id);
     if (declared !== undefined) this.recordInitialMerge(declared, table, id, value);
     return id;
@@ -239,16 +239,16 @@ export class Recorder extends Capture implements HostedWriter {
       this.ledger.track(table, id, false);
       return;
     }
-    this.ledger.track(table, id, true, false);
     const plain = this.plainValue(table, value);
-    this.cell(table, id, Object.keys(plain), current);
+    const stored = Embedded.decode(current);
+    this.cell(table, id, Object.keys(plain), stored);
     this.#keep(table, plain, current, (field) => Object.hasOwn(plain, root(field)));
     for (const [field, held] of presence) assignField(plain, field, held);
     const patched: GenericDocument = { ...current };
     for (const [field, held] of Object.entries(plain))
       if (held === undefined) delete patched[field];
       else patched[field] = held;
-    const embedded = Embedded.decode(patched);
+    const embedded = patched[EMBEDDED] === current?.[EMBEDDED] ? stored : Embedded.decode(patched);
     const filed =
       current === null
         ? undefined
@@ -259,8 +259,12 @@ export class Recorder extends Capture implements HostedWriter {
       if (value === undefined) delete patched[EMBEDDED];
       else patched[EMBEDDED] = value;
     }
-    if (this.differs(table, id, current, patched, Object.keys(plain)))
-      this.ledger.track(table, id, true, true);
+    this.ledger.track(
+      table,
+      id,
+      true,
+      this.differs(table, id, current, patched, Object.keys(plain)),
+    );
     const placed = this.placement(table, id, patched, filed ?? embedded);
     if (placed !== undefined) {
       plain[EMBEDDED] = placed;
@@ -358,12 +362,13 @@ export class Recorder extends Capture implements HostedWriter {
     this.replaced.add(memberKey(table, id));
     const next: GenericDocument = this.plainValue(table, value);
     const current = await this.row(table, id);
-    this.cell(table, id, Object.keys(next), current);
+    const stored = Embedded.decode(current);
+    this.cell(table, id, Object.keys(next), stored);
     const presence = this.#presence(table, value, true, current);
     this.unkeyed(table, id, current, presence);
     this.#keep(table, next, current, (field) => !presence.has(field));
     for (const [field, held] of presence) if (held !== undefined) assignField(next, field, held);
-    const embedded = Embedded.decode(next);
+    const embedded = next[EMBEDDED] === current?.[EMBEDDED] ? stored : Embedded.decode(next);
     const filed =
       current === null ? undefined : await this.#referenced(table, current, next, embedded);
     const refiled = filed === undefined ? undefined : decodeValue(filed.value);

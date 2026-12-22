@@ -9,17 +9,40 @@ export const experimental_reuseContext = true;
 
 const $transports = new Transports($app, "vaults").register([
   "attach",
+  "born",
+  "both",
   "create",
   "file",
   "generateUploadUrl",
+  "heavy",
+  "nine",
   "padded",
   "remove",
   "repay",
+  "retry",
+  "second",
+  "spoilPages",
   "stat",
   "unlink",
 ]);
 
-export const { attach, create, file, generateUploadUrl, padded, remove, repay, stat, unlink } =
-  $transports;
+export const {
+  attach,
+  born,
+  both,
+  create,
+  file,
+  generateUploadUrl,
+  heavy,
+  nine,
+  padded,
+  remove,
+  repay,
+  retry,
+  second,
+  spoilPages,
+  stat,
+  unlink,
+} = $transports;
 
 export const embeddedRun = new Transports($app, "vaults").runs();

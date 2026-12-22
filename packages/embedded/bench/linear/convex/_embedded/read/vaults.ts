@@ -78,8 +78,9 @@ const $reads = new Transports($app, "vaults", $modules).reads([
   "called",
   "files",
   "history",
+  "holds",
   "link",
   "paid",
 ]);
 
-export const { called, files, history, link, paid } = $reads;
+export const { called, files, history, holds, link, paid } = $reads;

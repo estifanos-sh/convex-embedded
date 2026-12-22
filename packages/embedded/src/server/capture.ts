@@ -142,7 +142,7 @@ export class Capture implements HostedReader {
   /** {@link Ranked} */
   #placing = false;
   /** {@link Ranked} */
-  #named: { named: Uint8Array; cells: ReadonlySet<string> } | undefined;
+  #named: { units: Uint8Array; cells: ReadonlySet<string> } | undefined;
   /** {@link Ranked} */
   readonly #rooms = new Map<string, ArrayBuffer>();
   /** {@link SupersededLaw} */
@@ -949,7 +949,8 @@ export class Capture implements HostedReader {
     return [...this.#cells.keys()].flatMap((key) => {
       const { table, rowId } = memberOf(key);
       if (!this.ledger.inserted(rowId)) return [];
-      const placed = this.#unit(table, rowId, this.left(table, rowId));
+      const row = this.left(table, rowId);
+      const placed = this.#unit(table, rowId, row, Embedded.decode(row));
       return placed === undefined ? [] : [{ table, rowId, ...placed.unit }];
     });
   }
@@ -961,7 +962,7 @@ export class Capture implements HostedReader {
     row: GenericDocument,
     embedded: Embedded,
   ): ConvexValue | undefined {
-    const placed = this.#unit(table, id, row);
+    const placed = this.#unit(table, id, row, embedded);
     if (placed === undefined) return undefined;
     const { unit, units } = placed;
     return (
@@ -973,16 +974,18 @@ export class Capture implements HostedReader {
   }
 
   /** {@link Ranked} */
-  #sourced(named: Uint8Array): ReadonlySet<string> {
+  #sourced(stored: Embedded): ReadonlySet<string> {
+    if (stored.held === undefined) return new Set();
+    const units = new Uint8Array(stored.held);
     const last = this.#named;
     if (
       last !== undefined &&
-      last.named.length === named.length &&
-      last.named.every((byte, at) => byte === named[at])
+      last.units.length === units.length &&
+      last.units.every((byte, at) => byte === units[at])
     )
       return last.cells;
-    const cells = Embedded.cells(named);
-    this.#named = { named, cells };
+    const cells = Embedded.cells(stored.named);
+    this.#named = { units, cells };
     return cells;
   }
 
@@ -1010,6 +1013,7 @@ export class Capture implements HostedReader {
     table: string,
     rowId: string,
     row: GenericDocument | undefined,
+    now: Embedded,
   ): { unit: Placement; units: ArrayBuffer } | undefined {
     const written = this.#cells.get(memberKey(table, rowId));
     if (
@@ -1029,12 +1033,11 @@ export class Capture implements HostedReader {
     const cells: string[] = [];
     if (moves) cells.push(...written.cells);
     else {
-      const sourced = this.#sourced(stored.named);
+      const sourced = this.#sourced(stored);
       for (const cell of written.cells) if (!sourced.has(cell)) cells.push(cell);
     }
     cells.sort(compare);
     if (cells.length === 0) {
-      const now = Embedded.decode(row);
       if (Capture.#same(now.held, stored.held) && Capture.#same(now.room, stored.room))
         return undefined;
       const plain = stored.units.find(({ unit }) => unit === "");
@@ -1098,16 +1101,11 @@ export class Capture implements HostedReader {
     return watched.row(table, rowId, row);
   }
 
-  protected cell(
-    table: string,
-    id: string,
-    fields: readonly string[],
-    current: GenericDocument | null,
-  ): void {
+  protected cell(table: string, id: string, fields: readonly string[], stored: Embedded): void {
     const key = memberKey(table, id);
     let written = this.#cells.get(key);
     if (written === undefined) {
-      written = { cells: new Set<string>(), stored: Embedded.decode(current) };
+      written = { cells: new Set<string>(), stored };
       this.#cells.set(key, written);
     }
     for (const field of fields) if (!field.startsWith("_")) written.cells.add(field);

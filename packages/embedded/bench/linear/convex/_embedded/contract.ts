@@ -359,6 +359,7 @@ const entries = {
     remove: { kind: "mutation", placement: "remote", visibility: "internal" },
     row: { kind: "query", placement: "remote", visibility: "internal" },
     twice: { kind: "mutation", placement: "remote", visibility: "internal" },
+    vault: { kind: "mutation", placement: "remote", visibility: "internal" },
   },
   reads: {
     all: { kind: "query", placement: "replicated", visibility: "public" },
@@ -550,13 +551,33 @@ const entries = {
   },
   vaults: {
     attach: { kind: "mutation", placement: "replicated", visibility: "public" },
+    born: { kind: "mutation", placement: "replicated", visibility: "public" },
+    both: { kind: "mutation", placement: "replicated", visibility: "public" },
     called: { kind: "query", placement: "replicated", visibility: "public" },
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
     file: { kind: "mutation", placement: "replicated", visibility: "public" },
     files: { kind: "query", placement: "replicated", visibility: "public" },
     generateUploadUrl: { kind: "mutation", placement: "replicated", visibility: "public" },
+    heavy: { kind: "mutation", placement: "replicated", visibility: "public" },
     history: { kind: "query", placement: "replicated", visibility: "public" },
+    holds: { kind: "query", placement: "replicated", visibility: "public" },
     link: { kind: "query", placement: "replicated", visibility: "public" },
+    nine: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+      audiences: {
+        v0: "vaults",
+        v1: "vaults",
+        v2: "vaults",
+        v3: "vaults",
+        v4: "vaults",
+        v5: "vaults",
+        v6: "vaults",
+        v7: "vaults",
+        v8: "vaults",
+      },
+    },
     padded: {
       kind: "mutation",
       placement: "replicated",
@@ -571,6 +592,9 @@ const entries = {
       visibility: "public",
       audiences: { vault: "vaults" },
     },
+    retry: { kind: "mutation", placement: "replicated", visibility: "public" },
+    second: { kind: "mutation", placement: "replicated", visibility: "public" },
+    spoilPages: { kind: "mutation", placement: "replicated", visibility: "internal" },
     stat: { kind: "mutation", placement: "replicated", visibility: "public" },
     unlink: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
@@ -606,9 +630,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "b4cf2e533c89758dedc832eef64e02753550216418f099198ac8acbfc8c3a690";
+export const moduleGraphHash = "34cc17365f0ebb734cb5dd55240af236a305c6ad90768bfa1d1f2a351175cef5";
 
-export const schemaHash = "6702132b0df1cd0e27100837f653c460470026806313e2052366dd05dc23a00c";
+export const schemaHash = "b886198d77f1c48f16c0bcecde66de0a54c0152cc1984d288c78cd35eedbd274";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the
