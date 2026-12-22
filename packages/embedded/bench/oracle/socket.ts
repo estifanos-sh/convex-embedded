@@ -373,6 +373,10 @@ type Counted = {
   /** The answers the push told `acked`, a record at or below its writer's admitted counter whose
    * receipt it found none of (docs/spec/mutations/admission.yaml, Resend, Slot). */
   acked: number;
+  /** The record's counter the push carries, and the counter its `acked` names, each -1 where it
+   * carries or names none (docs/spec/sync/push.yaml, Durable). */
+  counter: number;
+  named: number;
   /** Each record the push refused, by its refusal where typed and its code otherwise
    * (docs/spec/sync/push.yaml, Refused). */
   refusals: string[];
@@ -383,7 +387,15 @@ type Counted = {
 /** What a scheduled job's transaction spent: by name, its calls and documents. */
 type Ran = Omit<
   Counted,
-  "sent" | "answered" | "acked" | "refusals" | "segments" | "stepped" | "bytes"
+  | "sent"
+  | "answered"
+  | "acked"
+  | "counter"
+  | "named"
+  | "refusals"
+  | "segments"
+  | "stepped"
+  | "bytes"
 > & {
   name: string;
 };
@@ -805,6 +817,8 @@ class Socket {
               length(Reflect.get(Object(request), "asked")),
             answered: length(Reflect.get(Object(value), "answers")),
             acked: Socket.#acked(value),
+            counter: Number(Reflect.get(Object(Reflect.get(Object(request), "record")), "c") ?? -1),
+            named: Number(Reflect.get(Object(request), "acked") ?? -1),
           },
           String(Reflect.get(Object(request), "replicaId")),
         );

@@ -26,7 +26,7 @@
 //! plain patches of one row conflict alike (principles.Convex). Each call's user and system time is the
 //! deployment's alone (`convex logs`), not measured in process.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -70,6 +70,10 @@ const FLOOR: [(&str, u64, u64, Scale); 6] = [
 /// record as one before the last, which stored its own seats, so the endpoint's patch of its
 /// row's fold reads and writes the row once more.
 const CUT: (u64, u64) = (1, 1);
+/// docs/spec/sync/push.yaml, Durable: a push finding an answer unnamed asks a fence, so where the
+/// host's sync thread returns each fence before the core's next settlement, a push names its
+/// writer's answers through at most two records before its own.
+const NAMED: i64 = 2;
 /// The one component function a push calls.
 const CROSSING: &str = "fields:push";
 /// The push's own nested calls: its one crossing.
@@ -127,6 +131,14 @@ struct Pushed {
     most: BTreeMap<String, (u64, u64)>,
     /// Whether every push kept to each table's [`FLOOR`].
     floored: bool,
+    /// The most records a warm push's `acked` trailed the record it carried by.
+    lag: u64,
+    /// The fences the devices' sync threads returned while they pushed (docs/spec/storage/durability.md, Asked).
+    fences: u64,
+    /// While the sync threads hold every fence: the pushes that named an answer settled after the
+    /// last fence returned, the answers no admission row's slot or page holds above its `acked`,
+    /// and the receipts paged (docs/spec/sync/push.yaml, Durable; docs/spec/mutations/admission.yaml, Slot).
+    held: (u64, u64, u64),
     cold: Cold,
     /// The records the pushes carried and those they answered.
     sent: u64,
@@ -247,6 +259,104 @@ fn floored(pushes: &[serde_json::Value]) -> bool {
     })
 }
 
+/// The most a push's record's counter passes the counter its `acked` names, past each replica's
+/// first [`NAMED`] records, which no earlier answer can name.
+fn lag(pushes: &[serde_json::Value]) -> u64 {
+    pushes
+        .iter()
+        .filter_map(|push| {
+            let counter = push["counter"].as_i64()?;
+            let named = push["named"].as_i64().unwrap_or(-1);
+            (counter >= NAMED).then(|| u64::try_from(counter - named).unwrap_or(0))
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// The most counter each replica's pushes carried.
+fn carried(pushes: &[serde_json::Value]) -> BTreeMap<String, i64> {
+    let mut most = BTreeMap::new();
+    for push in pushes {
+        if let (Some(replica), Some(counter)) = (push["replica"].as_str(), push["counter"].as_i64())
+        {
+            let at = most.entry(replica.to_owned()).or_insert(-1);
+            *at = (*at).max(counter);
+        }
+    }
+    most
+}
+
+/// docs/spec/mutations/admission.yaml, Slot: the answers above each writer's `acked`, through its
+/// last ready, that neither its admission row's slot nor its pages hold, and the receipts paged.
+fn replayable(socket: &mut Socket) -> Result<(u64, u64), String> {
+    let pages = socket.rows("receipts")?;
+    let (mut uncovered, mut spilled) = (0, 0);
+    for row in socket.rows("admissions")? {
+        let (Some(writer), Some(through)) = (row["writer"].as_str(), row["readyThrough"].as_i64())
+        else {
+            continue;
+        };
+        let acked = row["acked"].as_i64().unwrap_or(-1);
+        let mut held: BTreeSet<i64> = row["slot"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|receipt| receipt["counter"].as_i64())
+            .collect();
+        for page in pages
+            .iter()
+            .filter(|page| page["writer"].as_str() == Some(writer))
+        {
+            for counter in page["entries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|receipt| receipt["counter"].as_i64())
+                .filter(|counter| *counter > acked)
+            {
+                spilled += 1;
+                held.insert(counter);
+            }
+        }
+        uncovered += u64::try_from(
+            (acked + 1..=through)
+                .filter(|counter| !held.contains(counter))
+                .count(),
+        )
+        .unwrap_or(u64::MAX);
+    }
+    Ok((uncovered, spilled))
+}
+
+/// docs/spec/sync/push.yaml, Durable: the devices type `depth` keystrokes more while their sync
+/// threads hold every fence, past the answers `durable` names the last each replica's returned
+/// fences covered: the pushes that named one past it, the answers unheld, and the receipts paged.
+fn late(
+    socket: &mut Socket,
+    devices: &mut [(u32, Driven, String)],
+    (depth, plain): (u64, bool),
+    durable: &BTreeMap<String, i64>,
+) -> Result<(u64, u64, u64), String> {
+    for (_, driven, _) in devices.iter() {
+        driven.slow();
+    }
+    let (late, _) = typed(socket, devices, depth, plain)?;
+    let overnamed = late
+        .iter()
+        .filter(|push| {
+            let named = push["named"].as_i64().unwrap_or(-1);
+            let replica = push["replica"].as_str().unwrap_or_default();
+            named > durable.get(replica).copied().unwrap_or(-1)
+        })
+        .count();
+    let (uncovered, spilled) = replayable(socket)?;
+    Ok((
+        u64::try_from(overnamed).unwrap_or(u64::MAX),
+        uncovered,
+        spilled,
+    ))
+}
+
 fn admitted(pushes: &[serde_json::Value]) -> (u64, u64) {
     let most = |kind: &str| {
         pushes
@@ -299,7 +409,11 @@ fn typed(
     devices: &mut [(u32, Driven, String)],
     keystrokes: u64,
     plain: bool,
-) -> Result<Vec<serde_json::Value>, String> {
+) -> Result<(Vec<serde_json::Value>, u64), String> {
+    let fenced = |devices: &[(u32, Driven, String)]| -> u64 {
+        devices.iter().map(|(_, driven, _)| driven.ran().1).sum()
+    };
+    let synced = fenced(devices);
     for (session, driven, id) in devices.iter_mut() {
         socket.seat(*session);
         for _ in 0..keystrokes {
@@ -318,7 +432,7 @@ fn typed(
             stepped |= socket.step(driven)?;
         }
         if !stepped {
-            return Ok(socket.pushes()?.split_off(before));
+            return Ok((socket.pushes()?.split_off(before), fenced(devices) - synced));
         }
     }
     Err(format!("the devices never quieted in {ROUNDS} rounds"))
@@ -355,14 +469,14 @@ fn pushed(
             socket.answer(&mut driven)?;
             devices.push((session, driven, id));
         }
-        let cold = typed(&mut socket, &mut devices, 1, plain)?;
+        let (cold, _) = typed(&mut socket, &mut devices, 1, plain)?;
         for (session, driven, _) in &mut devices {
             socket.seat(*session);
             driven.drive(vec![CoreInput::Network { online: false }])?;
             socket.answer(driven)?;
             driven.heard = Some(Vec::new());
         }
-        let warm = typed(&mut socket, &mut devices, depth, plain)?;
+        let (warm, fences) = typed(&mut socket, &mut devices, depth, plain)?;
         let mut failures = Vec::new();
         for (session, driven, _) in &mut devices {
             socket.seat(*session);
@@ -379,6 +493,7 @@ fn pushed(
             }
         }
         let pushes = warm.as_slice();
+        let held = late(&mut socket, &mut devices, (depth, plain), &carried(pushes))?;
         let (conflicted, tables) = tally(pushes);
         let (own, crossings, crossed, once) = called(pushes);
         Ok(Pushed {
@@ -404,6 +519,9 @@ fn pushed(
             tabled: tabled(pushes),
             most: most(pushes),
             floored: floored(pushes),
+            lag: lag(pushes),
+            fences,
+            held,
             cold: Cold {
                 pushes: u64::try_from(cold.len()).unwrap_or(u64::MAX),
                 read: cold.iter().map(|push| count(push, "read")).sum(),
@@ -433,7 +551,7 @@ fn per(count: u64, of: u64) -> f64 {
     ratio
 }
 
-const GATES: [&str; 9] = [
+const GATES: [&str; 12] = [
     "a keystroke push makes one component call, fields:push, at depths 1, 19 and 1000",
     "a keystroke push's own code makes one nested call, fields:push, at depths 1, 19 and 1000",
     "a warm push reads and writes at most each table's floor at depths 1, 19 and 1000: notes 2 and 1 a record answered, and 1 and 1 more where the call ends before its last record, chunkFolds 1 and 2, admissions 1 and 1, receipts 0 and 1, chunkHeads 1 and 1, contracts 1 and 0, any other table none",
@@ -443,9 +561,12 @@ const GATES: [&str; 9] = [
     "a replica's first push writes its admission row once, an insert, and reads none of it",
     "a replica's first push reads at most a warm push's documents and writes at most theirs and its ancestry row and dictionary entry",
     "a push steps the application's run once a record it answers, at depths 1, 19 and 1000",
+    "a warm push names its writer's answers acknowledged through at most two records before its own where the sync thread returns each fence before the next settlement, at depths 1, 19 and 1000",
+    "a push whose fences the sync thread holds names acknowledged no answer settled after the last fence it returned, at depths 1, 19 and 1000",
+    "every answer its writer has not acknowledged while its fences are held stays in its admission row's slot or its pages, some paged at depth 1000",
 ];
 
-fn judged(pushed: &Pushed, warm: &Pushed) -> [bool; 9] {
+fn judged(pushed: &Pushed, warm: &Pushed) -> [bool; GATES.len()] {
     let cold_read = per(pushed.cold.read, pushed.cold.pushes);
     let cold_written = per(pushed.cold.written, pushed.cold.pushes);
     let (warm_read, warm_written) = (per(warm.read, warm.pushes), per(warm.written, warm.pushes));
@@ -494,6 +615,9 @@ fn judged(pushed: &Pushed, warm: &Pushed) -> [bool; 9] {
                 "by table all pushes": &pushed.cold.tabled,
             },
             "plain": { "read": plain_read, "written": plain_written },
+            "most records acked trailed": pushed.lag,
+            "fences a push": (per(pushed.fences, pushed.pushes) * 100.0).round() / 100.0,
+            "held fences": { "pushes naming past durable": pushed.held.0, "answers unheld": pushed.held.1, "receipts paged": pushed.held.2 },
             "conflicted pushes": pushed.conflicted,
             "conflicts": pushed.tables,
             "failures": pushed.failures.iter().take(3).collect::<Vec<_>>(),
@@ -509,6 +633,9 @@ fn judged(pushed: &Pushed, warm: &Pushed) -> [bool; 9] {
         inserted,
         once,
         pushed.stepping,
+        pushed.lag <= u64::try_from(NAMED).unwrap_or(0),
+        pushed.held.0 == 0,
+        pushed.held.1 == 0 && (pushed.depth < DEPTHS[DEPTHS.len() - 1] || pushed.held.2 > 0),
     ]
 }
 
@@ -534,7 +661,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         }
     }
     std::fs::remove_dir_all(&dir).ok();
-    let mut passed = [true; 9];
+    let mut passed = [true; GATES.len()];
     for pushed in &measured {
         let warm = measured
             .iter()

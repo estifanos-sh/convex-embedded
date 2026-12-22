@@ -18,6 +18,7 @@
 import type { Value } from "convex/values";
 
 import { DocumentSize } from "../../src/lib/size";
+import { LIMITS } from "../../src/lib/limits";
 import { Applies } from "./applies";
 import { Bundled } from "./bundled";
 import { Carry, type Stand } from "./carry";
@@ -38,6 +39,7 @@ import { Receipts } from "../../src/component/sequenced/receipts";
 import { Replicas } from "../../src/component/sequenced/replicas";
 import type { Receipt } from "../../src/component/sequenced/answers";
 import { Retirement } from "../../src/component/retirement";
+import { Meter as Budget } from "../../src/component/meter";
 import { ConvexStore } from "../../src/component/chunked/store";
 import { ReplicaName } from "../../src/component/replicaname";
 import { Capture } from "../../src/server/capture";
@@ -100,6 +102,12 @@ const CARRIED = 100;
 const AMENDS = 100;
 /** docs/spec/mutations/admission.yaml, Amended: the bytes a live writer's slot holds. */
 const SLOTTED = 800;
+/** docs/spec/mutations/admission.yaml, Slot: the bytes of a slot receipt, and what a verdict adds. */
+const GROWN = 400_000;
+/** docs/spec/runtime/limits/fields.yaml, Batch: a receipt the verdict {@link GROWN} grows past a page. */
+const PAGED = 700_000;
+/** docs/spec/mutations/admission.yaml, Slot: the unacknowledged pushes of one writer, at `s`. */
+const UNACKED = 100;
 /** {@link Growth.judged}'s chain of records, one a call, at `s`. */
 const CHAINED = 100;
 /** The transports the records of {@link Growth.answered} run through. */
@@ -940,6 +948,242 @@ export class Growth {
         `growth: ${red ? "RED deployment" : "deployment"} a writer's ${end}: slot ${left.slot}, resend of counter 0 ${left.found === null ? "none" : left.found.outcome}, late amends filed ${left.amends}`,
       );
     }
+    const grown = await new Versions().write(async (ctx) => {
+      const big = (counter: number): Receipt => ({
+        ...receipt,
+        counter,
+        effects: { inserts: "i".repeat(GROWN), schedules: [], uploads: [], revisions: [] },
+      });
+      await ctx.db.insert("admissions", {
+        writer,
+        root,
+        readyThrough: 1,
+        clock: 0,
+        collection: "idle",
+        slot: [big(0), big(1)],
+      });
+      const { receipts, row }: Awaited<ReturnType<typeof Receipts.open>> = await Reflect.apply(
+        Receipts.open,
+        undefined,
+        [ctx.db, writer],
+      );
+      try {
+        await receipts.hold([{ counter: 1, held: { each: "x".repeat(GROWN) } }]);
+        await receipts.kept(row);
+      } catch (error) {
+        return { bytes: -1, found: 0, error: String(error) };
+      }
+      const reopened: Awaited<ReturnType<typeof Receipts.open>> = await Reflect.apply(
+        Receipts.open,
+        undefined,
+        [ctx.db, writer],
+      );
+      const found = [await reopened.receipts.find(0, -1), await reopened.receipts.find(1, -1)];
+      return {
+        bytes: reopened.row === null ? -1 : DocumentSize.measure(reopened.row, LIMITS.longestId),
+        found: found.filter((each) => each !== null).length,
+        error: "",
+      };
+    });
+    const overgrown = grown.bytes < 0 || grown.bytes > LIMITS.documentBytes || grown.found !== 2;
+    if (overgrown) failed += 1;
+    print(
+      `growth: ${overgrown ? "RED deployment" : "deployment"} a slot receipt a verdict grows past the row: admission row ${grown.bytes} B of ${LIMITS.documentBytes}, receipts found ${grown.found} of 2${grown.error === "" ? "" : `, ${grown.error.slice(0, 120)}`}`,
+    );
+    const unacked = async (n: number): Promise<number> => {
+      const store = new Versions();
+      await store.write(async (ctx) => {
+        await ctx.db.insert("admissions", { writer, root, clock: 0, collection: "idle" });
+      });
+      let written = 0;
+      for (let counter = 0; counter < n; counter += 1)
+        written += await store.write(async (ctx) => {
+          const { receipts, row }: Awaited<ReturnType<typeof Receipts.open>> = await Reflect.apply(
+            Receipts.open,
+            undefined,
+            [ctx.db, writer],
+          );
+          receipts.file({ ...receipt, counter });
+          await receipts.kept(row);
+          const { row: after }: Awaited<ReturnType<typeof Receipts.open>> = await Reflect.apply(
+            Receipts.open,
+            undefined,
+            [ctx.db, writer],
+          );
+          return after?.slot?.length ?? 0;
+        });
+      return written;
+    };
+    const slotting = new Judged(
+      [[await unacked(UNACKED), UNACKED]],
+      [[await unacked(10 * UNACKED), 10 * UNACKED]],
+    );
+    if (slotting.red) {
+      failed += 1;
+      found({
+        side: "deployment",
+        kind: "list",
+        axis: "records",
+        op: "slot kept",
+        counter: "entries",
+        small: slotting.small,
+        big: slotting.big,
+        growth: slotting.growth,
+        units: slotting.units,
+        seed: 0,
+      });
+    }
+    print(
+      `growth: ${slotting.red ? "RED deployment" : "deployment"} a writer's slot over ${UNACKED} -> ${10 * UNACKED} unacknowledged pushes: entries written ${slotting.small} -> ${slotting.big}, ${slotting.growth.toFixed(2)}x a push`,
+    );
+    /** docs/spec/runtime/limits/documents.yaml, Document: a row's bytes at the longest id. */
+    const sized = (row: Record<string, unknown> | null): number => {
+      if (row === null) return -1;
+      const { _id, _creationTime, ...value } = row;
+      return DocumentSize.measure(value, LIMITS.longestId);
+    };
+    const paged = await new Versions().write(async (ctx) => {
+      await ctx.db.insert("admissions", {
+        writer,
+        root,
+        readyThrough: 0,
+        clock: 0,
+        collection: "idle",
+        slot: [
+          {
+            ...receipt,
+            effects: { inserts: "i".repeat(PAGED), schedules: [], uploads: [], revisions: [] },
+          },
+        ],
+      });
+      const { receipts, row }: Awaited<ReturnType<typeof Receipts.open>> = await Reflect.apply(
+        Receipts.open,
+        undefined,
+        [ctx.db, writer],
+      );
+      await receipts.hold([{ counter: 0, held: { each: "x".repeat(GROWN) } }]);
+      await receipts.kept(row);
+      const pages = await ctx.db.query("receipts").collect();
+      const reopened: Awaited<ReturnType<typeof Receipts.open>> = await Reflect.apply(
+        Receipts.open,
+        undefined,
+        [ctx.db, writer],
+      );
+      const answered = await reopened.receipts.find(0, -1);
+      return {
+        most: Math.max(0, ...pages.map(sized)),
+        pages: pages.length,
+        found: answered === null ? 0 : 1,
+      };
+    });
+    const overpaged = paged.most > LIMITS.documentBytes || paged.pages < 2 || paged.found !== 1;
+    if (overpaged) failed += 1;
+    print(
+      `growth: ${overpaged ? "RED deployment" : "deployment"} a ${PAGED} B receipt a verdict grows by ${GROWN} B into pages: largest page ${paged.most} B of ${LIMITS.documentBytes} in ${paged.pages}, receipt found ${paged.found} of 1`,
+    );
+    const fitted = await new Versions().write(async (ctx) => {
+      const exact = (pad: number) => ({
+        writer,
+        root,
+        readyThrough: 0,
+        clock: 0,
+        collection: "idle" as const,
+        slot: [
+          {
+            ...receipt,
+            effects: { inserts: "i".repeat(pad), schedules: [], uploads: [], revisions: [] },
+          },
+        ],
+      });
+      const id = await ctx.db.insert("admissions", exact(0));
+      await ctx.db.patch(id, {
+        slot: exact(LIMITS.documentBytes - sized(await ctx.db.get(id))).slot,
+      });
+      const fit = sized(await ctx.db.get(id));
+      await ctx.db.insert("retired", { writer });
+      await Reflect.apply(Replicas.retire, undefined, [ctx.db, writer]);
+      return { fit, retired: sized(await ctx.db.get(id)) };
+    });
+    const overfit = fitted.fit !== LIMITS.documentBytes || fitted.retired > LIMITS.documentBytes;
+    if (overfit) failed += 1;
+    print(
+      `growth: ${overfit ? "RED deployment" : "deployment"} a writer retired with an exact-fit slot of ${fitted.fit} B: admission row ${fitted.retired} B of ${LIMITS.documentBytes}`,
+    );
+    const reopened = async (db: Ctx["db"]): Promise<Awaited<ReturnType<typeof Receipts.open>>> =>
+      await Reflect.apply(Receipts.open, undefined, [db, writer]);
+    const retiring = new Versions();
+    await retiring.write(async (ctx) => {
+      await ctx.db.insert("admissions", { writer, root, clock: 0, collection: "idle" });
+    });
+    for (let counter = 0; counter < 10; counter += 1)
+      await retiring.write(async (ctx) => {
+        const { receipts, row } = await reopened(ctx.db);
+        receipts.file({ ...receipt, counter });
+        await receipts.kept(row);
+        if (row !== null) await ctx.db.patch(row._id, { readyThrough: counter });
+      });
+    const resent = await retiring.write(async (ctx) => {
+      await ctx.db.insert("retired", { writer });
+      await Reflect.apply(Replicas.retire, undefined, [ctx.db, writer]);
+      const { receipts, row } = await reopened(ctx.db);
+      const paged = (await ctx.db.query("receipts").collect()).length;
+      let answered = 0;
+      for (let counter = 0; counter <= (row?.readyThrough ?? -1); counter += 1)
+        if ((await receipts.find(counter, row?.acked)) !== null) answered += 1;
+      return { paged, answered, acked: row?.acked ?? -1, through: row?.readyThrough ?? -1 };
+    });
+    const unretired = resent.paged === 0 || resent.answered > 0 || resent.acked < resent.through;
+    if (unretired) failed += 1;
+    print(
+      `growth: ${unretired ? "RED deployment" : "deployment"} a writer retired over ${resent.paged} receipt pages, before its first release step: resends answered from a receipt ${resent.answered}, acked ${resent.acked} of ready ${resent.through}`,
+    );
+    const collecting = new Versions();
+    await collecting.write(async (ctx) => {
+      await ctx.db.insert("admissions", {
+        writer,
+        root,
+        readyThrough: 0,
+        clock: 0,
+        collection: "idle",
+        slot: [
+          {
+            ...receipt,
+            effects: { inserts: "i".repeat(PAGED), schedules: [], uploads: [], revisions: [] },
+          },
+        ],
+      });
+      const { receipts, row } = await reopened(ctx.db);
+      await receipts.hold([{ counter: 0, held: { each: "x".repeat(GROWN) } }]);
+      await receipts.kept(row);
+      if (row !== null) await ctx.db.patch(row._id, { acked: 0 });
+    });
+    const parts = (await collecting.write(async (ctx) => await ctx.db.query("receipts").collect()))
+      .length;
+    const stopped = await collecting.write(async (ctx) => {
+      const reserve = Budget.plus(Budget.STEP, Budget.LINE).documentsWritten ?? 0;
+      while (LIMITS.documentsWritten - ctx.used.documentsWritten > reserve)
+        await ctx.db.insert("amends", { writer: "other", counter: 0, kind: "refused", field: "f" });
+      const step: number | undefined = await Reflect.apply(Receipts.collect, undefined, [
+        ctx,
+        writer,
+        -1,
+        0,
+      ]);
+      return step;
+    });
+    const next = stopped;
+    if (next !== undefined)
+      await collecting.write(
+        async (ctx): Promise<unknown> =>
+          await Reflect.apply(Receipts.collect, undefined, [ctx, writer, next, 0]),
+      );
+    const left = (await collecting.write(async (ctx) => await ctx.db.query("receipts").collect()))
+      .length;
+    const skipped = parts < 2 || stopped === undefined || left > 0;
+    if (skipped) failed += 1;
+    print(
+      `growth: ${skipped ? "RED deployment" : "deployment"} a sealed writer's receipt of ${parts} parts, collection stopped after its first: parts left after the next step ${left}`,
+    );
     const filed = async (n: number, bytes: number): Promise<number> => {
       const store = new Versions();
       return await store.write(async (ctx) => {
