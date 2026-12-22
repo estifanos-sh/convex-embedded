@@ -17,7 +17,8 @@ import { DocumentSize } from "../../src/lib/size";
 import { SUITES } from "../../src/lib/suite";
 import { type Entry, type Member, type Op, writeEntry, writeWrap } from "../../src/lib/sealed";
 import { Writer } from "../../src/lib/writer";
-import { Keyrings, SIGNED_ENTRY } from "../../src/component/keyring";
+import { type Append, Keyrings, SIGNED_ENTRY } from "../../src/component/keyring";
+import type { Decision } from "../../src/component/carrier";
 import { Reaper } from "../../src/component/reaper";
 import { Named } from "../../src/component/named";
 import { Staged } from "../../src/component/staged";
@@ -1034,6 +1035,116 @@ class Lookup {
     };
   }
 
+  /** A push carrying an audience's root naming `members` accounts besides its own through its
+   * first `Key`, cut as the device cuts it, every call appended in the one transaction that
+   * replays the carrier's insert (docs/spec/sync/keys.yaml, Borne, Paged): the index ranges and
+   * documents the transaction reads, or the failure it met. */
+  static async borne(this: void, members: number): Promise<Looked> {
+    const ed25519 = { name: "Ed25519" } as const;
+    const pair = await crypto.subtle.generateKey(ed25519, false, ["sign", "verify"]);
+    if (!("privateKey" in pair)) return { failed: "no key pair" };
+    const device = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
+    const store = new Versions();
+    store.unlimited = true;
+    const account = new Log();
+    account.append({ op: "root", name: { kind: "account", user: "u" }, member: DEVICE });
+    await store.write(async (ctx) => {
+      const seated = await Lookup.#seed(
+        ctx,
+        { root: Hex.encode(ACCOUNT.key), user: "u" },
+        account,
+        () => ({}),
+      );
+      await ctx.db.insert("seats", { keyring: seated, member: Hex.encode(device), joined: true });
+      await ctx.db.insert("accounts", {
+        user: "u",
+        root: Hex.encode(ACCOUNT.key),
+        keyring: seated,
+      });
+    });
+    const recipient = { suite: 2, key: new Uint8Array(SUITES.get(2) ?? 0) };
+    const generation = new Uint8Array(16).fill(0x44);
+    const named = Array.from({ length: members }, (_, at) => Lookup.#key(at));
+    const entries = await Lookup.#signed(
+      pair.privateKey,
+      device,
+      new Uint8Array(32),
+      { length: 1, tip: Hex.decode(account.tip) ?? new Uint8Array(32) },
+      [
+        {
+          op: "root",
+          name: { kind: "row", table: "spaces", row: ROOM, keyed: true },
+          member: ACCOUNT,
+        },
+        ...named.map((key): Op => ({ op: "add", member: { kind: "account", key }, via: [] })),
+        { op: "key", id: generation, recipient, members: new Uint8Array(32) },
+      ],
+    );
+    const [first] = entries;
+    if (first === undefined) return { failed: "no root" };
+    const root = Hex.encode(new Hasher(Domain.SEAL_ENTRY).fixed(new Uint8Array(first)).finish());
+    const bytes = Writer.encode((out) =>
+      writeWrap(out, { suite: 2, enc: new Uint8Array(32), sealed: new Uint8Array(48) }),
+    ).slice().buffer;
+    const wraps = [ACCOUNT.key, ...named].map((member) => ({
+      key: Hex.encode(generation),
+      kind: "account" as const,
+      member: Hex.encode(member),
+      recipient: new ArrayBuffer(32),
+      bytes,
+      filed: true as const,
+    }));
+    const stage = { key: Hex.encode(generation), device: Hex.encode(device), entries: [] };
+    const key = entries.slice(-1);
+    const calls: Append[] = [];
+    for (let at = 0; at < entries.length - 1; at += PAGE)
+      calls.push({
+        principal: "u",
+        ...(at > 0 ? { root } : {}),
+        entries: entries.slice(at, Math.min(at + PAGE, entries.length - 1)),
+        wraps: [],
+        senders: [],
+      });
+    const staged = Math.floor((wraps.length - 1) / PAGE);
+    for (let at = 0; at < staged; at++)
+      calls.push({
+        principal: "u",
+        root,
+        entries: [],
+        wraps: wraps.slice(at * PAGE, (at + 1) * PAGE),
+        senders: [],
+        stage,
+      });
+    calls.push({
+      principal: "u",
+      root,
+      entries: key,
+      wraps: wraps.slice(staged * PAGE),
+      senders: [],
+      stage,
+    });
+    const decided: Decision = { kind: "rooted", calls };
+    store.unlimited = false;
+    const before = { ...store.counted };
+    try {
+      await store.write(async (ctx) => {
+        const keyrings: Keyrings = Reflect.construct(Keyrings, [ctx]);
+        const append: unknown = Reflect.get(keyrings, "append");
+        if (typeof append !== "function") throw new Error("no append");
+        for (const call of await keyrings.unfiled(calls))
+          await Reflect.apply(append, keyrings, [ctx, call, decided]);
+      });
+    } catch (error) {
+      return {
+        failed: `${error instanceof Error ? error.message : String(error)} at ${store.counted.ranges - before.ranges} ranges`,
+      };
+    }
+    return {
+      read: store.counted.read - before.read,
+      ranges: store.counted.ranges - before.ranges,
+    };
+  }
+
   /** `ops` as entries `device` signs, chained from `tip`. */
   static async #signed(
     this: void,
@@ -1439,6 +1550,9 @@ const removes = await Lookup.removes();
 const departed = await Lookup.departed();
 const inline = await Lookup.inline(PAGE - 1);
 const succeeded = await Lookup.succeeded(PAGE - 1);
+/** A root naming as many members as Convex's index ranges a call reads hold at two a member,
+ * past what one call holds (docs/spec/sync/keys.yaml, Borne, Paged). */
+const borne = await Lookup.borne(LIMITS.indexRanges / 2);
 /** E4's count of the inline variant's old-log readers past its prefix (docs/spec/sync/keys.yaml,
  * Succeeded). */
 const READDED = 200;
@@ -1502,6 +1616,7 @@ const pass =
   "ranges" in removes &&
   removes.ranges <= REMOVES.ranges &&
   removes.read <= REMOVES.read &&
+  "read" in borne &&
   rows.every(
     ({ past }) =>
       "read" in past && past.read <= LIMITS.documentsRead && past.ranges <= LIMITS.indexRanges,
@@ -1532,6 +1647,7 @@ process.stdout.write(
     inline,
     succeeded,
     readded,
+    borne,
   })}\n`,
 );
 process.exitCode = pass ? 0 : 1;
