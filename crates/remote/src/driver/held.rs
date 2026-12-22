@@ -281,6 +281,10 @@ enum Follow {
         query: QueryId,
         versions: Versions,
     },
+    /// docs/spec/sync/driver.yaml, Follow
+    Queued {
+        push: (Name, i64),
+    },
     /// docs/spec/fields/feeds.yaml, Reasked
     Ungranted {
         row: Row,
@@ -709,7 +713,7 @@ impl Watch {
                 // docs/spec/fields/feeds.yaml, Renewed; docs/spec/queries/watches.yaml, Late
                 let asked = matches!(
                     self.follows.get(&row).map(|followed| &followed.follow),
-                    Some(Follow::Asked { .. } | Follow::Renewed { .. })
+                    Some(Follow::Asked { .. } | Follow::Renewed { .. } | Follow::Queued { .. })
                 );
                 if asked && !self.told.contains_key(&row) {
                     let mut stored = None;
@@ -1163,6 +1167,7 @@ impl Watch {
                 names.insert(Name::decode(&name)?);
             }
         }
+        self.drained(session, &names)?;
         for name in &paged.moved {
             let name = Name::decode(name)?;
             // docs/spec/fields/feeds.yaml, Renewed
@@ -1639,6 +1644,11 @@ impl Watch {
             return Ok(None);
         }
         // docs/spec/sync/driver.yaml, Follow
+        if let Some(Follow::Queued { .. }) = self.follows.get(&row).map(|followed| &followed.follow)
+        {
+            return Ok(None);
+        }
+        // docs/spec/sync/driver.yaml, Follow
         if let Some(Follow::Current { versions: held, .. }) =
             self.follows.get(&row).map(|followed| &followed.follow)
             && held.len() == versions.len()
@@ -1660,14 +1670,28 @@ impl Watch {
                 | Follow::Refused { versions: held, .. }
                 | Follow::Renewed { versions: held, .. },
             ) => *held == versions,
-            Some(Follow::Unasked | Follow::Ungranted { .. } | Follow::Unheld { .. }) | None => {
-                false
-            }
+            Some(
+                Follow::Unasked
+                | Follow::Queued { .. }
+                | Follow::Ungranted { .. }
+                | Follow::Unheld { .. },
+            )
+            | None => false,
         };
         if asked && wants.iter().all(|want| self.open.contains_key(want)) {
             return Ok(None);
         }
         self.unread(session, &row);
+        // docs/spec/sync/driver.yaml, Follow; docs/spec/fields/log.yaml, Unlanded
+        if let Some(push) = self.queued(session, &row)?
+            && versions
+                .iter()
+                .any(|(name, asking)| *name == push.0 && asking.version.is_some())
+            && let Some(followed) = self.follows.get_mut(&row)
+        {
+            followed.follow = Follow::Queued { push };
+            return Ok(None);
+        }
         if versions.is_empty() {
             // docs/spec/sync/driver.yaml, Follow
             if self.undisclosed(session, &row, placements)? {
@@ -1767,6 +1791,68 @@ impl Watch {
             self.close(session, want);
         }
         self.stirred.insert(std::sync::Arc::clone(row));
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    fn queued(&self, session: &Session, row: &Row) -> RemoteResult<Option<(Name, i64)>> {
+        let names: Vec<Name> = self.names(row).collect();
+        let texts: Vec<String> = names.iter().map(|name| name.owned()).collect();
+        let (queued, _) = session.store.step(Partition, |store| {
+            Ok(store.fields().held(&texts, |holds| {
+                Ok(names
+                    .iter()
+                    .filter_map(|name| {
+                        let counter = holds.fields.get(&*name.text())?.queued()?;
+                        Some((*name, counter))
+                    })
+                    .max_by_key(|(_, counter)| *counter))
+            })?)
+        })?;
+        Ok(queued)
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    fn drained(&mut self, session: &Session, names: &BTreeSet<Name>) -> RemoteResult<()> {
+        let pushes: Vec<(Row, Name, i64)> = names
+            .iter()
+            .filter_map(|name| {
+                let row = self.rows.get(name)?;
+                match &self.follows.get(row)?.follow {
+                    Follow::Queued { push, .. } if push.0 == *name => {
+                        Some((std::sync::Arc::clone(row), push.0, push.1))
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        if pushes.is_empty() {
+            return Ok(());
+        }
+        let texts: Vec<String> = pushes.iter().map(|(_, name, _)| name.owned()).collect();
+        let (answered, _) = session.store.step(Partition, |store| {
+            Ok(store.fields().held(&texts, |holds| {
+                Ok(pushes
+                    .iter()
+                    .filter(|(_, name, counter)| {
+                        !holds
+                            .fields
+                            .get(&*name.text())
+                            .is_some_and(|field| field.awaits(*counter))
+                    })
+                    .map(|(row, ..)| std::sync::Arc::clone(row))
+                    .collect::<Vec<Row>>())
+            })?)
+        })?;
+        for row in answered {
+            let Some(followed) = self.follows.get_mut(&row) else {
+                continue;
+            };
+            followed.follow = Follow::Unasked;
+            let names: Vec<Name> = self.names(&row).collect();
+            self.deferred.extend(names);
+            self.reasked.insert(row);
+        }
+        Ok(())
     }
 
     /// docs/spec/fields/feeds.yaml, Renewed

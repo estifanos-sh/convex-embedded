@@ -10,6 +10,7 @@ inductive State where
   | Renewed (query : Nat)
   | Ungranted (row : Nat)
   | Unheld (row : Nat)
+  | Queued (push : Nat)
   deriving DecidableEq, Repr
 
 inductive Input where
@@ -18,6 +19,7 @@ inductive Input where
   | Refusal (query : Nat)
   | Renewal (query : Nat)
   | Paged (row : Nat)
+  | Pushed (push : Nat)
   | Agreed
   | Offline
   | Left
@@ -28,6 +30,8 @@ inductive Step : State → Input → State → Prop where
       Step .Unasked .Returned (.Asked t_query)
   | Unasked_Returned_Ungranted {t_row : Nat} :
       Step .Unasked .Returned (.Ungranted t_row)
+  | Unasked_Returned_Queued {t_push : Nat} :
+      Step .Unasked .Returned (.Queued t_push)
   | Unasked_Left_Unasked :
       Step .Unasked .Left .Unasked
   | Asked_Answered_Current {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :
@@ -40,6 +44,8 @@ inductive Step : State → Input → State → Prop where
       Step (.Asked s_query) (.Renewal i_query) (.Renewed t_query)
   | Asked_Returned_Asked {s_query : Nat} {t_query : Nat} :
       Step (.Asked s_query) .Returned (.Asked t_query)
+  | Asked_Returned_Queued {s_query : Nat} {t_push : Nat} :
+      Step (.Asked s_query) .Returned (.Queued t_push)
   | Asked_Left_Unasked {s_query : Nat} :
       Step (.Asked s_query) .Left .Unasked
   | Current_Answered_Current {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :
@@ -66,6 +72,8 @@ inductive Step : State → Input → State → Prop where
       Step (.Refused s_query) (.Renewal i_query) (.Renewed t_query)
   | Refused_Returned_Asked {s_query : Nat} {t_query : Nat} :
       Step (.Refused s_query) .Returned (.Asked t_query)
+  | Refused_Returned_Queued {s_query : Nat} {t_push : Nat} :
+      Step (.Refused s_query) .Returned (.Queued t_push)
   | Refused_Left_Unasked {s_query : Nat} :
       Step (.Refused s_query) .Left .Unasked
   | Renewed_Answered_Current {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :
@@ -78,32 +86,52 @@ inductive Step : State → Input → State → Prop where
       Step (.Renewed s_query) (.Renewal i_query) (.Renewed t_query)
   | Renewed_Returned_Asked {s_query : Nat} {t_query : Nat} :
       Step (.Renewed s_query) .Returned (.Asked t_query)
+  | Renewed_Returned_Queued {s_query : Nat} {t_push : Nat} :
+      Step (.Renewed s_query) .Returned (.Queued t_push)
   | Renewed_Left_Unasked {s_query : Nat} :
       Step (.Renewed s_query) .Left .Unasked
   | Ungranted_Paged_Asked {s_row : Nat} {i_row : Nat} {t_query : Nat} (h : s_row = i_row) :
       Step (.Ungranted s_row) (.Paged i_row) (.Asked t_query)
   | Ungranted_Paged_Ungranted {s_row : Nat} {i_row : Nat} {t_row : Nat} (h : s_row = i_row) :
       Step (.Ungranted s_row) (.Paged i_row) (.Ungranted t_row)
+  | Ungranted_Paged_Queued {s_row : Nat} {i_row : Nat} {t_push : Nat} (h : s_row = i_row) :
+      Step (.Ungranted s_row) (.Paged i_row) (.Queued t_push)
   | Ungranted_Offline_Unheld {s_row : Nat} {t_row : Nat} :
       Step (.Ungranted s_row) .Offline (.Unheld t_row)
   | Ungranted_Returned_Asked {s_row : Nat} {t_query : Nat} :
       Step (.Ungranted s_row) .Returned (.Asked t_query)
   | Ungranted_Returned_Ungranted {s_row : Nat} {t_row : Nat} :
       Step (.Ungranted s_row) .Returned (.Ungranted t_row)
+  | Ungranted_Returned_Queued {s_row : Nat} {t_push : Nat} :
+      Step (.Ungranted s_row) .Returned (.Queued t_push)
   | Ungranted_Left_Unasked {s_row : Nat} :
       Step (.Ungranted s_row) .Left .Unasked
   | Unheld_Paged_Asked {s_row : Nat} {i_row : Nat} {t_query : Nat} (h : s_row = i_row) :
       Step (.Unheld s_row) (.Paged i_row) (.Asked t_query)
   | Unheld_Paged_Unheld {s_row : Nat} {i_row : Nat} {t_row : Nat} (h : s_row = i_row) :
       Step (.Unheld s_row) (.Paged i_row) (.Unheld t_row)
+  | Unheld_Paged_Queued {s_row : Nat} {i_row : Nat} {t_push : Nat} (h : s_row = i_row) :
+      Step (.Unheld s_row) (.Paged i_row) (.Queued t_push)
   | Unheld_Offline_Unheld {s_row : Nat} {t_row : Nat} :
       Step (.Unheld s_row) .Offline (.Unheld t_row)
   | Unheld_Returned_Asked {s_row : Nat} {t_query : Nat} :
       Step (.Unheld s_row) .Returned (.Asked t_query)
   | Unheld_Returned_Unheld {s_row : Nat} {t_row : Nat} :
       Step (.Unheld s_row) .Returned (.Unheld t_row)
+  | Unheld_Returned_Queued {s_row : Nat} {t_push : Nat} :
+      Step (.Unheld s_row) .Returned (.Queued t_push)
   | Unheld_Left_Unasked {s_row : Nat} :
       Step (.Unheld s_row) .Left .Unasked
+  | Queued_Pushed_Asked {s_push : Nat} {i_push : Nat} {t_query : Nat} (h : s_push = i_push) :
+      Step (.Queued s_push) (.Pushed i_push) (.Asked t_query)
+  | Queued_Pushed_Ungranted {s_push : Nat} {i_push : Nat} {t_row : Nat} (h : s_push = i_push) :
+      Step (.Queued s_push) (.Pushed i_push) (.Ungranted t_row)
+  | Queued_Pushed_Queued {s_push : Nat} {i_push : Nat} {t_push : Nat} (h : s_push = i_push) :
+      Step (.Queued s_push) (.Pushed i_push) (.Queued t_push)
+  | Queued_Returned_Queued {s_push : Nat} {t_push : Nat} :
+      Step (.Queued s_push) .Returned (.Queued t_push)
+  | Queued_Left_Unasked {s_push : Nat} :
+      Step (.Queued s_push) .Left .Unasked
   | Asked_Answered_stale {s_query : Nat} {i_query : Nat} (h : s_query ≠ i_query) :
       Step (.Asked s_query) (.Answered i_query) (.Asked s_query)
   | Asked_Refusal_stale {s_query : Nat} {i_query : Nat} (h : s_query ≠ i_query) :
@@ -132,5 +160,7 @@ inductive Step : State → Input → State → Prop where
       Step (.Ungranted s_row) (.Paged i_row) (.Ungranted s_row)
   | Unheld_Paged_stale {s_row : Nat} {i_row : Nat} (h : s_row ≠ i_row) :
       Step (.Unheld s_row) (.Paged i_row) (.Unheld s_row)
+  | Queued_Pushed_stale {s_push : Nat} {i_push : Nat} (h : s_push ≠ i_push) :
+      Step (.Queued s_push) (.Pushed i_push) (.Queued s_push)
 
 end Spec.sync.driver.Follow

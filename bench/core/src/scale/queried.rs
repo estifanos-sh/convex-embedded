@@ -1,9 +1,10 @@
 //! `queried <pack> <socket> [dir]`: the query-set frames (`ModifyQuerySet`) a device sends, over
 //! the bench application's deployment in process (`heavy.rs`), for each rich-text keystroke into a
 //! note it holds (`notes:whole`) online, and for one reconnect with [`QUEUED`] keystrokes queued.
-//! A held field's follow stands while its row is held, re-asked from the version an answer moved
-//! it to in the frame that swaps the row's page (docs/spec/sync/driver.yaml, Follow;
-//! docs/spec/sync/pages.yaml, Watch), so a keystroke's answer changes the query set once
+//! A keystroke's follow is asked, asked again under the page's next capability once its push folds
+//! (docs/spec/fields/feeds.yaml, Renewed), and let go when its answer agrees with its page; a
+//! follow whose row has a push queued waits for that push's answer before it asks
+//! (docs/spec/sync/driver.yaml, Follow), so a reconnect's frames do not grow with the queue
 //! (principles.Cost).
 
 use std::path::Path;
@@ -18,12 +19,11 @@ use super::heavy::Socket;
 
 const KEYSTROKES: u64 = 10;
 const QUEUED: u64 = 19;
-/// The query-set frames one keystroke's answer may send: the one swapping its row's page and
-/// follow.
-const KEYSTROKE: u64 = 1;
-/// The query-set frames a reconnect may send: the session's query set, the pages and follows
-/// joining it once identity answers, and the swap after the drain's answer.
-const RECONNECT: u64 = 3;
+/// The query-set frames one keystroke may send: its row's follow asked, renewed and let go.
+const KEYSTROKE: u64 = 3;
+/// The query-set frames a reconnect may send: the session's query set, then its row's follow as one
+/// keystroke's once the last queued push is answered.
+const RECONNECT: u64 = 1 + KEYSTROKE;
 
 fn keystroke(id: &str) -> Value {
     let mut object = Object::new();
@@ -112,7 +112,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": "a held row's online keystroke changes the query set once, a reconnect with 19 queued three times (sync/driver.yaml, Follow; principles.Cost)",
+            "gate": "a held row's online keystroke changes the query set three times, a reconnect with 19 queued four (sync/driver.yaml, Follow; principles.Cost)",
             "pass": pass,
         })
     );
