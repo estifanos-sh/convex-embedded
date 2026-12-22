@@ -11,7 +11,9 @@
 //! linearly as she deletes a page of every space offline, each delete still pending as the page's
 //! earlier update lands: a row lands in the rooms its own scope names and the rooms whose render
 //! stands on it, which a row with no document left still has (Released, Scope), so her other rooms
-//! see none of it.
+//! see none of it. And the rooms one row lands in stay flat as it moves through rooms tenfold,
+//! each placing a co-member's plain write on it while the device holds no document of it and then
+//! letting that write go: a room whose last cell on a row went no longer stands on it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -19,6 +21,7 @@ use std::process::ExitCode;
 
 use crate::HEAP;
 use binding::{CallKind, CoreInput};
+use storage::room::{Render, Room, Shown};
 use value::Value;
 
 use super::{Driven, Peer, Socket, World, object, paginated, request, token};
@@ -130,6 +133,78 @@ fn downed(
     Ok((usage.blocks, fetched, visited, deleted))
 }
 
+/// The rooms a landing of one row reads after it moved through `moves` rooms, each seated in turn,
+/// placing a plain write on the row while the store holds no document of it, letting it go again
+/// and closing (docs/spec/sync/peers.yaml, Released, Placed).
+fn withdrawn(dir: &Path, moves: u64) -> Result<u64, String> {
+    let failed = |error: storage::StorageError| error.to_string();
+    let path = crate::fixture::fresh(dir, &format!("withdrawn-{moves}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path).map_err(failed)?;
+    let store = storage::EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )
+    .map_err(failed)?;
+    let table = std::sync::Arc::new(storage::TableDef {
+        name: "pages".to_owned(),
+        placement: storage::TablePlacement::Replicated,
+        columns: Vec::new(),
+        merge_fields: Vec::new(),
+        document: None,
+        indexes: Vec::new(),
+        search_indexes: Vec::new(),
+        vector_indexes: Vec::new(),
+        staged_vectors: Vec::new(),
+        scope: None,
+    });
+    store
+        .migration()
+        .prepare(&storage::StoreSchema {
+            hash: "0".repeat(64),
+            tables: vec![table],
+        })
+        .map_err(failed)?;
+    let row = crate::fixture::convex_id(0);
+    let me = sequence::room::Author {
+        account: 1,
+        device: 1,
+    };
+    let render = |shown: Shown| Render {
+        table: "pages".to_owned(),
+        row: row.clone(),
+        id: row.clone(),
+        cells: vec![("icon".to_owned(), shown)],
+    };
+    for at in 0..moves {
+        let name = format!("room-{at}");
+        let scope = sequence::room::Scope::Audience {
+            audience: name.clone(),
+        };
+        let handle = store.rooms().seat(Room::new(me, scope));
+        for shown in [
+            Shown::Value(Some(Value::String("x".to_owned()))),
+            Shown::Landed,
+        ] {
+            let render = render(shown);
+            store
+                .rooms()
+                .event(|event| {
+                    event.order((handle, &name), |order| {
+                        order.facts.render(std::slice::from_ref(&render))
+                    })
+                })
+                .map_err(failed)?;
+        }
+        store.rooms().close(handle);
+    }
+    let rooms = store.rooms().rowing("pages", &row).map_err(failed)?;
+    Ok(u64::try_from(rooms.len()).unwrap_or(u64::MAX))
+}
+
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale downed <notes pack> <socket.mjs> [dir]");
@@ -182,7 +257,22 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         small.3,
         large.3,
     );
-    if allocations && blocks && visited && deleted {
+    let (small, large) = match (withdrawn(&dir, ROOMS), withdrawn(&dir, 10 * ROOMS)) {
+        (Ok(small), Ok(large)) => (small, large),
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("withdrawn: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let withdrawn = bench_trace::flat(
+        "P7",
+        "rooms: a row a room let go of lands in no room it moved through",
+        "rooms a row withdrawn from every room it moved through lands in",
+        ROOMS,
+        small,
+        large,
+    );
+    if allocations && blocks && visited && deleted && withdrawn {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
