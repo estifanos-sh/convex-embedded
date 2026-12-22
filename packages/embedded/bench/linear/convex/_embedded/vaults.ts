@@ -30,6 +30,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       generateUploadUrl: "mutation",
       history: "query",
       link: "query",
+      padded: "mutation",
       paid: "query",
       remove: "mutation",
       repay: "mutation",
