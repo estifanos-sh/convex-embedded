@@ -16,7 +16,7 @@ const component = new URL("./src/component/", import.meta.url);
 /** The builders `src/component/server.ts` exports, each registering a function. */
 const builders = [
   ...readFileSync(new URL("server.ts", component), "utf8").matchAll(
-    /^export const (\w+): \w+Builder</gm,
+    /^export const (\w+): \w+Builder\b/gm,
   ),
 ].map(([, name]) => name);
 
