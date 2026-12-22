@@ -136,14 +136,58 @@ struct Kept {
     turn: Option<u64>,
 }
 
+/// docs/spec/runtime/dispatch.yaml, Formed, Pinned
+enum Start {
+    Unpaged,
+    /// docs/spec/runtime/dispatch.yaml, Formed
+    Several,
+    Page {
+        seam: Digest,
+        stand: Stand,
+    },
+}
+
+impl Start {
+    const fn seam(&self) -> Option<&Digest> {
+        match self {
+            Self::Page { seam, .. } => Some(seam),
+            Self::Unpaged | Self::Several => None,
+        }
+    }
+}
+
+/// docs/spec/sync/pages.yaml, Stand
+#[derive(Clone, Copy)]
+enum Stand {
+    Placed,
+    Past,
+    /// docs/spec/queries/pagination.yaml, Provisional
+    Chained,
+}
+
+/// docs/spec/queries/pagination.yaml, Split
+struct Half {
+    seam: Digest,
+    text: Arc<str>,
+    withheld: bool,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Localized
+#[derive(Default)]
+pub(super) struct Localized {
+    /// docs/spec/storage/ids.md, Unnamed
+    pub(super) unnamed: Vec<Arc<str>>,
+    pub(super) paired: Vec<Arc<str>>,
+    /// docs/spec/queries/watches.yaml, Copied
+    pub(super) copied: Copied,
+}
+
 /// docs/spec/runtime/dispatch.yaml, Formed
 pub(super) struct View {
     /// docs/spec/runtime/dispatch.yaml, Served
     hosted: bool,
-    /// docs/spec/runtime/dispatch.yaml, Formed
-    cursor: Result<Option<Box<(String, Cursor)>>, ()>,
-    /// docs/spec/runtime/dispatch.yaml, Pinned; docs/spec/queries/pagination.yaml, Split
-    end: Option<Box<(String, Cursor)>>,
+    start: Start,
+    half: Option<Box<Half>>,
     described: Option<Described>,
     /// docs/spec/runtime/dispatch.yaml, Readback
     retained: Option<Kept>,
@@ -160,18 +204,10 @@ pub(super) struct View {
     ran: Ran,
     /// docs/spec/runtime/dispatch.yaml, Pinned
     pub(super) ends: crate::handlers::Ends,
-    seam: Option<Digest>,
-    /// docs/spec/queries/pagination.yaml, Split
-    half: Option<(Digest, Arc<str>)>,
     id: String,
     /// docs/spec/runtime/dispatch.yaml, Formed
     filed: BTreeSet<(String, String)>,
-    /// docs/spec/storage/ids.md, Unnamed
-    unnamed: Vec<Arc<str>>,
-    /// docs/spec/runtime/dispatch.yaml, Localized
-    paired: Vec<Arc<str>>,
-    /// docs/spec/queries/watches.yaml, Copied
-    copied: Copied,
+    localized: Option<Box<Localized>>,
     /// docs/spec/queries/watches.yaml, `OwnWrites`
     ranging: Vec<String>,
     pub(super) inbox: Inbox,
@@ -188,8 +224,8 @@ impl View {
 
     /// docs/spec/queries/pagination.yaml, Complete
     fn spans(&self, key: &str) -> bool {
-        self.cursor.is_ok()
-            && self.end.is_none()
+        !matches!(self.start, Start::Several)
+            && self.half.is_none()
             && self.ends.is_empty()
             && self
                 .retained
@@ -216,35 +252,35 @@ impl View {
     }
 
     pub(super) fn new(args: &Value, hosted: bool) -> Self {
-        let mut cursors = Vec::new();
-        let mut ends = Vec::new();
-        paginated(args, &mut String::new(), &mut cursors, &mut ends);
         let id = match args.pointer("/paginationOpts/id") {
             Some(Value::String(id)) => id.clone(),
             Some(Value::Float64(id)) => id.to_bits().to_string(),
             _ => String::new(),
         };
-        let (cursor, seam) = match (cursors.len(), ends.len()) {
-            (0 | 1, 0 | 1) => {
-                let cursor = cursors.pop();
-                let seam = cursor.as_ref().map(|((_, cursor), text)| {
-                    seam(cursor.scope.as_deref(), text, Some(cursor), &id)
-                });
-                (Ok(cursor.map(|(cursor, _)| Box::new(cursor))), seam)
-            }
-            _ => (Err(()), None),
+        let Asked { cursor, end } = Asked::new(args);
+        let start = match cursor {
+            Err(()) => Start::Several,
+            Ok(None) => Start::Unpaged,
+            Ok(Some(At { cursor, text, .. })) => Start::Page {
+                seam: seam(cursor.scope.as_deref(), text, Some(&cursor), &id),
+                stand: match (&cursor.pin, cursor.past.is_empty()) {
+                    (Some(_), _) => Stand::Chained,
+                    (None, false) => Stand::Past,
+                    (None, true) => Stand::Placed,
+                },
+            },
         };
-        let end = ends.pop();
-        let half = end.as_ref().map(|((_, end), text)| {
-            (
-                self::seam(end.scope.as_deref(), text, Some(end), &id),
-                Arc::from(text.as_str()),
-            )
+        let half = end.map(|At { cursor, text, .. }| {
+            Box::new(Half {
+                seam: seam(cursor.scope.as_deref(), text, Some(&cursor), &id),
+                text: Arc::from(text),
+                withheld: withheld(Some(&cursor)),
+            })
         });
         Self {
             hosted,
-            cursor,
-            end: end.map(|(end, _)| Box::new(end)),
+            start,
+            half,
             described: None,
             retained: None,
             edits: Edits::default(),
@@ -255,13 +291,9 @@ impl View {
             last: Last::None,
             ran: Ran::Answered,
             ends: crate::handlers::Ends::Unpinned,
-            seam,
-            half,
             id,
             filed: BTreeSet::new(),
-            unnamed: Vec::new(),
-            paired: Vec::new(),
-            copied: Copied::default(),
+            localized: None,
             ranging: Vec::new(),
             inbox: Inbox::default(),
             heard: Filed::default(),
@@ -306,16 +338,10 @@ impl View {
         )
     }
 
-    pub(super) fn unnamed(&mut self) -> Vec<Arc<str>> {
-        std::mem::take(&mut self.unnamed)
-    }
-
-    pub(super) fn paired(&mut self) -> Vec<Arc<str>> {
-        std::mem::take(&mut self.paired)
-    }
-
-    pub(super) fn copied(&mut self) -> Copied {
-        std::mem::take(&mut self.copied)
+    pub(super) fn localized(&mut self) -> Localized {
+        self.localized
+            .take()
+            .map_or_else(Localized::default, |localized| *localized)
     }
 
     pub(super) fn ranging(&self) -> &[String] {
@@ -329,11 +355,6 @@ impl View {
             .held
             .as_ref()
             .map(super::scope::Held::key)
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Pinned
-    pub(super) fn chained(&self) -> Option<&str> {
-        self.cursor.as_ref().ok()?.as_ref()?.1.pin.as_deref()
     }
 }
 
@@ -397,8 +418,8 @@ impl Uploaded {
 }
 
 impl Hosts {
-    fn pinned(&self, seam: Option<&Digest>) -> Option<&Arc<str>> {
-        self.seams.get(seam?)?.pinned.as_ref()
+    fn pinned(&self, seam: &Digest) -> Option<&Arc<str>> {
+        self.seams.get(seam)?.pinned.as_ref()
     }
 }
 
@@ -956,11 +977,40 @@ fn same(left: &Cursor, right: &Cursor, ignored: &str) -> bool {
 }
 
 /// docs/spec/runtime/dispatch.yaml, Formed
+struct At<'a> {
+    path: String,
+    cursor: Cursor,
+    text: &'a str,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Formed
+struct Asked<'a> {
+    cursor: Result<Option<At<'a>>, ()>,
+    end: Option<At<'a>>,
+}
+
+impl<'a> Asked<'a> {
+    fn new(args: &'a Value) -> Self {
+        let mut cursors = Vec::new();
+        let mut ends = Vec::new();
+        paginated(args, &mut String::new(), &mut cursors, &mut ends);
+        let cursor = match (cursors.len(), ends.len()) {
+            (0 | 1, 0 | 1) => Ok(cursors.pop()),
+            _ => Err(()),
+        };
+        Self {
+            cursor,
+            end: ends.pop(),
+        }
+    }
+}
+
+/// docs/spec/runtime/dispatch.yaml, Formed
 fn paginated<'a>(
     value: &'a Value,
     pointer: &mut String,
-    out: &mut Vec<((String, Cursor), &'a str)>,
-    ends: &mut Vec<((String, Cursor), String)>,
+    out: &mut Vec<At<'a>>,
+    ends: &mut Vec<At<'a>>,
 ) {
     match value {
         Value::Array(items) => {
@@ -977,12 +1027,20 @@ fn paginated<'a>(
                 if let Some(Value::String(text)) = fields.get("cursor")
                     && let Some(cursor) = Cursor::decode(text)
                 {
-                    out.push(((format!("{pointer}/cursor"), cursor), text.as_str()));
+                    out.push(At {
+                        path: format!("{pointer}/cursor"),
+                        cursor,
+                        text,
+                    });
                 }
                 if let Some(Value::String(text)) = fields.get("endCursor")
-                    && let Some(end) = Cursor::decode(text)
+                    && let Some(cursor) = Cursor::decode(text)
                 {
-                    ends.push(((pointer.clone(), end), text.clone()));
+                    ends.push(At {
+                        path: pointer.clone(),
+                        cursor,
+                        text,
+                    });
                 }
             }
             for (key, field) in fields.iter() {
@@ -1147,7 +1205,10 @@ fn spanned(
     turn: u64,
 ) -> Result<bool, StorageError> {
     let Some(span) = key.get(..SPAN).filter(|_| {
-        view.paged() && view.cursor.is_ok() && view.end.is_none() && view.ends.is_empty()
+        view.paged()
+            && !matches!(view.start, Start::Several)
+            && view.half.is_none()
+            && view.ends.is_empty()
     }) else {
         view.retained = None;
         return Ok(false);

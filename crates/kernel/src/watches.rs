@@ -21,7 +21,7 @@ use crate::broken::{Asked, Broken};
 use crate::handlers::{Done, Pins, ReadSet, Reads, Split};
 use crate::outbox::Outbox;
 
-use self::hosted::{Answered, Hosts, View};
+use self::hosted::{Answered, Hosts, Localized, View};
 use self::readers::{Reader, Readers};
 use self::scope::Watch;
 
@@ -38,7 +38,7 @@ struct Watched {
     run: u32,
     reads: ReadSet,
     view: View,
-    kept: Option<Kept>,
+    kept: Option<Box<Kept>>,
     /// docs/spec/queries/pagination.yaml, Halved
     split: Split,
 }
@@ -394,12 +394,12 @@ impl Watches {
         let (shown, reads, kept) = match outcome {
             Some((done, value, reads)) => {
                 let kept = match &done {
-                    Done::Returned(bytes) if self.loading(watch) => Some(Kept {
+                    Done::Returned(bytes) if self.loading(watch) => Some(Box::new(Kept {
                         run,
                         bytes: bytes.clone(),
                         value: value.clone(),
                         reads: reads.clone(),
-                    }),
+                    })),
                     _ => None,
                 };
                 #[cfg(feature = "counters")]
@@ -426,13 +426,17 @@ impl Watches {
             return;
         };
         let mut reads = reads;
-        let copied = entry.view.unnamed();
-        if !copied.is_empty() {
-            reads.unnamed.extend(copied);
+        let Localized {
+            unnamed,
+            paired,
+            copied,
+        } = entry.view.localized();
+        if !unnamed.is_empty() {
+            reads.unnamed.extend(unnamed);
             reads.unnamed.sort_unstable();
             reads.unnamed.dedup();
         }
-        reads.paired.extend(entry.view.paired());
+        reads.paired.extend(paired);
         reads.paired.sort_unstable();
         reads.paired.dedup();
         if !entry.view.ranging().is_empty() {
@@ -440,7 +444,6 @@ impl Watches {
             reads.whole.sort_unstable();
             reads.whole.dedup();
         }
-        let copied = entry.view.copied();
         let copy = !copied.is_empty();
         if copy {
             reads.join(copied);

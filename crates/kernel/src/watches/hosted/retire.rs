@@ -9,7 +9,7 @@ use crate::handlers::cursor::Cursor;
 use crate::outbox::Outbox;
 use value::{Digest, Domain};
 
-use super::{Last, Shown, withheld};
+use super::{Last, Shown, Stand, Start, withheld};
 
 /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/queries/watches.yaml, Holds
 #[derive(Default)]
@@ -65,17 +65,18 @@ impl Watches {
         let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
             return false;
         };
-        match view.chained() {
-            Some(_) => self
+        match &view.start {
+            Start::Page {
+                seam,
+                stand: Stand::Chained,
+            } => self
                 .hosts
-                .pinned(view.seam.as_ref())
+                .pinned(seam)
                 .is_some_and(|start| withheld(Cursor::decode(start).as_ref())),
-            None => view
-                .cursor
-                .as_ref()
-                .ok()
-                .and_then(Option::as_deref)
-                .is_some_and(|(_, cursor)| !cursor.past.is_empty()),
+            Start::Page {
+                stand: Stand::Past, ..
+            } => true,
+            Start::Unpaged | Start::Several | Start::Page { .. } => false,
         }
     }
 
@@ -83,9 +84,9 @@ impl Watches {
         let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
             return;
         };
-        let (start, half) = (view.seam, view.half.as_ref().map(|(seam, _)| *seam));
-        let is_withheld = withheld(view.end.as_deref().map(|(_, end)| end));
-        if let Some(seam) = half {
+        let start = view.start.seam().copied();
+        let half = view.half.as_ref().map(|half| (half.seam, half.withheld));
+        if let Some((seam, is_withheld)) = half {
             let seam = self.hosts.seams.entry(seam).or_default();
             seam.precede(watch, is_withheld);
         }
@@ -109,8 +110,8 @@ impl Watches {
             return;
         };
         let (ends, id) = (entry.view.ends.clone(), entry.view.id.clone());
-        let half = entry.view.half.as_ref().map(|(seam, _)| *seam);
-        let start = entry.view.seam;
+        let half = entry.view.half.as_ref().map(|half| half.seam);
+        let start = entry.view.start.seam().copied();
         let key = entry
             .view
             .described

@@ -13,8 +13,8 @@ use storage::{ColValue, StorageError};
 use value::{Object, Value};
 
 use super::{
-    Boundary, Formed, Kept, Landed, Lens, Run, Served, Shown, answer_of, boundary, failed, kept,
-    ranged, sealed_boundary,
+    Asked, Boundary, Formed, Kept, Landed, Lens, Run, Served, Shown, answer_of, boundary, failed,
+    kept, ranged, sealed_boundary,
 };
 
 impl Watches {
@@ -47,10 +47,13 @@ impl Watches {
         };
         let view = &entry.view;
         let mut args = Value::decode(&entry.request.args).unwrap_or(Value::Null);
+        let Asked { cursor, end } = Asked::new(&args);
+        let cursor = cursor.map(|cursor| cursor.map(|at| (at.path, at.cursor)));
+        let end = end.map(|at| (at.path, at.cursor));
         if !Self::hosted_args(step, &mut args, walk, touched)? {
             return Ok(None);
         }
-        let Ok(cursor) = &view.cursor else {
+        let Ok(cursor) = cursor else {
             return Ok(None);
         };
         let pinned = match &view.ends {
@@ -66,19 +69,18 @@ impl Watches {
             }
         };
         // docs/spec/queries/pagination.yaml, Split
-        if let Some(end) = &view.end {
+        if let Some((path, _)) = &end {
             let apart = cursor
                 .as_ref()
-                .is_some_and(|cursor| cursor.0.strip_suffix("/cursor") != Some(end.0.as_str()));
+                .is_some_and(|cursor| cursor.0.strip_suffix("/cursor") != Some(path.as_str()));
             if pinned.is_some() || apart {
                 return Ok(None);
             }
         }
-        let asked = view.end.as_ref().map(|end| {
-            let end = &end.1;
+        let asked = end.as_ref().map(|(_, end)| {
             end.pin
                 .as_ref()
-                .and_then(|_| self.hosts.pinned(view.half.as_ref().map(|(seam, _)| seam)))
+                .and_then(|_| self.hosts.pinned(&view.half.as_ref()?.seam))
                 .and_then(|start| Cursor::decode(start))
                 .unwrap_or_else(|| end.clone())
         });
@@ -88,10 +90,9 @@ impl Watches {
             touched,
         )?;
         // docs/spec/queries/pagination.yaml, Split
-        if let Some(slot) = view
-            .end
+        if let Some(slot) = end
             .as_ref()
-            .and_then(|end| args.pointer_mut(&format!("{}/endCursor", end.0)))
+            .and_then(|(path, _)| args.pointer_mut(&format!("{path}/endCursor")))
         {
             *slot = Self::end_cursor(&ended);
         }
@@ -103,7 +104,7 @@ impl Watches {
             Boundary::Row(row) => Some(boundary(row)),
             Boundary::Sealed(sealed) => Some(boundary(sealed_boundary(sealed))),
         };
-        let Some((path, cursor)) = cursor.as_deref() else {
+        let Some((path, cursor)) = cursor else {
             return Ok(Some(Formed {
                 args,
                 start: Value::Null,
@@ -114,14 +115,14 @@ impl Watches {
         let anchored = cursor
             .pin
             .as_ref()
-            .and_then(|_| self.hosts.pinned(view.seam.as_ref()))
+            .and_then(|_| self.hosts.pinned(view.start.seam()?))
             .and_then(|start| Cursor::decode(start));
-        let start = anchored.as_ref().unwrap_or(cursor);
+        let start = anchored.as_ref().unwrap_or(&cursor);
         let row = match Self::boundary(step, Some(start), touched)? {
             Boundary::Row(row) => row,
             // docs/spec/sync/pages.yaml, Stand
             Boundary::Sealed(sealed) => {
-                if let Some(slot) = args.pointer_mut(path) {
+                if let Some(slot) = args.pointer_mut(&path) {
                     *slot = Value::String(sealed.clone());
                 }
                 return Ok(Some(Formed {
@@ -133,14 +134,14 @@ impl Watches {
             }
             Boundary::None | Boundary::Unmapped | Boundary::End => return Ok(None),
         };
-        if let Some(slot) = args.pointer_mut(path) {
+        if let Some(slot) = args.pointer_mut(&path) {
             *slot = Value::Null;
         }
         Ok(Some(Formed {
             args,
             start: row.clone(),
             cursor: Some(RemoteCursor {
-                path: path.clone(),
+                path,
                 boundary: row,
             }),
             end,

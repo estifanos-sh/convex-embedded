@@ -217,7 +217,7 @@ impl Watches {
         let whole = value::Hex::encode(&Domain::VALUE.hash(&Value::Object(keyed).encode()));
         key.push_str(whole.get(SPAN..).unwrap_or_default());
         let whole =
-            (entry.view.ends.is_empty() && entry.view.end.is_none()) || formed.end.is_some();
+            (entry.view.ends.is_empty() && entry.view.half.is_none()) || formed.end.is_some();
         let subscription = RemoteSubscription {
             pull_fn: entry.request.name.as_str().into(),
             pull_args: formed.args,

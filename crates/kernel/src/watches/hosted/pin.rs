@@ -5,7 +5,7 @@ use super::super::retained::{Cache, Readback, Retained, Spliced};
 use super::super::scope::Watch;
 use crate::handlers::cursor::{self, Cursor, Place};
 use crate::handlers::registry::{self};
-use crate::handlers::tracker::Paged;
+use crate::handlers::tracker::{Copied, Paged};
 use crate::handlers::{End, Ends, Opened, Pins, Reads, Split};
 use crate::outbox::Outbox;
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,7 +13,10 @@ use std::sync::Arc;
 use storage::StorageError;
 use value::{Digest, Value};
 
-use super::{Cover, Kept, Lens, Run, View, ends_at, keyed, last, past, ran, same, seam, withheld};
+use super::{
+    Asked, Cover, Kept, Lens, Localized, Run, Stand, Start, View, ends_at, keyed, last, past, ran,
+    same, seam, withheld,
+};
 
 impl Watches {
     /// docs/spec/runtime/dispatch.yaml, Localized
@@ -57,15 +60,18 @@ impl Watches {
             None => None,
         };
         let reconstructed = retained.reconstruct(returns, run);
-        entry.view.unnamed = retained.unnamed;
-        entry.view.paired = retained.paired;
+        let localized = entry.view.localized.insert(Box::new(Localized {
+            unnamed: retained.unnamed,
+            paired: retained.paired,
+            copied: Copied::default(),
+        }));
         match reconstructed {
             // docs/spec/runtime/dispatch.yaml, Localized
             Ok(None) => Ok(None),
             Ok(Some(mut spliced)) => {
                 spliced.localize(urls);
                 entry.view.unresolved = None;
-                entry.view.copied = retained.copied;
+                localized.copied = retained.copied;
                 let ended = self.end(watch, reads, &mut spliced, kept.turn.is_some(), past);
                 Ok(ended.map(|()| spliced.cache()))
             }
@@ -119,22 +125,16 @@ impl Watches {
         };
         // docs/spec/queries/pagination.yaml, Scoped
         let asked = self.watched.get(&watch).and_then(|entry| {
-            let end = &entry.view.end.as_ref()?.1;
+            let half = entry.view.half.as_ref()?;
             let whole = entry.view.described.as_ref()?.whole;
-            let anchored = end.pin.is_some()
-                && self
-                    .hosts
-                    .pinned(entry.view.half.as_ref().map(|(seam, _)| seam))
-                    .is_some();
-            (whole
-                && !anchored
-                && read.pinned
-                && Cursor::decode(&read.continue_cursor).as_ref() == Some(end))
-            .then_some(end)
+            let end = Cursor::decode(&half.text).filter(|_| whole && read.pinned)?;
+            let anchored = end.pin.is_some() && self.hosts.pinned(&half.seam).is_some();
+            (!anchored && Cursor::decode(&read.continue_cursor).as_ref() == Some(&end))
+                .then_some(end)
         });
         // docs/spec/queries/pagination.yaml, Cursors
         if let Some(Value::String(split)) = fields.field("splitCursor") {
-            let inside = asked.is_none_or(|end| ends_at(fields, read, end));
+            let inside = asked.as_ref().is_none_or(|end| ends_at(fields, read, end));
             let split = read.split_at(split).filter(|_| inside);
             if split.is_none()
                 && fields.field("pageStatus").and_then(Value::as_str) == Some("SplitRequired")
@@ -325,7 +325,8 @@ impl Watches {
     }
 
     pub(in super::super) fn pins(&self, watch: Watch) -> Option<Pins> {
-        let view = &self.watched.get(&watch)?.view;
+        let entry = self.watched.get(&watch)?;
+        let view = &entry.view;
         let mut pins = Pins {
             ends: view.ends.clone(),
             starts: BTreeMap::new(),
@@ -333,38 +334,40 @@ impl Watches {
             bounds: Vec::new(),
             split: self.split(watch),
         };
-        let cursor = view.cursor.as_ref().ok().and_then(Option::as_deref);
-        let start = view.chained().zip(self.hosts.pinned(view.seam.as_ref()));
-        if let Some((pin, start)) = start {
-            pins.starts.insert(pin.to_owned(), Arc::clone(start));
-        }
-        if let Some(((_, cursor), seam)) = cursor.zip(view.seam.as_ref())
-            && (!cursor.past.is_empty() || start.is_some())
-        {
-            self.closed(seam, &mut pins.from);
-            if let Some((_, start)) = start {
-                self.closed(
-                    &self::seam(
-                        cursor.scope.as_deref(),
-                        start,
-                        Cursor::decode(start).as_ref(),
-                        &view.id,
-                    ),
-                    &mut pins.from,
-                );
+        match &view.start {
+            Start::Page {
+                seam,
+                stand: Stand::Past,
+            } => self.closed(seam, &mut pins.from),
+            Start::Page {
+                seam,
+                stand: Stand::Chained,
+            } => {
+                if let Some(start) = self.hosts.pinned(seam) {
+                    let args = Value::decode(&entry.request.args).ok()?;
+                    let Cursor { scope, pin, .. } = Asked::new(&args).cursor.ok()??.cursor;
+                    pins.starts.insert(pin?, Arc::clone(start));
+                    self.closed(seam, &mut pins.from);
+                    self.closed(
+                        &self::seam(
+                            scope.as_deref(),
+                            start,
+                            Cursor::decode(start).as_ref(),
+                            &view.id,
+                        ),
+                        &mut pins.from,
+                    );
+                }
             }
+            Start::Unpaged | Start::Several | Start::Page { .. } => {}
         }
         for (seam, is_withheld) in Self::end_seams(&view.ends, &view.id) {
             if is_withheld {
                 self.closed(&seam, &mut pins.bounds);
             }
         }
-        if let Some((seam, _)) = view
-            .half
-            .as_ref()
-            .filter(|_| withheld(view.end.as_deref().map(|(_, end)| end)))
-        {
-            self.closed(seam, &mut pins.bounds);
+        if let Some(half) = view.half.as_ref().filter(|half| half.withheld) {
+            self.closed(&half.seam, &mut pins.bounds);
         }
         Some(pins)
     }
@@ -386,7 +389,7 @@ impl Watches {
         };
         for watch in &seam.after {
             if let Some(view) = self.watched.get(watch).map(|entry| &entry.view) {
-                out.extend(view.half.iter().map(|(_, end)| Arc::clone(end)));
+                out.extend(view.half.iter().map(|half| Arc::clone(&half.text)));
                 match &view.ends {
                     Ends::Unpinned => {}
                     Ends::Copied(end) => out.push(Arc::clone(end)),
@@ -402,8 +405,9 @@ impl Watches {
         let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
             return;
         };
-        let (ends, id, start) = (view.ends.clone(), view.id.clone(), view.seam);
-        let half = view.half.as_ref().map(|(seam, _)| *seam);
+        let (ends, id) = (view.ends.clone(), view.id.clone());
+        let start = view.start.seam().copied();
+        let half = view.half.as_ref().map(|half| half.seam);
         let old_seams = Self::end_seams(before, &id);
         let new_seams = Self::end_seams(&ends, &id);
         for seam in old_seams.keys() {
