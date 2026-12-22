@@ -638,6 +638,8 @@ impl Core {
                     self.coordinate();
                     self.reopen(now, emptied);
                     self.settle_unread();
+                    #[cfg(feature = "counters")]
+                    self.reended();
                     return Decided::Landed(Step::Busy);
                 }
                 self.refuse_carried();

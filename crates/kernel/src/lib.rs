@@ -283,6 +283,8 @@ pub struct Core {
     #[cfg(feature = "counters")]
     corrupting: Option<u32>,
     #[cfg(feature = "counters")]
+    reending: Option<Reend>,
+    #[cfg(feature = "counters")]
     panics: bool,
     #[cfg(feature = "counters")]
     unstood: u64,
@@ -308,6 +310,18 @@ impl Drop for Opened {
 struct Unread {
     held: Vec<Unsettled>,
     unsure: storage::Unsure,
+}
+
+/// docs/spec/storage/end.md, Watches
+#[cfg(feature = "counters")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Reend {
+    /// docs/spec/storage/end.md, Corrupt
+    Corrupt,
+    /// docs/spec/storage/end.md, Failed
+    Failed,
+    /// docs/spec/storage/end.md, Stopped
+    Unopened,
 }
 
 /// docs/spec/storage/end.md, Watches
@@ -531,6 +545,8 @@ impl Core {
             authoring: BTreeMap::new(),
             #[cfg(feature = "counters")]
             corrupting: None,
+            #[cfg(feature = "counters")]
+            reending: None,
             #[cfg(feature = "counters")]
             panics: false,
             #[cfg(feature = "counters")]

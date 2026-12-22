@@ -87,6 +87,28 @@ impl Core {
         self.corrupting = Some(commits);
     }
 
+    /// docs/spec/storage/end.md, Watches
+    #[cfg(feature = "counters")]
+    pub const fn reend(&mut self, end: crate::Reend) {
+        self.reending = Some(end);
+    }
+
+    /// docs/spec/storage/end.md, Watches
+    #[cfg(feature = "counters")]
+    pub(super) fn reended(&mut self) {
+        match self.reending {
+            Some(crate::Reend::Corrupt) => {
+                self.reending = None;
+                self.store.corrupted();
+            }
+            Some(crate::Reend::Failed) => {
+                self.reending = Some(crate::Reend::Unopened);
+                self.store.unsynced();
+            }
+            Some(crate::Reend::Unopened) | None => {}
+        }
+    }
+
     /// docs/spec/storage/end.md, Unwind
     #[cfg(feature = "counters")]
     pub const fn panic_next(&mut self) {

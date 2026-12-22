@@ -130,6 +130,8 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Reopened
     pub(super) fn reopen(&mut self, now: Time, emptied: bool) {
         let entropy = self.entropy.read();
+        #[cfg(feature = "counters")]
+        let reending = self.reending.take();
         let opened = Self::opened(
             &self.opened.path,
             &self.opened.selector_key,
@@ -139,6 +141,11 @@ impl Core {
             (now, emptied),
             Arc::clone(&self.syncer),
         );
+        #[cfg(feature = "counters")]
+        let opened = opened.and_then(|fresh| match reending {
+            Some(crate::Reend::Unopened) => Err(StorageError::Ended),
+            _ => Ok(fresh),
+        });
         let mut fresh = match opened {
             Ok(fresh) => fresh,
             Err(error) => {
@@ -181,6 +188,10 @@ impl Core {
         fresh.hosted.carry(&mut self.hosted);
         fresh.unread = self.unread.take();
         fresh.recovered = std::mem::take(&mut self.recovered);
+        #[cfg(feature = "counters")]
+        {
+            fresh.reending = reending;
+        }
         let owed = self.owed_install();
         #[cfg(unix)]
         if let Some(op) = self.install.unplace().and_then(|served| served.op()) {

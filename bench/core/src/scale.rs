@@ -238,6 +238,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("dormant") => paired::dormant::run(&args[1..]),
         Some("reopened") => paired::reopened::run(&args[1..]),
         Some("looked") => paired::looked::run(&args[1..]),
+        Some("recovered") => paired::recovered::run(&args[1..]),
         Some("pushed") => pushed::run(&args[1..]),
         Some("queried") => queried::run(&args[1..]),
         Some("answered") => answered::run(&args[1..]),
