@@ -1581,6 +1581,10 @@ impl Watch {
                 )
             })
             .collect();
+        let renewed = matches!(
+            self.follows.get(&row).map(|followed| &followed.follow),
+            Some(Follow::Renewed { .. })
+        );
         let asked = match self.follows.get(&row).map(|followed| &followed.follow) {
             Some(
                 Follow::Asked { versions: held, .. }
@@ -1604,14 +1608,7 @@ impl Watch {
         }
         self.stirred.insert(std::sync::Arc::clone(&row));
         if versions.is_empty() {
-            paged.unplace(&row);
-            if let Some(followed) = self.follows.get_mut(&row) {
-                followed.follow = Follow::Unasked;
-                if followed.names.is_empty() {
-                    self.follows.remove(&row);
-                }
-            }
-            self.waiting.remove(&row);
+            self.unfollow(paged, &row);
             return Ok(None);
         }
         let (placements, page) = session.store.step(Partition, |store| {
@@ -1629,6 +1626,11 @@ impl Watch {
             };
             Ok((placements, page))
         })?;
+        // docs/spec/fields/feeds.yaml, Renewed
+        if renewed && page.is_none() && matches!(placements.first(), Some(Some(_))) {
+            self.unfollow(paged, &row);
+            return Ok(None);
+        }
         let mut fields = Vec::with_capacity(versions.len());
         let mut grants = Vec::with_capacity(versions.len());
         for ((name, asking), placement) in versions.iter().zip(placements) {
@@ -1690,6 +1692,18 @@ impl Watch {
             versions,
             wants: wants.into_iter().zip(grants).collect(),
         }))
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/fields/feeds.yaml, Renewed
+    fn unfollow(&mut self, paged: &mut Paged, row: &Row) {
+        paged.unplace(row);
+        if let Some(followed) = self.follows.get_mut(row) {
+            followed.follow = Follow::Unasked;
+            if followed.names.is_empty() {
+                self.follows.remove(row);
+            }
+        }
+        self.waiting.remove(row);
     }
 
     /// docs/spec/sync/driver.yaml, Follow
