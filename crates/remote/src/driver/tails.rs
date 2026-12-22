@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use storage::PageTail;
 
-use super::session::Session;
+use super::session::{Session, read_failure};
 use crate::{
-    RemoteResult,
+    RemoteMutationCause, RemoteResult,
     codec::Object,
     pull::PullTail,
     sync::{FunctionResult, QueryId, SubscriberId, Value},
@@ -60,7 +60,7 @@ impl Follows {
 
     /// docs/spec/fields/feeds.yaml, Tail
     pub(crate) const fn asks(&self) -> bool {
-        self.behind || self.own.is_some() || self.up_to.is_some()
+        self.grant.is_some() && (self.behind || self.own.is_some() || self.up_to.is_some())
     }
 }
 
@@ -72,6 +72,28 @@ struct Read {
     asked: BTreeMap<String, Follows>,
 }
 
+/// docs/spec/fields/feeds.yaml, Tail
+#[derive(Default)]
+struct Named {
+    fields: BTreeSet<String>,
+    turn: usize,
+}
+
+/// docs/spec/fields/feeds.yaml, `CapabilityRefused`, Unrevoked
+pub(crate) struct Refused {
+    pub(crate) place: Place,
+    pub(crate) grant: (String, i64),
+    pub(crate) refusal: &'static str,
+}
+
+/// docs/spec/fields/feeds.yaml, Tail
+#[derive(Default)]
+pub(crate) struct Answers {
+    pub(crate) tails: Vec<(Arc<str>, Vec<PullTail>)>,
+    pub(crate) refused: Vec<Refused>,
+    pub(crate) failed: Vec<RemoteMutationCause>,
+}
+
 #[derive(Default)]
 pub(crate) struct Tails {
     reads: BTreeMap<Arc<str>, Read>,
@@ -80,7 +102,7 @@ pub(crate) struct Tails {
     places: BTreeMap<String, Place>,
     references: BTreeMap<Place, String>,
     pages: BTreeMap<String, BTreeSet<Arc<str>>>,
-    named: BTreeMap<Arc<str>, BTreeSet<String>>,
+    named: BTreeMap<Arc<str>, Named>,
     renamed: BTreeSet<Arc<str>>,
     parked: BTreeSet<String>,
     dropped: Vec<Place>,
@@ -88,7 +110,6 @@ pub(crate) struct Tails {
     read: BTreeSet<String>,
     behind: BTreeSet<String>,
     shown: Vec<(Place, u64, bool)>,
-    turn: usize,
     #[cfg(feature = "counters")]
     seen: BTreeMap<String, (usize, usize, bool, i64)>,
 }
@@ -101,7 +122,7 @@ impl Tails {
         page_id: &Arc<str>,
         members: &[storage::RemotePrint],
     ) -> RemoteResult<()> {
-        let ordered = self
+        let mut ordered = self
             .follows(session, page_id, members)?
             .into_iter()
             .filter(Follows::asks)
@@ -122,6 +143,11 @@ impl Tails {
             return Ok(());
         }
         // docs/spec/fields/feeds.yaml, Tail
+        let named = self.named.entry(Arc::clone(page_id)).or_default();
+        let at = named.turn % ordered.len();
+        ordered.rotate_left(at);
+        ordered.sort_by_key(|follow| follow.up_to.is_none());
+        named.turn = named.turn.wrapping_add(1);
         let follows = Value::Array(ordered.iter().map(Follows::value).collect());
         let subscriber_id = session.pull(
             Object::default()
@@ -171,11 +197,8 @@ impl Tails {
     }
 
     /// docs/spec/fields/feeds.yaml, Tail, `CapabilityRefused`
-    pub(crate) fn answers(
-        &mut self,
-        session: &mut Session,
-    ) -> RemoteResult<Vec<(Arc<str>, Vec<PullTail>)>> {
-        let mut answers = Vec::new();
+    pub(crate) fn answers(&mut self, session: &mut Session) -> RemoteResult<Answers> {
+        let mut answers = Answers::default();
         let mut asked = BTreeSet::new();
         for page_id in std::mem::take(&mut self.answered) {
             let Some(read) = self.reads.get(&page_id) else {
@@ -184,16 +207,38 @@ impl Tails {
             if !asked.insert(read.subscriber_id.query()) {
                 continue;
             }
-            if !matches!(
-                session.base.latest_results().get(&read.subscriber_id),
-                Some(FunctionResult::Value(_))
-            ) {
-                continue;
+            match session.base.latest_results().get(&read.subscriber_id) {
+                Some(FunctionResult::Value(_)) => {}
+                Some(failed) => {
+                    let (message, code, ..) = read_failure(failed)?;
+                    let code = code.as_deref().unwrap_or("EMBEDDED_REPLICATION");
+                    answers
+                        .failed
+                        .push(RemoteMutationCause::new(Some(code), &message));
+                    continue;
+                }
+                None => continue,
             }
             let Some(FunctionResult::Value(value)) = session.base.lift(read.subscriber_id) else {
                 continue;
             };
-            answers.push((page_id, PullTail::answered(value.shared().bytes())?));
+            let (tails, refused) = PullTail::answered(value.shared().bytes())?;
+            for (field, refusal) in refused {
+                let (Some(place), Some(grant)) = (
+                    self.places.get(&field),
+                    read.asked
+                        .get(&field)
+                        .and_then(|follows| follows.grant.clone()),
+                ) else {
+                    continue;
+                };
+                answers.refused.push(Refused {
+                    place: place.clone(),
+                    grant,
+                    refusal,
+                });
+            }
+            answers.tails.push((page_id, tails));
         }
         Ok(answers)
     }
@@ -254,7 +299,10 @@ impl Tails {
                 up_to: field.bound,
             });
         }
-        let before = self.named.remove(page_id).unwrap_or_default();
+        let Named {
+            fields: before,
+            turn,
+        } = self.named.remove(page_id).unwrap_or_default();
         for reference in before.difference(&named) {
             self.unname(page_id, reference);
         }
@@ -262,20 +310,22 @@ impl Tails {
             self.renamed.insert(Arc::clone(page_id));
         }
         if !named.is_empty() {
-            self.named.insert(Arc::clone(page_id), named);
-        }
-        if !follows.is_empty() {
-            let at = self.turn % follows.len();
-            follows.rotate_left(at);
-            follows.sort_by_key(|follow| follow.up_to.is_none());
-            self.turn = self.turn.wrapping_add(1);
+            self.named.insert(
+                Arc::clone(page_id),
+                Named {
+                    fields: named,
+                    turn,
+                },
+            );
         }
         Ok(follows)
     }
 
     #[cfg(feature = "counters")]
     pub(crate) fn named(&self, page: &str) -> usize {
-        self.named.get(page).map_or_default(BTreeSet::len)
+        self.named
+            .get(page)
+            .map_or_default(|named| named.fields.len())
     }
 
     #[cfg(feature = "counters")]
@@ -375,7 +425,7 @@ impl Tails {
         let Some(named) = self.named.remove(page_id) else {
             return;
         };
-        for reference in named {
+        for reference in named.fields {
             self.unname(page_id, &reference);
         }
     }
@@ -409,7 +459,12 @@ impl Tails {
 
     /// docs/spec/sync/pages.yaml, Closed
     pub(crate) fn relist(&mut self, page_id: &str) {
-        for reference in self.named.get(page_id).into_iter().flatten() {
+        for reference in self
+            .named
+            .get(page_id)
+            .into_iter()
+            .flat_map(|named| &named.fields)
+        {
             if let Some(place) = self.places.get(reference) {
                 self.relisted.push(place.clone());
             }

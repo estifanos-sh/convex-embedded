@@ -394,20 +394,33 @@ pub struct PullTail {
     pub shown: Option<u64>,
 }
 
+/// docs/spec/fields/feeds.yaml, `CapabilityRefused`
+pub(crate) type Refusals = Vec<(String, &'static str)>;
+
 impl PullTail {
     /// docs/spec/fields/feeds.yaml, Tail, `CapabilityRefused`
-    pub(crate) fn answered(value: &[u8]) -> RemoteResult<Vec<Self>> {
+    pub(crate) fn answered(value: &[u8]) -> RemoteResult<(Vec<Self>, Refusals)> {
         let answer = Spans::exact(value, "tail answer", &["tails"])?;
-        let mut tails = Vec::new();
+        let (mut tails, mut refused) = (Vec::new(), Vec::new());
         for entry in answer.array("tails")? {
             if Spans::open(entry, "page tail")?
                 .optional("refusal")
                 .is_none()
             {
                 tails.push(Self::decode(entry)?);
+                continue;
             }
+            let entry = Spans::exact(entry, "refused tail", &["field", "refusal"])?;
+            let refusal = entry.word("refusal")?;
+            let refusal = crate::push::CAPABILITY_REFUSALS
+                .into_iter()
+                .find(|known| *known == refusal)
+                .ok_or_else(|| {
+                    RemoteError::protocol("a tail's refusal names no capability refusal")
+                })?;
+            refused.push((entry.string("field")?, refusal));
         }
-        Ok(tails)
+        Ok((tails, refused))
     }
 
     fn decode(value: &[u8]) -> RemoteResult<Self> {

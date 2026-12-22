@@ -526,13 +526,13 @@ impl Feeds {
         let Some(held) = self.held.get_mut(name) else {
             return Ok(());
         };
-        held.follow.cap = None;
-        held.follow.up_to = None;
+        let refused = held.follow.cap.take().zip(held.follow.up_to.take());
         held.seed = Seed::Opened;
         let at = place(&held.follow);
-        session
-            .store
-            .step(Partition, move |store| Ok(store.fields().ungrant(&at)?))
+        session.store.step(Partition, move |store| {
+            let refused = refused.as_ref().map(|(cap, up_to)| (cap.as_str(), *up_to));
+            Ok(store.fields().ungrant(&at, refused)?)
+        })
     }
 
     fn unreached<'a>(

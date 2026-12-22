@@ -511,9 +511,18 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
-    pub fn ungrant(&self, place: &FieldPlace) -> Result<(), StorageError> {
+    /// docs/spec/fields/feeds.yaml, Unrevoked
+    pub fn ungrant(
+        &self,
+        place: &FieldPlace,
+        refused: Option<(&str, i64)>,
+    ) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
+                let held = txn.fields_grant(&place.0, &place.1, &place.2)?;
+                if held.as_ref().map(|(cap, up_to)| (cap.as_str(), *up_to)) != refused {
+                    return Ok(());
+                }
                 txn.fields_unreached(place)?;
                 txn.fields_ungrant(place)
             })

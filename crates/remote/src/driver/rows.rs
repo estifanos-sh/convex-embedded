@@ -2708,7 +2708,7 @@ impl RowsLane {
         }
         self.sweep(session, pulls)?;
         let ((watched, results), fault) = self.watch_answers(session);
-        self.tail_answers(session, pulls)?;
+        self.tail_answers(session, pulls, tick)?;
         for (page_id, error) in std::mem::take(&mut self.desynced) {
             tick.diagnostic(error.cause());
             self.refuse(session, pulls, (&[&page_id], 0, 0), &error)?;
@@ -3413,9 +3413,29 @@ impl RowsLane {
         Ok(())
     }
 
-    /// docs/spec/fields/feeds.yaml, Tail, Walked
-    fn tail_answers(&mut self, session: &mut Session, pulls: &mut PullLane) -> RemoteResult<()> {
-        for (page_id, tails) in self.tails.answers(session)? {
+    /// docs/spec/fields/feeds.yaml, Tail, Walked, Unrevoked
+    fn tail_answers(
+        &mut self,
+        session: &mut Session,
+        pulls: &mut PullLane,
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
+        let answers = self.tails.answers(session)?;
+        for cause in answers.failed {
+            tick.diagnostic(cause);
+        }
+        for refused in answers.refused {
+            tick.notice(RemoteMutationCause::new(
+                Some("EMBEDDED_INVALID_ARGUMENT"),
+                refused.refusal,
+            ));
+            let (place, (cap, up_to)) = (refused.place, refused.grant);
+            session.store.step(Partition, |store| {
+                Ok(store.fields().ungrant(&place, Some((&cap, up_to)))?)
+            })?;
+            self.retails.extend(self.tails.naming(&place));
+        }
+        for (page_id, tails) in answers.tails {
             let (tails, again) = self.tails.taken(tails);
             if tails.is_empty() {
                 continue;
