@@ -100,7 +100,7 @@ export class Queried {
           returned,
           ran.capture.minted,
           transport.ask,
-          ran.capture.pageRead,
+          ran.capture.paging,
         );
       } catch (thrown) {
         ran = {
@@ -120,7 +120,7 @@ export class Queried {
         message: disclosed.message,
         ...kept,
         ...(embedded || kept.embedded === true ? { embedded: true as const } : {}),
-        ...(ran.capture?.paging === true ? { paged: true as const } : {}),
+        ...(ran.capture?.paging === undefined ? {} : { paged: true as const }),
       };
     }
     const { capture } = ran;
@@ -131,14 +131,14 @@ export class Queried {
         ...(answered === undefined ? {} : answered),
         continueCursor: typeof result?.continueCursor === "string" ? result.continueCursor : null,
         isDone: result?.isDone !== false,
-        ...(capture.paging ? { paged: true as const } : {}),
+        ...(capture.paging === undefined ? {} : { paged: true as const }),
       };
     }
     return {
       embeddedResult: "eligible",
       result: ran.value,
       rows: capture.read(ran.value),
-      ...(capture.paging ? { paged: true as const } : {}),
+      ...(capture.paging === undefined ? {} : { paged: capture.paging }),
       ...(capture.minted.length === 0 ? {} : { minted: capture.minted }),
     };
   }

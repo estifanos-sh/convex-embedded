@@ -28,7 +28,7 @@ import { Watched } from "./watched";
 import type { Bases } from "./bases";
 import type { Added, Gone } from "../../../../docs/spec/sync/keys.yaml";
 import type { Installation } from "./installation";
-import type { Minted, QueryRow } from "./query";
+import type { Minted, Paginated, QueryRow } from "./query";
 import { Bounds, type Keyring } from "./bounds";
 import { Ledger } from "./ledger";
 import type { Change, Digests } from "./digests";
@@ -76,15 +76,6 @@ import type { Miss } from "./missed";
 import type { Document } from "../../../../docs/spec/runtime/limits/documents.yaml";
 import type { Versioned } from "../../../../docs/spec/runtime/schema.yaml";
 import type { Page } from "../../../../docs/spec/runtime/limits/transactions.yaml";
-
-/** {@link Grown} */
-export interface PageRead {
-  readonly source: string;
-  readonly ids: readonly string[];
-  readonly cursor: string;
-  readonly done: boolean;
-  readonly split: string | null;
-}
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
@@ -190,13 +181,10 @@ export class Capture implements HostedReader {
   readonly #snapshot = new Set<string>();
   readonly lineages: Lineages;
   readonly reads: Reads | undefined;
-  /** {@link Page} */
-  paged = { documentsRead: 0, bytesRead: 0, databaseQueries: 0 };
   bounds: Bounds;
   minted: Minted[] = [];
-  /** {@link Grown} */
-  pageRead: PageRead | undefined;
-  #paged = false;
+  /** {@link Single}, {@link Page}, {@link Grown} */
+  paging: Paginated | undefined;
   readonly meter: Meter;
   readonly turn = new Turn(this);
   constructor(
@@ -641,36 +629,34 @@ export class Capture implements HostedReader {
     source: string,
     read: () => Promise<PaginationResult<GenericDocument>>,
   ): Promise<PaginationResult<GenericDocument>> {
-    this.page();
+    this.#single();
     const page = await read();
-    this.pageRead = {
+    let bytesRead = 0;
+    for (const row of page.page) bytesRead += DocumentSize.value(row);
+    this.carry({
       source,
       ids: page.page.flatMap(({ _id }) => (typeof _id === "string" ? [_id] : [])),
       cursor: page.continueCursor,
       done: page.isDone,
       split: page.splitCursor ?? null,
-    };
-    this.paged.databaseQueries += 1;
-    for (const row of page.page) {
-      this.paged.documentsRead += 1;
-      this.paged.bytesRead += DocumentSize.value(row);
-    }
+      usage: { documentsRead: page.page.length, bytesRead, databaseQueries: 1 },
+    });
     return page;
   }
 
   /** {@link Single} */
-  get paging(): boolean {
-    return this.#paged;
+  carry(paging: Paginated): void {
+    this.#single();
+    this.paging = paging;
   }
 
   /** {@link Single} */
-  page(): void {
-    if (this.#paged)
+  #single(): void {
+    if (this.paging !== undefined)
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         "This query function ran multiple paginated queries. Convex only supports a single paginated query in each query function.",
       );
-    this.#paged = true;
   }
 
   async known(table: string, id: string): Promise<GenericDocument | null> {
@@ -816,21 +802,21 @@ export class Capture implements HostedReader {
       this.#view(row, table, value, viewing);
       const embedded = Embedded.decode(row);
       const fields = Capture.bare(row);
-      const merged = mergeFields.filter(
-        (field) =>
-          fieldValue(fields, field) !== undefined && Veiled.decode(fields[field]) === undefined,
-      );
       const kinds = this.installation.kinds.get(table);
       const captured: QueryRow = {
         table,
         rowId,
         fields,
-        mergeFields: merged,
         /** {@link Capability} */
-        disclosed: merged.map((field) => ({
-          field,
-          digest: disclosedOf(value, field, HeldKind.decode(kinds?.get(field))),
-        })),
+        merged: mergeFields
+          .filter(
+            (field) =>
+              fieldValue(fields, field) !== undefined && Veiled.decode(fields[field]) === undefined,
+          )
+          .map((field) => ({
+            field,
+            digest: disclosedOf(value, field, HeldKind.decode(kinds?.get(field))),
+          })),
       };
       const versions = embedded.shown;
       if (versions !== undefined) captured.embedded = versions;
@@ -941,7 +927,7 @@ export class Capture implements HostedReader {
       this.#handed.add(memberKey(row.table, row.rowId));
       if (!this.#members.has(row.rowId)) this.#members.set(row.rowId, row);
       this.nested.set(row.rowId, row);
-      for (const field of row.mergeFields) this.#note(row.rowId, root(field));
+      for (const { field } of row.merged) this.#note(row.rowId, root(field));
     }
   }
 
@@ -1098,25 +1084,27 @@ export class Capture implements HostedReader {
     if (result !== undefined) this.#returned(result);
     const out: QueryRow[] = [];
     for (const [key, row] of this.#members) {
-      if (result === undefined || row.mergeFields.length === 0 || this.nested.get(key) === row) {
+      if (result === undefined || row.merged.length === 0 || this.nested.get(key) === row) {
         out.push(row);
         continue;
       }
       const touched = this.#touched.get(key);
-      const lazy = row.mergeFields.filter(
-        (field) =>
-          touched?.has(root(field)) !== true && fieldValue(row.fields, field) !== undefined,
+      const lazy = row.merged.flatMap(({ field }) =>
+        touched?.has(root(field)) !== true && fieldValue(row.fields, field) !== undefined
+          ? [field]
+          : [],
       );
       if (lazy.length === 0) {
         out.push(row);
         continue;
       }
       const fields: GenericDocument = { ...row.fields };
+      const lazied = new Set(lazy);
       for (const top of new Set(lazy.map(root))) delete fields[top];
       out.push({
         ...row,
         fields,
-        mergeFields: row.mergeFields.filter((field) => !lazy.includes(field)),
+        merged: row.merged.filter(({ field }) => !lazied.has(field)),
         lazy,
       });
     }

@@ -121,9 +121,8 @@ export const trackedRowValidator = () =>
     table: v.string(),
     rowId: v.string(),
     fields: v.any(),
-    mergeFields: v.array(v.string()),
     /** docs/spec/fields/disclosure.yaml, Capability */
-    disclosed: v.optional(v.array(v.object({ field: v.string(), digest: v.string() }))),
+    merged: v.array(v.object({ field: v.string(), digest: v.string() })),
     lazy: v.optional(v.array(v.string())),
     /** {@link Unreturned} */
     handed: v.optional(v.any()),
@@ -148,7 +147,7 @@ export const transportResultValidator = () =>
       embeddedResult: v.literal("eligible"),
       result: v.any(),
       rows: v.array(trackedRowValidator()),
-      paged: v.optional(v.literal(true)),
+      paged: v.optional(paginatedValidator()),
       minted: v.optional(v.array(mintedValidator())),
     }),
     v.object({
@@ -164,6 +163,18 @@ export const transportResultValidator = () =>
       reason: v.union(v.literal("foreign"), v.literal("cycle")),
     }),
   );
+
+/** docs/spec/queries/pagination.yaml, Single, Grown */
+export const paginatedValidator = () =>
+  v.object({
+    source: v.string(),
+    ids: v.array(v.string()),
+    cursor: v.string(),
+    done: v.boolean(),
+    split: v.union(v.string(), v.null()),
+    usage: v.record(v.string(), v.number()),
+  });
+export type Paginated = Infer<ReturnType<typeof paginatedValidator>>;
 
 export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   base: QueryBuilder<GenericDataModel, Visibility>,
@@ -278,7 +289,7 @@ export class QueryRun {
               if (nested.embeddedResult === "answered")
                 throw hostedError("EMBEDDED_INVARIANT", "A nested query answered a page's read.");
               if (nested.embeddedResult === "refused") throw nestedRefusal(nested);
-              if (nested.paged === true) capture.page();
+              if (nested.paged !== undefined) capture.carry(nested.paged);
               capture.add(nested.rows);
               capture.minted.push(...(nested.minted ?? []));
               return nested.result;
@@ -291,7 +302,7 @@ export class QueryRun {
     syscalls.open();
     try {
       const value = await this.handler(appCtx, await capture.lineages.bind(Value.clone(authored)));
-      if (from !== undefined) QueryRun.#held(from, await meter.used(), capture.paged);
+      if (from !== undefined) QueryRun.#held(from, await meter.used(), capture.paging?.usage ?? {});
       return { kind: "returned", value, capture };
     } catch (thrown) {
       /** {@link RefusalCodes} */
@@ -617,7 +628,7 @@ async function disclosedRevisions(
           table: REPLICA_TABLE,
           rowId: String(disclosed.id),
           fields: disclosed.fields,
-          mergeFields: [],
+          merged: [],
           handed: rest,
         },
       ]);

@@ -19,12 +19,12 @@ import { refusal } from "../runtime/context/values";
 import { Embedded, inlineFields } from "../schema/embedded";
 import { fieldValue } from "../schema/field";
 import { pointerPart } from "../schema/id";
-import { memberKey, type PageRead } from "./capture";
+import { memberKey } from "./capture";
 import { pagedValidator } from "./paged";
 import type { Installation } from "./installation";
 import { Position } from "./position";
 import { Sized } from "./sized";
-import type { Minted, QueryRow } from "./query";
+import type { Minted, Paginated, QueryRow } from "./query";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Ranked, Scope } from "../../../../docs/spec/sync/peers.yaml";
 import type {
@@ -182,7 +182,7 @@ export class Answer {
     returned: ReadonlySet<QueryRow>,
     minted: readonly Minted[],
     ask: Ask,
-    paged: PageRead | undefined,
+    paged: Paginated | undefined,
     split?: { rows: number; prefixes: string[] },
   ): Promise<{ answered: Answered; bytes: number }> {
     const crossed = refusal(value);
@@ -290,14 +290,7 @@ export class Answer {
       ...(row.embedded === undefined ? {} : { embedded: row.embedded }),
       ...Embedded.inline(row),
       ...(files.length === 0 ? {} : { files }),
-      ...(row.mergeFields.length === 0
-        ? {}
-        : {
-            merged: row.mergeFields.map((field) => ({
-              field,
-              digest: row.disclosed?.find((each) => each.field === field)?.digest ?? "",
-            })),
-          }),
+      ...(row.merged.length === 0 ? {} : { merged: row.merged }),
       ...(units === undefined ? {} : { units }),
     };
   }
