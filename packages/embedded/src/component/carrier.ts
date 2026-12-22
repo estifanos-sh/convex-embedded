@@ -47,7 +47,8 @@ export class Carrier {
         call.stage !== undefined ||
         call.invite !== undefined ||
         call.escrows !== undefined ||
-        ops.some(({ entry }) => entry.body.op.op === "key")
+        ops.length > 2 ||
+        (ops[1] !== undefined && ops[1].entry.body.op.op !== "succeeds")
       )
         return denied;
       const { table, row, keyed } = op.name;

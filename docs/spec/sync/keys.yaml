@@ -1213,7 +1213,12 @@ Borne:
     `Key` (Paged), and after them every sender record signed under that root, a sender a reopen
     restores among them, trail as the device's own calls, sent in order once a read of the log
     finds the root filed, each a transaction of its own, so a root of any size lands and none
-    shares the replay's index ranges. Until that `Key` lands a member reads the root and no
+    shares the replay's index ranges; a device whose keys are not loaded carries the root's own
+    call from the kept bytes and sends its trailing calls once they load, the same read of the log
+    deciding what it holds. A row sealed under the root's first generation files before that
+    generation's `Key`: where the author's device loses its store between the replay and the
+    `Key`'s landing, that `Key` never lands, and no member opens those values, which stay sealed
+    to a generation no wrap names. Until that `Key` lands a member reads the root and no
     generation: a read of a field sealed under it waits `Unheld` online and is refused
     `EMBEDDED_UNHELD` offline, as for a `Key` whose recipients or a sender whose record it has not
     read (Staged, Sender), ended by the `Key`'s and the record's landing, never by elapsed time, and a

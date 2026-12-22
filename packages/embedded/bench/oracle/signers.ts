@@ -55,6 +55,8 @@ type Call = "root" | "add" | "wrap" | "key";
  * that keyring's rewrite. A root's own call, which rides the replay, its head, its owner's log,
  * the row's keyrings twice, the signer's seat, its member's standing and its head's rewrite. */
 const OWN: Record<Call, number> = { root: 7, add: 8, wrap: 9, key: 19 };
+/** {@link Lookup.removes}: two other devices' live stagings of the keyring. */
+const RIVALS = ["rival 0", "rival 1"];
 /** {@link Paged}: the index ranges a row reads at most. */
 const ROW = 4;
 /** {@link Paged}: the rows a call of each kind carries, what Convex's index ranges leave past its
@@ -617,30 +619,55 @@ class Lookup {
     return await Lookup.#page(store, keyring, named);
   }
 
-  /** A staged run of {@link PAGE} `Remove`s, each of a member whose standing holds a staging at
-   * an earlier base of its own the log has moved past, an entry appended there
-   * (docs/spec/sync/keys.yaml, Paged, Staged): the index ranges and documents the page reads. */
-  static async removes(this: void): Promise<Looked> {
+  /** A staged run of `rows` `Remove`s, each of a member whose standing holds a staging at an
+   * earlier base of its own the log has moved past, an entry appended there, and whom two other
+   * devices' live stagings wrap (docs/spec/sync/keys.yaml, Paged, Staged): the index ranges and
+   * documents the page reads. */
+  static async removes(this: void, rows: number): Promise<Measured> {
     const store = new Versions();
     store.unlimited = true;
-    const named = Array.from({ length: PAGE }, (_, at) => Lookup.#hex(at));
-    const from = PAGE + 1;
+    const named = Array.from({ length: rows }, (_, at) => Lookup.#hex(at));
+    const from = rows + 1;
     const keyring = await store.write(async (ctx) => {
       const id = await ctx.db.insert("keyrings", {
         root: "audience",
         table: "spaces",
         row: ROOM,
         head: Hex.encode(new Uint8Array(32)),
-        length: from + PAGE,
+        length: from + rows,
         generations: 0,
         removals: 0,
-        members: PAGE + 1,
+        members: rows + 1,
         status: { kind: "staged" },
       });
       const row = { keyring: id, bytes: new ArrayBuffer(8), generations: 0, removals: 0 };
       await ctx.db.insert("entries", { ...row, at: 0, member: Hex.encode(ACCOUNT.key) });
+      for (const rival of RIVALS)
+        await ctx.db.insert("stagings", {
+          keyring: id,
+          key: rival,
+          device: rival,
+          account: rival,
+          staged: rows,
+          state: "live",
+          run: 0,
+          base: Hex.encode(new Uint8Array(32)),
+          from,
+          count: 0,
+          tip: Hex.encode(new Uint8Array(32)),
+        });
       for (const [at, member] of named.entries()) {
         await ctx.db.insert("entries", { ...row, at: at + 1, member });
+        for (const rival of RIVALS)
+          await ctx.db.insert("wraps", {
+            keyring: id,
+            key: rival,
+            kind: "account",
+            member,
+            recipient: new ArrayBuffer(32),
+            bytes: new ArrayBuffer(8),
+            generations: 0,
+          });
         await ctx.db.insert("entries", { ...row, at: from + at, member: `other ${at}` });
         await ctx.db.insert("entries", {
           ...row,
@@ -684,6 +711,7 @@ class Lookup {
     });
     store.unlimited = false;
     const before = { ...store.counted };
+    let queries = 0;
     try {
       await store.write(async (ctx) => {
         const head = await ctx.db.get("keyrings", keyring);
@@ -701,6 +729,7 @@ class Lookup {
           [],
           removes,
         );
+        queries = ctx.used.databaseQueries;
       });
     } catch (error) {
       return { failed: error instanceof Error ? error.message : String(error) };
@@ -708,6 +737,7 @@ class Lookup {
     return {
       read: store.counted.read - before.read,
       ranges: store.counted.ranges - before.ranges,
+      queries,
     };
   }
 
@@ -1605,7 +1635,7 @@ const positionsGrowth =
       )
     : Infinity;
 const share = await Lookup.share();
-const removes = await Lookup.removes();
+const removes = await Lookup.removes(ROWS.wrap);
 const departed = await Lookup.departed();
 const inline = await Lookup.inline(PAGE - 1);
 const succeeded = await Lookup.succeeded(PAGE - 1);
@@ -1638,10 +1668,10 @@ const wrapped = await Lookup.wrapped();
  * index ranges and at most two documents, and the staging's own reads (docs/spec/sync/keys.yaml,
  * Paged, Staged). */
 const WRAPPED = { ranges: 3 * PAGE + 8, read: 2 * PAGE + 8 };
-/** A staged `Remove`'s reads: its member's standing, read once, the start its staged runs share
- * and the wrap already filed, three index ranges and two documents, besides the standing's `_id`
- * its rewrite reads, and the staging's own reads (docs/spec/sync/keys.yaml, Paged, Staged). */
-const REMOVES = { ranges: 3 * PAGE + 8, read: 2 * PAGE + 8 };
+/** A staged `Remove`'s documents: its member's standing, read once, and the wrap already filed,
+ * and the staging's own; its index ranges are its kind's (docs/spec/sync/keys.yaml, Paged,
+ * Staged). */
+const REMOVES = { read: 2 * ROWS.wrap + 8 };
 /** A `Key`'s call's reads: each `Remove` its member's standing, read once, the start its staged
  * runs share and the stagings that wrap it, three index ranges and two documents, and the call's
  * own: its caller's seat, signer and anchor, its log's root, its staging and its wrap
@@ -1684,7 +1714,8 @@ const pass =
   readded.ranges <= READDED_BOUND.ranges &&
   readded.read <= READDED_BOUND.read &&
   "ranges" in removes &&
-  removes.ranges <= REMOVES.ranges &&
+  "queries" in removes &&
+  stated("wrap", ROWS.wrap, removes.queries) &&
   removes.read <= REMOVES.read &&
   "spent" in borne &&
   borne.spent.every(({ kind, rows, ranges }) => stated(kind, rows, ranges)) &&

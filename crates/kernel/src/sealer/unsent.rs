@@ -59,8 +59,6 @@ pub(crate) struct Unsent {
     /// docs/spec/sync/keys.yaml, Borne
     flying: BTreeMap<u64, Digest>,
     /// docs/spec/sync/keys.yaml, Borne
-    flown: BTreeSet<Digest>,
-    /// docs/spec/sync/keys.yaml, Borne
     owed: BTreeSet<Digest>,
     /// docs/spec/sync/keys.yaml, Ordered; docs/spec/storage/end.md, Failed
     unkept: Vec<KeyringUnsent>,
@@ -94,7 +92,6 @@ impl Unsent {
             owed: roots.keys().copied().collect(),
             roots,
             flying: BTreeMap::new(),
-            flown: BTreeSet::new(),
             unkept: Vec::new(),
             untold: false,
         };
@@ -256,25 +253,16 @@ impl Unsent {
                 continue;
             }
             self.owed.remove(&root);
-            let calls = self
+            let Carried::Rides(carrier) = ridden else {
+                continue;
+            };
+            let call = self
                 .roots
                 .get(&root)
-                .map_or_default(|held| held.calls.clone());
-            let mut calls = calls.into_iter();
-            match ridden {
-                Carried::Rides(carrier) => {
-                    if let Some(call) = calls.next() {
-                        let id = self.call(call, Some(carrier));
-                        self.flying.insert(id, root);
-                        self.flown.insert(root);
-                    }
-                }
-                Carried::Alone if self.flown.remove(&root) => {
-                    for call in calls.skip(1) {
-                        self.call(call, None);
-                    }
-                }
-                Carried::Alone | Carried::Waits | Carried::Refused => {}
+                .and_then(|held| held.calls.first().cloned());
+            if let Some(call) = call {
+                let id = self.call(call, Some(carrier));
+                self.flying.insert(id, root);
             }
         }
         for _ in 0..self.again.len() {
