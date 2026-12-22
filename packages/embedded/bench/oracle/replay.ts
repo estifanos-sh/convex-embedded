@@ -1709,6 +1709,29 @@ export class Replay {
                 `${name} ${JSON.stringify(args)}'s two rows within the return limit, their answer past it, answered ${JSON.stringify(chunks ?? null)} chunks of ${JSON.stringify(whole, int64s).slice(0, 300)}, not their two rows whole from more than one chunk`,
               );
           }
+          const drawnBare = DocumentSize.value(
+            Registry.value(
+              await this.#registry.query("notes:padded", { paginationOpts, pad: 0, drawn: true }),
+            ),
+          );
+          const drawnPad = Math.floor((LIMITS.functionResultBytes - 32 - drawnBare) / 2);
+          const drawnArgs = opened({ drawn: true }, drawnPad);
+          const drawnPath = `${Transport.READS}/notes:padded`;
+          const drawnChunks = valueField(
+            Registry.value(await this.#registry.query(drawnPath, drawnArgs)),
+            "chunks",
+          );
+          const drawnPage = valueItems(
+            valueField(
+              valueField(await this.#landed(drawnPath, drawnArgs), "result") ?? null,
+              "page",
+            ),
+          );
+          if (typeof drawnChunks !== "number" || drawnChunks < 2 || drawnPage.length !== 2)
+            this.#fail(
+              "refused",
+              `padded drawing Math.random and crypto answered ${JSON.stringify(drawnChunks ?? null)} chunks of ${drawnPage.length} rows, not their two rows whole from more than one chunk of one evaluation`,
+            );
           const past = await this.#landed(
             `${Transport.READS}/notes:wrapped`,
             opened({}, Math.floor((LIMITS.functionResultBytes + 1024 - bare) / 2)),

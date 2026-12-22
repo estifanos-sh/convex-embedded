@@ -678,15 +678,17 @@ const notes = {
     handler: async (ctx, args) => await ctx.runQuery(padded, args),
   }),
   /** docs/spec/sync/pages.yaml, Chunked: a page of `notes` beside `pad` characters a row it
-   * returns, so its value can sit just within Convex's return limit while its answer does not. */
+   * returns, so its value can sit just within Convex's return limit while its answer does not;
+   * with `drawn`, beside what its run draws (docs/spec/queries/pagination.yaml, Pass). */
   padded: replicated.query({
     args: {
       paginationOpts: paginationOptsValidator,
       pad: v.number(),
       twice: v.optional(v.array(v.string())),
       search: v.optional(v.string()),
+      drawn: v.optional(v.boolean()),
     },
-    handler: async (ctx, { paginationOpts, pad, twice, search }) => {
+    handler: async (ctx, { paginationOpts, pad, twice, search, drawn }) => {
       const notes = ctx.db.query("notes");
       let asked = 0;
       const read = await (
@@ -696,7 +698,9 @@ const notes = {
             ? notes.withIndex("by_key", (q) => q.gte("key", twice[asked++] ?? ""))
             : notes
       ).paginate(paginationOpts);
-      return { ...read, pad: "x".repeat(pad * read.page.length) };
+      const padding = "x".repeat(pad * read.page.length);
+      if (drawn !== true) return { ...read, pad: padding };
+      return { ...read, pad: padding, drawn: [Math.random(), crypto.randomUUID()] };
     },
   }),
   /** docs/spec/runtime/limits/transactions.yaml, Query: the handler's own index ranges at
