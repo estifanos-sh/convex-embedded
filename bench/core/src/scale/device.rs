@@ -108,6 +108,8 @@ pub(super) struct Driven {
     pub(super) published: Option<Vec<Publication>>,
     /// How many of `published` a gate already read: none for a fresh core.
     pub(super) read: usize,
+    /// Each open watch's function and arguments, and the provider it was made as, where it was.
+    pub(super) watched: BTreeMap<u32, (Option<u32>, String, Vec<u8>)>,
     /// The token reads, closes, ticks, moves, statuses, ends and traces the core answered with,
     /// kept only for a gate that reads them.
     pub(super) heard: Option<Vec<CoreEffect>>,
@@ -474,6 +476,7 @@ impl Driven {
             plays,
             published: None,
             read: 0,
+            watched: BTreeMap::new(),
             heard: None,
             peered: None,
             others: None,
@@ -559,6 +562,22 @@ impl Driven {
                 self.listened = self.step;
             }
             inputs.extend(std::mem::take(&mut self.owed));
+            for input in &inputs {
+                match input {
+                    CoreInput::Watch { watch, request, .. } => {
+                        let made = match request.stand {
+                            Stand::Provider { provider } => Some(provider),
+                            Stand::Any | Stand::Partition { .. } => None,
+                        };
+                        self.watched
+                            .insert(*watch, (made, request.name.clone(), request.args.clone()));
+                    }
+                    CoreInput::Unwatch { watch } => {
+                        self.watched.remove(watch);
+                    }
+                    _ => {}
+                }
+            }
             let reply = self.core.run(now(self.step), std::mem::take(&mut inputs));
             bench_trace::phases::enter("harness read");
             let busy = self.read(&reply);

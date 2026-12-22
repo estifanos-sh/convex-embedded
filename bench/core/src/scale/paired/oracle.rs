@@ -7969,6 +7969,17 @@ impl Rooms {
         let token = self
             .world
             .renewed(&self.world.peers.get(at).ok_or("no such device")?.token);
+        self.read_as(&token, name, args)
+    }
+
+    /// What the deployment answers a client holding `token` asking `name` of `args`, with the
+    /// deployment's version as its transition names it.
+    fn read_as(
+        &mut self,
+        token: &str,
+        name: &str,
+        args: &Value,
+    ) -> Result<(Option<Value>, Option<String>), String> {
         let args: serde_json::Value =
             serde_json::from_str(&storage::json::text(args)).map_err(|error| error.to_string())?;
         let frame = serde_json::json!({
@@ -7977,10 +7988,7 @@ impl Rooms {
             "newVersion": 2,
             "modifications": [{ "type": "Add", "queryId": 0, "udfPath": name, "args": [args] }],
         });
-        let frames = self
-            .world
-            .socket
-            .read_as(Some(&token), &frame.to_string())?;
+        let frames = self.world.socket.read_as(Some(token), &frame.to_string())?;
         let Some((modification, version)) = frames
             .iter()
             .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
@@ -8407,7 +8415,7 @@ impl Rooms {
         if let Some(found) = self.granted() {
             return Ok(Some(("granted", found)));
         }
-        if let Some(found) = self.disclosed(&stood) {
+        if let Some(found) = self.disclosed(&stood)? {
             return Ok(Some(("disclosed", found)));
         }
         Ok(self.check())
@@ -8428,48 +8436,100 @@ impl Rooms {
         })
     }
 
-    /// Whether every answer the step published to a device's view of a space (`spaces:get`) was
-    /// the membership of the account its device stood in before or after the step, never another
-    /// account's (**disclosed**): a view is made as its device's provider, so a tab signed in to
-    /// another account leaves it loading (Principle 6; docs/spec/runtime/kernel.yaml, Admitted;
-    /// sync/auth/switch.yaml, `PartitionedLane`). What it found where one was not.
-    fn disclosed(&mut self, stood: &[Option<&'static str>; DEVICES]) -> Option<String> {
+    /// Whether every answer the step published to a watch its device made as its own provider
+    /// shows only rows the deployment answers that query to the account the device stood in before
+    /// or after the step, never a row it answers only another account (**disclosed**): a tab
+    /// signed in to another account leaves the device's watches loading (Principle 6;
+    /// docs/spec/runtime/kernel.yaml, Admitted; sync/auth/switch.yaml, `PartitionedLane`). What it
+    /// found where one did.
+    fn disclosed(
+        &mut self,
+        stood: &[Option<&'static str>; DEVICES],
+    ) -> Result<Option<String>, String> {
+        let users: BTreeSet<&'static str> = self.world.peers.iter().map(|peer| peer.user).collect();
+        let mut read = BTreeMap::new();
         let mut found = None;
         for (at, was) in stood.iter().enumerate() {
             let now = self.account(at);
-            let spaces: Vec<u32> = self
-                .pages
-                .iter()
-                .filter_map(|page| page.views.get(at)?.as_ref())
-                .map(|view| view.blocks + 1)
-                .collect();
             let Some(peer) = self.world.peers.get_mut(at) else {
                 continue;
             };
+            let provider = peer.provider;
             let driven = &mut peer.driven;
             let published = driven.published.as_deref().unwrap_or_default();
-            let unread = published.get(driven.read..).unwrap_or_default();
-            found = found.or_else(|| {
-                unread.iter().find_map(|publication| {
+            let shown: Vec<(String, Vec<u8>, Rowed)> = published
+                .get(driven.read..)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|publication| {
                     let Some(CoreAnswer::Returned { value }) = &publication.answer else {
                         return None;
                     };
-                    let watch = publication
-                        .subscribers
-                        .iter()
-                        .find(|watch| spaces.contains(watch))?;
-                    let answered = Value::decode(value).ok()?;
-                    let user = answered.get("member")?.get("user")?.as_str()?;
-                    (Some(user) != *was && Some(user) != now).then(|| {
-                        format!(
-                            "device {at}'s view answered space {watch} as {user}'s membership, standing in {was:?} then {now:?}"
-                        )
-                    })
+                    let (_, name, args) = publication.subscribers.iter().find_map(|watch| {
+                        driven
+                            .watched
+                            .get(watch)
+                            .filter(|(made, ..)| *made == Some(provider))
+                    })?;
+                    let mut shown = BTreeMap::new();
+                    rowed(&Value::decode(value).ok()?, &mut shown);
+                    (!shown.is_empty()).then(|| (name.clone(), args.clone(), shown))
                 })
-            });
+                .collect();
             driven.read = published.len();
+            for (name, args, shown) in shown {
+                if found.is_some() {
+                    break;
+                }
+                let mut readable = BTreeSet::new();
+                for account in [*was, now].into_iter().flatten() {
+                    readable.extend(self.readable(&mut read, account, &name, &args)?);
+                }
+                let unread: Vec<(&Vec<u8>, &String)> = shown
+                    .iter()
+                    .filter(|(said, _)| !readable.contains(*said))
+                    .collect();
+                if unread.is_empty() {
+                    continue;
+                }
+                for other in users
+                    .iter()
+                    .filter(|user| ![*was, now].contains(&Some(**user)))
+                {
+                    let theirs = self.readable(&mut read, other, &name, &args)?;
+                    if let Some((_, row)) = unread.iter().find(|(said, _)| theirs.contains(*said)) {
+                        found = Some(format!(
+                            "device {at}'s {name} answered a row the deployment answers {other} alone, standing in {was:?} then {now:?}\n  row {row}"
+                        ));
+                        break;
+                    }
+                }
+            }
         }
-        found
+        Ok(found)
+    }
+
+    /// The rows the deployment answers `account` asking `name` of `args`, each by what it says
+    /// ([`rowed`]), read once a step: none where it answers no value.
+    fn readable(
+        &mut self,
+        read: &mut Readable,
+        account: &'static str,
+        name: &str,
+        args: &[u8],
+    ) -> Result<BTreeSet<Vec<u8>>, String> {
+        let key = (account, name.to_owned(), args.to_owned());
+        if let Some(ids) = read.get(&key) {
+            return Ok(ids.clone());
+        }
+        let asked = Value::decode(args).map_err(|refusal| format!("{refusal:?}"))?;
+        let mut answered = BTreeMap::new();
+        if let (Some(value), _) = self.read_as(&super::token(account), name, &asked)? {
+            rowed(&value, &mut answered);
+        }
+        let answered: BTreeSet<Vec<u8>> = answered.into_keys().collect();
+        read.insert(key, answered.clone());
+        Ok(answered)
     }
 
     /// Whether each view, at the end of every core turn the step took, agreed (**landed**): a
@@ -8720,17 +8780,18 @@ fn renamed(value: &Value) -> Vec<u8> {
             other => other.clone(),
         }
     }
-    /// A device's minted id (`table|hex`) or a hosted one as Convex spells it
-    /// (docs/spec/storage/ids.md, Spelled).
-    fn id(text: &str) -> bool {
-        match text.split_once('|') {
-            Some((table, hex)) => {
-                !table.is_empty() && !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit())
-            }
-            None => value::Hosted::decode(text).is_some(),
-        }
-    }
     walk(value, &mut BTreeMap::new()).encode()
+}
+
+/// A device's minted id (`table|hex`) or a hosted one as Convex spells it
+/// (docs/spec/storage/ids.md, Spelled).
+fn id(text: &str) -> bool {
+    match text.split_once('|') {
+        Some((table, hex)) => {
+            !table.is_empty() && !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit())
+        }
+        None => value::Hosted::decode(text).is_some(),
+    }
 }
 
 /// A revision's refusal code, where it is the `rejected` revision of a write the deployment
@@ -8915,4 +8976,46 @@ fn reads(peer: &mut super::Peer) -> Vec<CoreInput<'static>> {
         });
     }
     tokens
+}
+
+/// The rows an answer holds, each by what it says ([`rowed`]), with its text.
+type Rowed = BTreeMap<Vec<u8>, String>;
+
+/// The rows the deployment answered each account asking a function of its arguments in one step.
+type Readable = BTreeMap<(&'static str, String, Vec<u8>), BTreeSet<Vec<u8>>>;
+
+/// Every row `value` holds at any depth, each by what it says: its fields with every id spelled
+/// alike and its `_creationTime` left out, since a device names the rows it made by the ids it
+/// minted and the deployment by hosted ones ([`renamed`]); each with its text.
+fn rowed(value: &Value, into: &mut Rowed) {
+    fn said(value: &Value) -> Value {
+        match value {
+            Value::String(text) if id(text) => Value::String("#".to_owned()),
+            Value::Array(items) => Value::Array(items.iter().map(said).collect()),
+            Value::Object(fields) => {
+                let mut said_fields = Object::new();
+                for (key, field) in fields.iter().filter(|(key, _)| *key != "_creationTime") {
+                    said_fields.insert(key, said(field));
+                }
+                Value::Object(said_fields)
+            }
+            other => other.clone(),
+        }
+    }
+    match value {
+        Value::Object(fields) => {
+            if matches!(fields.get("_id"), Some(Value::String(text)) if id(text)) {
+                into.insert(said(value).encode(), storage::json::text(value));
+            }
+            for (_, field) in fields.iter() {
+                rowed(field, into);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                rowed(item, into);
+            }
+        }
+        _ => {}
+    }
 }
