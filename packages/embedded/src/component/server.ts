@@ -1,4 +1,4 @@
-import { ConvexError } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import type {
   ArgsArrayForOptionalValidator,
   ArgsArrayToObject,
@@ -19,7 +19,7 @@ import {
   mutationGeneric,
   queryGeneric,
 } from "convex/server";
-import type { GenericValidator, PropertyValidators } from "convex/values";
+import type { GenericValidator, ObjectType, PropertyValidators } from "convex/values";
 
 import { EmbeddedError, errorMessage, hostedError, hostedFailure } from "../lib/error";
 import { Overrun } from "./overrun";
@@ -51,6 +51,11 @@ type ComponentBuilder<
   ? RegisteredQuery<Visibility, ArgsArrayToObject<Rest>, Promise<Awaited<Value>>>
   : RegisteredMutation<Visibility, ArgsArrayToObject<Rest>, Promise<Awaited<Value>>>;
 
+type StepBuilder = <Args extends PropertyValidators>(definition: {
+  args: Args;
+  handler: (ctx: MutationCtx, args: ObjectType<Args>) => Promise<void>;
+}) => RegisteredMutation<"internal", ObjectType<Args>, Promise<null>>;
+
 /** {@link Bridged} */
 // docs/engineering/shape.yaml, Builders
 class Component {
@@ -60,8 +65,21 @@ class Component {
     internalQueryGeneric(Component.wrapped(definition));
   readonly mutation: ComponentBuilder<MutationCtx, "mutation", "public"> = (definition) =>
     mutationGeneric(Component.wrapped(definition));
-  readonly internalMutation: ComponentBuilder<MutationCtx, "mutation", "internal"> = (definition) =>
-    internalMutationGeneric(Component.wrapped(definition));
+  readonly step: StepBuilder = (definition) =>
+    internalMutationGeneric(
+      Component.wrapped({
+        get args() {
+          return definition.args;
+        },
+        get returns() {
+          return v.null();
+        },
+        handler: async (ctx: MutationCtx, args: Parameters<typeof definition.handler>[1]) => {
+          await definition.handler(ctx, args);
+          return null;
+        },
+      }),
+    );
 
   private static wrapped<
     Ctx extends { meta: QueryMeta },
@@ -108,5 +126,4 @@ export const query: ComponentBuilder<QueryCtx, "query", "public"> = component.qu
 export const internalQuery: ComponentBuilder<QueryCtx, "query", "internal"> =
   component.internalQuery;
 export const mutation: ComponentBuilder<MutationCtx, "mutation", "public"> = component.mutation;
-export const internalMutation: ComponentBuilder<MutationCtx, "mutation", "internal"> =
-  component.internalMutation;
+export const step: StepBuilder = component.step;

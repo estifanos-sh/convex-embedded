@@ -13,7 +13,7 @@ import { Meter } from "./meter";
 import { Reserved } from "./reserved";
 import { Reaper } from "./reaper";
 import { Stamp } from "./stamp";
-import { internalMutation, mutation, query } from "./server";
+import { mutation, query, step } from "./server";
 import type { Appended, Invited, Retained } from "../../../../docs/spec/sync/keys.yaml";
 
 export const experimental_reuseContext = true;
@@ -33,16 +33,12 @@ export const append = mutation({
 });
 
 /** {@link Retained} */
-export const reap = internalMutation({
+export const reap = step({
   get args() {
     return { keyring: v.id("keyrings"), from: v.optional(v.string()) };
   },
-  get returns() {
-    return v.null();
-  },
   handler: async (ctx, { keyring, from }) => {
     await new Reaper(ctx).step(keyring, from);
-    return null;
   },
 });
 

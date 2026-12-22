@@ -5,7 +5,7 @@ import { ReplicaName } from "./replicaname";
 import { Reference } from "../lib/reference";
 import type { internal } from "./_generated/api";
 import { Retirement } from "./retirement";
-import { internalMutation } from "./server";
+import { step } from "./server";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Superseded } from "../../../../docs/spec/sync/peers.yaml";
 
@@ -15,12 +15,9 @@ export const experimental_reuseContext = true;
 const RELEASE = Reference.encode<typeof internal.steps.release>("steps:release");
 
 /** {@link Retired}, {@link Superseded}; docs/spec/sync/retention.yaml, Silent */
-export const retire = internalMutation({
+export const retire = step({
   get args() {
     return { replica: v.string() };
-  },
-  get returns() {
-    return v.null();
   },
   handler: async (ctx, { replica }) => {
     const writer = ReplicaName.held(replica).writer.hex;
@@ -43,6 +40,5 @@ export const retire = internalMutation({
       await ctx.db.insert("retired", { writer });
     if (await new Retirement(ctx).step(writer, replica))
       await ctx.scheduler.runAfter(0, RELEASE, { writer, replica });
-    return null;
   },
 });

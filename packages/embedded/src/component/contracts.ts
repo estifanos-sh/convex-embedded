@@ -8,7 +8,7 @@ import { Secret } from "./sequenced/secret";
 import { Stamp } from "./stamp";
 import { Contract } from "./contract";
 import { Writer } from "../sequence/writer";
-import { internalMutation, mutation, query, type QueryCtx } from "./server";
+import { mutation, query, type QueryCtx, step } from "./server";
 import type { Diverged, Rotated } from "../../../../docs/spec/sync/drift.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
 import type {
@@ -159,16 +159,12 @@ export const reminted = mutation({
 });
 
 /** {@link Rotated} */
-export const rotate = internalMutation({
+export const rotate = step({
   get args() {
     return {};
-  },
-  get returns() {
-    return v.null();
   },
   handler: async (ctx) => {
     await Stamp.next(ctx);
     await Secret.rotate(ctx.db);
-    return null;
   },
 });

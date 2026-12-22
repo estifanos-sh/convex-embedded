@@ -9,7 +9,7 @@ import { Retirement } from "./retirement";
 import { Collect } from "./sequenced/collect";
 import { Receipts } from "./sequenced/receipts";
 import { Replicas } from "./sequenced/replicas";
-import { internalMutation } from "./server";
+import { step } from "./server";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Gone } from "../../../../docs/spec/sync/keys.yaml";
 import type { Folded } from "../../../../docs/spec/sync/reset.md";
@@ -23,17 +23,14 @@ const RELEASE = Reference.encode<typeof internal.steps.release>("steps:release")
 const RETIRE = Reference.encode<typeof internal.steps.retire>("steps:retire");
 
 /** {@link Folded}, {@link Gone}; docs/spec/sync/retention.yaml, Logged */
-export const pass = internalMutation({
+export const pass = step({
   get args() {
     return { marker: v.id("passes") };
-  },
-  get returns() {
-    return v.null();
   },
   handler: async (ctx, { marker }) => {
     const reset = await Reset.waiting(ctx.db);
     // docs/spec/sync/reset.md, Passes
-    if (!reset.folds) return null;
+    if (!reset.folds) return;
     await new Pass(ctx).run(marker, async (taken) => {
       const work = await new Reaper(ctx).pass(taken);
       if (work.pass === "collect" && (work.gone ?? 0) < work.rows.length) return work;
@@ -46,53 +43,40 @@ export const pass = internalMutation({
         await Reset.wake(ctx, reset.waits);
       return left;
     });
-    return null;
   },
 });
 
 /** docs/spec/sync/reset.md, Slices */
-export const reset = internalMutation({
+export const reset = step({
   get args() {
     return { stamp: v.id("contracts"), slice: v.number() };
   },
-  get returns() {
-    return v.null();
-  },
   handler: async (ctx, { stamp, slice }) => {
     await new Reset(ctx).step(stamp, slice);
-    return null;
   },
 });
 
 /** {@link Retired} */
-export const retire = internalMutation({
+export const retire = step({
   get args() {
     return { writer: v.string(), after: v.number() };
   },
-  get returns() {
-    return v.null();
-  },
   handler: async (ctx, { writer, after }) => {
     const row = await Replicas.row(ctx.db, writer);
-    if (row === null) return null;
+    if (row === null) return;
     const next = await Receipts.collect(ctx, writer, after, row.acked ?? -1);
     if (next !== undefined) await ctx.scheduler.runAfter(0, RETIRE, { writer, after: next });
     else await ctx.db.patch("admissions", row._id, { collection: "idle" });
-    return null;
   },
 });
 
 /** docs/spec/sync/retention.yaml, Retired */
-export const release = internalMutation({
+export const release = step({
   get args() {
     return { writer: v.string(), replica: v.string() };
-  },
-  get returns() {
-    return v.null();
   },
   handler: async (ctx, { writer, replica }) => {
     if (await new Retirement(ctx).step(writer, replica))
       await ctx.scheduler.runAfter(0, RELEASE, { writer, replica });
-    return null;
   },
 });
