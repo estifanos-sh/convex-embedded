@@ -10,6 +10,7 @@ import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { Answer, askValidator, type Answered } from "./answer";
 import { keysValidator } from "./bounds";
+import type { Evaluation } from "./evaluation";
 import { componentIdentity, type QueryRun, type Ran, type transportResultValidator } from "./query";
 import { Transport } from "./transport";
 import type { Results } from "../../../../docs/spec/runtime/limits/transactions.yaml";
@@ -42,6 +43,7 @@ export class Queried {
     called: GenericQueryCtx<GenericDataModel>,
     transport: QueryTransport,
     authored: Record<string, unknown>,
+    evaluation: Evaluation,
   ): Promise<QueryTransportResult> {
     const { meta } = called;
     const getTransactionMetrics = async () =>
@@ -50,6 +52,7 @@ export class Queried {
       { ...called, meta: { ...meta, getTransactionMetrics } },
       transport,
       authored,
+      evaluation,
     );
   }
 
@@ -57,6 +60,7 @@ export class Queried {
     called: GenericQueryCtx<GenericDataModel>,
     transport: QueryTransport,
     authored: Record<string, unknown>,
+    evaluation: Evaluation,
   ): Promise<
     { ran: Ran; ctx: GenericQueryCtx<GenericDataModel>; name: string } | "foreign" | "cycle"
   > {
@@ -67,7 +71,7 @@ export class Queried {
     if (componentIdentity(installation.component) !== transport.installation) return "foreign";
     const stack = [...transport.stack, name];
     return {
-      ran: await this.run.carried(ctx, authored, transport, stack),
+      ran: await this.run.carried(ctx, authored, transport, stack, evaluation),
       ctx,
       name,
     };
@@ -77,9 +81,10 @@ export class Queried {
     called: GenericQueryCtx<GenericDataModel>,
     transport: QueryTransport,
     authored: Record<string, unknown>,
+    evaluation: Evaluation,
   ): Promise<QueryTransportResult> {
     const { installation } = this.run;
-    const held = await this.#ran(called, transport, authored);
+    const held = await this.#ran(called, transport, authored, evaluation);
     if (typeof held === "string") return { embeddedResult: "ineligible", reason: held };
     const { ctx, name } = held;
     let { ran } = held;
@@ -104,15 +109,18 @@ export class Queried {
       }
     }
     if (ran.kind === "thrown") {
-      const embedded = builtData(ran.error) !== undefined;
-      const disclosed = redacted(ran.error);
-      const kept = "data" in disclosed ? carried(name, disclosed.data) : {};
-      return {
-        embeddedResult: "refused",
-        message: disclosed.message,
-        ...kept,
-        ...(embedded || kept.embedded === true ? { embedded: true as const } : {}),
-      };
+      const { error } = ran;
+      return await evaluation.run(() => {
+        const embedded = builtData(error) !== undefined;
+        const disclosed = redacted(error);
+        const kept = "data" in disclosed ? carried(name, disclosed.data) : {};
+        return {
+          embeddedResult: "refused" as const,
+          message: disclosed.message,
+          ...kept,
+          ...(embedded || kept.embedded === true ? { embedded: true as const } : {}),
+        };
+      });
     }
     const result = record(ran.value);
     return {

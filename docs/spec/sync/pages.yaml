@@ -40,8 +40,8 @@ Nested:
     exactly as plain Convex's, at Convex's return limit whole. A call that hands something answers
     in Chunked's chunks of the text of its value and all it hands, so its framing never refuses a
     value Convex carries, however many rows, cells or ids it hands: each later chunk is the call
-    run again under the `Math.random` and `crypto` seed its caller drew, from the caller's own
-    seeded draws where the caller is itself run again (runtime/globals.yaml, Drawn), thrown as its
+    run again at the seed its caller drew for it, its caller's clock and the snapshot its page names
+    (runtime/globals.yaml, Drawn; Chunked), thrown as its
     token's `ConvexError`, so its `paginate` and journal go as a throw's do and its text is the
     first run's, a chunk naming another digest refused `EMBEDDED_INVARIANT`, and its caller takes
     what it hands once the last chunk lands. Each such call's `getTransactionMetrics` counts from
@@ -718,7 +718,7 @@ Chunked:
     the clock from its own, and answers them beside its count; every query of a set, chunk 0
     among them, carries the seed and clock of the open's answer it was asked from, with the snapshot
     the open's capabilities name (fields/disclosure.yaml, Capability), which every chunk's run renders
-    its capabilities at, and a fresh set
+    its capabilities at and `ctx.meta.getSnapshotTs()` answers, in it and in every query it calls, and a fresh set
     its slots ask keeps them, so only a read that is its open again runs at new ones. A
     device never chooses them, as no caller of plain Convex chooses a query's randomness: an open
     that names more than one chunk answers them beside a seal the deployment's own secret keys over the seed, the clock, the snapshot, the

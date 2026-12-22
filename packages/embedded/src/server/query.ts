@@ -30,16 +30,15 @@ import {
 } from "convex/values";
 
 import { Value } from "../client/value";
-import { EntropyStream, withEntropy } from "../lib/entropy";
 import type { Readings } from "./readings";
-import { getWallTime } from "../lib/time";
 import { answeredValidator, type Answered, type Ask } from "./answer";
 import type { QueryTransport } from "./queried";
 import { type Keyring } from "./bounds";
 import { Capture } from "./capture";
 import { Declared } from "./declared";
+import type { Draw, Evaluation } from "./evaluation";
 import { Lineages } from "./lineage";
-import { componentPath, installedPath, referencePath } from "./hosted";
+import { applicationName, componentPath, installedPath, referencePath } from "./hosted";
 import { GET_SESSION } from "./session";
 import type { Installation } from "./installation";
 import { Transport } from "./transport";
@@ -59,7 +58,7 @@ import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/t
 import type { Hosted } from "../../../../docs/spec/sync/reset.md";
 import type { Replicas, Bound } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
-import type { Serial } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Random, Serial } from "../../../../docs/spec/mutations/nested.yaml";
 
 export type TransactionLimits = {
   bytesRead: number;
@@ -219,10 +218,10 @@ export class QueryRun {
     ctx: GenericQueryCtx<GenericDataModel>,
     authored: Record<string, unknown>,
     watched = false,
-    seed?: number,
+    evaluation?: Evaluation,
     readings?: Readings,
   ): Promise<Ran> {
-    return this.#run(ctx, authored, undefined, watched, seed, readings);
+    return this.#run(ctx, authored, undefined, watched, evaluation, readings);
   }
 
   carried(
@@ -230,10 +229,10 @@ export class QueryRun {
     authored: Record<string, unknown>,
     transport: QueryTransport,
     stack: string[],
-    seed?: number,
+    evaluation?: Evaluation,
     readings?: Readings,
   ): Promise<Ran> {
-    return this.#run(ctx, authored, { transport, stack }, false, seed, readings);
+    return this.#run(ctx, authored, { transport, stack }, false, evaluation, readings);
   }
 
   async #run(
@@ -241,14 +240,13 @@ export class QueryRun {
     authored: Record<string, unknown>,
     carried: { transport: QueryTransport; stack: string[] } | undefined,
     watched: boolean,
-    seed: number | undefined,
+    evaluation: Evaluation | undefined,
     readings: Readings | undefined,
   ): Promise<Ran> {
     const transport = carried?.transport;
     const { installation } = this;
     const meter = new Meter(ctx);
     const from = transport?.page === true ? await meter.used() : undefined;
-    const entropy = seed === undefined ? undefined : new EntropyStream(seed);
     const capture = new Capture(
       ctx,
       installation,
@@ -256,7 +254,6 @@ export class QueryRun {
       transport !== undefined,
       transport?.keys,
       undefined,
-      entropy,
       readings,
     );
     if (watched) capture.watch();
@@ -266,7 +263,7 @@ export class QueryRun {
       ...ctx,
       db: capture,
       meta: {
-        ...ctx.meta,
+        ...(evaluation?.pin(ctx.meta) ?? ctx.meta),
         getTransactionMetrics: () => turn.after(() => ctx.meta.getTransactionMetrics()),
       },
       storage: {
@@ -274,33 +271,43 @@ export class QueryRun {
         getUrl: (id: GenericId<"_storage">) => turn.after(() => ctx.storage.getUrl(id)),
         getMetadata: (id: GenericId<"_storage">) => turn.after(() => ctx.storage.getMetadata(id)),
       },
-      runQuery: replicatedRunQuery(
-        installation,
-        capture.lineages,
-        transport === undefined
-          ? (reference, args, options) => turn.after(() => runQuery(ctx, reference, args, options))
-          : (reference, args, options) =>
-              turn.after(() =>
-                disclosedRevisions(
-                  (held, heldArgs, heldOptions) => runQuery(ctx, held, heldArgs, heldOptions),
-                  capture,
-                  reference,
-                  args,
-                  options,
+      runQuery: queryCall(
+        evaluation,
+        replicatedRunQuery(
+          installation,
+          capture.lineages,
+          transport === undefined
+            ? (reference, args, options) =>
+                turn.after(() => runQuery(ctx, reference, args, options))
+            : (reference, args, options) =>
+                turn.after(() =>
+                  disclosedRevisions(
+                    (held, heldArgs, heldOptions) => runQuery(ctx, held, heldArgs, heldOptions),
+                    capture,
+                    reference,
+                    args,
+                    options,
+                  ),
                 ),
-              ),
-        carried === undefined
-          ? (reference, args, options) =>
-              turn.after(() =>
-                new Nest(ctx, installation.loads, capture).query(reference, args, options),
-              )
-          : (reference, args, options) =>
-              turn.queue(() =>
-                new Nest(ctx, installation.loads, capture).query(reference, args, options, {
-                  ...carried.transport,
-                  stack: carried.stack,
-                }),
-              ),
+          carried === undefined
+            ? (reference, args, options, drawn) =>
+                turn.after(() =>
+                  new Nest(ctx, installation.loads, capture).query(reference, args, options, drawn),
+                )
+            : (reference, args, options, drawn) =>
+                turn.queue(() =>
+                  new Nest(ctx, installation.loads, capture).query(
+                    reference,
+                    args,
+                    options,
+                    drawn,
+                    {
+                      ...carried.transport,
+                      stack: carried.stack,
+                    },
+                  ),
+                ),
+        ),
       ),
     };
     const clones = new Clones();
@@ -314,10 +321,7 @@ export class QueryRun {
         await turn.settle();
         return capture.answer(answered);
       };
-      const value =
-        entropy === undefined
-          ? await handled()
-          : await withEntropy(getWallTime(), entropy, handled);
+      const value = await (evaluation?.run(handled) ?? handled());
       if (from !== undefined) QueryRun.#held(from, await meter.used(), capture.paging?.usage ?? {});
       return { kind: "returned", value, capture };
     } catch (thrown) {
@@ -349,18 +353,27 @@ type Reference<Kind extends "query" | "mutation"> = FunctionReference<Kind, "pub
 
 type Called = { transactionLimits?: TransactionLimits | undefined; useStaleSnapshot?: boolean };
 
+/** {@link Random} */
 export function queryCall<DataModel extends GenericDataModel>(
+  evaluation: Evaluation | undefined,
   call: (
     reference: Reference<"query">,
     args: Record<string, unknown>,
-    options?: Called,
+    options: Called | undefined,
+    drawn: Draw | undefined,
   ) => Promise<unknown>,
 ): GenericQueryCtx<DataModel>["runQuery"] {
   const called = (
     reference: Reference<"query">,
     args?: Record<string, unknown>,
     options?: Called,
-  ) => call(reference, args ?? {}, options);
+  ) =>
+    call(
+      reference,
+      args ?? {},
+      options,
+      applicationName(reference) === undefined ? undefined : evaluation?.draw(),
+    );
   return called as GenericQueryCtx<DataModel>["runQuery"];
 }
 
@@ -387,6 +400,7 @@ export async function invokeQueryCapture(
   args: unknown,
   ask: Ask,
   queries: Queries,
+  evaluation: Evaluation,
   keys?: Keyring,
 ): Promise<{
   answered?: Answered;
@@ -407,7 +421,7 @@ export async function invokeQueryCapture(
       "EMBEDDED_INVARIANT",
       `${functionName} is placed but its read's module holds no such query.`,
     );
-  const result = await inline.inline(ctx, transport, record(args) ?? {});
+  const result = await inline.inline(ctx, transport, record(args) ?? {}, evaluation);
   if (result.embeddedResult === "ineligible") {
     throw ineligibleQuery(`${result.reason}.`);
   }
@@ -521,7 +535,7 @@ export function unplaced(
 }
 
 /** {@link Principal} */
-export function replicatedRunQuery<DataModel extends GenericDataModel>(
+export function replicatedRunQuery(
   { tableNames, manifest }: Installation,
   lineages: Lineages,
   call: (
@@ -533,9 +547,10 @@ export function replicatedRunQuery<DataModel extends GenericDataModel>(
     reference: Reference<"query">,
     args: Record<string, unknown>,
     options: Called,
-  ) => Promise<unknown> = call,
-): GenericQueryCtx<DataModel>["runQuery"] {
-  return queryCall(async (reference, args, options = {}) => {
+    drawn: Draw | undefined,
+  ) => Promise<unknown>,
+): Parameters<typeof queryCall>[1] {
+  return async (reference, args, options = {}, drawn) => {
     const component = componentPath(reference);
     if (component !== undefined) {
       /** {@link Bound} */
@@ -568,8 +583,8 @@ export function replicatedRunQuery<DataModel extends GenericDataModel>(
         `Replicated functions cannot access component function ${installed}.`,
       );
     ensureReplicated(manifest, reference, "query");
-    return await nested(reference, args, options);
-  });
+    return await nested(reference, args, options, drawn);
+  };
 }
 
 /** {@link Replicas} */

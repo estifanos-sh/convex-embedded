@@ -31,6 +31,7 @@ import { Transport } from "./transport";
 import { Meter } from "../component/meter";
 import type { Loads } from "../component/loads";
 import { Limit, type Usage } from "../lib/limit";
+import { drawValidator, type Draw } from "./evaluation";
 import { transportValidator, type QueryTransport } from "./queried";
 import { mintedValidator, paginatedValidator, trackedRowValidator } from "./query";
 import type { Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
@@ -42,6 +43,7 @@ import type { Nested as NestedLimits } from "../../../../docs/spec/runtime/meta.
 export const nestedQueryValidator = () =>
   v.object({
     token: v.string(),
+    drawn: v.optional(drawValidator()),
     watched: v.optional(v.literal(true)),
     transport: v.optional(transportValidator()),
     budget: v.optional(budgetValidator()),
@@ -51,7 +53,6 @@ export const nestedQueryValidator = () =>
 /** {@link Nested} */
 export const framedValidator = () =>
   v.object({
-    seed: v.number(),
     chunk: v.number(),
     spare: v.number(),
     seen: sampleValidator(),
@@ -91,6 +92,15 @@ type Asked = {
   meta: { getTransactionMetrics(): Promise<TransactionMetrics> };
 };
 
+/** {@link Forged} */
+interface Spelled {
+  readonly name: string;
+  readonly message: string;
+  readonly stack?: string;
+  readonly frames?: unknown;
+  readonly data?: ConvexValue;
+}
+
 /** {@link Forged}, {@link SupersededLaw} */
 export class Nest {
   constructor(
@@ -115,6 +125,7 @@ export class Nest {
     reference: FunctionReference<"query", "public" | "internal">,
     args: Record<string, unknown>,
     options: Called,
+    drawn: Draw | undefined,
     transport?: QueryTransport,
   ): Promise<unknown> {
     const token = Nest.token();
@@ -122,7 +133,6 @@ export class Nest {
     const target = new Transport(name).reference<"query">();
     const handed = options.transactionLimits;
     const framed = this.capture.watching || transport !== undefined;
-    const seed = framed ? (this.capture.entropy?.word() ?? Nest.#seed()) : undefined;
     const limits = {
       ...options,
       transactionLimits: handed === undefined ? {} : Nest.widened(handed, this.loads.of(target)),
@@ -142,9 +152,10 @@ export class Nest {
       [Transport.ARGS]: args,
       [Transport.FIELD]: Crossed.encode(nestedQueryValidator(), {
         token,
-        ...(seed === undefined || seen === undefined
+        ...(drawn === undefined ? {} : { drawn }),
+        ...(seen === undefined
           ? {}
-          : { framed: { seed, chunk, spare, seen, ...(tape === undefined ? {} : { tape }) } }),
+          : { framed: { chunk, spare, seen, ...(tape === undefined ? {} : { tape }) } }),
         ...(this.capture.watching ? { watched: true as const } : {}),
         ...(transport === undefined ? {} : { transport }),
         ...(handed === undefined ? {} : { budget: handed }),
@@ -262,12 +273,6 @@ export class Nest {
     return out;
   }
 
-  /** {@link Nested} */
-  static #seed(this: void): number {
-    const [seed = 0] = Nest.#draw(new Uint32Array(1));
-    return seed;
-  }
-
   /** {@link NestedLimits} */
   static widened(this: void, handed: TransactionLimits, load: Partial<Usage>): TransactionLimits {
     const out: TransactionLimits = { ...handed };
@@ -322,10 +327,22 @@ export class Nest {
     };
     if ("built" in spelled)
       return new ConvexError(Value.check({ ...carried, built: spelled.built }));
-    const { name, message, stack, frames, data } = spelled;
-    const thrown = new ConvexError(
-      Value.check({ ...carried, ...(data === undefined ? {} : { data }) }),
-    );
+    const { data } = spelled;
+    const crossing = Value.check({ ...carried, ...(data === undefined ? {} : { data }) });
+    return Nest.#respelled(new ConvexError(crossing), spelled);
+  }
+
+  /** docs/spec/runtime/globals.yaml, Drawn */
+  static spelled(this: void, error: unknown): unknown {
+    const spelled = Nest.#spelled(error);
+    if ("built" in spelled) return error;
+    const { message, data } = spelled;
+    const thrown = data === undefined ? new ApplicationError(message) : new ConvexError(data);
+    return Nest.#respelled(thrown, spelled);
+  }
+
+  /** {@link Forged} */
+  static #respelled(this: void, thrown: Error, { name, message, stack, frames }: Spelled): Error {
     thrown.name = name;
     thrown.message = message;
     if (frames !== undefined) {
@@ -358,12 +375,7 @@ export class Nest {
   }
 
   /** {@link Forged} */
-  static #spelled(
-    this: void,
-    error: unknown,
-  ):
-    | { built: unknown }
-    | { name: string; message: string; stack?: string; frames?: unknown; data?: ConvexValue } {
+  static #spelled(this: void, error: unknown): { built: unknown } | Spelled {
     const built = Nest.#built(error);
     if (built !== undefined) return { built };
     let thrown: unknown;

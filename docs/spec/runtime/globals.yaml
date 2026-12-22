@@ -41,9 +41,12 @@ Drawn:
     A replicated mutation's replay draws `Math.random` and `crypto` from the device engine's
     generator (`crates/runtime`, `Random`), a 32-bit counter its seed starts hashed to a word a
     draw, so the replay draws what its device drew (sync/push.yaml, Answered), and each run of a
-    read's evaluation draws from it at the seed its open minted (sync/pages.yaml, Chunked); its
-    `Date` reads the run's clock for `new Date()` and `Date()` and builds the original's instance
-    whatever `new.target` is, as the device's does. Each member is put back as the very property it was,
-    never rebound, so a host that installs them as own properties (Expo's crypto on Hermes) gains
-    no bound layer a mutation, and the host's own clock keeps reading time beside it.
-  from: [sync/push.Answered, principles.Deterministic]
+    read's evaluation draws from it at the seed its open minted (sync/pages.yaml, Chunked), as does
+    every replicated function either calls, all the way down, at the seed its caller draws for it
+    (mutations/nested.yaml, Random) and at its caller's clock, what Convex reads of a run's answer
+    or of its throw, the data and the message, among what the run draws; its `Date` reads the run's
+    clock for `new Date()` and `Date()` and builds the original's instance whatever `new.target` is,
+    as the device's does. Each member is put back as the very property it was, never rebound, so a
+    host that installs them as own properties (Expo's crypto on Hermes) gains no bound layer a
+    mutation, and the host's own clock keeps reading time beside it.
+  from: [sync/push.Answered, mutations/nested.Random, principles.Deterministic]

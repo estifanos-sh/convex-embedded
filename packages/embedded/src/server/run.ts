@@ -7,9 +7,10 @@ import type {
 } from "convex/server";
 import type { GenericId } from "convex/values";
 
-import { EntropyStream, withEntropy } from "../lib/entropy";
+import { EntropyStream } from "../lib/entropy";
 import { hostedError, inadmissible, vouched } from "../lib/error";
 import { Clones } from "./clones";
+import { Evaluation } from "./evaluation";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
@@ -74,8 +75,7 @@ export class Run {
   readonly uploads: Allocations;
   readonly files: Stored;
   readonly revisions: RevisionCapture;
-  readonly #stream: EntropyStream | undefined;
-  readonly #time: number | undefined;
+  readonly #evaluation: Evaluation | undefined;
   readonly #replay: Omit<JoinReplay, "checkpoints" | "files"> | undefined;
   /** {@link Snapshot} */
   readonly #before: Read;
@@ -166,13 +166,15 @@ export class Run {
             randomSeed: clocked.randomSeed,
           };
     this.revisions = new RevisionCapture(this.capture, ctx, installation, clock ?? null);
-    this.#time = clock?.mutationTime;
-    this.#stream =
+    this.#evaluation =
       clock === undefined
         ? undefined
-        : joining?.entropy === undefined
-          ? EntropyStream.seeded(clock.randomSeed)
-          : new EntropyStream(joining.entropy);
+        : new Evaluation(
+            joining?.entropy === undefined
+              ? EntropyStream.seeded(clock.randomSeed)
+              : new EntropyStream(joining.entropy),
+            clock.mutationTime,
+          );
     if (joining !== undefined) this.#hold(joining.counters);
   }
 
@@ -192,15 +194,18 @@ export class Run {
     };
   }
 
+  /** docs/spec/runtime/globals.yaml, Drawn */
+  async evaluated<T>(body: () => T | Promise<T>): Promise<T> {
+    return await (this.#evaluation?.run(body) ?? body());
+  }
+
   /** {@link Owned} */
   async handle(handler: MutationHandler, authored: Record<string, unknown>): Promise<unknown> {
     const args = await this.capture.lineages.bind(Value.clone(authored));
-    const run = () => handler(this.#context(), args);
     const clones = new Clones();
     clones.open();
     try {
-      if (this.#time === undefined || this.#stream === undefined) return await run();
-      return await withEntropy(this.#time, this.#stream, run);
+      return await this.evaluated(() => handler(this.#context(), args));
     } finally {
       clones.close();
     }
@@ -375,8 +380,8 @@ export class Run {
       installation,
       this.capture.lineages,
       (reference, args, options) => ctx.runQuery(reference, args, options),
-      (reference, args, options) =>
-        new Nest(ctx, installation.loads, this.capture).query(reference, args, options),
+      (reference, args, options, drawn) =>
+        new Nest(ctx, installation.loads, this.capture).query(reference, args, options, drawn),
     );
     return {
       ...ctx,
@@ -395,17 +400,16 @@ export class Run {
             ),
           ),
       },
-      runQuery: queryCall((reference, args, options) => {
+      runQuery: queryCall(this.#evaluation, (reference, args, options, drawn) => {
         if (installedPath(reference) !== undefined)
           return this.#embedded(reference, () => ctx.runQuery(reference, args, options));
-        const application = applicationName(reference) !== undefined;
-        if (application) this.#stream?.word();
-        const reads = application && options?.useStaleSnapshot !== true;
+        const reads =
+          applicationName(reference) !== undefined && options?.useStaleSnapshot !== true;
         return this.capture.turn.queue(async () => {
           if (reads) await this.#seat();
           if (reads) this.#joined = true;
           await this.#guard(reference);
-          return await queries(reference, args, options);
+          return await queries(reference, args, options, drawn);
         });
       }),
       runMutation: mutationCall((reference, args, options) => {
@@ -463,7 +467,7 @@ export class Run {
         ),
       );
     if (this.opened.state.kind === "failed") return Promise.reject(this.opened.state.error);
-    const entropy = application === undefined ? undefined : this.#stream?.word();
+    const entropy = application === undefined ? undefined : this.#evaluation?.stream.word();
     try {
       ensureReplicated(this.installation.manifest, reference, "mutation");
     } catch (error) {

@@ -54,7 +54,6 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Absent, Accessors, Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Nested, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
-import type { EntropyStream } from "../lib/entropy";
 import type { Readings } from "./readings";
 import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
 import type { Rooted, Stated } from "../../../../docs/spec/fields/sealed.yaml";
@@ -158,8 +157,6 @@ export class Capture implements HostedReader {
     paging = false,
     keys?: Keyring,
     readonly views?: Views,
-    /** {@link Nested} */
-    readonly entropy?: EntropyStream,
     /** {@link Nested} */
     readonly readings?: Readings,
   ) {

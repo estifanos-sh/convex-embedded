@@ -7,10 +7,11 @@ import type { Installation } from "./installation";
 import { askValidator, pageRowsValidator, resultPartValidator, type Answered } from "./answer";
 import { invokeQueryCapture, type Refused, unplaced } from "./query";
 import { Bounds } from "./bounds";
+import { Evaluation } from "./evaluation";
 import type { Queries } from "./queries";
 import { Value } from "../client/value";
 import { type Chunk, Chunks, drawnValidator } from "./chunks";
-import { EntropyStream, withEntropy } from "../lib/entropy";
+import { EntropyStream } from "../lib/entropy";
 import { Hasher, Hex } from "../lib/digest";
 import { Keyed } from "../lib/domain";
 import { canonicalText } from "../lib/hash";
@@ -103,9 +104,7 @@ export class Page {
     const seed = asked?.seed ?? Hex.encode(globalThis.crypto.getRandomValues(new Uint8Array(16)));
     const clock = asked?.clock ?? Math.trunc(getWallTime());
     const upTo = asked === undefined ? ctx.meta.getSnapshotTs() : BigInt(asked.upTo);
-    const answer = await withEntropy(clock, EntropyStream.seeded(seed), () =>
-      this.#answer(ctx, bounds, name, args, request, upTo),
-    );
+    const answer = await this.#answer(ctx, bounds, name, args, request, { seed, clock, upTo });
     const caller = bounds.observed;
     const chunk = Chunks.encode(answer, request.chunk ?? 0);
     if (asked !== undefined) {
@@ -158,7 +157,7 @@ export class Page {
     name: string,
     args: Record<string, unknown>,
     request: Request,
-    upTo: bigint,
+    { seed, clock, upTo }: { seed: string; clock: number; upTo: bigint },
   ): Promise<Read> {
     /** {@link Unplaced} */
     const missing = unplaced(this.installation.manifest, name, "query");
@@ -174,6 +173,7 @@ export class Page {
           ...(request.withheld === undefined ? {} : { withheld: request.withheld }),
         },
         this.queries,
+        new Evaluation(EntropyStream.seeded(seed), clock, upTo),
         await bounds.ring(),
       );
       if (refused !== undefined) return Page.refused(refused);

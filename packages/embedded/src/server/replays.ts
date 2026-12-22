@@ -290,15 +290,16 @@ export class Replays {
       } catch (spent) {
         throw Nest.thrown(spent, join.token, run.capture);
       }
-      throw Nest.thrown(error, join.token, run.capture);
+      throw await run.evaluated(() => Nest.thrown(error, join.token, run.capture));
     }
   }
 
   async #joined(ctx: Ctx, run: Run, authored: Record<string, unknown>): Promise<Joined> {
     await this.mutation.declaration.sealed.ensure(run.capture, authored);
-    const handled = new Returned().wrote(
-      await run.handle(this.mutation.handler, authored),
-      () => undefined,
+    const handled = await run.handle(
+      async (called, args) =>
+        new Returned().wrote(await this.mutation.handler(called, args), () => undefined),
+      authored,
     );
     const value = handled === undefined ? null : handled;
     // Convex checks a nested call's return value after its subtransaction commits, so a value its
@@ -421,7 +422,11 @@ export class Replays {
     validateJson(handed, this.mutation.args, "args", run.capture);
     run.opens.argue(this.mutation.declaration.sealed.envelopes(handed));
     await new Tagged(pushed.randomSeed).run(async () => {
-      await run.handle(this.mutation.handler, handed);
+      try {
+        await run.handle(this.mutation.handler, handed);
+      } catch (error) {
+        throw await run.evaluated(() => Nest.spelled(error));
+      }
       await run.settle(false);
     });
     const inserts = Inserts.match(

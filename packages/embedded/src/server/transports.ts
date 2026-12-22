@@ -15,6 +15,7 @@ import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { steppedValidator, stepValidator } from "./batch";
 import { Crossed } from "./crossed";
+import { Evaluation } from "./evaluation";
 import { Meter } from "../component/meter";
 import { validateJson } from "../client/validate";
 import { Value } from "../client/value";
@@ -197,11 +198,12 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
         }: { [Transport.FIELD]: unknown; [Transport.ARGS]: Record<string, unknown> },
       ): Promise<unknown> => {
         const start = await ctx.meta.getTransactionMetrics();
-        const { token, watched, transport, budget, framed } = Crossed.decode(
+        const { token, watched, transport, budget, drawn, framed } = Crossed.decode(
           nestedQueryValidator(),
           crossed,
         );
-        const { seed, chunk, seen, tape, spare } = framed ?? {};
+        const { chunk, seen, tape, spare } = framed ?? {};
+        const evaluation = Evaluation.decode(drawn);
         const readings = new Readings(seen, tape);
         const base = Nest.anchored(ctx, seen, start, readings);
         const guarded = await Nest.metered(
@@ -217,13 +219,13 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
           throw hostedError("EMBEDDED_DEFINITION", "nested query is not local-capable.");
         const ran =
           transport === undefined
-            ? await run.hosted(guarded, authored, watched === true, seed, readings)
+            ? await run.hosted(guarded, authored, watched === true, evaluation, readings)
             : await run.carried(
                 guarded,
                 authored,
                 transport,
                 [...transport.stack, name],
-                seed,
+                evaluation,
                 readings,
               );
         try {
@@ -231,7 +233,11 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
         } catch (error) {
           throw Nest.thrown(error, token, ran.capture);
         }
-        if (ran.kind === "thrown") throw Nest.thrown(ran.error, token, ran.capture);
+        if (ran.kind === "thrown") {
+          const { error, capture } = ran;
+          const spelled = () => Nest.thrown(error, token, capture);
+          throw await (evaluation?.run(spelled) ?? spelled());
+        }
         const paging = transport === undefined ? undefined : ran.capture.paging;
         let part: Chunk;
         try {
