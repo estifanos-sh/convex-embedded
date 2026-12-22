@@ -304,7 +304,8 @@ impl Directory {
             && Some(&card) == self.listing.as_ref()
         {
             self.publish = Publish::Refused { home };
-        } else if let Some(watch) = &mut self.watch {
+        }
+        if let Some(watch) = &mut self.watch {
             watch.taken = None;
         }
     }

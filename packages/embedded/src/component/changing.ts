@@ -16,13 +16,13 @@ export class Changing {
   }
 
   async drop(row: Doc<"directory">): Promise<void> {
+    await this.leave(row);
     await this.ctx.db.delete("directory", row._id);
     for (const published of await this.ctx.db
       .query("published")
       .withIndex("by_key", (q) => q.eq("key", row.key))
       .collect())
       await this.ctx.db.delete("published", published._id);
-    await this.leave(row);
   }
 
   async leave({ principal, key }: Doc<"directory">): Promise<void> {
