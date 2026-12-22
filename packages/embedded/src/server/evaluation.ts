@@ -2,6 +2,7 @@ import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 import { v, type Infer } from "convex/values";
 
 import { EntropyStream, withEntropy } from "../lib/entropy";
+import { getWallTime } from "../lib/time";
 import type { Drawn as DrawnLaw } from "../../../../docs/spec/runtime/globals.yaml";
 import type { Random } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Chunked } from "../../../../docs/spec/sync/pages.yaml";
@@ -24,6 +25,11 @@ export class Evaluation {
     return draw === undefined
       ? undefined
       : new Evaluation(new EntropyStream(draw.seed), draw.clock, draw.upTo);
+  }
+
+  /** {@link Random} */
+  static drawn(this: void): Draw {
+    return { seed: Math.floor(Math.random() * 4_294_967_296), clock: getWallTime() };
   }
 
   /** {@link Random} */

@@ -57,7 +57,7 @@ export const nestedQueryValidator = () =>
     watched: v.optional(v.literal(true)),
     transport: v.optional(transportValidator()),
     budget: v.optional(budgetValidator()),
-    framed: v.optional(framedValidator()),
+    framed: framedValidator(),
     /** docs/spec/runtime/limits/transactions.yaml, Guarded */
     loaded: loadedValidator(),
     /** docs/spec/runtime/meta.yaml, Uncharged */
@@ -159,22 +159,18 @@ export class Nest {
     const name = getFunctionName(reference);
     const target = new Transport(name).reference<"query">();
     const handed = options.transactionLimits;
-    const framed = this.capture.watching || transport !== undefined;
     const limits = {
       ...options,
       transactionLimits: handed === undefined ? {} : Nest.widened(handed, this.loads.of(target)),
     };
     const stale = options.useStaleSnapshot === true;
-    const standing = framed ? await this.ctx.meta.getTransactionMetrics() : undefined;
-    const metrics = stale && standing !== undefined ? Meter.uncharged(standing) : standing;
-    const seen =
-      metrics === undefined
-        ? undefined
-        : {
-            used: Nest.listed(Meter.usage(metrics)),
-            remaining: Nest.listed(Nest.#room(metrics)),
-          };
-    const place = framed ? this.capture.readings?.nested() : undefined;
+    const standing = await this.ctx.meta.getTransactionMetrics();
+    const metrics = stale ? Meter.uncharged(standing) : standing;
+    const seen = {
+      used: Nest.listed(Meter.usage(metrics)),
+      remaining: Nest.listed(Nest.#room(metrics)),
+    };
+    const place = this.capture.readings?.nested();
     const loaded = stale ? undefined : Loaded.decode(this.ctx);
     const modules = (await loaded?.mask()) ?? "";
     const given = place?.tape;
@@ -184,17 +180,13 @@ export class Nest {
       [Transport.FIELD]: nestedQueryCrossing.encode({
         token,
         ...(drawn === undefined ? {} : { drawn }),
-        ...(seen === undefined
-          ? {}
-          : {
-              framed: {
-                chunk,
-                spare,
-                seen,
-                ...(stale ? { stale } : {}),
-                ...(tape === undefined ? {} : { tape }),
-              },
-            }),
+        framed: {
+          chunk,
+          spare,
+          seen,
+          ...(stale ? { stale } : {}),
+          ...(tape === undefined ? {} : { tape }),
+        },
         ...(this.capture.watching ? { watched: true as const } : {}),
         ...(transport === undefined ? {} : { transport }),
         ...(handed === undefined ? {} : { budget: handed }),
@@ -234,7 +226,6 @@ export class Nest {
         throw Nest.answered(error, token, this.capture);
       }
     };
-    if (!framed) return await asked(0);
     const first = openedCrossing.decode(await asked(0));
     taken ??= first.tape ?? [];
     take(first.tape ?? [], first.past);

@@ -35,16 +35,17 @@ Nested:
     spends its caller's one only where it returns (queries/pagination.yaml, Single), and its value
     is held to Convex's return limit by its own Convex size, to its array length and nesting, and to
     its `returns`, `undefined` as `null`; a page's call hands its caller its rows, its paginate and
-    the ids it minted beside the cells its run read, and a call that watches its reads (Superseded)
-    hands those cells; any other call hands nothing, so its value crosses back itself, exactly as
-    plain Convex's, at Convex's return limit whole. A call that hands something answers in Chunked's
-    chunks of the text of its value and all it hands, so its framing never refuses a value Convex
+    the ids it minted beside the cells its run read, a call that watches its reads (Superseded)
+    hands those cells, and every call hands the modules it and the calls beneath it loaded
+    (runtime/limits/transactions.yaml, Guarded), since a handler that makes calls of its own is no
+    choice its caller sees. Every call answers in Chunked's chunks of the text of its value and all
+    it hands, so its framing never refuses a value Convex
     carries, however many rows, cells or ids it hands: each later chunk is the call run again at the
     seed its caller drew for it, its caller's clock and the snapshot its page names
     (runtime/globals.yaml, Drawn; Chunked), thrown as its token's `ConvexError`, so its `paginate`
     and journal go as a throw's do and its text is the first run's, a chunk naming another digest
     refused `EMBEDDED_INVARIANT`, and its caller takes what it hands once the last chunk lands. Each
-    such call's `getTransactionMetrics` counts from what its caller's counted as it called (a stale
+    call's `getTransactionMetrics` counts from what its caller's counted as it called (a stale
     call's from none, runtime/meta.yaml, Uncharged), sent beside each of its calls, so neither its
     module's load nor its transport is spend of its own and its `remaining` stays within the room
     its caller had; chunk 0's run records every count its handler, its transport and each call

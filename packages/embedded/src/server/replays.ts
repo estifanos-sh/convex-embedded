@@ -292,7 +292,7 @@ export class Replays {
       await Nest.within(metered, join.budget);
       return joined;
     } catch (error) {
-      const modules = Loaded.decode(metered)?.delta ?? "";
+      const modules = (await Loaded.decode(metered)?.delta()) ?? "";
       try {
         await Nest.within(metered, join.budget);
       } catch (spent) {

@@ -205,7 +205,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
           loaded,
           stale: snapshot,
         } = nestedQueryCrossing.decode(crossed);
-        const { chunk, seen, tape, spare, stale } = framed ?? {};
+        const { chunk, seen, tape, spare, stale } = framed;
         const evaluation = Evaluation.decode(drawn);
         const readings = new Readings(seen, tape);
         const base = Nest.anchored(ctx, seen, start, readings);
@@ -241,7 +241,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
                 evaluation,
                 readings,
               );
-        const modules = snapshot === true ? "" : (Loaded.decode(guarded)?.delta ?? "");
+        const modules = snapshot === true ? "" : ((await Loaded.decode(guarded)?.delta()) ?? "");
         try {
           await Nest.within(guarded, budget);
         } catch (error) {
@@ -262,7 +262,6 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
             throw inadmissible("limitExceeded", Limit.result(name, size));
           const { returns } = run.declared;
           if (returns !== undefined) validateJson(value, returns, "return value", ran.capture);
-          if (watched !== true && transport === undefined) return Value.convex(json);
           const rows = transport === undefined ? [] : ran.capture.read(value);
           const read = Watched.listed(ran.capture.fields);
           const minted = transport === undefined ? [] : ran.capture.minted;
@@ -278,16 +277,11 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
           const reserve =
             DocumentSize.value({ tape: tapeCrossing.encode(readings.tape), past: 0 }) -
             DocumentSize.value({});
-          part = Chunks.encode(answer, chunk ?? 0, reserve);
+          part = Chunks.encode(answer, chunk, reserve);
           const crossing =
             DocumentSize.value({ tape: tapeCrossing.encode(readings.tape) }) -
             DocumentSize.value({});
-          if (
-            spare !== undefined &&
-            readings.replayed === undefined &&
-            part.chunks > 1 &&
-            crossing > spare
-          )
+          if (readings.replayed === undefined && part.chunks > 1 && crossing > spare)
             throw inadmissible(
               "limitExceeded",
               Limit.arguments(name, LIMITS.functionArgumentBytes - spare + crossing),
@@ -295,7 +289,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
           const { past } = readings;
           if (past !== undefined && part.chunks > 1)
             throw inadmissible("limitExceeded", Limit.arguments(name, past));
-          if (seen !== undefined && readings.replayed === undefined && part.chunks > 1)
+          if (readings.replayed === undefined && part.chunks > 1)
             Nest.fits(
               Nest.usage(seen.used),
               Nest.usage(seen.remaining),
@@ -306,7 +300,7 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
           throw Nest.thrown(error, token, ran.capture, modules);
         }
         const { recorded, past } = readings;
-        if ((chunk ?? 0) === 0)
+        if (chunk === 0)
           return {
             ...part,
             ...(recorded === undefined ? {} : { tape: tapeCrossing.encode(recorded) }),

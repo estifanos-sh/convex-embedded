@@ -39,7 +39,7 @@ import type { QueryTransport } from "./queried";
 import { Bounds } from "./bounds";
 import { Capture } from "./capture";
 import { Declared } from "./declared";
-import type { Draw, Evaluation } from "./evaluation";
+import { Evaluation, type Draw } from "./evaluation";
 import { Lineages } from "./lineage";
 import { applicationName, componentPath, installedPath, referencePath } from "./hosted";
 import { GET_SESSION } from "./session";
@@ -388,7 +388,9 @@ export function queryCall<DataModel extends GenericDataModel>(
       target,
       taken,
       { ...(stale ? { useStaleSnapshot: true } : {}), ...limited(limits) },
-      applicationName(target) === undefined ? undefined : evaluation?.draw(),
+      applicationName(target) === undefined
+        ? undefined
+        : (evaluation?.draw() ?? Evaluation.drawn()),
     );
   };
   const called = (

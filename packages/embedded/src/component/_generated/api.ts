@@ -64,6 +64,7 @@ import type * as joined from "../joined.js";
 import type * as keyring from "../keyring.js";
 import type * as keyrings from "../keyrings.js";
 import type * as listed from "../listed.js";
+import type * as loaded from "../loaded.js";
 import type * as loads from "../loads.js";
 import type * as meter from "../meter.js";
 import type * as model from "../model.js";
@@ -210,6 +211,7 @@ const fullApi: ApiFromModules<{
   keyring: typeof keyring;
   keyrings: typeof keyrings;
   listed: typeof listed;
+  loaded: typeof loaded;
   loads: typeof loads;
   meter: typeof meter;
   model: typeof model;

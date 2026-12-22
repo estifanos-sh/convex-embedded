@@ -113,7 +113,9 @@ Rollback:
 Random:
   rule: >-
     A nested call of an application function runs on a generator seeded by the draw its caller
-    makes as it calls it, on the device and the replay alike, before it waits its turn, so later
+    makes as it calls it, on the device and the replay alike, and a nested query a hosted run calls
+    on a draw from its host's own generator and clock (sync/pages.yaml, Nested), before it waits its
+    turn, so later
     draws agree whatever it drew or threw and however the caller drew between calls started
     together; a call of the embedded component draws nothing. The generator follows the call's
     continuations, so a draw the caller makes while the call runs is the caller's own.

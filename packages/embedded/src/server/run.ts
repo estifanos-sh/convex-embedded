@@ -222,7 +222,7 @@ export class Run {
     this.#refuse();
     const { rows, fields } = this.capture.ledger.answer;
     const { restores, admitted, deferrals, cancels } = this.capture;
-    const loaded = Loaded.decode(this.ctx)?.delta ?? "";
+    const loaded = (await Loaded.decode(this.ctx)?.delta()) ?? "";
     return {
       embeddedJoined: this.counters,
       named: this.capture.lineages.learned(this.#handed),
@@ -410,11 +410,15 @@ export class Run {
         const stale = options?.useStaleSnapshot === true;
         if (installedPath(reference) !== undefined)
           return this.#embedded(reference, () => ctx.runQuery(reference, args, options), stale);
-        const reads = applicationName(reference) !== undefined && !stale;
+        const application = applicationName(reference) !== undefined;
+        const reads = application && !stale;
         return this.capture.turn.queue(async () => {
           if (reads) await this.#seat();
           if (reads) this.#joined = true;
-          if (!stale) await this.#guard(reference);
+          if (!stale)
+            await this.#guard(
+              application ? new Transport(getFunctionName(reference)).reference() : reference,
+            );
           return await queries(reference, args, options, drawn);
         });
       }),
