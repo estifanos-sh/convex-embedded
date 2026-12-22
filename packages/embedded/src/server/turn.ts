@@ -1,4 +1,5 @@
 import type { Serial } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Hold } from "../../../../docs/spec/fields/log.yaml";
 
 /** {@link Serial} */
 const READS: ReadonlySet<PropertyKey> = new Set([
@@ -18,11 +19,11 @@ export class Turn {
   #queued = 0;
 
   constructor(private readonly owed: { readonly owes: boolean; flush(): Promise<void> }) {}
-  queue<T>(begin: () => Promise<T>): Promise<T> {
+  queue<T>(begin: () => Promise<T>, flushes = true): Promise<T> {
     this.#queued += 1;
     return new Promise<T>((resolve, reject) => {
       this.#last = this.#last.then(() => {
-        const begun = this.owed.flush().then(begin);
+        const begun = (flushes ? this.owed.flush() : Promise.resolve()).then(begin);
         begun.then(resolve, reject);
         return begun.then(this.#settled, this.#settled);
       });
@@ -53,8 +54,9 @@ export class Turn {
     });
   }
 
-  after<T>(work: () => Promise<T>): Promise<T> {
-    return this.#queued === 0 && !this.owed.owes ? work() : this.queue(work);
+  /** {@link Serial}, {@link Hold} */
+  after<T>(work: () => Promise<T>, flushes = true): Promise<T> {
+    return this.#queued === 0 && !this.owed.owes ? work() : this.queue(work, flushes);
   }
 
   readonly #settled = (): undefined => {

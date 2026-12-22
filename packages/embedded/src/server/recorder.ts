@@ -216,7 +216,7 @@ export class Recorder extends Capture implements HostedWriter {
   }
 
   async patch(...address: Address<PatchValue<GenericDocument>>): Promise<void> {
-    await this.turn.after(() => this.#patch(address));
+    await this.turn.after(() => this.#patch(address), false);
   }
 
   async #patch(address: Address<PatchValue<GenericDocument>>): Promise<void> {

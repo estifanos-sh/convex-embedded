@@ -312,6 +312,7 @@ pub(crate) struct Mark {
     written: [u64; 6],
     unseated: bool,
     holds: usize,
+    credits: usize,
 }
 
 /// docs/spec/fields/log.yaml, Hold, Snapshot
@@ -321,6 +322,20 @@ enum Settles {
     Pure(usize),
     /// docs/spec/fields/log.yaml, Snapshot
     Read(usize),
+}
+
+/// docs/spec/fields/log.yaml, Snapshot
+#[derive(Clone, Copy)]
+enum Settled {
+    Held(usize),
+    Written,
+}
+
+/// docs/spec/runtime/dispatch.yaml, Foreseen
+#[derive(Clone)]
+pub(crate) struct Credit {
+    row: (String, String),
+    hold: Option<(usize, Settles)>,
 }
 
 /// docs/spec/fields/log.yaml, Hold
@@ -484,7 +499,9 @@ struct Replay {
     /// docs/spec/fields/log.yaml, Hold
     fenced: FxHashSet<(String, String)>,
     /// docs/spec/fields/log.yaml, Snapshot
-    settled: FxHashSet<(String, String)>,
+    settled: FxHashMap<(String, String), Settled>,
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
+    credits: Vec<Credit>,
     /// docs/spec/fields/log.yaml, Hold
     record: Record,
     fields: Seen,
@@ -953,11 +970,15 @@ impl Meter {
             }
             if *held {
                 seen.held += 1;
-                let settles = (seen.held == 1
-                    && replay.settled.insert((table.to_owned(), id.to_owned())))
-                .then_some(match replay.record {
-                    Record::Pure => Settles::Pure(size),
-                    Record::Mixed => Settles::Read(size),
+                let row = (table.to_owned(), id.to_owned());
+                let settles = (seen.held == 1 && !replay.settled.contains_key(&row)).then(|| {
+                    replay
+                        .settled
+                        .insert(row, Settled::Held(replay.holds.len()));
+                    match replay.record {
+                        Record::Pure => Settles::Pure(size),
+                        Record::Mixed => Settles::Read(size),
+                    }
                 });
                 let hold = Hold {
                     table: table.to_owned(),
@@ -1046,7 +1067,10 @@ impl Meter {
         for (table, rows) in seats {
             for (id, (size, deferred)) in rows {
                 if !deferred {
-                    let reads = replay.settled.insert((table.clone(), id));
+                    let reads = replay
+                        .settled
+                        .insert((table.clone(), id), Settled::Written)
+                        .is_none();
                     patches.push((size, reads));
                 }
             }
@@ -1106,6 +1130,72 @@ impl Meter {
                 first * Limits::STEP_ARGUMENT_BYTES,
             ),
         ])
+    }
+
+    /// docs/spec/fields/log.yaml, Snapshot; docs/spec/runtime/dispatch.yaml, Foreseen
+    pub(crate) fn credit(&mut self, table: &str, id: &str) -> Option<Credit> {
+        let replay = self.mode.replay_mut()?;
+        let row = (table.to_owned(), id.to_owned());
+        let at = match replay.settled.insert(row.clone(), Settled::Written) {
+            Some(Settled::Held(at)) => at,
+            Some(Settled::Written) => return None,
+            None => {
+                let credit = Credit { row, hold: None };
+                replay.credits.push(credit.clone());
+                return Some(credit);
+            }
+        };
+        let hold = replay.holds.get_mut(at)?;
+        let settles = hold.settles?;
+        let read = hold.row();
+        hold.settles = None;
+        for (metric, unread) in Self::row_read(read) {
+            let predicted = &mut self.predicted[metric.at()];
+            *predicted = predicted.saturating_sub(unread);
+        }
+        let credit = Credit {
+            row,
+            hold: Some((at, settles)),
+        };
+        replay.credits.push(credit.clone());
+        Some(credit)
+    }
+
+    /// docs/spec/fields/log.yaml, Snapshot
+    pub(crate) fn debit(&mut self, credit: Credit) {
+        if let Some(replay) = self.mode.replay_mut() {
+            replay.credits.pop();
+        }
+        self.undo(credit);
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
+    fn undo(&mut self, credit: Credit) {
+        let Some(replay) = self.mode.replay_mut() else {
+            return;
+        };
+        let Some((at, settles)) = credit.hold.filter(|&(at, _)| at < replay.holds.len()) else {
+            replay.settled.remove(&credit.row);
+            return;
+        };
+        replay.settled.insert(credit.row, Settled::Held(at));
+        let Some(hold) = replay.holds.get_mut(at) else {
+            return;
+        };
+        hold.settles = Some(settles);
+        let read = hold.row();
+        for (metric, again) in Self::row_read(read) {
+            let predicted = &mut self.predicted[metric.at()];
+            *predicted = predicted.saturating_add(again);
+        }
+    }
+
+    /// docs/spec/fields/log.yaml, Snapshot
+    const fn row_read(bytes: usize) -> [(Metric, u64); 2] {
+        [
+            (Metric::DocumentsRead, (bytes > 0) as u64),
+            (Metric::BytesRead, bytes as u64),
+        ]
     }
 
     /// docs/spec/runtime/dispatch.yaml, Foreseen
@@ -1392,6 +1482,10 @@ impl Meter {
                 .mode
                 .replay()
                 .map_or_default(|replay| replay.holds.len()),
+            credits: self
+                .mode
+                .replay()
+                .map_or_default(|replay| replay.credits.len()),
         }
     }
 
@@ -1448,6 +1542,14 @@ impl Meter {
                     }
                 }
             }
+        }
+        // docs/spec/runtime/dispatch.yaml, Foreseen
+        let undone = self.mode.replay_mut().map_or_else(Vec::new, |replay| {
+            let kept = mark.credits.min(replay.credits.len());
+            replay.credits.drain(kept..).rev().collect()
+        });
+        for credit in undone {
+            self.undo(credit);
         }
     }
 

@@ -1651,13 +1651,6 @@
   },
   {
     "side": "scale",
-    "harness": "core audience rows",
-    "gate": "core audience rows vaults of nine 950 KiB a call writes plain and collaborative fields of that it wrote",
-    "owner": "push-reads (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
-    "cause": "a call patching each of nine 950 KiB vaults' plain `run` and collaborative `pages` in one patch is refused EMBEDDED_INADMISSIBLE \"Too many bytes read\" where plain Convex reads each vault once, by its patch (8.76 MB): the run writes the plain column (one read) and the push's seat after the crossing patches the row again with the inline settle's versions and units (call.ts #enter, a second read); an insert a record makes with held fields or room units is patched by #enter the same way, one read where plain Convex's insert reads none (`pages create pushed` row). The crossing deciding versions and units before the step, so the run's one write carries them, ends both (docs/spec/fields/log.yaml, Snapshot, Prepared; fields/merge.yaml, Versioned)"
-  },
-  {
-    "side": "scale",
     "harness": "enterprise scale",
     "gate": "web grow: the held list's pulls beside plain Convex's list",
     "owner": "held-split (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",

@@ -231,15 +231,57 @@ export const stamps = replicated.mutation({
   },
 });
 
-/** Whether the reader's store holds `n` in `vault`'s `marks` or `pages`: a call's write. */
+/** Whether the reader's store holds `n` in `vault`'s `marks` or `pages`, and a `run` starting with `run` where named: a call's write. */
 export const holds = replicated.query({
-  args: { vault: v.id("vaults"), n: v.number() },
-  handler: async (ctx, { vault, n }) => {
+  args: { vault: v.id("vaults"), n: v.number(), run: v.optional(v.string()) },
+  handler: async (ctx, { vault, n, run }) => {
     const row = await ctx.db.get("vaults", vault);
     return (
-      (row?.marks ?? []).some((mark) => mark.sub.includes(n)) ||
-      (row?.pages ?? []).some((page) => page.n === n)
+      (run === undefined || row?.run.startsWith(run) === true) &&
+      ((row?.marks ?? []).some((mark) => mark.sub.includes(n)) ||
+        (row?.pages ?? []).some((page) => page.n === n))
     );
+  },
+});
+
+/**
+ * Each of `reads` and `after` read, `flag`'s plain `run` written, so the record is mixed, then
+ * `vault`'s `pages` written and, in a second patch, its plain `run` of `size`, whose read the push's one
+ * write of the row stands for, so it lands where one read of the row fits (runtime/dispatch.yaml,
+ * Foreseen; fields/log.yaml, Snapshot).
+ */
+export const later = replicated.mutation({
+  args: {
+    reads: v.array(v.id("vaults")),
+    after: v.array(v.id("vaults")),
+    vault: v.id("vaults"),
+    flag: v.id("vaults"),
+    n: v.number(),
+    size: v.number(),
+  },
+  handler: async (ctx, { reads, after, vault, flag, n, size }) => {
+    for (const read of [...reads, ...after]) await ctx.db.get("vaults", read);
+    await ctx.db.patch("vaults", flag, { run: `flag${n}` });
+    await ctx.db.patch("vaults", vault, { pages: [{ n }] });
+    await ctx.db.patch("vaults", vault, { run: `later${n}${"l".repeat(size)}` });
+    return null;
+  },
+});
+
+/**
+ * `vault`'s plain `run` and `pages` written, then `other`'s `run` patched and, before that patch is
+ * awaited, `other` read: the read is the patch's next call, so it answers the patched row, which
+ * `vault`'s `run` records (mutations/nested.yaml, Serial).
+ */
+export const serial = replicated.mutation({
+  args: { vault: v.id("vaults"), other: v.id("vaults"), n: v.number() },
+  handler: async (ctx, { vault, other, n }) => {
+    await ctx.db.patch("vaults", vault, { run: `serial${n}`, pages: [{ n }] });
+    const patched = ctx.db.patch("vaults", other, { run: `other${n}` });
+    const seen = await ctx.db.get("vaults", other);
+    await patched;
+    await ctx.db.patch("vaults", vault, { run: `seen:${seen?.run ?? "none"}` });
+    return null;
   },
 });
 
@@ -252,9 +294,18 @@ export const spoilPages = replicated.internalMutation({
   },
 });
 
+/** Writes `vault`'s plain `run` and throws: `retry` catches it where `plain`. */
+export const spoilRun = replicated.internalMutation({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) => {
+    await ctx.db.patch("vaults", vault, { run: "spoiled" });
+    throw new Error("spoiled");
+  },
+});
+
 /**
- * Each of `reads` read, a nested write of `vault`'s `pages` that throws and is caught where
- * `spoil`, each of `after` read, then the field written beside `flag`'s plain `run`: a write
+ * Each of `reads` read, a nested write of `vault`'s `pages`, or its plain `run` where `plain`, that
+ * throws and is caught where `spoil`, each of `after` read, then the field written beside `flag`'s plain `run`: a write
  * rolled back keeps the read it made, as plain Convex's does (runtime/dispatch.yaml, Foreseen;
  * runtime/limits/transactions.yaml, Replay).
  */
@@ -266,12 +317,18 @@ export const retry = replicated.mutation({
     flag: v.id("vaults"),
     n: v.number(),
     spoil: v.boolean(),
+    plain: v.optional(v.boolean()),
   },
-  handler: async (ctx, { reads, after, vault, flag, n, spoil }) => {
+  handler: async (ctx, { reads, after, vault, flag, n, spoil, plain }) => {
     for (const read of reads) await ctx.db.get("vaults", read);
     if (spoil) {
       try {
-        await ctx.runMutation(makeFunctionReference<"mutation">("vaults:spoilPages"), { vault });
+        await ctx.runMutation(
+          makeFunctionReference<"mutation">(
+            plain === true ? "vaults:spoilRun" : "vaults:spoilPages",
+          ),
+          { vault },
+        );
       } catch (error) {
         if (!String(error).includes("spoiled")) throw error;
       }

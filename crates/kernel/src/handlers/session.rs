@@ -1294,14 +1294,14 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Port, Metered
-    fn stage(
+    fn charged(
         &mut self,
         def: &TableDef,
         write: &RunWrite,
         value: &[u8],
         reads: bool,
         deferred: bool,
-    ) -> Result<(), Fault> {
+    ) -> Result<storage::RunWritten, Fault> {
         let mut cost = vec![(Metric::DocumentsWritten, 1)];
         if reads && !deferred {
             cost.push((Metric::DocumentsRead, 1));
@@ -1328,6 +1328,38 @@ impl<'a, 'e> Session<'a, 'e> {
                 .rows(&def.name, 1, written.read)
                 .map_err(authored)?;
         }
+        Ok(written)
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Port, Metered
+    fn stage(
+        &mut self,
+        def: &TableDef,
+        write: &RunWrite,
+        value: &[u8],
+        reads: bool,
+        deferred: bool,
+    ) -> Result<(), Fault> {
+        // docs/spec/fields/log.yaml, Snapshot
+        let credit = match write {
+            RunWrite::Patch { id, .. } | RunWrite::Replace { id, .. } if reads => {
+                self.state.meter.credit(&def.name, id)
+            }
+            _ => None,
+        };
+        let written = match (self.charged(def, write, value, reads, deferred), credit) {
+            (Ok(written), Some(credit)) if written.read == 0 => {
+                self.state.meter.debit(credit);
+                written
+            }
+            (Ok(written), _) => written,
+            (Err(failed), credit) => {
+                if let Some(credit) = credit {
+                    self.state.meter.debit(credit);
+                }
+                return Err(failed);
+            }
+        };
         self.state.meter.write(written.written).map_err(authored)?;
         let named = match write {
             RunWrite::Insert { .. } => self.env.store.named(&def.name).map_err(authored)?,
