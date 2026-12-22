@@ -35,6 +35,19 @@ export const create = replicated.mutation({
   },
 });
 
+/**
+ * `secret`'s `n` set to 1 by a call whose plain `pad` comes near Convex's argument limit, its pay
+ * sealed to `vault`: the `audiences` check's call, whose push hands its run the vault it read only
+ * while its crossing's arguments still fit (docs/spec/fields/sealed.yaml, Rooted).
+ */
+export const padded = replicated.mutation({
+  args: { secret: v.id("secrets"), vault: v.id("vaults"), pay: sealedPay, pad: v.string() },
+  handler: async (ctx, { secret }) => {
+    await ctx.db.patch("secrets", secret, { n: 1 });
+    return null;
+  },
+});
+
 /** Whether the deployment flagged `run`: the flag is the deployment's alone (`notes:flag`). */
 async function flagged(ctx: QueryCtx, run: string): Promise<boolean> {
   const flag = await ctx.db

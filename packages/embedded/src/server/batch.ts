@@ -650,11 +650,16 @@ export const handedRowValidator = () =>
 export type HandedRow = Infer<ReturnType<typeof handedRowValidator>>;
 
 /** {@link Rooted} */
+const audienceReadValidator = () => v.object({ rowId: v.string(), row: v.any() });
+export type AudienceRead = Infer<ReturnType<typeof audienceReadValidator>>;
+
+/** {@link Rooted} */
 export const rootValidator = () =>
   v.object({
     table: v.string(),
     row: v.string(),
     rooted: v.union(v.literal("keyed"), v.literal("keyless"), v.literal("unrooted")),
+    read: v.optional(audienceReadValidator()),
   });
 export type Root = Infer<ReturnType<typeof rootValidator>>;
 
@@ -757,7 +762,13 @@ export const crossingValidator = () =>
     places: pagedValidator(placeValidator()),
     rows: pagedValidator(handedRowValidator()),
     /** {@link Rooted} */
-    audiences: v.array(v.object({ table: v.string(), row: v.string() })),
+    audiences: v.array(
+      v.object({
+        table: v.string(),
+        row: v.string(),
+        read: v.optional(audienceReadValidator()),
+      }),
+    ),
     /** {@link Reasked} */
     caps: v.optional(v.literal(true)),
   });

@@ -360,6 +360,8 @@ export class Registry {
         this.calls += 1;
         this.called.set(called, (this.called.get(called) ?? 0) + 1);
         const given = crossed(args ?? {});
+        const sized = DocumentSize.value([Registry.value(given)]);
+        if (sized > LIMITS.functionArgumentBytes) throw new Error(Limit.arguments(called, sized));
         const handed = this.handed.get(called) ?? { calls: 0, bytes: 0 };
         handed.calls += 1;
         handed.bytes += JSON.stringify(convexToJson(Registry.value(given))).length;

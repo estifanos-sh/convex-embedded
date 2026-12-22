@@ -318,9 +318,13 @@ Rooted:
     is decided by its `e.keyed` field alone, read from the write it holds; a field it does not hold
     states keyed. A push reads the roots of the audience row of each row its records name
     in its one component call, before any record runs, and hands every record's run those
-    roots and the ones the runs before it read: a run asks only for a row it was not handed, and the
-    push reads its roots again past each root it appends (principles.Cost; mutations/replay.yaml,
-    Admitted). The outermost transaction checks that row again as it commits, a row a nested call
+    roots and the ones the runs before it read, with each audience row it read to name a root and
+    does not hand as a row its records name, in order while the call's arguments still fit Convex's
+    limit beside it, which the run's own read of that row takes as read in its transaction, never
+    reading it again; a crossing whose arguments pass the limit without them is refused
+    `limitExceeded` before anything is written: a run
+    asks only for a row it was not handed, and the push reads its roots again past each root it
+    appends (principles.Cost; mutations/replay.yaml, Admitted). The outermost transaction checks that row again as it commits, a row a nested call
     admitted included, and is refused
     `EMBEDDED_INVALID_ARGUMENT` unless the row still stands, its field still states keyless, and no
     root names its lineage keyed. Every write naming a sealed field or its audience field, an

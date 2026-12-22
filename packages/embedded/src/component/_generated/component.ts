@@ -851,7 +851,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | {
                 acked: number;
                 asked?: Array<{ counter: number; seed: string }>;
-                audiences: Array<{ row: string; table: string }>;
+                audiences: Array<{
+                  read?: { row: any; rowId: string };
+                  row: string;
+                  table: string;
+                }>;
                 caps?: true;
                 carried?: true;
                 contractId: string;

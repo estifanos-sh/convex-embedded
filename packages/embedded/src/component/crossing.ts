@@ -57,7 +57,7 @@ import { stamp, Author } from "./sequenced/author";
 import { Uploads } from "./uploads";
 import type { pushedValidator } from "./pushed";
 import { Row } from "../sequence/fold/row";
-import type { HandedRow, HeldAnswer, HeldValue, Root } from "../server/batch";
+import { type HandedRow, type HeldAnswer, type HeldValue, type Root } from "../server/batch";
 import {
   type CrossAnswer,
   type CrossingArgs,
@@ -73,7 +73,9 @@ import {
 import { Crossed } from "../server/crossed";
 import { Inserts } from "../server/inserts";
 import { Runs } from "../server/runs";
+import { AudienceReads } from "../server/audiences";
 import { Transport } from "../server/transport";
+import { DocumentSize } from "../lib/size";
 import type {
   Born,
   Collected,
@@ -670,7 +672,7 @@ export class Cross {
     const { args: authored, ...rest } = pushed;
     // docs/spec/fields/log.yaml, Snapshot, Hold
     const named = new Set(pushed.fields.map(({ table, rowId }) => key({ table, rowId })));
-    const request: Step = {
+    const bare: Step = {
       replicaId: args.replicaId,
       replicaRoot: args.replicaRoot,
       ...(args.identity === undefined ? {} : { identity: args.identity }),
@@ -707,7 +709,14 @@ export class Cross {
             ];
       }),
       files: await this.#files(pushed),
-      roots: this.#roots,
+      roots: new AudienceReads(this.#roots).bare,
+    };
+    // docs/spec/fields/sealed.yaml, Rooted
+    const request: Step = {
+      ...bare,
+      roots: new AudienceReads(this.#roots).within(
+        DocumentSize.value([{ [Transport.FIELD]: Crossed.encode(stepValidator(), bare) }]),
+      ),
     };
     const stepping = this.#spent.now();
     let answered: unknown;
@@ -725,11 +734,16 @@ export class Cross {
   }
 
   /** {@link Rooted} */
-  async #rooting(rows: readonly { table: string; row: string }[]): Promise<void> {
+  async #rooting(rows: CrossingArgs["audiences"]): Promise<void> {
     const keyrings = new Keyrings(this.ctx);
     const roots: Root[] = [];
-    for (const { table, row } of rows)
-      roots.push({ table, row, rooted: await keyrings.rooted(table, row) });
+    for (const { table, row, read } of rows)
+      roots.push({
+        table,
+        row,
+        rooted: await keyrings.rooted(table, row),
+        ...(read === undefined ? {} : { read }),
+      });
     this.#roots = roots;
   }
 

@@ -20,9 +20,10 @@ import { Hex } from "../lib/digest";
 import { Reader } from "../lib/reader";
 import { readEntry } from "../lib/sealed";
 import { Seal } from "../lib/seal";
-import { hostedError } from "../lib/error";
+import { hostedError, inadmissible } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
+import { LIMITS } from "../lib/limits";
 import { EMBEDDED, Embedded, type Placement } from "../schema/embedded";
 import { decodeValue } from "../runtime/context/values";
 import { Writer } from "../sequence/writer";
@@ -54,6 +55,7 @@ import { Runs } from "./runs";
 import { Same } from "./same";
 import { Settle } from "./settle";
 import { disclosedOf, entryOf, Settles, valueOf } from "./settles";
+import { AudienceReads } from "./audiences";
 import { Transport } from "./transport";
 import type {
   Born,
@@ -118,7 +120,7 @@ export class Call {
     const record = pushed === undefined ? undefined : await this.#record(pushed);
     const step = record === undefined ? undefined : await Call.#step(record);
     const handed = record === undefined ? [] : await this.#handed(record);
-    const args: CrossingArgs = {
+    const crossing: CrossingArgs = {
       ...rest,
       ...(this.#identity === undefined ? {} : { identity: this.#identity }),
       contractId: this.contractId,
@@ -131,7 +133,7 @@ export class Call {
       ...(this.installation.kinds.size > 0 ? { caps: true as const } : {}),
     };
     const crossed = await ctx.runMutation(this.installation.component.fields.push, {
-      request: args,
+      request: Call.#budgeted(crossing),
     });
     if (!("final" in crossed))
       throw hostedError("EMBEDDED_INVARIANT", "a batch's crossing answered a forwarded call's");
@@ -245,12 +247,22 @@ export class Call {
   }
 
   /** {@link Rooted} */
+  static #budgeted(this: void, args: CrossingArgs): CrossingArgs {
+    const reads = new AudienceReads(args.audiences);
+    const size = DocumentSize.value([{ request: { ...args, audiences: reads.bare } }]);
+    if (size > LIMITS.functionArgumentBytes)
+      throw inadmissible("limitExceeded", Limit.arguments(PUSH, size));
+    return { ...args, audiences: reads.within(size) };
+  }
+
+  /** {@link Rooted} */
   async #audiences(
     rows: readonly HandedRow[],
     records: readonly Crossed[],
-  ): Promise<{ table: string; row: string }[]> {
+  ): Promise<CrossingArgs["audiences"]> {
     const { sealed, placements, manifest } = this.installation;
-    const named = new Map<string, { table: string; row: string }>();
+    const named = new Map<string, CrossingArgs["audiences"][number]>();
+    const handed = new Set(rows.map(Call.#key));
     const held = new Set<string>();
     for (const { table, row } of rows)
       for (const field of sealed.get(table) ?? []) {
@@ -270,7 +282,13 @@ export class Call {
         const id = this.ctx.db.normalizeId(table, value);
         if (id === null || held.has(`${table}\u0000${id}`)) continue;
         const lineage = await this.#lineages.lineage(table, id);
-        named.set(`${table}\u0000${lineage}`, { table, row: lineage });
+        const key = Call.#key({ table, rowId: id });
+        const read = handed.has(key) ? undefined : this.#rows.get(key);
+        named.set(`${table}\u0000${lineage}`, {
+          table,
+          row: lineage,
+          ...(read === undefined || read === null ? {} : { read: { rowId: id, row: read } }),
+        });
       }
     }
     return [...named.values()];

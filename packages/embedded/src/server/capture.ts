@@ -321,7 +321,16 @@ export class Capture implements HostedReader {
 
   /** {@link Rooted} */
   rooting(roots: readonly Root[]): void {
-    for (const root of roots) this.#roots.set(memberKey(root.table, root.row), root);
+    for (const root of roots) {
+      this.#roots.set(memberKey(root.table, root.row), root);
+      if (root.read === undefined) continue;
+      const key = memberKey(root.table, root.read.rowId);
+      if (this.#rows.has(key) || this.source?.snapshots(root.table, root.read.rowId) === true)
+        continue;
+      this.#rows.set(key, root.read.row);
+      this.#transaction.add(key);
+      this.lineages.learn(root.table, root.read.rowId);
+    }
   }
 
   /** {@link Rooted} */
