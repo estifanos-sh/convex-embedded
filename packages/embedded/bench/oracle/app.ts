@@ -249,6 +249,8 @@ const NAMES = [
   "several",
   "siblings",
   "overran",
+  "metered",
+  "outlived",
   "retried",
   "thrown",
   "caught",
@@ -326,6 +328,8 @@ const QUERIES: ReadonlySet<string> = new Set([
   "several",
   "siblings",
   "overran",
+  "metered",
+  "outlived",
   "retried",
   "thrown",
   "caught",
@@ -603,6 +607,25 @@ const notes = {
     args: {},
     handler: async (ctx) =>
       await ctx.runQuery(several, {}, { transactionLimits: { databaseQueries: 1 } }),
+  }),
+  /** docs/spec/mutations/nested.yaml, Serial: the index ranges `several` spent, read after it began. */
+  metered: replicated.query({
+    args: {},
+    handler: async (ctx) => {
+      const before = (await ctx.meta.getTransactionMetrics()).databaseQueries.used;
+      const child = ctx.runQuery(several, {});
+      const after = (await ctx.meta.getTransactionMetrics()).databaseQueries.used;
+      await child;
+      return after - before;
+    },
+  }),
+  /** docs/spec/mutations/nested.yaml, Serial: returns while `bulky` still reads. */
+  outlived: replicated.query({
+    args: { id: v.id("notes") },
+    handler: (ctx, args) => {
+      void ctx.runQuery(bulky, { ...args, pad: 0 });
+      return 1;
+    },
   }),
   /** docs/spec/queries/pagination.yaml, Single: a page read, then a throw. */
   thrown: replicated.query({

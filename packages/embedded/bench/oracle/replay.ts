@@ -2001,6 +2001,23 @@ export class Replay {
               "refused",
               `overran's nested query reading three index ranges within one answered ${JSON.stringify(overran, int64s).slice(0, 300)}, not EMBEDDED_INADMISSIBLE limitExceeded`,
             );
+          const metered = await opened("metered");
+          if (Number(valueField(metered, "result") ?? 0) < 3)
+            this.#fail(
+              "refused",
+              `metered's metrics read after its nested query began, which reads three index ranges, answered ${JSON.stringify(metered, int64s).slice(0, 300)}, not the three spent`,
+            );
+          const outlived = Registry.value(
+            await this.#registry.query(`${Transport.READS}/notes:outlived`, {
+              [Transport.READ]: { kind: "open" },
+              [Transport.ARGS]: { id },
+            }),
+          );
+          if (valueField(outlived, "result") !== 1 || valueField(outlived, "withheld") !== true)
+            this.#fail(
+              "refused",
+              `outlived, returning while its nested query still reads a row it does not return, answered ${JSON.stringify(outlived, int64s).slice(0, 300)}, not 1 withholding the row its run read`,
+            );
           await this.#registry.mutation("notes:label", { id, label: "x".repeat(900 * 1024) });
           await this.#registry.mutation(App.PUSH, {
             request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
