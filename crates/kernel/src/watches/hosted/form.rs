@@ -461,7 +461,9 @@ impl Watches {
         let view = &mut entry.view;
         let Inbox { moved } = std::mem::take(&mut view.inbox);
         let moved: Vec<_> = moved.into_iter().collect();
-        view.edits.refresh(lens.partition(), &moved);
+        view.edits
+            .hearing(&mut self.readers.records, watch)
+            .refresh(lens.partition(), &moved);
         if let Some(Kept {
             entry,
             reading: Some(reading),
@@ -472,7 +474,10 @@ impl Watches {
             let _touching = storage::Phase::enter("watch readback");
             reading.touch(entry, step, &moved)?;
         }
-        let (held, archived) = view.edits.read(step, &reads.set.docs)?;
+        let (held, archived) = view
+            .edits
+            .hearing(&mut self.readers.records, watch)
+            .read(step, &reads.set.docs)?;
         // docs/spec/runtime/dispatch.yaml, Served; docs/spec/queries/watches.yaml, OwnWrites
         let bare = match key {
             Some(key)

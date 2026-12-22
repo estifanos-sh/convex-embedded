@@ -15,7 +15,11 @@ use super::{
 impl Watches {
     pub(super) fn prune(&mut self, watch: Watch) {
         if let Some(entry) = self.watched.get_mut(&watch) {
-            entry.view.edits.forget();
+            entry
+                .view
+                .edits
+                .hearing(&mut self.readers.records, watch)
+                .forget();
         }
     }
 
@@ -335,6 +339,11 @@ impl Watches {
         if let Some(entry) = self.watched.get_mut(&watch) {
             entry.view.retained = Some(kept);
             entry.view.edits = edits;
+        } else {
+            // docs/spec/runtime/dispatch.yaml, Readers
+            for number in edits.heard() {
+                self.readers.records.unhear(number, watch);
+            }
         }
         served
     }
@@ -362,7 +371,12 @@ impl Watches {
             Some(reading) => reading,
             None => kept.reading.insert(Readback::new(&kept.entry, step)?),
         };
-        let standing = reading.stands(step, edits, (reads.foreign, &reads.misses), value)?;
+        let standing = reading.stands(
+            step,
+            &mut edits.hearing(&mut self.readers.records, watch),
+            (reads.foreign, &reads.misses),
+            value,
+        )?;
         let withheld = self.hosts.withheld.contains(&watch);
         // docs/spec/queries/pagination.yaml, Short
         let open = kept.entry.skeleton.get("isDone") == Some(&Value::Boolean(false));

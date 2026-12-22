@@ -5,6 +5,7 @@ mod hosted;
 mod intervals;
 mod order;
 mod readers;
+mod records;
 mod retained;
 mod scope;
 
@@ -20,14 +21,13 @@ use crate::broken::{Asked, Broken};
 use crate::handlers::{Done, Pins, ReadSet, Reads};
 use crate::outbox::Outbox;
 
-use self::heard::Heard;
 use self::hosted::{Answered, Hosts, View};
 use self::readers::{Reader, Readers};
 use self::scope::Watch;
 
 pub(crate) use self::hosted::{Lens, Reach, Uploaded};
 #[cfg(feature = "counters")]
-pub use self::readers::{Pointed, Refiled};
+pub use self::readers::{Fields, Pointed, Refiled};
 
 struct Watched {
     /// docs/spec/runtime/kernel.yaml, Watched
@@ -79,7 +79,6 @@ pub(crate) struct Watches {
     readers: Readers,
     /// docs/spec/runtime/kernel.yaml, Watched
     ranged: BTreeMap<String, BTreeSet<Watch>>,
-    heard: Heard,
     /// docs/spec/runtime/kernel.yaml, Watched
     queued: BTreeSet<Watch>,
     hosts: Hosts,
@@ -132,7 +131,6 @@ impl Watches {
             watched: BTreeMap::new(),
             readers: Readers::default(),
             ranged: BTreeMap::new(),
-            heard: Heard::default(),
             queued: BTreeSet::new(),
             hosts: Hosts::default(),
             sealing: BTreeSet::new(),
@@ -213,7 +211,7 @@ impl Watches {
         let Some(mut gone) = self.watched.remove(&watch) else {
             return;
         };
-        gone.view.unhear(watch, &mut self.heard);
+        gone.view.unhear(watch, &mut self.readers.records);
         unrange(&mut self.ranged, watch, gone.view.ranging());
         self.queued.remove(&watch);
         self.late.remove(&watch);
@@ -436,6 +434,7 @@ impl Watches {
             reads.join(copied);
         }
         entry.kept = kept.filter(|_| matches!(shown, hosted::Shown::Unloaded));
+        self.readers.records.share(&mut reads);
         if entry.reads != reads {
             #[cfg(feature = "counters")]
             let _refile = storage::Phase::enter("watch refile");
@@ -447,7 +446,7 @@ impl Watches {
         }
         #[cfg(feature = "counters")]
         let hearing = storage::Phase::enter("watch heard");
-        entry.view.hear(watch, &mut self.heard);
+        entry.view.hear(watch, &mut self.readers.records);
         #[cfg(feature = "counters")]
         drop(hearing);
         let holds = awaits && self.holds(watch, &shown);
@@ -859,10 +858,12 @@ impl Watches {
 
     /// docs/spec/runtime/kernel.yaml, Watched; docs/spec/queries/watches.yaml, Unreturned
     fn reached<'a>(&mut self, rows: impl Iterator<Item = (&'a str, &'a str)>) -> BTreeSet<Reader> {
-        let Self { heard, watched, .. } = self;
+        let Self {
+            readers, watched, ..
+        } = self;
         let mut reached = BTreeSet::new();
         for (table, id) in rows {
-            for watch in heard.row(id) {
+            for watch in readers.records.heard(id) {
                 if let Some(entry) = watched.get_mut(&watch) {
                     reached.insert(watch);
                     entry.view.inbox.moved.insert(RowKey {

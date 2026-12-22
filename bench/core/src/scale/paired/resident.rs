@@ -14,7 +14,11 @@
 //! Two more rows count the point shapes the watches' read index touches
 //! (docs/spec/runtime/dispatch.yaml, Readers), at `SCANS` and `10 * SCANS` scans of one equality:
 //! wiring one run's scans whose second equalities descend, and closing the readers of one scan
-//! with the last filed first. Each touches at most twice as many shapes a scan at `10n`.
+//! with the last filed first. Each touches at most twice as many shapes a scan at `10n`. One more
+//! counts the field entries a row's record touches as one watch files `FIELDS` and `10 * FIELDS`
+//! disclosed fields of it, refiles them as as many others, hears a change to all of them and
+//! closes, and as as many watches each disclose and show one field of it and close: at most twice
+//! as many a field at `10n`.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -34,6 +38,7 @@ const WATCHES: u32 = 1000;
 /// What a held row may cost the device beyond what plain Convex's client keeps for it.
 const PLAIN: u64 = 2;
 const SCANS: u32 = 1_000;
+const FIELDS: u32 = 100;
 
 /// One size's scroll: the device's live bytes it added, the answer bytes plain's client keeps,
 /// and the rows the lists hold.
@@ -240,7 +245,7 @@ fn shaped() -> bool {
             (small.closed(), large.closed()),
         ),
     ];
-    let mut pass = true;
+    let mut pass = fielded();
     for (name, (at, at_m)) in rows {
         let per = (at / sizes.0, at_m / sizes.1);
         let grown = per.1 <= 2 * per.0.max(1);
@@ -251,6 +256,45 @@ fn shaped() -> bool {
                 "resident",
                 name,
                 "shapes a scan",
+                sizes,
+                per,
+                "<= 2x",
+                grown
+            )
+        );
+    }
+    pass
+}
+
+/// The rows: field entries a field touches at `FIELDS` and `10 * FIELDS` fields of one row, filed
+/// by one wide watch and by as many narrow ones.
+fn fielded() -> bool {
+    let sizes = (u64::from(FIELDS), 10 * u64::from(FIELDS));
+    let (small, large) = (
+        kernel::Fields::new(FIELDS),
+        kernel::Fields::new(10 * FIELDS),
+    );
+    let rows = [
+        (
+            "field entries a field touches filing, refiling, hearing and closing one row's fields",
+            (small.touched(), large.touched()),
+        ),
+        (
+            "field entries a field touches opening and closing a watch a field of one row",
+            (small.narrow(), large.narrow()),
+        ),
+    ];
+    let mut pass = true;
+    for (name, (at, at_m)) in rows {
+        let per = (at / sizes.0, at_m / sizes.1);
+        let grown = per.1 <= 2 * per.0.max(1);
+        pass &= grown;
+        println!(
+            "{}",
+            gate(
+                "resident",
+                name,
+                "entries a field",
                 sizes,
                 per,
                 "<= 2x",

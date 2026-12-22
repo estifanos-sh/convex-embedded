@@ -12,7 +12,10 @@ use storage::{IdMappingContent, Locus, ResultEntry, RowKey, StorageError, TableP
 use value::{Object, Tag, Value, Writer};
 
 use crate::handlers::rows;
-use crate::handlers::tracker::{Copied, Docs};
+use crate::handlers::tracker::{Copied, Ids};
+
+use super::readers::Reader;
+use super::records::Records;
 
 /// docs/spec/runtime/dispatch.yaml, Readback
 #[derive(Clone)]
@@ -205,7 +208,7 @@ impl Readback {
     pub(super) fn stands(
         &self,
         store: &storage::Step<'_>,
-        edits: &mut Edits,
+        edits: &mut Heard<'_>,
         (foreign, misses): (bool, &[String]),
         value: &Value,
     ) -> Result<Coverage, StorageError> {
@@ -230,7 +233,7 @@ impl Readback {
     fn every_kept(
         &self,
         store: &storage::Step<'_>,
-        edits: &mut Edits,
+        edits: &mut Heard<'_>,
     ) -> Result<bool, StorageError> {
         for id in self.hosted.iter().filter_map(|place| self.id(*place)) {
             if !edits.output(id) && !edits.edited(store, id, false)? {
@@ -241,16 +244,14 @@ impl Readback {
     }
 }
 
-/// docs/spec/runtime/dispatch.yaml, Readback
+/// docs/spec/runtime/dispatch.yaml, Readback, Readers
 #[derive(Default)]
 pub(super) struct Edits {
     /// docs/spec/runtime/dispatch.yaml, Readback
     partition: Option<String>,
-    /// docs/spec/runtime/dispatch.yaml, Readback
-    rows: FxHashMap<Arc<str>, Edit>,
+    /// docs/spec/runtime/dispatch.yaml, Readback, Readers
+    rows: FxHashMap<u32, Edit>,
     pass: u32,
-    /// docs/spec/runtime/dispatch.yaml, Readback
-    filings: Vec<(Arc<str>, bool)>,
 }
 
 #[derive(Clone, Copy)]
@@ -260,58 +261,86 @@ struct Edit {
     output: bool,
 }
 
+/// docs/spec/runtime/dispatch.yaml, Readers; docs/spec/queries/watches.yaml, Unreturned
+pub(super) struct Heard<'a> {
+    edits: &'a mut Edits,
+    records: &'a mut Records,
+    watch: Reader,
+}
+
 impl Edits {
+    pub(super) fn hearing<'a>(&'a mut self, records: &'a mut Records, watch: Reader) -> Heard<'a> {
+        Heard {
+            edits: self,
+            records,
+            watch,
+        }
+    }
+
+    #[cfg(feature = "counters")]
+    pub(super) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// docs/spec/queries/watches.yaml, Unreturned
+    pub(super) fn heard(&self) -> impl Iterator<Item = u32> + use<'_> {
+        self.rows.keys().copied()
+    }
+}
+
+impl Heard<'_> {
     /// docs/spec/runtime/dispatch.yaml, Readback
     pub(super) fn refresh(&mut self, partition: &str, moved: &[RowKey]) {
-        if self.partition.as_deref() != Some(partition) {
-            self.partition = Some(partition.to_owned());
-            self.filings
-                .extend(self.rows.drain().map(|(id, _)| (id, false)));
+        let Self {
+            edits,
+            records,
+            watch,
+        } = self;
+        if edits.partition.as_deref() != Some(partition) {
+            edits.partition = Some(partition.to_owned());
+            for (number, _) in edits.rows.drain() {
+                records.unhear(number, *watch);
+            }
         }
         for row in moved {
-            if let Some(edit) = self.rows.get_mut(row.document_id.as_str()) {
+            if let Some(edit) = records
+                .number(&row.document_id)
+                .and_then(|number| edits.rows.get_mut(&number))
+            {
                 edit.hold = None;
             }
         }
-        self.pass = self.pass.wrapping_add(1);
-    }
-
-    pub(super) fn heard(&self) -> impl Iterator<Item = &str> {
-        self.rows.keys().map(|id| &**id)
-    }
-
-    pub(super) fn filed(&mut self) -> std::vec::Drain<'_, (Arc<str>, bool)> {
-        self.filings.drain(..)
+        edits.pass = edits.pass.wrapping_add(1);
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readback
     fn held(
         &mut self,
         store: &storage::Step<'_>,
-        id: &str,
+        (id, shared): (&str, Option<&Arc<str>>),
         output: bool,
     ) -> Result<Hold, StorageError> {
-        let pass = self.pass;
-        let known = self.rows.get_mut(id).map(|edit| {
+        let pass = self.edits.pass;
+        let known = self.records.number(id).and_then(|number| {
+            let edit = self.edits.rows.get_mut(&number)?;
             if edit.pass != pass {
                 edit.pass = pass;
                 edit.output = false;
             }
             edit.output |= output;
-            edit.hold
+            Some((number, edit.hold))
         });
-        if known == Some(Some(Hold::Free)) {
+        if let Some((_, Some(Hold::Free))) = known {
             return Ok(Hold::Free);
         }
         let hold = hold(store, id)?;
-        let row = self.rows.get_key_value(id).map(|(row, _)| Arc::clone(row));
-        let row = row.unwrap_or_else(|| {
-            let row: Arc<str> = Arc::from(id);
-            self.filings.push((Arc::clone(&row), true));
-            row
-        });
-        self.rows
-            .entry(row)
+        let number = match known {
+            Some((number, _)) => number,
+            None => self.records.hear(id, shared, self.watch),
+        };
+        self.edits
+            .rows
+            .entry(number)
             .and_modify(|edit| edit.hold = Some(hold))
             .or_insert(Edit {
                 hold: Some(hold),
@@ -328,19 +357,19 @@ impl Edits {
         id: &str,
         output: bool,
     ) -> Result<bool, StorageError> {
-        Ok(self.held(store, id, output)? != Hold::Free)
+        Ok(self.held(store, (id, None), output)? != Hold::Free)
     }
 
     /// docs/spec/queries/watches.yaml, `OwnWrites`
     pub(super) fn read(
         &mut self,
         store: &storage::Step<'_>,
-        docs: &Docs,
+        docs: &Ids,
     ) -> Result<(Hold, bool), StorageError> {
         let (mut held, mut archived) = (Hold::Free, false);
         'reads: for ids in docs.values() {
             for id in ids {
-                match self.held(store, id, false)? {
+                match self.held(store, (id, Some(id)), false)? {
                     Hold::Edit => {
                         held = Hold::Edit;
                         break 'reads;
@@ -356,9 +385,10 @@ impl Edits {
 
     /// docs/spec/runtime/dispatch.yaml, Readback
     fn output(&self, id: &str) -> bool {
-        self.rows
-            .get(id)
-            .is_some_and(|edit| edit.pass == self.pass && edit.output)
+        self.records
+            .number(id)
+            .and_then(|number| self.edits.rows.get(&number))
+            .is_some_and(|edit| edit.pass == self.edits.pass && edit.output)
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readback
@@ -390,19 +420,27 @@ impl Edits {
 
     /// docs/spec/runtime/dispatch.yaml, Readback
     fn every_returned(&self, outside: impl Fn(&str) -> bool) -> bool {
-        self.rows.iter().all(|(id, edit)| {
-            edit.pass != self.pass || !edit.output || !outside(id) || edit.hold != Some(Hold::Free)
+        let pass = self.edits.pass;
+        self.edits.rows.iter().all(|(number, edit)| {
+            edit.pass != pass
+                || !edit.output
+                || edit.hold != Some(Hold::Free)
+                || !self.records.id(*number).is_some_and(&outside)
         })
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readback
     pub(super) fn forget(&mut self) {
-        let pass = self.pass;
-        let filings = &mut self.filings;
-        self.rows.retain(|id, edit| {
+        let Self {
+            edits,
+            records,
+            watch,
+        } = self;
+        let pass = edits.pass;
+        edits.rows.retain(|number, edit| {
             let keep = edit.pass == pass;
             if !keep {
-                filings.push((Arc::clone(id), false));
+                records.unhear(*number, *watch);
             }
             keep
         });

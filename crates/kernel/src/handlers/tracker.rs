@@ -13,7 +13,7 @@ use super::meter::{End, Interval};
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadSet {
     pub(crate) whole: Vec<String>,
-    pub(crate) docs: Docs,
+    pub(crate) docs: Ids,
     pub(crate) disclosed: Vec<ReadFields>,
     pub(crate) points: Vec<ReadPoint>,
     pub(crate) windows: Vec<ReadWindow>,
@@ -48,13 +48,12 @@ impl ReadSet {
     pub(crate) fn join(&mut self, copied: Copied) {
         let mut tables: BTreeMap<String, Arc<str>> = BTreeMap::new();
         let mut sets: BTreeMap<BTreeSet<String>, Arc<[String]>> = BTreeMap::new();
+        let mut joined: BTreeMap<String, Vec<Arc<str>>> = BTreeMap::new();
         for ((table, id), fields) in copied.rows {
-            if let Some(ids) = self.docs.get_mut(&table) {
-                ids.insert(Arc::clone(&id));
-            } else {
-                self.docs
-                    .insert(table.clone(), BTreeSet::from([Arc::clone(&id)]));
-            }
+            joined
+                .entry(table.clone())
+                .or_default()
+                .push(Arc::clone(&id));
             if fields.is_empty() {
                 continue;
             }
@@ -73,6 +72,14 @@ impl ReadSet {
                 shared
             };
             self.shown.push(ReadShown { table, id, fields });
+        }
+        for (table, mut ids) in joined {
+            if let Some(held) = self.docs.remove(&table) {
+                ids.extend(held);
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            self.docs.insert(table, ids.into_boxed_slice());
         }
     }
 }
@@ -121,6 +128,8 @@ pub(crate) struct ReadMatch {
 
 /// docs/spec/runtime/dispatch.yaml, Tracked
 pub(crate) type Docs = BTreeMap<String, BTreeSet<Arc<str>>>;
+/// docs/spec/runtime/dispatch.yaml, Tracked
+pub(crate) type Ids = BTreeMap<String, Box<[Arc<str>]>>;
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadFields {
@@ -413,7 +422,11 @@ impl Tracker {
         }
         let set = ReadSet {
             whole: whole.into_iter().collect(),
-            docs: self.docs,
+            docs: self
+                .docs
+                .into_iter()
+                .map(|(table, ids)| (table, ids.into_iter().collect()))
+                .collect(),
             disclosed: self
                 .disclosed
                 .into_iter()

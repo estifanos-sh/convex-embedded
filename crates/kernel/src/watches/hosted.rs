@@ -16,7 +16,8 @@ use crate::handlers::{Done, ReadSet, Reads};
 use crate::outbox::Outbox;
 
 use super::Watches;
-use super::heard::{Filed, Heard, Inbox};
+use super::heard::{Filed, Inbox};
+use super::records::Records;
 use super::retained::{Cache, Edits, Readback, Spliced};
 use super::scope::{Held, Scope, Watch};
 
@@ -205,7 +206,7 @@ impl View {
 
     #[cfg(feature = "counters")]
     pub(super) fn held(&self) -> u64 {
-        self.edits.heard().count() as u64
+        self.edits.len() as u64
     }
 
     pub(super) fn new(args: &Value, hosted: bool) -> Self {
@@ -259,22 +260,21 @@ impl View {
     }
 
     /// docs/spec/queries/watches.yaml, Unreturned
-    pub(super) fn hear(&mut self, watch: Watch, heard: &mut Heard) {
-        heard.edits(watch, self.edits.filed());
+    pub(super) fn hear(&mut self, watch: Watch, heard: &mut Records) {
         let Some(reading) = self
             .retained
             .as_mut()
             .and_then(|kept| kept.reading.as_mut())
         else {
-            heard.results(watch, &mut self.heard, Vec::new());
+            heard.results(watch, &mut self.heard, &[]);
             return;
         };
         if let Some(ids) = reading.heard() {
-            heard.results(watch, &mut self.heard, ids);
+            heard.results(watch, &mut self.heard, &ids);
         }
     }
 
-    pub(super) fn unhear(&mut self, watch: Watch, heard: &mut Heard) {
+    pub(super) fn unhear(&mut self, watch: Watch, heard: &mut Records) {
         heard.unfile(watch, &mut self.heard, self.edits.heard());
     }
 

@@ -7,11 +7,17 @@ pub(crate) enum Few<T> {
     #[default]
     Empty,
     One(T),
-    Many(BTreeSet<T>),
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    Two(T, T),
+    #[expect(
+        clippy::box_collection,
+        reason = "docs/spec/runtime/dispatch.yaml, Readers"
+    )]
+    Many(Box<BTreeSet<T>>),
 }
 
 pub(crate) enum Iter<'a, T> {
-    One(Option<&'a T>),
+    Inline(Option<&'a T>, Option<&'a T>),
     Many(btree_set::Iter<'a, T>),
 }
 
@@ -20,7 +26,7 @@ impl<'a, T> Iterator for Iter<'a, T> {
 
     fn next(&mut self) -> Option<&'a T> {
         match self {
-            Self::One(one) => one.take(),
+            Self::Inline(first, second) => first.take().or_else(|| second.take()),
             Self::Many(many) => many.next(),
         }
     }
@@ -36,14 +42,11 @@ impl<'a, T: Ord> IntoIterator for &'a Few<T> {
 }
 
 impl<T: Ord> Few<T> {
-    pub(crate) const fn one(member: T) -> Self {
-        Self::One(member)
-    }
-
     pub(crate) fn iter(&self) -> Iter<'_, T> {
         match self {
-            Self::Empty => Iter::One(None),
-            Self::One(one) => Iter::One(Some(one)),
+            Self::Empty => Iter::Inline(None, None),
+            Self::One(one) => Iter::Inline(Some(one), None),
+            Self::Two(first, second) => Iter::Inline(Some(first), Some(second)),
             Self::Many(many) => Iter::Many(many.iter()),
         }
     }
@@ -55,26 +58,72 @@ impl<T: Ord> Few<T> {
     pub(crate) fn first(&self) -> Option<&T> {
         match self {
             Self::Empty => None,
-            Self::One(one) => Some(one),
+            Self::One(first) | Self::Two(first, _) => Some(first),
             Self::Many(many) => many.first(),
         }
     }
 
     pub(crate) fn insert(&mut self, member: T) -> bool {
         match self {
-            Self::Empty => {
-                *self = Self::One(member);
-                true
-            }
             Self::One(one) if *one == member => false,
-            Self::One(_) => {
-                let Self::One(one) = std::mem::take(self) else {
-                    return false;
+            Self::Two(first, second) if *first == member || *second == member => false,
+            Self::Many(many) => many.insert(member),
+            Self::Empty | Self::One(_) | Self::Two(..) => {
+                *self = match std::mem::take(self) {
+                    Self::One(one) if one < member => Self::Two(one, member),
+                    Self::One(one) => Self::Two(member, one),
+                    Self::Two(first, second) => {
+                        Self::Many(Box::new(BTreeSet::from([first, second, member])))
+                    }
+                    Self::Empty | Self::Many(_) => Self::One(member),
                 };
-                *self = Self::Many(BTreeSet::from([one, member]));
                 true
             }
-            Self::Many(many) => many.insert(member),
+        }
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    pub(crate) fn get<Q: Ord + ?Sized>(&self, key: &Q) -> Option<&T>
+    where
+        T: Borrow<Q>,
+    {
+        match self {
+            Self::Many(many) => many.get(key),
+            _ => self.iter().find(|one| <T as Borrow<Q>>::borrow(one) == key),
+        }
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    pub(crate) fn take<Q: Ord + ?Sized>(&mut self, key: &Q) -> Option<T>
+    where
+        T: Borrow<Q>,
+    {
+        let held = |one: &T| <T as Borrow<Q>>::borrow(one) == key;
+        match std::mem::take(self) {
+            Self::One(one) if held(&one) => Some(one),
+            Self::Two(first, second) if held(&first) => {
+                *self = Self::One(second);
+                Some(first)
+            }
+            Self::Two(first, second) if held(&second) => {
+                *self = Self::One(first);
+                Some(second)
+            }
+            Self::Many(mut many) => {
+                let taken = many.take(key);
+                *self = if many.len() == 2
+                    && let (Some(first), Some(second)) = (many.pop_first(), many.pop_first())
+                {
+                    Self::Two(first, second)
+                } else {
+                    Self::Many(many)
+                };
+                taken
+            }
+            other => {
+                *self = other;
+                None
+            }
         }
     }
 
@@ -82,18 +131,25 @@ impl<T: Ord> Few<T> {
     where
         T: Borrow<Q>,
     {
+        let held = |one: &T| <T as Borrow<Q>>::borrow(one) == member;
         match self {
-            Self::One(one) if <T as Borrow<Q>>::borrow(one) == member => {
+            Self::One(one) if held(one) => {
                 *self = Self::Empty;
                 true
             }
-            Self::Empty | Self::One(_) => false,
+            Self::Two(first, second) if held(first) || held(second) => {
+                if let Self::Two(first, second) = std::mem::take(self) {
+                    *self = Self::One(if held(&first) { second } else { first });
+                }
+                true
+            }
+            Self::Empty | Self::One(_) | Self::Two(..) => false,
             Self::Many(many) => {
                 let removed = many.remove(member);
-                if many.len() == 1
-                    && let Some(last) = many.pop_first()
+                if many.len() == 2
+                    && let (Some(first), Some(second)) = (many.pop_first(), many.pop_first())
                 {
-                    *self = Self::One(last);
+                    *self = Self::Two(first, second);
                 }
                 removed
             }
