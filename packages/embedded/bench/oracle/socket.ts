@@ -573,10 +573,9 @@ class Socket {
     let failed = false;
     if (kind === "lookup") this.#store.unread = this.#unlooked;
     this.#store.queried = [];
-    this.#store.journal = query.journal;
     try {
       const value = convexToJson(
-        Registry.value(await this.#registry.query(query.udfPath, query.args)),
+        Registry.value(await this.#registry.query(query.udfPath, query.args, query)),
       );
       if (query.udfPath === this.#failing) throw new Error(Socket.#limit);
       const text = JSON.stringify(value);
@@ -584,7 +583,6 @@ class Socket {
       query.value = text;
       query.kind = kind;
       query.read = { reads: this.#store.queried, at };
-      query.journal = this.#store.journal;
       return { type: "QueryUpdated", value, logLines: [], journal: query.journal ?? null };
     } catch (error) {
       const data: unknown = Reflect.get(Object(error), "data");

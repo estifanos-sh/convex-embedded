@@ -521,11 +521,14 @@ export class Registry {
     return ops;
   }
 
-  /** The query `name` at the newest version. */
-  async query(name: string, args: unknown): Promise<unknown> {
+  /** The query `name` at the newest version, run for `subscribed` with its journal where a
+   * subscription runs it. */
+  async query(name: string, args: unknown, subscribed?: { journal?: string }): Promise<unknown> {
     const { run } = this.#handler(Registry.reference(name));
-    return await this.store.read(this.store.now, async (ctx) =>
-      crossed(await run(this.ctx(ctx, name, false), crossed(args))),
+    return await this.store.read(
+      this.store.now,
+      async (ctx) => crossed(await run(this.ctx(ctx, name, false), crossed(args))),
+      subscribed,
     );
   }
 

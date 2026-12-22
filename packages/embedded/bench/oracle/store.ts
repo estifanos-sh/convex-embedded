@@ -455,8 +455,7 @@ class Scan implements AsyncIterable<Doc> {
     const start: Cursor | undefined =
       options.cursor === null ? { kind: "start" } : Scan.decode(options.cursor);
     const pinned =
-      (options.endCursor ?? (this.txn.writable ? undefined : this.txn.versions.journal)) ||
-      undefined;
+      (options.endCursor ?? (this.txn.writable ? undefined : this.txn.journal)) || undefined;
     const end = pinned === undefined ? undefined : Scan.decode(pinned);
     // convex-backend `async_syscall.rs`, `query_page`
     Answer.check(options);
@@ -471,7 +470,7 @@ class Scan implements AsyncIterable<Doc> {
       this.txn.paginated = true;
     }
     const answered = await this.#page(start, end, pinned, options.numItems);
-    if (!this.txn.writable) this.txn.versions.journal = answered.continueCursor;
+    if (!this.txn.writable) this.txn.journal = answered.continueCursor;
     return answered;
   }
 
@@ -563,6 +562,9 @@ class Txn {
   readonly tabled: Tabled = { read: {}, written: {} };
   /** docs/spec/queries/pagination.yaml, Single */
   paginated = false;
+  /** A query's journal, as Convex's (docs/spec/queries/pagination.yaml, Journal): the end its page
+   * is pinned at, as its subscription carried it in, then as its `paginate` answered it. */
+  journal: string | undefined;
   readonly used: Used = {
     documentsRead: 0,
     bytesRead: 0,
@@ -938,9 +940,6 @@ export class Versions implements HostedIds {
   };
   /** What the last query read, as a subscription's read set holds it. */
   queried: readonly Read[] = [];
-  /** The running query's journal, as Convex's: the end its page is pinned at, which its `paginate`
-   * reads through, and sets on a first run (docs/spec/queries/pagination.yaml, Journal). */
-  journal: string | undefined;
 
   /** What the deployment's mutations spent (`growth.ts`): every count of {@link counted}, and the
    * documents they read and wrote, the bytes written and the further reads of a push, outside any
@@ -1141,16 +1140,24 @@ export class Versions implements HostedIds {
   }
 
   /** A query at `version` (a stale snapshot when older than {@link now}). */
-  async read<T>(version: number, body: (ctx: Ctx) => Promise<T>): Promise<T> {
+  /** `body` at `version`, a query run with `subscribed`'s journal, which the run's own replaces,
+   * thrown or not; a run no subscription made starts with none. */
+  async read<T>(
+    version: number,
+    body: (ctx: Ctx) => Promise<T>,
+    subscribed?: { journal?: string },
+  ): Promise<T> {
     const base = this.#versions[Math.max(0, Math.min(version, this.now))];
     if (base === undefined) throw new EmbeddedInvariantError("oracle store: no version");
     const at = Math.max(0, Math.min(version, this.now));
     const txn = new Txn(base, this, false, at);
+    txn.journal = subscribed?.journal;
     try {
       return await body(this.#ctx(txn, at));
     } finally {
-      // A run that throws keeps its reads: Convex holds its subscription on them.
+      // A run that throws keeps its reads and its journal: Convex holds its subscription on them.
       this.queried = txn.reads;
+      if (subscribed !== undefined && txn.journal !== undefined) subscribed.journal = txn.journal;
     }
   }
 
