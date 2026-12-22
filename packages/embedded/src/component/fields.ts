@@ -21,7 +21,7 @@ import { Cross } from "./crossing";
 import { handlesValidator } from "./handles";
 import { Reset } from "./reset";
 import { crossAnswerValidator, crossingValidator, forwardedValidator } from "../server/batch";
-import { unitValidator, writtenValidator } from "../schema/embedded";
+import { heldFields, writtenValidator } from "../schema/embedded";
 import { Stamp } from "./stamp";
 import { Keyrings } from "./keyring";
 import { hostedFields, hostedFieldValidator, hostingFieldValidator } from "./chunks";
@@ -1190,8 +1190,7 @@ const foldArgs = () => ({
   /** The room the row is in, by its audience row's id ({@link Ranked}): each unit its fold renders
    * takes its marks and its cells' sources, a synthesized one for a record no frame of it made. */
   room: v.optional(v.string()),
-  /** {@link Ranked} */
-  units: v.optional(v.array(unitValidator())),
+  ...heldFields(),
   fields: v.array(declaredValidator()),
   /** The row's held fields, whose lines a push logs with no control. */
   holds: v.optional(v.array(holdValidator())),
@@ -1238,7 +1237,7 @@ export const fold = mutation({
         units: [],
       };
     const rooms = new Rooms(ctx);
-    rooms.holds(args.table, args.rowId, args.units ?? []);
+    rooms.holds(args.table, args.rowId, args.units ?? [], args.placed);
     const answer = { ...(await settled(ctx, args, control, rooms)), units: rooms.written };
     const waits = reset.waits?.field;
     const waiting = waits === undefined ? null : await controls.field(waits);

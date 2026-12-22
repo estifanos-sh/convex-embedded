@@ -28,7 +28,7 @@ import { Domain } from "../lib/domain";
 import { EMBEDDED_SNAPSHOT_STALE, EmbeddedError, errorMessage, hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import type { Usage } from "../lib/limit";
-import { EMBEDDED, Embedded, type Unit } from "../schema/embedded";
+import { EMBEDDED, Embedded, type Placement, type Unit } from "../schema/embedded";
 import { fieldValue } from "../schema/field";
 import { decodeValue } from "../runtime/context/values";
 import { bounded } from "./capture";
@@ -372,12 +372,7 @@ export class Settle {
             )
               throw hostedError(EMBEDDED_SNAPSHOT_STALE, `${table} ${rowId} moved since`);
         }
-        const shown = Settle.#shown(
-          row,
-          folded.held,
-          holding,
-          folded.units.map(({ unit }) => unit),
-        );
+        const shown = Settle.#shown(row, folded.held, holding, folded.units);
         const digests = await Settle.#render(
           ctx,
           lineages,
@@ -569,9 +564,12 @@ export class Settle {
   }
 
   /** {@link Ranked} */
-  static #units(this: void, row: GenericDocument): { units?: Unit[] } {
-    const { units } = Embedded.decode(row);
-    return units.length === 0 ? {} : { units: [...units] };
+  static #units(this: void, row: GenericDocument): { units?: Unit[]; placed?: ArrayBuffer } {
+    const { units, room } = Embedded.decode(row);
+    return {
+      ...(units.length === 0 ? {} : { units: [...units] }),
+      ...(room === undefined ? {} : { placed: room }),
+    };
   }
 
   /** {@link Slice} */
@@ -607,7 +605,7 @@ export class Settle {
     row: GenericDocument,
     held: readonly { name: string; shown: boolean; version?: Version; value?: Value }[],
     fields: readonly { name: string; kind: Kind }[],
-    units: readonly Unit[],
+    units: readonly Placement[],
   ): Record<string, Value> {
     const patch: Record<string, Value> = {};
     const versions: Record<string, Value> = {};

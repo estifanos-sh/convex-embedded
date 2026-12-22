@@ -23,7 +23,7 @@ import { Seal } from "../lib/seal";
 import { hostedError } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
-import { EMBEDDED, Embedded, type Unit } from "../schema/embedded";
+import { EMBEDDED, Embedded, type Placement } from "../schema/embedded";
 import { decodeValue } from "../runtime/context/values";
 import { Writer } from "../sequence/writer";
 import { emptyValue } from "../sequence/schema";
@@ -394,11 +394,11 @@ export class Call {
           patch.patch[name] = before[name];
       }
     }
-    const units = new Map<string, Unit[]>();
-    for (const { table, rowId, unit } of final.units) {
-      const key = Call.#key({ table, rowId });
-      held(table, rowId);
-      units.set(key, [...(units.get(key) ?? []), unit]);
+    const units = new Map<string, Placement[]>();
+    for (const placed of final.units) {
+      const key = Call.#key(placed);
+      held(placed.table, placed.rowId);
+      units.set(key, [...(units.get(key) ?? []), placed]);
     }
     for (const [key, { table, rowId, patch, versions }] of patches) {
       if (gone.has(key)) continue;

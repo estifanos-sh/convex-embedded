@@ -20,6 +20,8 @@ const found = (each: Red): void => {
 
 if (kind === "viewed") {
   process.exitCode = Growth.viewed(found, say).failed === 0 ? 0 : 1;
+} else if (kind === "moved") {
+  process.exitCode = Growth.moved(found, say).failed === 0 ? 0 : 1;
 } else if (FIELDED.some(([name]) => kind === name)) {
   const { failed } = await Growth.fielded(found, say);
   process.exitCode = red + failed === 0 ? 0 : 1;

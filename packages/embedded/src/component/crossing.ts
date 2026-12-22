@@ -178,7 +178,8 @@ const roomed = async (room: Rooms, record: Pushed, { at, arrives }: Framed): Pro
     await room.pass(writer, pushed.claims ?? []);
     return;
   }
-  for (const { table, rowId, holds } of pushed.units ?? []) room.holds(table, rowId, holds ?? []);
+  for (const { table, rowId, units, placed } of pushed.units ?? [])
+    room.holds(table, rowId, units ?? [], placed);
   const rows = new Set((pushed.units ?? []).map(({ table, rowId }) => `${table}\u0000${rowId}`));
   const units = [
     ...(pushed.units ?? []).filter(({ cells }) => cells.length > 0),
@@ -463,8 +464,10 @@ export class Cross {
     this.#snapped = new Map(Paged.decode(args.rows).map((row) => [key(row), row]));
     this.#meter = new Meter(ctx);
     this.#room = new Rooms(ctx);
-    for (const { table, rowId, row } of this.#snapped.values())
-      this.#room.holds(table, rowId, Embedded.decode(row).units);
+    for (const { table, rowId, row } of this.#snapped.values()) {
+      const { units, room } = Embedded.decode(row);
+      this.#room.holds(table, rowId, units, room);
+    }
     this.#insertions = new Insertions(ctx.db);
   }
 

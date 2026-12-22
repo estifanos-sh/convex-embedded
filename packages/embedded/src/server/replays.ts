@@ -793,14 +793,15 @@ export class Replays {
       if (!installation.roomed(table) && !accounted) continue;
       const left = capture.left(table, rowId);
       const room = installation.room(table, rowId, left);
-      const { units: holds } = Embedded.decode(left);
+      const { units: held, room: placed } = Embedded.decode(left);
       units.push({
         table,
         rowId,
         unit: "",
         ...(typeof room === "string" ? { room } : {}),
         cells: [...cells],
-        ...(holds.length === 0 ? {} : { holds: [...holds] }),
+        ...(held.length === 0 ? {} : { units: [...held] }),
+        ...(placed === undefined ? {} : { placed }),
       });
       for (const declared of installation.sealed.get(table) ?? []) {
         const value = left?.[declared.field];

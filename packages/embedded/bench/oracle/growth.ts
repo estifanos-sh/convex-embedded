@@ -33,8 +33,17 @@ import { type Metered, System } from "./system";
 import type { Versions } from "./store";
 import { Mutation } from "../../src/server/mutation";
 import { Views } from "../../src/server/views";
+import { UnitRow } from "../../src/component/unitrow";
+import { Reference } from "../../src/sequence/room/reference";
+import { Writer } from "../../src/lib/writer";
 import { valueObject } from "../../src/sequence/values";
-import { EMBEDDED, type Written } from "../../src/schema/embedded";
+import {
+  EMBEDDED,
+  Embedded,
+  type Placement,
+  type Unit,
+  type Written,
+} from "../../src/schema/embedded";
 import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
@@ -777,6 +786,94 @@ export class Growth {
 
   /** docs/spec/fields/log.yaml, Hosted: a hosted run's view of a list not started whose item holds
    * a rich text with no marks renders it as the row holds it. */
+  /** docs/spec/sync/peers.yaml, Ranked; Departed: a room row's plain unit states the epoch of the
+   * arrival that moved it into its room, kept across a write naming the same room, the next
+   * arrival's where a write moves it, and none where a write names another room than its epoch's
+   * with no arrival, as a move no frame made (a plain Convex write of its audience field); and a
+   * unit's stored bytes decode to the unit they were written from (runtime/schema.yaml, Versioned). */
+  static moved(
+    this: void,
+    _found: (red: Red) => void,
+    print: (line: string) => void,
+  ): { pairs: number; failed: number } {
+    const [a, b] = ["spaces|a", "spaces|b"];
+    const arrival = (turn: number, fill: number): Reference =>
+      new Reference(
+        { account: 1, device: 1 },
+        turn,
+        new Uint8Array(32).fill(fill),
+        { successions: 0, removals: 0 },
+        1n,
+      );
+    const into = (reference: Reference, room: string) => ({
+      writer: "00".repeat(16),
+      counter: reference.turn,
+      frame: { scope: { kind: "audience" as const, audience: room }, reference, arrives: true },
+    });
+    const edit = { writer: "00".repeat(16), counter: 9 };
+    const bytes = (reference: Reference): string =>
+      [...Writer.encode((out) => reference.encode(out))].join(",");
+    const epoch = ({ unit }: Placement): string =>
+      unit.epoch === undefined ? "none" : [...new Uint8Array(unit.epoch)].join(",");
+    const row = { table: "blocks", rowId: "blocks:1", unit: "" };
+    const failures: string[] = [];
+    try {
+      const arrivedA = arrival(3, 7);
+      const inA = new UnitRow({ ...row, room: a }).unit(
+        null,
+        undefined,
+        [into(arrivedA, a)],
+        ["space"],
+      );
+      if (epoch(inA) !== bytes(arrivedA)) failures.push(`arrival into a stated ${epoch(inA)}`);
+      const kept = new UnitRow({ ...row, room: a }).unit(inA.unit, inA.room, [edit], ["order"]);
+      if (epoch(kept) !== bytes(arrivedA))
+        failures.push(`a write of other fields in a stated ${epoch(kept)}, not a's arrival`);
+      const arrivedB = arrival(4, 8);
+      const inB = new UnitRow({ ...row, room: b }).unit(
+        kept.unit,
+        kept.room,
+        [into(arrivedB, b)],
+        ["space"],
+      );
+      if (epoch(inB) !== bytes(arrivedB))
+        failures.push(`a move to b stated ${epoch(inB)}, not b's arrival`);
+      const outOfBand = new UnitRow({ ...row, room: b }).unit(
+        kept.unit,
+        kept.room,
+        [edit],
+        ["order"],
+      );
+      if (epoch(outOfBand) !== "none")
+        failures.push(`a write after a move no frame made stated ${epoch(outOfBand)}, not none`);
+      let three: Placement | undefined;
+      for (const [counter, cell] of ["a", "b", "c"].entries())
+        three = new UnitRow(row).unit(
+          three?.unit ?? null,
+          three?.room,
+          [{ writer: "01".repeat(16), counter }],
+          [cell],
+        );
+      if (three !== undefined) {
+        const placed = new Embedded({}, undefined, undefined, undefined, {}).placing([three]);
+        const [stored] = Embedded.decode({ [EMBEDDED]: placed.value }).units;
+        const spelled = (unit: Unit | undefined): string =>
+          unit === undefined
+            ? "none"
+            : `${unit.cells.map(({ cell, source }) => `${cell}:${source}`).join(",")} ${[
+                ...new Uint8Array(unit.sources),
+              ].join(",")}`;
+        if (spelled(stored) !== spelled(three.unit))
+          failures.push(`a unit of three sources read back as ${spelled(stored)}`);
+      }
+    } catch (error) {
+      failures.push(error instanceof Error ? error.message : String(error));
+    }
+    for (const failure of failures)
+      print(`growth: RED deployment moved: ${failure}; replay: sweep moved`);
+    return { pairs: 0, failed: failures.length };
+  }
+
   static viewed(
     this: void,
     _found: (red: Red) => void,
@@ -1066,6 +1163,8 @@ export class Growth {
       reds += forged.failed;
       const viewed = Growth.viewed(report, print);
       reds += viewed.failed;
+      const moved = Growth.moved(report, print);
+      reds += moved.failed;
       const kept = await Growth.kept(report, print);
       reds += kept.failed;
       const rooted = await Growth.rooted(report, print);

@@ -16,7 +16,7 @@ import { type Framed, Frames } from "./frames";
 import { REFERENCE, UnitRow } from "./unitrow";
 import type { Taken } from "./chunked/fold";
 import type { Doc, Id, MutationCtx } from "./server";
-import { type Unit, unitValidator, type Written } from "../schema/embedded";
+import { heldFields, type Unit, type Written } from "../schema/embedded";
 import type {
   Departed,
   Ranked,
@@ -59,8 +59,7 @@ export const roomUnitValidator = () =>
     unit: v.string(),
     room: v.optional(v.string()),
     cells: v.array(v.string()),
-    /** {@link Ranked} */
-    holds: v.optional(v.array(unitValidator())),
+    ...heldFields(),
   });
 export type RoomUnit = Infer<ReturnType<typeof roomUnitValidator>>;
 
@@ -115,26 +114,35 @@ export class Room {
   /** {@link Ranked} */
   readonly #units = new Map<string, Written>();
   /** {@link Ranked} */
-  readonly #held = new Map<string, readonly Unit[]>();
+  readonly #held = new Map<string, { units: readonly Unit[]; placed: ArrayBuffer | undefined }>();
 
   constructor(private readonly ctx: MutationCtx) {
     this.#frames = new Frames(ctx.db);
   }
 
   /** {@link Ranked} */
-  holds(table: string, rowId: string, units: readonly Unit[]): void {
-    this.#held.set(`${table}\u0000${rowId}`, units);
+  holds(
+    table: string,
+    rowId: string,
+    units: readonly Unit[],
+    placed: ArrayBuffer | undefined,
+  ): void {
+    this.#held.set(`${table}\u0000${rowId}`, { units, placed });
   }
 
   /** {@link Ranked} */
-  #stored(table: string, rowId: string, unit: string): Unit | null {
-    const units = this.#held.get(`${table}\u0000${rowId}`);
-    if (units === undefined)
+  #stored(
+    table: string,
+    rowId: string,
+    unit: string,
+  ): { unit: Unit | null; room: ArrayBuffer | undefined } {
+    const held = this.#held.get(`${table}\u0000${rowId}`);
+    if (held === undefined)
       throw hostedError(
         "EMBEDDED_INVARIANT",
         "a room unit renders over a row its call does not hold",
       );
-    return units.find((each) => each.unit === unit) ?? null;
+    return { unit: held.units.find((each) => each.unit === unit) ?? null, room: held.placed };
   }
 
   /** {@link Ranked} */
@@ -397,11 +405,11 @@ export class Room {
   ): Promise<void> {
     if (records.length === 0) return;
     const key = `${table}\u0000${rowId}\u0000${unit}`;
-    const held = this.#units.get(key)?.unit ?? this.#stored(table, rowId, unit);
+    const { unit: held, room: was } = this.#units.get(key) ?? this.#stored(table, rowId, unit);
     this.#units.set(key, {
       table,
       rowId,
-      unit: new UnitRow({ table, rowId, unit, room }).unit(held, records, cells),
+      ...new UnitRow({ table, rowId, unit, room }).unit(held, was, records, cells),
     });
   }
 

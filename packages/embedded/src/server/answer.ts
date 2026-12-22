@@ -7,7 +7,6 @@ import type {
 } from "convex/server";
 
 import { Value } from "../client/value";
-import { Writer } from "../lib/writer";
 import { unbase64 } from "../lib/base64";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
@@ -156,25 +155,6 @@ export class Answer {
     private readonly installation: Installation,
   ) {}
 
-  /** {@link Ranked} */
-  static units(this: void, units: NonNullable<QueryRow["units"]>): ArrayBuffer {
-    return Writer.encode((out) => {
-      out.count(units.length);
-      for (const { unit, marks, sources, cells, epoch } of units) {
-        out.str(unit);
-        out.bytes(new Uint8Array(marks));
-        out.bytes(new Uint8Array(sources));
-        out.count(cells.length);
-        for (const { cell, source } of cells) {
-          out.str(cell);
-          out.count(source);
-        }
-        out.bool(epoch !== undefined);
-        if (epoch !== undefined) out.raw(new Uint8Array(epoch));
-      }
-    }).slice().buffer;
-  }
-
   /** {@link Unreturned} */
   static disclosed(this: void, value: unknown, rows: readonly QueryRow[]): ReadonlySet<QueryRow> {
     let named: Map<string, QueryRow> | undefined;
@@ -309,7 +289,7 @@ export class Answer {
     return units === undefined ||
       (!this.installation.roomed(table) && !scoped.has(memberKey(table, rowId)))
       ? undefined
-      : Answer.units(units);
+      : Embedded.encode(units);
   }
 
   static #change(this: void, { row, files, text, units }: Sent): Answered["changes"][number] {

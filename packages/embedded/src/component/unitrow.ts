@@ -6,7 +6,7 @@ import { Writer } from "../lib/writer";
 import { Marks } from "../sequence/room/marks";
 import { type Era, Rank } from "../sequence/room/rank";
 import { Reference } from "../sequence/room/reference";
-import type { Unit } from "../schema/embedded";
+import type { Placement, Unit } from "../schema/embedded";
 import type { Rendered, RoomUnit } from "./room";
 import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 
@@ -17,7 +17,12 @@ export class UnitRow {
   constructor(private readonly place: Pick<RoomUnit, "table" | "rowId" | "unit" | "room">) {}
 
   /** {@link Ranked} */
-  unit(held: Unit | null, records: readonly Rendered[], cells: readonly string[]): Unit {
+  unit(
+    held: Unit | null,
+    was: ArrayBuffer | undefined,
+    records: readonly Rendered[],
+    cells: readonly string[],
+  ): Placement {
     const { table, rowId, unit, room } = this.place;
     const last = records.at(-1) ?? {};
     const marks =
@@ -48,24 +53,34 @@ export class UnitRow {
       cellsOut.push({ cell, source: index });
     }
     cellsOut.sort((a, b) => compare(a.cell, b.cell));
-    const moved = unit === "" && room !== undefined && held?.room !== room;
+    const rendered = room === undefined ? undefined : UnitRow.room(room);
+    const moved =
+      unit === "" &&
+      rendered !== undefined &&
+      !(
+        was !== undefined &&
+        was.byteLength === rendered.byteLength &&
+        new Uint8Array(rendered).every((byte, at) => byte === new Uint8Array(was)[at])
+      );
     const arrival = last.frame?.arrives === true ? last.frame.reference : undefined;
     const epoch = moved
       ? arrival === undefined
         ? undefined
         : Writer.encode((out) => arrival.encode(out), REFERENCE).slice().buffer
       : held?.epoch;
-    const placed = room ?? held?.room;
+    const placed = unit === "" ? (rendered ?? was) : undefined;
     return {
-      unit,
+      unit: {
+        unit,
+        ...(epoch === undefined ? {} : { epoch }),
+        marks,
+        sources: Writer.encode((out) => {
+          out.count(kept.length);
+          for (const source of kept) out.raw(source);
+        }).slice().buffer,
+        cells: cellsOut,
+      },
       ...(placed === undefined ? {} : { room: placed }),
-      ...(epoch === undefined ? {} : { epoch }),
-      marks,
-      sources: Writer.encode((out) => {
-        out.count(kept.length);
-        for (const source of kept) out.raw(source);
-      }).slice().buffer,
-      cells: cellsOut,
     };
   }
 
@@ -121,6 +136,11 @@ export class UnitRow {
       era,
       depth + 1n,
     );
+  }
+
+  /** {@link Ranked} */
+  static room(this: void, room: string): ArrayBuffer {
+    return new Hasher(Domain.PLAIN).text(room).finish().slice().buffer;
   }
 
   static #sources(this: void, bytes: ArrayBuffer): Uint8Array[] {

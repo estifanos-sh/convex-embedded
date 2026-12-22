@@ -1478,7 +1478,8 @@ Ranked:
     of the arrival record whose push last moved the row into its room, written by that push's
     render, none for a row no arrival moved there, so the answer states where the row stands in
     the same snapshot as the marks that decided its moves (Departed). A render moves the row where
-    it names another room than the unit last rendered in, or is the unit's first; it states the
+    it names another room than the unit last rendered in, the one whose digest the row keeps beside its units, for
+    an epoch's reference names its room author and turn, which name no room, or is the unit's first; it states the
     record's reference only where the push names the record's frame there as an arrival of the
     row, and none otherwise (an insert, or an edit after a move no frame made). The row's epoch is
     its plain unit's alone: an end reads it from the plain unit's landing and lands a

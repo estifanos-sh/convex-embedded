@@ -11,7 +11,13 @@ import type {
 
 import { ensureReplicatedTable } from "../schema/define";
 import { fieldValue } from "../schema/field";
-import { EMBEDDED, Embedded, type Unit, type Written as Placed } from "../schema/embedded";
+import {
+  EMBEDDED,
+  Embedded,
+  type Placement,
+  type Unit,
+  type Written as Placed,
+} from "../schema/embedded";
 import { root } from "../schema/disclosure";
 import { ProjectedQuery } from "./hosted";
 import { DocumentSize } from "../lib/size";
@@ -38,7 +44,7 @@ import { UnitRow } from "../component/unitrow";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
 import { type Kind, emptyValue } from "../sequence/schema";
-import { equalValues, valueObject } from "../sequence/values";
+import { equalValues } from "../sequence/values";
 import { HeldKind } from "./held";
 import { disclosedOf } from "./settles";
 import { Veiled } from "./veiled";
@@ -167,7 +173,12 @@ export class Capture implements HostedWriter {
   /** {@link Ranked} */
   readonly #cells = new Map<
     string,
-    { cells: Set<string>; held: readonly unknown[]; found: readonly Unit[] }
+    {
+      cells: Set<string>;
+      held: ArrayBuffer | undefined;
+      found: readonly Unit[];
+      room: ArrayBuffer | undefined;
+    }
   >();
   /** {@link Ranked} */
   #placing = false;
@@ -290,7 +301,7 @@ export class Capture implements HostedWriter {
     /** {@link Inline} */
     const lineage = this.lineages.minted(table, this.ledger.next(table));
     const filed = decodeValue(
-      new Embedded({}, [], lineage, await this.lineages.refs(table, value)).value,
+      new Embedded({}, undefined, undefined, lineage, await this.lineages.refs(table, value)).value,
     );
     const written = filed === undefined ? value : { ...value, [EMBEDDED]: filed };
     bounded(written, (shortest) => this.idLength(table, shortest));
@@ -1459,7 +1470,7 @@ export class Capture implements HostedWriter {
       const { table, rowId } = memberOf(key);
       if (!this.ledger.inserted(rowId)) return [];
       const unit = this.#unit(table, rowId, this.left(table, rowId));
-      return unit === undefined ? [] : [{ table, rowId, unit }];
+      return unit === undefined ? [] : [{ table, rowId, ...unit }];
     });
   }
 
@@ -1473,26 +1484,16 @@ export class Capture implements HostedWriter {
     const unit = this.#unit(table, id, row);
     if (unit === undefined) return undefined;
     const cell = this.#cells.get(memberKey(table, id));
-    const named = new Map(
-      (embedded.held === cell?.held ? cell.found : embedded.units).map((held) => [held.unit, held]),
+    return decodeValue(
+      embedded.placing(
+        [unit],
+        cell !== undefined && embedded.held === cell.held ? cell.found : embedded.units,
+      ).value ?? {},
     );
-    named.set(unit.unit, unit);
-    const placed = new Embedded(
-      embedded.versions,
-      [...named.values()],
-      embedded.lineage,
-      embedded.refs,
-    );
-    const versions = valueObject(valueObject(row[EMBEDDED])?.["versions"]);
-    return {
-      ...(versions === undefined || Object.keys(versions).length === 0 ? {} : { versions }),
-      units: placed.units,
-      ...Embedded.inline(placed),
-    };
   }
 
   /** {@link Ranked} */
-  #unit(table: string, rowId: string, row: GenericDocument | undefined): Unit | undefined {
+  #unit(table: string, rowId: string, row: GenericDocument | undefined): Placement | undefined {
     const written = this.#cells.get(memberKey(table, rowId));
     if (
       !this.#placing ||
@@ -1508,7 +1509,12 @@ export class Capture implements HostedWriter {
       rowId,
       unit: "",
       ...(typeof room === "string" ? { room } : {}),
-    }).unit(written.found.find(({ unit }) => unit === "") ?? null, [{}], [...written.cells]);
+    }).unit(
+      written.found.find(({ unit }) => unit === "") ?? null,
+      written.room,
+      [{}],
+      [...written.cells],
+    );
   }
 
   /** {@link Ranked} */
@@ -1547,7 +1553,12 @@ export class Capture implements HostedWriter {
     let written = this.#cells.get(key);
     if (written === undefined) {
       const embedded = Embedded.decode(current);
-      written = { cells: new Set<string>(), held: embedded.held, found: embedded.units };
+      written = {
+        cells: new Set<string>(),
+        held: embedded.held,
+        found: embedded.units,
+        room: embedded.room,
+      };
       this.#cells.set(key, written);
     }
     for (const field of fields) if (!field.startsWith("_")) written.cells.add(field);

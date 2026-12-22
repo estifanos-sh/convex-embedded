@@ -580,6 +580,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
           job?: string;
           limit?: number;
+          placed?: ArrayBuffer;
           room?: string;
           rowId: string;
           table: string;
@@ -587,7 +588,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             cells: Array<{ cell: string; source: number }>;
             epoch?: ArrayBuffer;
             marks: ArrayBuffer;
-            room?: string;
             sources: ArrayBuffer;
             unit: string;
           }>;
@@ -656,13 +656,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           rows: number;
           term: number;
           units: Array<{
+            room?: ArrayBuffer;
             rowId: string;
             table: string;
             unit: {
               cells: Array<{ cell: string; source: number }>;
               epoch?: ArrayBuffer;
               marks: ArrayBuffer;
-              room?: string;
               sources: ArrayBuffer;
               unit: string;
             };
@@ -1317,13 +1317,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 value?: any;
               }>;
               units: Array<{
+                room?: ArrayBuffer;
                 rowId: string;
                 table: string;
                 unit: {
                   cells: Array<{ cell: string; source: number }>;
                   epoch?: ArrayBuffer;
                   marks: ArrayBuffer;
-                  room?: string;
                   sources: ArrayBuffer;
                   unit: string;
                 };

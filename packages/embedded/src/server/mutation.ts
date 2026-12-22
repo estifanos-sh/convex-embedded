@@ -324,13 +324,12 @@ export class Mutation {
       if (render.field === EMBEDDED) rendered.set(`${render.table}\u0000${render.rowId}`, at);
     for (const [key, row] of rows) {
       const [{ table, rowId }] = row;
-      const units = row.map(({ unit }) => unit);
       const at = rendered.get(key);
       const base =
         at === undefined
           ? Embedded.decode(await capture.found(table, rowId))
           : Embedded.decode({ [EMBEDDED]: renders[at]?.value });
-      const value = base.placing(units).value ?? {};
+      const value = base.placing(row).value ?? {};
       if (at === undefined) renders.push({ table, rowId, field: EMBEDDED, value });
       else renders[at] = { table, rowId, field: EMBEDDED, value };
     }

@@ -1,7 +1,9 @@
 import { type Infer, v } from "convex/values";
 
 import { versionValidator } from "../component/chunked/version";
+import { Reader } from "../lib/reader";
 import { record } from "../lib/record";
+import { Writer } from "../lib/writer";
 import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 import type { Versioned } from "../../../../docs/spec/runtime/schema.yaml";
 import type { Inline } from "../../../../docs/spec/fields/lineage.yaml";
@@ -16,15 +18,27 @@ export const unitValidator = () =>
     marks: v.bytes(),
     sources: v.bytes(),
     cells: v.array(v.object({ cell: v.string(), source: v.number() })),
-    room: v.optional(v.string()),
     epoch: v.optional(v.bytes()),
   });
 export type Unit = Infer<ReturnType<typeof unitValidator>>;
 
 /** {@link Ranked} */
 export const writtenValidator = () =>
-  v.object({ table: v.string(), rowId: v.string(), unit: unitValidator() });
+  v.object({
+    table: v.string(),
+    rowId: v.string(),
+    unit: unitValidator(),
+    room: v.optional(v.bytes()),
+  });
 export type Written = Infer<ReturnType<typeof writtenValidator>>;
+/** {@link Ranked} */
+export type Placement = Pick<Written, "unit" | "room">;
+
+/** {@link Ranked} */
+export const heldFields = () => ({
+  units: v.optional(v.array(unitValidator())),
+  placed: v.optional(v.bytes()),
+});
 
 /** {@link Inline} */
 export const inlineFields = () => ({
@@ -36,16 +50,24 @@ export const inlineFields = () => ({
 export const embeddedValidator = () =>
   v.object({
     versions: v.optional(v.record(v.string(), versionValidator())),
-    units: v.optional(v.array(unitValidator())),
+    units: v.optional(v.bytes()),
+    room: v.optional(v.bytes()),
     ...inlineFields(),
   });
 
+const REFERENCE = 60;
+const ROOM = 32;
+
 /** {@link Versioned} */
 export class Embedded {
+  #units: Unit[] | undefined;
+
   constructor(
     readonly versions: Record<string, unknown>,
     /** {@link Ranked} */
-    readonly held: readonly unknown[],
+    readonly held: ArrayBuffer | undefined,
+    /** {@link Ranked} */
+    readonly room: ArrayBuffer | undefined,
     /** {@link Inline} */
     readonly lineage: string | undefined,
     /** {@link Inline} */
@@ -55,13 +77,15 @@ export class Embedded {
   static decode(this: void, row: unknown): Embedded {
     const held = record(record(row)?.[EMBEDDED]);
     const units = held?.["units"];
+    const room = held?.["room"];
     const lineage = held?.["lineage"];
     const refs: Record<string, string> = {};
     for (const [path, named] of Object.entries(record(held?.["refs"]) ?? {}))
       if (typeof named === "string") refs[path] = named;
     return new Embedded(
       record(held?.["versions"]) ?? {},
-      Array.isArray(units) ? units : [],
+      units instanceof ArrayBuffer ? units : undefined,
+      room instanceof ArrayBuffer && room.byteLength === ROOM ? room : undefined,
       typeof lineage === "string" ? lineage : undefined,
       refs,
     );
@@ -69,15 +93,16 @@ export class Embedded {
 
   /** {@link Ranked} */
   get units(): Unit[] {
-    return this.held.flatMap((unit) => Embedded.#unit(unit) ?? []);
+    this.#units ??= this.held === undefined ? [] : Embedded.#decoded(this.held);
+    return this.#units;
   }
 
   /** {@link Versioned} */
   get value(): Record<string, unknown> | undefined {
     const versions = Object.keys(this.versions).length === 0 ? {} : { versions: this.versions };
-    const held = this.units;
-    const units = held.length === 0 ? {} : { units: held };
-    const value = { ...versions, ...units, ...Embedded.inline(this) };
+    const units = this.held === undefined ? {} : { units: this.held };
+    const room = this.room === undefined ? {} : { room: this.room };
+    const value = { ...versions, ...units, ...room, ...Embedded.inline(this) };
     return Object.keys(value).length === 0 ? undefined : value;
   }
 
@@ -87,7 +112,7 @@ export class Embedded {
   }
 
   with(versions: Record<string, unknown>): Embedded {
-    return new Embedded(versions, this.held, this.lineage, this.refs);
+    return new Embedded(versions, this.held, this.room, this.lineage, this.refs);
   }
 
   /** {@link Inline} */
@@ -107,43 +132,65 @@ export class Embedded {
 
   /** {@link Inline} */
   filed(lineage: string | undefined, refs: Readonly<Record<string, string>>): Embedded {
-    return new Embedded(this.versions, this.held, lineage, refs);
+    return new Embedded(this.versions, this.held, this.room, lineage, refs);
   }
 
   /** {@link Ranked} */
-  placing(written: readonly Unit[]): Embedded {
-    const named = new Map(this.units.map((unit) => [unit.unit, unit]));
-    for (const unit of written) named.set(unit.unit, unit);
-    return new Embedded(this.versions, [...named.values()], this.lineage, this.refs);
+  placing(written: readonly Placement[], held: readonly Unit[] = this.units): Embedded {
+    const named = new Map(held.map((unit) => [unit.unit, unit]));
+    for (const { unit } of written) named.set(unit.unit, unit);
+    const units = [...named.values()];
+    return new Embedded(
+      this.versions,
+      units.length === 0 ? undefined : Embedded.encode(units),
+      written.find(({ room }) => room !== undefined)?.room ?? this.room,
+      this.lineage,
+      this.refs,
+    );
   }
 
-  static #unit(this: void, value: unknown): Unit | undefined {
-    const held = record(value);
-    const unit = held?.["unit"];
-    const marks = held?.["marks"];
-    const sources = held?.["sources"];
-    const cells = held?.["cells"];
-    const room = held?.["room"];
-    const epoch = held?.["epoch"];
-    if (
-      typeof unit !== "string" ||
-      !(marks instanceof ArrayBuffer) ||
-      !(sources instanceof ArrayBuffer) ||
-      !Array.isArray(cells)
-    )
-      return undefined;
-    return {
-      unit,
-      marks,
-      sources,
-      cells: cells.flatMap((each) => {
-        const one = record(each);
-        const cell = one?.["cell"];
-        const source = one?.["source"];
-        return typeof cell === "string" && typeof source === "number" ? [{ cell, source }] : [];
-      }),
-      ...(typeof room === "string" ? { room } : {}),
-      ...(epoch instanceof ArrayBuffer ? { epoch } : {}),
-    };
+  /** {@link Ranked} */
+  static encode(this: void, units: readonly Unit[]): ArrayBuffer {
+    return Writer.encode((out) => {
+      out.count(units.length);
+      for (const { unit, marks, sources, cells, epoch } of units) {
+        out.str(unit);
+        out.bytes(new Uint8Array(marks));
+        out.bytes(new Uint8Array(sources));
+        out.count(cells.length);
+        for (const { cell, source } of cells) {
+          out.str(cell);
+          out.count(source);
+        }
+        out.bool(epoch !== undefined);
+        if (epoch !== undefined) out.raw(new Uint8Array(epoch));
+      }
+    }).slice().buffer;
+  }
+
+  static #decoded(this: void, bytes: ArrayBuffer): Unit[] {
+    const input = new Reader(new Uint8Array(bytes));
+    const units = Array.from({ length: input.count() }, (): Unit => {
+      const unit = input.name();
+      const marks = input.bytes().slice().buffer;
+      const sources = input.bytes().slice().buffer;
+      const kept = new Reader(new Uint8Array(sources)).count();
+      const cells = Array.from({ length: input.count() }, () => {
+        const cell = input.name();
+        const source = input.u32();
+        if (source >= kept) input.refuse("a source the unit keeps");
+        return { cell, source };
+      });
+      const epoch = input.bool() ? input.take(REFERENCE).slice().buffer : undefined;
+      return {
+        unit,
+        marks,
+        sources,
+        cells,
+        ...(epoch === undefined ? {} : { epoch }),
+      };
+    });
+    input.finish();
+    return units;
   }
 }
