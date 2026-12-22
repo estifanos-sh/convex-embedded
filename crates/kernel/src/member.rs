@@ -267,9 +267,11 @@ impl Core {
             self.journal.set(provider, source, fresh, generation);
             // docs/spec/runtime/kernel.yaml, Subscribed
             if first {
-                for (subscriber, input) in self.outbox.fan.sourced(provider) {
-                    self.watch(CoreInput::Unwatch { watch: subscriber });
-                    self.watch(input);
+                for (subscriber, stand) in self.outbox.fan.sourced(provider) {
+                    if let Some(input) = self.outbox.fan.remade(subscriber, stand) {
+                        self.watch(CoreInput::Unwatch { watch: subscriber });
+                        self.watch(input);
+                    }
                 }
             }
         }

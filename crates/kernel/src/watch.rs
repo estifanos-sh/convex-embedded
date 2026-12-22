@@ -45,12 +45,10 @@ impl Core {
                 let asked = provider;
                 let provider = self.identity.made_as(provider);
                 if provider == 0 {
+                    let stand = std::mem::replace(&mut request.stand, binding::Stand::Any);
                     if asked != 0 {
-                        self.outbox
-                            .fan
-                            .early(subscriber, asked, request.clone(), hosted);
+                        self.outbox.fan.early(subscriber, asked, stand);
                     }
-                    request.stand = binding::Stand::Any;
                 }
                 let request = Arc::new(request);
                 match self

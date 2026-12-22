@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use binding::{CallRequest, CoreAnswer, CoreInput, Writer};
+use binding::{CallRequest, CoreAnswer, CoreInput, Stand, Writer};
 use value::{Digest, Domain};
 
 use crate::edits::Shape;
@@ -145,8 +145,7 @@ pub(crate) struct Fan {
     shared: BTreeMap<u32, Box<Shared>>,
     next: u32,
     /// docs/spec/runtime/kernel.yaml, Subscribed
-    early: BTreeMap<(u32, u32), (CallRequest, bool)>,
-    early_of: BTreeMap<u32, u32>,
+    early: BTreeMap<(u32, u32), Stand>,
     by_client: BTreeSet<(u32, u32)>,
     /// docs/spec/queries/watches.yaml, Urls
     leased: BTreeMap<(u32, String), u32>,
@@ -253,54 +252,48 @@ impl Fan {
     }
 
     /// docs/spec/runtime/kernel.yaml, Subscribed
-    pub(crate) fn early(
-        &mut self,
-        subscriber: u32,
-        provider: u32,
-        request: CallRequest,
-        hosted: bool,
-    ) {
-        self.early.insert((provider, subscriber), (request, hosted));
-        self.early_of.insert(subscriber, provider);
+    pub(crate) fn early(&mut self, subscriber: u32, client: u32, stand: Stand) {
+        self.early.insert((client, subscriber), stand);
     }
 
     /// docs/spec/runtime/kernel.yaml, Subscribed
-    pub(crate) fn sourced(&mut self, provider: u32) -> Vec<(u32, CoreInput<'static>)> {
+    pub(crate) fn sourced(&mut self, client: u32) -> Vec<(u32, Stand)> {
         let mut theirs = Vec::new();
         while let Some(key) = self
             .early
-            .range((provider, 0)..)
+            .range((client, 0)..=(client, u32::MAX))
             .next()
             .map(|(key, _)| *key)
-            .filter(|(of, _)| *of == provider)
         {
-            let Some((request, hosted)) = self.early.remove(&key) else {
-                break;
-            };
-            let subscriber = key.1;
-            self.early_of.remove(&subscriber);
-            theirs.push((
-                subscriber,
-                CoreInput::Watch {
-                    watch: subscriber,
-                    provider,
-                    request,
-                    hosted,
-                },
-            ));
+            if let Some(stand) = self.early.remove(&key) {
+                theirs.push((key.1, stand));
+            }
         }
         theirs
     }
 
     /// docs/spec/runtime/kernel.yaml, Subscribed
+    pub(crate) fn remade(&self, subscriber: u32, stand: Stand) -> Option<CoreInput<'static>> {
+        let Subscribed { client, watch } = *self.subscribers.get(&subscriber)?;
+        let shared = self.shared.get(&watch)?;
+        Some(CoreInput::Watch {
+            watch: subscriber,
+            provider: client,
+            request: CallRequest {
+                stand,
+                ..(*shared.request).clone()
+            },
+            hosted: shared.hosted.contains(&subscriber),
+        })
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn leave(&mut self, subscriber: u32) -> Left {
         self.told(subscriber, None);
-        if let Some(provider) = self.early_of.remove(&subscriber) {
-            self.early.remove(&(provider, subscriber));
-        }
         let Some(Subscribed { client, watch }) = self.subscribers.remove(&subscriber) else {
             return Left::Unknown;
         };
+        self.early.remove(&(client, subscriber));
         self.by_client.remove(&(client, subscriber));
         let Some(shared) = self.shared.get_mut(&watch) else {
             return Left::Unknown;
