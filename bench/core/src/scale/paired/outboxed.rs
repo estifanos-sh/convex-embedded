@@ -111,6 +111,8 @@ struct Session {
     work: [u64; 4],
     /// The folds of the live log an idle wake called from the reconnect until its queue is empty.
     idled: u64,
+    /// The stacks the deployment captured for its reads in the drain, which no check here names.
+    sited: u64,
     pushes: usize,
     /// The device's work in the drain by phase of the store: entries, allocations, bytes.
     phases: Vec<(&'static str, [u64; 3])>,
@@ -216,7 +218,10 @@ fn session(
     let idled = peer.driven.core.store_idled();
     peer.driven.heard = Some(Vec::new());
     let before = world.socket.pushes()?.len();
-    let examined = world.socket.examined()?;
+    let (examined, sited) = (
+        world.socket.counted("examined")?,
+        world.socket.counted("sited")?,
+    );
     phases::clear();
     let started = Instant::now();
     let (usage, drained) = HEAP.measure(|| {
@@ -232,7 +237,8 @@ fn session(
     let peer = world.peers.first_mut().ok_or("no device")?;
     let operations = peer.driven.core.store_operations() - operations;
     let idled = peer.driven.core.store_idled() - idled;
-    let examined = world.socket.examined()? - examined;
+    let examined = world.socket.counted("examined")? - examined;
+    let sited = world.socket.counted("sited")? - sited;
     let pushed = world.socket.pushes()?.split_off(before);
     let answered: u64 = pushed
         .iter()
@@ -281,6 +287,7 @@ fn session(
         anatomy,
         work: [usage.blocks, usage.allocated, operations, examined],
         idled,
+        sited,
         pushes: pushed.len(),
         phases,
         drained: drained_in,
@@ -304,6 +311,7 @@ fn report(kind: &str, session: &Session) {
         phases,
         drained,
         plain,
+        sited,
     } = session;
     let writes = *writes;
     println!(
@@ -341,7 +349,7 @@ fn report(kind: &str, session: &Session) {
         );
     }
     println!(
-        "  reconnect: {:.1} allocations, {:.0} bytes, {:.2} store operations, {:.1} deployment documents examined a write; {idled} idle folds; {pushes} pushes; drained in {} ms, plain Convex {}",
+        "  reconnect: {:.1} allocations, {:.0} bytes, {:.2} store operations, {:.1} deployment documents examined a write; {sited} read stacks captured; {idled} idle folds; {pushes} pushes; drained in {} ms, plain Convex {}",
         per(work[0], writes),
         per(work[1], writes),
         per(work[2], writes),
@@ -352,6 +360,67 @@ fn report(kind: &str, session: &Session) {
             |plain| format!("{} ms", plain / 1000)
         ),
     );
+}
+
+/// The gates over a session of `kind` at `n` writes, `small`, and at `10n`, `large`, each failure
+/// pushed onto `red`.
+fn paired(kind: &str, small: &Session, large: &Session, red: &mut Vec<String>) {
+    for (at, counter) in [
+        "allocations",
+        "bytes allocated",
+        "store operations",
+        "deployment documents its index ranges examined",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let growth = per(large.work[at], large.writes)
+            / per(small.work[at], small.writes).max(f64::MIN_POSITIVE);
+        let pass = growth <= GROWTH;
+        println!(
+            "gate {}",
+            serde_json::json!({
+                "gate": format!("outboxed {kind}: reconnect {counter} a write"),
+                "n": small.writes, "m": large.writes, "growth": (growth * 100.0).round() / 100.0,
+                "bound": "<= 2x", "pass": pass,
+            })
+        );
+        if !pass {
+            red.push(format!(
+                "{kind}: reconnect {counter} a write grew {growth:.2}x"
+            ));
+        }
+    }
+    let pass = small.sited == 0 && large.sited == 0;
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": format!("outboxed {kind}: read stacks the deployment captured in a drain no check names"),
+            "n": small.writes, "m": large.writes, "at": small.sited, "atM": large.sited,
+            "bound": "= 0", "pass": pass,
+        })
+    );
+    if !pass {
+        red.push(format!(
+            "{kind}: a drain captured {} read stacks at {} writes, {} at {}",
+            large.sited, large.writes, small.sited, small.writes
+        ));
+    }
+    let pass = small.idled <= 1 && large.idled <= 1;
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": format!("outboxed {kind}: folds of the live log an idle wake calls a drain"),
+            "n": small.writes, "m": large.writes, "at": small.idled, "atM": large.idled,
+            "bound": "<= 1", "pass": pass,
+        })
+    );
+    if !pass {
+        red.push(format!(
+            "{kind}: a drain's idle wakes folded the live log {} times at {} writes, {} at {}",
+            large.idled, large.writes, small.idled, small.writes
+        ));
+    }
 }
 
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
@@ -401,47 +470,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             }
         }
         if let [small, large] = ran.as_slice() {
-            for (at, counter) in [
-                "allocations",
-                "bytes allocated",
-                "store operations",
-                "deployment documents its index ranges examined",
-            ]
-            .iter()
-            .enumerate()
-            {
-                let growth = per(large.work[at], large.writes)
-                    / per(small.work[at], small.writes).max(f64::MIN_POSITIVE);
-                let pass = growth <= GROWTH;
-                println!(
-                    "gate {}",
-                    serde_json::json!({
-                        "gate": format!("outboxed {kind}: reconnect {counter} a write"),
-                        "n": small.writes, "m": large.writes, "growth": (growth * 100.0).round() / 100.0,
-                        "bound": "<= 2x", "pass": pass,
-                    })
-                );
-                if !pass {
-                    red.push(format!(
-                        "{kind}: reconnect {counter} a write grew {growth:.2}x"
-                    ));
-                }
-            }
-            let pass = small.idled <= 1 && large.idled <= 1;
-            println!(
-                "gate {}",
-                serde_json::json!({
-                    "gate": format!("outboxed {kind}: folds of the live log an idle wake calls a drain"),
-                    "n": small.writes, "m": large.writes, "at": small.idled, "atM": large.idled,
-                    "bound": "<= 1", "pass": pass,
-                })
-            );
-            if !pass {
-                red.push(format!(
-                    "{kind}: a drain's idle wakes folded the live log {} times at {} writes, {} at {}",
-                    large.idled, large.writes, small.idled, small.writes
-                ));
-            }
+            paired(kind, small, large, &mut red);
         }
     }
     if red.is_empty() {

@@ -170,12 +170,12 @@ impl Socket {
         ])
     }
 
-    /// The documents the deployment's index ranges looked at so far (`Versions.counted`).
-    pub(super) fn examined(&mut self) -> Result<u64, String> {
+    /// What the deployment's store counted so far (`Versions.counted`) under `name`.
+    pub(super) fn counted(&mut self, name: &str) -> Result<u64, String> {
         let answer = self.line(r#"{"counted":true}"#)?;
-        answer["counted"]["examined"]
+        answer["counted"][name]
             .as_u64()
-            .ok_or_else(|| "the socket counted no examined documents".to_owned())
+            .ok_or_else(|| format!("the socket counted no {name}"))
     }
 
     /// The runs of the core's subscriptions of `kind` so far as the socket counts them, each

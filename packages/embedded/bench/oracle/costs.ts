@@ -104,7 +104,9 @@ export class Costs {
   #seen = 0;
   readonly #said = new Set<string>();
 
-  constructor(private readonly store: Versions) {}
+  constructor(private readonly store: Versions) {
+    store.sited = true;
+  }
 
   add(step: number, check: Failure["check"], message: string): string {
     if (!this.#said.has(message)) {

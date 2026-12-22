@@ -375,7 +375,7 @@ class Scan implements AsyncIterable<Doc> {
       ...(search === undefined && this.#after !== undefined ? { from: this.#after } : {}),
       ...(search === undefined && this.#stop !== undefined ? { to: this.#stop } : {}),
       by: this.txn.versions.by,
-      site: Versions.site(),
+      site: this.txn.versions.site(),
     };
     this.txn.reads.push(read);
     const after = this.#after;
@@ -943,7 +943,7 @@ class Txn {
       if (this.versions.unread?.has(key) === true)
         throw new Error(`a read of ${key} the deployment refused`);
       this.interval(`${name}\0_id\0${key}`);
-      this.reads.push({ table: name, id: key, by: this.versions.by, site: Versions.site() });
+      this.reads.push({ table: name, id: key, by: this.versions.by, site: this.versions.site() });
       const held = this.table(name).get(key);
       const found =
         held === undefined ? this.versions.outside(name, this.version, key) : { ...held };
@@ -1035,7 +1035,7 @@ class Txn {
       get: async (table: string, id?: string) => {
         const name = id === undefined ? this.#owner(table) : table;
         const key = id ?? table;
-        this.reads.push({ table: name, id: key, by: this.versions.by, site: Versions.site() });
+        this.reads.push({ table: name, id: key, by: this.versions.by, site: this.versions.site() });
         return this.table(name).get(key) ?? null;
       },
     },
@@ -1076,7 +1076,7 @@ class Txn {
    * the document as `held` is, then writes nothing, as theirs returns. */
   #rewrites(table: string, id: string, held: Doc): void {
     this.interval(`${table}\0_id\0${id}`);
-    this.reads.push({ table, id, by: this.versions.by, site: Versions.site(), rewrite: true });
+    this.reads.push({ table, id, by: this.versions.by, site: this.versions.site(), rewrite: true });
     this.used.documentsRead += 1;
     this.charge("read", table);
     this.used.bytesRead += DocumentSize.value(held);
@@ -1142,7 +1142,7 @@ export class Versions implements HostedIds {
   /** Every transaction's index ranges and point reads, as Convex counts `databaseQueries` and the
    * documents a `get` reads, the documents they read, and the documents the ranges looked at to
    * find them (docs/spec/principles.yaml, Cost). */
-  readonly counted = { ranges: 0, gets: 0, read: 0, examined: 0 };
+  readonly counted = { ranges: 0, gets: 0, read: 0, examined: 0, sited: 0 };
   /** The index ranges begun and not ended, by their reader reaching the end or returning them. */
   open = 0;
   /** The values commits looked at to resolve `db.vars.commitTs` in what they wrote. */
@@ -1394,13 +1394,27 @@ export class Versions implements HostedIds {
     }
   }
 
+  static #sited = 0;
+
+  /** The read stacks captured so far, in every store. */
+  static get sited(): number {
+    return Versions.#sited;
+  }
+
+  /** Whether a check names where this store's reads were made ({@link Costs}): only then is a
+   * read's stack captured. */
+  sited = false;
+
   /** The function running now, which a read or a write names. */
   get by(): string {
     return this.calling[this.calling.length - 1] ?? this.op;
   }
 
-  /** The stack where a read is made, formatted only where a conflict names it. */
-  static site(this: void): Site {
+  /** The stack where a read is made, where a check names it ({@link sited}), formatted only where a
+   * conflict does. */
+  site(): Site | undefined {
+    if (!this.sited) return undefined;
+    Versions.#sited += 1;
     const site = {};
     const limit = Error.stackTraceLimit;
     Error.stackTraceLimit = 32;

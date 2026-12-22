@@ -889,7 +889,7 @@ class Socket {
 
   /** What the store's transactions counted so far (`Versions.counted`). */
   get counted(): Readonly<Versions["counted"]> {
-    return this.#store.counted;
+    return { ...this.#store.counted, sited: Versions.sited };
   }
 
   /** Each push counted, its conflicts found only when asked, outside every answer. */
