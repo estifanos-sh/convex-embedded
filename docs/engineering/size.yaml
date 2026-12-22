@@ -125,8 +125,9 @@ Deployment:
   rule: >-
     A module loads only what its functions run, since Convex evaluates a module's graph for every
     call. An application's deployment modules load the replicated builders and the deployment's run
-    of a record or a page, never the merge engine or the sequencer's store (a validator they share
-    with the component lives in a file of validators, `sequenced/cut.ts`, `answers.ts`). A module
+    of a record or a page, which folds a hosted write's collaborative fields with the merge engine
+    (docs/spec/fields/log.yaml, Hosted), never the sequencer's store (a validator they share with
+    the component lives in a file of validators, `sequenced/cut.ts`, `answers.ts`). A module
     the bundler generates imports the package through the entry that holds only what its functions
     run: the builders (`_embedded/<module>`) through `internal/replicated`, a module's transport
     through `internal/transport`, `_settle` through `internal/settle`, because Convex's bundler

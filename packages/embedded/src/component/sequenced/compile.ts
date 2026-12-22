@@ -1,6 +1,7 @@
 import type { Value } from "convex/values";
 
 import { Diff } from "../../sequence/diff";
+import { richChanges } from "../../sequence/rich";
 import { Id } from "../../sequence/id";
 import { Writer } from "../../sequence/writer";
 import { keyText } from "../../sequence/key";
@@ -23,7 +24,7 @@ import type { Faithful, Removed } from "../../../../../docs/spec/fields/log.yaml
 import type { Deployed } from "../../../../../docs/spec/fields/ids.yaml";
 import { scalars } from "../../sequence/text/delta";
 
-type Change = ReturnType<typeof Diff.richChanges>[number] | Text;
+type Change = ReturnType<typeof richChanges>[number] | Text;
 
 /** {@link Faithful} */
 export class Compile {
@@ -106,7 +107,7 @@ export class Compile {
           Diff.textChanges(Compile.#string(head), Compile.#string(written)),
         );
       case "rich":
-        return await this.#text(path, Diff.richChanges(head, written));
+        return await this.#text(path, richChanges(head, written));
       case "count": {
         const diff = Number(written ?? 0) - Number(head ?? 0);
         if (diff !== 0) this.#push(path, { kind: "count", diff });

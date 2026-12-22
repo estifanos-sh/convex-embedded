@@ -4,7 +4,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
-import type { Rendered } from "../diff";
+import type { Rendered } from "../rich";
 import type { Id } from "../id";
 import { refuse } from "../fits";
 import { type Writers, readNumber } from "../codec";

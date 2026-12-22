@@ -1,6 +1,7 @@
 import type { Value } from "convex/values";
 
-import type { Base, Prose, Rendered } from "../diff";
+import type { Base, Prose } from "../diff";
+import type { Rendered } from "../rich";
 import type { Id } from "../id";
 import { type Path, child } from "../op";
 import type { Kind } from "../schema";
