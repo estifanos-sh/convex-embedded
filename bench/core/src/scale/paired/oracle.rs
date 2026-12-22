@@ -332,6 +332,12 @@ pub(super) enum Act {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         refused: bool,
     },
+    /// Device `at`'s second tab's source installed again, the token it signed in with: a read the
+    /// core asks again, the tab's calls laid naming none until it answers. No seed draws it
+    /// (docs/spec/runtime/kernel.yaml, Gated).
+    Resign {
+        at: usize,
+    },
     /// Device `at`'s host turn: its socket exchanged with the deployment while online, its host
     /// effects answered, its frames and link events queued at its co-member.
     Serve {
@@ -610,7 +616,7 @@ pub(super) enum Act {
 
 impl Act {
     /// How many kinds of step there are.
-    pub(super) const KINDS: usize = 83;
+    pub(super) const KINDS: usize = 84;
 
     /// This step's kind, whatever its device or target: an index below [`Self::KINDS`].
     pub(super) const fn kind(&self) -> usize {
@@ -698,6 +704,7 @@ impl Act {
             Self::Mend => 80,
             Self::Cell { .. } => 81,
             Self::Uncut { .. } => 82,
+            Self::Resign { .. } => 83,
         }
     }
 }
@@ -2056,6 +2063,30 @@ impl Rooms {
 
     /// A settled call held to what the rules make of it ([`Self::expect`]), made in the world
     /// where it returned: what it returned.
+    /// What a call answered but a return or a failure must be: none where its excuse demands
+    /// a refusal, and `left` only for a forwarded call its store's move left, which stays in the
+    /// outbox for its partition's next session (docs/spec/sync/auth/switch.yaml,
+    /// `PartitionedLane`; docs/spec/runtime/kernel.yaml, Gated).
+    fn unanswered(
+        &mut self,
+        (at, name): (usize, &str),
+        answer: &CoreAnswer,
+        expect: &Expect,
+        then: Then,
+    ) {
+        if let Expect::Refuses { rule, .. } = expect {
+            self.failed.push((
+                "refused",
+                format!("device {at} {name} answered {answer:?} where {rule} refuses it"),
+            ));
+        }
+        if matches!(answer, CoreAnswer::Left)
+            && let Then::Reacted { comment: id } | Then::Visited { page: id } = then
+        {
+            *self.unrun.entry(id).or_default() += 1;
+        }
+    }
+
     fn answered(
         &mut self,
         (at, call): (usize, u32),
@@ -2099,15 +2130,10 @@ impl Rooms {
             }
             CoreAnswer::Threw { failure } => (failure, true),
             CoreAnswer::Failed { failure } => (failure, false),
-            // A forwarded call its store's move left answers `left` and stays in the outbox, which
-            // its partition's next session sends (docs/spec/sync/auth/switch.yaml, PartitionedLane).
-            CoreAnswer::Left => {
-                if let Then::Reacted { comment: id } | Then::Visited { page: id } = then {
-                    *self.unrun.entry(id).or_default() += 1;
-                }
+            answer => {
+                self.unanswered((at, name), &answer, &expect, then);
                 return Ok(None);
             }
-            _ => return Ok(None),
         };
         let thrown = failure
             .data
@@ -4423,7 +4449,9 @@ impl Rooms {
                 };
                 // A retire before the tab's token named anyone ends its call `signedOut`, kept as a
                 // revision with its tab gone (docs/spec/runtime/kernel.yaml, Gated).
-                if self.world.unread(at, Some(provider)) && self.unread.contains(&(at, inserted)) {
+                let unnamed =
+                    self.world.unread(at, Some(provider)) && self.unread.contains(&(at, inserted));
+                if unnamed {
                     let ended = self
                         .pending
                         .iter()
@@ -4435,7 +4463,9 @@ impl Rooms {
                 peer.tab = None;
                 peer.driven.drive(vec![CoreInput::Retire { provider }])?;
                 // docs/spec/runtime/kernel.yaml, Gated
-                let excuse = if other {
+                let excuse = if unnamed {
+                    Excuse::Ended
+                } else if other {
                     Excuse::Closed(
                         self.world
                             .peers
@@ -4705,6 +4735,23 @@ impl Rooms {
             Act::Stall { at } => {
                 let peer = self.world.peers.get(at).ok_or("no such device")?;
                 self.world.socket.stalled.insert(peer.session);
+            }
+            Act::Resign { at } => {
+                let Some((provider, inserted, _)) = self.tabs[at] else {
+                    self.untaken(act, "its device has no second tab open");
+                    return Ok(());
+                };
+                let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+                let call = peer.driven.next_call();
+                peer.driven.drive(vec![CoreInput::Auth {
+                    call,
+                    provider,
+                    source: true,
+                    fresh: true,
+                }])?;
+                if self.world.unread(at, Some(provider)) {
+                    self.unread.insert((at, inserted));
+                }
             }
             Act::Reauth { at, other, refused } => {
                 let user = self
@@ -6358,6 +6405,7 @@ impl Rooms {
         choices.push((Act::Unslot { at }, 1));
         if self.tabs[at].is_some() {
             choices.push((Act::Retire { at }, 1));
+            choices.push((Act::Resign { at }, 0));
         }
         choices
     }
