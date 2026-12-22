@@ -832,6 +832,13 @@ fn hold(store: &storage::Step<'_>, id: &str) -> Result<Hold, StorageError> {
         return Ok(Hold::Free);
     };
     let table = table.as_str();
+    // docs/spec/runtime/dispatch.yaml, Readback; docs/spec/files/upload.yaml, Bind
+    if table == "_storage" {
+        return Ok(match store.id().resolve(table, row)? {
+            Locus::Minted { hosted: None, .. } => Hold::Edit,
+            _ => Hold::Free,
+        });
+    }
     // docs/spec/runtime/dispatch.yaml, Readback
     if !replicated(store, table) {
         return Ok(Hold::Edit);

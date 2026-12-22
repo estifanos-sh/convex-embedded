@@ -9,11 +9,14 @@ export const experimental_reuseContext = true;
 
 const $transports = new Transports($app, "vaults").register([
   "create",
+  "file",
+  "files",
+  "generateUploadUrl",
   "history",
   "remove",
   "repay",
 ]);
 
-export const { create, history, remove, repay } = $transports;
+export const { create, file, files, generateUploadUrl, history, remove, repay } = $transports;
 
 export const embeddedRun = new Transports($app, "vaults").runs();

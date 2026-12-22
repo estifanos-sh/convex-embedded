@@ -2,7 +2,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { ConvexError, v } from "convex/values";
 
 import { type QueryCtx, replicated, revisions } from "./_embedded/vaults";
-import { pay as sealedPay } from "./schema";
+import { attachment, pay as sealedPay } from "./schema";
 
 /** Removes `user` from `vault`, which only a member may. */
 export const remove = replicated.mutation({
@@ -67,4 +67,36 @@ export const history = replicated.query({
   args: { secret: v.id("secrets") },
   handler: async (ctx, { secret }) =>
     await revisions("secrets").list(ctx, secret, { numItems: 10, cursor: null }),
+});
+
+/** An upload URL for a file a vault's row seals. */
+export const generateUploadUrl = replicated.mutation({
+  args: {},
+  handler: async (ctx) => await ctx.storage.generateUploadUrl(),
+});
+
+/** Row `n` of `vault`'s files, naming `file`, which the device seals to the vault's members. */
+export const file = replicated.mutation({
+  args: { vault: v.id("vaults"), n: v.number(), file: attachment },
+  handler: async (ctx, { vault, n, file }) =>
+    await ctx.db.insert("sealedFiles", { vault, n, file }),
+});
+
+/**
+ * The URL of `vault`'s first file beside the rows of `run` below `n` 10: a run that reads a sealed
+ * file's URL and rows besides (docs/spec/fields/sealed.yaml, Served).
+ */
+export const files = replicated.query({
+  args: { vault: v.id("vaults"), run: v.string() },
+  handler: async (ctx, { vault, run }) => {
+    const first = await ctx.db
+      .query("sealedFiles")
+      .withIndex("by_vault", (q) => q.eq("vault", vault))
+      .first();
+    const rows = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run).lt("n", 10))
+      .collect();
+    return { url: first === null ? null : await ctx.storage.getUrl(first.file), rows };
+  },
 });

@@ -691,6 +691,35 @@ impl World {
                     }
                     inputs.push(posted(peer, &mut self.socket, op, &upload)?);
                 }
+                // docs/spec/runtime/calls.yaml, Download
+                CoreEffect::Download { op, url, .. } => {
+                    if !peer.online || peer.refused {
+                        inputs.push(CoreInput::Downloaded {
+                            op,
+                            status: None,
+                            failure: Some(binding::HostFailure {
+                                kind: binding::HostFailureKind::Network,
+                                message: "the network is down".to_owned(),
+                            }),
+                        });
+                        continue;
+                    }
+                    let held = url
+                        .rsplit_once("/files/")
+                        .and_then(|(_, id)| self.socket.files.get(id));
+                    let status = match held {
+                        Some(bytes) => {
+                            peer.driven.fetched(op, bytes)?;
+                            200
+                        }
+                        None => 404,
+                    };
+                    inputs.push(CoreInput::Downloaded {
+                        op,
+                        status: Some(status),
+                        failure: None,
+                    });
+                }
                 CoreEffect::Close { socket } => {
                     if peer.socket == Some(socket) {
                         peer.socket = None;

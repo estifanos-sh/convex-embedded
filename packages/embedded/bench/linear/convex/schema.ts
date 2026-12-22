@@ -20,7 +20,7 @@ export const pay = e.sealed(v.object({ owner: v.string(), salary: v.number() }),
 const memo = e.sealed(e.text(), "vault");
 
 /** The `sealed` check's file (`bench/sealed.ts`): its id plain, its bytes sealed to its vault's members. */
-const attachment = e.sealed(v.id("_storage"), "vault");
+export const attachment = e.sealed(v.id("_storage"), "vault");
 
 export default defineEmbeddedSchema({
   issues: localTable({

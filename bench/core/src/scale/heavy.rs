@@ -41,6 +41,9 @@ pub(super) struct Socket {
     closed: Option<(u32, String)>,
     /// The sockets the deployment closed, each with the reason its close named.
     pub(super) closes: Vec<String>,
+    /// The bytes of each file the upload endpoint stored, by its id, which a download of the URL
+    /// `getUrl` answers reads (docs/spec/runtime/calls.yaml, Download).
+    pub(super) files: BTreeMap<String, Vec<u8>>,
     /// The code and message of each `embedded:push` the deployment failed, in order.
     pub(super) failed: Vec<String>,
     /// Whether the transition to a mutation's commit is handed before the mutation's response, as
@@ -95,6 +98,7 @@ impl Socket {
             spent: None,
             closed: None,
             closes: Vec::new(),
+            files: BTreeMap::new(),
             failed: Vec::new(),
             early: false,
             queued: std::collections::VecDeque::new(),
@@ -213,10 +217,12 @@ impl Socket {
             "bytes": super::driver::base64(bytes),
         }});
         let answer = self.line(&posted.to_string())?;
-        answer["storageId"]
+        let id = answer["storageId"]
             .as_str()
             .map(str::to_owned)
-            .ok_or_else(|| "the upload endpoint answered no file".to_owned())
+            .ok_or_else(|| "the upload endpoint answered no file".to_owned())?;
+        self.files.insert(id.clone(), bytes.to_vec());
+        Ok(id)
     }
 
     fn exchange(&mut self, line: &str) -> Result<Vec<String>, String> {

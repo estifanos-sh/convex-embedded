@@ -17,7 +17,7 @@ use bench_trace::gate;
 use binding::{CallKind, CoreAnswer, CoreInput};
 use value::Value;
 
-use super::{Driven, Peer, World, object, request};
+use super::{Driven, Peer, World, object, request, token};
 
 const LIST: u32 = 31;
 const VIEW: u32 = 32;
@@ -34,8 +34,11 @@ fn rows(answer: &CoreAnswer) -> Option<Vec<(f64, String)>> {
     let CoreAnswer::Returned { value } = answer else {
         return None;
     };
-    let Ok(Value::Array(rows)) = Value::decode(value) else {
-        return None;
+    let value = Value::decode(value).ok()?;
+    let rows = match &value {
+        Value::Array(rows) => rows,
+        Value::Object(_) => value.get("rows")?.as_array()?,
+        _ => return None,
     };
     Some(
         rows.iter()
@@ -163,6 +166,147 @@ fn measured(
     })
 }
 
+/// The URL a sealed file's listing answers: `vaults:files` once the world is quiet.
+fn url(answer: &CoreAnswer) -> Option<String> {
+    let CoreAnswer::Returned { value } = answer else {
+        return None;
+    };
+    Some(Value::decode(value).ok()?.get("url")?.as_str()?.to_owned())
+}
+
+/// As [`measured`], over a listing whose run also reads a sealed file's URL (`vaults:files`):
+/// the list's answers once the deployment moved the row only the dormant page keeps, and the URL
+/// its last answer names (docs/spec/fields/sealed.yaml, Served).
+fn opened(pack: &str, program: &str, dir: &Path) -> Result<(Listed, Option<String>), String> {
+    let mut world = World::open(program)?;
+    let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("alice"))?);
+    alice.token = token("alice");
+    alice.boot()?;
+    world.peers.push(alice);
+    world.settle()?;
+    let run = || Value::String("dormant".to_owned());
+    let created = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:create",
+        &object(&[
+            ("run", run()),
+            (
+                "pay",
+                object(&[
+                    ("owner", Value::String("alice".to_owned())),
+                    ("salary", Value::Float64(1.0)),
+                ]),
+            ),
+        ]),
+    )?;
+    let vault = created
+        .get("vault")
+        .cloned()
+        .ok_or("vaults:create answered no vault")?;
+    let upload = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:generateUploadUrl",
+        &object(&[]),
+    )?;
+    let upload = upload.as_str().ok_or("no upload URL")?.to_owned();
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    let file = peer
+        .driven
+        .uploaded(&upload, b"a sealed file", "text/plain")?;
+    world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:file",
+        &object(&[
+            ("vault", vault.clone()),
+            ("n", Value::Float64(0.0)),
+            ("file", Value::String(file)),
+        ]),
+    )?;
+    let stale = world.socket.write(
+        "reads:insert",
+        &serde_json::json!({ "run": "dormant", "n": 1, "body": "x" }),
+    )?;
+    world.socket.write(
+        "reads:insert",
+        &serde_json::json!({ "run": "dormant", "n": 2, "body": "y" }),
+    )?;
+    let stale = stale
+        .as_str()
+        .ok_or("the insert returned no id")?
+        .to_owned();
+    let listing = || {
+        (
+            LIST,
+            "vaults:files",
+            object(&[("vault", vault.clone()), ("run", run())]),
+        )
+    };
+    let viewing = (VIEW, "reads:row", object(&[("id", Value::String(stale))]));
+    watched(&mut world, vec![listing(), viewing])?;
+    world.settle()?;
+    let peer = world.peers.first_mut().ok_or("no device")?;
+    peer.driven
+        .drive(vec![CoreInput::Unwatch { watch: VIEW }])?;
+    world.settle()?;
+    shifted(&mut world, 1, 50)?;
+    world.socket.close();
+    let answers: Vec<&CoreAnswer> = world
+        .peers
+        .first()
+        .and_then(|peer| peer.driven.published.as_ref())
+        .into_iter()
+        .flatten()
+        .filter(|publication| publication.subscribers.contains(&LIST))
+        .filter_map(|publication| publication.answer.as_ref())
+        .collect();
+    let last = answers.last().and_then(|answer| rows(answer));
+    let named = answers.last().and_then(|answer| url(answer));
+    Ok((
+        Listed {
+            stale: u64::from(last.iter().flatten().any(|(_, body)| body == "x")),
+            last,
+        },
+        named,
+    ))
+}
+
+/// The gates of the list `name` answered `listed`, whose deployment's answer is the one row 2
+/// bodied `body`: whether each passed.
+fn gated(name: &str, listed: &Listed, body: &str) -> Vec<bool> {
+    let whole = listed.last.as_deref() == Some(&[(2.0, body.to_owned())][..]);
+    [
+        (
+            "answers listing a row only a dormant page holds",
+            listed.stale,
+        ),
+        (
+            "lists whose last answer is not the deployment's",
+            u64::from(!whole),
+        ),
+    ]
+    .into_iter()
+    .map(|(gated, count)| {
+        let pass = count == 0;
+        println!(
+            "{}",
+            gate(
+                format!("core dormant {name}"),
+                gated,
+                "answers",
+                (1, 1),
+                (count, count),
+                "= 0",
+                pass
+            )
+        );
+        pass
+    })
+    .collect()
+}
+
 pub(in super::super) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale dormant <pack> <socket> [dir]");
@@ -192,35 +336,23 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             "dormant {}",
             serde_json::json!({ "row": name, "stale": listed.stale, "last": listed.last })
         );
-        let whole = listed.last.as_deref() == Some(&[(2.0, "edited".to_owned())][..]);
-        for (gated, count, bound) in [
-            (
-                "answers listing a row only a dormant page holds",
-                listed.stale,
-                0,
-            ),
-            (
-                "lists whose last answer is not the deployment's",
-                u64::from(!whole),
-                0,
-            ),
-        ] {
-            let pass = count == bound;
-            println!(
-                "{}",
-                gate(
-                    format!("core dormant {name}"),
-                    gated,
-                    "answers",
-                    (1, 1),
-                    (count, count),
-                    &format!("= {bound}"),
-                    pass
-                )
-            );
-            passes.push(pass);
-        }
+        passes.extend(gated(name, &listed, "edited"));
     }
+    let at = dir.join("opened");
+    let measured = opened(pack, program, &at);
+    std::fs::remove_dir_all(&at).ok();
+    let (listed, named) = match measured {
+        Ok(opened) => opened,
+        Err(error) => {
+            eprintln!("dormant opened: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "dormant {}",
+        serde_json::json!({ "row": "opened", "stale": listed.stale, "last": listed.last, "url": named })
+    );
+    passes.extend(gated("opened", &listed, "y"));
     if passes.into_iter().all(|pass| pass) {
         ExitCode::SUCCESS
     } else {

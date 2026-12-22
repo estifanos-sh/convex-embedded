@@ -598,6 +598,7 @@ impl Driven {
                     },
                     effect @ (CoreEffect::Auth { .. }
                     | CoreEffect::Upload { .. }
+                    | CoreEffect::Download { .. }
                     | CoreEffect::Close { .. }
                     | CoreEffect::Tick { .. }
                     | CoreEffect::Moved { .. }
@@ -678,6 +679,13 @@ impl Driven {
             Ok(busy)
         })
         .map_err(|failure| failure.message)
+    }
+
+    /// The host's download `op` answered `bytes`, appended as one response body.
+    pub(super) fn fetched(&mut self, op: u32, bytes: &[u8]) -> Result<(), String> {
+        self.core
+            .append(now(self.step), op, bytes)
+            .map_err(|error| error.to_string())
     }
 
     /// The bytes a POST of the upload `op` sends, `size` its content length: read chunk by chunk as
