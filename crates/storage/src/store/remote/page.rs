@@ -8,6 +8,14 @@ use std::borrow::Cow;
 use super::adopt::Delivered;
 use super::{Deletion, Membered, PartsDisclosure, ResultDisclosure};
 
+/// docs/spec/sync/pages.yaml, Unchanged
+#[derive(Default)]
+struct PageRows<'a> {
+    fresh: Vec<Cow<'a, AuthoritativeRow>>,
+    kept: Vec<&'a AuthoritativeRow>,
+    landed: Vec<RowKey>,
+}
+
 impl Txn<'_> {
     pub(in super::super) fn validate_remote_pull(
         &self,
@@ -128,10 +136,38 @@ impl Txn<'_> {
         })
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "docs/spec/sync/pages.yaml, Untaken: one page's write, in the order its parts land"
-    )]
+    /// docs/spec/sync/pages.yaml, Unchanged, Untaken
+    fn remote_page_rows<'a>(
+        &self,
+        projections: &'a [AuthoritativeRow],
+    ) -> Result<Option<PageRows<'a>>, StorageError> {
+        let mut rows = PageRows::default();
+        for record in projections {
+            let held = HeldRow {
+                table: &record.table,
+                server_document_id: &record.server_document_id,
+                plain_hash: &record.plain_hash,
+                live: record.row.is_some(),
+            };
+            if let Some(document_id) = self.remote_projection_held(&held)? {
+                rows.landed.extend(held.live.then(|| RowKey {
+                    table: record.table.clone(),
+                    document_id,
+                }));
+                rows.kept.push(record);
+                continue;
+            }
+            // docs/spec/sync/pages.yaml, Untaken; docs/spec/mutations/replay.yaml, Based
+            if held.live
+                && self.deletion(&record.table, &record.server_document_id)? == Deletion::Settled
+            {
+                return Ok(None);
+            }
+            rows.fresh.push(Cow::Borrowed(record));
+        }
+        Ok(Some(rows))
+    }
+
     pub(in super::super) fn remote_page_write(
         &self,
         pull: &RemotePageWrite,
@@ -145,35 +181,17 @@ impl Txn<'_> {
             .iter()
             .map(|record| (record.table.clone(), record.server_document_id.clone()))
             .collect::<Vec<_>>();
-        let mut fresh = Vec::new();
-        let mut kept = Vec::new();
-        let mut landed = Vec::new();
-        for record in projections {
-            let held = HeldRow {
-                table: &record.table,
-                server_document_id: &record.server_document_id,
-                plain_hash: &record.plain_hash,
-                live: record.row.is_some(),
-            };
-            if let Some(document_id) = self.remote_projection_held(&held)? {
-                landed.extend(held.live.then(|| RowKey {
-                    table: record.table.clone(),
-                    document_id,
-                }));
-                kept.push(record);
-                continue;
-            }
-            // docs/spec/sync/pages.yaml, Untaken; docs/spec/mutations/replay.yaml, Based
-            if held.live
-                && self.deletion(&record.table, &record.server_document_id)? == Deletion::Settled
-            {
-                return Ok(RemotePageWriteResult {
-                    stale: true,
-                    ..RemotePageWriteResult::default()
-                });
-            }
-            fresh.push(Cow::Borrowed(record));
-        }
+        let Some(PageRows {
+            fresh,
+            kept,
+            landed,
+        }) = self.remote_page_rows(projections)?
+        else {
+            return Ok(RemotePageWriteResult {
+                stale: true,
+                ..RemotePageWriteResult::default()
+            });
+        };
         if let (false, Some(ts)) = (fresh.is_empty(), pull.observed) {
             self.commit_ts_observe(ts)?;
         }

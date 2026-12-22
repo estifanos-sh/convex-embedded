@@ -1004,11 +1004,9 @@ fn patched(store: &EmbeddedStore, row: &str) -> Result<(), StorageError> {
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one table: each case's counts, verdict and the line that names them"
-)]
-fn gates(dir: &Path) -> Result<bool, String> {
+type Verdict = (&'static str, String, bool);
+
+fn refusals(dir: &Path) -> Result<Vec<Verdict>, String> {
     let [asked, reported, kept, standing, reasked] = refused(dir)?;
     let (stands, renewed) = sibling(dir)?;
     let before = restarted(dir, Refusing::Before)?;
@@ -1016,19 +1014,7 @@ fn gates(dir: &Path) -> Result<bool, String> {
     let (bare, followed) = unfollowed(dir)?;
     let members = left(dir)?;
     let reports = failing(dir)?;
-    let [judged, starts] = rotated(dir)?;
-    let (stood, opened, pushed) = raced(dir)?;
-    let (first, reopened, _) = reversed(dir, Late::Refused, By::Stored)?;
-    let (_, covered, held) = reversed(dir, Late::Covered, By::Stored)?;
-    let (_, emptied, stayed) = reversed(dir, Late::Empty, By::Stored)?;
-    let (_, _, reasked_refused) = reversed(dir, Late::Refused, By::Skipped)?;
-    let (_, _, reasked_empty) = reversed(dir, Late::Empty, By::Skipped)?;
-    let few = burst(dir, BURST, true)?;
-    let many = burst(dir, 10 * BURST, true)?;
-    let spent = burst(dir, BURST, false)?;
-    let near = crowded(dir, CROWD)?;
-    let far = crowded(dir, 10 * CROWD)?;
-    let verdicts = [
+    Ok(vec![
         (
             "a tail read's refused entries: refusals reported, capabilities kept, reads standing on them, reads under the capability handed next",
             format!(
@@ -1066,6 +1052,17 @@ fn gates(dir: &Path) -> Result<bool, String> {
             format!("{reports}"),
             reports > 0,
         ),
+    ])
+}
+
+fn openings(dir: &Path) -> Result<Vec<Verdict>, String> {
+    let (stood, opened, pushed) = raced(dir)?;
+    let (first, reopened, _) = reversed(dir, Late::Refused, By::Stored)?;
+    let (_, covered, held) = reversed(dir, Late::Covered, By::Stored)?;
+    let (_, emptied, stayed) = reversed(dir, Late::Empty, By::Stored)?;
+    let (_, _, reasked_refused) = reversed(dir, Late::Refused, By::Skipped)?;
+    let (_, _, reasked_empty) = reversed(dir, Late::Empty, By::Skipped)?;
+    Ok(vec![
         (
             "an open refused under the capability it sent after the store was granted another: the other held, refusals reported, the waiting write pushed",
             format!("{stood}, {opened} reported, {pushed} pushed"),
@@ -1091,6 +1088,17 @@ fn gates(dir: &Path) -> Result<bool, String> {
             format!("{reasked_refused}, {reasked_empty}"),
             reasked_refused && reasked_empty,
         ),
+    ])
+}
+
+fn batches(dir: &Path) -> Result<Vec<Verdict>, String> {
+    let few = burst(dir, BURST, true)?;
+    let many = burst(dir, 10 * BURST, true)?;
+    let spent = burst(dir, BURST, false)?;
+    let near = crowded(dir, CROWD)?;
+    let far = crowded(dir, 10 * CROWD)?;
+    let [judged, starts] = rotated(dir)?;
+    Ok(vec![
         (
             "n and 10n tails refused in one answer under older capabilities than their page handed: page reads, store operations, rows holding the newer",
             format!("{few:?} -> {many:?}"),
@@ -1116,7 +1124,11 @@ fn gates(dir: &Path) -> Result<bool, String> {
             format!("{starts} of {judged}"),
             judged >= 2 && starts == 0,
         ),
-    ];
+    ])
+}
+
+fn gates(dir: &Path) -> Result<bool, String> {
+    let verdicts = [refusals(dir)?, openings(dir)?, batches(dir)?].concat();
     let mut pass = true;
     for (name, counted, held) in verdicts {
         println!(
