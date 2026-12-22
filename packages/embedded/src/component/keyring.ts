@@ -42,7 +42,6 @@ import type {
   Strict,
   Succeeded,
 } from "../../../../docs/spec/sync/keys.yaml";
-import type { Keyrings as KeyringReads } from "../../../../docs/spec/sync/remote.yaml";
 import type { Requested } from "../../../../docs/spec/sync/seal.yaml";
 
 /** docs/spec/sync/keys.yaml, Recipient */
@@ -124,7 +123,7 @@ export const recipientsValidator = () =>
     done: v.boolean(),
   });
 
-/** {@link KeyringReads}: one read of a batch, named by what it reads. */
+/** docs/spec/sync/remote.yaml, Keyrings */
 export const keyringReadValidator = () =>
   v.union(
     v.object({
@@ -163,7 +162,7 @@ export const keyringReadValidator = () =>
     v.object({ kind: v.literal("escrow"), args: v.object({ token: v.string() }) }),
   );
 
-/** {@link KeyringReads}: one read's part of a batch's answer, its value or its refusal. */
+/** docs/spec/sync/remote.yaml, Keyrings */
 export const keyringAnswerValidator = () =>
   v.union(
     v.object({ key: v.string(), value: v.any() }),
@@ -571,10 +570,7 @@ export class Keyrings {
     return admitted;
   }
 
-  /**
-   * {@link KeyringReads}: one read of a batch for the caller signed in as `principal`, whose
-   * directory key is `key`.
-   */
+  /** docs/spec/sync/remote.yaml, Keyrings */
   async read(
     { principal, key }: { principal: string; key: string },
     read: Infer<ReturnType<typeof keyringReadValidator>>,

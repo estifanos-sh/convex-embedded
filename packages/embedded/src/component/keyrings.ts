@@ -15,7 +15,6 @@ import { Reaper } from "./reaper";
 import { internalMutation, mutation, query } from "./server";
 import type { Rooted } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Appended, Invited, Retained } from "../../../../docs/spec/sync/keys.yaml";
-import type { Keyrings as KeyringReads } from "../../../../docs/spec/sync/remote.yaml";
 
 export const experimental_reuseContext = true;
 
@@ -81,10 +80,7 @@ export const join = mutation({
   handler: async (ctx, { principal, ...join }) => new Keyrings(ctx).join(ctx, principal, join),
 });
 
-/**
- * {@link KeyringReads}: the reads in order, each answered or refused as its own read would be,
- * until the next would not fit the transaction's limits; the rest are left for the next ask.
- */
+/** docs/spec/sync/remote.yaml, Keyrings */
 export const reads = query({
   get args() {
     return {

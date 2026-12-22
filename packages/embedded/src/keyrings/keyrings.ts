@@ -18,7 +18,6 @@ import {
 import { hostedError } from "../lib/error";
 import { Principal } from "../server/principal";
 import type { Appended, Invited, Module } from "../../../../docs/spec/sync/keys.yaml";
-import type { Keyrings as KeyringReads } from "../../../../docs/spec/sync/remote.yaml";
 
 type Signer = Pick<GenericQueryCtx<GenericDataModel>, "auth" | "runQuery">;
 
@@ -38,10 +37,7 @@ export class Keyrings {
       ctx.runMutation(this.component.keyrings.append, await Keyrings.#signed(ctx, call)),
   });
 
-  /**
-   * {@link KeyringReads}: the reads in order, each answered or refused as its own read would be,
-   * until the next would not fit the transaction's limits, in one call of the component.
-   */
+  /** docs/spec/sync/remote.yaml, Keyrings */
   readonly reads = queryGeneric({
     get args() {
       return { reads: v.array(v.object({ key: v.string(), read: keyringReadValidator() })) };

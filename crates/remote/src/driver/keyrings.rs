@@ -138,23 +138,18 @@ impl Borne {
 struct Held {
     read: KeyringRead,
     batch: Place,
-    /// The result last handed to the core since the read was asked afresh or restarted.
     handed: Option<Result<Value, KeyringRefusal>>,
 }
 
-/// docs/spec/sync/remote.yaml, Keyrings: where a held read is asked.
+/// docs/spec/sync/remote.yaml, Keyrings
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
-    /// Asked in the next turn's batch.
     Unasked,
-    /// A read of a batch whose run failed, asked in a batch of its own at the next turn.
     Alone,
-    /// Asked by the batch of this number.
     In(u64),
 }
 
-/// docs/spec/sync/remote.yaml, Keyrings: the reads of one keyring one turn asked, asked together
-/// while they stand, re-asked without each that moves.
+/// docs/spec/sync/remote.yaml, Keyrings
 #[derive(Default)]
 struct Batch {
     asked: Option<Asked>,
@@ -190,10 +185,10 @@ fn result(result: &FunctionResult) -> Result<Value, KeyringRefusal> {
     }
 }
 
-/// docs/spec/sync/remote.yaml, Keyrings: the one query a batch of keyring reads asks.
+/// docs/spec/sync/remote.yaml, Keyrings
 const READS: &str = ":reads";
 
-/// docs/spec/sync/remote.yaml, Keyrings: the argument naming the keyring a read reads.
+/// docs/spec/sync/remote.yaml, Keyrings
 const RING: &str = "root";
 
 /// docs/spec/sync/remote.yaml, Keyrings
@@ -204,7 +199,7 @@ fn unlisted() -> KeyringRefusal {
     KeyringRefusal::plain("a keyring batch answered no list".to_owned())
 }
 
-/// docs/spec/sync/remote.yaml, Keyrings: one read's part of a batch's answer.
+/// docs/spec/sync/remote.yaml, Keyrings
 fn answer(item: &Value) -> Option<(String, Result<Value, KeyringRefusal>)> {
     let key = item.get("key")?.as_str()?.to_owned();
     if let Some(value) = item.get("value") {
@@ -378,8 +373,7 @@ impl Keyrings {
         Ok(())
     }
 
-    /// docs/spec/sync/remote.yaml, Keyrings: one subscription of the keyrings module's `reads`
-    /// over `keys`, which each name a read of that module.
+    /// docs/spec/sync/remote.yaml, Keyrings
     fn ask(
         &mut self,
         session: &mut Session,
@@ -452,8 +446,6 @@ impl Keyrings {
                 unread.insert(key.clone());
             }
         }
-        // A read the answer left unread is asked in the next batch, and its own subscription reads
-        // only what it answered, so leaving it re-asks nothing.
         if let Some(asked) = self
             .batches
             .get_mut(&at)
@@ -463,9 +455,7 @@ impl Keyrings {
         }
     }
 
-    /// docs/spec/sync/remote.yaml, Keyrings: a batch of several reads whose run failed leaves
-    /// each read to a batch of its own, so only a read whose own run fails is refused; a batch of
-    /// one is not split.
+    /// docs/spec/sync/remote.yaml, Keyrings
     fn split(&mut self, at: u64) -> bool {
         let mut asked: Vec<&mut Held> = self
             .reads
