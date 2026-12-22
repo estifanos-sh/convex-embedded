@@ -4622,13 +4622,32 @@ impl Txn<'_> {
 
     /// docs/spec/sync/reclaim.yaml, Fresh
     pub(crate) fn fields_front(&self) -> Result<Option<u64>, StorageError> {
+        let replica = self.read_replica_for_identity(&self.identity_key.read())?;
+        self.fields_front_of(replica.as_ref())
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Fresh
+    pub(crate) fn fields_acked(
+        &self,
+        replica: Option<&crate::keyspace::replicas::ReplicaRecord>,
+    ) -> Result<Option<u64>, StorageError> {
+        let front = match self.fields_front_of(replica)? {
+            Some(front) => front,
+            None => self.fields_replica()?.next,
+        };
+        Ok(front.checked_sub(1))
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Fresh
+    pub(crate) fn fields_front_of(
+        &self,
+        replica: Option<&crate::keyspace::replicas::ReplicaRecord>,
+    ) -> Result<Option<u64>, StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| {
-            let after = keys
-                .replica_read(&identity)?
-                .and_then(|replica| replica.retired.iter().map(|retired| retired.through).max());
-            keys.remote_front(&identity, after)
-        })
+        let after =
+            replica.and_then(|replica| replica.retired.iter().map(|retired| retired.through).max());
+        self.driver
+            .keys(&mut |keys| keys.remote_front(&identity, after))
     }
 
     pub(super) fn fields_queued(&self) -> Result<Vec<String>, StorageError> {

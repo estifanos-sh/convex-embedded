@@ -51,6 +51,7 @@ impl Txn<'_> {
             written,
             sealed,
             parked,
+            replica,
             ..
         } = push;
         if record.mutation_id != mutation_id {
@@ -96,8 +97,12 @@ impl Txn<'_> {
                 .driver
                 .outbox_read(&mut |outbox| outbox.carrying(mutation_id))
         {
-            self.driver
-                .outbox_stage(self.carried(&record, mutation, true, &sealed)?)?;
+            self.driver.outbox_stage(self.carried(
+                &record,
+                (mutation, replica),
+                true,
+                &sealed,
+            )?)?;
         }
         #[cfg(feature = "counters")]
         drop(images);
@@ -185,12 +190,15 @@ impl Txn<'_> {
     pub(in super::super) fn carried(
         &self,
         push: &Push,
-        mutation: &crate::types::CommitMutation,
+        (mutation, replica): (
+            &crate::types::CommitMutation,
+            Option<crate::keyspace::replicas::ReplicaRecord>,
+        ),
         based: bool,
         sealed: &[crate::types::SealedImage],
     ) -> Result<crate::outbox::Frame, StorageError> {
         let args = self.hosted_value(&push.args)?;
-        let replica = self.replica_record()?;
+        let replica = self.replica_held(replica)?;
         let writer = replica.writer_of(push.commit_seq);
         let claim = crate::outbox::Claim {
             root: replica.root,

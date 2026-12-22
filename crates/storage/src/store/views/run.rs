@@ -13,6 +13,15 @@ impl Run<'_> {
         self.store.read(|txn| txn.run_start(start))
     }
 
+    /// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/sync/reclaim.yaml, Fresh
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
+    )]
+    pub fn acked(&self) -> Result<Option<u64>, StorageError> {
+        self.store.read(|txn| txn.run_acked())
+    }
+
     pub fn read(&self, table: &str, id: &str) -> Result<Option<RunRow>, StorageError> {
         self.store.read(|txn| txn.run_read(table, id))
     }

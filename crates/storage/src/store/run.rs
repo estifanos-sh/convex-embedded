@@ -293,6 +293,8 @@ pub(crate) struct Run {
     orders: Vec<Ordered>,
     delta: FxHashMap<String, i64>,
     doc_writes: Vec<DocWrite<'static>>,
+    /// docs/spec/sync/reclaim.yaml, Fresh
+    replica: Option<crate::keyspace::replicas::ReplicaRecord>,
 }
 
 /// docs/spec/storage/segments.md, Staged
@@ -405,6 +407,7 @@ impl Run {
             orders: Vec::new(),
             delta: spare.delta,
             doc_writes: spare.doc_writes,
+            replica: None,
         }
     }
 
@@ -671,6 +674,7 @@ impl Run {
         }
         let now_ms = crate::clock::millis(self.time);
         Some(CommitPush {
+            replica: self.replica.take(),
             mutation_id: push.mutation_id.clone(),
             record: crate::push::Push {
                 mutation_id: push.mutation_id.clone(),
@@ -839,6 +843,15 @@ impl Txn<'_> {
         let length = self.hosted_length(&def.name)?;
         run.hosted.insert(def.name.clone(), length);
         Ok(length)
+    }
+
+    /// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/sync/reclaim.yaml, Fresh
+    pub(super) fn run_acked(&self) -> Result<Option<u64>, StorageError> {
+        let replica = self.read_replica_for_identity(&self.identity_key.read())?;
+        let acked = self.fields_acked(replica.as_ref())?;
+        let named = self.store().replica_id.lock().is_some();
+        self.store().run.lock().as_mut().ok_or_else(no_run)?.replica = replica.filter(|_| named);
+        Ok(acked)
     }
 
     pub(super) fn run_read(&self, table: &str, id: &str) -> Result<Option<RunRow>, StorageError> {

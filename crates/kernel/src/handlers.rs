@@ -721,7 +721,7 @@ fn replays(
     }
     let held = meter::Held {
         epoch: matches!(store.deployment().epoch()?, Some(storage::Epoch::Named(_))),
-        answered: store.fields().acked()?.is_some(),
+        answered: store.run().acked()?.is_some(),
     };
     state.meter.replays(args, held, contexts)
 }

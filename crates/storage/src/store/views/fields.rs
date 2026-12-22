@@ -536,11 +536,8 @@ impl Fields<'_> {
 
     pub fn acked(&self) -> Result<Option<u64>, StorageError> {
         self.store.read(|txn| {
-            let front = match txn.fields_front()? {
-                Some(front) => front,
-                None => txn.fields_replica()?.next,
-            };
-            Ok(front.checked_sub(1))
+            let replica = txn.read_replica_for_identity(&txn.identity_key.read())?;
+            txn.fields_acked(replica.as_ref())
         })
     }
 

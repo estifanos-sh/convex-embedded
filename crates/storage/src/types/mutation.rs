@@ -119,6 +119,8 @@ pub struct CommitPush {
     pub(crate) parked: bool,
     /// docs/spec/storage/outbox.md, Claim, Reconcile
     pub(crate) under: Under,
+    /// docs/spec/sync/reclaim.yaml, Fresh
+    pub(crate) replica: Option<crate::keyspace::replicas::ReplicaRecord>,
 }
 
 /// docs/spec/storage/outbox.md, Claim, Reconcile

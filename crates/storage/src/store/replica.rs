@@ -167,8 +167,19 @@ impl Txn<'_> {
     }
 
     pub(super) fn replica_record(&self) -> Result<ReplicaRecord, StorageError> {
+        self.replica_held(None)
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Fresh
+    pub(super) fn replica_held(
+        &self,
+        held: Option<ReplicaRecord>,
+    ) -> Result<ReplicaRecord, StorageError> {
         self.replica_id()?;
-        self.ensure_replica_for_identity(&self.identity_key.read(), false)
+        match held {
+            Some(replica) => Ok(replica),
+            None => self.ensure_replica_for_identity(&self.identity_key.read(), false),
+        }
     }
 
     /// docs/spec/sync/reclaim.yaml, Fresh, Sealed

@@ -251,7 +251,7 @@ impl Outbox<'_> {
                     if let Some(push) = txn.queued_push(id)? {
                         txn.driver.outbox_stage(txn.carried(
                             &push,
-                            &CommitMutation::None,
+                            (&CommitMutation::None, None),
                             false,
                             &txn.queued_sealed(id)?,
                         )?)?;
@@ -438,6 +438,7 @@ impl Outbox<'_> {
                         sealed,
                         parked: false,
                         under,
+                        replica: None,
                     }),
                     changes: CommitChanges::Omit,
                     kept: crate::types::CommitKept::Carried,
