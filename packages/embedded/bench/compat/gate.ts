@@ -16,6 +16,8 @@ import { runnerImport } from "vite-plus";
 import { Backend } from "../../../../tools/backend.ts";
 import { records } from "../runner/json.ts";
 import type { Unbound } from "../../../../docs/spec/runtime/limits/local.yaml";
+import type { Rethrown } from "../../../../docs/spec/errors/codes.yaml";
+import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 
 // The bundler imports the package's modules without extensions, which Vite resolves and Node's
 // type stripping does not.
@@ -76,6 +78,15 @@ const DEPLOYMENT_ONLY =
  * Bounded), which the engine over the stub core never sees: they run under `--core` alone.
  */
 const CORE_ONLY = /^runtime:returns(?:Long|Large)/;
+/**
+ * Rows with no answer of the core's to compare: a plain action, which the deployment alone runs
+ * (docs/spec/runtime/handlers.yaml, Action), and a replicated page's `splitCursor`, its copy's
+ * ({@link Split}), which no deployment lands here. The engine over the stub core answers both.
+ */
+const engineOnly = (row: Row): boolean =>
+  row.kind === "action" || row.name === "database:pageAfter";
+/** The row whose uncaught refusal keeps the device's code beside Convex's words ({@link Rethrown}). */
+const CODED = { name: "error:signedUncaught", code: "EMBEDDED_INVALID_ARGUMENT" };
 /** Convex's text for a run past its memory (docs/spec/runtime/engine.yaml, Memory). */
 const MEMORY = "JavaScript execution ran out of memory (maximum memory usage: 64 MB)";
 /** Convex's text for a handler whose promise nothing can settle (the engine's `NEVER`). */
@@ -476,14 +487,17 @@ const rowsGate = async (paths: Paths, only: string[]): Promise<Row[]> => {
   const listed = (await rows(sources, output(paths))).filter(
     (row) =>
       !DEPLOYMENT_ONLY.test(row.name) &&
-      (paths.core === true || !CORE_ONLY.test(row.name)) &&
+      (paths.core === true ? !engineOnly(row) : !CORE_ONLY.test(row.name)) &&
       (only.length === 0 || only.some((prefix) => row.name.startsWith(prefix))),
   );
   if (paths.core === true) {
     const { core } = await import("./core.ts");
     const device = await core(paths, packed, listed, canonical);
     const convex = await reference(paths, listed);
-    for (const answer of convex.values()) answer.logs = [];
+    for (const [name, answer] of convex) {
+      answer.logs = [];
+      if (name === CODED.name) answer.error += ` ${canonical({ code: CODED.code })}`;
+    }
     return verdicts(listed, convex, device);
   }
   const device = await engine(paths, packed, listed);

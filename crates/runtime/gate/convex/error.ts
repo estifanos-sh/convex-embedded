@@ -135,6 +135,10 @@ export const thrownObject = query(() => {
   throw { code: 7 };
 });
 
+export const signedUncaught = query(
+  async () => await signJwt({ claims: { sub: "gate", aud: "gate" }, expiresInSeconds: 60 }),
+);
+
 export const signedInQuery = query(async () => {
   const Before = Error;
   let thrown: unknown;

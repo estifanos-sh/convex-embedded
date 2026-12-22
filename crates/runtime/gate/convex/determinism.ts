@@ -107,3 +107,19 @@ export const performanceInAction = actionGeneric({
     return answer([performance.now() > first, Date.now() >= wall + 30]);
   },
 });
+
+// docs/spec/runtime/engine.yaml, Clock, Gate
+export const localClock = Object.assign(
+  mutationGeneric({
+    args: {},
+    handler: async () => {
+      const first = Date.now();
+      return answer([
+        Number.isInteger(first),
+        new Date().getTime() === first,
+        performance.timeOrigin <= first + 1,
+      ]);
+    },
+  }),
+  { __embeddedPlacement: "local" },
+);
