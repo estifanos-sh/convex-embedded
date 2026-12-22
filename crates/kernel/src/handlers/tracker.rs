@@ -348,11 +348,13 @@ impl Tracker {
     }
 
     /// docs/spec/sync/pages.yaml, Unreturned
-    pub(crate) fn shared(&self, id: &str) -> Arc<str> {
-        self.docs
-            .values()
-            .find_map(|ids| ids.get(id).cloned())
-            .unwrap_or_else(|| Arc::from(id))
+    pub(crate) fn held(&self) -> rustc_hash::FxHashMap<&str, &Arc<str>> {
+        let mut held = rustc_hash::FxHashMap::with_capacity_and_hasher(
+            self.docs.values().map(BTreeSet::len).sum(),
+            rustc_hash::FxBuildHasher,
+        );
+        held.extend(self.docs.values().flatten().map(|id| (&**id, id)));
+        held
     }
 
     /// docs/spec/runtime/dispatch.yaml, Tracked

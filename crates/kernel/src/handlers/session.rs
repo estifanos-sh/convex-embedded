@@ -771,38 +771,46 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// docs/spec/sync/pages.yaml, Unreturned
     fn returned(&mut self, args: &[u8]) -> Value {
-        let tracker = &mut self.state.tracker;
-        let mut ids = rustc_hash::FxHashSet::default();
+        let tracker = &self.state.tracker;
+        let mut held = None;
         let mut id = String::new();
-        let mut input = Reader::new(args);
-        let mut read = || -> Result<(), value::Refusal> {
+        let mut read = || -> Result<rustc_hash::FxHashSet<Arc<str>>, value::Refusal> {
+            let mut ids = rustc_hash::FxHashSet::default();
+            let mut input = Reader::new(args);
             if input.byte()? != Tag::OBJECT {
-                return Ok(());
+                return Ok(ids);
             }
             for _ in 0..input.count()? {
-                if input.text()? != "ids" {
-                    Value::span(&mut input)?;
+                let name = input.text()?;
+                let field = Value::span(&mut input)?;
+                if name != "ids" {
                     continue;
                 }
-                if input.byte()? != Tag::ARRAY {
-                    return Ok(());
+                ids.clear();
+                let mut items = Reader::new(field);
+                if items.byte()? != Tag::ARRAY {
+                    continue;
                 }
-                for _ in 0..input.count()? {
+                for _ in 0..items.count()? {
+                    let mut item = Reader::new(Value::span(&mut items)?);
                     id.clear();
-                    match input.byte()? {
-                        Tag::ID => value::Minted::read(&mut input)?.push(&mut id),
-                        Tag::STRING => id.push_str(input.text()?),
-                        _ => return Ok(()),
+                    match item.byte()? {
+                        Tag::ID => value::Minted::read(&mut item)?.push(&mut id),
+                        Tag::STRING => id.push_str(item.text()?),
+                        _ => continue,
                     }
-                    ids.insert(tracker.shared(&id));
+                    let held = held.get_or_insert_with(|| tracker.held());
+                    ids.insert(
+                        held.get(id.as_str())
+                            .map_or_else(|| Arc::from(id.as_str()), |shared| Arc::clone(shared)),
+                    );
                 }
             }
-            Ok(())
+            input.finish()?;
+            Ok(ids)
         };
-        if read().is_err() {
-            ids.clear();
-        }
-        tracker.returned = Some(ids);
+        let ids = read().unwrap_or_default();
+        self.state.tracker.returned = Some(ids);
         Value::Null
     }
 
