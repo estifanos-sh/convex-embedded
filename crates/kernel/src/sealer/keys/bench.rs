@@ -734,8 +734,8 @@ impl Bench {
     /// docs/spec/sync/keys.yaml, Borne: whether a membership this device owes bars a queued push.
     pub fn borne(&mut self, store: &EmbeddedStore) -> Result<bool, String> {
         self.caught(store)?;
-        let keys = &self.keys;
-        crate::broken::stepped(store, |step| keys.borne(step))
+        let (keys, queue) = (&self.keys, &self.queue);
+        crate::broken::stepped(store, |step| keys.borne(step, queue))
             .map(|barred| barred.is_some())
             .map_err(|error| error.to_string())
     }

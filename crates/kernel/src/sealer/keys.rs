@@ -1200,6 +1200,9 @@ pub(crate) struct Keys {
     pub(crate) sealers: BTreeSet<String>,
     /// docs/spec/sync/keys.yaml, Trusted
     links: BTreeMap<((String, String), Digest), invites::LinkPin>,
+    /// docs/spec/sync/keys.yaml, Trusted: the audiences whose verified log admitted each account by
+    /// an entry another account signed, the only ones a via pin of it comes from.
+    added_in: BTreeMap<Digest, BTreeSet<(String, String)>>,
     /// docs/spec/sync/sealer.yaml, Counted
     #[cfg(feature = "counters")]
     vouches: std::cell::Cell<u64>,
@@ -1594,6 +1597,7 @@ impl Keys {
             counted: Counted::default(),
             sealers: BTreeSet::new(),
             links: BTreeMap::new(),
+            added_in: BTreeMap::new(),
             #[cfg(feature = "counters")]
             vouches: std::cell::Cell::new(0),
             #[cfg(feature = "counters")]

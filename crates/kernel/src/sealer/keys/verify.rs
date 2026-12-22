@@ -884,6 +884,13 @@ impl Keys {
                 };
                 if let Some((by, _)) = log.admitted(&member) {
                     self.admitted.insert(member);
+                    // docs/spec/sync/keys.yaml, Trusted: where a via pin of `member` may come from
+                    if *by != member {
+                        self.added_in
+                            .entry(member)
+                            .or_default()
+                            .insert(name.clone());
+                    }
                     // docs/spec/sync/keys.yaml, Trusted: a vouch any audience's add may wait on
                     if Some(*by) == own && self.vouched.insert(member) {
                         self.owed.wake_all();

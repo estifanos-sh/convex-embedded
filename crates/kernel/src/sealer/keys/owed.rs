@@ -706,7 +706,8 @@ pub(super) enum Concern {
 pub(super) struct Owing {
     debts: BTreeMap<Debt, Lodged>,
     rows: BTreeMap<(String, String), BTreeSet<Debt>>,
-    users: BTreeMap<String, BTreeSet<Debt>>,
+    /// docs/spec/sync/keys.yaml, Borne: each user's debts, oldest push first.
+    users: BTreeMap<String, BTreeSet<(u64, Debt)>>,
     woken: BTreeSet<Debt>,
     /// docs/spec/sync/keys.yaml, Trusted: audiences whose debts wait on another audience's log or
     /// another member's account, which any audience's or account's event can end.
@@ -733,7 +734,7 @@ fn indexed(owed: &Owed, hosted: Option<&str>) -> Vec<(String, String)> {
     rows
 }
 
-fn unindex<K: Ord>(index: &mut BTreeMap<K, BTreeSet<Debt>>, at: &K, key: &Debt) {
+fn unindex<K: Ord, D: Ord>(index: &mut BTreeMap<K, BTreeSet<D>>, at: &K, key: &D) {
     if let Some(debts) = index.get_mut(at) {
         debts.remove(key);
         if debts.is_empty() {
@@ -754,7 +755,7 @@ impl Owing {
         self.users
             .entry(owed.user.clone())
             .or_default()
-            .insert(key.clone());
+            .insert((owed.push, key.clone()));
         if let Some(debts) = self.rows.get(&(owed.members.clone(), owed.member.clone())) {
             self.woken.extend(debts.iter().cloned());
         }
@@ -767,7 +768,7 @@ impl Owing {
         for row in indexed(&owed, hosted.as_deref()) {
             unindex(&mut self.rows, &row, key);
         }
-        unindex(&mut self.users, &owed.user, key);
+        unindex(&mut self.users, &owed.user, &(owed.push, key.clone()));
         self.woken.remove(key);
         Some((owed, hosted))
     }
@@ -822,7 +823,7 @@ impl Owing {
 
     pub(super) fn wake_user(&mut self, user: &str) {
         if let Some(debts) = self.users.get(user) {
-            self.woken.extend(debts.iter().cloned());
+            self.woken.extend(debts.iter().map(|(_, key)| key.clone()));
         }
         self.reopen();
     }
@@ -855,6 +856,27 @@ impl Owing {
 
     pub(super) fn woke(&self) -> bool {
         !self.woken.is_empty()
+    }
+
+    /// docs/spec/sync/keys.yaml, Trusted: the debts lodged about `row`, as their audience, their
+    /// membership or the name the store hosted their audience under.
+    pub(super) fn about(&self, row: &(String, String)) -> impl Iterator<Item = &Owed> {
+        self.rows
+            .get(row)
+            .into_iter()
+            .flatten()
+            .filter_map(|key| self.debts.get(key))
+            .map(|lodged| &lodged.owed)
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne: the debts of `user`, oldest push first.
+    pub(super) fn of(&self, user: &str) -> impl Iterator<Item = &Owed> {
+        self.users
+            .get(user)
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, key)| self.debts.get(key))
+            .map(|lodged| &lodged.owed)
     }
 
     pub(super) fn values(&self) -> impl Iterator<Item = &Owed> {

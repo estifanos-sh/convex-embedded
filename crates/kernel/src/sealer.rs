@@ -654,7 +654,13 @@ impl Sealer {
         self.caught(store)?;
         let envelope = store.remote().envelope();
         // docs/spec/sync/keys.yaml, Borne
-        let borne = match self.held.keys().map(|keys| keys.borne(store)).transpose()? {
+        let queue = &self.queue;
+        let borne = match self
+            .held
+            .keys()
+            .map(|keys| keys.borne(store, queue))
+            .transpose()?
+        {
             Some(Some(keys::Barred::Every)) => envelope
                 .whole(Bound::Unbounded)?
                 .map(|queued| queued.push.counter),

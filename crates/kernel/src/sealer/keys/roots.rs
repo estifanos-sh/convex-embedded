@@ -583,7 +583,11 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Borne
-    pub(crate) fn borne(&self, store: &storage::Step<'_>) -> Result<Option<Barred>, StorageError> {
+    pub(crate) fn borne(
+        &self,
+        store: &storage::Step<'_>,
+        queue: &crate::sealer::queue::Queue,
+    ) -> Result<Option<Barred>, StorageError> {
         if self.account.is_none() {
             return Ok(None);
         }
@@ -594,13 +598,8 @@ impl Keys {
                 return Ok(Some(Barred::Every));
             }
         }
-        let mut oldest: Option<u64> = None;
-        for each in self.owed.values() {
-            if each.removed
-                || each.user != self.user
-                || oldest.is_some_and(|oldest| oldest <= each.push)
-                || !unfiled_row(store, &each.members, &each.member)?
-            {
+        for each in self.owed.of(&self.user) {
+            if each.removed || !queue.holds(&(each.members.clone(), each.member.clone())) {
                 continue;
             }
             let name = (
@@ -615,10 +614,10 @@ impl Keys {
                         || !audience.ring.entries.is_empty()
                 });
             if !signed {
-                oldest = Some(each.push);
+                return Ok(Some(Barred::From(each.push)));
             }
         }
-        Ok(oldest.map(Barred::From))
+        Ok(None)
     }
 
     /// docs/spec/fields/sealed.yaml, Audience; docs/spec/storage/outbox.md, Hidden

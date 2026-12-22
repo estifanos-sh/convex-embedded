@@ -126,13 +126,24 @@ impl Keys {
         if by == account {
             return true;
         }
-        let joined = self.owed.values().any(|owed| {
-            #[cfg(feature = "counters")]
-            self.trusting.set(self.trusting.get() + 1);
-            !owed.removed
-                && owed.user == self.user
-                && owed.table == name.0
-                && resolve(&owed.table, &owed.row).is_some_and(|row| row == name.1)
+        // docs/spec/storage/ids.md, Settled: a debt lodged under the row its audience was rooted
+        // under, which the store may name since by the row it hosts
+        let rooted = match self.audiences.get(name).and_then(|held| held.ring.name()) {
+            Some(Name::Row { row, .. }) => Some(row.as_str()),
+            _ => None,
+        };
+        let rows = [Some(name.1.as_str()), rooted, log.hosted()];
+        let joined = rows.into_iter().flatten().any(|row| {
+            self.owed
+                .about(&(name.0.clone(), row.to_owned()))
+                .any(|owed| {
+                    #[cfg(feature = "counters")]
+                    self.trusting.set(self.trusting.get() + 1);
+                    !owed.removed
+                        && owed.user == self.user
+                        && owed.table == name.0
+                        && resolve(&owed.table, &owed.row).is_some_and(|row| row == name.1)
+                })
         });
         // docs/spec/sync/keys.yaml, Trusted
         let named = audience_name(name);
@@ -160,9 +171,15 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Trusted
     pub(super) fn via<'v>(&'v self, root: &'v Digest) -> impl Iterator<Item = Vec<Digest>> + 'v {
         let own = self.account.as_ref().map(|account| account.root);
-        let chains = self.audiences.values().flat_map(|audience| {
-            std::iter::successors(Some(&audience.audience), |held| held.prior.as_deref())
-        });
+        let chains = self
+            .added_in
+            .get(root)
+            .into_iter()
+            .flatten()
+            .filter_map(|name| self.audiences.get(name))
+            .flat_map(|audience| {
+                std::iter::successors(Some(&audience.audience), |held| held.prior.as_deref())
+            });
         chains.filter_map(move |audience| {
             #[cfg(feature = "counters")]
             self.trusting.set(self.trusting.get() + 1);
