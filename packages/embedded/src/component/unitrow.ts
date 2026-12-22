@@ -36,18 +36,15 @@ export class UnitRow {
     const bytes = Writer.encode((out) => source.encode(out), REFERENCE);
     for (const cell of cells) named.set(cell, bytes);
     const kept: Uint8Array[] = [];
-    const indexed = new Map<Uint8Array, number>();
+    const indexed = new Map<string, number>();
     const cellsOut: { cell: string; source: number }[] = [];
     for (const [cell, source] of named) {
       if (source === undefined) continue;
-      let index = indexed.get(source);
+      const key = Hex.encode(source);
+      let index = indexed.get(key);
       if (index === undefined) {
-        index = kept.findIndex(
-          (other) =>
-            other.length === source.length && other.every((byte, at) => byte === source[at]),
-        );
-        if (index < 0) index = kept.push(source) - 1;
-        indexed.set(source, index);
+        index = kept.push(source) - 1;
+        indexed.set(key, index);
       }
       cellsOut.push({ cell, source: index });
     }
