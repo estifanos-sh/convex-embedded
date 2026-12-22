@@ -42,6 +42,7 @@ import { componentsGeneric, type GenericDocument } from "convex/server";
 import type { GenericId } from "convex/values";
 import type { EmbeddedComponent } from "../../src/server/define";
 import { Mutation } from "../../src/server/mutation";
+import { Readings } from "../../src/server/readings";
 import { Views } from "../../src/server/views";
 import { Lent } from "../../src/server/lent";
 import { Watched } from "../../src/server/watched";
@@ -1536,6 +1537,16 @@ export class Growth {
     _found: (red: Red) => void,
     print: (line: string) => void,
   ): Promise<{ pairs: number; failed: number }> {
+    const [few, many] = [Growth.#siblings(100) / 100, Growth.#siblings(1000) / 1000];
+    print(
+      `growth: deployment nested calls 100 -> 1000 siblings: ${few} -> ${many} tape words moved a call`,
+    );
+    if (many > SLACK * few) {
+      print(
+        `growth: RED deployment siblings: a run recording 1000 one-number nested calls moved ${many} tape words a call, ${few} at 100; replay: sweep ended`,
+      );
+      return { pairs: 1, failed: 1 };
+    }
     const builders = Builders.counted();
     if (typeof builders === "string") {
       print(`growth: RED deployment builders: ${builders}; replay: sweep ended`);
@@ -1561,6 +1572,53 @@ export class Growth {
         `growth: RED deployment ended: ${failure.check}: ${failure.message}; replay: sweep ended`,
       );
     return { pairs: 0, failed: failures.length };
+  }
+
+  /** docs/spec/sync/pages.yaml, Nested: the tape words a run recording `calls` nested calls, each
+   * of a one-number tape, moves as it takes them, counted through the array operations that
+   * move them. */
+  static #siblings(this: void, calls: number): number {
+    const readings = new Readings(undefined);
+    const prototype = Array.prototype;
+    const { push, splice, slice } = prototype;
+    const iterated = prototype[Symbol.iterator];
+    let moved = 0;
+    const counted = {
+      push(this: unknown[], ...items: unknown[]): number {
+        moved += items.length;
+        return Reflect.apply(push, this, items);
+      },
+      splice(this: unknown[], ...args: unknown[]): unknown[] {
+        const out: unknown[] = Reflect.apply(splice, this, args);
+        moved += out.length + Math.max(0, args.length - 2);
+        return out;
+      },
+      slice(this: unknown[], ...args: unknown[]): unknown[] {
+        const out: unknown[] = Reflect.apply(slice, this, args);
+        moved += out.length;
+        return out;
+      },
+      iterate(this: unknown[]): Iterator<unknown> {
+        moved += this.length;
+        return Reflect.apply(iterated, this, []);
+      },
+    };
+    for (let at = 0; at < calls; at += 1) {
+      const place = readings.nested();
+      Reflect.set(prototype, "push", counted.push);
+      Reflect.set(prototype, "splice", counted.splice);
+      Reflect.set(prototype, "slice", counted.slice);
+      Reflect.set(prototype, Symbol.iterator, counted.iterate);
+      try {
+        readings.took([0], place.at);
+      } finally {
+        Reflect.set(prototype, "push", push);
+        Reflect.set(prototype, "splice", splice);
+        Reflect.set(prototype, "slice", slice);
+        Reflect.set(prototype, Symbol.iterator, iterated);
+      }
+    }
+    return moved;
   }
 
   /** docs/spec/sync/pages.yaml, Chunked: a page whose value sits just within Convex's return

@@ -183,10 +183,9 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal<
       const file = this.graph.modules[moduleId];
       if (file === undefined) continue;
       const entries = Object.entries(this.graph.manifest[moduleId] ?? {});
-      const names = entries
-        .flatMap(([name, entry]) => (replicated(entry) && entry.kind === "mutation" ? [name] : []))
-        .sort();
-      if (names.length > 0) sources.set(...this.#transport(moduleId, file, names));
+      const names = entries.flatMap(([name, entry]) => (replicated(entry) ? [name] : [])).sort();
+      const replays = entries.some(([, entry]) => replicated(entry) && entry.kind === "mutation");
+      if (names.length > 0) sources.set(...this.#transport(moduleId, file, names, replays));
       const reads = entries
         .flatMap(([name, entry]) =>
           replicated(entry) && entry.kind === "query" && entry.visibility === "public"
@@ -200,7 +199,12 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal<
   }
 
   /** {@link Written} */
-  #transport(moduleId: string, file: string, names: readonly string[]): [string, string] {
+  #transport(
+    moduleId: string,
+    file: string,
+    names: readonly string[],
+    replays: boolean,
+  ): [string, string] {
     const at = path.join(this.project.transportDir, `${moduleId}.ts`);
     const named = names.filter((name) => name !== "default");
     const call = `const $transports = new Transports($app, ${JSON.stringify(moduleId)}).register(`;
@@ -209,7 +213,11 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal<
       `${call}${literal(names, 0, call.length + 1)});`,
       ...(named.length === 0 ? [] : [exports(named, "$transports")]),
       ...(named.length === names.length ? [] : ["export default $transports.default;"]),
-      `export const ${Transport.RUN} = new Transports($app, ${JSON.stringify(moduleId)}).runs();`,
+      ...(replays
+        ? [
+            `export const ${Transport.RUN} = new Transports($app, ${JSON.stringify(moduleId)}).runs();`,
+          ]
+        : []),
     ];
     return [
       at,

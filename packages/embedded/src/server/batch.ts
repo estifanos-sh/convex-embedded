@@ -1,4 +1,6 @@
 import { type Infer, v } from "convex/values";
+import { budgetValidator } from "./nest";
+import { cellValidator } from "./watched";
 
 import { Hex } from "../lib/digest";
 import { hostedError } from "../lib/error";
@@ -852,6 +854,10 @@ export const joinValidator = () =>
     numbers: leftValidator().numbers,
     /** {@link CarriedLaw}: the joined run's record was pushed by another device than its author's. */
     carried: v.optional(v.literal(true)),
+    /** docs/spec/sync/peers.yaml, Superseded */
+    watched: v.optional(v.literal(true)),
+    /** docs/spec/runtime/meta.yaml, Nested */
+    budget: v.optional(budgetValidator()),
     /** docs/spec/errors/codes.yaml, Forged */
     token: v.string(),
   });
@@ -914,6 +920,8 @@ export const joinedValidator = () =>
     /** docs/spec/fields/sealed.yaml, Rooted */
     admitted: v.optional(v.array(v.object({ table: v.string(), id: v.string() }))),
     unmetered: readValidator(),
+    /** docs/spec/sync/peers.yaml, Superseded */
+    read: v.optional(v.array(cellValidator())),
     value: v.any(),
     refused: v.optional(v.string()),
   });

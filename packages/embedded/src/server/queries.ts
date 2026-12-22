@@ -25,7 +25,7 @@ export class Queries {
         : undefined;
     const found =
       held instanceof QueryRun
-        ? new Queried(held, Transport.visibility(value), spelled, this)
+        ? new Queried(held, Transport.visibility(value), spelled)
         : undefined;
     this.#found.set(name, found);
     return found;

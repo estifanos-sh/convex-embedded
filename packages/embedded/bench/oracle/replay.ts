@@ -181,7 +181,8 @@ interface Sent {
     | "tally"
     | "thenned"
     | "told"
-    | "retally";
+    | "retally"
+    | "recount";
   readonly args: Record<string, Value>;
   readonly counter: number;
   readonly key: string;

@@ -2117,9 +2117,7 @@ export class App {
     for (const [name, registration] of Object.entries(plain))
       registry.add(`${App.PLAIN}:${name}`, registration);
     const moduleTransports = new Transports(notes, MODULE);
-    const transports = moduleTransports.register(
-      NAMES.filter((name) => manifest.notes[name].kind === "mutation"),
-    );
+    const transports = moduleTransports.register(NAMES);
     for (const [name, registration] of Object.entries(transports))
       registry.add(`${Transport.MODULE}/${MODULE}:${name}`, registration);
     registry.add(App.RUN, moduleTransports.runs());

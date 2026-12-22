@@ -1,38 +1,25 @@
 import type { GenericDataModel, GenericQueryCtx } from "convex/server";
-import { v, type Infer, type Value as ConvexValue } from "convex/values";
+import { v, type Infer } from "convex/values";
 
 import { Meter } from "../component/meter";
 import { Value } from "../client/value";
-import { validateJson } from "../client/validate";
-import { builtData, hostedError, inadmissible, redacted } from "../lib/error";
+import { builtData, redacted } from "../lib/error";
 import { record } from "../lib/record";
 import { LIMITS } from "../lib/limits";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { Answer, askValidator, type Answered } from "./answer";
 import { keysValidator } from "./bounds";
-import type { Capture } from "./capture";
-import type { Queries } from "./queries";
-import {
-  componentIdentity,
-  type QueryRun,
-  type Ran,
-  type TransactionLimits,
-  type transportResultValidator,
-} from "./query";
+import { componentIdentity, type QueryRun, type Ran, type transportResultValidator } from "./query";
 import { Transport } from "./transport";
 import type { Results } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Replaced } from "../../../../docs/spec/errors/redaction.yaml";
-import type {
-  Nested,
-  Reduced,
-  Transport as TransportLaw,
-} from "../../../../docs/spec/sync/pages.yaml";
+import type { Reduced, Transport as TransportLaw } from "../../../../docs/spec/sync/pages.yaml";
 
 export type QueryTransport = Infer<ReturnType<typeof transportValidator>>;
 export type QueryTransportResult = Infer<ReturnType<typeof transportResultValidator>>;
 
-const transportValidator = () =>
+export const transportValidator = () =>
   v.object({
     installation: v.string(),
     stack: v.array(v.string()),
@@ -48,7 +35,6 @@ export class Queried {
     private readonly run: QueryRun,
     private readonly visibility: "public" | "internal",
     private readonly name: string,
-    private readonly queries: Queries,
   ) {}
 
   /** {@link Reduced} */
@@ -67,62 +53,6 @@ export class Queried {
     );
   }
 
-  /** {@link Nested} */
-  async nested(
-    called: GenericQueryCtx<GenericDataModel>,
-    transport: QueryTransport,
-    args: Record<string, unknown>,
-    budget: TransactionLimits | undefined,
-    caller: Capture,
-  ): Promise<unknown> {
-    const crossed = Queried.#crossed(args, LIMITS.functionArgumentBytes, (bytes) =>
-      Limit.arguments(this.name, bytes),
-    );
-    validateJson(crossed, this.run.declared.args, "args", caller);
-    const { meta } = called;
-    const from = budget === undefined ? undefined : await new Meter(called).used();
-    const metered = async () => {
-      const metrics = await meta.getTransactionMetrics();
-      return budget === undefined || from === undefined
-        ? metrics
-        : Meter.handed(metrics, budget, from);
-    };
-    const ran = await this.#ran(
-      { ...called, meta: { ...meta, getTransactionMetrics: metered } },
-      transport,
-      Value.object(crossed),
-    );
-    if (typeof ran === "string")
-      throw hostedError("EMBEDDED_DEFINITION", "nested query is not local-capable.");
-    const { paging } = ran.ran.capture ?? {};
-    if (paging !== undefined) caller.carry(paging);
-    if (budget !== undefined) Meter.held(await metered(), {});
-    if (ran.ran.kind === "thrown") throw ran.ran.error;
-    const { value, capture } = ran.ran;
-    const rows = capture.read(value);
-    const returned = Queried.#crossed(value, LIMITS.functionResultBytes, (bytes) =>
-      Limit.result(this.name, bytes),
-    );
-    const { returns } = this.run.declared;
-    if (returns !== undefined) validateJson(returned, returns, "return value", caller);
-    caller.add(rows);
-    caller.minted.push(...capture.minted);
-    return returned;
-  }
-
-  /** {@link Nested} */
-  static #crossed(
-    this: void,
-    value: unknown,
-    limit: number,
-    text: (bytes: number) => string,
-  ): ConvexValue {
-    const json = Value.json(value);
-    const bytes = DocumentSize.value(value);
-    if (bytes > limit) throw inadmissible("limitExceeded", text(bytes));
-    return Value.convex(json);
-  }
-
   async #ran(
     called: GenericQueryCtx<GenericDataModel>,
     transport: QueryTransport,
@@ -137,7 +67,7 @@ export class Queried {
     if (componentIdentity(installation.component) !== transport.installation) return "foreign";
     const stack = [...transport.stack, name];
     return {
-      ran: await this.run.carried(ctx, authored, transport, stack, this.queries),
+      ran: await this.run.carried(ctx, authored, transport, stack),
       ctx,
       name,
     };

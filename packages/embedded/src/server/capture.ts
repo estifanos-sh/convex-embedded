@@ -19,7 +19,7 @@ import { ProjectedQuery } from "./hosted";
 import { DocumentSize } from "../lib/size";
 import { Lineages } from "./lineage";
 import { Reads } from "./reads";
-import { Watched } from "./watched";
+import { Watched, type Cell } from "./watched";
 import type { Bases } from "./bases";
 import type { Added, Gone } from "../../../../docs/spec/sync/keys.yaml";
 import type { Installation } from "./installation";
@@ -53,7 +53,9 @@ import type {
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Absent, Accessors, Capability } from "../../../../docs/spec/fields/disclosure.yaml";
-import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
+import type { Nested, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
+import type { EntropyStream } from "../lib/entropy";
+import type { Readings } from "./readings";
 import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
 import type { Rooted, Stated } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
@@ -166,6 +168,10 @@ export class Capture implements HostedReader {
     paging = false,
     keys?: Keyring,
     readonly views?: Views,
+    /** {@link Nested} */
+    readonly entropy?: EntropyStream,
+    /** {@link Nested} */
+    readonly readings?: Readings,
   ) {
     this.real = ctx.db;
     this.ask = ctx;
@@ -211,9 +217,16 @@ export class Capture implements HostedReader {
     if (table === undefined || id === undefined) return null;
     if (this.hosted.has(table)) return await this.turn.after(() => this.real.get(table, id));
     ensureReplicatedTable(this.installation.tableNames, table);
-    return await this.turn.after(
+    const [held = null] = await this.turn.after(
       async () => await this.#held(table, await this.#joined(table, id)),
     );
+    return this.hand(table, held);
+  }
+
+  /** {@link SupersededLaw} */
+  hand<R extends GenericDocument | null>(table: string, row: R): R {
+    if (row !== null && this.installation.roomed(table)) this.#watched?.hand(row);
+    return row;
   }
 
   query(table: string): ProjectedQuery | ReturnType<HostedReader["query"]> {
@@ -596,7 +609,8 @@ export class Capture implements HostedReader {
   async visible(table: string, id: string): Promise<GenericDocument | null> {
     await this.known(table, id);
     await this.#stamp(table, id);
-    return await this.#held(table, this.#rows.value(table, id) ?? null);
+    const [held = null] = await this.#held(table, this.#rows.value(table, id) ?? null);
+    return held;
   }
 
   /** {@link Owned} */
@@ -652,16 +666,8 @@ export class Capture implements HostedReader {
     return current;
   }
 
-  async #held(table: string, row: GenericDocument | null): Promise<GenericDocument | null> {
-    return row === null ? null : ((await this.projected(table, [row], false, []))[0] ?? null);
-  }
-
-  async project(
-    table: string,
-    row: GenericDocument | null,
-    met: readonly string[] = [],
-  ): Promise<GenericDocument | null> {
-    return row === null ? null : ((await this.projectRows(table, [row], met))[0] ?? null);
+  async #held(table: string, row: GenericDocument | null): Promise<GenericDocument[]> {
+    return row === null ? [] : await this.projected(table, [row], false, []);
   }
 
   async projectRows(
@@ -681,12 +687,18 @@ export class Capture implements HostedReader {
     table: string,
     values: GenericDocument[],
     queried: boolean,
-    _met: readonly string[],
+    met: readonly string[],
   ): Promise<GenericDocument[]> {
     const declared = this.installation.mergeFields.get(table);
+    const watched = (row: GenericDocument): GenericDocument => {
+      if (!this.installation.roomed(table)) return row;
+      return this.#watch(table, typeof row._id === "string" ? row._id : "", row, met);
+    };
     if (declared === undefined && this.reads === undefined)
       return values.map((value) =>
-        queried ? Capture.bare(value) : new Lent(undefined, table, value, new Map(), value).row,
+        watched(
+          queried ? Capture.bare(value) : new Lent(undefined, table, value, new Map(), value).row,
+        ),
       );
     const out: GenericDocument[] = [];
     const mergeFields = declared === undefined ? [] : [...declared.keys()];
@@ -714,7 +726,7 @@ export class Capture implements HostedReader {
       Object.assign(captured, Embedded.inline(embedded));
       this.#members.set(rowId, captured);
       /** {@link Owned} */
-      out.push(this.#lent(table, rowId, declared, fields));
+      out.push(watched(this.#lent(table, rowId, declared, fields)));
     }
     return out;
   }
@@ -943,8 +955,18 @@ export class Capture implements HostedReader {
   }
 
   /** {@link SupersededLaw} */
+  get watching(): boolean {
+    return this.#watched !== undefined;
+  }
+
+  /** {@link SupersededLaw} */
   get fields(): Cells {
     return this.#watched?.fields ?? new Cells();
+  }
+
+  /** {@link SupersededLaw} */
+  watched(read: readonly Cell[]): void {
+    this.#watched?.add(read);
   }
 
   /** {@link SupersededLaw} */

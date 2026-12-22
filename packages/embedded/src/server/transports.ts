@@ -1,5 +1,6 @@
 import {
   internalMutationGeneric,
+  internalQueryGeneric,
   queryGeneric,
   type GenericDataModel,
   type GenericMutationCtx,
@@ -8,18 +9,28 @@ import {
 } from "convex/server";
 import { v, type Infer } from "convex/values";
 
-import { EmbeddedDefinitionError } from "../lib/error";
+import { EmbeddedDefinitionError, hostedError, inadmissible } from "../lib/error";
+import { Limit } from "../lib/limit";
+import { LIMITS } from "../lib/limits";
+import { DocumentSize } from "../lib/size";
 import { steppedValidator, stepValidator } from "./batch";
 import { Crossed } from "./crossed";
+import { Meter } from "../component/meter";
+import { validateJson } from "../client/validate";
+import { Value } from "../client/value";
 import { Mutation } from "./mutation";
-import { chunkValidator } from "./chunks";
+import { Chunks, chunkValidator, type Chunk } from "./chunks";
+import { Readings, tapeValidator } from "./readings";
+import { Watched } from "./watched";
+import { Nest, nestedAnswerValidator, nestedQueryValidator } from "./nest";
 import { Page, readRequestValidator } from "./page";
 import { Queries } from "./queries";
-import { QueryRun } from "./query";
+import { componentIdentity, QueryRun } from "./query";
 import { Replays } from "./replays";
 import { Runs } from "./runs";
 import { Transport } from "./transport";
 import type { Nested, Transport as TransportLaw } from "../../../../docs/spec/sync/pages.yaml";
+import type { Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
 import type { Arguments } from "../../../../docs/spec/queries/watches.yaml";
 import type {
   Transport as ReplayTransport,
@@ -30,7 +41,9 @@ type Ctx = GenericMutationCtx<GenericDataModel>;
 
 type Carried<Function> = Function extends { isMutation: true }
   ? RegisteredMutation<"internal", Record<string, unknown>, unknown>
-  : never;
+  : Function extends { isQuery: true }
+    ? RegisteredQuery<"internal", Record<string, unknown>, unknown>
+    : never;
 
 /** {@link TransportLaw}, {@link ReplayTransport} */
 export class Transports<App extends Readonly<Record<string, unknown>>> {
@@ -154,13 +167,133 @@ export class Transports<App extends Readonly<Record<string, unknown>>> {
   static #registered(
     this: void,
     value: unknown,
-  ): RegisteredMutation<"internal", Record<string, unknown>, unknown> | undefined {
+  ):
+    | RegisteredMutation<"internal", Record<string, unknown>, unknown>
+    | RegisteredQuery<"internal", Record<string, unknown>, unknown>
+    | undefined {
     if (typeof value !== "function" && (typeof value !== "object" || value === null))
       return undefined;
     const held = Transport.KEY in value ? value[Transport.KEY] : undefined;
     const visibility = Transport.visibility(value);
     if (held instanceof Mutation && "isMutation" in value && value.isMutation === true)
       return new Replays(held, visibility === "public").registered();
+    if (held instanceof QueryRun) return Transports.#query(held, visibility);
     return undefined;
+  }
+
+  /** {@link SupersededLaw} */
+  static #query(
+    this: void,
+    run: QueryRun,
+    visibility: "public" | "internal",
+  ): RegisteredQuery<"internal", Record<string, unknown>, unknown> {
+    return internalQueryGeneric({
+      get args() {
+        return run.within(Transport.FIELD, v.any());
+      },
+      handler: async (
+        ctx,
+        {
+          [Transport.FIELD]: crossed,
+          [Transport.ARGS]: authored,
+        }: { [Transport.FIELD]: unknown; [Transport.ARGS]: Record<string, unknown> },
+      ): Promise<unknown> => {
+        const start = await ctx.meta.getTransactionMetrics();
+        const { token, watched, transport, budget, framed } = Crossed.decode(
+          nestedQueryValidator(),
+          crossed,
+        );
+        const { seed, chunk, seen, tape, spare } = framed ?? {};
+        const readings = new Readings(seen, tape);
+        const base = Nest.anchored(ctx, seen, start, readings);
+        const guarded = await Nest.metered(
+          Transport.ctx(Meter.guard(base, run.installation.loads), visibility),
+          budget,
+        );
+        const { name } = await guarded.meta.getFunctionMetadata();
+        if (
+          transport !== undefined &&
+          (transport.stack.includes(name) ||
+            componentIdentity(run.installation.component) !== transport.installation)
+        )
+          throw hostedError("EMBEDDED_DEFINITION", "nested query is not local-capable.");
+        const ran =
+          transport === undefined
+            ? await run.hosted(guarded, authored, watched === true, seed, readings)
+            : await run.carried(
+                guarded,
+                authored,
+                transport,
+                [...transport.stack, name],
+                seed,
+                readings,
+              );
+        try {
+          await Nest.within(guarded, budget);
+        } catch (error) {
+          throw Nest.thrown(error, token, ran.capture);
+        }
+        if (ran.kind === "thrown") throw Nest.thrown(ran.error, token, ran.capture);
+        const paging = transport === undefined ? undefined : ran.capture.paging;
+        let part: Chunk;
+        try {
+          const value = ran.value === undefined ? null : ran.value;
+          const json = Value.json(value);
+          const size = DocumentSize.value(value);
+          if (size > LIMITS.functionResultBytes)
+            throw inadmissible("limitExceeded", Limit.result(name, size));
+          const { returns } = run.declared;
+          if (returns !== undefined) validateJson(value, returns, "return value", ran.capture);
+          if (watched !== true && transport === undefined) return Value.convex(json);
+          const rows = transport === undefined ? [] : ran.capture.read(value);
+          const read = Watched.listed(ran.capture.fields);
+          const minted = transport === undefined ? [] : ran.capture.minted;
+          const answer = Crossed.encode(nestedAnswerValidator(), {
+            value: Value.convex(json),
+            ...(read.length === 0 ? {} : { read }),
+            ...(rows.length === 0 ? {} : { rows }),
+            ...(paging === undefined ? {} : { paging }),
+            ...(minted.length === 0 ? {} : { minted }),
+          });
+          const reserve =
+            DocumentSize.value({ tape: Crossed.encode(tapeValidator(), readings.tape), past: 0 }) -
+            DocumentSize.value({});
+          part = Chunks.encode(answer, chunk ?? 0, reserve);
+          const crossing =
+            DocumentSize.value({ tape: Crossed.encode(tapeValidator(), readings.tape) }) -
+            DocumentSize.value({});
+          if (
+            spare !== undefined &&
+            readings.replayed === undefined &&
+            part.chunks > 1 &&
+            crossing > spare
+          )
+            throw inadmissible(
+              "limitExceeded",
+              Limit.arguments(name, LIMITS.functionArgumentBytes - spare + crossing),
+            );
+          const { past } = readings;
+          if (past !== undefined && part.chunks > 1)
+            throw inadmissible("limitExceeded", Limit.arguments(name, past));
+          if (seen !== undefined && readings.replayed === undefined && part.chunks > 1)
+            Nest.fits(
+              Nest.usage(seen.used),
+              Nest.usage(seen.remaining),
+              Meter.usage(Nest.anchor(seen, start, await ctx.meta.getTransactionMetrics())),
+              part.chunks,
+            );
+        } catch (error) {
+          throw Nest.thrown(error, token, ran.capture);
+        }
+        const { recorded, past } = readings;
+        if ((chunk ?? 0) === 0)
+          return {
+            ...part,
+            ...(recorded === undefined ? {} : { tape: Crossed.encode(tapeValidator(), recorded) }),
+            ...(past === undefined ? {} : { past }),
+          };
+        throw Nest.part(token, part);
+      },
+    });
   }
 }

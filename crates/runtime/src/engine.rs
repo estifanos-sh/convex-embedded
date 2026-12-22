@@ -12,6 +12,7 @@ use crate::modules;
 use crate::native::{self, Natives, Text};
 use crate::port::{Answered, Effect, Kind, Now, Outcome, Port, Rejected, Run, RunId, Thrown};
 use crate::region;
+use crate::spelling::Speller;
 use crate::sys::{self, JSContext, JSMallocFunctions, JSModuleDef, JSRuntime, JSValue};
 use crate::walk::{Builder, Encoder, Realm, Unencodable};
 
@@ -67,10 +68,14 @@ pub(crate) struct State {
     encoder: Encoder,
     placeholder: JSValue,
     object_prototype: JSValue,
+    /// docs/spec/runtime/engine.yaml, Returned
+    spelling: Speller,
     date: JSValue,
     entry: JSValue,
     /// docs/spec/runtime/engine.yaml, Returned
     invalid: JSValue,
+    /// docs/spec/runtime/engine.yaml, Returned
+    decoded: JSValue,
     /// docs/spec/runtime/engine.yaml, Registered
     #[cfg(feature = "compile")]
     describe: JSValue,
@@ -469,9 +474,11 @@ impl Engine {
             encoder: Encoder::default(),
             placeholder: JSValue::UNDEFINED,
             object_prototype: JSValue::UNDEFINED,
+            spelling: Speller::default(),
             date: JSValue::UNDEFINED,
             entry: JSValue::UNDEFINED,
             invalid: JSValue::UNDEFINED,
+            decoded: JSValue::UNDEFINED,
             #[cfg(feature = "compile")]
             describe: JSValue::UNDEFINED,
             names: FxHashMap::default(),
@@ -559,6 +566,7 @@ impl Engine {
             let state = state(ctx);
             state.object_prototype = sys::JS_GetPropertyStr(ctx, object, c"prototype".as_ptr());
             sys::JS_FreeValue(ctx, object);
+            state.spelling = Speller::open(ctx, global);
 
             let original = sys::JS_GetPropertyStr(ctx, global, c"Date".as_ptr());
             let frozen = sys::JS_NewCFunction2(
@@ -650,6 +658,7 @@ impl Engine {
             sys::JS_FreeValue(ctx, global);
             let run = sys::JS_GetPropertyStr(ctx, entry, c"run".as_ptr());
             let invalid = sys::JS_GetPropertyStr(ctx, entry, c"invalid".as_ptr());
+            let decoded = sys::JS_GetPropertyStr(ctx, entry, c"decoded".as_ptr());
             #[cfg(feature = "compile")]
             let describe = sys::JS_GetPropertyStr(ctx, entry, c"describe".as_ptr());
             let placeholder = sys::JS_GetPropertyStr(ctx, entry, c"commitTs".as_ptr());
@@ -658,6 +667,7 @@ impl Engine {
             state.placeholder = placeholder;
             state.entry = run;
             state.invalid = invalid;
+            state.decoded = decoded;
             #[cfg(feature = "compile")]
             {
                 state.describe = describe;
@@ -1200,34 +1210,33 @@ impl Engine {
 
     fn threw(&mut self, run: RunId, thrown: JSValue) {
         let ctx = self.ctx();
-        let field = |name: &CStr| property(ctx, thrown, name);
-        let text = |name: &CStr| -> Text {
-            let value = field(name);
-            let text = Text::of(ctx, value);
+        // docs/spec/errors/codes.yaml, Forged
+        let built = state(ctx).coded.iter().any(|coded| {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeValue(ctx, value) };
-            text
+            coded.run == run && unsafe { sys::JS_IsStrictEqual(ctx, coded.error, thrown) }
+        });
+        let extracted = {
+            let state = state(ctx);
+            state.spelling.extracted(ctx, thrown, state.decoded, built)
         };
-        // SAFETY: docs/spec/runtime/engine.yaml, Freed
-        let error = unsafe { sys::JS_IsError(thrown) };
-        let described = (!error && thrown.is_object()).then(|| described(ctx, thrown));
-        let (name, message, stack) = if error {
-            (text(c"name"), text(c"message"), text(c"stack"))
-        } else if thrown.is_object() {
-            (Text::empty(ctx), Text::empty(ctx), Text::empty(ctx))
-        } else {
-            (Text::empty(ctx), Text::of(ctx, thrown), Text::empty(ctx))
+        let described = extracted
+            .is_none()
+            .then(|| state(ctx).spelling.described(ctx, thrown));
+        let held = match &extracted {
+            Some(read) if !read.data.is_undefined() => {
+                // SAFETY: docs/spec/runtime/engine.yaml, Freed
+                unsafe { sys::JS_DupValue(ctx, read.data) }
+            }
+            Some(_) if built => property(ctx, thrown, c"data"),
+            _ => JSValue::UNDEFINED,
         };
-        let held = field(c"data");
         // docs/spec/errors/codes.yaml, Typed
         let code = property(ctx, held, c"code");
         let current = code.is_string().then(|| Text::of(ctx, code));
         // docs/spec/errors/codes.yaml, Rethrown
-        let carrier = if error {
-            field(c"message")
-        } else {
-            JSValue::UNDEFINED
-        };
+        let carrier = extracted
+            .as_ref()
+            .map_or(JSValue::UNDEFINED, |read| read.message);
         // docs/spec/errors/codes.yaml, Forged
         let coded = state(ctx)
             .coded
@@ -1260,8 +1269,10 @@ impl Engine {
             sys::JS_FreeValue(ctx, kept);
             sys::JS_FreeValue(ctx, code);
             sys::JS_FreeValue(ctx, held);
-            sys::JS_FreeValue(ctx, carrier);
             sys::JS_FreeValue(ctx, thrown);
+            if let Some(read) = &extracted {
+                read.free(ctx);
+            }
             if let Some(coded) = &coded {
                 coded.free(ctx);
             }
@@ -1273,9 +1284,18 @@ impl Engine {
                 Outcome::Threw(Thrown {
                     code: coded.as_ref().map(|coded| &*coded.code),
                     refusal: coded.as_ref().and_then(|coded| coded.refusal.as_deref()),
-                    name: if forged { "Error" } else { name.str() },
-                    message: described.as_deref().unwrap_or_else(|| message.str()),
-                    stack: stack.str(),
+                    name: if forged {
+                        "Error"
+                    } else {
+                        extracted.as_ref().map_or_default(|read| read.name.as_str())
+                    },
+                    message: described
+                        .as_deref()
+                        .or_else(|| extracted.as_ref().map(|read| read.text.as_str()))
+                        .unwrap_or_default(),
+                    stack: extracted
+                        .as_ref()
+                        .map_or_default(|read| read.stack.as_str()),
                     data: data.as_ref().map(|encoder| encoder.out.as_slice()),
                 }),
             );
@@ -1409,9 +1429,11 @@ impl Drop for Engine {
                 state.date,
                 state.entry,
                 state.invalid,
+                state.decoded,
             ] {
                 sys::JS_FreeValue(ctx, value);
             }
+            state.spelling.free(ctx);
             #[cfg(feature = "compile")]
             sys::JS_FreeValue(ctx, state.describe);
             for (_, name) in state.names.drain() {
@@ -1565,31 +1587,6 @@ unsafe fn function(
             0,
         )
     }
-}
-
-/// docs/spec/runtime/engine.yaml, Returned
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn described(ctx: *mut JSContext, thrown: JSValue) -> String {
-    // SAFETY: docs/spec/runtime/engine.yaml, Freed
-    let name = unsafe {
-        let constructor = sys::JS_GetPropertyStr(ctx, thrown, c"constructor".as_ptr());
-        let name = if constructor.is_object() {
-            sys::JS_GetPropertyStr(ctx, constructor, c"name".as_ptr())
-        } else {
-            JSValue::UNDEFINED
-        };
-        sys::JS_FreeValue(ctx, constructor);
-        let text = if name.is_string() {
-            Text::of(ctx, name).str().to_owned()
-        } else {
-            String::new()
-        };
-        sys::JS_FreeValue(ctx, name);
-        text
-    };
-    format!("#<{}>", if name.is_empty() { "Object" } else { &name })
 }
 
 /// docs/spec/sync/pages.yaml, Unreturned

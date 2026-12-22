@@ -5,7 +5,7 @@ import type {
   TransactionLimits,
   TransactionMetrics,
 } from "convex/server";
-import { ConvexError, type GenericId } from "convex/values";
+import type { GenericId } from "convex/values";
 
 import { EntropyStream, withEntropy } from "../lib/entropy";
 import { hostedError, inadmissible, vouched } from "../lib/error";
@@ -14,8 +14,6 @@ import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
-import { Hex } from "../lib/digest";
-import { record } from "../lib/record";
 import type { Usage } from "../lib/limit";
 import { Allocations } from "./allocation";
 import { Meter, type Opened, type Read } from "../component/meter";
@@ -47,6 +45,7 @@ import { Frames } from "./frames";
 import { Stored } from "./stored";
 import { Opens } from "./opens";
 import { Transport } from "./transport";
+import { Nest } from "./nest";
 import type { Collected, Hold, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Deployment, Owned, Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
@@ -317,12 +316,11 @@ export class Run {
   }
 
   /** {@link Guarded}, {@link Nested} */
-  async #guard(called: unknown, handed?: TransactionLimits): Promise<TransactionMetrics> {
+  async #guard(called: unknown): Promise<TransactionMetrics> {
     const metrics = await this.ctx.meta.getTransactionMetrics();
     const spent = Meter.spent(metrics, this.#standing);
     const load = this.installation.loads.of(called);
     Meter.held(spent, Meter.plus(load, this.#owing()));
-    if (handed !== undefined) Meter.held(Meter.handed(spent, handed), load);
     this.opened.covered?.add(Meter.module(called));
     return metrics;
   }
@@ -359,19 +357,6 @@ export class Run {
   }
 
   /** {@link Forged} */
-  static readonly #draw = crypto.getRandomValues.bind(crypto);
-  /** {@link Forged} */
-  static readonly TOKEN = "embeddedToken";
-
-  /** {@link Forged} */
-  static #answered(this: void, error: unknown, token: string): unknown {
-    const data = error instanceof ConvexError ? record(error.data) : undefined;
-    if (data?.[Run.TOKEN] !== token) return error;
-    const { [Run.TOKEN]: _token, ...refusal } = data;
-    return vouched(new ConvexError(Value.check(refusal)));
-  }
-
-  /** {@link Forged} */
   #embedded<T>(reference: unknown, call: () => Promise<T>): Promise<T> {
     return this.capture.turn.queue(async () => {
       await this.#guard(reference);
@@ -389,6 +374,8 @@ export class Run {
       installation,
       this.capture.lineages,
       (reference, args, options) => ctx.runQuery(reference, args, options),
+      (reference, args, options) =>
+        new Nest(ctx, installation.loads, this.capture).query(reference, args, options),
     );
     return {
       ...ctx,
@@ -510,15 +497,17 @@ export class Run {
     await this.#seat();
     const name = getFunctionName(reference);
     const transport = new Transport(name).reference<"mutation">();
-    const metrics = await this.#guard(transport, handed);
+    const metrics = await this.#guard(transport);
     const standing = Meter.more(this.#standing, Run.#read(this.#owing()));
     const replay = this.#snapshot(key);
-    const token = Hex.encode(Run.#draw(new Uint8Array(16)));
+    const token = Nest.token();
     const carried = {
       [Transport.ARGS]: args,
       [Transport.FIELD]: Crossed.encode(mutationTransportValidator(), {
         join: {
           token,
+          ...(handed === undefined ? {} : { budget: handed }),
+          ...(this.capture.watching ? { watched: true as const } : {}),
           counters: { ...this.counters, contexts: this.opened.count + 1 },
           ...(replay === undefined ? {} : { replay }),
           ...(entropy === undefined ? {} : { entropy }),
@@ -538,10 +527,12 @@ export class Run {
         joinedValidator(),
         handed === undefined
           ? await this.ctx.runMutation(transport, carried)
-          : await this.ctx.runMutation(transport, carried, { transactionLimits: handed }),
+          : await this.ctx.runMutation(transport, carried, {
+              transactionLimits: Nest.widened(handed, this.installation.loads.of(transport)),
+            }),
       );
     } catch (error) {
-      throw Run.#answered(error, token);
+      throw Nest.answered(error, token, this.capture);
     }
     const {
       embeddedJoined,
@@ -556,8 +547,10 @@ export class Run {
       value,
       refused,
       unmetered,
+      read,
     } = joined;
     this.capture.admit(admitted ?? []);
+    this.capture.watched(read ?? []);
     this.capture.lineages.hand(named, []);
     this.capture.clearMaterialized([...rows, ...fields]);
     this.capture.ledger.absorb(rows, fields, embeddedJoined);

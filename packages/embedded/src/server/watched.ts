@@ -1,4 +1,5 @@
 import type { GenericDocument } from "convex/server";
+import { v, type Infer } from "convex/values";
 
 import { Cells } from "../lib/cells";
 import { PLAIN } from "./clones";
@@ -6,12 +7,34 @@ import { PLAIN } from "./clones";
 import type { Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
 
 /** {@link SupersededLaw} */
+export const cellValidator = () =>
+  v.object({ table: v.string(), id: v.string(), cell: v.string() });
+export type Cell = Infer<ReturnType<typeof cellValidator>>;
+
+/** {@link SupersededLaw} */
 export class Watched {
   readonly fields = new Cells();
   #sealed = false;
+  /** {@link SupersededLaw} */
+  #handing: GenericDocument | undefined;
 
   seal(): void {
     this.#sealed = true;
+  }
+
+  /** {@link SupersededLaw} */
+  add(read: readonly Cell[]): void {
+    if (!this.#sealed) for (const { table, id, cell } of read) this.fields.add(table, id, cell);
+  }
+
+  /** {@link SupersededLaw} */
+  static listed(this: void, cells: Cells): Cell[] {
+    return [...cells.entries()].map(([table, id, cell]) => ({ table, id, cell }));
+  }
+
+  /** {@link SupersededLaw} */
+  hand(row: GenericDocument): void {
+    this.#handing = row;
   }
 
   field(table: string, rowId: string, top: string): void {
@@ -21,7 +44,7 @@ export class Watched {
   /** {@link SupersededLaw} */
   row(table: string, rowId: string, row: GenericDocument): GenericDocument {
     const read = (key: string | symbol) => {
-      if (typeof key === "string" && key !== "then") this.field(table, rowId, key);
+      if (typeof key === "string") this.field(table, rowId, key);
     };
     const watched: GenericDocument = new Proxy(row, {
       get: (target, key, receiver): unknown => {
@@ -29,7 +52,8 @@ export class Watched {
           this.field(table, rowId, "");
           return Reflect.get(target, PLAIN) ?? target;
         }
-        read(key);
+        if (key === "then" && receiver === this.#handing) this.#handing = undefined;
+        else read(key);
         return Reflect.get(target, key, receiver);
       },
       has: (target, key) => {

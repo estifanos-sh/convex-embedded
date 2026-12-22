@@ -11,6 +11,7 @@ mod modules;
 mod native;
 mod port;
 mod region;
+mod spelling;
 mod sys;
 #[cfg(feature = "tally")]
 pub mod tally;

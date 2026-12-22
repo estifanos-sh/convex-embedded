@@ -186,11 +186,13 @@ export class ProjectedQuery implements HostedQuery {
   }
 
   async first(): Promise<GenericDocument | null> {
-    return this.capture.project(
+    const first = await this.capture.turn.after(() => this.target.inner.first());
+    const [row = null] = await this.capture.projectRows(
       this.table,
-      await this.capture.turn.after(() => this.target.inner.first()),
+      first === null ? [] : [first],
       this.#met,
     );
+    return this.capture.hand(this.table, row);
   }
 
   async unique(): Promise<GenericDocument | null> {
@@ -204,7 +206,12 @@ export class ProjectedQuery implements HostedQuery {
   [${ids.join(", ")}, ...]`,
       );
     }
-    return this.capture.project(this.table, first ?? null, this.#met);
+    const [row = null] = await this.capture.projectRows(
+      this.table,
+      first === undefined ? [] : [first],
+      this.#met,
+    );
+    return this.capture.hand(this.table, row);
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<GenericDocument> {
@@ -217,8 +224,8 @@ export class ProjectedQuery implements HostedQuery {
         const step = await this.capture.turn.after(() => rows.next());
         if (step.done === true) return;
         open = true;
-        const projected = await this.capture.project(this.table, step.value, met);
-        if (projected !== null) yield projected;
+        const [projected] = await this.capture.projectRows(this.table, [step.value], met);
+        if (projected !== undefined) yield this.capture.hand(this.table, projected);
       }
     } finally {
       if (open) await this.capture.turn.after(async () => await rows.return?.());

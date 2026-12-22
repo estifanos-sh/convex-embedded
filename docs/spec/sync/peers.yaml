@@ -2079,7 +2079,20 @@ Superseded:
     keeps them with R's room frames in its store until R's push settles, so a restart before the
     push loses none. In the run of a record with a room frame or a claim the replicated wrapper
     counts R's field reads, every field accessed, present or not, each index and filter field, and
-    every field of a document used whole or whose keys it listed, and a claimed cell stands, in a
+    every field of a document used whole or whose keys it listed, those of a mutation or a
+    replicated query R's run calls among them, whether it answered or threw, its run counting them
+    as R's does, for Convex runs a nested call in its caller's transaction and a caught throw rolls
+    back only that call's writes: a nested query runs through its transport, an internal query the
+    bundler writes beside each replicated mutation's, which answers the cells its run read beside
+    its value or throws them with its throw, so its throw crosses Convex's own `runQuery`
+    (sync/pages.yaml, Nested); a nested call's answer is taken once as convex-js's `convexToJson`
+    walks a returned value (fields/disclosure.yaml, Returned), `undefined` as `null` before its
+    `returns` holds it, and its throw as convex-js serializes a thrown one (errors/codes.yaml,
+    Forged), before its reads are counted, so a getter that walk runs counts and one it skips, a
+    symbol key's or an `ArrayBuffer`'s own `slice`, counts nothing, and a field named `then`
+    as any other, the one probe of `then` the promise handing R a document makes being the promise's
+    and no read of R's, and a claimed cell
+    stands, in a
     `superseded` row of the component, only where A's header verifies under the key the room's
     logs give its author (Ranked) and states the claimed
     writer and counter, A is above `readyThrough`, R

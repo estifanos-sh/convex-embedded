@@ -79,7 +79,8 @@ Written:
     The bundler writes checked-in modules under the functions directory's `_embedded/` (a directory
     Convex deploys as modules registering no function): the contract (manifest, schema, device-only
     modules, module graph hash), `local.ts`, each
-    replicated module's transports, reads (sync/pages.yaml, Transport) and builders, and `schema.ts`, whose module id only a
+    replicated module's transports (each replicated function's, a query's as a caller nests it,
+    sync/peers.yaml, Superseded), reads (sync/pages.yaml, Transport) and builders, and `schema.ts`, whose module id only a
     `schema.tsx`, `.mjs`, `.cjs` or `.jsx` takes, since the CLI deploys no `schema.ts`. A write
     leaves the directory holding the pack and exactly the files the bundle names, each replaced
     atomically, rendered in the shape the formatter leaves it so `vp check --fix` keeps it, and

@@ -367,14 +367,6 @@ impl Text {
         Self { ctx, ptr, len }
     }
 
-    pub(crate) fn empty(ctx: *mut JSContext) -> Self {
-        Self {
-            ctx,
-            ptr: ptr::null(),
-            len: 0,
-        }
-    }
-
     pub(crate) fn str(&self) -> &str {
         if self.ptr.is_null() {
             return "";

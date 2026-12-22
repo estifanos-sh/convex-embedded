@@ -197,11 +197,13 @@ Keep:
 
 Single:
   rule: >-
-    A query makes at most one paginated read, a nested query sharing its caller's
-    (`MultiplePaginatedDatabaseQueries`, with Convex's text on both sides), and only a read Convex
-    journals spends it: one the SDK refuses its options before it reaches Convex spends none. A
-    nested query's read is its caller's whole: its rows, end and the reads it spent cross with it,
-    so the caller answers it (Grown) as its own. A mutation's own reads
+    A query makes at most one paginated read, a nested query that returns sharing its caller's
+    (`MultiplePaginatedDatabaseQueries`, with Convex's text on both sides) and one that throws
+    spending none of it, for convex-backend merges a nested call's journal into its caller's only
+    when the call succeeds (`async_syscall.rs`), and only a read Convex journals spends it: one the
+    SDK refuses its options before it reaches Convex spends none. A nested query's read is its
+    caller's whole: its rows, end and the reads it spent cross with it, so the caller answers it
+    (Grown) as its own. A mutation's own reads
     are any number, and each query it calls holds one of its own; a run over an index spends none,
     streaming it as `queryPage` does.
   from: [principles.Convex]

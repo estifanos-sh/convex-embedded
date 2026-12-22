@@ -3,6 +3,8 @@ import { v, type Infer } from "convex/values";
 import { Value } from "../client/value";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
+import { inadmissible } from "../lib/error";
+import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { Writer } from "../lib/writer";
@@ -41,7 +43,7 @@ const UP_TO = "0".repeat(20);
 /** {@link Chunked} */
 export class Chunks {
   /** {@link Chunked} */
-  static encode(this: void, answer: unknown, chunk: number): Chunk {
+  static encode(this: void, answer: unknown, chunk: number, reserve = 0): Chunk {
     const text = JSON.stringify(Value.convexJson(answer));
     const digest = Hex.encode(new Hasher(Domain.CHUNK).fixed(Writer.utf8(text)).finish());
     const room =
@@ -53,8 +55,9 @@ export class Chunks {
         digest: DIGEST,
         drawn: { seed: SEED, clock: 2 ** 53, upTo: UP_TO, caller: true, mac: SEED },
       });
+    if (reserve >= room) throw inadmissible("limitExceeded", Limit.result("", reserve));
     const starts = [0];
-    let bytes = 0;
+    let bytes = reserve;
     for (let at = 0; at < text.length;) {
       const point = text.codePointAt(at) ?? 0;
       const width = point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;

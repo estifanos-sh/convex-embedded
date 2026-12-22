@@ -89,20 +89,25 @@ export function extracted(
   const frames = got("__frameData")?.value;
   if (frames !== undefined && typeof frames !== "string") return undefined;
   const read = { name, message, stack, ...(frames === undefined ? {} : { frames }) };
-  const symbol = got("ConvexErrorSymbol");
-  const key =
-    symbol === undefined
-      ? undefined
-      : typeof symbol.value === "symbol" ||
-          typeof symbol.value === "string" ||
-          typeof symbol.value === "number"
-        ? symbol.value
-        : String(symbol.value);
+  const key = propertyKey(got("ConvexErrorSymbol"));
   if (key === undefined || got(key)?.value !== true) return read;
   const data = got("data")?.value;
   if (typeof data !== "string") return undefined;
   try {
     return { ...read, data: jsonToConvex(JSON.parse(data)) };
+  } catch {
+    return undefined;
+  }
+}
+
+/** {@link Forged} */
+function propertyKey(read: { value: unknown } | undefined): PropertyKey | undefined {
+  if (read === undefined) return undefined;
+  const value = read.value;
+  if (typeof value === "symbol" || typeof value === "string" || typeof value === "number")
+    return value;
+  try {
+    return String(value);
   } catch {
     return undefined;
   }
@@ -142,7 +147,7 @@ const RECEIVERS = [
 const IS_ERROR: unknown = Reflect.get(Error, "isError");
 
 /** {@link Forged} */
-export function native(value: unknown): value is Error {
+function native(value: unknown): value is Error {
   return typeof IS_ERROR === "function" && Reflect.apply(IS_ERROR, Error, [value]) === true;
 }
 

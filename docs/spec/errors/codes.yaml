@@ -32,7 +32,22 @@ Forged:
     application's data. Across a nested replicated call, Embedded's refusal reaches the caller
     only as its own: a nested mutation's thrown, so its writes roll back, carrying a token only
     the calling run drew and holds, and a nested query's answered as a refusal marked Embedded's;
-    anything else that comes back is the application's, rethrown as it is. So no application
+    anything else that comes back is the application's, rethrown as it is. A nested mutation's
+    every throw, and a nested query's through its transport (sync/peers.yaml, Superseded), carries
+    that token with the cells its run read, in pages (sync/peers.yaml,
+    Superseded; sync/push.yaml, Sent), read as convex-js and convex-backend read it: serialized as
+    convex-js serializes it (`serializeConvexErrorData`), a throw of that serialization taken in
+    its place; an `Error`, a value V8 marks native whose prototypes reach `Error.prototype`, its
+    name, message, stack and the frames convex-backend formats it by, and where its
+    `ConvexErrorSymbol` names a `true` property its serialized data too
+    (`extract_source_mapped_error`), a `ConvexErrorSymbol` no property key converts from naming
+    none, as convex-backend's lookup of it finds none; and any other thrown value, or an `Error` that reading
+    refuses, V8's own spelling of it, which reads only its data properties and so runs none of its
+    code (`NoSideEffectsToString`, as V8 words an intrinsic's incompatible receiver), as the message
+    of an error of no name and no frames, which
+    convex-backend formats as it formats the value (`Uncaught x`); the caller rethrows it as convex-js rebuilds a
+    failed call: a `ConvexError` of the message it received and that data, or an `Error` of that
+    message. So no application
     steers the host's recovery (a reopen on `EMBEDDED_COMMIT_INDETERMINATE`), which reads only a
     device's codes, with a code.
   from: [Typed, principles.Convex]

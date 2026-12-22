@@ -1,8 +1,9 @@
 import { Rows } from "../lib/rows";
 import { Cells } from "../lib/cells";
+import { Watched } from "./watched";
 import { Tagged } from "./tagged";
 import { Unpushed } from "../component/chunked/unpushed";
-import { ConvexError, type Infer, type Value, type ValidatorJSON } from "convex/values";
+import type { Infer, Value, ValidatorJSON } from "convex/values";
 import { internalMutationGeneric } from "convex/server";
 import type { GenericDataModel, GenericMutationCtx, RegisteredMutation } from "convex/server";
 
@@ -10,8 +11,6 @@ import type { Append } from "../component/keyring";
 import type { Stood } from "../component/carrier";
 import { Meter, type Opened } from "../component/meter";
 import { Hex } from "../lib/digest";
-import { Value as Check } from "../client/value";
-import { record } from "../lib/record";
 import { Reader } from "../lib/reader";
 import type { Beyond } from "../component/pushed";
 import { claimedRows, keptRows } from "../component/sequenced/claim";
@@ -19,12 +18,13 @@ import { type Cut } from "../component/sequenced/cut";
 import { Tail, type Tailed } from "../component/sequenced/tail";
 import { wireContractId } from "../contract/wire";
 import { Domain } from "../lib/domain";
-import { builtData, hostedError, inadmissible } from "../lib/error";
+import { hostedError, inadmissible } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { hashValue } from "../lib/hash";
 import { validateJson } from "../client/validate";
+import { Returned } from "../lib/returned";
 import { EMBEDDED, Embedded } from "../schema/embedded";
 import { Roots } from "./roots";
 import { fieldValue } from "../schema/field";
@@ -49,6 +49,7 @@ import { Crossed } from "./crossed";
 import type { HeldLeft } from "../component/chunked/heads";
 import { type Expected, Matched } from "./matched";
 import { Lineage } from "../component/sequenced/lineage";
+import { Nest } from "./nest";
 import { Bases } from "./bases";
 import type { Recorder, Render } from "./recorder";
 import type { Installation } from "./installation";
@@ -275,33 +276,40 @@ export class Replays {
     join: Join,
     opened: Opened,
   ): Promise<Joined> {
+    const metered = await Nest.metered(ctx, join.budget);
+    const run = new Run(metered, this.mutation.installation, undefined, join, opened);
+    if (join.watched === true) run.capture.watch();
     try {
-      return await this.#joined(ctx, authored, join, opened);
+      const joined = await this.#joined(metered, run, authored);
+      await Nest.within(metered, join.budget);
+      return joined;
     } catch (error) {
-      const refusal = record(builtData(error));
-      if (refusal === undefined) throw error;
-      throw new ConvexError(Check.check({ ...refusal, [Run.TOKEN]: join.token }));
+      try {
+        await Nest.within(metered, join.budget);
+      } catch (spent) {
+        throw Nest.thrown(spent, join.token, run.capture);
+      }
+      throw Nest.thrown(error, join.token, run.capture);
     }
   }
 
-  async #joined(
-    ctx: Ctx,
-    authored: Record<string, unknown>,
-    join: Join,
-    opened: Opened,
-  ): Promise<Joined> {
-    const run = new Run(ctx, this.mutation.installation, undefined, join, opened);
+  async #joined(ctx: Ctx, run: Run, authored: Record<string, unknown>): Promise<Joined> {
     await this.mutation.declaration.sealed.ensure(run.capture, authored);
-    const handled = await run.handle(this.mutation.handler, authored);
+    const handled = new Returned().wrote(
+      await run.handle(this.mutation.handler, authored),
+      () => undefined,
+    );
     const value = handled === undefined ? null : handled;
     // Convex checks a nested call's return value after its subtransaction commits, so a value its
     // validator refuses keeps the call's writes: the rows keep them, and the refusal goes back.
     const refused = this.mutation.refusal(value, run.capture);
     const answered = await run.answer();
+    const read = Watched.listed(run.capture.fields);
     const joined = {
       ...answered,
       value,
       unmetered: run.unmetered,
+      ...(read.length === 0 ? {} : { read }),
       ...(refused === undefined ? {} : { refused }),
     };
     const size = DocumentSize.value([joined]);

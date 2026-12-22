@@ -1,4 +1,7 @@
+import { jsonToConvex } from "convex/values";
+
 import { commitTsPlaceholder } from "../lib/commit";
+import { serialized } from "../lib/error";
 import { Context } from "./context/context";
 import { Handouts } from "./context/handouts";
 import { Op } from "./context/port";
@@ -31,15 +34,27 @@ export class Script {
       commitTs,
     );
     globalThis.__script = {
-      run: (name, args) => {
+      run: async (name, args) => {
         const registered = registry.resolve(name);
-        if (registered.kind !== "query") return registered.handler(context.for(registered), args);
-        const handouts = new Handouts();
-        const ran: unknown = registered.handler(context.for(registered, 0, handouts), args);
-        return Promise.resolve(ran).then((result: unknown) => this.#returned(handouts, result));
+        const handouts = registered.kind === "query" ? new Handouts() : undefined;
+        let ran: unknown;
+        try {
+          ran = await Promise.resolve(
+            registered.handler(
+              handouts === undefined
+                ? context.for(registered)
+                : context.for(registered, 0, handouts),
+              args,
+            ),
+          );
+        } catch (thrown) {
+          throw serialized(thrown);
+        }
+        return handouts === undefined ? ran : this.#returned(handouts, ran);
       },
       describe: () => registry.describe(),
       invalid: (value) => refusal(value)?.message ?? "",
+      decoded: (text) => jsonToConvex(JSON.parse(text)),
       commitTs,
     };
   }

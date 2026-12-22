@@ -1,5 +1,6 @@
 /** {@link Installed} */
 
+import type { Forged } from "../../../../docs/spec/errors/codes.yaml";
 import type { NativeShim } from "./chunks";
 import type { Described } from "./registry";
 import type { IntlNatives } from "./globals/intl/natives";
@@ -346,6 +347,8 @@ export interface ScriptEntry {
   describe(): Described[];
   /** {@link Recorded} */
   invalid(value: unknown): string;
+  /** {@link Forged} */
+  decoded(text: string): unknown;
   /** {@link Recorded} */
   commitTs: unknown;
 }

@@ -212,12 +212,23 @@ Returned:
     field built on first read) runs then, and what it throws is the run's failure, as Convex's
     serialization of the result throws it; `undefined` alone is written as `null`, as Convex answers
     a handler that returns nothing; a value that is no Convex value fails with the shim's
-    `__script.invalid` text, Convex's `convexToJson` wording, else the encoder's own. A thrown value
-    reaches the core as its `name`, `message` and `stack` strings, the `code` and `refusal` of a
-    port refusal it let through with that refusal's `data.data`, and otherwise its `data` when it is
-    a `ConvexError`, dropped where that data carries an `EMBEDDED_*` code (errors/codes.yaml,
-    Forged); a thrown object
-    that is no `Error` prints as V8 prints it, `#<Name>` of its constructor.
+    `__script.invalid` text, Convex's `convexToJson` wording, else the encoder's own. A run's throw
+    is first serialized as convex-js serializes it (`serializeConvexErrorData`: an object holding
+    `Symbol.for("ConvexError")` has its data read, converted to Convex JSON and set back as that
+    text, and its `ConvexErrorSymbol` set), a throw of that serialization thrown in its place; then
+    read as convex-backend reads it (`extract_source_mapped_error`): a value whose prototypes, a
+    proxy ending them, reach the realm's `Error.prototype` is an `Error`, whose `name` (`Error`
+    where unread) and `message` strings, and `stack`, which must be a string unless the value is
+    the error the engine built for a port refusal in that run, reach the core, and whose `data`
+    text, where its `ConvexErrorSymbol` names a `true` property, is its data. A port refusal it let
+    through carries that refusal's `code` and `refusal` with its `data.data`; an application's data
+    carrying an `EMBEDDED_*` code is dropped (errors/codes.yaml, Forged). Any other value, or an
+    `Error` convex-backend cannot read so, reaches the core as V8 prints it (`NoSideEffectsToString`):
+    through a proxy to its target, from data properties alone and against the realm's own
+    intrinsics, so it runs none of the application's code. One difference is stated: a
+    constructor is named by its `name` property, where V8 reads the name its source gave it, since
+    that name is whichever the bundler that minified the application left (Convex's spells a
+    `class P` as `#<t>`), no Convex semantic an application can rely on.
   from: [Encoded, principles.Convex]
 
 Intrinsics:

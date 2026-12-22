@@ -30,9 +30,11 @@ import {
 } from "convex/values";
 
 import { Value } from "../client/value";
+import { EntropyStream, withEntropy } from "../lib/entropy";
+import type { Readings } from "./readings";
+import { getWallTime } from "../lib/time";
 import { answeredValidator, type Answered, type Ask } from "./answer";
 import type { QueryTransport } from "./queried";
-import type { Queries } from "./queries";
 import { type Keyring } from "./bounds";
 import { Capture } from "./capture";
 import { Declared } from "./declared";
@@ -43,6 +45,8 @@ import type { Installation } from "./installation";
 import { Transport } from "./transport";
 import { Clones } from "./clones";
 import { Syscalls } from "./syscalls";
+import { Nest } from "./nest";
+import type { Queries } from "./queries";
 import { Meter } from "../component/meter";
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
@@ -211,8 +215,14 @@ export class QueryRun {
   }
 
   /** {@link Hosted} */
-  hosted(ctx: GenericQueryCtx<GenericDataModel>, authored: Record<string, unknown>): Promise<Ran> {
-    return this.#run(ctx, authored, undefined);
+  hosted(
+    ctx: GenericQueryCtx<GenericDataModel>,
+    authored: Record<string, unknown>,
+    watched = false,
+    seed?: number,
+    readings?: Readings,
+  ): Promise<Ran> {
+    return this.#run(ctx, authored, undefined, watched, seed, readings);
   }
 
   carried(
@@ -220,27 +230,36 @@ export class QueryRun {
     authored: Record<string, unknown>,
     transport: QueryTransport,
     stack: string[],
-    queries: Queries,
+    seed?: number,
+    readings?: Readings,
   ): Promise<Ran> {
-    return this.#run(ctx, authored, { transport, stack, queries });
+    return this.#run(ctx, authored, { transport, stack }, false, seed, readings);
   }
 
   async #run(
     ctx: GenericQueryCtx<GenericDataModel>,
     authored: Record<string, unknown>,
-    carried: { transport: QueryTransport; stack: string[]; queries: Queries } | undefined,
+    carried: { transport: QueryTransport; stack: string[] } | undefined,
+    watched: boolean,
+    seed: number | undefined,
+    readings: Readings | undefined,
   ): Promise<Ran> {
     const transport = carried?.transport;
     const { installation } = this;
     const meter = new Meter(ctx);
     const from = transport?.page === true ? await meter.used() : undefined;
+    const entropy = seed === undefined ? undefined : new EntropyStream(seed);
     const capture = new Capture(
       ctx,
       installation,
       undefined,
       transport !== undefined,
       transport?.keys,
+      undefined,
+      entropy,
+      readings,
     );
+    if (watched) capture.watch();
     const { turn } = capture;
     /** {@link Serial} */
     const appCtx = {
@@ -271,25 +290,17 @@ export class QueryRun {
                 ),
               ),
         carried === undefined
-          ? undefined
-          : async (reference, args, options) => {
-              const name = getFunctionName(reference);
-              const target = carried.queries.find(name);
-              if (target === undefined)
-                throw hostedError(
-                  "EMBEDDED_INVARIANT",
-                  `${name} is replicated but no read holds it.`,
-                );
-              return await turn.queue(() =>
-                target.nested(
-                  ctx,
-                  { ...carried.transport, stack: carried.stack },
-                  args,
-                  options.transactionLimits,
-                  capture,
-                ),
-              );
-            },
+          ? (reference, args, options) =>
+              turn.after(() =>
+                new Nest(ctx, installation.loads, capture).query(reference, args, options),
+              )
+          : (reference, args, options) =>
+              turn.queue(() =>
+                new Nest(ctx, installation.loads, capture).query(reference, args, options, {
+                  ...carried.transport,
+                  stack: carried.stack,
+                }),
+              ),
       ),
     };
     const clones = new Clones();
@@ -297,12 +308,16 @@ export class QueryRun {
     clones.open();
     syscalls.open();
     try {
-      const ran: unknown = await this.handler(
-        appCtx,
-        await capture.lineages.bind(Value.clone(authored)),
-      );
-      await turn.settle();
-      const value = capture.answer(ran);
+      const bound = await capture.lineages.bind(Value.clone(authored));
+      const handled = async (): Promise<unknown> => {
+        const answered: unknown = await this.handler(appCtx, bound);
+        await turn.settle();
+        return capture.answer(answered);
+      };
+      const value =
+        entropy === undefined
+          ? await handled()
+          : await withEntropy(getWallTime(), entropy, handled);
       if (from !== undefined) QueryRun.#held(from, await meter.used(), capture.paging?.usage ?? {});
       return { kind: "returned", value, capture };
     } catch (thrown) {

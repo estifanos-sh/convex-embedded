@@ -9,6 +9,7 @@ pub(crate) enum JSShape {}
 pub(crate) type JSAtom = u32;
 
 pub(crate) const JS_TAG_BIG_INT: i64 = -9;
+pub(crate) const JS_TAG_SYMBOL: i64 = -8;
 pub(crate) const JS_TAG_STRING: i64 = -7;
 pub(crate) const JS_TAG_STRING_ROPE: i64 = -6;
 pub(crate) const JS_TAG_MODULE: i64 = -3;
@@ -24,6 +25,7 @@ pub(crate) const JS_TAG_FLOAT64: i64 = 8;
 pub(crate) const JS_PROP_CONFIGURABLE_WRITABLE: c_int = 0b011;
 pub(crate) const JS_PROP_CONFIGURABLE_WRITABLE_ENUMERABLE: c_int = 0b111;
 pub(crate) const JS_PROP_CONFIGURABLE_ENUMERABLE: c_int = 0b101;
+pub(crate) const JS_PROP_GETSET: c_int = 1 << 4;
 pub(crate) const JS_GPN_STRING_MASK: c_int = 1;
 pub(crate) const JS_GPN_ENUM_ONLY: c_int = 1 << 4;
 pub(crate) const JS_CFUNC_GENERIC: c_int = 0;
@@ -38,6 +40,14 @@ pub(crate) const JS_EVAL_TYPE_MODULE: c_int = 1;
 pub(crate) const JS_EVAL_FLAG_COMPILE_ONLY: c_int = 1 << 5;
 pub(crate) const JS_PROMISE_PENDING: c_int = 0;
 pub(crate) const JS_PROMISE_FULFILLED: c_int = 1;
+
+#[repr(C)]
+pub(crate) struct JSPropertyDescriptor {
+    pub(crate) flags: c_int,
+    pub(crate) value: JSValue,
+    pub(crate) getter: JSValue,
+    pub(crate) setter: JSValue,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -300,6 +310,27 @@ unsafe extern "C" {
     ) -> c_int;
     pub(crate) fn JS_IsError(v: JSValue) -> bool;
     pub(crate) fn JS_IsProxy(v: JSValue) -> bool;
+    pub(crate) fn JS_GetProxyTarget(ctx: *mut JSContext, proxy: JSValue) -> JSValue;
+    pub(crate) fn JS_IsDate(v: JSValue) -> bool;
+    pub(crate) fn JS_IsRegExp(v: JSValue) -> bool;
+    pub(crate) fn JS_IsMap(v: JSValue) -> bool;
+    pub(crate) fn JS_IsSet(v: JSValue) -> bool;
+    pub(crate) fn JS_IsWeakMap(v: JSValue) -> bool;
+    pub(crate) fn JS_IsWeakSet(v: JSValue) -> bool;
+    pub(crate) fn JS_GetClassID(v: JSValue) -> JSClassID;
+    pub(crate) fn JS_ToObject(ctx: *mut JSContext, v: JSValue) -> JSValue;
+    pub(crate) fn JS_NewSymbol(
+        ctx: *mut JSContext,
+        description: *const c_char,
+        is_global: bool,
+    ) -> JSValue;
+    pub(crate) fn JS_ValueToAtom(ctx: *mut JSContext, v: JSValue) -> JSAtom;
+    pub(crate) fn JS_GetOwnProperty(
+        ctx: *mut JSContext,
+        desc: *mut JSPropertyDescriptor,
+        obj: JSValue,
+        prop: JSAtom,
+    ) -> c_int;
     pub(crate) fn JS_AtomToCStringLen(
         ctx: *mut JSContext,
         plen: *mut usize,
