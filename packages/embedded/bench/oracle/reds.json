@@ -5407,5 +5407,41 @@
     "entropy": 7,
     "owner": "rotate-kept-2 (T-01a299e6-1b2b-7653-b025-e0793fc723bc)",
     "cause": "two offline drags claim counters n and n+1; a rot takes n's base, so the reopened store settles n locally and replays n+1 under its retired writer while the deployment's admission stands at n-1; the deployment answered it out of order, met as Forgotten, which emptied the store and restored the same claim each round; a replay whose writer's earlier counters its store holds settled is admitted at its own counter (docs/spec/mutations/admission.yaml, Gap; docs/spec/sync/reset.md, Forgotten)"
+  },
+  {
+    "side": "planted",
+    "class": "settled | device # blocks:image never settled once the world is quiet",
+    "steps": [
+      {
+        "op": "reconnect",
+        "at": 1
+      },
+      {
+        "op": "split",
+        "at": 1,
+        "block": 1
+      },
+      {
+        "op": "attach",
+        "at": 1,
+        "page": 0
+      },
+      {
+        "op": "retype",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "remove",
+        "at": 1,
+        "block": 0
+      },
+      {
+        "op": "quiet"
+      }
+    ],
+    "entropy": 212,
+    "owner": "oracle-triage (T-01a29b36-3a0e-703c-aece-c0f6db6feab8)",
+    "cause": "a row the deployment deleted took its fields with it only once no own record of them stood unanswered (crates/storage/src/store/fields.rs, fields_row_gone; docs/spec/fields/log.yaml, Collected; docs/spec/fields/feeds.yaml, Reasked): Bob's retype and remove pushed together, the remove landed before any feed showed the retype, the removed row's fields stayed held on its unanswered record, its follow answered renew under a capability no page would hand again, and Bob's block lists stalled behind it so blocks:image never settled"
   }
 ]

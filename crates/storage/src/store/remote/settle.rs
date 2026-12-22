@@ -222,6 +222,15 @@ impl Txn<'_> {
             .collect::<FxHashSet<_>>();
         let mut projection =
             self.remote_settle_applied(projections, &born, settlement.expected_commit_seq)?;
+        // docs/spec/fields/log.yaml, Collected
+        for projection in projections
+            .iter()
+            .filter(|projection| projection.row.is_none())
+        {
+            if let Some(local) = &projection.local_document_id {
+                self.fields_row_gone(&projection.table, local)?;
+            }
+        }
         dropped_rows.append(&mut projection.committed);
         projection.committed = dropped_rows;
         projection.committed.extend(self.remote_settle_uncarried(

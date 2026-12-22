@@ -4513,6 +4513,21 @@ impl Txn<'_> {
         if standing {
             return Ok(());
         }
+        self.fields_row_gone(table, row)
+    }
+
+    /// docs/spec/fields/log.yaml, Collected;
+    /// docs/spec/fields/feeds.yaml, Reasked
+    pub(super) fn fields_row_gone(&self, table: &str, row: &str) -> Result<(), StorageError> {
+        let identity = self.fields_identity();
+        let runtime = match self.store().runtime(table) {
+            Ok(runtime) => runtime,
+            Err(StorageError::InvalidIdent(_)) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if runtime.def.merge_fields.is_empty() {
+            return Ok(());
+        }
         for def in &runtime.def.merge_fields {
             let key = self.driver.keys(&mut |keys| {
                 let key = keys.place(
