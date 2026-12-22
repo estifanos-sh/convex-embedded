@@ -24,6 +24,7 @@ pub(super) mod closed;
 pub(super) mod created;
 pub(super) mod dormant;
 pub(super) mod followed;
+pub(super) mod grown;
 pub(super) mod keyed;
 pub(super) mod laid;
 pub(super) mod left;

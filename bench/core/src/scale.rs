@@ -202,6 +202,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("audiences") => paired::audiences::run(&args[1..]),
         Some("looked") => paired::looked::run(&args[1..]),
         Some("scrolled") => paired::scrolled::run(&args[1..]),
+        Some("grown") => paired::grown::run(&args[1..]),
         Some("recovered") => paired::recovered::run(&args[1..]),
         Some("restored") => paired::restored::run(&args[1..]),
         Some("pushed") => pushed::run(&args[1..]),
@@ -216,7 +217,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | layouts | rejoins | auth | sign | keystrokes | bounded | inserts | exhausted | spaced | created | followed | scrolled | oracle | answers | left | parked | keyed | lost | stored | laid | closed | dormant | reopened | audiences | looked | recovered | restored | pushed | queried | answered | searched | sized | watched | withheld | revised | tick | host"
+                "usage: bench-core scale sealer | layouts | rejoins | auth | sign | keystrokes | bounded | inserts | exhausted | grown | spaced | created | followed | scrolled | oracle | answers | left | parked | keyed | lost | stored | laid | closed | dormant | reopened | audiences | looked | recovered | restored | pushed | queried | answered | searched | sized | watched | withheld | revised | tick | host"
             );
             ExitCode::FAILURE
         }

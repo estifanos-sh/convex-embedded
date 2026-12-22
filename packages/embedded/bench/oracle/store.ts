@@ -4,8 +4,11 @@
  * latest one through its own overlay, which a throw discards whole. A version's tables are
  * {@link Rows}, persistent, so a commit costs the documents it wrote and a version shares the rest.
  */
+import type { PaginationOptions, PaginationResult } from "convex/server";
+
 import { Value } from "../../src/client/value";
 import { Answer } from "../../src/lib/answer";
+import { Scan as Scanned } from "../../src/client/scan";
 import { commitTsPlaceholder } from "../../src/lib/commit";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
@@ -448,11 +451,7 @@ class Scan implements AsyncIterable<Doc> {
    * as a reactive page's rerun is, every row through it, so the page keeps its bounds while rows
    * come and go. A query journals the end its page answered.
    */
-  async paginate(options: {
-    numItems: number;
-    cursor: string | null;
-    endCursor?: string | null;
-  }): Promise<{ page: Doc[]; isDone: boolean; continueCursor: string }> {
+  async paginate(options: PaginationOptions): Promise<PaginationResult<Doc>> {
     const start: Cursor | undefined =
       options.cursor === null ? { kind: "start" } : Scan.decode(options.cursor);
     const pinned =
@@ -470,7 +469,7 @@ class Scan implements AsyncIterable<Doc> {
         );
       this.txn.paginated = true;
     }
-    const answered = await this.#page(start, end, pinned, options.numItems);
+    const answered = await this.#page(start, end, pinned, options);
     if (!this.txn.writable) this.txn.journal = answered.continueCursor;
     return answered;
   }
@@ -479,27 +478,49 @@ class Scan implements AsyncIterable<Doc> {
     start: Cursor,
     end: Cursor | undefined,
     pinned: string | undefined,
-    numItems: number,
-  ): Promise<{ page: Doc[]; isDone: boolean; continueCursor: string }> {
+    options: PaginationOptions,
+  ): Promise<PaginationResult<Doc>> {
     const ended = Scan.encode({ kind: "end" });
-    if (start.kind === "end") return { page: [], isDone: true, continueCursor: ended };
+    // As Convex's `queryPage`: the middle row splits the page, and its read decides the status.
+    const scanned = new Scanned<Doc>(options, pinned !== undefined);
+    const split = (page: Doc[]) => ({
+      splitCursor:
+        scanned.middle === undefined
+          ? null
+          : Scan.encode({ kind: "after", key: this.#key(scanned.middle) }),
+      pageStatus: scanned.status(page.length),
+    });
+    if (start.kind === "end")
+      return { page: [], isDone: true, continueCursor: ended, ...split([]) };
     this.#after = start.kind === "after" ? start.key : undefined;
     // As Convex's `queryPage`: the scan stops at the page's last row and reads nothing past it, so
     // the page's read range ends at its continue cursor.
     this.#stop = end?.kind === "after" ? end.key : undefined;
     const page: Doc[] = [];
-    for await (const doc of this) {
-      page.push(doc);
-      if (end === undefined && page.length >= numItems)
-        return {
-          page,
-          isDone: false,
-          continueCursor: Scan.encode({ kind: "after", key: this.#key(doc) }),
-        };
+    const past = (doc: Doc) => Scan.encode({ kind: "after", key: this.#key(doc) });
+    const rows = this[Symbol.asyncIterator]();
+    try {
+      // As Convex's `queryPage`: a read limit ends an unpinned page before its next row.
+      while (!scanned.spent) {
+        const next = await rows.next();
+        if (next.done === true) {
+          scanned.drained();
+          break;
+        }
+        page.push(next.value);
+        scanned.read(next.value);
+        if (end === undefined && page.length >= options.numItems)
+          return { page, isDone: false, continueCursor: past(next.value), ...split(page) };
+      }
+    } finally {
+      await rows.return(undefined);
     }
+    const last = page.at(-1);
+    if (scanned.cut && last !== undefined)
+      return { page, isDone: false, continueCursor: past(last), ...split(page) };
     if (this.#stop !== undefined && pinned !== undefined)
-      return { page, isDone: false, continueCursor: pinned };
-    return { page, isDone: true, continueCursor: pinned ?? ended };
+      return { page, isDone: false, continueCursor: pinned, ...split(page) };
+    return { page, isDone: true, continueCursor: pinned ?? ended, ...split(page) };
   }
 
   async first(): Promise<Doc | null> {
