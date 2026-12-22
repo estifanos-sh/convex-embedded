@@ -786,7 +786,11 @@ fn renders(pack: &str, dir: &Path) -> Result<bool, String> {
 /// the page's 64 bodies and a result digest, a floor of 66 and 1.6x of the page and its two
 /// extra reads, and the commit's operations are held to 1.6x of its floor of 10. A keystroke
 /// patches a row its device already holds, so its writes' floor is a patch's 4 (the row, its
-/// dirty head, the queue's header and the field counter), not an insert's 6.
+/// dirty head, the queue's header and the field counter), not an insert's 6. Its push is appended
+/// to the queue without reading it; the commit then moves what four readers of the queue hold, each
+/// reading it once: the sealer its newest push and that push, the status its oldest and the field
+/// writer its front, so the queue's scans' floor is 4 (docs/spec/storage/outbox.md, Append;
+/// docs/spec/sync/keys.yaml, Borne; docs/spec/sync/push.yaml, Queued; principles.Cost).
 fn floors(
     name: &str,
     n: u32,
@@ -802,6 +806,12 @@ fn floors(
             .map(|counts| counts[1])
             .sum::<u64>()
     };
+    let scans = |typed: &Typed| {
+        typed
+            .keyspaces
+            .get("RemoteEnvelopes")
+            .map_or(0, |counts| counts[2])
+    };
     let mut pass = true;
     for (item, what, unit, ceiling, at, at_m) in [
         (
@@ -813,6 +823,14 @@ fn floors(
             writes(large),
         ),
         ("B3", "watch runs", "runs", 1, small.runs, large.runs),
+        (
+            "B3",
+            "push queue scans",
+            "scans",
+            4,
+            scans(small),
+            scans(large),
+        ),
         (
             "B3",
             "product allocations",

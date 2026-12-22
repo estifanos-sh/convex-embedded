@@ -59,6 +59,9 @@ pub(crate) struct Carries {
     queued: BTreeMap<[u8; 16], VecDeque<Carry>>,
     call: Option<Call>,
     answers: Vec<CarriedAnswer>,
+    /// docs/spec/sync/remote.yaml, Counted
+    #[cfg(feature = "counters")]
+    visited: usize,
 }
 
 impl Carries {
@@ -79,6 +82,12 @@ impl Carries {
         std::mem::take(&mut self.answers)
     }
 
+    /// docs/spec/sync/remote.yaml, Counted
+    #[cfg(feature = "counters")]
+    pub(crate) const fn visited(&self) -> usize {
+        self.visited
+    }
+
     /// docs/spec/sync/remote.yaml, Relayed
     pub(crate) fn turn(&mut self, session: &mut Session) -> RemoteResult<()> {
         if self.call.is_some() || !session.open() {
@@ -94,6 +103,10 @@ impl Carries {
             .queued
             .iter()
             .find(|(_, queued)| {
+                #[cfg(feature = "counters")]
+                {
+                    self.visited += 1;
+                }
                 queued
                     .front()
                     .is_some_and(|first| low.is_none_or(|low| low > first.after))

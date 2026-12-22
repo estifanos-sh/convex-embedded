@@ -4320,6 +4320,80 @@ fn placed(dir: &Path) -> Result<bool, String> {
     ))
 }
 
+/// The author entries the relay visits carrying `n` peers' records, each its own author handed alone
+/// and refused as unbindable (docs/spec/sync/remote.yaml, Relayed; Principle 7).
+fn carried_visits(dir: &Path, n: usize) -> Result<usize, String> {
+    let mut deployment = watching(dir, &format!("relayed-{n}"), 1, Some("unauthenticated"))?;
+    let record = |at: usize| {
+        let mut id = [0; 16];
+        id[8..].copy_from_slice(&u64::try_from(at).unwrap_or(u64::MAX).to_be_bytes());
+        remote::Carry {
+            replica: remote::link::wire::Replica {
+                id,
+                root: [0; 16],
+                key: None,
+            },
+            push: storage::push::Push {
+                mutation_id: format!("m{at}"),
+                logical_fingerprint: String::new(),
+                commit_seq: 0,
+                runtime: storage::push::Runtime {
+                    schema_hash: "0".repeat(64),
+                    module_graph_hash: "0".repeat(64),
+                    contract_id: String::new(),
+                },
+                runtime_at: 0,
+                function_name: "notes:add".to_owned(),
+                args: value::Value::Object(Object::new()),
+                id_paths: Vec::new(),
+                mutation_time: 0.0,
+                local_schedules: Vec::new(),
+                inserts: Vec::new(),
+                counter: 1,
+                clock: 0,
+                minted: 0,
+                fields: Vec::new(),
+                held: Vec::new(),
+                uploads: 0,
+                files: Vec::new(),
+                after_images: Vec::new(),
+                unset: Vec::new(),
+                revision_checkpoints: Vec::new(),
+            },
+            frames: Vec::new(),
+            after: -1,
+        }
+    };
+    for at in 0..n {
+        deployment.driver.carry(value::Time::ZERO, vec![record(at)]);
+        deployment.drain()?;
+    }
+    let answered = deployment.driver.carried().len();
+    if answered != n {
+        return Err(format!("{answered} of {n} carried records answered"));
+    }
+    Ok(deployment.driver.carried_visits())
+}
+
+/// The relay's gate: carrying a record visits only the authors still holding one
+/// (docs/spec/sync/remote.yaml, Relayed).
+fn relayed(dir: &Path) -> Result<bool, String> {
+    let n = 100;
+    let (visits, visits_m) = (
+        carried_visits(dir, n)? / n,
+        carried_visits(dir, 10 * n)? / (10 * n),
+    );
+    Ok(report(
+        "relayed: relaying a record visits only the authors holding one",
+        "authors visited a record",
+        n,
+        as_i64(visits),
+        as_i64(visits_m),
+        "one, whatever the authors before it",
+        visits == 1 && visits_m == 1,
+    ))
+}
+
 fn as_i64(value: usize) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
@@ -4344,7 +4418,7 @@ type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 7] = [
+const GROUPS: [Group; 8] = [
     ("placed", placed),
     ("paired", paired),
     ("held", held),
@@ -4352,6 +4426,7 @@ const GROUPS: [Group; 7] = [
     ("authenticated", |dir| authenticated(dir, 100)),
     ("keyrings", keyrings),
     ("sharing", sharing),
+    ("relayed", relayed),
 ];
 
 /// A group that stopped before its last row prints a red gate line naming it and why, so an early
