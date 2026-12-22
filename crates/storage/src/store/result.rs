@@ -1,4 +1,5 @@
 use super::Txn;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -191,11 +192,17 @@ impl Txn<'_> {
         let mut awake = FxHashMap::default();
         self.driver.keys(&mut |keys| {
             for &(table, local_id) in read {
-                let Some(head) = keys.projection_read(&identity, table, local_id)? else {
-                    continue;
+                // docs/spec/storage/ids.md, First
+                let server = match value::RowId::decode(local_id) {
+                    Some(value::RowId::Hosted { .. }) => Cow::Borrowed(local_id),
+                    Some(value::RowId::Minted { .. }) | None => {
+                        let Some(head) = keys.projection_read(&identity, table, local_id)? else {
+                            continue;
+                        };
+                        Cow::Owned(head.server_document_id)
+                    }
                 };
-                let pages =
-                    keys.membership_row_pages(&identity, table, &head.server_document_id)?;
+                let pages = keys.membership_row_pages(&identity, table, &server)?;
                 let mut shown = false;
                 for page in &pages {
                     if let Some(&seen) = awake.get(page) {
