@@ -84,6 +84,8 @@ export class Call {
   readonly #rows = new Map<string, GenericDocument | null>();
   /** {@link Born} */
   readonly #inserted = new Set<string>();
+  /** {@link Prepared} */
+  readonly #entered = new Map<string, GenericDocument>();
   readonly #lineages: Lineages;
   #identity: string | undefined;
 
@@ -416,10 +418,14 @@ export class Call {
         Object.keys(versions).length === 0 && written.length === 0
           ? undefined
           : decodeValue(held.with({ ...held.versions, ...versions }).placing(written).value ?? {});
-      await db.patch(table, id, {
-        ...patch,
-        ...(embedded === undefined ? {} : { embedded }),
-      });
+      const patched = { ...patch, ...(embedded === undefined ? {} : { embedded }) };
+      await db.patch(table, id, patched);
+      if (read !== undefined && read !== null) continue;
+      const entered: GenericDocument = { ...row };
+      for (const [name, value] of Object.entries(patched))
+        if (value === undefined) delete entered[name];
+        else entered[name] = value;
+      this.#entered.set(key, entered);
     }
   }
 
@@ -493,7 +499,9 @@ export class Call {
       if (fields === undefined || fields.size === 0) continue;
       const sealing = seal.row(this.#identity, { table, rowId });
       const id = this.ctx.db.normalizeId(table, rowId);
-      const row = id === null ? null : await this.ctx.db.get(table, id);
+      const row =
+        this.#entered.get(Call.#key({ table, rowId })) ??
+        (id === null ? null : await this.ctx.db.get(table, id));
       out.push({
         table,
         rowId,
