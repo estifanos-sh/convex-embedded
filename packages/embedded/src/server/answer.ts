@@ -26,6 +26,7 @@ import type { Installation } from "./installation";
 import { Position } from "./position";
 import type { Minted, QueryRow } from "./query";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
+import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Ranked, Scope } from "../../../../docs/spec/sync/peers.yaml";
 import type {
   Fingerprint,
@@ -67,18 +68,19 @@ const changedFields = () => ({
   units: v.optional(v.bytes()),
 });
 
-/** {@link Lean} */
+/** {@link Lean}, {@link Capability} */
 const pageChangeValidator = () =>
   v.object({
     ...changedFields(),
-    caps: v.optional(v.array(v.object({ field: v.string(), cap: v.string(), upTo: v.int64() }))),
+    caps: v.optional(v.array(v.object({ field: v.string(), tag: v.string() }))),
   });
 
-/** {@link Lean} */
+/** {@link Lean}, {@link Capability} */
 export const pageRowsValidator = () =>
   v.object({
     changes: v.array(pageChangeValidator()),
     files: v.array(pageFileValidator()),
+    upTo: v.optional(v.int64()),
   });
 
 export const resultPartValidator = () =>

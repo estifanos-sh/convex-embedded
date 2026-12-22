@@ -16,7 +16,7 @@ import { Keyed } from "../lib/domain";
 import { canonicalText } from "../lib/hash";
 import { Seal } from "../lib/seal";
 import { u64 } from "../component/sequenced/bytes";
-import type { Compared } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Capability, Compared } from "../../../../docs/spec/fields/disclosure.yaml";
 import { getWallTime } from "../lib/time";
 import type { Disclose } from "../../../../docs/spec/fields/feeds.yaml";
 import type {
@@ -226,24 +226,19 @@ export class Page {
     return { refused: message, ...typed };
   }
 
-  /** {@link Fingerprint}, {@link Disclose}, {@link Caller} */
-  private async answer(
-    ctx: Reader,
-    bounds: Bounds,
-    { changes, files }: Answered,
-    snapshot: bigint,
-  ) {
-    const capped = changes.some((row) => (row.merged?.length ?? 0) > 0);
-    const upTo = capped ? snapshot : 0n;
-    const identity = capped ? await bounds.identity(ctx) : undefined;
-    const seal = capped ? await bounds.caps() : undefined;
+  /** {@link Fingerprint}, {@link Disclose}, {@link Caller}, {@link Capability} */
+  private async answer(ctx: Reader, bounds: Bounds, { changes, files }: Answered, upTo: bigint) {
+    if (!changes.some((row) => (row.merged?.length ?? 0) > 0))
+      return { changes: changes.map(({ merged: _none, ...rest }) => rest), files };
+    const identity = await bounds.identity(ctx);
+    const seal = await bounds.caps();
     return {
       changes: changes.map((row) => {
-        if (seal === undefined) return Page.#wire(row, () => "", upTo);
         const sealing = seal.row(identity, row);
-        return Page.#wire(row, (field, digest) => sealing.field(field, upTo, digest), upTo);
+        return Page.#wire(row, (field, digest) => sealing.tag(field, upTo, digest));
       }),
       files,
+      upTo,
     };
   }
 
@@ -252,13 +247,12 @@ export class Page {
     this: void,
     change: Answered["changes"][number],
     sealed: (field: string, digest: string) => string,
-    upTo: bigint,
   ) {
     const { merged, ...rest } = change;
     if (merged === undefined || merged.length === 0) return rest;
     return {
       ...rest,
-      caps: merged.map(({ field, digest }) => ({ field, cap: sealed(field, digest), upTo })),
+      caps: merged.map(({ field, digest }) => ({ field, tag: sealed(field, digest) })),
     };
   }
 }

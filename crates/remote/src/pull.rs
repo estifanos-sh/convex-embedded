@@ -39,7 +39,7 @@ impl PullChange {
     /// docs/spec/sync/pages.yaml, Lean
     fn decode(
         wire: &Spans<'_>,
-        answer: &Shared,
+        (answer, up_to): (&Shared, Option<i64>),
         (plain, fingerprint): (value::Digest, storage::Fingerprint),
     ) -> RemoteResult<Self> {
         let plain_hash = Hex::encode(&plain);
@@ -52,15 +52,19 @@ impl PullChange {
         let row = answer
             .part(fields)
             .ok_or_else(|| wire.invalid("fields", "a part of the answer"))?;
+        let caps = match wire.optional_array("caps")? {
+            None => Vec::new(),
+            Some(caps) => {
+                let up_to = up_to.ok_or_else(|| wire.invalid("caps", "a page naming its bound"))?;
+                caps.map(|cap| held(cap, fields, up_to))
+                    .collect::<RemoteResult<_>>()?
+            }
+        };
         let row = match wire.value("refs")? {
             None => row,
             Some(Value::Object(refs)) => referenced(&row, refs)
                 .ok_or_else(|| wire.invalid("refs", "lineages by a reference's path"))?,
             Some(_) => return Err(wire.invalid("refs", "an object")),
-        };
-        let caps = match wire.optional_array("caps")? {
-            None => Vec::new(),
-            Some(caps) => caps.map(decode_grant).collect::<RemoteResult<_>>()?,
         };
         let entries = wire.value("embedded")?;
         Ok(Self {
@@ -120,6 +124,23 @@ impl Names {
             }
         }
     }
+}
+
+/// docs/spec/fields/disclosure.yaml, Capability
+fn held(cap: &[u8], fields: &[u8], up_to: i64) -> RemoteResult<(String, String, i64)> {
+    let cap = Spans::exact(cap, "page capability", &["field", "tag"])?;
+    let field = cap.string("field")?;
+    let handed = field
+        .split('.')
+        .try_fold(fields, |at, name| {
+            Spans::open(at, "a capped field").ok()?.present(name)
+        })
+        .ok_or_else(|| cap.invalid("field", "a field the page handed"))?;
+    let mut digest = Hasher::new(Domain::PLAIN);
+    digest.fixed(handed);
+    let digest = digest.finish();
+    let disclosed = Hex::encode(digest.get(..16).unwrap_or_default());
+    Ok((field, format!("{}{disclosed}", cap.string("tag")?), up_to))
 }
 
 /// docs/spec/fields/log.yaml, Feed
@@ -498,11 +519,15 @@ impl PullPage {
             .map(|item| Spans::open(item, "pull change"))
             .collect::<RemoteResult<Vec<_>>>()?;
         let files = fields.array("files")?.collect::<Vec<_>>();
+        let up_to = fields
+            .present("upTo")
+            .map(|_| fields.integer("upTo"))
+            .transpose()?;
         let hashes = hashes(&changes, &files)?;
         let changes = changes
             .into_iter()
             .zip(hashes)
-            .map(|(change, hashed)| PullChange::decode(&change, answer, hashed))
+            .map(|(change, hashed)| PullChange::decode(&change, (answer, up_to), hashed))
             .collect::<RemoteResult<Vec<_>>>()?;
         let files = files
             .into_iter()

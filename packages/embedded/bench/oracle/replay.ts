@@ -54,6 +54,8 @@ import {
   valueText,
 } from "../../src/sequence/values";
 import { Push } from "../../src/component/chunked/push";
+import { Seal } from "../../src/lib/seal";
+import { fieldValue } from "../../src/schema/field";
 import { Packed } from "../../src/server/packed";
 import { Paged } from "../../src/server/paged";
 import { Transport } from "../../src/server/transport";
@@ -2541,15 +2543,18 @@ export class Replay {
               [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, fail: false },
             });
             const caps = new Map<string, { cap: string; upTo: bigint }>();
+            const upTo = valueField(page, "upTo");
             for (const change of valueItems(valueField(page, "changes") ?? []))
-              if (valueField(change, "rowId") === id)
+              if (valueField(change, "rowId") === id && typeof upTo === "bigint")
                 for (const held of valueItems(valueField(change, "caps") ?? [])) {
-                  const upTo = valueField(held, "upTo");
-                  if (typeof upTo === "bigint")
-                    caps.set(valueText(valueField(held, "field")), {
-                      cap: valueText(valueField(held, "cap")),
-                      upTo,
-                    });
+                  const field = valueText(valueField(held, "field"));
+                  const handed = fieldValue(valueField(change, "fields"), field);
+                  if (handed === undefined)
+                    this.#fail("read", `a page capped ${field} it handed no value of`);
+                  caps.set(field, {
+                    cap: Seal.held(valueText(valueField(held, "tag")), handed),
+                    upTo,
+                  });
                 }
             return caps;
           };

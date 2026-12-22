@@ -37,8 +37,6 @@ import { record } from "../lib/record";
 import { Returned } from "../lib/returned";
 import { Value } from "../client/value";
 import { type Kind } from "../sequence/schema";
-import { HeldKind } from "./held";
-import { disclosedOf } from "./settles";
 import { Veiled } from "./veiled";
 import { Turn } from "./turn";
 import { Cached } from "./cached";
@@ -697,21 +695,17 @@ export class Capture implements HostedReader {
       this.#view(row, table, value, viewing);
       const embedded = Embedded.decode(row);
       const fields = Capture.bare(row);
-      const kinds = this.installation.kinds.get(table);
       const captured: QueryRow = {
         table,
         rowId,
         fields,
         /** {@link Capability} */
-        merged: mergeFields
-          .filter(
-            (field) =>
-              fieldValue(fields, field) !== undefined && Veiled.decode(fields[field]) === undefined,
-          )
-          .map((field) => ({
-            field,
-            digest: disclosedOf(value, field, HeldKind.decode(kinds?.get(field))),
-          })),
+        merged: mergeFields.flatMap((field) => {
+          const handed = fieldValue(fields, field);
+          return handed === undefined || Veiled.decode(fields[field]) !== undefined
+            ? []
+            : [{ field, digest: digest(handed) }];
+        }),
       };
       const versions = embedded.shown;
       if (versions !== undefined) captured.embedded = versions;

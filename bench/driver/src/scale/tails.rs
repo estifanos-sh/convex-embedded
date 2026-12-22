@@ -127,14 +127,27 @@ fn page(at: usize, cap: &str, hash: &str) -> String {
     page_to(at, (cap, 1), hash)
 }
 
-/// [`page`], its rows' capability `cap` reading up to `up_to`.
+/// The capability a device holds of a page's `tag` over the field value [`page_to`] hands
+/// (docs/spec/fields/disclosure.yaml, Capability).
+fn capped(tag: &str) -> String {
+    let handed = storage::json::value(r#"[{"title":["x"]}]"#).unwrap_or(Value::Null);
+    let mut digest = value::Hasher::new(value::Domain::PLAIN);
+    digest.value(&handed);
+    let digest = digest.finish();
+    format!(
+        "{tag}{}",
+        value::Hex::encode(digest.get(..16).unwrap_or_default())
+    )
+}
+
+/// [`page`], its rows' capability tagged `cap` reading up to `up_to`.
 fn page_to(at: usize, (cap, up_to): (&str, i64), hash: &str) -> String {
     let rows = [2 * at, 2 * at + 1];
     let changes = rows
         .iter()
         .map(|row| {
             format!(
-                r#"{{"table":"{TABLE}","rowId":"{}","fields":{{"{FIELD}":[{{"title":["x"]}}]}},"caps":[{{"field":"{FIELD}","cap":"{cap}","upTo":{up_to}}}]}}"#,
+                r#"{{"table":"{TABLE}","rowId":"{}","fields":{{"{FIELD}":[{{"title":["x"]}}]}},"caps":[{{"field":"{FIELD}","tag":"{cap}"}}]}}"#,
                 hosted(*row)
             )
         })
@@ -152,7 +165,7 @@ fn page_to(at: usize, (cap, up_to): (&str, i64), hash: &str) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        r#"{{"changes":[[{changes}]],"files":[],"result":{{"page":[null,null],"isDone":true,"continueCursor":"c"}},"resultRows":[{listed}],"resultHash":"{hash}{at}"}}"#
+        r#"{{"changes":[[{changes}]],"files":[],"result":{{"page":[null,null],"isDone":true,"continueCursor":"c"}},"resultRows":[{listed}],"resultHash":"{hash}{at}","upTo":{up_to}}}"#
     )
 }
 
@@ -246,7 +259,7 @@ fn refused(dir: &Path) -> Result<[usize; 5], String> {
     let naming = |deployment: &Deployment, cap: &str| {
         tails(deployment)
             .iter()
-            .filter(|(_, follows)| follows.iter().any(|follow| follow["cap"] == cap))
+            .filter(|(_, follows)| follows.iter().any(|follow| follow["cap"] == capped(cap)))
             .count()
     };
     let standing = naming(&deployment, "paged");
@@ -440,7 +453,7 @@ fn opens(deployment: &Deployment, cap: &str) -> usize {
     deployment
         .requests
         .iter()
-        .filter(|request| request["kind"] == "open" && request["fields"][0]["cap"] == cap)
+        .filter(|request| request["kind"] == "open" && request["fields"][0]["cap"] == capped(cap))
         .count()
 }
 
@@ -560,7 +573,8 @@ fn reversed(dir: &Path, late: Late) -> Result<(usize, usize, bool), String> {
             r#"{{"type":"MutationResponse","requestId":{open},"success":false,"result":"refused","logLines":[],"errorData":{{"code":"EMBEDDED_INVALID_ARGUMENT","refusal":"capabilityForeign"}}}}"#
         ),
         Late::Covered => format!(
-            r#"{{"type":"MutationResponse","requestId":{open},"success":true,"result":{{"fields":[{{"field":{field},"cap":"A","upTo":1}}]}},"logLines":[]}}"#
+            r#"{{"type":"MutationResponse","requestId":{open},"success":true,"result":{{"fields":[{{"field":{field},"cap":"{}","upTo":1}}]}},"logLines":[]}}"#,
+            capped("A")
         ),
         Late::Empty => format!(
             r#"{{"type":"MutationResponse","requestId":{open},"success":true,"result":{{"fields":[]}},"logLines":[]}}"#
@@ -572,7 +586,7 @@ fn reversed(dir: &Path, late: Late) -> Result<(usize, usize, bool), String> {
     Ok((
         first,
         opens(&deployment, "B") - before,
-        held == Some((b.0.to_owned(), b.1)),
+        held == Some((capped(b.0), b.1)),
     ))
 }
 
