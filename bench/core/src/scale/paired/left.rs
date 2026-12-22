@@ -141,9 +141,15 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<Left, String> {
     })
 }
 
-/// What a query made on Alice's admitted provider answered once that provider retired in the same
-/// batch, no other provider standing.
-fn retired(pack: &str, program: &str, dir: &Path) -> Result<Option<String>, String> {
+/// What a query made on Alice's admitted provider answered once, in the same batch, that provider
+/// retired or (`signed`) its host's source answered no token, no other provider standing.
+fn batched(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    (name, args): (&str, &Value),
+    signed: bool,
+) -> Result<Option<String>, String> {
     let mut world = World {
         socket: Socket::open(program)?,
         peers: Vec::new(),
@@ -158,26 +164,33 @@ fn retired(pack: &str, program: &str, dir: &Path) -> Result<Option<String>, Stri
         sent: BTreeMap::new(),
         late: None,
     };
-    let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join("retired"))?);
+    let mut alice = Peer::new("alice", 1, Driven::apart(pack, &dir.join(name))?);
     alice.boot()?;
     world.peers.push(alice);
     world.settle()?;
     let peer = world.peers.first_mut().ok_or("no device")?;
     let provider = peer.provider;
     let call = peer.driven.next_call();
+    let ends = if signed {
+        peer.token = String::new();
+        CoreInput::Auth {
+            call: peer.driven.next_call(),
+            provider,
+            source: false,
+            fresh: true,
+        }
+    } else {
+        CoreInput::Retire { provider }
+    };
     peer.driven.drive(vec![
         CoreInput::Call {
             call,
             request: CallRequest {
                 stand: Stand::Provider { provider },
-                ..request(
-                    CallKind::Query,
-                    "reads:all",
-                    &object(&[("run", Value::String(RUN.to_owned()))]),
-                )
+                ..request(CallKind::Query, name, args)
             },
         },
-        CoreInput::Retire { provider },
+        ends,
     ])?;
     world.settle()?;
     let peer = world.peers.first_mut().ok_or("no device")?;
@@ -208,10 +221,17 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness").join("left"),
         PathBuf::from,
     );
-    let measured =
-        measured(pack, program, &dir).and_then(|left| Ok((left, retired(pack, program, &dir)?)));
+    let read = object(&[("run", Value::String(RUN.to_owned()))]);
+    let mutation = claim(Value::String("first".to_owned()), false);
+    let measured = measured(pack, program, &dir).and_then(|left| {
+        Ok((
+            left,
+            batched(pack, program, &dir, ("reads:all", &read), false)?,
+            batched(pack, program, &dir, ("reads:claim", &mutation), true)?,
+        ))
+    });
     std::fs::remove_dir_all(&dir).ok();
-    let (left, retired) = match measured {
+    let (left, retired, wrong) = match measured {
         Ok(measured) => measured,
         Err(error) => {
             eprintln!("left: {error}");
@@ -225,6 +245,7 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             "sent": left.sent,
             "landed": left.landed,
             "retired": retired,
+            "wrong kind": wrong,
         })
     );
     let passes = [
@@ -233,6 +254,12 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             "calls",
             u64::from(retired.as_deref() == Some("left")),
             1,
+        ),
+        (
+            "queries naming a replicated mutation, made on an admitted provider signed out in the same batch, refused signed out",
+            "calls",
+            u64::from(wrong.as_deref().is_none_or(|answer| answer.starts_with("EMBEDDED_REJECTED"))),
+            0,
         ),
         (
             "forwarded calls parked on an upload in flight that answer left when their store signs out",

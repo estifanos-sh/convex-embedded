@@ -271,9 +271,11 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Gated
     pub(crate) fn replicated(&self, request: &CallRequest) -> bool {
-        self.handlers
-            .as_ref()
-            .is_some_and(|handlers| handlers.replicated(&request.name))
+        request.kind == CallKind::Mutation
+            && self
+                .handlers
+                .as_ref()
+                .is_some_and(|handlers| handlers.replicated(&request.name))
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited, Reopened
