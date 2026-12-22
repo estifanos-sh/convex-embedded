@@ -690,12 +690,17 @@ impl Watch {
         if let Some(taken) = self.take(session, held, paged, ts)? {
             super::dispatch::told(tick, taken);
         }
-        self.hold(session, held, paged)?;
-        self.tell(session, tick)
+        let mut placements = self.hold(session, held, paged)?;
+        self.tell(session, tick, &mut placements)
     }
 
     /// docs/spec/queries/watches.yaml, Late
-    fn tell(&mut self, session: &Session, tick: &mut RemoteTick) -> RemoteResult<()> {
+    fn tell(
+        &mut self,
+        session: &Session,
+        tick: &mut RemoteTick,
+        placements: &mut Placements,
+    ) -> RemoteResult<()> {
         if self.stirred.is_empty() {
             return Ok(());
         }
@@ -710,7 +715,7 @@ impl Watch {
                     let mut stored = None;
                     let mut fields = Vec::new();
                     for name in self.names(&row) {
-                        if let Some((place, ..)) = Self::placed(store, name)? {
+                        if let Some(place) = Self::located(store, placements, name)? {
                             stored.get_or_insert_with(|| storage::RowKey {
                                 table: place.table.clone(),
                                 document_id: place.row.clone(),
@@ -1138,7 +1143,7 @@ impl Watch {
         session: &mut Session,
         held: &mut Held,
         paged: &mut Paged,
-    ) -> RemoteResult<()> {
+    ) -> RemoteResult<Placements> {
         #[cfg(feature = "counters")]
         crate::PLACED.with_borrow_mut(|placed| placed.0.clear());
         let mut names = self.deferred.clone();
@@ -1174,6 +1179,7 @@ impl Watch {
             held.holds(&text) || paged.moved.contains(&*text)
         });
         let mut plans = Vec::with_capacity(stored.len() + plain.len());
+        let mut placements = Placements::new();
         if !stored.is_empty() {
             session.store.step(Partition, |store| {
                 for name in stored {
@@ -1189,7 +1195,7 @@ impl Watch {
                         matches!(want, Want::Chunks(..))
                             && (!self.open.contains_key(want) || self.spent(name))
                     }) {
-                        Self::placed(store, name)?
+                        Self::placing(store, &mut placements, name)?
                     } else {
                         None
                     };
@@ -1331,9 +1337,13 @@ impl Watch {
         let mut disclosed: BTreeMap<(Option<String>, bool), Vec<Ask>> = BTreeMap::new();
         while let Some(row) = self.reasked.first().map(std::sync::Arc::clone) {
             let unreached = self.unreached.remove(&row);
-            if let Some(asking) =
-                self.refollow(session, paged, held.writer, std::sync::Arc::clone(&row))?
-            {
+            if let Some(asking) = self.refollow(
+                session,
+                paged,
+                held.writer,
+                std::sync::Arc::clone(&row),
+                &mut placements,
+            )? {
                 disclosed
                     .entry((asking.page.clone(), unreached))
                     .or_default()
@@ -1350,7 +1360,7 @@ impl Watch {
                 }
             }
         }
-        Ok(())
+        Ok(placements)
     }
 
     /// docs/spec/sync/remote.yaml, Transited
@@ -1469,15 +1479,12 @@ impl Watch {
     }
 
     /// docs/spec/sync/remote.yaml, Transited
-    fn placed(store: &storage::Step<'_>, name: Name) -> RemoteResult<Option<Placement>> {
+    fn locate(store: &storage::Step<'_>, name: Name) -> RemoteResult<Option<Located>> {
         let name = name.text();
         #[cfg(feature = "counters")]
-        {
-            crate::reread("place", &name);
-            crate::reread("grant", &name);
-        }
+        crate::reread("place", &name);
         // docs/spec/storage/fields/cost.md, Resident, Reopen
-        let (place, _) = store.fields().held(&[name.to_owned()], |holds| {
+        let (located, _) = store.fields().held(&[name.to_owned()], |holds| {
             Ok(holds.places.get(&*name).cloned().map(|place| {
                 let field = holds.fields.get(&*name);
                 let unwritten = field.and_then(storage::held::Field::unwritten);
@@ -1485,15 +1492,61 @@ impl Watch {
                 (place, unwritten, origin)
             }))
         })?;
-        let Some((place, unwritten, origin)) = place else {
-            return Ok(None);
+        Ok(located)
+    }
+
+    /// docs/spec/sync/remote.yaml, Transited
+    fn located(
+        store: &storage::Step<'_>,
+        placements: &mut Placements,
+        name: Name,
+    ) -> RemoteResult<Option<storage::HeldPlace>> {
+        Ok(match placements.get(&name) {
+            Some(Found::Located(located)) => located.as_ref().map(|(place, ..)| place.clone()),
+            Some(Found::Placed(placed)) => placed.as_ref().map(|(place, ..)| place.clone()),
+            None => {
+                let located = Self::locate(store, name)?;
+                let place = located.as_ref().map(|(place, ..)| place.clone());
+                placements.insert(name, Found::Located(located));
+                place
+            }
+        })
+    }
+
+    /// docs/spec/sync/remote.yaml, Transited
+    fn placing(
+        store: &storage::Step<'_>,
+        placements: &mut Placements,
+        name: Name,
+    ) -> RemoteResult<Option<Placement>> {
+        let located = match placements.remove(&name) {
+            Some(Found::Placed(placed)) => {
+                placements.insert(name, Found::Placed(placed.clone()));
+                return Ok(placed);
+            }
+            Some(Found::Located(located)) => located,
+            None => Self::locate(store, name)?,
         };
+        #[cfg(feature = "counters")]
+        crate::reread("grant", &name.text());
+        let placed = located
+            .map(|located| Self::finish(store, located))
+            .transpose()?;
+        placements.insert(name, Found::Placed(placed.clone()));
+        Ok(placed)
+    }
+
+    /// docs/spec/sync/remote.yaml, Transited
+    fn finish(
+        store: &storage::Step<'_>,
+        (place, unwritten, origin): Located,
+    ) -> RemoteResult<Placement> {
         let row = super::dispatch::hosted_id_of(store, &place.table, &place.row)?
             .unwrap_or_else(|| place.row.clone());
         let grant = store
             .fields()
             .read_grant(&place.table, &place.row, &place.name)?;
-        Ok(Some((place, row, grant, unwritten, origin)))
+        Ok((place, row, grant, unwritten, origin))
     }
 
     /// docs/spec/sync/peers.yaml, Placed
@@ -1516,8 +1569,6 @@ impl Watch {
         by: &dyn Fn(&str) -> bool,
     ) -> RemoteResult<bool> {
         let name = name.text();
-        #[cfg(feature = "counters")]
-        crate::reread("place", &name);
         let (place, _) = store
             .fields()
             .held(&[], |holds| Ok(holds.places.get(&*name).cloned()))?;
@@ -1552,6 +1603,7 @@ impl Watch {
         paged: &mut Paged,
         writer: Writer,
         row: Row,
+        placements: &mut Placements,
     ) -> RemoteResult<Option<Ask>> {
         let chunked: Vec<(Name, Option<Version>)> = self
             .names(&row)
@@ -1581,7 +1633,7 @@ impl Watch {
             })
             .collect();
         // docs/spec/fields/feeds.yaml, Renewed
-        if self.renewed(&row) && self.undisclosed(session, &row)? {
+        if self.renewed(&row) && self.undisclosed(session, &row, placements)? {
             self.unread(session, &row);
             self.unfollow(paged, &row);
             return Ok(None);
@@ -1618,7 +1670,7 @@ impl Watch {
         self.unread(session, &row);
         if versions.is_empty() {
             // docs/spec/sync/driver.yaml, Follow
-            if self.undisclosed(session, &row)? {
+            if self.undisclosed(session, &row, placements)? {
                 self.unfollow(paged, &row);
             } else if let Some(followed) = self.follows.get_mut(&row) {
                 followed.follow = Follow::Unasked;
@@ -1628,7 +1680,7 @@ impl Watch {
         let (placements, page) = session.store.step(Partition, |store| {
             let placements = versions
                 .iter()
-                .map(|(name, _)| Self::placed(store, *name))
+                .map(|(name, _)| Self::placing(store, placements, *name))
                 .collect::<RemoteResult<Vec<_>>>()?;
             let page = match placements.first() {
                 Some(Some((place, ..))) => store
@@ -1726,11 +1778,16 @@ impl Watch {
     }
 
     /// docs/spec/fields/feeds.yaml, Renewed
-    fn undisclosed(&self, session: &Session, row: &Row) -> RemoteResult<bool> {
+    fn undisclosed(
+        &self,
+        session: &Session,
+        row: &Row,
+        placements: &mut Placements,
+    ) -> RemoteResult<bool> {
         let names: Vec<Name> = self.names(row).collect();
         session.store.step(Partition, |store| {
             for name in names {
-                if let Some((place, ..)) = Self::placed(store, name)? {
+                if let Some(place) = Self::located(store, placements, name)? {
                     return Ok(store
                         .fields()
                         .disclosers(&place.table, &place.row)?
@@ -1806,6 +1863,19 @@ struct Ask {
 type Grant = (String, i64);
 
 /// docs/spec/sync/remote.yaml, Transited
+/// docs/spec/sync/remote.yaml, Transited
+type Placements = BTreeMap<Name, Found>;
+
+/// docs/spec/sync/remote.yaml, Transited
+#[derive(Clone)]
+enum Found {
+    Located(Option<Located>),
+    Placed(Option<Placement>),
+}
+
+/// docs/spec/sync/remote.yaml, Transited
+type Located = (storage::HeldPlace, Option<Value>, Option<u128>);
+
 type Placement = (
     storage::HeldPlace,
     String,
