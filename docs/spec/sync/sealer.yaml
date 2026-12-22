@@ -209,8 +209,8 @@ Asked:
     device neither signs nor joins by a token, is one read, its ring, named by its row: the
     deployment finds its root and answers in the same run its entries from where the ring was
     asked, this account's wrap of its newest `Key`, that `Key`'s first page of recipients and of
-    sender records, so a cold audience costs one run whatever it waits on, and taking that answer
-    asks nothing again; once its log is held, its entries are read from the tip. The reads a turn hands are
+    sender records, each part the deployment refuses refused as its own read would be, so a cold
+    audience costs one run whatever it waits on, and taking that answer asks nothing again; once its log is held, its entries are read from the tip. The reads a turn hands are
     asked together, one subscription a keyring (sync/remote.yaml, Keyrings), so the audiences one
     answer names cost one frame a step, never one crossing an audience.
   from:

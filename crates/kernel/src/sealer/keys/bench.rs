@@ -617,7 +617,7 @@ impl Bench {
         });
     }
 
-    /// docs/spec/sync/sealer.yaml, Needed: what a load does for a room a kept frame names.
+    /// docs/spec/sync/sealer.yaml, Needed
     pub fn seat(&mut self, audience: (&str, &str)) {
         self.keys.seat(audience.0, audience.1);
     }

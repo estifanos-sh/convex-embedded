@@ -652,11 +652,27 @@ export class Keyrings {
     const head = await this.#head(root);
     const key = head === null ? undefined : Keyrings.key(head);
     const ring: Record<string, Value> = { roots, from, entries };
-    if (member !== undefined) ring["wrap"] = await this.wrap(principal, root, member);
+    const refusals: Record<string, Value> = {};
+    const part = async (name: string, read: () => Promise<Value>): Promise<void> => {
+      try {
+        ring[name] = await read();
+      } catch (error) {
+        refusals[name] = refusal(error);
+      }
+    };
+    if (member !== undefined) await part("wrap", () => this.wrap(principal, root, member));
     if (key !== undefined) {
-      ring["recipients"] = { key, ...(await this.recipients(principal, root, key, "", count)) };
-      ring["senders"] = { key, records: await this.senders(principal, root, key, "", count) };
+      await part("recipients", async () => ({
+        key,
+        ...(await this.recipients(principal, root, key, "", count)),
+      }));
+      await part("senders", async () => ({
+        key,
+        records: await this.senders(principal, root, key, "", count),
+      }));
+      if (refusals["recipients"] !== undefined) refusals["key"] = key;
     }
+    if (Object.keys(refusals).length > 0) ring["refusals"] = refusals;
     return ring;
   }
 

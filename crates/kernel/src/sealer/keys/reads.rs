@@ -502,6 +502,22 @@ impl Keys {
                 }
                 taken.push(part(&format!("entries:{hex}"), Ok(entries.clone())));
             }
+            let refusals = ring.get("refusals");
+            let refused = |kind: &str| {
+                refusals
+                    .and_then(|refusals| refusals.get(kind))
+                    .and_then(remote::KeyringRefusal::decode)
+            };
+            if let Some(refusal) = refused("wrap") {
+                taken.push(part(&format!("wrap:{hex}"), Err(refusal)));
+            }
+            if let Some(refusal) = refused("recipients")
+                && let Some(id) = refusals
+                    .and_then(|refusals| refusals.get("key"))
+                    .and_then(Value::as_str)
+            {
+                taken.push(part(&format!("recipients:{hex}:{id}"), Err(refusal)));
+            }
             if let Some(wrap) = ring.get("wrap") {
                 taken.push(part(&format!("wrap:{hex}"), Ok(wrap.clone())));
             }
