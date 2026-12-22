@@ -303,17 +303,23 @@ impl Directory {
         Some((row, Hex::array::<32>(key)?, relay))
     }
 
-    /// docs/spec/sync/remote.yaml, Listed
-    fn homes(result: Option<&FunctionResult>) -> Option<Vec<([u8; 32], Option<String>)>> {
+    /// docs/spec/sync/peers.yaml, Members
+    fn opened(result: Option<&FunctionResult>, field: &str) -> Option<(value::Object, Vec<Value>)> {
         let Some(FunctionResult::Value(answer)) = result else {
             return None;
         };
-        let Ok(Value::Object(answer)) = answer.value() else {
+        let Ok(Value::Object(mut answer)) = answer.value() else {
             return None;
         };
-        let Value::Array(rows) = answer.get("homes")? else {
+        let Value::Array(rows) = answer.remove(field)? else {
             return None;
         };
+        Some((answer, rows))
+    }
+
+    /// docs/spec/sync/remote.yaml, Listed
+    fn homes(result: Option<&FunctionResult>) -> Option<Vec<([u8; 32], Option<String>)>> {
+        let (_, rows) = Self::opened(result, "homes")?;
         rows.iter()
             .map(|row| Self::keyed(row).map(|(_, key, relay)| (key, relay)))
             .collect()
@@ -357,7 +363,7 @@ struct Watch {
 /// docs/spec/sync/peers.yaml, Members
 enum Reach {
     Fresh,
-    Syncing {
+    Gathered {
         principal: String,
         through: i64,
         members: BTreeMap<[u8; 32], Member>,
@@ -372,7 +378,7 @@ impl Reach {
     fn principal(&self) -> Option<&str> {
         match self {
             Self::Fresh => None,
-            Self::Syncing { principal, .. } | Self::Synced { principal, .. } => Some(principal),
+            Self::Gathered { principal, .. } | Self::Synced { principal, .. } => Some(principal),
         }
     }
 
@@ -395,12 +401,12 @@ impl Reach {
                     through,
                 }
             }
-            Reach::Fresh => Reach::Syncing {
+            Reach::Fresh => Reach::Gathered {
                 principal: principal.to_owned(),
                 through,
                 members: answer.members.iter().cloned().collect(),
             },
-            Reach::Syncing { mut members, .. } => {
+            Reach::Gathered { mut members, .. } => {
                 members.extend(answer.members.iter().cloned());
                 for key in &answer.gone {
                     members.remove(key);
@@ -415,7 +421,7 @@ impl Reach {
                         through,
                     }
                 } else {
-                    Reach::Syncing {
+                    Reach::Gathered {
                         principal: principal.to_owned(),
                         through,
                         members,
@@ -440,7 +446,7 @@ impl Reach {
     const fn through(&self) -> Option<i64> {
         match self {
             Self::Fresh => None,
-            Self::Syncing { through, .. } | Self::Synced { through, .. } => Some(*through),
+            Self::Gathered { through, .. } | Self::Synced { through, .. } => Some(*through),
         }
     }
 }
@@ -478,15 +484,7 @@ struct Answer {
 
 impl Answer {
     fn decode(result: Option<&FunctionResult>) -> Option<Self> {
-        let Some(FunctionResult::Value(answer)) = result else {
-            return None;
-        };
-        let Ok(Value::Object(answer)) = answer.value() else {
-            return None;
-        };
-        let Value::Array(rows) = answer.get("directory")? else {
-            return None;
-        };
+        let (answer, rows) = Directory::opened(result, "directory")?;
         let members = rows
             .iter()
             .map(|row| {
