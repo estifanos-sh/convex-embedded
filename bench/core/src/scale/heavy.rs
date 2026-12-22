@@ -369,6 +369,24 @@ impl Socket {
         read
     }
 
+    /// The frames the deployment answers `frame` on this session's connection, sent as a client's
+    /// own socket sends it, on a connection opened first when `connect`.
+    pub(super) fn sent(
+        &mut self,
+        connect: bool,
+        frame: &serde_json::Value,
+    ) -> Result<Vec<serde_json::Value>, String> {
+        if connect {
+            self.exchange(r#"{"connect":true}"#)?;
+        }
+        let line = serde_json::json!({ "frame": frame.to_string() }).to_string();
+        Ok(self
+            .exchange(&line)?
+            .iter()
+            .filter_map(|text| serde_json::from_str(text).ok())
+            .collect())
+    }
+
     /// Hands the core's session a transition to the newest commit unasked, as Convex's sync worker
     /// hands each session another client's commit that moved one of its queries: nothing else
     /// answered.

@@ -13,7 +13,8 @@
 //! middle page's first row, which moves it to the end, reruns that page and the last, each list's:
 //! four; so does a retitle of a row two pages on, which the middle page's rerun stops before; and
 //! once every row of the page after that is trashed, a restore of one, back inside its emptied
-//! range, reruns that page alone, each list's: two.
+//! range, reruns that page alone, each list's: two. A run that pages and then fails is answered
+//! with its page's journal.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::DirBuilderExt;
@@ -25,7 +26,7 @@ use value::Value;
 
 use super::followed::{alone, called, retitle, seeded};
 use super::spaced::id;
-use super::{World, object, request};
+use super::{Socket, World, object, request};
 
 const SIZES: [usize; 2] = [10_000, 100_000];
 const PAGE: f64 = 64.0;
@@ -255,6 +256,42 @@ fn controlled(
     Ok([unrelated, relevant, beyond, reran(world)? - before])
 }
 
+/// A session of the socket's own, apart from every device's.
+const JOURNALED: u32 = 9;
+
+/// docs/spec/queries/pagination.yaml, Journal: a subscription whose run pages and then fails is
+/// answered `QueryFailed` with the end that page journaled, as Convex's sync worker answers it.
+fn journaled(program: &str) -> Result<bool, String> {
+    let mut socket = Socket::open(program)?;
+    for n in 0..3 {
+        socket.write(
+            "titles:seed",
+            &serde_json::json!({ "run": "journaled", "n": n, "title": "t" }),
+        )?;
+    }
+    socket.fail(Some("titles:paged"))?;
+    socket.seat(JOURNALED);
+    let added = socket.sent(
+        true,
+        &serde_json::json!({
+            "type": "ModifyQuerySet",
+            "baseVersion": 0,
+            "newVersion": 1,
+            "modifications": [{
+                "type": "Add",
+                "queryId": 0,
+                "udfPath": "titles:paged",
+                "args": [{ "run": "journaled", "paginationOpts": { "numItems": 2, "cursor": null } }],
+            }],
+        }),
+    )?;
+    socket.close();
+    Ok(added
+        .iter()
+        .flat_map(|frame| frame["modifications"].as_array().into_iter().flatten())
+        .any(|change| change["type"] == "QueryFailed" && change["journal"].is_string()))
+}
+
 #[expect(
     clippy::cast_precision_loss,
     reason = "a mean of counts far below 2^52 is reported, not compared exactly"
@@ -310,6 +347,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         eprintln!("RED scrolled: {}: {error}", dir.display());
         return ExitCode::FAILURE;
     }
+    let failed = journaled(program);
     let outcome = SIZES
         .iter()
         .map(|n| scrolled(pack, program, &dir, *n).map(|scrolled| (*n, scrolled)))
@@ -323,6 +361,14 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         }
     };
     let mut red = Vec::new();
+    match failed {
+        Ok(true) => {}
+        Ok(false) => red.push(
+            "a run that paged and then failed was answered QueryFailed without its page's journal"
+                .to_owned(),
+        ),
+        Err(error) => red.push(error),
+    }
     let mut whole = Vec::new();
     for (n, (steps, loaded, controls)) in &sizes {
         let first = mean(steps.get(..ENDS.min(steps.len())).unwrap_or_default());

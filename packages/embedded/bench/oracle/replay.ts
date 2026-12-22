@@ -1834,6 +1834,42 @@ export class Replay {
     });
   }
 
+  /** docs/spec/queries/pagination.yaml, Journal: a query no subscription runs carries no journal,
+   * so a page of one row asked after a page of two answers one. */
+  async journaled(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          for (const key of [this.#key(), this.#key()])
+            await this.#registry.mutation("notes:insert", { key });
+          const listed = async (numItems: number): Promise<number> =>
+            valueItems(
+              valueField(
+                Registry.value(
+                  await this.#registry.query("notes:listed", {
+                    paginationOpts: { numItems, cursor: null },
+                    fail: false,
+                  }),
+                ),
+                "page",
+              ),
+            ).length;
+          const two = await listed(2);
+          const one = await listed(1);
+          if (two !== 2 || one !== 1)
+            this.#fail(
+              "refused",
+              `listed's page of two then of one answered ${two} and ${one} rows, not 2 and 1`,
+            );
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
   /** docs/spec/queries/pagination.yaml, Grown: an open of `repeated`, whose handler returns one
    * 900 KiB row 20 times, past Convex's return limit, refused `limitExceeded` though its answer
    * carries the row once. */
