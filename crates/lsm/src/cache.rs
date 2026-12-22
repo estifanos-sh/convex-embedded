@@ -481,6 +481,14 @@ impl Cache {
     }
 
     /// docs/spec/storage/segments.md, Admission
+    pub(crate) fn keeps(&self, segment: u64, block: usize) -> bool {
+        let step = self.slot();
+        step.as_ref()
+            .filter(|step| step.owner == std::thread::current().id())
+            .is_some_and(|step| step.units.contains_key(&(segment, block)))
+    }
+
+    /// docs/spec/storage/segments.md, Admission
     pub(crate) fn held_part(&self, segment: u64, part: usize) -> Option<Arc<Part>> {
         match self.held((segment, PART | part))? {
             Unit::Part(part) => Some(part),

@@ -1939,6 +1939,7 @@ impl Segment {
             while last < end
                 && bytes + part.size(last + 1) as usize <= READAHEAD_MAX
                 && !self.cache.peek(self.id, last + 1)
+                && !(pass && self.cache.keeps(self.id, last + 1))
             {
                 last += 1;
                 bytes += part.size(last) as usize;
@@ -2227,6 +2228,7 @@ impl Blocks<'_> {
         let reader = &mut *self.reader;
         let segment = self.segment;
         let part = segment.holding(number, &mut reader.part, self.admit)?;
+        let held = |at: usize| self.admit == Admit::Pass && segment.cache.keeps(segment.id, at);
         let places = &mut reader.places;
         places.clear();
         let mut bytes = part.size(number) as usize;
@@ -2234,7 +2236,7 @@ impl Blocks<'_> {
         let mut at = number;
         if self.descending {
             let low = self.low.max(part.number);
-            while at > low && bytes + part.size(at - 1) as usize <= reader.window {
+            while at > low && bytes + part.size(at - 1) as usize <= reader.window && !held(at - 1) {
                 at -= 1;
                 bytes += part.size(at) as usize;
                 places.push((part.at(at), part.size(at)));
@@ -2243,7 +2245,8 @@ impl Blocks<'_> {
             Ok(at)
         } else {
             let high = self.high.min(part.last());
-            while at < high && bytes + part.size(at + 1) as usize <= reader.window {
+            while at < high && bytes + part.size(at + 1) as usize <= reader.window && !held(at + 1)
+            {
                 at += 1;
                 bytes += part.size(at) as usize;
                 places.push((part.at(at), part.size(at)));
