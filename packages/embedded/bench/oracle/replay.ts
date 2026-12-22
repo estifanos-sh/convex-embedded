@@ -1901,6 +1901,38 @@ export class Replay {
     });
   }
 
+  /** docs/spec/runtime/client.yaml, Scanned: a page its byte limit cut reads through its last row
+   * and no further, so a row written past it lands in none of its reads, however few rows it held. */
+  async cut(): Promise<Failure | undefined> {
+    return await this.#quiet(async () => {
+      try {
+        await this.#guard(async () => {
+          await this.#registry.mutation("notes:insert", { key: this.#key() });
+          const page = Registry.value(
+            await this.#registry.query("notes:listed", {
+              paginationOpts: { numItems: 10, cursor: null, maximumBytesRead: 1 },
+              fail: false,
+            }),
+          );
+          const status = valueField(page, "pageStatus");
+          const reads = this.#store.queried;
+          const version = this.#store.now;
+          await this.#registry.mutation("notes:insert", { key: this.#key() });
+          const overlaps = this.#store.overlap(reads, this.#store.since(version)).length;
+          if (status !== "SplitRequired" || overlaps !== 0)
+            this.#fail(
+              "refused",
+              `one row read at maximumBytesRead 1 answered ${JSON.stringify(status)} and a row written past it landed in ${overlaps} of its reads, not SplitRequired and none`,
+            );
+        });
+        return undefined;
+      } catch (error) {
+        if (error instanceof Stop) return error.failure;
+        throw error;
+      }
+    });
+  }
+
   /** docs/spec/queries/pagination.yaml, Grown: an open of `repeated`, whose handler returns one
    * 900 KiB row 20 times, past Convex's return limit, refused `limitExceeded` though its answer
    * carries the row once. */
