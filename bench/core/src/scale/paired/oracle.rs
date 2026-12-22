@@ -1269,6 +1269,9 @@ const ENDED: &[Refused] = &[
     Refused::Code("EMBEDDED_HOSTED_INDETERMINATE"),
     Refused::Code("EMBEDDED_STORE_ENDED"),
 ];
+/// A deferred mutation an ending store could not place, answered as the end answers every unanswered
+/// call (docs/spec/mutations/online.yaml, Offline).
+const UNPLACED: &[Refused] = &[Refused::Code("EMBEDDED_STORE_ENDED")];
 const SIGNED_OUT: &[Refused] = &[Refused::Thrown, Refused::Code("EMBEDDED_UNHELD")];
 /// A laid call whose account signed out before it ran (docs/spec/runtime/kernel.yaml, Gated;
 /// docs/spec/errors/codes.yaml, Rejected).
@@ -5095,6 +5098,16 @@ impl Rooms {
                 } else {
                     peer.driven.corrupted();
                     self.admissions[at] = Admission::Unadmitted(Stands::SignedOut);
+                    // An ending store whose reads all fail names no barrier: each mutation it
+                    // deferred to the deployment hears the end and stays laid, its reopen sending it
+                    // (docs/spec/sync/reset.md, Carried; docs/spec/mutations/online.yaml, Offline).
+                    for (device, .., excuse, then) in &mut self.pending {
+                        if *device == at
+                            && matches!(then, Then::Reacted { .. } | Then::Visited { .. })
+                        {
+                            excuse.widen(UNPLACED, "docs/spec/mutations/online.yaml, Offline");
+                        }
+                    }
                 }
                 peer.driven.drive(Vec::new())?;
                 // A corrupt end keeps only what the outbox holds: a block its views listed from a

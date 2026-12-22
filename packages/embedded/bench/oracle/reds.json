@@ -4826,5 +4826,28 @@
     "entropy": 290,
     "owner": "localreds (T-01a29b7a-81fd-7070-83c1-f10d7685d297)",
     "cause": "the oracle held a device signed in to an account whose log does not name it to a co-member's offline delete, though no room holds such a device and no link brings it the frame (docs/spec/sync/peers.yaml, Room); local now judges only devices whose keys load in the account they stand in"
+  },
+  {
+    "side": "planted",
+    "class": "written | device # comments:react: EMBEDDED_STORE_ENDED the store instance ended after a durable sync failed or a store job panicked; reopen it",
+    "steps": [
+      {
+        "op": "clear",
+        "at": 0,
+        "block": 0
+      },
+      {
+        "op": "react",
+        "at": 0,
+        "room": false
+      },
+      {
+        "op": "corrupt",
+        "at": 0
+      }
+    ],
+    "entropy": 169,
+    "owner": "oracle-reds (T-01a29b7a-90d2)",
+    "cause": "the oracle allowed no end to a reaction pending at a corrupt end, whose barrier its unreadable store cannot name (docs/spec/sync/reset.md, Carried; docs/spec/mutations/online.yaml, Offline)"
   }
 ]
