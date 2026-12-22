@@ -65,7 +65,9 @@ class Capture {
     if (value instanceof ArrayBuffer) return value.slice(0);
     if (value instanceof CommitTsPlaceholder) return value;
     if (Array.isArray(value))
-      return value.map((entry: unknown, at) => this.#under(`[${at}]`, entry));
+      return Array.from({ length: value.length }, (_, at) =>
+        at in value ? this.#under(`[${at}]`, value[at]) : null,
+      );
     const fields = Values.plain(value);
     if (fields === undefined) this.#unsupported(value);
     const entries = Object.entries(fields);

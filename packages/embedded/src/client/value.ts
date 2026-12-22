@@ -67,10 +67,7 @@ export class Value {
 
   /** {@link Checked} */
   static json(value: unknown): JSONValue {
-    if (value === undefined) return null;
-    const walk: Value = new Value();
-    walk.verify(value, "value", 0);
-    return Value.convexJson(value);
+    return Value.convexJson(Value.check(value));
   }
 
   /** {@link Checked} */
@@ -489,7 +486,8 @@ export class Value {
       }
       let out: unknown[] | undefined = copy && !shared ? Array.from({ length }) : undefined;
       for (let index = 0; index < length; index += 1) {
-        const entry: unknown = value[index];
+        // docs/spec/runtime/client.yaml, Copied
+        const entry: unknown = index in value ? value[index] : null;
         if (entry === undefined)
           throw new EmbeddedInvalidArgumentError(
             `undefined array element at ${this.#path()}[${index}]`,

@@ -10,8 +10,9 @@ import type {
 import type { Value } from "convex/values";
 
 import { reportListenerError } from "../lib/error";
+import { EMBEDDED_LOCAL_REFERENCE, Registration } from "../local/registration";
 import type { FunctionReference } from "./functions";
-import { functionName } from "./service";
+import { functionName, pinned } from "./service";
 import { Value as RuntimeValue } from "./value";
 import { type Args, QueryWatch } from "./query-watch";
 import type { StopOnUpdate } from "./watch";
@@ -61,7 +62,7 @@ export class Queries {
 
   /** {@link Watched} */
   watch(query: FunctionReference, args: Args): Watch<unknown> {
-    return new QueryHandle(this, query, RuntimeValue.object(args, 1, "freeze"));
+    return new QueryHandle(this, pinned(query), RuntimeValue.object(args, 1, "freeze"));
   }
 
   /** {@link Watched} */
@@ -189,11 +190,10 @@ export class Queries {
 
   /** {@link Placed} */
   static name(query: FunctionReference): string {
-    try {
-      return functionName(query);
-    } catch {
-      return "";
-    }
+    const local = Registration.decode(query);
+    return local !== undefined && local[EMBEDDED_LOCAL_REFERENCE] === undefined
+      ? ""
+      : functionName(query);
   }
 }
 
@@ -237,7 +237,7 @@ class LocalStore implements OptimisticLocalStore {
     ...args: OptionalRestArgs<Query>
   ): undefined | FunctionReturnType<Query>;
   getQuery(query: FunctionReference, args?: Record<string, Value>): unknown {
-    const key = Queries.key(query, args ?? {});
+    const key = Queries.key(pinned(query), args ?? {});
     const set = this.set.get(key);
     return set === undefined ? this.entries.get(key)?.settled : set.value;
   }
@@ -246,7 +246,7 @@ class LocalStore implements OptimisticLocalStore {
     query: Query,
   ): { args: FunctionArgs<Query>; value: undefined | FunctionReturnType<Query> }[];
   getAllQueries(query: FunctionReference): { args: Args; value: unknown }[] {
-    const name = Queries.name(query);
+    const name = functionName(query);
     const all = new Map<string, Result>();
     for (const [key, entry] of this.names.get(name) ?? []) {
       const value = entry.settled;
@@ -257,8 +257,9 @@ class LocalStore implements OptimisticLocalStore {
   }
 
   setQuery(query: FunctionReference, args: Record<string, Value>, value: unknown): void {
+    const target = pinned(query);
     const frozen = RuntimeValue.object(args, 1, "freeze");
-    const key = Queries.key(query, frozen);
-    this.set.set(key, { name: Queries.name(query), args: frozen, value });
+    const key = Queries.key(target, frozen);
+    this.set.set(key, { name: Queries.name(target), args: frozen, value });
   }
 }

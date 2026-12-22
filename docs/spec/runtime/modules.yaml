@@ -61,5 +61,6 @@ References:
   rule: >-
     A function reference built by name carries the registry symbol Convex itself reads, so it is
     Convex's own, and building one never loads `convex/server`: a browser bundle loads only what
-    the application's `convex/browser` client does.
+    the application's `convex/browser` client does. A reference's name is the third read of it,
+    Convex's own client making two before the one it sends.
   from: [principles.Convex, principles.Cost]

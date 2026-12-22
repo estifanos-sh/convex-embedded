@@ -9,7 +9,7 @@ import type { Decoded } from "./decoded";
 import type { CallRequest } from "../storage/call";
 import type { Released, WatchHandler } from "../storage/types";
 import type { FunctionReference } from "./functions";
-import { Functions } from "./described";
+import { functionName } from "./service";
 import { Patch, type WatchPatch } from "./patch";
 import type {
   Fan,
@@ -174,8 +174,7 @@ export class Watch {
       options.provider ?? 0,
       this.request(ref, Value.object(args, 1), options),
       options.hosted ??
-        (this.core.remoteEnabled &&
-          this.core.functions.placement(Functions.address(ref)) !== "local"),
+        (this.core.remoteEnabled && this.core.functions.placement(functionName(ref)) !== "local"),
     );
     subscriber.id = id;
     this.subscribers += 1;

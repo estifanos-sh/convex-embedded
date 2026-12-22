@@ -46,6 +46,7 @@ import type { Decoded } from "./decoded";
 import type { HostedSource } from "../lib/error";
 import type { Transition } from "../lib/transition";
 import { Rows } from "./rows";
+import { functionName } from "./service";
 import type { Trace } from "./trace";
 import { Watch } from "./watch";
 import type { OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./watch";
@@ -256,7 +257,7 @@ export class CoreRunner implements Runner {
     args: Record<string, unknown>,
     options: RunOptions & Partial<RunMutationOptions>,
   ): CallRequest {
-    const name = Functions.address(ref);
+    const name = functionName(ref);
     const request: CallRequest = {
       kind,
       name,

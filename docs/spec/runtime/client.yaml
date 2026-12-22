@@ -336,13 +336,16 @@ Checked:
 Copied:
   rule: >-
     A checking walk reads a value once, as convex-js's `convexToJson` does: an object's own fields
-    in their order, then each field's own by name, and an array to the length it had. It answers a
-    copy of every array and object, frozen as it is built where asked, an absent field left out,
-    Convex holding none. A subtree already frozen throughout, its fields data and its arrays' names
-    their elements' alone, and free of binary data and observed views is shared as it is, since no
-    one can change it, so a result of stored rows costs no copy of every row; an observed view's
-    proxy must stay inside its handler. A client's call takes a frozen copy of its arguments as it
-    is made, before it waits for its runtime, so its handler runs on nothing its caller holds.
+    in their order, then each field's own by name, and an array to the length it had, a hole in it
+    null. It answers a copy of every array and object, frozen as it is built where asked, an absent
+    field left out, Convex holding none. A subtree already frozen throughout, its fields data and
+    its arrays' names their elements' alone, and free of binary data and observed views is shared as
+    it is, since no one can change it, so a result of stored rows costs no copy of every row; an
+    observed view's proxy must stay inside its handler. A client's call or watch takes its
+    function's name, then a frozen copy of its arguments, as it is made, before it waits for its
+    runtime, so it runs the function it named on nothing its caller holds; a device-only function's
+    name is the one it is registered under, taken once it is. A mutation's optimistic update runs
+    between the two, on its caller's own arguments, so what it changes in them is sent.
   from: [Checked, principles.Cost]
 
 Sorted:

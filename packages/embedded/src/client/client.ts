@@ -16,7 +16,7 @@ import type {
 } from "convex/browser";
 import type { ConvexReactClient, MutationOptions, Watch, WatchQueryOptions } from "convex/react";
 import type { FunctionReference as RuntimeReference } from "./functions";
-import { functionName } from "./service";
+import { functionName, pinned } from "./service";
 import type { Report, Runner } from "./runner";
 import type { KeysReport } from "../storage/call";
 import type { AuthSource, UploadBody } from "../storage/types";
@@ -500,6 +500,7 @@ export class EmbeddedClient implements QuerySource {
     ...argsAndOptions: [Record<string, Value>?, MutationOptions<Record<string, Value>>?]
   ): Promise<unknown> {
     const [args, options] = argsAndOptions;
+    const named = pinned(mutation);
     const update = options?.optimisticUpdate;
     const lift = update === undefined ? undefined : this.queries.apply(update, args ?? {});
     let settle!: () => void;
@@ -508,7 +509,7 @@ export class EmbeddedClient implements QuerySource {
     });
     this.inflight.add(settled);
     try {
-      return await this.mutate(mutation, args, lift, settle);
+      return await this.mutate(named, args, lift, settle);
     } finally {
       settle();
       this.inflight.delete(settled);
@@ -517,7 +518,7 @@ export class EmbeddedClient implements QuerySource {
 
   /** {@link Mutated} {@link Plain} */
   private async mutate(
-    mutation: Ref<"mutation">,
+    mutation: RuntimeReference,
     arg: Record<string, Value> | undefined,
     lift: ((transition?: Transition) => void) | undefined,
     handedOff: () => void,
@@ -824,9 +825,10 @@ export class EmbeddedClient implements QuerySource {
     ref: Ref<FunctionKind>,
     args: Record<string, Value> | undefined,
   ): Promise<[Runner, RuntimeReference, Record<string, Value | undefined>]> {
+    const named = pinned(ref);
     const checked = this.args(args);
     const runner = await this.runner();
-    return [runner, reference(ref, runner.local.configured), checked];
+    return [runner, reference(named, runner.local.configured), checked];
   }
 
   /** {@link Copied} */
@@ -1067,7 +1069,7 @@ function convexState(session: SessionState): ConnectionState {
   };
 }
 
-function reference(ref: Ref<FunctionKind>, localConfigured: boolean): RuntimeReference {
+function reference(ref: RuntimeReference, localConfigured: boolean): RuntimeReference {
   const local = Registration.decode(ref);
   if (local === undefined) return ref;
   const name = local[EMBEDDED_LOCAL_REFERENCE];

@@ -119,7 +119,7 @@ function check(value: unknown, validator: ValidatorJSON, path: Trail): string | 
     case "array": {
       if (!Array.isArray(value)) return `${path.at} must be an array${received(value)}`;
       for (let i = 0; i < value.length; i += 1) {
-        const error = path.under(i, value[i], validator.value);
+        const error = path.under(i, i in value ? value[i] : null, validator.value);
         if (error !== undefined) return error;
       }
       return undefined;
