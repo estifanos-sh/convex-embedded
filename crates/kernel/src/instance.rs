@@ -37,6 +37,7 @@ impl Core {
         if ended {
             if self.store.corrupt() {
                 self.release_landings(false);
+                self.lose_recovered();
                 self.outbox.lose();
                 self.end_instance(true);
             } else {
@@ -148,25 +149,7 @@ impl Core {
         });
         let mut fresh = match opened {
             Ok(fresh) => fresh,
-            Err(error) => {
-                self.setup_close();
-                #[cfg(unix)]
-                self.pack_close();
-                self.refuse_carried();
-                self.release_landings(true);
-                self.outbox.pay_all(
-                    (&self.store, &mut self.broken),
-                    &failed(&indeterminate().into()),
-                );
-                self.outbox.end((&self.store, &mut self.broken));
-                // docs/spec/storage/close.md, Drained
-                self.coordinate();
-                self.hosted.stir();
-                self.outbox.effect(&binding::CoreEffect::Ended {
-                    failure: error.into(),
-                });
-                return;
-            }
+            Err(error) => return self.unopened(error),
         };
         // docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Watches
         std::mem::swap(&mut fresh.outbox, &mut self.outbox);
@@ -246,6 +229,28 @@ impl Core {
         }
     }
 
+    /// docs/spec/storage/end.md, Watches, Stopped
+    fn unopened(&mut self, error: StorageError) {
+        self.setup_close();
+        #[cfg(unix)]
+        self.pack_close();
+        self.refuse_carried();
+        let ended = failed(&indeterminate().into());
+        for crate::Recovered { call, .. } in std::mem::take(&mut self.recovered) {
+            self.outbox
+                .settle((&self.store, &mut self.broken), call, ended.clone());
+        }
+        self.release_landings(true);
+        self.outbox.pay_all((&self.store, &mut self.broken), &ended);
+        self.outbox.end((&self.store, &mut self.broken));
+        // docs/spec/storage/close.md, Drained
+        self.coordinate();
+        self.hosted.stir();
+        self.outbox.effect(&binding::CoreEffect::Ended {
+            failure: error.into(),
+        });
+    }
+
     /// docs/spec/storage/end.md, Sync
     pub(crate) fn unsettle(&mut self, held: crate::Unsettled) {
         if let Some(unread) = self.unread.as_mut() {
@@ -301,6 +306,21 @@ impl Core {
                 self.outbox.settle_at(store, call, answer, at, on);
             } else {
                 self.outbox.settle(store, call, answer);
+            }
+        }
+    }
+
+    /// docs/spec/storage/end.md, Watches, Corrupt
+    fn lose_recovered(&mut self) {
+        for recovered in std::mem::take(&mut self.recovered) {
+            match recovered.pushed {
+                Some(mutation) => {
+                    let answer = binding::CoreAnswer::Returned {
+                        value: recovered.value,
+                    };
+                    self.outbox.lost(mutation, recovered.call, answer);
+                }
+                None => self.recovered.push(recovered),
             }
         }
     }

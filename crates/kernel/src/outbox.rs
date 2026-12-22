@@ -1072,6 +1072,11 @@ impl Outbox {
     }
 
     /// docs/spec/storage/end.md, Watches
+    pub(crate) fn lost(&mut self, mutation: String, call: CallId, answer: CoreAnswer) {
+        self.pushes.insert(mutation, Push::Lost { call, answer });
+    }
+
+    /// docs/spec/storage/end.md, Watches
     pub(crate) fn replayed(
         &mut self,
         (store, broken): (&EmbeddedStore, &mut Broken),

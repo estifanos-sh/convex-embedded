@@ -161,7 +161,7 @@ impl Core {
 
     /// docs/spec/runtime/kernel.yaml, Dispatched
     pub(crate) fn route(&mut self) {
-        if self.unrouted.is_empty() || self.routing() {
+        if self.routing() {
             return;
         }
         for mut input in std::mem::take(&mut self.unrouted) {
