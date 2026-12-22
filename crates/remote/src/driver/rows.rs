@@ -26,10 +26,11 @@ use crate::{
     sync::{FunctionResult, QueryId, SubscriberId, SyncClient, Timestamp, Value},
 };
 
-/// docs/spec/sync/remote.yaml, Watched
+/// docs/spec/sync/remote.yaml, Watched; docs/spec/sync/peers.yaml, Released
 type Answers = (
     Vec<(PageAnswer, HeldPage)>,
     Vec<(Arc<str>, SubscriberId, Option<u64>)>,
+    Vec<Arc<str>>,
 );
 const PAGE_KEY: &str = "page:";
 /// docs/spec/sync/remote.yaml, Restored
@@ -2812,7 +2813,8 @@ impl RowsLane {
             return Ok(None);
         }
         self.sweep(session, pulls)?;
-        let ((watched, results), fault) = self.watch_answers(session, names);
+        let ((watched, results, held), fault) = self.watch_answers(session, names);
+        self.land_held(session, names, &held, tick)?;
         self.tail_answers(session, names, pulls, tick)?;
         for (page_id, error) in std::mem::take(&mut self.desynced) {
             tick.diagnostic(error.cause());
@@ -4002,7 +4004,7 @@ impl RowsLane {
                 self.untaken.insert(page_id);
             }
         }
-        let mut answers = (Vec::new(), Vec::new());
+        let mut answers = (Vec::new(), Vec::new(), Vec::new());
         let mut settled = Vec::new();
         let mut fault = None;
         while let Some(page_id) = self.untaken.pop_first() {
@@ -4143,6 +4145,7 @@ impl RowsLane {
                         held.handed = page.up_to;
                     }
                     self.held(session, page_id, latest);
+                    answers.2.push(Arc::clone(page_id));
                 }
                 Effect::Stands => {
                     self.clear_behind_page(page_id);
@@ -4322,6 +4325,43 @@ impl RowsLane {
             },
             answer => answer,
         })))
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    fn land_held(
+        &self,
+        session: &Session,
+        names: &dyn Namer,
+        held: &[Arc<str>],
+        tick: &mut RemoteTick,
+    ) -> RemoteResult<()> {
+        let mut prints = Vec::new();
+        for page_id in held {
+            if let Some(page) = self.pages.get(&**page_id) {
+                prints.extend(page.prints.spell(names)?.iter().cloned());
+            }
+        }
+        if prints.is_empty() {
+            return Ok(());
+        }
+        let landed = session.store.step(Partition, |store| {
+            let mut landed = Vec::new();
+            for print in store.rooms().projected(&prints)? {
+                let Some(id) = value::RowId::decode(&print.id) else {
+                    continue;
+                };
+                if let Some(document_id) = store.id().resolve(&print.table, id)?.filed() {
+                    landed.push(storage::RowKey {
+                        table: print.table.to_string(),
+                        document_id,
+                    });
+                }
+            }
+            Ok(landed)
+        })?;
+        tick.events
+            .extend(landed.into_iter().map(crate::TickEvent::Landed));
+        Ok(())
     }
 
     /// docs/spec/sync/remote.yaml, Watched
