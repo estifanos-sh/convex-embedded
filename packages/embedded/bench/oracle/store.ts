@@ -455,7 +455,7 @@ class Scan implements AsyncIterable<Doc> {
     const start: Cursor | undefined =
       options.cursor === null ? { kind: "start" } : Scan.decode(options.cursor);
     const pinned =
-      (options.endCursor ?? (this.txn.writable ? undefined : this.txn.journal)) || undefined;
+      (options.endCursor ?? (this.txn.writable ? undefined : this.txn.prior)) || undefined;
     const end = pinned === undefined ? undefined : Scan.decode(pinned);
     // convex-backend `async_syscall.rs`, `query_page`
     Answer.check(options);
@@ -562,8 +562,10 @@ class Txn {
   readonly tabled: Tabled = { read: {}, written: {} };
   /** docs/spec/queries/pagination.yaml, Single */
   paginated = false;
-  /** A query's journal, as Convex's (docs/spec/queries/pagination.yaml, Journal): the end its page
-   * is pinned at, as its subscription carried it in, then as its `paginate` answered it. */
+  /** A query's journals, as Convex's (docs/spec/queries/pagination.yaml, Journal): the one its
+   * subscription carried in, which pins its page's end, and its own, empty until its `paginate`
+   * answers an end. */
+  prior: string | undefined;
   journal: string | undefined;
   readonly used: Used = {
     documentsRead: 0,
@@ -1141,23 +1143,23 @@ export class Versions implements HostedIds {
 
   /** A query at `version` (a stale snapshot when older than {@link now}). */
   /** `body` at `version`, a query run with `subscribed`'s journal, which the run's own replaces,
-   * thrown or not; a run no subscription made starts with none. */
+   * thrown or not, none where no page ran; a run no subscription made starts with none. */
   async read<T>(
     version: number,
     body: (ctx: Ctx) => Promise<T>,
-    subscribed?: { journal?: string },
+    subscribed?: { journal?: string | undefined },
   ): Promise<T> {
     const base = this.#versions[Math.max(0, Math.min(version, this.now))];
     if (base === undefined) throw new EmbeddedInvariantError("oracle store: no version");
     const at = Math.max(0, Math.min(version, this.now));
     const txn = new Txn(base, this, false, at);
-    txn.journal = subscribed?.journal;
+    txn.prior = subscribed?.journal;
     try {
       return await body(this.#ctx(txn, at));
     } finally {
       // A run that throws keeps its reads and its journal: Convex holds its subscription on them.
       this.queried = txn.reads;
-      if (subscribed !== undefined && txn.journal !== undefined) subscribed.journal = txn.journal;
+      if (subscribed !== undefined) subscribed.journal = txn.journal;
     }
   }
 
