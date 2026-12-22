@@ -30,6 +30,7 @@ const READ: Partial<Usage> = {
 /** {@link Rule} */
 export class Reserved implements DatabaseReader {
   #state: { kind: "first" } | { kind: "past" } = { kind: "first" };
+  #running = 0;
 
   constructor(
     private readonly db: DatabaseReader,
@@ -52,10 +53,17 @@ export class Reserved implements DatabaseReader {
   }
 
   /** {@link Rule} */
-  async admit(documents: number): Promise<void> {
-    if (this.#state.kind === "first") return;
-    if (Meter.short(await this.meter.metrics(), Meter.times(READ, documents)) !== undefined)
-      throw spent();
+  async read<T>(documents: number, read: () => Promise<T>): Promise<T> {
+    if (this.#state.kind === "first") return await read();
+    this.#running += documents;
+    const counted = this.#running;
+    try {
+      if (Meter.short(await this.meter.metrics(), Meter.times(READ, counted)) !== undefined)
+        throw spent();
+      return await read();
+    } finally {
+      this.#running -= documents;
+    }
   }
 
   normalizeId<T extends TableNames>(table: T, id: string): Id<T> | null {
@@ -65,8 +73,9 @@ export class Reserved implements DatabaseReader {
   get<T extends TableNames>(table: T, id: Id<T>): Promise<Doc<T> | null>;
   get<T extends TableNames>(id: Id<T>): Promise<Doc<T> | null>;
   async get<T extends TableNames>(...args: [T, Id<T>] | [Id<T>]): Promise<Doc<T> | null> {
-    await this.admit(1);
-    return args.length === 2 ? await this.db.get(args[0], args[1]) : await this.db.get(args[0]);
+    return await this.read(1, async () =>
+      args.length === 2 ? await this.db.get(args[0], args[1]) : await this.db.get(args[0]),
+    );
   }
 
   query<T extends TableNames>(table: T): QueryInitializer<NamedTableInfo<DataModel, T>> {
@@ -87,8 +96,7 @@ class Ordered<TI extends GenericTableInfo, Q extends OrderedQuery<TI>> implement
   }
 
   async paginate(options: PaginationOptions): Promise<PaginationResult<DocumentByInfo<TI>>> {
-    await this.reserved.admit(options.numItems);
-    return await this.inner.paginate(options);
+    return await this.reserved.read(options.numItems, () => this.inner.paginate(options));
   }
 
   async collect(): Promise<DocumentByInfo<TI>[]> {
@@ -110,15 +118,13 @@ class Ordered<TI extends GenericTableInfo, Q extends OrderedQuery<TI>> implement
   }
 
   async unique(): Promise<DocumentByInfo<TI> | null> {
-    await this.reserved.admit(2);
-    return await this.inner.unique();
+    return await this.reserved.read(2, () => this.inner.unique());
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<DocumentByInfo<TI>> {
     const stream = this.inner[Symbol.asyncIterator]();
     for (;;) {
-      await this.reserved.admit(1);
-      const step = await stream.next();
+      const step = await this.reserved.read(1, () => stream.next());
       if (step.done === true) return;
       yield step.value;
     }

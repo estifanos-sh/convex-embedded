@@ -76,6 +76,7 @@ import type * as replicaid from "../replicaid.js";
 import type * as replicaname from "../replicaname.js";
 import type * as replicas from "../replicas.js";
 import type * as replicawriter from "../replicawriter.js";
+import type * as reserved from "../reserved.js";
 import type * as reset from "../reset.js";
 import type * as retirement from "../retirement.js";
 import type * as rev from "../rev.js";
@@ -216,6 +217,7 @@ const fullApi: ApiFromModules<{
   replicaname: typeof replicaname;
   replicas: typeof replicas;
   replicawriter: typeof replicawriter;
+  reserved: typeof reserved;
   reset: typeof reset;
   retirement: typeof retirement;
   rev: typeof rev;

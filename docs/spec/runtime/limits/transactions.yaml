@@ -481,8 +481,9 @@ Reserved:
   rule: >-
     A component query that answers in parts (a directory page's rows and tombstones, a batch's
     keyring reads, a check's fields, a fold's rows, a follow's rows) reads each document past its
-    first part only while what the transaction has left holds one more index range, one more
-    document and one more as large as a document may be; the part that finds no room is dropped
+    first part only while what the transaction has left holds, for it and each such read still
+    running, one more index range, one more document and one more as large as a document may be;
+    the part that finds no room is dropped
     whole and the answer ends before it, so no part past the first crosses a Convex limit, whatever
     the parts before it cost.
   from: [Convex, principles.Cost, principles.OnePath]
