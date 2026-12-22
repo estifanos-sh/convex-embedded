@@ -1512,9 +1512,7 @@ impl Watch {
         Ok(members)
     }
 
-    /// Whether a page `by` takes lists the row of `name`: a field is followed only while a page a
-    /// client holds lists its row, a dormant page's copy keeping none (docs/spec/sync/driver.yaml,
-    /// Follow; docs/spec/sync/pages.yaml, Closed).
+    /// docs/spec/sync/driver.yaml, Follow; docs/spec/sync/pages.yaml, Closed
     fn disclosed(
         store: &storage::Step<'_>,
         name: Name,

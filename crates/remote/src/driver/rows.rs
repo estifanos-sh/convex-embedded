@@ -1346,7 +1346,12 @@ impl RowsLane {
     }
 
     /// docs/spec/sync/pages.yaml, Closed
-    fn lull(&mut self, session: &Session, key: &Key) -> RemoteResult<()> {
+    fn lull(
+        &mut self,
+        session: &Session,
+        behind: &mut super::held::Paged,
+        key: &Key,
+    ) -> RemoteResult<()> {
         if !self.subscribed.remove(key) {
             return Ok(());
         }
@@ -1361,7 +1366,7 @@ impl RowsLane {
             if self.answering(session, &page_id)? {
                 self.linger(&page_id);
             } else {
-                self.sleep(&page_id);
+                self.sleep(session, behind, &page_id)?;
             }
         }
         self.stirred_behind.insert(key.clone());
@@ -1385,14 +1390,25 @@ impl RowsLane {
         }
     }
 
-    fn sleep(&mut self, page_id: &Arc<str>) {
+    /// docs/spec/sync/pages.yaml, Closed; docs/spec/sync/driver.yaml, Follow
+    fn sleep(
+        &mut self,
+        session: &Session,
+        behind: &mut super::held::Paged,
+        page_id: &Arc<str>,
+    ) -> RemoteResult<()> {
         if let Some(mut page) = self.forget(page_id) {
             let orphans = std::mem::take(&mut self.orphans);
             page.landed = true;
             self.hold(Arc::clone(page_id), page);
             self.orphans = orphans;
             self.tails.relist(page_id);
+            let subscription = Self::key(page_id);
+            behind.moved.extend(session.store.step(Partition, |store| {
+                Ok(store.fields().disclosed(&subscription)?)
+            })?);
         }
+        Ok(())
     }
 
     fn linger(&mut self, page_id: &Arc<str>) {
@@ -1535,7 +1551,7 @@ impl RowsLane {
             self.stirred_behind.insert(key.clone());
         }
         for key in left {
-            self.lull(session, key)?;
+            self.lull(session, &mut pulls.paged, key)?;
         }
         for key in held {
             let Some(subscription) = scope.get(key) else {
@@ -3564,6 +3580,7 @@ impl RowsLane {
     pub(crate) fn unlinger(
         &mut self,
         session: &mut Session,
+        behind: &mut super::held::Paged,
         moved: &[(String, String, String)],
     ) -> RemoteResult<()> {
         for page in self.tails.renamed() {
@@ -3610,7 +3627,7 @@ impl RowsLane {
             if self.lingering.remove(&page_id).is_none() {
                 continue;
             }
-            self.sleep(&page_id);
+            self.sleep(session, behind, &page_id)?;
             slept = true;
         }
         if slept {

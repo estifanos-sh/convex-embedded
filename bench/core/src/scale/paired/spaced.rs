@@ -44,9 +44,9 @@ const DEPTHS: [u64; 3] = [1, 19, 1_000];
 const ROUNDS: usize = 100_000;
 /// The application's settle module, whose jobs a push schedules.
 const SETTLE: &str = "_embedded/transport/_settle:";
-const SPACE: u32 = 11;
-const PAGE: u32 = 12;
-const BLOCKS: u32 = 13;
+pub(super) const SPACE: u32 = 11;
+pub(super) const PAGE: u32 = 12;
+pub(super) const BLOCKS: u32 = 13;
 const MEMBERS: u32 = 15;
 const LISTED: u32 = 16;
 const SPACES: u32 = 18;
@@ -397,7 +397,12 @@ pub(super) fn id(socket: &mut Socket, table: &str, at: usize) -> Result<Value, S
 }
 
 /// The demo's page view on device `at`: the space, the page and its blocks.
-fn watch(world: &mut World, at: usize, space: &Value, page: &Value) -> Result<(), String> {
+pub(super) fn watch(
+    world: &mut World,
+    at: usize,
+    space: &Value,
+    page: &Value,
+) -> Result<(), String> {
     let peer = world.peers.get_mut(at).ok_or("no such device")?;
     let provider = peer.provider;
     let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", Value::Null)]);

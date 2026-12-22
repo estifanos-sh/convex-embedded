@@ -2286,7 +2286,8 @@ impl RemoteDriver {
             self.rows.tails.stalled(at);
         }
         self.rows.followed(&mut self.session, &followed.pages)?;
-        self.rows.unlinger(&mut self.session, &followed.moved)?;
+        self.rows
+            .unlinger(&mut self.session, &mut self.pulls.paged, &followed.moved)?;
         for at in followed.owing {
             self.rows.owed_field(&mut self.session, &at)?;
         }
