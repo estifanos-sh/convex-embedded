@@ -22,6 +22,8 @@ use super::records::Records;
 struct Local {
     id: Arc<str>,
     deleted: bool,
+    /// docs/spec/runtime/dispatch.yaml, Readback
+    hosted: Arc<str>,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Readback
@@ -34,6 +36,8 @@ pub(super) struct Coverage {
 /// docs/spec/runtime/dispatch.yaml, Readback
 pub(super) struct Readback {
     covered: bool,
+    /// docs/spec/queries/pagination.yaml, Short
+    open: bool,
     /// docs/spec/runtime/dispatch.yaml, Readback
     locals: Vec<Option<Local>>,
     places: Vec<u32>,
@@ -73,6 +77,7 @@ impl Readback {
         places.dedup_by(|later, first| named(entry, *later) == named(entry, *first));
         let mut reading = Self {
             covered: false,
+            open: entry.skeleton.get("isDone") == Some(&Value::Boolean(false)),
             locals: vec![None; entry.rows.len()],
             places,
             hosted: Vec::new(),
@@ -154,24 +159,30 @@ impl Readback {
     /// docs/spec/runtime/dispatch.yaml, Readback
     pub(super) fn touch(
         &mut self,
-        entry: &ResultEntry,
         store: &storage::Step<'_>,
         moved: &[RowKey],
     ) -> Result<(), StorageError> {
         let mut reached = Vec::new();
         for row in moved {
-            reached.extend_from_slice(self.mapping(&row.document_id));
+            reached.extend(
+                self.mapping(&row.document_id)
+                    .iter()
+                    .map(|place| (row.table.as_str(), *place)),
+            );
         }
         let mut renamed = false;
-        for place in &reached {
-            let (table, id) = named(entry, *place);
-            let local = mapped(store, table, id)?.map(|local| {
-                match self.locals.get(*place as usize).and_then(Option::as_ref) {
-                    Some(held) if held.id == local.id => Local {
+        for (table, place) in &reached {
+            let Some(Some(held)) = self.locals.get(*place as usize) else {
+                continue;
+            };
+            let local = mapped(store, table, &held.hosted)?.map(|local| {
+                if held.id == local.id {
+                    Local {
                         id: Arc::clone(&held.id),
-                        deleted: local.deleted,
-                    },
-                    _ => local,
+                        ..local
+                    }
+                } else {
+                    local
                 }
             });
             let held = self
@@ -208,6 +219,11 @@ impl Readback {
             }
         }
         Some(ids)
+    }
+
+    /// docs/spec/queries/pagination.yaml, Short
+    pub(super) const fn open(&self) -> bool {
+        self.open
     }
 
     /// docs/spec/queries/watches.yaml, Unreturned
@@ -801,10 +817,12 @@ fn mapped(
             IdMappingContent::Mapped { .. } | IdMappingContent::Placed { .. } => Some(Local {
                 id: Arc::from(mapping.local_id),
                 deleted: false,
+                hosted: Arc::from(convex_id),
             }),
             IdMappingContent::Deleted { .. } => Some(Local {
                 id: Arc::from(mapping.local_id),
                 deleted: true,
+                hosted: Arc::from(convex_id),
             }),
             IdMappingContent::Local => None,
         }))

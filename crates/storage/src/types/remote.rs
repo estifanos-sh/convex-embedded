@@ -135,6 +135,15 @@ impl ResultParts {
         &self.key
     }
 
+    /// docs/spec/sync/pages.yaml, Unreturned
+    pub fn withheld(&self) -> Result<Vec<Unreturned>, StorageError> {
+        let mut withheld = Vec::new();
+        for (_, bytes) in &self.parts {
+            withheld.append(&mut ResultEntry::unreturned(&mut Values::new(bytes))?);
+        }
+        Ok(withheld)
+    }
+
     /// docs/spec/storage/layout.md, Parts
     pub fn decode(&self) -> Result<ResultEntry, StorageError> {
         self.join()?.ok_or_else(|| {
@@ -372,11 +381,8 @@ impl ResultEntry {
         Self::stored(key, position, values).map(|part| part.entry)
     }
 
-    pub(crate) fn stored(
-        key: String,
-        position: String,
-        values: &mut Values<'_>,
-    ) -> Result<StoredPart, StorageError> {
+    /// docs/spec/sync/pages.yaml, Unreturned
+    fn unreturned(values: &mut Values<'_>) -> Result<Vec<Unreturned>, StorageError> {
         values.flag()?;
         let count = values.count()?;
         if count > 0 {
@@ -391,6 +397,15 @@ impl ResultEntry {
                 Unreturned::Asked(values.bytes()?.try_into().map_err(|_| width())?)
             });
         }
+        Ok(withheld)
+    }
+
+    pub(crate) fn stored(
+        key: String,
+        position: String,
+        values: &mut Values<'_>,
+    ) -> Result<StoredPart, StorageError> {
+        let withheld = Self::unreturned(values)?;
         let skeleton = values.value()?;
         let mut unheld = FxHashSet::default();
         let count = values.count()?;
