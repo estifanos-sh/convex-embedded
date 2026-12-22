@@ -92,8 +92,36 @@ pub enum Delivery {
 #[derive(Clone, Debug)]
 pub struct Kept {
     pub counter: u32,
+    pub nonce: u64,
     pub next: Inc,
     pub followed: Followed,
+}
+
+impl Chunks {
+    /// docs/spec/sync/driver.yaml, Follow
+    #[must_use]
+    pub(crate) fn connect(mut self, from: Option<Version>, at: Option<Version>) -> Option<Self> {
+        let Self::Started {
+            control, landing, ..
+        } = &mut self
+        else {
+            return (at.is_none() || from == at).then_some(self);
+        };
+        if Some(*control) == at {
+            if !matches!(landing, Delivery::Chunks { raw: Some(_), .. }) {
+                *landing = Delivery::Folds(Vec::new());
+            }
+        } else if from != at {
+            let (Delivery::Folds(folds), Some(held)) = (landing, at) else {
+                return None;
+            };
+            let made = folds.iter().position(|kept| {
+                u64::from(kept.counter) == held.counter && kept.nonce == held.nonce
+            })?;
+            folds.drain(..=made);
+        }
+        Some(self)
+    }
 }
 
 /// docs/spec/sync/peers.yaml, Indexed, Released

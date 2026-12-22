@@ -368,10 +368,13 @@ enum Response {
     Unreached,
 }
 
+/// docs/spec/sync/driver.yaml, Follow
+type Read<'a> = (Name, &'a [u8], Writer, Option<(u64, u64)>);
+
 #[derive(Default)]
 struct Plan<'a> {
     edits: Transition,
-    chunks: Vec<(Name, &'a [u8], Writer)>,
+    chunks: Vec<Read<'a>>,
 }
 
 impl Watch {
@@ -392,6 +395,27 @@ impl Watch {
             .get(&name)
             .and_then(|row| self.follows.get(row))
             .map_or(&Follow::Unasked, |followed| &followed.follow)
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    fn standing(&self, name: Name, asks: &mut [Want]) {
+        if !matches!(self.follow(name), Follow::Current { .. }) {
+            return;
+        }
+        for ask in asks {
+            if let Want::Chunks(_, _, writer) = *ask
+                && let Some(open) = self.opened(name, writer)
+            {
+                *ask = open;
+            }
+        }
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    fn opened(&self, name: Name, writer: [u8; sequence::WRITER]) -> Option<Want> {
+        self.chunks_of(name)
+            .map(|(want, _)| *want)
+            .find(|want| matches!(want, Want::Chunks(_, _, open) if *open == writer))
     }
 
     fn row(&self, row: Row) -> Row {
@@ -943,11 +967,11 @@ impl Watch {
             };
             let value = value.bytes();
             match want {
-                Want::Chunks(name, _, writer) => {
+                Want::Chunks(name, from, writer) => {
                     moved = true;
                     let answer = zipped.get(name).ok_or_else(|| undecoded("follow"))?;
                     if self.took(*name, answer, &mut changes, &mut transition)? {
-                        reads.push((*name, *answer, Writer(*writer)));
+                        reads.push((*name, *answer, Writer(*writer), *from));
                     }
                 }
                 Want::Status(writer, name, record) => {
@@ -1089,10 +1113,12 @@ impl Watch {
         session.store.step(Partition, |store| {
             let ((settled, delta), written) = store.fields().transition(&touched, ts, |holds| {
                 let mut transition = plan.edits.clone();
-                for (name, bytes, writer) in &plan.chunks {
-                    transition
-                        .chunks
-                        .push((name.owned(), chunks(bytes, *writer)?));
+                for (name, bytes, writer, from) in &plan.chunks {
+                    let at = held.control(&name.text()).flatten();
+                    let from = from.map(|(counter, nonce)| Version { counter, nonce });
+                    if let Some(landed) = chunks(bytes, *writer)?.connect(from, at) {
+                        transition.chunks.push((name.owned(), landed));
+                    }
                 }
                 let (settled, delta) =
                     held.transition(&mut holds.fields, transition, &paged.values, heard)?;
@@ -1168,7 +1194,8 @@ impl Watch {
                     {
                         next.chunks = held.control(&text);
                     }
-                    let asks = Self::reads(name, &next, held.writer);
+                    let mut asks = Self::reads(name, &next, held.writer);
+                    self.standing(name, &mut asks);
                     let placement = if asks.iter().any(|want| {
                         matches!(want, Want::Chunks(..))
                             && (!self.open.contains_key(want) || self.spent(name))
@@ -1202,6 +1229,10 @@ impl Watch {
                 .remove(&name)
                 .unwrap_or_else(|| (held.writer, Wants::default()));
             for want in Self::reads(name, &last, asker) {
+                let want = match want {
+                    Want::Chunks(_, _, writer) => self.opened(name, writer).unwrap_or(want),
+                    Want::Status(..) | Want::Markers(..) => want,
+                };
                 if !asks.contains(&want) {
                     self.close(session, &want);
                     if let (Want::Chunks(..), Some(row)) = (&want, self.rows.get(&name)) {
@@ -1585,6 +1616,21 @@ impl Watch {
             self.unfollow(paged, &row);
             return Ok(None);
         }
+        // docs/spec/sync/driver.yaml, Follow
+        if let Some(Follow::Current { versions: held, .. }) =
+            self.follows.get(&row).map(|followed| &followed.follow)
+            && held.len() == versions.len()
+            && held
+                .iter()
+                .zip(&versions)
+                .all(|((name, held), (asking, basis))| {
+                    name == asking
+                        && held.members == basis.members
+                        && self.opened(*name, writer.0).is_some()
+                })
+        {
+            return Ok(None);
+        }
         let asked = match self.follows.get(&row).map(|followed| &followed.follow) {
             Some(
                 Follow::Asked { versions: held, .. }
@@ -1941,6 +1987,8 @@ fn folds(wire: &Spans<'_>) -> RemoteResult<Vec<Kept>> {
             }
             _ => folds.push(Kept {
                 counter,
+                nonce: u64::from_str_radix(&fold.string("nonce")?, 16)
+                    .map_err(|_| undecoded("nonce"))?,
                 next: u32::try_from(fold.count("next")?).map_err(|_| undecoded("next"))?,
                 followed,
             }),

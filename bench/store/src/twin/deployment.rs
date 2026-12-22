@@ -1051,6 +1051,7 @@ impl Deployment {
                 version,
                 Folded::Kept(Kept {
                     counter: version,
+                    nonce: u64::from(version) + 1,
                     next,
                     followed: Followed {
                         records: records

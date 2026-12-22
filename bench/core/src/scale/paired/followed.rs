@@ -574,10 +574,12 @@ fn asked(heard: &[String]) -> [u64; 2] {
 
 /// Bob's follow reads over his edits of a shared page's two blocks, typed in one turn and the
 /// first then [`EDITS`] times more: the reads added, the most rows one read named and the most two
-/// open reads named at once.
-fn shared(pack: &str, program: &str, dir: &Path) -> Result<[usize; 3], String> {
+/// open reads named at once. Alice then types into the second block, which left the read the first
+/// shared with it: whether Bob's view shows her text (sync/driver.yaml, Follow).
+fn shared(pack: &str, program: &str, dir: &Path) -> Result<([usize; 3], bool), String> {
     let (mut world, space, blocks) = super::spaced::space(pack, program, &dir.join("shared"), 0)?;
-    let ran = (|| -> Result<[usize; 3], String> {
+    let ran = (|| -> Result<([usize; 3], bool), String> {
+        let page = super::spaced::within(&mut world.socket, "pages", "space", &space)?;
         world.socket.heard = Some(Vec::new());
         world.socket.hearing = Some(super::spaced::BOB);
         let bob = world.peers.get_mut(1).ok_or("no second device")?;
@@ -599,7 +601,7 @@ fn shared(pack: &str, program: &str, dir: &Path) -> Result<[usize; 3], String> {
         }
         bob.driven.drive(typed)?;
         world.settle()?;
-        let [first, _] = &blocks;
+        let [first, second] = &blocks;
         let mut shown = "b".to_owned();
         for _ in 0..EDITS {
             world.call(
@@ -610,7 +612,35 @@ fn shared(pack: &str, program: &str, dir: &Path) -> Result<[usize; 3], String> {
             )?;
             shown.push('e');
         }
-        Ok(open(world.socket.heard.as_deref().unwrap_or_default()).1)
+        let edited = open(world.socket.heard.as_deref().unwrap_or_default()).1;
+        world.call(
+            0,
+            CallKind::Mutation,
+            "blocks:type",
+            &typing(&space, second, "b", "a"),
+        )?;
+        world.settle()?;
+        let opts = object(&[("numItems", Value::Float64(256.0)), ("cursor", Value::Null)]);
+        let listed = world.call(
+            1,
+            CallKind::Query,
+            "pages:blocks",
+            &object(&[
+                ("id", page),
+                ("parent", Value::Null),
+                ("paginationOpts", opts),
+            ]),
+        )?;
+        let sibling = listed
+            .get("page")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|row| {
+                row.get("key") == Some(second)
+                    && row.get("text").and_then(Value::as_str) == Some("ba")
+            });
+        Ok((edited, sibling))
     })();
     world.socket.close();
     ran
@@ -1004,7 +1034,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     std::fs::remove_dir_all(&dir).ok();
     let (
         counted,
-        edited,
+        (edited, sibling),
         [failed, refused, beside],
         ([renews, asked, carried], landed),
         (following, reshown),
@@ -1029,11 +1059,11 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let [added, widest, doubled] = edited;
     println!(
         "followed {}",
-        serde_json::json!({ "block edits": EDITS, "follow reads added": added, "most rows one read named": widest, "most rows two open reads named": doubled })
+        serde_json::json!({ "block edits": EDITS, "follow reads added": added, "most rows one read named": widest, "most rows two open reads named": doubled, "bob shows alice's edit of the sibling": sibling })
     );
     let steady = matches!(counted.as_slice(), [(_, few), (_, many), ..] if rows(many) <= rows(few));
     let reopened = matches!(counted.as_slice(), [.., (_, after)] if rows(after) == 0);
-    let single = widest > 1 && doubled == 0;
+    let single = widest > 1 && doubled == 0 && sibling;
     println!(
         "followed {}",
         serde_json::json!({ "forged": "the shared follow's second row", "follows failed whole": failed, "rows refused alone": refused, "rows answered beside a refused one": beside })
@@ -1104,7 +1134,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RED followed: open follows stayed steady with creates: {steady}; a reopen followed no returned row: {reopened}; a shared read formed ({widest} rows) and no row two open follows named after its edits ({doubled}): {single}; a forged row refused alone ({failed} failed whole, {refused} refused, {beside} answered beside): {alone}; a renewed follow asked again and landed bob's text ({renews} renewed, {asked} asked after, {carried} carried state, shown {landed}): {renewal}; a closed page's block followed by no read ({following} open) and shown whole reopened ({reshown}): {unfollowed}; every row of a whole page's first follow answered, no run failed, each run one crossing, its work a row within 2x from {} to {} rows: {whole}; a follow's work a write, and a retitle's follow documents read against its page query's rerun's, within 2x from {} to {} rows, no run failed, each run one crossing: {linear}; pages created offline drained with no follow run failed and follow runs a page within 2x from {} to {} pages: {reconnected}; {SETTLE_RED}: {settle}",
+            "RED followed: open follows stayed steady with creates: {steady}; a reopen followed no returned row: {reopened}; a shared read formed ({widest} rows), no row two open follows named after its edits ({doubled}) and bob shows alice's edit of the sibling it left ({sibling}): {single}; a forged row refused alone ({failed} failed whole, {refused} refused, {beside} answered beside): {alone}; a renewed follow asked again and landed bob's text ({renews} renewed, {asked} asked after, {carried} carried state, shown {landed}): {renewal}; a closed page's block followed by no read ({following} open) and shown whole reopened ({reshown}): {unfollowed}; every row of a whole page's first follow answered, no run failed, each run one crossing, its work a row within 2x from {} to {} rows: {whole}; a follow's work a write, and a retitle's follow documents read against its page query's rerun's, within 2x from {} to {} rows, no run failed, each run one crossing: {linear}; pages created offline drained with no follow run failed and follow runs a page within 2x from {} to {} pages: {reconnected}; {SETTLE_RED}: {settle}",
             WHOLE[0], WHOLE[1], STEPPED[0], STEPPED[2], OFFLINE[0], OFFLINE[2]
         );
         ExitCode::FAILURE
