@@ -4634,13 +4634,18 @@ impl RowsLane {
         let Ok(read) = PageAnswer::decode(value.shared(), String::new(), Value::Null) else {
             return Probed::Uncut;
         };
-        let within = crate::fields::Spans::open(value.shared().bytes(), "a split read's answer")
-            .is_ok_and(|fields| fields.optional("splitWithin").is_some());
+        let Ok(within) =
+            crate::fields::Spans::open(value.shared().bytes(), "a split read's answer")
+                .and_then(|fields| fields.optional_boolean("splitWithin"))
+        else {
+            return Probed::Uncut;
+        };
         match read {
             PageAnswer::Split { .. } => Probed::Past,
-            PageAnswer::Rows { page, .. } => match Self::continued(&page) {
-                Ok((cursor, false)) if within => Probed::Within(cursor),
-                _ => Probed::Past,
+            PageAnswer::Rows { page, .. } => match (Self::continued(&page), within) {
+                (Some((cursor, false)), Some(true)) => Probed::Within(cursor),
+                (Some(_), None) | (Some((_, true)), Some(true)) => Probed::Past,
+                (None, _) | (Some(_), Some(false)) => Probed::Uncut,
             },
             PageAnswer::Refused { .. } | PageAnswer::Withheld { .. } => Probed::Uncut,
         }
@@ -4693,18 +4698,16 @@ impl RowsLane {
     }
 
     /// docs/spec/queries/pagination.yaml, Grown
-    fn continued(page: &pull::PullPage) -> RemoteResult<(String, bool)> {
-        match page.result.as_ref().map(|result| &result.skeleton) {
-            Some(Value::Object(result)) => match result.get("continueCursor") {
-                Some(Value::String(cursor)) => Ok((
-                    cursor.clone(),
-                    result.get("isDone") == Some(&Value::Boolean(true)),
-                )),
-                _ => Err(RemoteError::protocol(
-                    "a split read's page names no continueCursor",
-                )),
-            },
-            _ => Err(RemoteError::protocol("a split read answers no page")),
+    fn continued(page: &pull::PullPage) -> Option<(String, bool)> {
+        let Some(Value::Object(result)) = page.result.as_ref().map(|result| &result.skeleton)
+        else {
+            return None;
+        };
+        match (result.get("continueCursor"), result.get("isDone")) {
+            (Some(Value::String(cursor)), Some(Value::Boolean(done))) => {
+                Some((cursor.clone(), *done))
+            }
+            _ => None,
         }
     }
 
