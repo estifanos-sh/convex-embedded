@@ -486,16 +486,15 @@ export class Room {
     cells: readonly string[],
     records: readonly Rendered[],
   ): Reference {
-    const decoded = sources.map((bytes) => Reference.decode(new Reader(bytes)));
+    const decoded = new Map(sources.map((bytes) => [bytes, Reference.decode(new Reader(bytes))]));
     let era: Era = { successions: 0, removals: 0 };
-    for (const { era: seen } of decoded) if (Rank.eras(seen, era) > 0) era = seen;
+    for (const { era: seen } of decoded.values()) if (Rank.eras(seen, era) > 0) era = seen;
     for (const { frame } of records)
       if (frame !== undefined && Rank.eras(frame.reference.era, era) > 0) era = frame.reference.era;
     let depth = 0n;
     for (const cell of cells) {
       const replaced = named.get(cell);
-      if (replaced === undefined) continue;
-      const reference = decoded[sources.indexOf(replaced)];
+      const reference = replaced === undefined ? undefined : decoded.get(replaced);
       if (reference === undefined) continue;
       if (Rank.eras(reference.era, era) === 0 && reference.depth > depth) depth = reference.depth;
     }
