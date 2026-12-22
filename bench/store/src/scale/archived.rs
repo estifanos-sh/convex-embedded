@@ -44,8 +44,8 @@ pub fn run(dir: &std::path::Path) -> ExitCode {
     ] {
         pass &= held;
         println!(
-            "gate {}",
-            serde_json::json!({ "item": item, "gate": name, "pass": held })
+            "{}",
+            super::gate(item, name, "runs", (1, 1), (held, held), "= true", held)
         );
     }
     if pass {
