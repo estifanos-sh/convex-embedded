@@ -304,7 +304,7 @@ impl Core {
             &mut self.outbox.sealer,
             &mut self.sealing,
         );
-        let mut laid = Err(StorageError::Ended);
+        let mut laid = Err(binding::Failure::from(StorageError::Ended));
         let took = crate::broken::Broken::held(self.broken.own(
             &store,
             crate::broken::Asked::Somebody,
@@ -314,22 +314,31 @@ impl Core {
                     .map_or(Ok(()), |handlers| {
                         handlers.seal_laid((step, sealer, entropy), &request.name, &mut args)
                     })
-                    .and_then(|()| step.outbox().wait(&durable, (&request.name, &args), parked));
+                    .and_then(|()| {
+                        step.outbox()
+                            .wait(&durable, (&request.name, &args), parked)
+                            .map_err(binding::Failure::from)
+                    });
                 Ok(())
             },
         ));
-        if let Err(error) = took
-            .map_err(|error| error.unwrap_or(StorageError::Ended))
+        // docs/spec/fields/sealed.yaml, Laid
+        if let Err(failure) = took
+            .map_err(|error| binding::Failure::from(error.unwrap_or(StorageError::Ended)))
             .and(laid)
         {
-            self.unstored(call, error);
+            self.outbox.settle(
+                (&self.store, &mut self.broken),
+                call,
+                CoreAnswer::Failed { failure },
+            );
             return false;
         }
         self.outbox.laid(call, durable, args);
         true
     }
 
-    /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/mutations/online.yaml, Deployment, Offline, Unheld, Own; docs/spec/fields/disclosure.yaml, Forwarded; docs/spec/fields/base.yaml, Trailed; docs/spec/fields/sealed.yaml, Unkeyed
+    /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/mutations/online.yaml, Deployment, Offline, Unheld, Own; docs/spec/fields/disclosure.yaml, Forwarded; docs/spec/fields/base.yaml, Trailed; docs/spec/fields/sealed.yaml, Unkeyed, Laid
     fn decides(&self, request: &CallRequest, ran: &Ran) -> bool {
         const UNHELD: Option<&str> = Some("EMBEDDED_UNHELD");
         let deployment = ran.unheld()
@@ -348,6 +357,7 @@ impl Core {
             && !ran.members
             && !request.internal
             && request.job.is_none()
+            && !crate::sealer::Sealer::marked(&request.args)
             && self.handlers.as_ref().is_some_and(|handlers| {
                 handlers.replicated(&request.name)
                     && (matches!(ran.unready, Some(crate::handlers::Unready::Unheld))

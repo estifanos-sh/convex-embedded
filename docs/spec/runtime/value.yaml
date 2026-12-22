@@ -25,8 +25,9 @@ Integers:
 Names:
   rule: >-
     A field name is non-control ASCII, as Convex holds it (convex-js `validateObjectField`), so its
-    code units are its bytes and their order the order fields are written in; a unit past ASCII is
-    refused in Convex's words. A decoded key is stored as an own data property, never through the
+    code units are its bytes and their order the order fields are written in; a unit past ASCII, or
+    a name starting with `$`, which Convex reserves, is refused in Convex's words, by the core too
+    for the arguments a host hands it. A decoded key is stored as an own data property, never through the
     `__proto__` accessor, and a pointer segment reads only a property the tree holds itself. An
     object holds its fields in ascending UTF-8 order, each name once, found by binary search and
     bounded by Convex's 1,024 fields; a decode shares a name with the last object read at the same

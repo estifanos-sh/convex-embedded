@@ -548,11 +548,13 @@ const entries = {
     refuse: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   vaults: {
+    called: { kind: "query", placement: "replicated", visibility: "public" },
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
     file: { kind: "mutation", placement: "replicated", visibility: "public" },
     files: { kind: "query", placement: "replicated", visibility: "public" },
     generateUploadUrl: { kind: "mutation", placement: "replicated", visibility: "public" },
     history: { kind: "query", placement: "replicated", visibility: "public" },
+    paid: { kind: "query", placement: "replicated", visibility: "public" },
     remove: { kind: "mutation", placement: "replicated", visibility: "public" },
     repay: {
       kind: "mutation",
@@ -593,7 +595,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "73d3f8f7c94fe602b3e8be7ed041c0462c2f991558237853eca9a719b3581e02";
+export const moduleGraphHash = "6e47708a5dfbb163a83eaf03bdb51c97594655ec9043d93bc308fd1d4c1c1c38";
 
 export const schemaHash = "bc5aa7b1137d99823a298cdb6eee4cb9242b3e76b6670b67aea92499e15b0efb";
 

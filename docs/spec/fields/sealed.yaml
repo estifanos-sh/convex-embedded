@@ -369,16 +369,22 @@ Unkeyed:
 
 Laid:
   rule: >-
-    A call the outbox lays to wait (storage/outbox.md, Parked) holds each sealed argument marked by
-    its shape, never by what its validator admits: the bytes of the envelope its commit would seal
-    from the generation the device holds, never asking the deployment; a one-item array of the
-    plaintext for a verified keyless audience (Audience); or an empty array, a stand-in, where the
-    deployment has not filed the audience row or the device holds no generation, wrap or sender key
-    of it. A file's sealed argument is laid as given, a storage id whose bytes were sealed at upload.
-    The run that takes the laid call opens each envelope before it checks the argument (Call),
-    waiting where the key it needs loads (Unkeyed), and refuses `EMBEDDED_UNHELD` at a stand-in,
-    committing nothing.
-  from: [Call, Unkeyed, Audience, errors/codes.Unheld, principles.Authorization]
+    A call the outbox lays to wait (storage/outbox.md, Parked) holds each sealed argument as a mark,
+    an object whose one field is `$laid`, a name Convex refuses from an application
+    (runtime/value.yaml, Names): the bytes of the envelope its commit would seal from the generation
+    the device holds, never asking the deployment; a one-item array of the plaintext for a verified
+    keyless audience (Audience); or null, a stand-in, where the deployment has not filed the
+    audience row or the device holds no generation, wrap or sender key of it. A file's sealed
+    argument is laid as given, a storage id whose bytes were sealed at upload. A call whose sealed
+    declaration names no sealed field of the schema or no audience is refused as it is laid,
+    `EMBEDDED_DEFINITION` or `EMBEDDED_INVARIANT`, laying nothing. The run that takes the laid
+    call opens only marks, under the declaration it runs: each envelope before it checks the
+    argument (Call), waiting where the key it needs loads (Unkeyed), and it refuses
+    `EMBEDDED_UNHELD`, committing nothing, at a stand-in or a mark on an argument that declaration
+    does not seal; an unmarked value runs as given. A laid call is never forwarded while it holds
+    a mark.
+  from:
+    [Call, Unkeyed, Audience, errors/codes.Unheld, runtime/value.Names, principles.Authorization]
 
 Relaid:
   rule: >-
@@ -419,8 +425,8 @@ Blind:
     Every replicated handler, on the device and on the deployment alike, sees a sealed value as
     the same opaque `Sealed<T>`, its envelope's bytes, which it stores, copies into a sealed field
     of the same audience, returns, or computes over with `ctx.open` alone (Opened); the application passes `T` at the call and reads `T` in each
-    answer, so the deployment's run of a record decides as the device's did.
-  from: [principles.Deterministic, principles.Convex]
+    document an answer carries (Delivered), so the deployment's run of a record decides as the device's did.
+  from: [Delivered, principles.Deterministic, principles.Convex]
 
 Opened:
   rule: >-

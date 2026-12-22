@@ -827,6 +827,21 @@ fn pending(value: &Value) -> bool {
     false
 }
 
+/// docs/spec/runtime/value.yaml, Names
+fn reserved(value: &Value) -> Option<&str> {
+    match value {
+        Value::Object(object) => object.iter().find_map(|(name, value)| {
+            if name.starts_with('$') {
+                Some(name)
+            } else {
+                reserved(value)
+            }
+        }),
+        Value::Array(items) => items.iter().find_map(reserved),
+        _ => None,
+    }
+}
+
 impl Handlers {
     /// docs/spec/runtime/kernel.yaml, Opened
     pub(crate) fn open(
@@ -951,14 +966,11 @@ impl Handlers {
         ),
         name: &str,
         args: &mut Value,
-    ) -> Result<(), StorageError> {
-        let Some(declared) = self
-            .registry
-            .get(canonical(name))
-            .and_then(|function| self.registry.declared(function).ok())
-        else {
+    ) -> Result<(), Failure> {
+        let Some(function) = self.registry.get(canonical(name)) else {
             return Ok(());
         };
+        let declared = self.registry.declared(function)?;
         sealer.seal_laid(step, entropy, &declared.sealed, args)
     }
 
@@ -1069,6 +1081,15 @@ impl Handlers {
                 .unlay(store, &declared.sealed, &mut args)
                 .map_err(Refused::from)?;
         }
+        // docs/spec/runtime/kernel.yaml, Validated; docs/spec/runtime/value.yaml, Names
+        let original =
+            call.options.job.is_none() && (!call.options.internal || call.options.push.is_some());
+        if original && let Some(name) = reserved(&args) {
+            return Err(Refused::from(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                &format!("Field name {name} starts with a '$', which is reserved."),
+            )));
+        }
         ids::filed(store, &mut args).map_err(authored)?;
         let mut forwarded = None;
         if let Some(walk) = &declared.walk {
@@ -1116,9 +1137,7 @@ impl Handlers {
                 });
             }
         }
-        // docs/spec/runtime/kernel.yaml, Validated; docs/spec/fields/sealed.yaml, Call
-        let original =
-            call.options.job.is_none() && (!call.options.internal || call.options.push.is_some());
+        // docs/spec/fields/sealed.yaml, Call
         let refused = |failure: Failure| Refused::from(Box::new(failure));
         let (mut attaching, mut marked) = (Vec::new(), Vec::new());
         if seals && original && !declared.sealed.is_empty() {

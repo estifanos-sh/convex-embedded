@@ -102,6 +102,9 @@ struct Walked {
     unopened: u64,
 }
 
+/// docs/spec/fields/sealed.yaml, Laid
+const LAID: &str = "$laid";
+
 /// docs/spec/sync/peers.yaml, Departed
 pub(crate) type Resealed = (String, Vec<u8>, Vec<u8>);
 
@@ -1737,7 +1740,7 @@ impl Sealer {
         entropy: &mut Entropy,
         sealed: &[crate::handlers::SealedArg],
         args: &mut Value,
-    ) -> Result<(), StorageError> {
+    ) -> Result<(), Failure> {
         let Value::Object(object) = args else {
             return Ok(());
         };
@@ -1745,20 +1748,33 @@ impl Sealer {
             let Some(plain) = object.get(&arg.name) else {
                 continue;
             };
-            let Ok((_, table, placed, false)) = self.veiled(arg) else {
+            let (_, table, placed, file) = self.veiled(arg)?;
+            if file {
                 continue;
-            };
+            }
             let hosted = match object.get(&arg.audience).and_then(Value::as_str) {
                 Some(row) => named(store, &table, row)?,
                 None => None,
             };
             let laid = match hosted {
                 Some(row) => self.seal_stored(store, entropy, &placed, (&table, &row), plain)?,
-                None => Value::Array(Vec::new()),
+                None => Value::Null,
             };
-            object.insert(arg.name.as_str(), laid);
+            let mut mark = value::Object::with_capacity(1);
+            mark.insert(LAID, laid);
+            object.insert(arg.name.as_str(), Value::Object(mark));
         }
         Ok(())
+    }
+
+    /// docs/spec/fields/sealed.yaml, Laid
+    pub(crate) fn marked(args: &[u8]) -> bool {
+        let Ok(Value::Object(object)) = Value::decode(args) else {
+            return false;
+        };
+        object
+            .values()
+            .any(|value| matches!(value, Value::Object(mark) if mark.len() == 1 && mark.contains_key(LAID)))
     }
 
     /// docs/spec/fields/sealed.yaml, Laid
@@ -1771,35 +1787,47 @@ impl Sealer {
         let Value::Object(object) = args else {
             return Ok(());
         };
-        for arg in sealed {
-            let Some(laid) = object.get(&arg.name) else {
-                continue;
-            };
-            let Ok((_, table, placed, false)) = self.veiled(arg) else {
-                continue;
+        let marked: Vec<(String, Value)> = object
+            .iter()
+            .filter_map(|(name, value)| match value {
+                Value::Object(mark) if mark.len() == 1 => {
+                    Some((name.to_owned(), mark.get(LAID)?.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        let refused = |message: String| Unsealed {
+            failure: Box::new(unheld(&message)),
+            loading: false,
+        };
+        for (name, laid) in marked {
+            let Some((arg, (_, table, placed, false))) = sealed
+                .iter()
+                .find(|arg| arg.name == name)
+                .and_then(|arg| Some((arg, self.veiled(arg).ok()?)))
+            else {
+                return Err(refused(format!(
+                    "sealed argument {name} was laid under a declaration the application no longer makes"
+                )));
             };
             let plain = match laid {
                 Value::Bytes(envelope) => {
                     let row = object.get(&arg.audience).and_then(Value::as_str);
-                    self.open_laid(store, &arg.name, (&table, row), &placed, envelope)?
+                    self.open_laid(store, &name, (&table, row), &placed, &envelope)?
                 }
-                Value::Array(kept) if kept.len() == 1 => kept[0].clone(),
+                Value::Array(mut kept) if kept.len() == 1 => kept.remove(0),
                 _ => {
-                    return Err(Unsealed {
-                        failure: Box::new(unheld(&format!(
-                            "sealed argument {} was laid before its device held a key of its audience",
-                            arg.name
-                        ))),
-                        loading: false,
-                    });
+                    return Err(refused(format!(
+                        "sealed argument {name} was laid before its device held a key of its audience"
+                    )));
                 }
             };
-            object.insert(arg.name.as_str(), plain);
+            object.insert(name.as_str(), plain);
         }
         Ok(())
     }
 
-    /// docs/spec/fields/sealed.yaml, Laid, Audience
+    /// docs/spec/fields/sealed.yaml, Laid
     fn seal_stored(
         &mut self,
         store: &storage::Step<'_>,
@@ -1808,16 +1836,15 @@ impl Sealer {
         (audience, row): (&str, &str),
         plain: &Value,
     ) -> Result<Value, StorageError> {
-        let standin = Value::Array(Vec::new());
         let Some(keys) = self.held.keys_mut() else {
-            return Ok(standin);
+            return Ok(Value::Null);
         };
         let resolved = resolved(store, keys, audience)?;
         let resolve = |_: &str, row: &str| resolved.get(row).cloned();
         match keys.keyless((audience, row), &resolve, false) {
             Ok(true) => return Ok(Value::Array(vec![plain.clone()])),
             Ok(false) => {}
-            Err(_) => return Ok(standin),
+            Err(_) => return Ok(Value::Null),
         }
         Ok(keys
             .seal(
@@ -1828,7 +1855,7 @@ impl Sealer {
                 &resolve,
                 false,
             )
-            .map_or(standin, Value::Bytes))
+            .map_or(Value::Null, Value::Bytes))
     }
 
     /// docs/spec/fields/sealed.yaml, Call
