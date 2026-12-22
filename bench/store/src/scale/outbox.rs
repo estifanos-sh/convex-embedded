@@ -1380,6 +1380,41 @@ fn renamed(n: usize) -> Result<bool, String> {
         let wrong = crate::probe::unbased(beside).map_err(fail)?;
         pass &= super::none("F22", name, "calls", n as u64, wrong, wrong);
     }
+    let (late, wrong) = crate::probe::reclaimed_twice().map_err(fail)?;
+    let name = "outbox a call laid again twice before a compaction copies its place";
+    pass &= super::none(
+        "F22",
+        &format!("{name}: calls laid after the compaction began that its copy laid"),
+        "calls",
+        n as u64,
+        late,
+        late,
+    ) & super::none(
+        "F22",
+        &format!("{name}: calls reading their row's older base"),
+        "calls",
+        n as u64,
+        wrong,
+        wrong,
+    );
+    let (live, read) = crate::probe::backlogged(100 * n).map_err(fail)?;
+    let (live_m, read_m) = crate::probe::backlogged(1_000 * n).map_err(fail)?;
+    let name = "outbox a compaction's start over a backlog of dead bases";
+    pass &= super::none(
+        "F22",
+        &format!("{name}: bases the backlog keeps live"),
+        "bases",
+        100 * n as u64,
+        live,
+        live_m,
+    ) & super::flat(
+        "F22",
+        &format!("{name}: bases it reads"),
+        "bases",
+        100 * n as u64,
+        read,
+        read_m,
+    );
     Ok(pass
         & super::one(
             "F22",

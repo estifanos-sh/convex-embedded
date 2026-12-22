@@ -983,6 +983,94 @@ pub fn unbased(beside: Beside) -> Result<u64, StorageError> {
     )?))
 }
 
+/// docs/spec/storage/outbox.md, Compact, Named: A patches row `k0` after calls each larger than a
+/// share; before the compaction's copy reaches it, A is laid again in its place on a newer base,
+/// settled and laid again: the calls laid after the compaction began that its copy laid, and
+/// whether A reads its row whole once the outbox opens again.
+pub fn reclaimed_twice() -> Result<(u64, u64), StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let files = || probed(&memory, "reclaimed_twice", &|file| file);
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    let ahead: Vec<Frame> = (0..16)
+        .map(|at| {
+            Frame::call(
+                format!("ahead{at:02}"),
+                "probe".to_owned(),
+                "probe:write",
+                &probe_args(&[("pad", &"p".repeat(4096))]),
+                &[],
+                &[],
+                None,
+                crate::probe::CLAIM,
+            )
+        })
+        .collect();
+    outbox.probe(&ahead)?;
+    outbox.probe(&[
+        row_based(&[("x", 0.0), ("y", 0.0)]),
+        row_patched("a", &[("x", 1.0)]),
+    ])?;
+    Beside::Amid(0).compact(
+        &mut outbox,
+        &[
+            Frame::Settled("a".to_owned()),
+            row_based(&[("x", 1.0), ("y", 1.0)]),
+            row_patched("a", &[("x", 2.0)]),
+            Frame::Settled("a".to_owned()),
+            row_patched("a", &[("x", 3.0)]),
+        ],
+    )?;
+    let late = outbox.tally().late;
+    outbox.sync()?;
+    drop(outbox);
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    Ok((
+        late,
+        u64::from(!row_reads(&mut outbox, "a", &[("x", 3.0), ("y", 1.0)])?),
+    ))
+}
+
+/// docs/spec/storage/outbox.md, Compact, Live: a live call of another partition larger than `n`
+/// rows, each laid with a base and a call that settled, so no compaction falls due among them:
+/// the bases the backlog keeps live, and the bases a compaction's start reads.
+pub fn backlogged(n: usize) -> Result<(u64, u64), StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let files = || probed(&memory, "backlogged", &|file| file);
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    outbox.probe(&[Frame::call(
+        "live".to_owned(),
+        "pad".to_owned(),
+        "probe:write",
+        &probe_args(&[("pad", &"p".repeat(256 * n))]),
+        &[],
+        &[],
+        None,
+        crate::probe::CLAIM,
+    )])?;
+    for at in 0..n {
+        let (id, row) = (format!("dead{at:08}"), format!("r{at:08}"));
+        outbox.probe(&[
+            Frame::based("probe", "notes", &row, &row_fields(&[("x", 0.0)])),
+            Frame::call(
+                id.clone(),
+                "probe".to_owned(),
+                "probe:write",
+                &Value::Object(Object::new()),
+                &[],
+                &[],
+                None,
+                crate::probe::CLAIM,
+            ),
+            Frame::Settled(id),
+        ])?;
+    }
+    let counted = outbox.counted()? as u64;
+    let before = outbox.tally().begun;
+    outbox.sync()?;
+    outbox.compact()?;
+    Ok((counted, outbox.tally().begun - before))
+}
+
 /// docs/spec/storage/outbox.md, Base, Named: X lays row `k0` with `x` 0, A and B patch it on
 /// that base, X settles, A is laid again on a base of `x` 1 and B, `beside` a compaction, again
 /// with `y` alone, as the store's queue holds `x` 1: whether B, then A, read back with `x` 1 once
