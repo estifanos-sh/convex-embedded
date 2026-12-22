@@ -131,8 +131,8 @@ pub fn scheduled(dir: &Path, n: usize, ended: Ended) -> Result<u64, StorageError
 }
 
 /// docs/spec/storage/outbox.md, Named, Parked: a call waits parked, `n` mutations commit after it,
-/// then it runs; the store emptied. The queued calls its replay puts after the parked one, which
-/// ran after them.
+/// then it runs; the store emptied. The places its replay differs from the queued calls, then the
+/// parked one.
 pub fn overtaken(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let (path, store, _) = unanswered(dir, &format!("scale-overtaken-{n}"), 0)?;
     let args = Value::Object(Object::new());
@@ -151,19 +151,12 @@ pub fn overtaken(dir: &Path, n: usize) -> Result<u64, StorageError> {
     store.migration().prepare(&notes())?;
     let replays = store.outbox().carry(&[])?.replays;
     store.close()?;
-    let at = replays
-        .iter()
-        .position(|call| call.id == "parked")
-        .unwrap_or(replays.len());
-    Ok(replays[at..]
-        .iter()
-        .filter(|call| call.id.starts_with("held"))
-        .count() as u64)
+    Ok(misplaced(&replays, n, "parked"))
 }
 
 /// docs/spec/storage/outbox.md, Named: `n` queued mutations, then one the
 /// deployment decides waiting at its barrier behind them, then a rotation to a fresh writer; the
-/// store emptied. The queued calls its replay puts after the waiting one, past its barrier.
+/// store emptied. The places its replay differs from the queued calls, then the waiting one.
 pub fn rotated(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let (path, store, _) = unanswered(dir, &format!("scale-rotated-{n}"), n)?;
     let args = Value::Object(Object::new());
@@ -186,16 +179,22 @@ pub fn rotated(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let store = reopen(&path, true)?;
     store.migration().prepare(&notes())?;
     let replays = store.outbox().carry(&[])?.replays;
-    let at = replays
-        .iter()
-        .position(|call| call.id == "forwarded")
-        .unwrap_or(replays.len());
-    let behind = replays[at..]
-        .iter()
-        .filter(|call| call.id.starts_with("held"))
-        .count() as u64;
     store.close()?;
-    Ok(behind)
+    Ok(misplaced(&replays, n, "forwarded"))
+}
+
+/// docs/spec/storage/outbox.md, Named: the places at which `replays` differs from `held0` to
+/// `held{n-1}` and then `last`, a lost or an extra call counted where it falls.
+fn misplaced(replays: &[storage::Carried], n: usize, last: &str) -> u64 {
+    let expected: Vec<String> = (0..n)
+        .map(|at| format!("held{at}"))
+        .chain(std::iter::once(last.to_owned()))
+        .collect();
+    (0..expected.len().max(replays.len()))
+        .filter(|&at| {
+            replays.get(at).map(|call| call.id.as_str()) != expected.get(at).map(String::as_str)
+        })
+        .count() as u64
 }
 
 /// docs/spec/mutations/scheduler.yaml, Retention, Ended: `n` queued mutations each scheduling one

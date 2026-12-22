@@ -1743,14 +1743,14 @@ fn placed(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     Ok(super::none(
         "F70",
-        "outbox calls rotated to a fresh writer, replayed behind a call waiting at their barrier",
+        "outbox calls rotated to a fresh writer, then emptied: replays out of push order, lost or extra",
         "calls",
         n as u64,
         probe_rotated(&dir, n).map_err(fail)?,
         probe_rotated(&dir, 10 * n).map_err(fail)?,
     ) & super::none(
         "F70",
-        "outbox a parked call run after calls made since, then emptied: calls replayed behind it",
+        "outbox a parked call run after calls made since, then emptied: replays out of push order, lost or extra",
         "calls",
         n as u64,
         probe_overtaken(&dir, n).map_err(fail)?,
