@@ -104,7 +104,7 @@ pub(crate) struct Peers {
 enum RoomWork {
     Down,
     Land(Vec<(String, String, Vec<u8>)>),
-    Landed(String, String),
+    Landed(Vec<(String, String)>),
     Settled(remote::link::room::Principal, String, bool, Vec<String>),
     Refused(remote::link::room::Principal),
 }
@@ -114,7 +114,7 @@ impl RoomWork {
         match self {
             Self::Down => rooms.down(store),
             Self::Land(units) => rooms.land(store, units),
-            Self::Landed(table, row) => rooms.landed(store, table, row),
+            Self::Landed(rows) => rooms.landed(store, rows),
             Self::Settled(principal, mutation, rejected, framed) => {
                 rooms.settled(store, *principal, (mutation, *rejected), Some(framed))
             }
@@ -327,7 +327,14 @@ impl Peers {
 
     /// docs/spec/sync/peers.yaml, Released
     pub(crate) fn landed(&mut self, store: &EmbeddedStore, table: &str, row: &str) {
-        self.room_work(store, RoomWork::Landed(table.to_owned(), row.to_owned()));
+        let row = (table.to_owned(), row.to_owned());
+        let key = store.standing().key();
+        match self.work.back_mut() {
+            Some((at, Owed::Fresh(RoomWork::Landed(rows)))) if *at == key => rows.push(row),
+            _ => self
+                .work
+                .push_back((key, Owed::Fresh(RoomWork::Landed(vec![row])))),
+        }
     }
 
     fn room_work(&mut self, store: &EmbeddedStore, work: RoomWork) {

@@ -326,7 +326,8 @@ impl Bench {
         table: &str,
         row: &str,
     ) -> Result<(), StorageError> {
-        let moved = crate::broken::stepped(store, |step| self.rooms.landed(step, table, row))?;
+        let rows = [(table.to_owned(), row.to_owned())];
+        let moved = crate::broken::stepped(store, |step| self.rooms.landed(step, &rows))?;
         self.moved.join(moved);
         Ok(())
     }

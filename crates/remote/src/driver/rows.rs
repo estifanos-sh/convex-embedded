@@ -171,6 +171,8 @@ pub(crate) struct HeldPage {
     landed: bool,
     /// docs/spec/queries/watches.yaml, Late
     pace: Pace,
+    /// docs/spec/sync/peers.yaml, Released
+    switch: Switch,
     /// docs/spec/sync/remote.yaml, Opened
     currency: Currency,
     seam: Option<Value>,
@@ -183,6 +185,14 @@ pub(crate) struct HeldPage {
 struct Slotted {
     slot: Option<[u8; 16]>,
     sent: Option<value::Digest>,
+}
+
+/// docs/spec/sync/peers.yaml, Released
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Switch {
+    #[default]
+    Landed,
+    Owed,
 }
 
 /// docs/spec/queries/watches.yaml, Late
@@ -496,6 +506,7 @@ impl HeldPage {
             followed: false,
             landed: false,
             pace: Pace::Current,
+            switch: Switch::Landed,
             currency: Currency::Unread,
             seam: page.seam,
             slot: None,
@@ -571,6 +582,7 @@ impl HeldPage {
             followed: false,
             landed: false,
             pace: Pace::Current,
+            switch: self.switch,
             currency: Currency::Unread,
             seam: self.seam.clone(),
             slot: self.slot,
@@ -2365,6 +2377,7 @@ impl RowsLane {
     pub(crate) fn reconnected(&mut self, scope: &Scope) {
         for held in self.pages.values_mut() {
             held.pace = Pace::Current;
+            held.switch = Switch::Owed;
         }
         self.told_behind.clear();
         self.stirred_behind.clear();
@@ -2785,6 +2798,7 @@ impl RowsLane {
             followed: false,
             landed: false,
             pace: Pace::Current,
+            switch: Switch::Landed,
             currency: Currency::Unread,
             seam: None,
             slot: Some(Slotted { slot, sent: None }),
@@ -4145,7 +4159,13 @@ impl RowsLane {
                         held.handed = page.up_to;
                     }
                     self.held(session, page_id, latest);
-                    answers.2.push(Arc::clone(page_id));
+                    if self
+                        .pages
+                        .get_mut(&**page_id)
+                        .is_some_and(|page| std::mem::take(&mut page.switch) == Switch::Owed)
+                    {
+                        answers.2.push(Arc::clone(page_id));
+                    }
                 }
                 Effect::Stands => {
                     self.clear_behind_page(page_id);
@@ -4159,6 +4179,9 @@ impl RowsLane {
                 }
                 Effect::Settle => settled.push(subscriber_id),
                 Effect::Take => {
+                    if let Some(page) = self.pages.get_mut(&**page_id) {
+                        page.switch = Switch::Landed;
+                    }
                     let (Some(answer), Some(held)) = (answer.take(), self.pages.get(&**page_id))
                     else {
                         return Ok(());

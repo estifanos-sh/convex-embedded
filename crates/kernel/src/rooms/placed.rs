@@ -1,8 +1,8 @@
 //! docs/spec/sync/peers.yaml, Projected, Room, Keyrings
 
 use super::{
-    BTreeSet, CoreEffect, Delta, Dial, Moved, Outbox, Principal, Reach, Rooms, Seat, StorageError,
-    Stream, Value, Writer, filed, frames, units,
+    BTreeSet, CoreEffect, Delta, Dial, Moved, Outbox, Principal, Reach, Rooms, Scope, Seat,
+    StorageError, Stream, Value, Writer, filed, frames, units,
 };
 
 /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Released
@@ -189,7 +189,7 @@ impl Rooms {
         if self.held.is_empty() {
             return Ok(Moved::default());
         }
-        self.event(store, |event, streams, _| {
+        self.event(store, None, |event, streams, _| {
             let resolve =
                 once(|table: &str, id: value::RowId<'_>| Ok(event.resolve(table, id)?.filed()));
             let mut moved = Moved::default();
@@ -211,80 +211,153 @@ impl Rooms {
     pub(crate) fn landed(
         &mut self,
         store: &storage::Step<'_>,
-        table: &str,
-        row: &str,
+        rows: &[(String, String)],
     ) -> Result<Moved, StorageError> {
         self.reported = None;
-        let roomed = match store.table(table) {
-            Ok(def) => def.placement == storage::TablePlacement::Replicated,
-            Err(StorageError::InvalidIdent(_)) => false,
-            Err(error) => return Err(error),
-        };
-        if self.held.is_empty() || !roomed {
+        if self.held.is_empty() {
             return Ok(Moved::default());
         }
-        let Some(id) = filed(store, table, row)? else {
-            return Ok(Moved::default());
-        };
-        // docs/spec/sync/pages.yaml, Applied
-        let released = match value::RowId::decode(row) {
-            Some(at) => match store.id().resolve(table, at)?.hosted() {
-                Some(hosted) => store.remote().settled().at(table, &hosted)?.is_none(),
-                None => false,
-            },
-            None => false,
-        };
-        let rows = BTreeSet::from([
-            (table.to_owned(), row.to_owned()),
-            (table.to_owned(), id.clone()),
-        ]);
-        // docs/spec/sync/peers.yaml, Departed
-        let image = super::stored(store, table, row)?;
         let resolve =
             once(|table: &str, id: value::RowId<'_>| Ok(store.id().resolve(table, id)?.filed()));
-        let mut claiming = BTreeSet::new();
-        #[cfg(feature = "counters")]
-        LANDED.fetch_add(
-            u64::try_from(self.held.len())
-                .unwrap_or(u64::MAX)
-                .saturating_mul(2),
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        for (scope, room) in &self.held {
-            if (room.stream.rule())(&resolve, table, row, image.as_ref())? {
-                claiming.insert(scope.clone());
+        let mut lands = Vec::new();
+        let mut scopes = BTreeSet::new();
+        let mut every = false;
+        for (table, row) in rows {
+            let roomed = match store.table(table) {
+                Ok(def) => def.placement == storage::TablePlacement::Replicated,
+                Err(StorageError::InvalidIdent(_)) => false,
+                Err(error) => return Err(error),
+            };
+            if !roomed || !store.rooms().stands(table, row)? {
+                continue;
             }
+            let Some(id) = filed(store, table, row)? else {
+                continue;
+            };
+            // docs/spec/sync/pages.yaml, Applied
+            let released = match value::RowId::decode(row) {
+                Some(at) => match store.id().resolve(table, at)?.hosted() {
+                    Some(hosted) => store.remote().settled().at(table, &hosted)?.is_none(),
+                    None => false,
+                },
+                None => false,
+            };
+            // docs/spec/sync/peers.yaml, Departed
+            let image = super::stored(store, table, row)?;
+            let claiming = self.claiming(store, &resolve, (table, row), image.as_ref())?;
+            every |= claiming.is_empty();
+            scopes.extend(claiming.iter().cloned());
+            lands.push((table, row, id, released, claiming));
         }
-        let every = claiming.is_empty();
-        let claimed: Vec<String> = claiming
-            .iter()
-            .map(|scope| remote::link::room::named(&scope.ordered()))
-            .collect();
-        let rooms = (!every).then_some(claimed.as_slice());
-        self.event(store, |event, streams, _| {
-            let mut holds = false;
+        if lands.is_empty() {
+            return Ok(Moved::default());
+        }
+        self.event(store, (!every).then_some(&scopes), |event, streams, _| {
+            #[cfg(feature = "counters")]
+            LANDED.fetch_add(
+                u64::try_from(streams.len()).unwrap_or(u64::MAX),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             let mut moved = Moved::default();
-            let mut streams = streams
-                .iter_mut()
-                .filter(|(scope, _)| every || claiming.contains(scope))
-                .collect::<Vec<_>>();
-            for (_, stream) in &mut streams {
-                if released {
-                    for (table, row) in &rows {
-                        moved.join(stream.released_in(event, table, row)?);
+            for (table, row, id, released, claiming) in &lands {
+                let rows = BTreeSet::from([
+                    ((*table).clone(), (*row).clone()),
+                    ((*table).clone(), id.clone()),
+                ]);
+                let at: Vec<usize> = if claiming.is_empty() {
+                    (0..streams.len()).collect()
+                } else {
+                    claiming
+                        .iter()
+                        .filter_map(|scope| {
+                            streams.binary_search_by(|(each, _)| each.cmp(scope)).ok()
+                        })
+                        .collect()
+                };
+                let mut holds = false;
+                for &at in &at {
+                    let Some((_, stream)) = streams.get_mut(at) else {
+                        continue;
+                    };
+                    if *released {
+                        for (table, row) in &rows {
+                            moved.join(stream.released_in(event, table, row)?);
+                        }
                     }
+                    let (held, shown) = stream.holds_in(event, table, row)?;
+                    holds |= held;
+                    moved.join(shown);
                 }
-                let (held, shown) = stream.holds_in(event, table, row)?;
-                holds |= held;
-                moved.join(shown);
-            }
-            if event.landed(table, &id, (holds, rooms))? {
-                for (_, stream) in streams {
-                    moved.join(stream.again_in(event, &rows)?);
+                let claimed: Vec<String> = claiming
+                    .iter()
+                    .map(|scope| remote::link::room::named(&scope.ordered()))
+                    .collect();
+                let rooms = (!claiming.is_empty()).then_some(claimed.as_slice());
+                if event.landed(table, id, (holds, rooms))? {
+                    for &at in &at {
+                        if let Some((_, stream)) = streams.get_mut(at) {
+                            moved.join(stream.again_in(event, &rows)?);
+                        }
+                    }
                 }
             }
             Ok(moved)
         })
+    }
+
+    /// docs/spec/sync/peers.yaml, Scope, Projected
+    fn claiming(
+        &self,
+        store: &storage::Step<'_>,
+        resolve: &remote::link::room::Resolve<'_>,
+        (table, row): (&str, &str),
+        image: Option<&Value>,
+    ) -> Result<BTreeSet<Scope>, StorageError> {
+        let mut claiming = BTreeSet::new();
+        for (scope, room) in self
+            .held
+            .iter()
+            .take_while(|(scope, _)| matches!(scope, Scope::Account { .. }))
+        {
+            #[cfg(feature = "counters")]
+            LANDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if (room.stream.rule())(resolve, table, row, image)? {
+                claiming.insert(scope.clone());
+            }
+        }
+        let fields = match image {
+            Some(Value::Object(object)) => Some(object.values().filter_map(|value| match value {
+                Value::String(id) => Some(id.as_str()),
+                _ => None,
+            })),
+            _ => None,
+        };
+        for named in std::iter::once(row).chain(fields.into_iter().flatten()) {
+            let Some(id) = value::RowId::decode(named) else {
+                continue;
+            };
+            let Some(owner) = store.id().owner(id)? else {
+                continue;
+            };
+            let Some(hosted) = crate::sealer::hosted_in(resolve, &owner, named)? else {
+                continue;
+            };
+            let scope = Scope::Audience {
+                audience: (owner, hosted),
+            };
+            if claiming.contains(&scope) {
+                continue;
+            }
+            let Some(room) = self.held.get(&scope) else {
+                continue;
+            };
+            #[cfg(feature = "counters")]
+            LANDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if (room.stream.rule())(resolve, table, row, image)? {
+                claiming.insert(scope);
+            }
+        }
+        Ok(claiming)
     }
 
     /// docs/spec/sync/peers.yaml, Released
@@ -297,7 +370,7 @@ impl Rooms {
             .keys()
             .map(|scope| remote::link::room::named(&scope.ordered()))
             .collect();
-        self.event(store, |event, streams, _| {
+        self.event(store, None, |event, streams, _| {
             // docs/spec/sync/peers.yaml, Released, Departed
             let mut unswitched = event.unswitch(&rooms)?;
             let mut moved = Moved::default();
@@ -447,7 +520,7 @@ impl Rooms {
         if self.held.is_empty() {
             return Ok(Moved::default());
         }
-        self.event(store, |event, streams, seed| {
+        self.event(store, None, |event, streams, seed| {
             let Some(seed) = seed else {
                 return Ok(Moved::default());
             };

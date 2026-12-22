@@ -367,24 +367,28 @@ impl Txn<'_> {
     ) -> Result<Vec<crate::RemotePrint>, StorageError> {
         let mut projected = Vec::new();
         for row in rows {
-            let (standing, units) = self.origin_room(&row.table, &row.id)?;
-            let roomed = standing.stands()
-                || !units.is_empty()
-                || match value::RowId::decode(&row.id)
-                    .map(|id| self.id_resolve(&row.table, id))
-                    .transpose()?
-                {
-                    Some(Locus::Minted { id, .. }) => {
-                        let (standing, units) = self.origin_room(&row.table, &id)?;
-                        standing.stands() || !units.is_empty()
-                    }
-                    Some(Locus::Hosted(_) | Locus::Unbound(_)) | None => false,
-                };
-            if roomed {
+            if self.room_stands(&row.table, &row.id)? {
                 projected.push(row.clone());
             }
         }
         Ok(projected)
+    }
+
+    /// docs/spec/sync/peers.yaml, Scope, Released
+    pub(super) fn room_stands(&self, table: &str, row: &str) -> Result<bool, StorageError> {
+        let (standing, units) = self.origin_room(table, row)?;
+        Ok(standing.stands()
+            || !units.is_empty()
+            || match value::RowId::decode(row)
+                .map(|id| self.id_resolve(table, id))
+                .transpose()?
+            {
+                Some(Locus::Minted { id, .. }) => {
+                    let (standing, units) = self.origin_room(table, &id)?;
+                    standing.stands() || !units.is_empty()
+                }
+                Some(Locus::Hosted(_) | Locus::Unbound(_)) | None => false,
+            })
     }
 
     pub(super) fn rooms_rowed(&self) -> Result<bool, StorageError> {

@@ -268,20 +268,31 @@ impl Rooms {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Released; docs/spec/principles.yaml, Cost
     fn event<T>(
         &mut self,
         store: &storage::Step<'_>,
+        only: Option<&BTreeSet<Scope>>,
         work: impl FnOnce(
             &storage::room::Event<'_, '_>,
             &mut [(Scope, remote::link::room::Draft<'_>)],
             Option<&seal::Seed>,
         ) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        let mut streams: Vec<_> = self
-            .held
-            .iter()
-            .map(|(scope, room)| (scope.clone(), room.stream.reading()))
-            .collect();
+        let mut streams: Vec<_> = match only {
+            Some(only) => only
+                .iter()
+                .filter_map(|scope| {
+                    let room = self.held.get(scope)?;
+                    Some((scope.clone(), room.stream.reading()))
+                })
+                .collect(),
+            None => self
+                .held
+                .iter()
+                .map(|(scope, room)| (scope.clone(), room.stream.reading()))
+                .collect(),
+        };
         let result = store.rooms().event(|event| {
             work(
                 event,
@@ -486,7 +497,7 @@ impl Rooms {
         if self.seat.is_none() {
             return Ok(Moved::default());
         }
-        self.event(store, |event, streams, _| {
+        self.event(store, None, |event, streams, _| {
             let Some((_, reading)) = streams.iter_mut().find(|(at, _)| at == scope) else {
                 return Ok(Moved::default());
             };
@@ -642,7 +653,7 @@ impl Rooms {
         if self.held.is_empty() {
             return Ok(Moved::default());
         }
-        self.event(store, |event, streams, seed| {
+        self.event(store, None, |event, streams, seed| {
             let mut moved = Moved::default();
             for (_, stream) in streams {
                 if framed.is_some_and(|rooms| !rooms.iter().any(|room| room == stream.name())) {

@@ -107,6 +107,11 @@ impl Rooms<'_> {
         self.store.read(|txn| txn.room_projected(rows))
     }
 
+    /// docs/spec/sync/peers.yaml, Scope, Released
+    pub fn stands(&self, table: &str, row: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| txn.room_stands(table, row))
+    }
+
     /// docs/spec/sync/peers.yaml, Released
     pub fn states(
         &self,
