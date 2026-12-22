@@ -100,7 +100,9 @@ impl Keys {
         let Some(log) = held.ring.log.as_ref() else {
             return Err(
                 if held.found == Found::Refused
-                    || (held.found == Found::Unrooted && !self.rooting(name) && !owes())
+                    || (held.found == Found::Unrooted
+                        && !self.rooting(name)
+                        && !self.carries(name, resolve))
                 {
                     Unopened::Unheld("verified keyring")
                 } else {

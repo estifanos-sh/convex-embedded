@@ -105,11 +105,19 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Trusted
-    pub(crate) fn owed_rows<'a>(&'a self, table: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+    pub(crate) fn owed_rows<'a>(
+        &'a self,
+        table: &'a str,
+    ) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
         self.owed
             .values()
             .filter(move |owed| owed.table == table)
-            .map(|owed| owed.row.as_str())
+            .flat_map(|owed| {
+                std::iter::once((owed.table.as_str(), owed.row.as_str())).chain(
+                    (!owed.members.is_empty())
+                        .then_some((owed.members.as_str(), owed.member.as_str())),
+                )
+            })
     }
 
     /// docs/spec/sync/keys.yaml, Added

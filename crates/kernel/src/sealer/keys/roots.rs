@@ -7,9 +7,9 @@ use storage::StorageError;
 use super::{
     Account, Anchor, Audience, BTreeMap, Code, Debt, Digest, Entropy, Entry, Failure, Found,
     Generation, Grantee, Hex, Holdings, KEY_ID, Key, KeyringRecipient, KeyringUnsent, KeyringWrap,
-    Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Recipient, Rooted, Signed, Successor,
-    Tended, Value, Wrap, Wrapped, audience_name, deleted, encoded, gone, keyed, kind_byte,
-    kind_name, owing, rescuer, text,
+    Keys, Kind, Log, Member, Name, Object, Op, Ordered, Owed, Recipient, Resolve, Rooted, Signed,
+    Successor, Tended, Value, Wrap, Wrapped, audience_name, deleted, encoded, gone, keyed,
+    kind_byte, kind_name, owing, rescuer, text,
 };
 
 /// docs/spec/sync/keys.yaml, Rooted, Generation
@@ -573,6 +573,17 @@ impl Keys {
             }
         }
         Ok(self.root_owed(entropy, account, (rooting, born)) || moved)
+    }
+
+    /// docs/spec/sync/keys.yaml, Borne
+    pub(super) fn carries(&self, name: &(String, String), resolve: Resolve<'_>) -> bool {
+        let unfiled = |table: &str, row: &str| {
+            value::Minted::decode(row).is_some() && resolve(table, row).is_none()
+        };
+        self.owed.values().any(|owed| {
+            self.joins(owed, name, resolve)
+                && (unfiled(&owed.table, &owed.row) || unfiled(&owed.members, &owed.member))
+        })
     }
 
     /// docs/spec/sync/keys.yaml, Borne

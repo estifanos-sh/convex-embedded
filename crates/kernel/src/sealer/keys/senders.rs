@@ -2,7 +2,7 @@
 
 use super::{
     BTreeSet, Bound, Digest, Entropy, Found, HANDLE, Hex, KEY_ID, Key, KeyringDeleted,
-    KeyringSender, Keys, Log, Name, Place, Resolve, Sender, Tended, Unopened, Wrapped,
+    KeyringSender, Keys, Log, Name, Owed, Place, Resolve, Sender, Tended, Unopened, Wrapped,
     audience_name, pending, removed_since, sender_of,
 };
 
@@ -112,6 +112,14 @@ impl Keys {
             || self.vouched(name, log, account, resolve)
     }
 
+    /// docs/spec/sync/keys.yaml, Added
+    pub(super) fn joins(&self, owed: &Owed, name: &(String, String), resolve: Resolve<'_>) -> bool {
+        !owed.removed
+            && owed.user == self.user
+            && owed.table == name.0
+            && resolve(&owed.table, &owed.row).is_some_and(|row| row == name.1)
+    }
+
     /// docs/spec/sync/keys.yaml, Trusted
     pub(super) fn vouched(
         &self,
@@ -138,10 +146,7 @@ impl Keys {
                 .any(|owed| {
                     #[cfg(feature = "counters")]
                     self.trusting.set(self.trusting.get() + 1);
-                    !owed.removed
-                        && owed.user == self.user
-                        && owed.table == name.0
-                        && resolve(&owed.table, &owed.row).is_some_and(|row| row == name.1)
+                    self.joins(owed, name, resolve)
                 })
         });
         // docs/spec/sync/keys.yaml, Trusted

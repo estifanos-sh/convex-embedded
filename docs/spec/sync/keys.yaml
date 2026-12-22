@@ -1168,7 +1168,10 @@ Attributed:
 
 Borne:
   rule: >-
-    A root rides with the record that inserts its carrier, never alone. A root this device signs for
+    A root rides with the record that inserts its carrier, never alone. A row the deployment inserted together
+    with a member's membership of it holds no carrier on that member's device and stays unrooted
+    there: a seal to it is refused `EMBEDDED_UNHELD`, until a record of that device inserts
+    its membership of the row and carries the root. A root this device signs for
     an audience row its own run inserted is carried by that row's insert, signed in the run so the
     run's sealed writes have it; one for an audience row whose membership of this device's user its
     run inserted is carried by that membership's insert. While this device's account can sign, the push holding the carrier, and every push
