@@ -223,7 +223,8 @@ impl Core {
             self.open_watch(routed);
         }
         for (call, request, account) in deferred {
-            self.calls.carried(call, request, account);
+            let replicated = self.replicated(&request);
+            self.calls.carried(call, request, (account, replicated));
         }
         self.reseat(reloaded);
         for input in carried {

@@ -264,7 +264,16 @@ impl Core {
         {
             return;
         }
-        self.calls.load(call, request, arrival, waiter, account);
+        let replicated = self.replicated(&request);
+        self.calls
+            .load(call, request, arrival, waiter, (account, replicated));
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gated
+    pub(crate) fn replicated(&self, request: &CallRequest) -> bool {
+        self.handlers
+            .as_ref()
+            .is_some_and(|handlers| handlers.replicated(&request.name))
     }
 
     /// docs/spec/runtime/kernel.yaml, Awaited, Reopened
@@ -431,7 +440,9 @@ impl Core {
         );
         self.bar(call);
         self.outbox.forward(call, durable);
-        self.calls.defer(call, request, arrival, account);
+        let replicated = self.replicated(&request);
+        self.calls
+            .defer(call, request, arrival, (account, replicated));
     }
 
     /// docs/spec/runtime/kernel.yaml, Dispatched
@@ -668,8 +679,9 @@ impl Core {
         let Some((call, request, arrival, account)) = ticket.or_else(|| self.laid(&parked)) else {
             return self.handled(now, |handlers, cx| handlers.refuse(cx, parked));
         };
+        let replicated = self.replicated(&request);
         self.calls
-            .load(call, request, arrival, Some(parked), account);
+            .load(call, request, arrival, Some(parked), (account, replicated));
     }
 
     /// docs/spec/storage/outbox.md, Parked

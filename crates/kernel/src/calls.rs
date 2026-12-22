@@ -104,6 +104,8 @@ struct Ticket {
     /// docs/spec/runtime/kernel.yaml, Awaited, Loaded
     waiter: Option<Parked>,
     account: Option<Account>,
+    /// docs/spec/runtime/kernel.yaml, Gated
+    replicated: bool,
 }
 
 impl Ticket {
@@ -380,6 +382,8 @@ pub(crate) struct Ready {
     /// docs/spec/runtime/kernel.yaml, Awaited, Loaded
     pub(crate) waiter: Option<Parked>,
     pub(crate) account: Option<Account>,
+    /// docs/spec/runtime/kernel.yaml, Gated
+    pub(crate) replicated: bool,
 }
 
 /// docs/spec/runtime/kernel.yaml, Gated; docs/spec/storage/outbox.md, Parked
@@ -483,7 +487,7 @@ impl Calls {
     pub(crate) fn take(
         &mut self,
         input: CoreInput,
-        account: Option<Account>,
+        (account, replicated): (Option<Account>, bool),
         refused: Option<&CoreAnswer>,
         (store, broken): (&EmbeddedStore, &mut Broken),
         outbox: &mut Outbox,
@@ -504,6 +508,7 @@ impl Calls {
                             arrival,
                             waiter: None,
                             account,
+                            replicated,
                         },
                         (store, &mut *broken),
                         outbox,
@@ -582,6 +587,7 @@ impl Calls {
                 arrival: ready.arrival,
                 waiter: ready.waiter,
                 account: ready.account,
+                replicated: ready.replicated,
             }))
             .collect();
         calls.sort_unstable_by_key(Ticket::arrival);
@@ -646,7 +652,7 @@ impl Calls {
         request: CallRequest,
         arrival: Arrival,
         waiter: Option<Parked>,
-        account: Option<Account>,
+        (account, replicated): (Option<Account>, bool),
     ) {
         self.wait_loading(Ticket {
             call,
@@ -654,6 +660,7 @@ impl Calls {
             arrival,
             waiter,
             account,
+            replicated,
         });
         self.wait(call, Wait::Loaded);
     }
@@ -681,7 +688,7 @@ impl Calls {
         call: CallId,
         request: CallRequest,
         arrival: Arrival,
-        account: Option<Account>,
+        (account, replicated): (Option<Account>, bool),
     ) {
         self.deferred.insert(
             call,
@@ -691,15 +698,21 @@ impl Calls {
                 arrival,
                 waiter: None,
                 account,
+                replicated,
             },
         );
         self.wait(call, Wait::Deployment);
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/reset.md, Carried
-    pub(crate) fn carried(&mut self, call: CallId, request: CallRequest, account: Option<Account>) {
+    pub(crate) fn carried(
+        &mut self,
+        call: CallId,
+        request: CallRequest,
+        made: (Option<Account>, bool),
+    ) {
         let arrival = self.made();
-        self.defer(call, request, arrival, account);
+        self.defer(call, request, arrival, made);
     }
 
     /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/outbox.md, Parked
@@ -832,6 +845,7 @@ impl Calls {
                 arrival,
                 waiter: None,
                 account: None,
+                replicated: true,
             });
         }
         self.landed = true;
@@ -864,6 +878,7 @@ impl Calls {
                 arrival,
                 account: Some(account),
                 waiter: None,
+                replicated: true,
             };
             match named {
                 Some(subject) => {
@@ -1220,6 +1235,7 @@ impl Calls {
                 arrival: ready.arrival,
                 waiter: ready.waiter,
                 account: ready.account,
+                replicated: ready.replicated,
             })
             .collect()
     }
@@ -1262,15 +1278,15 @@ impl Calls {
         if waiting.account.is_some() {
             return;
         }
-        waiting.account = self.made_as(&waiting.request);
+        waiting.account = self.made_as(waiting);
         if waiting.account.is_some() && outbox.waited(waiting.call).is_some() {
             self.renamed.insert(waiting.call);
         }
     }
 
     /// docs/spec/runtime/kernel.yaml, Gated
-    fn made_as(&self, request: &CallRequest) -> Option<Account> {
-        if request.kind != CallKind::Mutation || crate::provider_of(&request.stand).is_none() {
+    fn made_as(&self, waiting: &Ticket) -> Option<Account> {
+        if !waiting.replicated || crate::provider_of(&waiting.request.stand).is_none() {
             return None;
         }
         self.stands
@@ -1424,6 +1440,7 @@ impl Calls {
                     arrival: waiting.arrival,
                     waiter: waiting.waiter,
                     account: waiting.account,
+                    replicated: waiting.replicated,
                 });
             }
             Verdict::Wait(provider) => {

@@ -166,9 +166,13 @@ impl Core {
                 bound = made;
             }
         }
+        let replicated = match &input {
+            CoreInput::Call { request, .. } => self.replicated(request),
+            _ => false,
+        };
         self.calls.take(
             input,
-            bound,
+            (bound, replicated),
             refused.as_ref(),
             (&self.store, &mut self.broken),
             &mut self.outbox,
@@ -336,7 +340,8 @@ impl Core {
             if matches!(call, CallId::Relaunched(_)) {
                 self.outbox.reopen(call, durable);
             }
-            self.calls.carried(call, request, None);
+            let replicated = self.replicated(&request);
+            self.calls.carried(call, request, (None, replicated));
         }
     }
 
