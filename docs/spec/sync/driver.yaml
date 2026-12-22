@@ -313,7 +313,16 @@ Follow:
     never refuses (runtime/limits/transactions.yaml, Convex);
     current under that query once it answered, the device holding what the answer landed, every
     field of the row at the one version the answer read (`lean/Embedded/Held.lean`, `follow_same`,
-    `follow_row`), an answer carrying records moving those versions and asking again from them;
+    `follow_row`), and the query standing: under one capability it answers again only the state
+    it read, a start that left the row as it stands, or `renew` once a fold wrote the row past its
+    `upTo` (fields/feeds.yaml, Renewed), so an answer moving the device's versions asks nothing
+    again, and the device asks again only for a row unreached, renewed, refused or whose fields or
+    members change, or a row asking again or leaving (principles.Events). An answer is read against
+    the versions the device holds, never the ones its query named: one naming the device's
+    control lands nothing, for no version is issued again for another state (fields/merge.yaml,
+    Versioned), one carrying the fold that made the device's control lands only the folds past it,
+    and one that neither starts at the device's control nor carries that fold lands nothing, for
+    another answer moved the device past what the query can answer before its `renew`;
     refused under that query once the deployment refused a field of it (fields/feeds.yaml,
     CapabilityRefused), its typed code that field's place in the answer, so one row's refusal
     leaves the query's other rows answered, until the query answers or a held query returns the row
