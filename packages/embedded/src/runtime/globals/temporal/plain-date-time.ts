@@ -2,7 +2,6 @@ import { Options } from "../intl/options";
 import { Brand } from "./brand";
 import { Core } from "./core";
 import { Made } from "./made";
-import { Duration } from "./duration";
 import { PlainDate } from "./plain-date";
 import { PlainTime } from "./plain-time";
 import { ZonedDateTime } from "./zoned-date-time";
@@ -14,10 +13,14 @@ const NAME = "Temporal.PlainDateTime";
 export class PlainDateTime {
   readonly #made: Made;
 
-  static readonly brand = new Brand<PlainDateTime>("PlainDateTime", "PlainDateTime", (value) =>
-    typeof value === "object" && value !== null && #made in value
-      ? { self: value, core: value.#made.core, value: value.#made.value }
-      : undefined,
+  static readonly brand = new Brand<PlainDateTime>(
+    "PlainDateTime",
+    "PlainDateTime",
+    (value) =>
+      typeof value === "object" && value !== null && #made in value
+        ? { self: value, made: value.#made }
+        : undefined,
+    (core, value) => new PlainDateTime(new Made(core, value)),
   );
 
   constructor(
@@ -64,21 +67,6 @@ export class PlainDateTime {
     );
   }
 
-  static made(core: Core, value: object): PlainDateTime {
-    return new PlainDateTime(new Made(core, value));
-  }
-
-  static from(core: Core, item: unknown, options: unknown): PlainDateTime {
-    return PlainDateTime.made(core, core.dateTime(item, options, `${NAME}.from`));
-  }
-
-  static compare(core: Core, one: unknown, two: unknown): unknown {
-    const method = `${NAME}.compare`;
-    const left = core.dateTime(one, undefined, method);
-    const right = core.dateTime(two, undefined, method);
-    return core.natives.temporalCall("compare", left, right, undefined, {});
-  }
-
   with(fields: unknown, options?: unknown): PlainDateTime {
     const self = PlainDateTime.brand.receive(this, "with");
     const value = self.#made.with(
@@ -87,13 +75,13 @@ export class PlainDateTime {
       { day: true, month: true, year: true, time: true },
       `${NAME}.prototype.with`,
     );
-    return PlainDateTime.made(self.#made.core, value);
+    return PlainDateTime.brand.made(self.#made.core, value);
   }
 
   withCalendar(calendar: unknown): PlainDateTime {
     const self = PlainDateTime.brand.receive(this, "withCalendar");
     const id = self.#made.core.calendar(calendar);
-    return PlainDateTime.made(
+    return PlainDateTime.brand.made(
       self.#made.core,
       self.#made.call("withCalendar", undefined, { calendar: id }),
     );
@@ -105,61 +93,15 @@ export class PlainDateTime {
       time === undefined
         ? undefined
         : self.#made.core.time(time, undefined, `${NAME}.prototype.withPlainTime`);
-    return PlainDateTime.made(self.#made.core, self.#made.call("withPlainTime", held));
-  }
-
-  add(duration: unknown, options?: unknown): PlainDateTime {
-    return PlainDateTime.brand.receive(this, "add").#add("add", duration, options);
-  }
-
-  subtract(duration: unknown, options?: unknown): PlainDateTime {
-    return PlainDateTime.brand.receive(this, "subtract").#add("subtract", duration, options);
-  }
-
-  #add(op: string, duration: unknown, options: unknown): PlainDateTime {
-    const method = `${NAME}.prototype.${op}`;
-    return PlainDateTime.made(this.#made.core, this.#made.added(op, duration, options, method));
-  }
-
-  until(other: unknown, options?: unknown): Duration {
-    return PlainDateTime.brand.receive(this, "until").#difference("until", other, options);
-  }
-
-  since(other: unknown, options?: unknown): Duration {
-    return PlainDateTime.brand.receive(this, "since").#difference("since", other, options);
-  }
-
-  #difference(op: string, other: unknown, options: unknown): Duration {
-    const method = `${NAME}.prototype.${op}`;
-    const target = this.#made.core.dateTime(other, undefined, method);
-    return Duration.made(
-      this.#made.core,
-      this.#made.calendarDifference(op, target, options, method),
-    );
+    return PlainDateTime.brand.made(self.#made.core, self.#made.call("withPlainTime", held));
   }
 
   round(roundTo: unknown): PlainDateTime {
     const self = PlainDateTime.brand.receive(this, "round");
-    return PlainDateTime.made(
+    return PlainDateTime.brand.made(
       self.#made.core,
       self.#made.rounded(roundTo, `${NAME}.prototype.round`, "day"),
     );
-  }
-
-  equals(other: unknown): unknown {
-    const self = PlainDateTime.brand.receive(this, "equals");
-    const method = `${NAME}.prototype.equals`;
-    return self.#made.ask("equals", self.#made.core.dateTime(other, undefined, method));
-  }
-
-  toLocaleString(locales?: unknown, options?: unknown): unknown {
-    return PlainDateTime.brand
-      .receive(this, "toLocaleString")
-      .#made.localized(this, locales, options, NAME);
-  }
-
-  toJSON(): unknown {
-    return PlainDateTime.brand.receive(this, "toJSON").#made.json();
   }
 
   toString(options?: unknown): unknown {
@@ -177,15 +119,11 @@ export class PlainDateTime {
     );
   }
 
-  valueOf(): never {
-    throw Made.unordered(NAME);
-  }
-
   toZonedDateTime(timeZone: unknown, options?: unknown): ZonedDateTime {
     const self = PlainDateTime.brand.receive(this, "toZonedDateTime");
     const zone = self.#made.core.timeZone(timeZone);
     const disambiguation = Core.disambiguation(options, `${NAME}.prototype.toZonedDateTime`);
-    return ZonedDateTime.made(
+    return ZonedDateTime.brand.made(
       self.#made.core,
       self.#made.call("toZonedDateTime", undefined, { timeZone: zone, disambiguation }),
     );
@@ -193,11 +131,11 @@ export class PlainDateTime {
 
   toPlainDate(): PlainDate {
     const self = PlainDateTime.brand.receive(this, "toPlainDate");
-    return PlainDate.made(self.#made.core, self.#made.call("toPlainDate"));
+    return PlainDate.brand.made(self.#made.core, self.#made.call("toPlainDate"));
   }
 
   toPlainTime(): PlainTime {
     const self = PlainDateTime.brand.receive(this, "toPlainTime");
-    return PlainTime.made(self.#made.core, self.#made.call("toPlainTime"));
+    return PlainTime.brand.made(self.#made.core, self.#made.call("toPlainTime"));
   }
 }

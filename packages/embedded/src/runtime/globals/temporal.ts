@@ -60,14 +60,14 @@ export class Temporals {
 
     const date = Surface.define(PlainDate, core, "PlainDate", 3);
     Surface.statics(date, [
-      ["from", 1, (item, options) => PlainDate.from(core, item, options)],
-      ["compare", 2, (one, two) => PlainDate.compare(core, one, two)],
+      ["from", 1, (item, options) => PlainDate.brand.from(core, item, options)],
+      ["compare", 2, (one, two) => PlainDate.brand.compare(core, one, two)],
     ]);
     Surface.layout(
       PlainDate.prototype,
       "Temporal.PlainDate",
       [...named(["era", "eraYear", "calendarId", "year", "month", "monthCode"]), ...DAY, ...SIZES],
-      (self, check, name) => PlainDate.brand.read(self, check, name),
+      PlainDate.brand,
       [
         ["toPlainYearMonth", 0],
         ["toPlainMonthDay", 0],
@@ -90,34 +90,28 @@ export class Temporals {
 
     const time = Surface.define(PlainTime, core, "PlainTime", 0);
     Surface.statics(time, [
-      ["from", 1, (item, options) => PlainTime.from(core, item, options)],
-      ["compare", 2, (one, two) => PlainTime.compare(core, one, two)],
+      ["from", 1, (item, options) => PlainTime.brand.from(core, item, options)],
+      ["compare", 2, (one, two) => PlainTime.brand.compare(core, one, two)],
     ]);
-    Surface.layout(
-      PlainTime.prototype,
-      "Temporal.PlainTime",
-      TIME,
-      (self, check, name) => PlainTime.brand.read(self, check, name),
-      [
-        ["add", 1],
-        ["subtract", 1],
-        ["with", 1],
-        ["until", 1],
-        ["since", 1],
-        ["round", 1],
-        ["equals", 1],
-        ["toLocaleString", 0],
-        ["toString", 0],
-        ["toJSON", 0],
-        ["valueOf", 0],
-      ],
-    );
+    Surface.layout(PlainTime.prototype, "Temporal.PlainTime", TIME, PlainTime.brand, [
+      ["add", 1],
+      ["subtract", 1],
+      ["with", 1],
+      ["until", 1],
+      ["since", 1],
+      ["round", 1],
+      ["equals", 1],
+      ["toLocaleString", 0],
+      ["toString", 0],
+      ["toJSON", 0],
+      ["valueOf", 0],
+    ]);
     Builtins.method(temporal, "PlainTime", time);
 
     const dateTime = Surface.define(PlainDateTime, core, "PlainDateTime", 3);
     Surface.statics(dateTime, [
-      ["from", 1, (item, options) => PlainDateTime.from(core, item, options)],
-      ["compare", 2, (one, two) => PlainDateTime.compare(core, one, two)],
+      ["from", 1, (item, options) => PlainDateTime.brand.from(core, item, options)],
+      ["compare", 2, (one, two) => PlainDateTime.brand.compare(core, one, two)],
     ]);
     Surface.layout(
       PlainDateTime.prototype,
@@ -128,7 +122,7 @@ export class Temporals {
         ...DAY.slice(1),
         ...SIZES,
       ],
-      (self, check, name) => PlainDateTime.brand.read(self, check, name),
+      PlainDateTime.brand,
       [
         ["with", 1],
         ["withCalendar", 1],
@@ -152,8 +146,8 @@ export class Temporals {
 
     const zoned = Surface.define(ZonedDateTime, core, "ZonedDateTime", 2);
     Surface.statics(zoned, [
-      ["from", 1, (item, options) => ZonedDateTime.from(core, item, options)],
-      ["compare", 2, (one, two) => ZonedDateTime.compare(core, one, two)],
+      ["from", 1, (item, options) => ZonedDateTime.brand.from(core, item, options)],
+      ["compare", 2, (one, two) => ZonedDateTime.brand.compare(core, one, two)],
     ]);
     Surface.layout(
       ZonedDateTime.prototype,
@@ -170,7 +164,7 @@ export class Temporals {
         ["offsetNanoseconds", "offsetNanoseconds"],
         ["offset", "offset"],
       ],
-      (self, check, name) => ZonedDateTime.read(self, check, name),
+      ZonedDateTime.brand,
       [
         ["with", 1],
         ["withCalendar", 1],
@@ -193,6 +187,7 @@ export class Temporals {
         ["toPlainTime", 0],
         ["toPlainDateTime", 0],
       ],
+      (self, check, name) => ZonedDateTime.read(self, check, name),
     );
     Builtins.method(temporal, "ZonedDateTime", zoned);
 
@@ -218,7 +213,7 @@ export class Temporals {
         "sign",
         "blank",
       ]),
-      (self, check, name) => Duration.brand.read(self, check, name),
+      Duration.brand,
       [
         ["with", 1],
         ["negated", 0],
@@ -237,16 +232,16 @@ export class Temporals {
 
     const instant = Surface.define(Instant, core, "Instant", 1);
     Surface.statics(instant, [
-      ["from", 1, (item) => Instant.from(core, item)],
+      ["from", 1, (item) => Instant.brand.from(core, item, undefined)],
       ["fromEpochMilliseconds", 1, (ms) => Instant.fromEpochMilliseconds(core, ms)],
       ["fromEpochNanoseconds", 1, (ns) => Instant.fromEpochNanoseconds(core, ns)],
-      ["compare", 2, (one, two) => Instant.compare(core, one, two)],
+      ["compare", 2, (one, two) => Instant.brand.compare(core, one, two)],
     ]);
     Surface.layout(
       Instant.prototype,
       "Temporal.Instant",
       named(["epochMilliseconds", "epochNanoseconds"]),
-      (self, check, name) => Instant.read(self, check, name),
+      Instant.brand,
       [
         ["add", 1],
         ["subtract", 1],
@@ -260,13 +255,14 @@ export class Temporals {
         ["valueOf", 0],
         ["toZonedDateTimeISO", 1],
       ],
+      (self, check, name) => Instant.read(self, check, name),
     );
     Builtins.method(temporal, "Instant", instant);
 
     const yearMonth = Surface.define(PlainYearMonth, core, "PlainYearMonth", 2);
     Surface.statics(yearMonth, [
-      ["from", 1, (item, options) => PlainYearMonth.from(core, item, options)],
-      ["compare", 2, (one, two) => PlainYearMonth.compare(core, one, two)],
+      ["from", 1, (item, options) => PlainYearMonth.brand.from(core, item, options)],
+      ["compare", 2, (one, two) => PlainYearMonth.brand.compare(core, one, two)],
     ]);
     Surface.layout(
       PlainYearMonth.prototype,
@@ -283,7 +279,7 @@ export class Temporals {
         "monthsInYear",
         "inLeapYear",
       ]),
-      (self, check, name) => PlainYearMonth.brand.read(self, check, name),
+      PlainYearMonth.brand,
       [
         ["with", 1],
         ["add", 1],
@@ -302,13 +298,13 @@ export class Temporals {
 
     const monthDay = Surface.define(PlainMonthDay, core, "PlainMonthDay", 2, "PlainYearMonth");
     Surface.statics(monthDay, [
-      ["from", 1, (item, options) => PlainMonthDay.from(core, item, options)],
+      ["from", 1, (item, options) => PlainMonthDay.brand.from(core, item, options)],
     ]);
     Surface.layout(
       PlainMonthDay.prototype,
       "Temporal.PlainMonthDay",
       named(["calendarId", "monthCode", "day"]),
-      (self, check, name) => PlainMonthDay.brand.read(self, check, name),
+      PlainMonthDay.brand,
       [
         ["with", 1],
         ["equals", 1],
@@ -383,7 +379,7 @@ export class Temporals {
           `The number ${time} cannot be converted to a BigInt because it is not an integer`,
         );
       }
-      return Instant.made(core, Instant.nanoseconds(core, BigInt(time) * 1_000_000n));
+      return Instant.brand.made(core, Instant.nanoseconds(core, BigInt(time) * 1_000_000n));
     };
     Builtins.method(
       Date.prototype,

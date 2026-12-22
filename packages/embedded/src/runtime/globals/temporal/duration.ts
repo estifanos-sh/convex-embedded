@@ -24,10 +24,14 @@ const FIELDS = [
 export class Duration {
   readonly #made: Made;
 
-  static readonly brand = new Brand<Duration>("Duration", undefined, (value) =>
-    typeof value === "object" && value !== null && #made in value
-      ? { self: value, core: value.#made.core, value: value.#made.value }
-      : undefined,
+  static readonly brand = new Brand<Duration>(
+    "Duration",
+    undefined,
+    (value) =>
+      typeof value === "object" && value !== null && #made in value
+        ? { self: value, made: value.#made }
+        : undefined,
+    (core, value) => new Duration(new Made(core, value)),
   );
 
   constructor(context: Core | Made, ...fields: unknown[]) {
@@ -47,12 +51,8 @@ export class Duration {
     this.#made = new Made(context, context.natives.temporalMake("Duration", record));
   }
 
-  static made(core: Core, value: object): Duration {
-    return new Duration(new Made(core, value));
-  }
-
   static from(core: Core, item: unknown): Duration {
-    return Duration.made(core, core.duration(item));
+    return Duration.brand.made(core, core.duration(item));
   }
 
   static compare(core: Core, one: unknown, two: unknown, options: unknown): unknown {
@@ -78,7 +78,7 @@ export class Duration {
       if (record[name] === undefined)
         record[name] = Number(self.#made.core.natives.temporalGet(self.#made.value, name));
     }
-    return Duration.made(
+    return Duration.brand.made(
       self.#made.core,
       self.#made.core.natives.temporalMake("PartialDuration", record),
     );
@@ -86,22 +86,22 @@ export class Duration {
 
   negated(): Duration {
     const self = Duration.brand.receive(this, "negated");
-    return Duration.made(self.#made.core, self.#made.call("negated"));
+    return Duration.brand.made(self.#made.core, self.#made.call("negated"));
   }
 
   abs(): Duration {
     const self = Duration.brand.receive(this, "abs");
-    return Duration.made(self.#made.core, self.#made.call("abs"));
+    return Duration.brand.made(self.#made.core, self.#made.call("abs"));
   }
 
   add(other: unknown): Duration {
     const self = Duration.brand.receive(this, "add");
-    return Duration.made(self.#made.core, self.#made.moved("add", other));
+    return Duration.brand.made(self.#made.core, self.#made.moved("add", other));
   }
 
   subtract(other: unknown): Duration {
     const self = Duration.brand.receive(this, "subtract");
-    return Duration.made(self.#made.core, self.#made.moved("subtract", other));
+    return Duration.brand.made(self.#made.core, self.#made.moved("subtract", other));
   }
 
   round(roundTo: unknown): Duration {
@@ -121,7 +121,10 @@ export class Duration {
     const smallest = Core.unit(options, "smallestUnit", false);
     Core.validate(smallest, "datetime");
     if (smallest !== undefined) record.smallestUnit = smallest;
-    return Duration.made(self.#made.core, self.#made.call("round", undefined, record, relativeTo));
+    return Duration.brand.made(
+      self.#made.core,
+      self.#made.call("round", undefined, record, relativeTo),
+    );
   }
 
   total(totalOf: unknown): unknown {
@@ -162,13 +165,5 @@ export class Duration {
       undefined,
       Core.rounding(read),
     );
-  }
-
-  toJSON(): unknown {
-    return Duration.brand.receive(this, "toJSON").#made.json();
-  }
-
-  valueOf(): never {
-    throw Made.unordered(NAME);
   }
 }

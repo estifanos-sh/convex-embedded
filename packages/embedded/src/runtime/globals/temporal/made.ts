@@ -10,13 +10,6 @@ export class Made {
     readonly value: object,
   ) {}
 
-  /** {@link Laid} */
-  static unordered(name: string): TypeError {
-    return new TypeError(
-      `Do not use ${name}.prototype.valueOf; use ${name}.prototype.compare for comparison.`,
-    );
-  }
-
   ask(op: string, other?: object, record: TemporalRecord = {}, relativeTo?: object): unknown {
     return this.core.natives.temporalCall(op, this.value, other, relativeTo, record);
   }

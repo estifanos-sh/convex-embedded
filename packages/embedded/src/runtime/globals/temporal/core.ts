@@ -551,6 +551,33 @@ export class Core {
   }
 
   /** {@link Laid} */
+  held(kind: TemporalKind | undefined, item: unknown, options: unknown, method: string): object {
+    switch (kind) {
+      case undefined:
+        return this.duration(item);
+      case "Instant":
+        return this.instant(item);
+      case "ZonedDateTime":
+        return this.zonedDateTime(item, options, method);
+      case "PlainDate":
+        return this.date(item, options, method);
+      case "PlainTime":
+        return this.time(item, options, method);
+      case "PlainDateTime":
+        return this.dateTime(item, options, method);
+      case "PlainYearMonth":
+        return this.yearMonth(item, options, method);
+      case "PlainMonthDay":
+        return this.monthDay(item, options, method);
+    }
+  }
+
+  /** {@link Laid} */
+  elapsed(value: object): Duration {
+    return Duration.brand.made(this, value);
+  }
+
+  /** {@link Laid} */
   object(value: unknown): object {
     const object = Core.receiver(value);
     if (object === undefined) throw new TypeError("Temporal error: Internal error: no value.");

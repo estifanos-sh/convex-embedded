@@ -4,16 +4,18 @@ import { Made } from "./made";
 import { PlainDate } from "./plain-date";
 import type { Laid } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-const NAME = "Temporal.PlainMonthDay";
-
 /** {@link Laid} */
 export class PlainMonthDay {
   readonly #made: Made;
 
-  static readonly brand = new Brand<PlainMonthDay>("PlainMonthDay", "PlainMonthDay", (value) =>
-    typeof value === "object" && value !== null && #made in value
-      ? { self: value, core: value.#made.core, value: value.#made.value }
-      : undefined,
+  static readonly brand = new Brand<PlainMonthDay>(
+    "PlainMonthDay",
+    "PlainMonthDay",
+    (value) =>
+      typeof value === "object" && value !== null && #made in value
+        ? { self: value, made: value.#made }
+        : undefined,
+    (core, value) => new PlainMonthDay(new Made(core, value)),
   );
 
   constructor(
@@ -38,14 +40,6 @@ export class PlainMonthDay {
     );
   }
 
-  static made(core: Core, value: object): PlainMonthDay {
-    return new PlainMonthDay(new Made(core, value));
-  }
-
-  static from(core: Core, item: unknown, options: unknown): PlainMonthDay {
-    return PlainMonthDay.made(core, core.monthDay(item, options, `${NAME}.from`));
-  }
-
   with(fields: unknown, options?: unknown): PlainMonthDay {
     const self = PlainMonthDay.brand.receive(this, "with");
     const value = self.#made.with(
@@ -54,36 +48,11 @@ export class PlainMonthDay {
       { day: true, month: true, year: true },
       "Temporal.PlainYearMonth.prototype.with",
     );
-    return PlainMonthDay.made(self.#made.core, value);
-  }
-
-  equals(other: unknown): unknown {
-    const self = PlainMonthDay.brand.receive(this, "equals");
-    const method = `${NAME}.prototype.equals`;
-    return self.#made.ask("equals", self.#made.core.monthDay(other, undefined, method));
-  }
-
-  toLocaleString(locales?: unknown, options?: unknown): unknown {
-    return PlainMonthDay.brand
-      .receive(this, "toLocaleString")
-      .#made.localized(this, locales, options, NAME);
-  }
-
-  toString(options?: unknown): unknown {
-    const self = PlainMonthDay.brand.receive(this, "toString");
-    return self.#made.named(options, `${NAME}.prototype.toString`);
-  }
-
-  toJSON(): unknown {
-    return PlainMonthDay.brand.receive(this, "toJSON").#made.json();
-  }
-
-  valueOf(): never {
-    throw Made.unordered(NAME);
+    return PlainMonthDay.brand.made(self.#made.core, value);
   }
 
   toPlainDate(item: unknown): PlainDate {
     const self = PlainMonthDay.brand.receive(this, "toPlainDate");
-    return PlainDate.made(self.#made.core, self.#made.plainDate(item, { year: true }));
+    return PlainDate.brand.made(self.#made.core, self.#made.plainDate(item, { year: true }));
   }
 }

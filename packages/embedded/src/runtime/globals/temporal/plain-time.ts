@@ -2,7 +2,6 @@ import { Options } from "../intl/options";
 import { Brand } from "./brand";
 import { Core } from "./core";
 import { Made } from "./made";
-import { Duration } from "./duration";
 import type { Laid } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 const NAME = "Temporal.PlainTime";
@@ -11,10 +10,14 @@ const NAME = "Temporal.PlainTime";
 export class PlainTime {
   readonly #made: Made;
 
-  static readonly brand = new Brand<PlainTime>("PlainTime", "PlainTime", (value) =>
-    typeof value === "object" && value !== null && #made in value
-      ? { self: value, core: value.#made.core, value: value.#made.value }
-      : undefined,
+  static readonly brand = new Brand<PlainTime>(
+    "PlainTime",
+    "PlainTime",
+    (value) =>
+      typeof value === "object" && value !== null && #made in value
+        ? { self: value, made: value.#made }
+        : undefined,
+    (core, value) => new PlainTime(new Made(core, value)),
   );
 
   constructor(
@@ -54,31 +57,6 @@ export class PlainTime {
     return fields.every((field, at) => field >= 0 && field <= (maxima[at] ?? 0));
   }
 
-  static made(core: Core, value: object): PlainTime {
-    return new PlainTime(new Made(core, value));
-  }
-
-  static from(core: Core, item: unknown, options: unknown): PlainTime {
-    return PlainTime.made(core, core.time(item, options, `${NAME}.from`));
-  }
-
-  static compare(core: Core, one: unknown, two: unknown): unknown {
-    const method = `${NAME}.compare`;
-    const left = core.time(one, undefined, method);
-    const right = core.time(two, undefined, method);
-    return core.natives.temporalCall("compare", left, right, undefined, {});
-  }
-
-  add(duration: unknown): PlainTime {
-    const self = PlainTime.brand.receive(this, "add");
-    return PlainTime.made(self.#made.core, self.#made.moved("add", duration));
-  }
-
-  subtract(duration: unknown): PlainTime {
-    const self = PlainTime.brand.receive(this, "subtract");
-    return PlainTime.made(self.#made.core, self.#made.moved("subtract", duration));
-  }
-
   with(fields: unknown, options?: unknown): PlainTime {
     const self = PlainTime.brand.receive(this, "with");
     const partial = Core.partial(fields);
@@ -86,41 +64,15 @@ export class PlainTime {
       throw Core.type("Argument to with() must contain some date/time fields.");
     const record = Core.time(partial, true);
     record.overflow = Core.overflow(options, `${NAME}.prototype.with`);
-    return PlainTime.made(self.#made.core, self.#made.call("with", undefined, record));
-  }
-
-  until(other: unknown, options?: unknown): Duration {
-    return PlainTime.brand.receive(this, "until").#difference("until", other, options);
-  }
-
-  since(other: unknown, options?: unknown): Duration {
-    return PlainTime.brand.receive(this, "since").#difference("since", other, options);
-  }
-
-  #difference(op: string, other: unknown, options: unknown): Duration {
-    const method = `${NAME}.prototype.${op}`;
-    const target = this.#made.core.time(other, undefined, method);
-    return Duration.made(this.#made.core, this.#made.difference(op, target, options, method));
+    return PlainTime.brand.made(self.#made.core, self.#made.call("with", undefined, record));
   }
 
   round(roundTo: unknown): PlainTime {
     const self = PlainTime.brand.receive(this, "round");
-    return PlainTime.made(
+    return PlainTime.brand.made(
       self.#made.core,
       self.#made.rounded(roundTo, "Temporal.PlainDateTime.prototype.round"),
     );
-  }
-
-  equals(other: unknown): unknown {
-    const self = PlainTime.brand.receive(this, "equals");
-    const method = `${NAME}.prototype.equals`;
-    return self.#made.ask("equals", self.#made.core.time(other, undefined, method));
-  }
-
-  toLocaleString(locales?: unknown, options?: unknown): unknown {
-    return PlainTime.brand
-      .receive(this, "toLocaleString")
-      .#made.localized(this, locales, options, NAME);
   }
 
   toString(options?: unknown): unknown {
@@ -133,13 +85,5 @@ export class PlainTime {
       undefined,
       Core.rounding(read),
     );
-  }
-
-  toJSON(): unknown {
-    return PlainTime.brand.receive(this, "toJSON").#made.json();
-  }
-
-  valueOf(): never {
-    throw Made.unordered(NAME);
   }
 }
