@@ -91,6 +91,8 @@
 //!   read alone as `unread` (`Renames`).
 //! - F66: a parked call's run committed past a released and a resident index, then emptied: its
 //!   images carried and no call left waiting (`Parked`). Alone as `parked`.
+//! - F69: `n` and `10n` calls each scheduling a job its device then canceled or ran, then emptied:
+//!   no job replayed in another state than it ended in (`Replay`). Alone as `scheduled`.
 //! - `corrupt`: a store found corrupt serves again after one emptied open, and one whose outbox
 //!   is of another format opens emptied with nothing replayed (`Frozen`; `corrupt.rs`).
 //! - `packed` (F51): `n` and `10n` batches of growing size, from empty to past a block's bound,
@@ -100,14 +102,15 @@
 use std::process::ExitCode;
 
 use super::store::{
-    Carry, Unpaid, carry_failing, cleared as probe_cleared, cut as probe_cut,
+    Carry, Ended, Unpaid, carry_failing, cleared as probe_cleared, cut as probe_cut,
     cut_held as probe_cut_held, cut_sent as probe_cut_sent, doubled as probe_doubled,
     doubled_full as probe_doubled_full, elsewhere as probe_elsewhere, emptied as probe_emptied,
     faulted as probe_faulted, filed as probe_filed, foreign as probe_foreign,
     parked as probe_parked, relocated as probe_relocated, retyping as probe_retyping,
-    revived as probe_revived, rotted as probe_rotted, stranded as probe_stranded,
-    uncarried as probe_uncarried, unheaded as probe_unheaded, unkept as probe_unkept,
-    unpaid as probe_unpaid, unwritten as probe_unwritten, wiped as probe_wiped,
+    revived as probe_revived, rotted as probe_rotted, scheduled as probe_scheduled,
+    stranded as probe_stranded, uncarried as probe_uncarried, unheaded as probe_unheaded,
+    unkept as probe_unkept, unpaid as probe_unpaid, unwritten as probe_unwritten,
+    wiped as probe_wiped,
 };
 
 /// docs/spec/sync/pages.yaml, Rejected
@@ -1542,6 +1545,24 @@ fn parked(n: usize) -> Result<bool, String> {
     Ok(pass)
 }
 
+/// docs/spec/storage/outbox.md, Replay; docs/spec/mutations/scheduler.yaml, Cancel
+fn scheduled(n: usize) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    let mut pass = true;
+    for (ended, name) in [(Ended::Canceled, "canceled"), (Ended::Ran, "ran")] {
+        pass &= super::none(
+            "F69",
+            &format!("outbox jobs {name} before an emptying, replayed in another state"),
+            "jobs",
+            n as u64,
+            probe_scheduled(&dir, n, ended).map_err(fail)?,
+            probe_scheduled(&dir, 10 * n, ended).map_err(fail)?,
+        );
+    }
+    Ok(pass)
+}
+
 fn uncarried(n: usize) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
     let fail = |error: storage::StorageError| error.to_string();
@@ -2115,6 +2136,18 @@ fn mixed() -> Result<bool, String> {
     ) && pass)
 }
 
+/// docs/spec/storage/outbox.md, Cut: F1, a torn tail of unsynced calls revived by a reopen.
+fn torn(n: usize) -> Result<bool, String> {
+    Ok(super::none(
+        "F1",
+        "outbox torn tail revived",
+        "calls",
+        n as u64,
+        crate::probe::torn(n).map_err(|error| error.to_string())? as u64,
+        crate::probe::torn(10 * n).map_err(|error| error.to_string())? as u64,
+    ))
+}
+
 pub fn run(args: &[String]) -> ExitCode {
     let n = 1;
     let alone = match args.first().map(String::as_str) {
@@ -2126,6 +2159,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("durable") => Some(durable(100, 5)),
         Some("elsewhere") => Some(elsewhere(10)),
         Some("parked") => Some(parked(10)),
+        Some("scheduled") => Some(scheduled(10)),
         Some("doubled") => Some(doubled(1)),
         Some("relocated") => Some(relocated(10)),
         Some("faulted") => Some(faulted(3)),
@@ -2150,22 +2184,8 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         };
     }
-    let revived = match (crate::probe::torn(n), crate::probe::torn(10 * n)) {
-        (Ok(small), Ok(large)) => (small as u64, large as u64),
-        (Err(error), _) | (_, Err(error)) => {
-            eprintln!("outbox: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let torn = super::none(
-        "F1",
-        "outbox torn tail revived",
-        "calls",
-        n as u64,
-        revived.0,
-        revived.1,
-    );
     let gates = [
+        torn(n),
         pins(10),
         extents(10),
         rewritten(10).and_then(|pass| Ok(rewritten_torn(10)? & pass)),
@@ -2173,6 +2193,7 @@ pub fn run(args: &[String]) -> ExitCode {
         unread_page(10),
         uncarried(n),
         parked(10),
+        scheduled(10),
         failing(4),
         full(n),
         withdrawn(n).and_then(|pass| Ok(gapped(n.max(3))? & handed(n.max(3))? & pass)),
@@ -2201,7 +2222,7 @@ pub fn run(args: &[String]) -> ExitCode {
         resumes(1_000),
         sealed(100),
     ];
-    let mut pass = torn;
+    let mut pass = true;
     for gate in gates {
         match gate {
             Ok(held) => pass &= held,

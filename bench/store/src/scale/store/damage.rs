@@ -4,14 +4,24 @@ use crate::fixture::fresh;
 use std::path::Path;
 use storage::{
     EmbeddedStore, Rejection, RemoteIdMap, RemoteRowTarget, RemoteSettlementOutcome, RunEffects,
-    RunFinish, RunPush, RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement,
-    Value,
+    RunFinish, RunPush, RunStart, RunWrite, ScheduledFunctionKind, ScheduledJob, ScheduledState,
+    StorageError, StoreSchema, TableDef, TablePlacement, Value,
 };
 use value::Object;
 
 use super::{DRAFTS, NOTES, keeper, keeping, note, notes, number, settle, stage};
 
 pub fn put(store: &EmbeddedStore, mutation: &str, at: usize) -> Result<i64, StorageError> {
+    put_effects(store, mutation, at, RunEffects::default())
+}
+
+/// [`put`], its run's effects `effects`.
+fn put_effects(
+    store: &EmbeddedStore,
+    mutation: &str,
+    at: usize,
+    effects: RunEffects,
+) -> Result<i64, StorageError> {
     store.run().start(RunStart {
         device: false,
         args: Some(Value::Object(Object::new())),
@@ -38,10 +48,79 @@ pub fn put(store: &EmbeddedStore, mutation: &str, at: usize) -> Result<i64, Stor
         .finish(RunFinish::Returned {
             result: None,
             commit_ts: false,
-            effects: RunEffects::default(),
+            effects,
             changes: false,
         })?
         .commit_seq)
+}
+
+/// How a scheduled job ended on its device before an emptying (docs/spec/mutations/scheduler.yaml,
+/// Cancel, Unreplicated).
+#[derive(Clone, Copy)]
+pub enum Ended {
+    Canceled,
+    Ran,
+}
+
+/// docs/spec/mutations/scheduler.yaml, Cancel, Unreplicated; docs/spec/storage/outbox.md, Replay:
+/// `n` queued mutations each scheduling one job, which its device then cancels or runs to its end;
+/// the store emptied, its calls replayed. The jobs the replay writes back in another state than the
+/// one they ended in.
+pub fn scheduled(dir: &Path, n: usize, ended: Ended) -> Result<u64, StorageError> {
+    let label = match ended {
+        Ended::Canceled => "canceled",
+        Ended::Ran => "ran",
+    };
+    let (path, store, _) = unanswered(dir, &format!("scale-scheduled-{label}-{n}"), 0)?;
+    let job = |at: usize| crate::fixture::minted("_scheduled_functions", at);
+    for at in 0..n {
+        let effects = RunEffects {
+            schedules: vec![ScheduledJob {
+                job_id: job(at),
+                kind: ScheduledFunctionKind::Mutation,
+                name: "notes:put".to_owned(),
+                args: Value::Object(Object::new()),
+                due_time: 0,
+                state: ScheduledState::Pending,
+                created_time: 1,
+                updated_time: 1,
+                error: None,
+            }],
+            ..RunEffects::default()
+        };
+        put_effects(&store, &format!("scheduling{at}"), at, effects)?;
+    }
+    for at in 0..n {
+        match ended {
+            Ended::Canceled => {
+                store.schedule().cancel(&job(at), 2, false)?;
+            }
+            Ended::Ran => {
+                let (leased, _) = store.schedule().lease().write(2, false)?;
+                let leased = leased.ok_or_else(|| {
+                    StorageError::Invariant("a scheduled job is not leasable".to_owned())
+                })?;
+                store.schedule().complete(&leased.job_id, 3)?;
+            }
+        }
+    }
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&notes())?;
+    carrying(&store)?;
+    let state = match ended {
+        Ended::Canceled => ScheduledState::Canceled,
+        Ended::Ran => ScheduledState::Complete,
+    };
+    let mut other = 0;
+    for at in 0..n {
+        if store.schedule().read(&job(at))?.map(|job| job.state) != Some(state) {
+            other += 1;
+        }
+    }
+    store.close()?;
+    Ok(other)
 }
 
 /// docs/spec/sync/pages.yaml, Rejected: `n` rows each inserted, then deleted, by two queued
