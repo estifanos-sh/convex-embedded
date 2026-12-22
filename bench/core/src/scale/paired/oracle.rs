@@ -1419,6 +1419,20 @@ enum Bin {
     Gone,
 }
 
+/// A device's second tab: its provider, the block insert it made, whether it signed in to another
+/// account than its device's, and the first of the three watches its view of the page made as
+/// its provider.
+#[derive(Clone, Copy)]
+struct Tab {
+    provider: u32,
+    inserted: u32,
+    other: bool,
+    watches: u32,
+}
+
+/// The watches a tab's view of a page makes: the page, its top level of blocks, its space.
+const TAB_WATCHES: u32 = 3;
+
 /// A device's view of a page: its `pages:get` watch, its first `pages:blocks` page of the top
 /// level (its `spaces:get` and `rev:newest` the two ids after it), and each level of the page's
 /// body it reads, as the demo's editor reads a level a page at a time while its last page can
@@ -1528,9 +1542,8 @@ pub(super) struct Rooms {
     /// Each device's admissions counted as its Signout or Reauth act signed it in again, while
     /// that sign-in is not admitted.
     signing: [Option<(u32, Option<&'static str>)>; DEVICES],
-    /// Each device's second tab while it is open: its provider, the block insert it made, and
-    /// whether it signed in to another account than its device's.
-    tabs: [Option<(u32, u32, bool)>; DEVICES],
+    /// Each device's second tab while it is open.
+    tabs: [Option<Tab>; DEVICES],
     /// Every check that failed, its name and what it found.
     failed: Vec<(&'static str, String)>,
     watches: u32,
@@ -2614,6 +2627,35 @@ impl Rooms {
             (*held, *listed) = (keyed, unsaved);
         }
         Ok(())
+    }
+
+    /// Device `at`'s second tab's view of `page` opened as its `provider`, as a second tab of the
+    /// demo renders the page it opened: the first of its [`TAB_WATCHES`] watches.
+    fn tabbed(&mut self, at: usize, page: usize, provider: u32) -> Result<u32, String> {
+        let Some(id) = self.pages.get(page).map(|page| page.id.clone()) else {
+            return Ok(self.watches);
+        };
+        let space = self.place(page);
+        let first = self.watches;
+        self.watches += TAB_WATCHES;
+        let requests = [
+            request(CallKind::Query, "pages:get", &object(&[("id", id.clone())])),
+            blocked(&id, &Value::Null, (&Value::Null, &Value::Null), None),
+            request(CallKind::Query, "spaces:get", &object(&[("id", space)])),
+        ];
+        let peer = self.world.peers.get_mut(at).ok_or("no such device")?;
+        peer.driven.drive(
+            (first..)
+                .zip(requests)
+                .map(|(watch, asked)| CoreInput::Watch {
+                    watch,
+                    provider,
+                    request: stood(provider, asked),
+                    hosted: true,
+                })
+                .collect(),
+        )?;
+        Ok(first)
     }
 
     /// A watch of `name` on device `at` opened: its subscriber.
@@ -3958,7 +4000,7 @@ impl Rooms {
     /// than its device's: its own views are made as its device's provider, so they load until
     /// that account is admitted again (docs/spec/runtime/kernel.yaml, Admitted).
     fn ousted(&self, at: usize) -> bool {
-        matches!(self.tabs[at], Some((.., true)))
+        self.tabs[at].is_some_and(|tab| tab.other)
     }
 
     /// The reactions to or visits of `id` still waiting for a provider naming their account
@@ -4644,10 +4686,22 @@ impl Rooms {
                     }
                     pending.1
                 });
-                self.tabs[at] = Some((provider, inserted, other));
+                let watches = self.tabbed(at, page, provider)?;
+                self.tabs[at] = Some(Tab {
+                    provider,
+                    inserted,
+                    other,
+                    watches,
+                });
             }
             Act::Retire { at, late } => {
-                let Some((provider, inserted, other)) = self.tabs[at].take() else {
+                let Some(Tab {
+                    provider,
+                    inserted,
+                    other,
+                    watches,
+                }) = self.tabs[at].take()
+                else {
                     self.untaken(act, "its device has no second tab open");
                     return Ok(());
                 };
@@ -4668,7 +4722,11 @@ impl Rooms {
                 if late {
                     peer.unanswered.get_or_insert_with(Vec::new);
                 }
-                peer.driven.drive(vec![CoreInput::Retire { provider }])?;
+                let mut closed: Vec<CoreInput> = (watches..watches + TAB_WATCHES)
+                    .map(|watch| CoreInput::Unwatch { watch })
+                    .collect();
+                closed.push(CoreInput::Retire { provider });
+                peer.driven.drive(closed)?;
                 // docs/spec/runtime/kernel.yaml, Gated
                 let excuse = if unnamed {
                     Excuse::Ended
@@ -4945,7 +5003,10 @@ impl Rooms {
                 self.world.socket.stalled.insert(peer.session);
             }
             Act::Resign { at } => {
-                let Some((provider, inserted, _)) = self.tabs[at] else {
+                let Some(Tab {
+                    provider, inserted, ..
+                }) = self.tabs[at]
+                else {
                     self.untaken(act, "its device has no second tab open");
                     return Ok(());
                 };
@@ -5109,9 +5170,8 @@ impl Rooms {
                 let stood = self.signing[at].map_or_else(|| self.account(at), |signing| signing.1);
                 let unread = self.world.unread(at, None);
                 // A tab of the device's own account reads the token the signout empties.
-                let tab = self.tabs[at].is_some_and(|(provider, _, other)| {
-                    !other && self.world.unread(at, Some(provider))
-                });
+                let tab = self.tabs[at]
+                    .is_some_and(|tab| !tab.other && self.world.unread(at, Some(tab.provider)));
                 for (_, call, name, excuse, then) in
                     self.pending.iter_mut().filter(|pending| pending.0 == at)
                 {
@@ -8072,6 +8132,30 @@ impl Rooms {
         self.locks.entry((at, account)).or_insert(Lock::New)
     }
 
+    /// The account each provider of device `at` names: its device's ([`Self::account`]), and its
+    /// second tab's, the account that tab signed in to or else its device's.
+    fn naming(&self, at: usize) -> Vec<(u32, Option<&'static str>)> {
+        let Some(peer) = self.world.peers.get(at) else {
+            return Vec::new();
+        };
+        let mut named = vec![(peer.provider, self.account(at))];
+        if let Some(tab) = self.tabs[at] {
+            let account = match &peer.tab {
+                Some((provider, token)) if *provider == tab.provider => {
+                    let held = self.world.renewed(token);
+                    self.world
+                        .peers
+                        .iter()
+                        .map(|peer| peer.user)
+                        .find(|user| super::token(user) == held)
+                }
+                _ => self.account(at),
+            };
+            named.push((tab.provider, account));
+        }
+        named
+    }
+
     /// The account device `at`'s session stands in: its own, or the co-member's a `reauth`
     /// signed it in to.
     fn account(&self, at: usize) -> Option<&'static str> {
@@ -8402,7 +8486,8 @@ impl Rooms {
 
     /// The step `act` taken and checked: the check that failed, if one did.
     pub(super) fn step(&mut self, act: &Act) -> Result<Option<(&'static str, String)>, String> {
-        let stood: [Option<&'static str>; DEVICES] = std::array::from_fn(|at| self.account(at));
+        let stood: [Vec<(u32, Option<&'static str>)>; DEVICES] =
+            std::array::from_fn(|at| self.naming(at));
         self.act(act)?;
         for at in 0..DEVICES {
             if !self.online(at) {
@@ -8444,20 +8529,24 @@ impl Rooms {
     /// found where one did.
     fn disclosed(
         &mut self,
-        stood: &[Option<&'static str>; DEVICES],
+        stood: &[Vec<(u32, Option<&'static str>)>; DEVICES],
     ) -> Result<Option<String>, String> {
         let users: BTreeSet<&'static str> = self.world.peers.iter().map(|peer| peer.user).collect();
         let mut read = BTreeMap::new();
         let mut found = None;
-        for (at, was) in stood.iter().enumerate() {
-            let now = self.account(at);
+        for (at, before) in stood.iter().enumerate() {
+            let after = self.naming(at);
+            let named = |provider: u32, of: &[(u32, Option<&'static str>)]| {
+                of.iter()
+                    .find(|(named, _)| *named == provider)
+                    .map(|(_, account)| *account)
+            };
             let Some(peer) = self.world.peers.get_mut(at) else {
                 continue;
             };
-            let provider = peer.provider;
             let driven = &mut peer.driven;
             let published = driven.published.as_deref().unwrap_or_default();
-            let shown: Vec<(String, Vec<u8>, Rowed)> = published
+            let shown: Vec<Shown> = published
                 .get(driven.read..)
                 .unwrap_or_default()
                 .iter()
@@ -8465,24 +8554,28 @@ impl Rooms {
                     let Some(CoreAnswer::Returned { value }) = &publication.answer else {
                         return None;
                     };
-                    let (_, name, args) = publication.subscribers.iter().find_map(|watch| {
-                        driven
-                            .watched
-                            .get(watch)
-                            .filter(|(made, ..)| *made == Some(provider))
-                    })?;
+                    let (stands, name, args) =
+                        publication.subscribers.iter().find_map(|watch| {
+                            let (made, name, args) = driven.watched.get(watch)?;
+                            let made = (*made)?;
+                            let was = named(made, before);
+                            let now = named(made, &after);
+                            (was.is_some() || now.is_some()).then(|| {
+                                ([was.flatten(), now.flatten()], name.clone(), args.clone())
+                            })
+                        })?;
                     let mut shown = BTreeMap::new();
                     rowed(&Value::decode(value).ok()?, &mut shown);
-                    (!shown.is_empty()).then(|| (name.clone(), args.clone(), shown))
+                    (!shown.is_empty()).then_some((stands, name, args, shown))
                 })
                 .collect();
             driven.read = published.len();
-            for (name, args, shown) in shown {
+            for ([was, now], name, args, shown) in shown {
                 if found.is_some() {
                     break;
                 }
                 let mut readable = BTreeSet::new();
-                for account in [*was, now].into_iter().flatten() {
+                for account in [was, now].into_iter().flatten() {
                     readable.extend(self.readable(&mut read, account, &name, &args)?);
                 }
                 let unread: Vec<(&Vec<u8>, &String)> = shown
@@ -8494,7 +8587,7 @@ impl Rooms {
                 }
                 for other in users
                     .iter()
-                    .filter(|user| ![*was, now].contains(&Some(**user)))
+                    .filter(|user| ![was, now].contains(&Some(**user)))
                 {
                     let theirs = self.readable(&mut read, other, &name, &args)?;
                     if let Some((_, row)) = unread.iter().find(|(said, _)| theirs.contains(*said)) {
@@ -8980,6 +9073,10 @@ fn reads(peer: &mut super::Peer) -> Vec<CoreInput<'static>> {
 
 /// The rows an answer holds, each by what it says ([`rowed`]), with its text.
 type Rowed = BTreeMap<Vec<u8>, String>;
+
+/// A publication to a watch made as one of a device's providers: the accounts that provider
+/// named before and after the step, the watch's function and arguments, and the rows it shows.
+type Shown = ([Option<&'static str>; 2], String, Vec<u8>, Rowed);
 
 /// The rows the deployment answered each account asking a function of its arguments in one step.
 type Readable = BTreeMap<(&'static str, String, Vec<u8>), BTreeSet<Vec<u8>>>;
