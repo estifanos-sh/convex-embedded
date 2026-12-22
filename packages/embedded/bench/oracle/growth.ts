@@ -936,6 +936,22 @@ export class Growth {
         if (sourced !== "a,b,c")
           failures.push(`a unit of three sources named its sourced cells ${sourced}`);
       }
+      const plain: Unit = {
+        unit: "",
+        marks: new ArrayBuffer(0),
+        sources: new Uint8Array([0]).buffer,
+        cells: [],
+      };
+      const doubled = new Embedded({}, Embedded.encode([plain, plain]), undefined, undefined, {});
+      for (const read of ["units", "named", "sourced"] as const) {
+        let refused = false;
+        try {
+          void doubled[read];
+        } catch {
+          refused = true;
+        }
+        if (!refused) failures.push(`held bytes with two plain units read their ${read}`);
+      }
     } catch (error) {
       failures.push(error instanceof Error ? error.message : String(error));
     }
