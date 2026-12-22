@@ -8,14 +8,19 @@
 //! the mutation id its wait was laid under: a crash while it waits keeps it, and a relaunch after it
 //! landed pushes it no second time (docs/spec/storage/outbox.md, Parked). Where the deployment
 //! refuses it after its action ended across a crash, Bob's device keeps it as a `rejected` revision
-//! of the secret (docs/spec/mutations/revisions.yaml, Called; Principle 5).
+//! of the secret (docs/spec/mutations/revisions.yaml, Called; Principle 5). Where his device
+//! closes while the pay waits, its store holds the pay sealed, never its plaintext; and where he
+//! calls `vaults:repay` as a provider whose sign-in never answered, so the call waits for its
+//! admission in no account whose keys his device holds, its store holds a stand-in of the pay
+//! (docs/spec/fields/sealed.yaml, Unkeyed, Laid; docs/spec/storage/outbox.md, Parked;
+//! docs/spec/runtime/kernel.yaml, Gated).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use bench_trace::gate;
-use binding::{CallKind, CoreInput};
+use binding::{CallKind, CallRequest, CoreAnswer, CoreInput, Stand};
 use value::Value;
 
 use super::{Driven, Peer, Socket, World, object, request, token};
@@ -23,6 +28,7 @@ use super::{Driven, Peer, Socket, World, object, request, token};
 const RUN: &str = "parked";
 const LATER: &str = "parked-later";
 const REPAID: &str = "vaults:repay";
+pub(super) const SALARY: f64 = 918_273.0;
 
 /// How the run ends while the pay waits.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,9 +44,29 @@ enum Close {
     Corrupted,
     /// Bob's store's next durable sync fails while the pay waits, and it reopens.
     Unsynced,
+    /// Bob's device closes cleanly while the pay waits, and relaunches.
+    Closed,
+    /// Bob calls `vaults:repay` itself as a provider whose sign-in never answered, and his
+    /// device closes cleanly while it waits for that admission.
+    Gated,
+}
+
+impl Close {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Kept => "kept",
+            Self::Crashed => "crashed",
+            Self::Refused => "refused",
+            Self::Corrupted => "corrupted",
+            Self::Unsynced => "unsynced",
+            Self::Closed => "closed",
+            Self::Gated => "gated",
+        }
+    }
 }
 
 /// What Bob's device pushed, and what it kept of the secret.
+#[derive(Default)]
 struct Pushed {
     /// The functions of the records his pushes carried, in the order they were sent.
     order: Vec<String>,
@@ -50,6 +76,8 @@ struct Pushed {
     rejected: Vec<String>,
     /// Whether the action's caller heard its answer once the world was quiet.
     answered: bool,
+    /// The calls Bob's closed store held the pay's salary in as plaintext.
+    plain: usize,
 }
 
 fn drive(world: &mut World, kind: CallKind, name: &str, args: &Value) -> Result<u32, String> {
@@ -62,12 +90,12 @@ fn drive(world: &mut World, kind: CallKind, name: &str, args: &Value) -> Result<
     Ok(call)
 }
 
-fn text(value: &str) -> Value {
+pub(super) fn text(value: &str) -> Value {
     Value::String(value.to_owned())
 }
 
 /// The functions Bob's pushes carried in order, and the mutation ids the pay was pushed under.
-fn pushes(world: &mut World) -> (Vec<String>, Vec<String>) {
+pub(super) fn pushes(world: &mut World) -> (Vec<String>, Vec<String>) {
     let (mut order, mut ids) = (Vec::new(), Vec::new());
     for frame in world
         .socket
@@ -92,13 +120,51 @@ fn pushes(world: &mut World) -> (Vec<String>, Vec<String>) {
     (order, ids)
 }
 
+fn holds_salary(value: &Value) -> bool {
+    match value {
+        Value::Float64(number) => (*number - SALARY).abs() < f64::EPSILON,
+        Value::Array(items) => items.iter().any(holds_salary),
+        Value::Object(object) => object.iter().any(|(_, value)| holds_salary(value)),
+        _ => false,
+    }
+}
+
+/// The calls the closed store at `path` holds in its outbox, under the partition its core stood
+/// in, `standing`, whose arguments hold the pay's salary as plaintext.
+pub(super) fn plaintext(path: &Path, standing: &str) -> Result<usize, String> {
+    let store = storage::EmbeddedStore::open(
+        &path.to_string_lossy(),
+        "",
+        standing,
+        super::super::device::entropy(),
+        crate::KEY,
+        super::super::device::now(1),
+    )
+    .map_err(|error| error.to_string())?;
+    let requeued = store
+        .outbox()
+        .carry(&[])
+        .map_err(|error| error.to_string())?;
+    let plain = requeued
+        .replays
+        .iter()
+        .chain(requeued.waiting.iter().map(|(carried, ..)| carried))
+        .chain(&requeued.loading)
+        .filter(|carried| holds_salary(&carried.args))
+        .count();
+    store.close().map_err(|error| error.to_string())?;
+    Ok(plain)
+}
+
 /// Bob's device ended as `close` says while the pay waits, and the world settled: whether the
-/// action's caller heard its answer before any relaunch took the host's calls away.
-fn closed(world: &mut World, close: Close, action: u32) -> Result<bool, String> {
+/// action's caller heard its answer before any relaunch took the host's calls away, and the calls
+/// his closed store held the salary in as plaintext.
+fn closed(world: &mut World, close: Close, action: u32) -> Result<(bool, usize), String> {
     let heard = |world: &mut World| -> Result<bool, String> {
         let peer = world.peers.get_mut(1).ok_or("no bob")?;
         Ok(peer.driven.settled(action).is_some())
     };
+    let mut plain = 0;
     let answered = match close {
         Close::Corrupted | Close::Unsynced => {
             let peer = world.peers.get_mut(1).ok_or("no bob")?;
@@ -127,13 +193,69 @@ fn closed(world: &mut World, close: Close, action: u32) -> Result<bool, String> 
             world.restart_between(1, true, &|_| Ok(()))?;
             answered
         }
+        Close::Closed | Close::Gated => {
+            let standing = world.peers.get(1).ok_or("no bob")?.driven.core.standing();
+            let held = std::cell::Cell::new(0);
+            world.restart_between(1, true, &|path| {
+                held.set(plaintext(path, &standing)?);
+                Ok(())
+            })?;
+            plain = held.get();
+            false
+        }
     };
     world.settle()?;
-    Ok(answered)
+    Ok((answered, plain))
+}
+
+/// Bob's `salary` of the pay, as the calls `owner` writes it.
+pub(super) fn pay() -> Value {
+    object(&[("owner", text("bob")), ("salary", Value::Float64(SALARY))])
+}
+
+/// Bob's call of `name` with `args`, made as a provider whose sign-in his host has not answered,
+/// so it waits for that admission; its host answers it with `tab`'s token where named, as a
+/// second tab signed in to another account does: its call.
+pub(super) fn gated(
+    world: &mut World,
+    tab: Option<&str>,
+    name: &str,
+    args: &Value,
+) -> Result<u32, String> {
+    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    let arrive = peer.driven.next_call();
+    peer.driven.drive(vec![CoreInput::Arrive {
+        call: arrive,
+        hosted: true,
+    }])?;
+    let Some(CoreAnswer::Provider { provider }) = peer.driven.settled(arrive) else {
+        return Err("arrive numbered no provider".to_owned());
+    };
+    if let Some(account) = tab {
+        peer.tab = Some((provider, token(account)));
+    }
+    let auth = peer.driven.next_call();
+    let call = peer.driven.next_call();
+    peer.driven.drive(vec![
+        CoreInput::Auth {
+            call: auth,
+            provider,
+            source: true,
+            fresh: true,
+        },
+        CoreInput::Call {
+            call,
+            request: CallRequest {
+                stand: Stand::Provider { provider },
+                ..request(CallKind::Mutation, name, args)
+            },
+        },
+    ])?;
+    Ok(call)
 }
 
 /// The bench deployment in process with Alice's and Bob's devices booted and settled.
-fn booted(pack: &str, program: &str, dir: &Path) -> Result<World, String> {
+pub(super) fn booted(pack: &str, program: &str, dir: &Path) -> Result<World, String> {
     let mut world = World {
         socket: Socket::open(program)?,
         peers: Vec::new(),
@@ -194,6 +316,23 @@ fn measured(pack: &str, program: &str, dir: &Path, close: Close) -> Result<Pushe
             CoreInput::Network { online: false },
             CoreInput::Network { online: true },
         ])?;
+        if close == Close::Gated {
+            let args = object(&[
+                ("secret", secret),
+                ("vault", vault),
+                ("run", text(RUN)),
+                ("pay", pay()),
+            ]);
+            let call = gated(&mut world, None, REPAID, &args)?;
+            let (_, plain) = closed(&mut world, close, call)?;
+            return Ok(Pushed {
+                order: Vec::new(),
+                ids: Vec::new(),
+                rejected: Vec::new(),
+                answered: false,
+                plain,
+            });
+        }
         let action = drive(
             &mut world,
             CallKind::Action,
@@ -202,7 +341,7 @@ fn measured(pack: &str, program: &str, dir: &Path, close: Close) -> Result<Pushe
                 ("secret", secret.clone()),
                 ("vault", vault),
                 ("run", text(RUN)),
-                ("salary", Value::Float64(2.0)),
+                ("salary", Value::Float64(SALARY)),
             ]),
         )?;
         drive(
@@ -211,7 +350,7 @@ fn measured(pack: &str, program: &str, dir: &Path, close: Close) -> Result<Pushe
             "spreads:seed",
             &object(&[("run", text(LATER)), ("n", Value::Float64(1.0))]),
         )?;
-        let answered = closed(&mut world, close, action)?;
+        let (answered, plain) = closed(&mut world, close, action)?;
         let (order, ids) = pushes(&mut world);
         let history = world.call(
             1,
@@ -230,6 +369,7 @@ fn measured(pack: &str, program: &str, dir: &Path, close: Close) -> Result<Pushe
             ids,
             rejected,
             answered,
+            plain,
         })
     })();
     world.socket.close();
@@ -251,34 +391,28 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
         Close::Refused,
         Close::Corrupted,
         Close::Unsynced,
+        Close::Closed,
+        Close::Gated,
     ]
     .map(|close| {
-        let at = dir.join(match close {
-            Close::Kept => "kept",
-            Close::Crashed => "crashed",
-            Close::Refused => "refused",
-            Close::Corrupted => "corrupted",
-            Close::Unsynced => "unsynced",
-        });
+        let at = dir.join(close.name());
         let measured = measured(pack, program, &at, close);
         std::fs::remove_dir_all(&at).ok();
         measured
     });
-    let [kept, crashed, refused, corrupted, unsynced] = runs.map(|run| {
+    let [kept, crashed, refused, corrupted, unsynced, closed, gated] = runs.map(|run| {
         run.unwrap_or_else(|error| {
             eprintln!("parked: {error}");
             Pushed {
-                order: Vec::new(),
-                ids: Vec::new(),
-                rejected: Vec::new(),
-                answered: false,
+                plain: usize::MAX,
+                ..Pushed::default()
             }
         })
     });
-    let shown = |pushed: &Pushed| serde_json::json!({ "order": pushed.order, "ids": pushed.ids, "rejected": pushed.rejected, "answered": pushed.answered });
+    let shown = |pushed: &Pushed| serde_json::json!({ "order": pushed.order, "ids": pushed.ids, "rejected": pushed.rejected, "answered": pushed.answered, "plain": pushed.plain });
     println!(
         "parked {}",
-        serde_json::json!({ "kept": shown(&kept), "crashed": shown(&crashed), "refused": shown(&refused), "corrupted": shown(&corrupted), "unsynced": shown(&unsynced) })
+        serde_json::json!({ "kept": shown(&kept), "crashed": shown(&crashed), "refused": shown(&refused), "corrupted": shown(&corrupted), "unsynced": shown(&unsynced), "closed": shown(&closed), "gated": shown(&gated) })
     );
     let overtaken = |pushed: &Pushed| {
         let waited = pushed.order.iter().position(|function| function == REPAID);
@@ -308,6 +442,11 @@ pub(in super::super) fn run(args: &[String]) -> ExitCode {
             "rejected revisions of a waiting write refused after its action ended",
             refused.rejected.len() as u64,
             1,
+        ),
+        (
+            "waiting writes whose closed store held a sealed argument as plaintext",
+            (closed.plain + gated.plain) as u64,
+            0,
         ),
         (
             "actions waiting on a write unanswered once a reopen quieted",

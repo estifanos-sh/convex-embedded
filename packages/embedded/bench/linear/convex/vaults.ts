@@ -69,6 +69,18 @@ export const history = replicated.query({
     await revisions("secrets").list(ctx, secret, { numItems: 10, cursor: null }),
 });
 
+/** `secret`'s pay. */
+export const paid = replicated.query({
+  args: { secret: v.id("secrets") },
+  handler: async (ctx, { secret }) => (await ctx.db.get("secrets", secret))?.pay ?? null,
+});
+
+/** The device's call revisions, newest first (docs/spec/mutations/revisions.yaml, Called). */
+export const called = replicated.query({
+  args: {},
+  handler: async (ctx) => await revisions.calls.list(ctx, { numItems: 10, cursor: null }),
+});
+
 /** An upload URL for a file a vault's row seals. */
 export const generateUploadUrl = replicated.mutation({
   args: {},

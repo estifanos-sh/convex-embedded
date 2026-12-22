@@ -63,6 +63,13 @@ impl Core {
         self.store.unlaid()
     }
 
+    /// docs/spec/sync/auth/partitions.yaml, Principal
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn standing(&self) -> String {
+        self.store.standing().key()
+    }
+
     /// docs/spec/runtime/kernel.yaml, Freed
     #[cfg(feature = "counters")]
     pub fn unsynced(&self) {

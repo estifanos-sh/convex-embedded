@@ -7,6 +7,6 @@ import * as $app from "../../vaults.js";
 
 export const experimental_reuseContext = true;
 
-const $reads = new Transports($app, "vaults").reads(["files", "history"]);
+const $reads = new Transports($app, "vaults").reads(["called", "files", "history", "paid"]);
 
-export const { files, history } = $reads;
+export const { called, files, history, paid } = $reads;

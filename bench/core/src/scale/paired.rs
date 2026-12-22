@@ -23,6 +23,7 @@ pub(super) mod closed;
 pub(super) mod created;
 pub(super) mod dormant;
 pub(super) mod followed;
+pub(super) mod laid;
 pub(super) mod left;
 pub(super) mod looked;
 pub(super) mod oracle;
