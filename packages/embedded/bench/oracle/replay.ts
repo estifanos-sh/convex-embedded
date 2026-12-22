@@ -1909,9 +1909,9 @@ export class Replay {
             [Transport.READ]: { kind: "open" },
             [Transport.ARGS]: { id },
           });
-          const stored = valueItems(valueField(shadows, "changes") ?? [])
-            .flatMap((changes) => (Array.isArray(changes) ? changes : [changes]))
-            .find((change) => valueField(change, "rowId") === id);
+          const stored = valueItems(valueField(shadows, "changes") ?? []).find(
+            (change) => valueField(change, "rowId") === id,
+          );
           if (valueField(valueField(stored ?? null, "fields") ?? null, "key") === "edited")
             this.#fail(
               "refused",
@@ -2290,17 +2290,16 @@ export class Replay {
               [Transport.ARGS]: { paginationOpts: { numItems: 1, cursor: null }, fail: false },
             });
             const caps = new Map<string, { cap: string; upTo: bigint }>();
-            for (const changes of valueItems(valueField(page, "changes") ?? []))
-              for (const change of valueItems(changes))
-                if (valueField(change, "rowId") === id)
-                  for (const held of valueItems(valueField(change, "caps") ?? [])) {
-                    const upTo = valueField(held, "upTo");
-                    if (typeof upTo === "bigint")
-                      caps.set(valueText(valueField(held, "field")), {
-                        cap: valueText(valueField(held, "cap")),
-                        upTo,
-                      });
-                  }
+            for (const change of valueItems(valueField(page, "changes") ?? []))
+              if (valueField(change, "rowId") === id)
+                for (const held of valueItems(valueField(change, "caps") ?? [])) {
+                  const upTo = valueField(held, "upTo");
+                  if (typeof upTo === "bigint")
+                    caps.set(valueText(valueField(held, "field")), {
+                      cap: valueText(valueField(held, "cap")),
+                      upTo,
+                    });
+                }
             return caps;
           };
           const follow = async (
