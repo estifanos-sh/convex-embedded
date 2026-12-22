@@ -477,11 +477,7 @@ export class Run {
 
   /** {@link Serial} */
   async #settled(): Promise<void> {
-    const { turn } = this.capture;
-    for (let last = turn.last; ; last = turn.last) {
-      await last;
-      if (last === turn.last) break;
-    }
+    await this.capture.turn.settle();
     if (this.#state.kind === "open") this.#state = { kind: "settled" };
   }
 

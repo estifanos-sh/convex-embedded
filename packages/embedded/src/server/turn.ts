@@ -6,10 +6,6 @@ export class Turn {
   #queued = 0;
 
   constructor(private readonly owed: { readonly owes: boolean; flush(): Promise<void> }) {}
-  get last(): Promise<unknown> {
-    return this.#last;
-  }
-
   queue<T>(begin: () => Promise<T>): Promise<T> {
     this.#queued += 1;
     return new Promise<T>((resolve, reject) => {
@@ -19,6 +15,14 @@ export class Turn {
         return begun.then(this.#settled, this.#settled);
       });
     });
+  }
+
+  /** {@link Serial} */
+  async settle(): Promise<void> {
+    for (let last = this.#last; ; last = this.#last) {
+      await last;
+      if (last === this.#last) return;
+    }
   }
 
   after<T>(work: () => Promise<T>): Promise<T> {

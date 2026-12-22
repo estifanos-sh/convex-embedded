@@ -22,6 +22,7 @@ import { getFunctionName } from "convex/server";
 import {
   asObjectValidator,
   ConvexError,
+  type GenericId,
   v,
   type GenericValidator,
   type Infer,
@@ -249,21 +250,34 @@ export class QueryRun {
       transport !== undefined,
       transport?.keys,
     );
+    const { turn } = capture;
+    /** {@link Serial} */
     const appCtx = {
       ...ctx,
       db: capture,
+      meta: {
+        ...ctx.meta,
+        getTransactionMetrics: () => turn.after(() => ctx.meta.getTransactionMetrics()),
+      },
+      storage: {
+        ...ctx.storage,
+        getUrl: (id: GenericId<"_storage">) => turn.after(() => ctx.storage.getUrl(id)),
+        getMetadata: (id: GenericId<"_storage">) => turn.after(() => ctx.storage.getMetadata(id)),
+      },
       runQuery: replicatedRunQuery(
         installation,
         capture.lineages,
         transport === undefined
-          ? (reference, args, options) => runQuery(ctx, reference, args, options)
+          ? (reference, args, options) => turn.after(() => runQuery(ctx, reference, args, options))
           : (reference, args, options) =>
-              disclosedRevisions(
-                (held, heldArgs, heldOptions) => runQuery(ctx, held, heldArgs, heldOptions),
-                capture,
-                reference,
-                args,
-                options,
+              turn.after(() =>
+                disclosedRevisions(
+                  (held, heldArgs, heldOptions) => runQuery(ctx, held, heldArgs, heldOptions),
+                  capture,
+                  reference,
+                  args,
+                  options,
+                ),
               ),
         carried === undefined
           ? undefined
@@ -275,8 +289,7 @@ export class QueryRun {
                   "EMBEDDED_INVARIANT",
                   `${name} is replicated but no read holds it.`,
                 );
-              /** {@link Serial} */
-              return await capture.turn.queue(() =>
+              return await turn.queue(() =>
                 target.nested(
                   ctx,
                   { ...carried.transport, stack: carried.stack },
@@ -294,9 +307,11 @@ export class QueryRun {
     syscalls.open();
     try {
       const value = await this.handler(appCtx, await capture.lineages.bind(Value.clone(authored)));
+      await turn.settle();
       if (from !== undefined) QueryRun.#held(from, await meter.used(), capture.paging?.usage ?? {});
       return { kind: "returned", value, capture };
     } catch (thrown) {
+      await turn.settle();
       /** {@link RefusalCodes} */
       return { kind: "thrown", error: (await meter.refuse(thrown)) ?? thrown, capture };
     } finally {
