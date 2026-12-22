@@ -4,6 +4,7 @@ use std::ops::{Bound, ControlFlow};
 use std::sync::Arc;
 
 use crate::Error;
+use crate::cache::Numbered;
 use crate::engine::{Admit, Order, Visit};
 use crate::filter;
 use crate::frame::{Item, Source};
@@ -94,17 +95,20 @@ pub(crate) fn hidden(
 }
 
 /// docs/spec/storage/segments.md, Sorted
-fn resume(older: &[Arc<Segment>], held: &mut [Near], kept: &mut Vec<(u64, Near)>) {
+pub(crate) type Nears = Numbered<u64, Near>;
+
+/// docs/spec/storage/segments.md, Sorted
+fn resume(older: &[Arc<Segment>], held: &mut [Near], kept: &mut Nears) {
     for (segment, near) in older.iter().zip(held) {
-        if let Some(at) = kept.iter().position(|(id, _)| *id == segment.id) {
-            *near = kept.swap_remove(at).1;
+        if let Some(found) = kept.remove(&segment.id) {
+            *near = found;
         }
     }
     kept.clear();
 }
 
 /// docs/spec/storage/segments.md, Sorted
-fn keep(older: &[Arc<Segment>], held: &mut [Near], kept: &mut Vec<(u64, Near)>) {
+fn keep(older: &[Arc<Segment>], held: &mut [Near], kept: &mut Nears) {
     kept.clear();
     kept.extend(
         older
@@ -137,12 +141,12 @@ impl<'a> Below<'a> {
     }
 
     /// docs/spec/storage/segments.md, Sorted
-    pub(crate) fn resume(&mut self, kept: &mut Vec<(u64, Near)>) {
+    pub(crate) fn resume(&mut self, kept: &mut Nears) {
         resume(self.segments, &mut self.held, kept);
     }
 
     /// docs/spec/storage/segments.md, Sorted
-    pub(crate) fn keep(&mut self, kept: &mut Vec<(u64, Near)>) {
+    pub(crate) fn keep(&mut self, kept: &mut Nears) {
         keep(self.segments, &mut self.held, kept);
     }
 

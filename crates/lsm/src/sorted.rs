@@ -214,7 +214,7 @@ pub(crate) struct Draft {
     stamp: u64,
     left: u64,
     /// docs/spec/storage/segments.md, Sorted
-    pub(crate) near: Vec<(u64, crate::segment::Near)>,
+    pub(crate) near: crate::version::Nears,
 }
 
 impl Draft {
@@ -227,7 +227,7 @@ impl Draft {
             node: sealed.first(),
             stamp,
             left: work,
-            near: Vec::new(),
+            near: crate::version::Nears::default(),
         }
     }
 

@@ -65,7 +65,7 @@ enum Mark {
 
 /// docs/spec/storage/lsm.yaml, Clock
 #[derive(Default)]
-struct Numbers(u64);
+pub(crate) struct Numbers(u64);
 
 impl Hasher for Numbers {
     fn finish(&self) -> u64 {
@@ -87,7 +87,7 @@ impl Hasher for Numbers {
     }
 }
 
-type Numbered<K, V> = HashMap<K, V, BuildHasherDefault<Numbers>>;
+pub(crate) type Numbered<K, V> = HashMap<K, V, BuildHasherDefault<Numbers>>;
 
 /// docs/spec/storage/lsm.yaml, Clock
 #[derive(Default, Clone, Copy)]
