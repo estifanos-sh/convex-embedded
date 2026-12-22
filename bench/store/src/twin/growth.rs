@@ -9,8 +9,8 @@
 //! deployment's stand-in) is attributed to its kind: allocations and bytes allocated (the counting
 //! allocator), the engine's lookups and steps, the store's file writes, bytes written and reads,
 //! the ops a call sends and the answer bytes it lands. Each count is divided by the records the
-//! operation carries and, for one whose output is the field whole ([`LANDS`]), by the row value's
-//! bytes. A kind whose median per-unit count grows more than
+//! operation carries and, for one landing an answer of the field whole ([`LANDS`]), by what its
+//! answer carries in bytes, and for a reopen ([`REOPEN`]) by the row value's bytes. A kind whose median per-unit count grows more than
 //! twofold for a tenfold axis, and by at least [`SLACK`] counts, is red, unless [`Baseline`]
 //! lists it.
 
@@ -89,13 +89,16 @@ pub(super) const KINDS: [Kind; 7] = [
 const ROUNDS: usize = 6;
 const SEED: u32 = 1;
 const SLACK: f64 = 2.0;
-/// The operations whose output is the field whole, every counter judged per byte of the row's
-/// value: a sync, a reopen, and a push or a refused write's push, whose answer from the twin's
-/// deployment carries every chunk of the field (`twin/deployment.rs`, `chunks`). A reopen's
-/// records are the pending records and the kept landing spans it places again, for a held field
-/// keeps each landing since its first own record pending (docs/spec/mutations/revisions.yaml,
-/// Shown) and its cost is what it touches (docs/spec/principles.yaml, Cost).
-const LANDS: [&str; 5] = [PUSH, REFUSE, "sync", "sync:held", "reopen:held"];
+/// The operations that land an answer of the field whole: a sync, and a push or a refused write's
+/// push, whose answer from the twin's deployment carries every chunk of the field
+/// (`twin/deployment.rs`, `chunks`). A landing is judged by what its answer carries in bytes and
+/// documents, every counter it spends on that answer per answer byte: the bytes hold the runs and
+/// the characters it lands together, so a count that grows with the writers or the items is judged
+/// against both (docs/spec/principles.yaml, Cost). Here the answer bytes are the chunks the answer
+/// carries.
+const LANDS: [&str; 4] = [PUSH, REFUSE, "sync", "sync:held"];
+/// The place of `answer bytes` among [`COUNTERS`], the unit of a landing ([`LANDS`]).
+const ANSWERED: usize = 8;
 /// A held device's push and the landing of its answer.
 const PUSH: &str = "push";
 /// A held device's push answered refused and the landing of that answer, its chars walked judged
@@ -107,7 +110,10 @@ const REFUSE: &str = "refuse";
 /// sweep judges every counter so too, for what a close closes grows with the axis.
 const CLOSE: &str = "close:held";
 /// The held device's open after its close, which runs a due compaction of the outbox whole, its
-/// writes within the bytes the open read (docs/spec/storage/outbox.md, Compact).
+/// writes within the bytes the open read (docs/spec/storage/outbox.md, Compact). It places the
+/// field whole again with no answer, every counter judged per byte of the row's value, its records
+/// the pending records and the kept landing spans it places again, for a held field keeps each
+/// landing since its first own record pending (docs/spec/mutations/revisions.yaml, Shown).
 const REOPEN: &str = "reopen:held";
 /// The held device's write, one unit.
 const WRITTEN: &str = "write:held";
@@ -193,7 +199,7 @@ fn spend(counts: &[(usize, u64)]) {
 
 /// The ops a call sent and the answer bytes it landed.
 pub(super) fn wire(ops: u64, answer: u64) {
-    spend(&[(7, ops), (8, answer)]);
+    spend(&[(7, ops), (ANSWERED, answer)]);
 }
 
 /// The chars stepped over to find a byte offset in a held text's piece
@@ -627,7 +633,9 @@ fn judge(
         {
             let units = |sample: &Sample| {
                 let records = sample.records.max(1) as f64;
-                if LANDS.contains(op) || *op == CLOSE {
+                if LANDS.contains(op) {
+                    records * sample.counts[ANSWERED].max(1) as f64
+                } else if *op == REOPEN || *op == CLOSE {
                     records * sample.bytes.max(1) as f64
                 } else {
                     records

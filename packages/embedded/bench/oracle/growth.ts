@@ -116,15 +116,18 @@ const ROUNDS = 6;
 const SEED = 1;
 /** The least a red count grows by, so a count of one more (a tree a level deeper) is not red. */
 const SLACK = 2;
-/** The counters each operation spends on the row's value whole, judged per byte of it: a push,
- * and a refused write's push, hands its replayed handler the row (the wire); a hosted write takes
- * the value whole and writes the row, reading only the chunks its changed runs cover
- * (docs/spec/fields/log.yaml, Intervals); a settle writes the row; a sync's output is the field
- * whole. Every other count of theirs is judged per operation. The
- * device's sweep (`bench/store/src/twin/growth.rs`, `LANDS`) judges a held reopen too, by the
- * pending records and kept landing spans it places again, as a held field keeps each landing since
- * its first own record pending (docs/spec/mutations/revisions.yaml, Shown); the deployment has no
- * reopen. */
+/** The counters each operation spends on the row's value whole, judged per byte of it: a hosted
+ * write takes the value whole and writes the row, reading only the chunks its changed runs cover
+ * (docs/spec/fields/log.yaml, Intervals); a settle writes the row. A landing is judged by what its
+ * answer carries in bytes and documents, every counter it spends on that answer per answer byte:
+ * the bytes hold the runs and the characters it lands together, so a count that grows with the
+ * writers or the items is judged against both (docs/spec/principles.yaml, Cost). Here the answer
+ * bytes are the row's value: a push, and a refused write's push, hands its replayed handler the row
+ * (the wire), and a sync's output is the field whole. Every other count of theirs is judged per
+ * operation. The device's sweep (`bench/store/src/twin/growth.rs`, `LANDS`, `REOPEN`) judges a held
+ * reopen too, by the row's value bytes and the pending records and kept landing spans it places
+ * again, as a held field keeps each landing since its first own record pending
+ * (docs/spec/mutations/revisions.yaml, Shown); the deployment has no reopen. */
 const WHOLE: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["push", new Set(["wire"])],
   ["refuse", new Set(["wire"])],

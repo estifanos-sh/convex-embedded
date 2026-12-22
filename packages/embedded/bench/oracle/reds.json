@@ -3,85 +3,11 @@
     "side": "device",
     "kind": "text",
     "axis": "writers",
-    "op": "push",
+    "op": "sync",
     "counter": "allocations",
-    "growth": 4.3,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "writers",
-    "op": "push",
-    "counter": "allocated",
-    "growth": 4.5,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "writers",
-    "op": "refuse",
-    "counter": "allocations",
-    "growth": 4.6,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "writers",
-    "op": "refuse",
-    "counter": "allocated",
-    "growth": 4.9,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "writers",
-    "op": "sync:held",
-    "counter": "allocations",
-    "growth": 3.6,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "writers",
-    "op": "sync:held",
-    "counter": "allocated",
-    "growth": 3.4,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "writers",
-    "op": "push",
-    "counter": "answer bytes",
-    "growth": 2.2,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
-    "note": "falls below 2x at a 5,000-character base"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "writers",
-    "op": "refuse",
-    "counter": "answer bytes",
-    "growth": 2.2,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
-    "note": "falls below 2x at a 5,000-character base"
-  },
-  {
-    "side": "device",
-    "kind": "text",
-    "axis": "writers",
-    "op": "sync:held",
-    "counter": "answer bytes",
-    "growth": 2.2,
-    "owner": "engine (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
-    "note": "falls below 2x at a 5,000-character base"
+    "growth": 2.1,
+    "owner": "livelock (T-01a29249-b36a-7135-a6a6-e7f3ce2e8bc8)",
+    "note": "a fold answer carrying one edit re-lays the whole chunk the edit lands in (crates/storage/src/held/follow.rs), and that chunk's segments grow with the writers, about 34 -> 190"
   },
   {
     "side": "planted",
