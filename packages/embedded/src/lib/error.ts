@@ -570,18 +570,7 @@ const LIMITED =
 /** {@link Document} */
 export function limited(error: unknown): unknown {
   if (!(error instanceof Error)) return error;
-  const { message } = error;
-  if (message.startsWith("Field name ")) {
-    if (message.endsWith(" exceeds maximum field name length 1024."))
-      return inadmissible("limitExceeded", message);
-    if (
-      message.endsWith(" starts with a '$', which is reserved.") ||
-      message.endsWith(": Field names can only contain non-control ASCII characters")
-    )
-      return hostedError("EMBEDDED_INVALID_ARGUMENT", message);
-    return error;
-  }
-  return LIMITED.test(message) ? inadmissible("limitExceeded", message) : error;
+  return LIMITED.test(error.message) ? inadmissible("limitExceeded", error.message) : error;
 }
 
 /** {@link Hosted} {@link Inadmissible} */
@@ -612,6 +601,24 @@ export function hostedFailure(error: EmbeddedError): ConvexError<Record<string, 
   if (code === "EMBEDDED_INVALID_ARGUMENT" && capability !== undefined)
     return capabilityRefused(capability, error.message);
   return hostedError(code, error.message);
+}
+
+/** {@link Document} */
+export class FieldNameError extends Error {
+  constructor(
+    message: string,
+    readonly bound: "length" | "form",
+  ) {
+    super(message);
+    this.name = "Error";
+  }
+
+  /** {@link Document} */
+  get hosted() {
+    return this.bound === "length"
+      ? inadmissible("limitExceeded", this.message)
+      : hostedError("EMBEDDED_INVALID_ARGUMENT", this.message);
+  }
 }
 
 /** {@link Recorded} {@link Bridged} */

@@ -6,7 +6,7 @@ import type {
   PaginationResult,
 } from "convex/server";
 
-import { hostedError, limited } from "../lib/error";
+import { FieldNameError, hostedError, limited } from "../lib/error";
 import { Cells } from "../lib/cells";
 import { Rows } from "../lib/rows";
 import { ensureReplicatedTable } from "../schema/define";
@@ -669,7 +669,7 @@ export class Recorder extends Capture implements HostedWriter {
     try {
       return captured(value, absent);
     } catch (error) {
-      throw limited(error);
+      throw error instanceof FieldNameError ? error.hosted : error;
     }
   }
 

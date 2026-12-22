@@ -2,6 +2,7 @@ import type { PaginationOptions } from "convex/server";
 import { CommitTsPlaceholder, convexToJson, type Value } from "convex/values";
 import { fieldRefusal, Value as Values } from "../../client/value";
 import { compare } from "../../lib/compare";
+import { FieldNameError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { record } from "../../lib/record";
 import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
@@ -92,11 +93,12 @@ class Capture {
 
   static #named(this: void, key: string): void {
     if (key.length > LIMITS.fieldNameLength)
-      throw new Error(
+      throw new FieldNameError(
         `Field name ${key} exceeds maximum field name length ${LIMITS.fieldNameLength}.`,
+        "length",
       );
     const refused = fieldRefusal(key);
-    if (refused !== undefined) throw new Error(refused);
+    if (refused !== undefined) throw new FieldNameError(refused, "form");
   }
 
   #present(): string {
