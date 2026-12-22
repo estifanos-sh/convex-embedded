@@ -6,6 +6,7 @@ import { Ancestry } from "./sequenced/ancestry";
 import { Replicas } from "./sequenced/replicas";
 import { Secret } from "./sequenced/secret";
 import { Stamp } from "./stamp";
+import { Contract } from "./contract";
 import { Writer } from "../sequence/writer";
 import { internalMutation, mutation, query, type QueryCtx } from "./server";
 import type { Diverged, Rotated } from "../../../../docs/spec/sync/drift.yaml";
@@ -141,7 +142,7 @@ export const reminted = mutation({
     return v.null();
   },
   handler: async (ctx, { slice, table, after, id }) => {
-    const row = await Stamp.row(ctx.db);
+    const { row } = await Contract.open(ctx.db);
     const resume = await Stamp.reminting(ctx.db, slice);
     if (row === null || resume === undefined) return null;
     if (table === undefined) await Stamp.ended(ctx, row._id);

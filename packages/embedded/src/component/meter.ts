@@ -14,9 +14,10 @@ import type {
   TransactionMetrics,
 } from "convex/server";
 
-import { EmbeddedError, inadmissible } from "../lib/error";
+import { inadmissible } from "../lib/error";
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
+import { Overrun } from "./overrun";
 import type { Loads } from "./loads";
 import type { Span } from "./sequenced/lineage";
 import type {
@@ -77,12 +78,6 @@ export interface Opened {
 
 /** {@link Line} */
 export const WARNING = 0.8;
-
-/** {@link Worded} */
-const NESTED = /in a single function execution \(limit: \d+(\.\d)?( bytes| [KMG]i?B)?\)/;
-
-/** {@link Worded} */
-const SIZED = /(Arguments for .+ are|return value is) too large \(actual: /;
 
 /** {@link Convex}, {@link Text} */
 export class Meter {
@@ -550,31 +545,7 @@ export class Meter {
   async refuse(
     error: unknown,
   ): Promise<ConvexError<{ code: string; refusal: string; message: string }> | undefined> {
-    if (
-      (error instanceof ConvexError && !(error instanceof EmbeddedError)) ||
-      !(error instanceof Error)
-    )
-      return undefined;
-    const metrics = await this.ctx.meta.getTransactionMetrics();
-    const crossed = Limit.METRICS.find((metric) => metrics[metric].remaining < 0);
-    let message: string | undefined;
-    if (crossed !== undefined) {
-      const { used, remaining } = metrics[crossed];
-      message = Limit.text(crossed, used + remaining);
-    } else if (
-      error.message.includes("This is a Convex limit") ||
-      error.message.includes("ran out of memory") ||
-      NESTED.test(error.message) ||
-      SIZED.test(error.message)
-    ) {
-      // {@link Worded}
-      const named = Limit.named(error.message);
-      message =
-        named === undefined
-          ? `The transaction would exceed a Convex limit: https://docs.convex.dev/production/state/limits`
-          : Limit.text(named);
-    }
-    return message === undefined ? undefined : inadmissible("limitExceeded", message);
+    return await new Overrun(this.ctx).refuse(error);
   }
 
   /** {@link Settled}, {@link System} */

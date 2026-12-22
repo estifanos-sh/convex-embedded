@@ -42,6 +42,7 @@ import { Meter, readValidator } from "./meter";
 import { handlesValidator } from "./handles";
 import { Reset } from "./reset";
 import { Stamp, stoodValidator } from "./stamp";
+import { Contract } from "./contract";
 import { Controls } from "./sequenced/controls";
 import { logPast, ORIGIN, pastOrder } from "./sequenced/log";
 import { ROWS } from "./chunked/fold";
@@ -210,7 +211,7 @@ export const view = internalQuery({
       new ConvexReads({ ...ctx, db }, new Map(fields.map(({ field, rowId }) => [field, rowId]))),
     );
     const written = await check.writer(writer);
-    const row = await Stamp.row(ctx.db);
+    const { row } = await Contract.open(ctx.db);
     const stood =
       row === null
         ? null

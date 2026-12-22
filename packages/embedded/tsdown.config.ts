@@ -118,8 +118,10 @@ function reached(roots: readonly string[]): Set<string> {
 const client = reached(
   Object.entries(entry).flatMap(([name, file]) => (SERVER.has(name) ? [] : [`./${file}`])),
 );
+/** docs/spec/sync/pages.yaml, Priced: what a page read's crossing reaches, one chunk apart from the runtime's. */
+const crossing = reached(["./src/component/rows.ts"]);
 const server = (id: string): boolean =>
-  id.includes(`${sep}src${sep}`) && id.endsWith(".ts") && !client.has(id);
+  id.includes(`${sep}src${sep}`) && id.endsWith(".ts") && !client.has(id) && !crossing.has(id);
 
 const neverBundle = [
   "virtual:convex-embedded",
@@ -174,6 +176,7 @@ const main = defineConfig({
       groups: [
         { name: "error", test: /src[\\/]lib[\\/](error|refusal)\.ts$/, priority: 1 },
         { name: "table", test: /src[\\/]schema[\\/](table|meta|shape)\.ts$/ },
+        { name: "crossing", test: (id: string) => crossing.has(id) && !client.has(id) },
         { name: "server", test: server, includeDependenciesRecursively: false },
       ],
     },

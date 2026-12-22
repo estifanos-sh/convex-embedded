@@ -22,7 +22,7 @@ import {
 import type { GenericValidator, PropertyValidators } from "convex/values";
 
 import { EmbeddedError, errorMessage, hostedError, hostedFailure } from "../lib/error";
-import { Meter } from "./meter";
+import { Overrun } from "./overrun";
 import type schema from "./schema";
 import type { Bridged } from "../../../../docs/spec/errors/codes.yaml";
 
@@ -106,7 +106,7 @@ class Component {
       if (error instanceof EmbeddedError) throw hostedFailure(error);
       if (error instanceof ConvexError) throw error;
       throw (
-        (await new Meter(ctx).refuse(error)) ??
+        (await new Overrun(ctx).refuse(error)) ??
         hostedError("EMBEDDED_INVARIANT", errorMessage(error))
       );
     }

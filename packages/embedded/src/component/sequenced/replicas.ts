@@ -6,6 +6,7 @@ import { DocumentSize } from "../../lib/size";
 import { Writer } from "../../sequence/writer";
 import { ReplicaName } from "../replicaname";
 import { Stamp, type Stood } from "../stamp";
+import { Contract } from "../contract";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type {
   Admission,
@@ -377,7 +378,7 @@ export class Replicas {
 
   /** {@link PushedLaw} */
   static async #stamped(ctx: MutationCtx, epoch: string | null, stood?: Stood): Promise<void> {
-    if (stood !== undefined && Stamp.current(stood)) return Stamp.pushed(stood, epoch);
+    if (stood !== undefined && Contract.current(stood)) return Stamp.pushed(stood, epoch);
     await Stamp.admitted(ctx, epoch);
   }
 

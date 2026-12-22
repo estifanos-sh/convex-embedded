@@ -8,7 +8,8 @@ import { ORIGIN, type Past, logPast } from "./sequenced/log";
 import { View } from "./sequenced/view";
 import { Writer } from "../sequence/writer";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
-import { CLEARED, SCRUBBED, Stamp, type Waited } from "./stamp";
+import { CLEARED, Contract } from "./contract";
+import { SCRUBBED, Stamp, type Waited } from "./stamp";
 import type { Parked } from "./stamped";
 import type {
   Cleared,
@@ -356,7 +357,7 @@ export class Reset {
     this: void,
     db: QueryCtx["db"],
   ): Promise<{ folds: boolean; waits?: Parked }> {
-    const row = await Stamp.row(db);
+    const { row } = await Contract.open(db);
     if (row?.status.kind !== "reset") return { folds: true };
     const progress = await Stamp.progress(db, row._id);
     const status = progress?.status;

@@ -16,11 +16,11 @@ import {
   type SliceStatus,
 } from "./stamped";
 import { Secret } from "./sequenced/secret";
+import { Contract, type Stance } from "./contract";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type {
   Adopted,
   Current,
-  Detected,
   Epoch,
   Folded,
   Hosted,
@@ -47,38 +47,8 @@ export type Waited =
 
 const HANDLE = "function://";
 
-export const CLEARED = [
-  "fieldControl",
-  "rowControls",
-  "fieldLive",
-  "fieldRendered",
-  "fieldRoots",
-  "fieldLists",
-  "fieldSeeds",
-  "fieldSeeded",
-  "fieldReached",
-  "fieldKeys",
-  "fieldIds",
-  "fieldMoves",
-  "fieldNodes",
-  "fieldPages",
-  "fieldLog",
-  "chunkHeads",
-  "chunkBodies",
-  "chunkMaps",
-  "chunkNames",
-  "chunkRows",
-  "chunkMarkers",
-  "chunkHosted",
-  "uploads",
-  "passes",
-] as const;
-
 /** {@link Kept} */
 export const SCRUBBED = ["admissions", "receipts"] as const;
-
-/** {@link StampLaw} */
-export type Stance = "current" | "reset" | "stale";
 
 /** {@link Pushed} */
 export type Stood = Pick<Doc<"contracts">, "wire" | "status" | "secret"> | null;
@@ -98,26 +68,14 @@ export const stoodValidator = () =>
 export class Stamp {
   constructor(private readonly db: QueryCtx["db"]) {}
 
-  static async row(this: void, db: QueryCtx["db"]): Promise<Doc<"contracts"> | null> {
-    return await db.query("contracts").first();
-  }
-
   /** {@link Current} */
   async read(): Promise<Stance> {
-    const row = await Stamp.row(this.db);
-    if (row?.status.kind === "reset") return "reset";
-    if (Stamp.current(row)) return "current";
-    return (await Stamp.empty(this.db, row)) ? "current" : "stale";
-  }
-
-  /** {@link Detected}, {@link Epoch}, {@link Pushed} */
-  static current(this: void, row: Stood): boolean {
-    return row?.wire === CURRENT_WIRE_CONTRACT_ID && row.status.kind === "begun";
+    return await (await Contract.open(this.db)).stance();
   }
 
   /** {@link Adopted} */
   async since(stamp: string): Promise<boolean> {
-    const row = await Stamp.row(this.db);
+    const { row } = await Contract.open(this.db);
     const version = Stamp.#version(row);
     return version === stamp || (stamp === Stamp.#version(null) && Stamp.#first(row));
   }
@@ -147,34 +105,34 @@ export class Stamp {
 
   /** {@link Current} */
   static async admit(this: void, ctx: MutationCtx, read?: Doc<"contracts"> | null): Promise<void> {
-    const row = read === undefined ? await Stamp.row(ctx.db) : read;
-    if (Stamp.current(row)) return;
-    if (row?.status.kind === "reset" || !(await Stamp.empty(ctx.db, row))) throw stateRefused();
+    const row = read === undefined ? (await Contract.open(ctx.db)).row : read;
+    if (Contract.current(row)) return;
+    if (row?.status.kind === "reset" || !(await Contract.empty(ctx.db, row))) throw stateRefused();
     await Stamp.#stamp(ctx, false);
   }
 
   /** {@link Pushed}, {@link Epoch} */
   static async admitted(this: void, ctx: MutationCtx, epoch: string | null): Promise<void> {
-    const row = await Stamp.row(ctx.db);
+    const { row } = await Contract.open(ctx.db);
     Stamp.pushed(row, epoch);
     await Stamp.admit(ctx, row);
   }
 
   /** {@link Hosted}, {@link Minted}, {@link Folded} */
   static async stands(this: void, ctx: MutationCtx, handles?: Handles): Promise<boolean> {
-    const row = await Stamp.row(ctx.db);
+    const { row } = await Contract.open(ctx.db);
     if (row?.status.kind === "reset") {
       await Stamp.#hand(ctx, handles);
       return false;
     }
-    if (Stamp.current(row)) return true;
+    if (Contract.current(row)) return true;
     await Stamp.begin(ctx, handles);
     return (await new Stamp(ctx.db).read()) === "current";
   }
 
   /** {@link Epoch}, {@link Adopted} */
   async epoch(): Promise<{ id: string; first: boolean } | null> {
-    const row = await Stamp.row(this.db);
+    const { row } = await Contract.open(this.db);
     const id = Stamp.#epoch(row);
     return id === undefined ? null : { id, first: Stamp.#first(row) };
   }
@@ -202,7 +160,7 @@ export class Stamp {
 
   /** {@link Minted}, {@link Folded} */
   static async #hand(this: void, ctx: MutationCtx, handles: Handles | undefined): Promise<void> {
-    const row = await Stamp.row(ctx.db);
+    const { row } = await Contract.open(ctx.db);
     const kept = row?.handles;
     if (
       handles !== undefined &&
@@ -218,19 +176,9 @@ export class Stamp {
     await ctx.db.patch("contracts", stamp, { status: Stamp.#begun(false) });
   }
 
-  /** {@link Kept} */
-  static async empty(
-    this: void,
-    db: QueryCtx["db"],
-    row: Doc<"contracts"> | null,
-  ): Promise<boolean> {
-    for (const table of CLEARED) if ((await db.query(table).first()) !== null) return false;
-    return row === null || (await db.query("keyrings").first()) === null;
-  }
-
   /** {@link Job}, {@link Minted} */
   static async start(this: void, ctx: MutationCtx, resume?: Resume): Promise<void> {
-    const row = await Stamp.row(ctx.db);
+    const { row } = await Contract.open(ctx.db);
     if (row === null) return;
     const held = await ctx.db.query("slices").first();
     const slice = (held?.stamp === row._id ? held.slice : 0) + 1;
@@ -266,7 +214,7 @@ export class Stamp {
     field: string,
     waited: Waited,
   ): Promise<void> {
-    const row = await Stamp.row(ctx.db);
+    const { row } = await Contract.open(ctx.db);
     const held = await ctx.db.query("slices").first();
     if (row === null || held === null) return;
     const job = await Stamp.#settle(ctx, row.handles, waited);
@@ -305,7 +253,7 @@ export class Stamp {
 
   /** {@link Namespaced}, {@link Job} */
   static async stalled(this: void, db: QueryCtx["db"]): Promise<boolean> {
-    const row = await Stamp.row(db);
+    const { row } = await Contract.open(db);
     if (row?.status.kind !== "reset") return false;
     const progress = await Stamp.progress(db, row._id);
     const job = progress === null ? null : await db.system.get(progress.job);
@@ -315,7 +263,7 @@ export class Stamp {
   /** {@link Job} */
   static async revive(this: void, ctx: MutationCtx): Promise<void> {
     if (!(await Stamp.stalled(ctx.db))) return;
-    const row = await Stamp.row(ctx.db);
+    const { row } = await Contract.open(ctx.db);
     const progress = row === null ? null : await Stamp.progress(ctx.db, row._id);
     await Stamp.start(ctx, progress === null ? undefined : Stamp.resume(progress.status));
   }
@@ -326,7 +274,7 @@ export class Stamp {
     db: QueryCtx["db"],
     slice?: number,
   ): Promise<Extract<Resume, { kind: "remint" }> | undefined> {
-    const row = await Stamp.row(db);
+    const { row } = await Contract.open(db);
     if (row?.status.kind !== "reset") return undefined;
     const progress = await Stamp.progress(db, row._id);
     if (progress?.status.kind !== "remint") return undefined;
@@ -351,7 +299,7 @@ export class Stamp {
 
   /** {@link Sealed} */
   static async #stamp(this: void, ctx: MutationCtx, resetting: boolean): Promise<void> {
-    const row = await Stamp.row(ctx.db);
+    const { row } = await Contract.open(ctx.db);
     const epoch = Stamp.#epoch(row);
     const begins = !resetting && epoch === undefined;
     if (
@@ -377,7 +325,7 @@ export class Stamp {
 
   /** {@link Epoch}, {@link Adopted} */
   static async next(this: void, ctx: MutationCtx): Promise<void> {
-    const row = await Stamp.row(ctx.db);
+    const { row } = await Contract.open(ctx.db);
     const begun = Stamp.#begun(false);
     const status: ContractStatus =
       row?.status.kind === "reset" ? { kind: "reset", epoch: begun.epoch } : begun;
@@ -388,15 +336,5 @@ export class Stamp {
   /** {@link Epoch} */
   static #begun(this: void, first: boolean): Extract<ContractStatus, { kind: "begun" }> {
     return { kind: "begun", epoch: Hex.encode(crypto.getRandomValues(new Uint8Array(16))), first };
-  }
-
-  /** {@link Sealed} */
-  static unsealed(this: void): ConvexError<{ code: string; expected: string[]; message: string }> {
-    return new ConvexError({
-      code: EMBEDDED_PROTOCOL_MISMATCH,
-      expected: [CURRENT_WIRE_CONTRACT_ID],
-      message:
-        "The deployment holds no secret to seal a page's span under until a device's reset makes it.",
-    });
   }
 }

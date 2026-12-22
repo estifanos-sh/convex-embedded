@@ -1,7 +1,8 @@
 import { Hasher } from "../../lib/digest";
 import { Keyed } from "../../lib/domain";
 import type { MutationCtx, QueryCtx } from "../server";
-import { Stamp, type Stood } from "../stamp";
+import { Contract } from "../contract";
+import type { Stood } from "../stamp";
 import type { Rotated } from "../../../../../docs/spec/sync/drift.yaml";
 import type { Capability } from "../../../../../docs/spec/fields/disclosure.yaml";
 
@@ -17,11 +18,11 @@ export class Secret {
   }
 
   static async find(this: void, db: QueryCtx["db"]): Promise<Secret | undefined> {
-    return Secret.decode(await Stamp.row(db));
+    return Secret.decode((await Contract.open(db)).row);
   }
 
   static async open(this: void, db: MutationCtx["db"]): Promise<Secret> {
-    const row = await Stamp.row(db);
+    const { row } = await Contract.open(db);
     const held = Secret.decode(row);
     if (held !== undefined) return held;
     const bytes = Secret.mint();
@@ -39,7 +40,7 @@ export class Secret {
 
   /** {@link Rotated} */
   static async rotate(this: void, db: MutationCtx["db"]): Promise<void> {
-    const row = await Stamp.row(db);
+    const { row } = await Contract.open(db);
     if (row?.secret === undefined) return;
     await db.patch("contracts", row._id, { secret: Secret.mint().buffer });
   }

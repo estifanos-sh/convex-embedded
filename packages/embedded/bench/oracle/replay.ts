@@ -40,7 +40,7 @@ import { commitTsPlaceholder } from "../../src/lib/commit";
 import { Writer as Bytes } from "../../src/lib/writer";
 import { type Anchor, type Op, writeBody, writeWrap } from "../../src/lib/sealed";
 import { type Append, Keyrings, SIGNED_ENTRY } from "../../src/component/keyring";
-import { CLEARED } from "../../src/component/stamp";
+import { CLEARED } from "../../src/component/contract";
 import { Author } from "../../src/sequence/chunk/author";
 import type { Edited } from "../../src/sequence/chunk/fold";
 import { Row as Chunk } from "../../src/sequence/chunk/op";

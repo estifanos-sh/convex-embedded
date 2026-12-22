@@ -1,14 +1,22 @@
 import { v } from "convex/values";
 
+import { stateRefused } from "../contract/wire";
 import { Secret } from "./sequenced/secret";
-import { Stamp } from "./stamp";
+import { Contract } from "./contract";
 import { query } from "./server";
-import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
+import type { Priced, Sealed } from "../../../../docs/spec/sync/pages.yaml";
 import type { Hosted, Refused } from "../../../../docs/spec/sync/reset.md";
 
 export const experimental_reuseContext = true;
 
 const keysValidator = () => v.object({ caps: v.bytes() });
+
+/** {@link Sealed} */
+const keys = (row: Contract["row"]): { caps: ArrayBuffer } => {
+  const caps = Secret.decode(row)?.caps;
+  if (caps === undefined) throw Contract.unsealed();
+  return { caps: caps.slice().buffer };
+};
 
 /** {@link Sealed}, {@link Hosted} */
 export const span = query({
@@ -18,14 +26,10 @@ export const span = query({
   get returns() {
     return keysValidator();
   },
-  handler: async (ctx) => {
-    const caps = (await Secret.find(ctx.db))?.caps;
-    if (caps === undefined) throw Stamp.unsealed();
-    return { caps: caps.slice().buffer };
-  },
+  handler: async (ctx) => keys((await Contract.open(ctx.db)).row),
 });
 
-/** {@link Sealed}, {@link Refused} */
+/** {@link Sealed}, {@link Refused}, {@link Priced} */
 export const page = query({
   get args() {
     return {};
@@ -34,9 +38,8 @@ export const page = query({
     return keysValidator();
   },
   handler: async (ctx) => {
-    await new Stamp(ctx.db).ensure();
-    const caps = (await Secret.find(ctx.db))?.caps;
-    if (caps === undefined) throw Stamp.unsealed();
-    return { caps: caps.slice().buffer };
+    const contract = await Contract.open(ctx.db);
+    if ((await contract.stance()) !== "current") throw stateRefused();
+    return keys(contract.row);
   },
 });
