@@ -9,19 +9,29 @@ const INITIAL = new Int32Array([
 
 const BLOCK = 64;
 
+/** {@link Hashed} */
+interface Scratch {
+  readonly schedule: Int32Array;
+  readonly framed: Uint8Array;
+  text: Writer | undefined;
+}
+
 /** {@link Framed} {@link Hashed} */
 export class Hasher {
   readonly #words = INITIAL.slice();
-  readonly #schedule = new Int32Array(64);
   readonly #pending = new Uint8Array(BLOCK);
-  readonly #framed = new Uint8Array(4);
-  #view: DataView | undefined;
+  /** {@link Hashed} */
+  readonly #scratch: Scratch;
   #held = 0;
   #length = 0;
   /** {@link Hashed} */
   #outer: Hasher | undefined;
 
-  constructor(domain: Domain) {
+  constructor(
+    domain: Domain,
+    scratch: Scratch = { schedule: new Int32Array(64), framed: new Uint8Array(4), text: undefined },
+  ) {
+    this.#scratch = scratch;
     this.fixed(domain.bytes);
   }
 
@@ -30,13 +40,13 @@ export class Hasher {
     const key = new Uint8Array(BLOCK);
     key.set(secret.length > BLOCK ? Hasher.#raw().fixed(secret).finish() : secret);
     const hasher = Hasher.#raw().fixed(key.map((byte) => byte ^ 0x36));
-    hasher.#outer = Hasher.#raw().fixed(key.map((byte) => byte ^ 0x5c));
+    hasher.#outer = Hasher.#raw(hasher.#scratch).fixed(key.map((byte) => byte ^ 0x5c));
     return hasher.fixed(domain.bytes);
   }
 
   /** {@link Hashed} */
   copy(): Hasher {
-    const out = Hasher.#raw();
+    const out = Hasher.#raw(this.#scratch);
     out.#words.set(this.#words);
     out.#pending.set(this.#pending);
     out.#held = this.#held;
@@ -56,7 +66,7 @@ export class Hasher {
 
   /** {@link Framed} */
   bytes(part: Uint8Array): this {
-    const framed = this.#framed;
+    const framed = this.#scratch.framed;
     framed[0] = part.length >>> 24;
     framed[1] = (part.length >>> 16) & 0xff;
     framed[2] = (part.length >>> 8) & 0xff;
@@ -66,7 +76,10 @@ export class Hasher {
 
   /** {@link Framed} */
   text(part: string): this {
-    return this.bytes(Writer.utf8(part));
+    const text = (this.#scratch.text ??= new Writer());
+    text.clear();
+    text.utf8(part);
+    return this.bytes(text.finish());
   }
 
   /** {@link Framed} */
@@ -81,13 +94,10 @@ export class Hasher {
       for (let index = 0; index < at; index++) pending[this.#held + index] = part[index] ?? 0;
       this.#held += at;
       if (this.#held < BLOCK) return this;
-      this.#block(this.#pendingView(), 0);
+      this.#block(pending, 0);
       this.#held = 0;
     }
-    if (length - at >= BLOCK) {
-      const view = new DataView(part.buffer, part.byteOffset, length);
-      for (; length - at >= BLOCK; at += BLOCK) this.#block(view, at);
-    }
+    for (; length - at >= BLOCK; at += BLOCK) this.#block(part, at);
     if (at === 0) pending.set(part);
     else for (let index = at; index < length; index++) pending[index - at] = part[index] ?? 0;
     this.#held = length - at;
@@ -97,46 +107,47 @@ export class Hasher {
   finish(into?: Uint8Array): Uint8Array {
     const bitLength = this.#length * 8;
     const pending = this.#pending;
-    const view = this.#pendingView();
     pending[this.#held] = 0x80;
     pending.fill(0, this.#held + 1);
     if (this.#held + 9 > BLOCK) {
-      this.#block(view, 0);
+      this.#block(pending, 0);
       pending.fill(0);
     }
-    view.setUint32(BLOCK - 8, Math.floor(bitLength / 0x1_0000_0000));
-    view.setUint32(BLOCK - 4, bitLength >>> 0);
-    this.#block(view, 0);
+    Hasher.#word(pending, BLOCK - 8, Math.floor(bitLength / 0x1_0000_0000));
+    Hasher.#word(pending, BLOCK - 4, bitLength >>> 0);
+    this.#block(pending, 0);
     this.#held = 0;
     if (this.#outer === undefined) return this.#digest(into);
     return this.#outer.copy().fixed(this.#digest()).finish(into);
   }
 
-  #pendingView(): DataView {
-    return (this.#view ??= new DataView(this.#pending.buffer));
+  static #word(this: void, into: Uint8Array, at: number, word: number): void {
+    into[at] = word >>> 24;
+    into[at + 1] = (word >>> 16) & 0xff;
+    into[at + 2] = (word >>> 8) & 0xff;
+    into[at + 3] = word & 0xff;
   }
 
   /** {@link Framed} */
-  static #raw(): Hasher {
-    return new Hasher(Domain.FILE);
+  static #raw(scratch?: Scratch): Hasher {
+    return new Hasher(Domain.FILE, scratch);
   }
 
   #digest(out: Uint8Array = new Uint8Array(32)): Uint8Array {
     const words = this.#words;
-    for (let index = 0; index < 8; index += 1) {
-      const word = words[index] ?? 0;
-      out[index * 4] = word >>> 24;
-      out[index * 4 + 1] = (word >>> 16) & 0xff;
-      out[index * 4 + 2] = (word >>> 8) & 0xff;
-      out[index * 4 + 3] = word & 0xff;
-    }
+    for (let index = 0; index < 8; index += 1) Hasher.#word(out, index * 4, words[index] ?? 0);
     return out;
   }
 
   // docs/spec/runtime/value.yaml, Hashed
-  #block(view: DataView, offset: number): void {
-    const schedule = this.#schedule;
-    for (let index = 0; index < 16; index += 1) schedule[index] = view.getInt32(offset + index * 4);
+  #block(bytes: Uint8Array, offset: number): void {
+    const schedule = this.#scratch.schedule;
+    for (let index = 0, at = offset; index < 16; index += 1, at += 4)
+      schedule[index] =
+        ((bytes[at] ?? 0) << 24) |
+        ((bytes[at + 1] ?? 0) << 16) |
+        ((bytes[at + 2] ?? 0) << 8) |
+        (bytes[at + 3] ?? 0);
     for (let index = 16; index < 64; index += 1) {
       const left = schedule[index - 15] ?? 0;
       const right = schedule[index - 2] ?? 0;
