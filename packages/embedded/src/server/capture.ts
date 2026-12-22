@@ -1151,8 +1151,9 @@ export class Capture implements HostedReader {
     if (declared === undefined || this.#sealed)
       return new Lent(undefined, table, fields, new Map(), fields).row;
     const tops = new Set([...declared.keys()].map(root));
-    const lent = new Lent(undefined, table, fields, new Map(), fields, (top) => {
-      if (tops.has(top)) this.#note(key, top);
+    const lent = new Lent(undefined, table, fields, new Map(), fields, {
+      tops,
+      note: (top) => this.#note(key, top),
     });
     this.#objects.set(lent.row, { key, tops, lent });
     return lent.row;

@@ -9,6 +9,12 @@ import type { Owned } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Hosted } from "../../../../docs/spec/fields/log.yaml";
 import type { Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 
+/** {@link Unreturned} */
+export interface Noted {
+  readonly tops: ReadonlySet<string>;
+  note(field: string): void;
+}
+
 /** {@link Owned}, {@link Hosted} */
 export class Lent implements ProxyHandler<GenericDocument> {
   readonly #own = new Set<string>();
@@ -23,7 +29,7 @@ export class Lent implements ProxyHandler<GenericDocument> {
     private readonly stored: GenericDocument,
     private readonly viewing: ReadonlyMap<string, Kind>,
     lent: GenericDocument,
-    private readonly noted?: (field: string) => void,
+    noted?: Noted,
   ) {
     const copy: GenericDocument = {};
     for (const field of Object.keys(lent))
@@ -31,15 +37,17 @@ export class Lent implements ProxyHandler<GenericDocument> {
     if (views !== undefined)
       for (const name of viewing.keys())
         if (!Object.hasOwn(copy, name)) Value.put(copy, name, undefined);
+    if (noted !== undefined)
+      for (const top of noted.tops) if (Object.hasOwn(copy, top)) this.#noting(copy, top, noted);
     this.row = new Proxy(copy, this);
   }
 
   get(target: GenericDocument, key: string | symbol, receiver: unknown): unknown {
     if (key === PLAIN) {
-      for (const field of Object.keys(target)) this.#read(target, field);
+      for (const field of Object.keys(target)) this.#take(target, field);
       return target;
     }
-    if (typeof key === "string") this.#read(target, key);
+    if (typeof key === "string") this.#take(target, key);
     return Reflect.get(target, key, receiver);
   }
 
@@ -47,7 +55,7 @@ export class Lent implements ProxyHandler<GenericDocument> {
     target: GenericDocument,
     key: string | symbol,
   ): PropertyDescriptor | undefined {
-    if (typeof key === "string") this.#read(target, key);
+    if (typeof key === "string") this.#take(target, key);
     return Reflect.getOwnPropertyDescriptor(target, key);
   }
 
@@ -71,10 +79,28 @@ export class Lent implements ProxyHandler<GenericDocument> {
     return !this.#written.has(field);
   }
 
-  #read(target: GenericDocument, field: string): void {
-    this.#take(target, field);
-    if (this.noted !== undefined && Object.hasOwn(target, field) && !this.#written.has(field))
-      this.noted(field);
+  /** {@link Unreturned} */
+  #noting(copy: GenericDocument, top: string, noted: Noted): void {
+    const held: unknown = copy[top];
+    let copied: { readonly value: unknown } | undefined;
+    Object.defineProperty(copy, top, {
+      get() {
+        noted.note(top);
+        copied ??= { value: Value.clone(held) };
+        return copied.value;
+      },
+      set(this: object, value: unknown) {
+        Object.defineProperty(this, top, {
+          value,
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        });
+      },
+      enumerable: true,
+      configurable: true,
+    });
+    this.#own.add(top);
   }
 
   /** {@link Owned}, {@link Hosted} */
