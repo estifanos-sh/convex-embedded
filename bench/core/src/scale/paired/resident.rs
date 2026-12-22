@@ -1,0 +1,262 @@
+//! `resident <notes pack> <socket.mjs> [dir]`: what the device keeps for each row a held list
+//! holds, as the web demo's space list holds them (`demos/notes/web/src/space-list.tsx`):
+//! `pages:list` and `pages:edits` loaded a page of 64 at a time over a space of `n` and `10n`
+//! pages, every page held, as `usePaginatedQuery` holds every page it loaded
+//! (docs/spec/queries/pagination.yaml, Paginated).
+//!
+//! The device's live heap after the scroll, less what it held before it and less the answers the
+//! harness keeps as a host does, is divided by the rows the lists hold. Plain Convex's client
+//! keeps each loaded page's answer and nothing else, so its cost of a held row is that page's
+//! answer bytes divided by its rows. Two rows (Principle 7, a live value keeps one
+//! representation): a held row costs no more at `10n` than twice what it costs at `n`, and no
+//! more than `PLAIN` times what plain's client keeps for it.
+//!
+//! Two more rows count the point shapes the watches' read index touches
+//! (docs/spec/runtime/dispatch.yaml, Readers), at `SCANS` and `10 * SCANS` scans of one equality:
+//! wiring one run's scans whose second equalities descend, and closing the readers of one scan
+//! with the last filed first. Each touches at most twice as many shapes a scan at `10n`.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use bench_trace::{HEAP, gate};
+use binding::{CallKind, CoreAnswer, CoreInput};
+use value::Value;
+
+use super::followed::{alone, seeded};
+use super::{object, request};
+
+const SIZES: [usize; 2] = [500, 5_000];
+const PAGE: f64 = 64.0;
+const LISTS: [&str; 2] = ["pages:list", "pages:edits"];
+/// The first watch; step `k` holds list `i` as `WATCHES + 2k + i`.
+const WATCHES: u32 = 1000;
+/// What a held row may cost the device beyond what plain Convex's client keeps for it.
+const PLAIN: u64 = 2;
+const SCANS: u32 = 1_000;
+
+/// One size's scroll: the device's live bytes it added, the answer bytes plain's client keeps,
+/// and the rows the lists hold.
+struct Held {
+    live: u64,
+    answers: u64,
+    rows: u64,
+    /// The bytes and rows of `pages:list`'s pages alone: a row's own encoded size.
+    listed: (u64, u64),
+}
+
+impl Held {
+    fn per_row(bytes: u64, rows: u64) -> u64 {
+        bytes / rows.max(1)
+    }
+}
+
+/// The lists scrolled to their ends over a space of `n` pages, every page held.
+fn scrolled(pack: &str, program: &str, dir: &Path, n: usize) -> Result<Held, String> {
+    let mut world = alone(pack, program, &dir.join(format!("resident-{n}")))?;
+    world.socket.heard = None;
+    let space = seeded(&mut world, n)?.0;
+    let before = HEAP.process().live;
+    let mut cursors = [Some(Value::Null), Some(Value::Null)];
+    let mut answers = 0;
+    let mut rows = 0;
+    let mut listed = (0, 0);
+    for step in 0u32.. {
+        if cursors.iter().all(Option::is_none) {
+            break;
+        }
+        let peer = world.peers.first_mut().ok_or("no device")?;
+        peer.driven.published = Some(Vec::new());
+        let provider = peer.provider;
+        let mut watches = Vec::new();
+        for (at, name) in (0u32..).zip(LISTS) {
+            let Some(Some(cursor)) = cursors.get(at as usize) else {
+                continue;
+            };
+            let opts = object(&[
+                ("numItems", Value::Float64(PAGE)),
+                ("cursor", cursor.clone()),
+            ]);
+            watches.push(CoreInput::Watch {
+                watch: WATCHES + 2 * step + at,
+                provider,
+                request: request(
+                    CallKind::Query,
+                    name,
+                    &object(&[("space", space.clone()), ("paginationOpts", opts)]),
+                ),
+                hosted: true,
+            });
+        }
+        peer.driven.drive(watches)?;
+        world.settle()?;
+        let peer = world.peers.first_mut().ok_or("no device")?;
+        let published = peer.driven.published.take().unwrap_or_default();
+        for (at, cursor) in (0u32..).zip(cursors.iter_mut()) {
+            if cursor.is_none() {
+                continue;
+            }
+            let watch = WATCHES + 2 * step + at;
+            let Some(bytes) = published
+                .iter()
+                .rev()
+                .find(|publication| publication.subscribers.contains(&watch))
+                .and_then(|publication| match &publication.answer {
+                    Some(CoreAnswer::Returned { value }) => Some(value),
+                    _ => None,
+                })
+            else {
+                return Err(format!(
+                    "{} answered no page at step {step}",
+                    LISTS[at as usize]
+                ));
+            };
+            let page = Value::decode(bytes).map_err(|error| error.to_string())?;
+            let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+            answers += size;
+            if let Some(Value::Array(page)) = page.get("page") {
+                let count = u64::try_from(page.len()).unwrap_or(u64::MAX);
+                rows += count;
+                if at == 0 {
+                    listed.0 += size;
+                    listed.1 += count;
+                }
+            }
+            *cursor = match page.get("isDone") {
+                Some(Value::Boolean(true)) => None,
+                _ => Some(
+                    page.get("continueCursor")
+                        .cloned()
+                        .ok_or("a page has no continueCursor")?,
+                ),
+            };
+        }
+    }
+    // The harness keeps each watch's last answer as a host does; that is plain's share, not the
+    // device's.
+    let live = u64::try_from(HEAP.process().live - before)
+        .unwrap_or_default()
+        .saturating_sub(answers);
+    world.socket.close();
+    Ok(Held {
+        live,
+        answers,
+        rows,
+        listed,
+    })
+}
+
+pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
+    let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: bench-core scale resident <notes pack> <socket.mjs> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = args.get(2).map_or_else(
+        || std::env::temp_dir().join("device-harness/resident"),
+        PathBuf::from,
+    );
+    let outcome = SIZES
+        .iter()
+        .map(|n| scrolled(pack, program, &dir, *n))
+        .collect::<Result<Vec<_>, String>>();
+    std::fs::remove_dir_all(&dir).ok();
+    let [small, large] = match outcome.as_deref() {
+        Ok([small, large]) => [small, large],
+        Ok(_) => return ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("RED resident: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let sizes = (
+        u64::try_from(SIZES[0]).unwrap_or_default(),
+        u64::try_from(SIZES[1]).unwrap_or_default(),
+    );
+    for (n, held) in SIZES.iter().zip([small, large]) {
+        println!(
+            "resident {}",
+            serde_json::json!({
+                "pages": n,
+                "rows held": held.rows,
+                "device bytes a row": Held::per_row(held.live, held.rows),
+                "plain bytes a row": Held::per_row(held.answers, held.rows),
+                "a row's encoded bytes": Held::per_row(held.listed.0, held.listed.1),
+            })
+        );
+    }
+    let device = (
+        Held::per_row(small.live, small.rows),
+        Held::per_row(large.live, large.rows),
+    );
+    let plain = (
+        Held::per_row(small.answers, small.rows),
+        Held::per_row(large.answers, large.rows),
+    );
+    let grown = device.1 <= 2 * device.0;
+    let near = device.1 <= PLAIN * plain.1;
+    println!(
+        "{}",
+        gate(
+            "resident",
+            "live bytes the device keeps per held row",
+            "bytes a row",
+            sizes,
+            device,
+            "<= 2x",
+            grown,
+        )
+    );
+    println!(
+        "{}",
+        gate(
+            "resident",
+            "live bytes per held row beside plain Convex's answer bytes",
+            "bytes a row",
+            sizes,
+            (device.1, PLAIN * plain.1),
+            "device <= 2x plain",
+            near,
+        )
+    );
+    if shaped() && grown && near {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// The two shape rows: each prints its gate line, and both pass.
+fn shaped() -> bool {
+    let sizes = (u64::from(SCANS), 10 * u64::from(SCANS));
+    let small = kernel::Pointed::new(SCANS);
+    let large = kernel::Pointed::new(10 * SCANS);
+    let rows = [
+        (
+            "shapes a scan touches wiring one run's scans, second equalities descending",
+            (small.wired(), large.wired()),
+        ),
+        (
+            "shapes a scan touches closing the readers of one scan, last filed first",
+            (small.closed(), large.closed()),
+        ),
+    ];
+    let mut pass = true;
+    for (name, (at, at_m)) in rows {
+        let per = (at / sizes.0, at_m / sizes.1);
+        let grown = per.1 <= 2 * per.0.max(1);
+        pass &= grown;
+        println!(
+            "{}",
+            gate(
+                "resident",
+                name,
+                "shapes a scan",
+                sizes,
+                per,
+                "<= 2x",
+                grown
+            )
+        );
+    }
+    pass
+}

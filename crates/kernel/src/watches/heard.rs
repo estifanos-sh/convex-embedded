@@ -9,6 +9,7 @@ use rustc_hash::FxHashMap;
 use storage::RowKey;
 
 use super::scope::Watch;
+use crate::few::Few;
 
 #[derive(Default)]
 pub(super) struct Filed {
@@ -22,8 +23,8 @@ pub(super) struct Inbox {
 
 #[derive(Default)]
 pub(super) struct Heard {
-    edits: FxHashMap<Arc<str>, BTreeSet<Watch>>,
-    results: FxHashMap<Arc<str>, BTreeSet<Watch>>,
+    edits: FxHashMap<Arc<str>, Few<Watch>>,
+    results: FxHashMap<Arc<str>, Few<Watch>>,
 }
 
 impl Heard {
@@ -66,7 +67,7 @@ impl Heard {
 }
 
 fn refile<K: Ord + Hash + Clone>(
-    map: &mut FxHashMap<K, BTreeSet<Watch>>,
+    map: &mut FxHashMap<K, Few<Watch>>,
     watch: Watch,
     held: &[K],
     now: &[K],
@@ -101,7 +102,7 @@ fn refile<K: Ord + Hash + Clone>(
     }
 }
 
-fn leave<K, Q>(map: &mut FxHashMap<K, BTreeSet<Watch>>, key: &Q, watch: Watch)
+fn leave<K, Q>(map: &mut FxHashMap<K, Few<Watch>>, key: &Q, watch: Watch)
 where
     K: Borrow<Q> + Hash + Eq,
     Q: Hash + Eq + ?Sized,

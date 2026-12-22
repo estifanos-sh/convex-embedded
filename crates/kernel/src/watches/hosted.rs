@@ -983,9 +983,9 @@ fn ranged(set: &ReadSet) -> Vec<&str> {
     let mut tables: Vec<&str> = set
         .whole
         .iter()
-        .chain(set.points.iter().map(|point| &point.table))
-        .chain(set.windows.iter().map(|window| &window.table))
         .map(String::as_str)
+        .chain(set.points.iter().map(|point| &*point.table))
+        .chain(set.windows.iter().map(|window| window.table.as_str()))
         .collect();
     tables.sort_unstable();
     tables.dedup();

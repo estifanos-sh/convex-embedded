@@ -27,7 +27,7 @@ use self::scope::Watch;
 
 pub(crate) use self::hosted::{Lens, Reach, Uploaded};
 #[cfg(feature = "counters")]
-pub use self::readers::Refiled;
+pub use self::readers::{Pointed, Refiled};
 
 struct Watched {
     /// docs/spec/runtime/kernel.yaml, Watched

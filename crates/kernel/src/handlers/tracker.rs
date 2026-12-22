@@ -41,11 +41,13 @@ impl ReadSet {
     pub(crate) fn reaches(&self, tables: &BTreeSet<String>) -> bool {
         self.whole.iter().any(|table| tables.contains(table))
             || self.docs.keys().any(|table| tables.contains(table))
-            || self.points.iter().any(|read| tables.contains(&read.table))
+            || self.points.iter().any(|read| tables.contains(&*read.table))
             || self.windows.iter().any(|read| tables.contains(&read.table))
     }
 
     pub(crate) fn join(&mut self, copied: Copied) {
+        let mut tables: BTreeMap<String, Arc<str>> = BTreeMap::new();
+        let mut sets: BTreeMap<BTreeSet<String>, Arc<[String]>> = BTreeMap::new();
         for ((table, id), fields) in copied.rows {
             if let Some(ids) = self.docs.get_mut(&table) {
                 ids.insert(Arc::clone(&id));
@@ -53,13 +55,24 @@ impl ReadSet {
                 self.docs
                     .insert(table.clone(), BTreeSet::from([Arc::clone(&id)]));
             }
-            if !fields.is_empty() {
-                self.shown.push(ReadShown {
-                    table,
-                    id,
-                    fields: fields.into_iter().collect(),
-                });
+            if fields.is_empty() {
+                continue;
             }
+            let fields = if let Some(shared) = sets.get(&fields) {
+                Arc::clone(shared)
+            } else {
+                let shared: Arc<[String]> = fields.iter().cloned().collect();
+                sets.insert(fields, Arc::clone(&shared));
+                shared
+            };
+            let table = if let Some(shared) = tables.get(&table) {
+                Arc::clone(shared)
+            } else {
+                let shared: Arc<str> = Arc::from(table.as_str());
+                tables.insert(table, Arc::clone(&shared));
+                shared
+            };
+            self.shown.push(ReadShown { table, id, fields });
         }
     }
 }
@@ -86,9 +99,10 @@ impl Copied {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadShown {
-    pub(crate) table: String,
+    pub(crate) table: Arc<str>,
     pub(crate) id: Arc<str>,
-    pub(crate) fields: Vec<String>,
+    /// docs/spec/queries/watches.yaml, Copied
+    pub(crate) fields: Arc<[String]>,
 }
 
 /// docs/spec/runtime/dispatch.yaml, Ends
@@ -117,10 +131,11 @@ pub(crate) struct ReadFields {
 /// docs/spec/runtime/dispatch.yaml, Tracked
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadPoint {
-    pub(crate) table: String,
-    pub(crate) field: String,
+    pub(crate) table: Arc<str>,
+    pub(crate) field: Arc<str>,
     pub(crate) value: Scalar,
-    pub(crate) r#match: ReadMatch,
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    pub(crate) r#match: Arc<ReadMatch>,
 }
 
 impl ReadPoint {
@@ -129,16 +144,21 @@ impl ReadPoint {
             .cmp(&other.table)
             .then_with(|| self.field.cmp(&other.field))
             .then_with(|| scalar_order(&self.value, &other.value))
-            .then_with(|| self.r#match.fields.cmp(&other.r#match.fields))
-            .then_with(|| {
-                let (left, right) = (&self.r#match.bounds, &other.r#match.bounds);
-                left.iter()
-                    .zip(right)
-                    .map(|(left, right)| bound_order(left, right))
-                    .find(|order| order.is_ne())
-                    .unwrap_or_else(|| left.len().cmp(&right.len()))
-            })
+            .then_with(|| match_order(&self.r#match, &other.r#match))
     }
+}
+
+pub(crate) fn match_order(left: &ReadMatch, right: &ReadMatch) -> Ordering {
+    #[cfg(feature = "counters")]
+    crate::SHAPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    left.fields.cmp(&right.fields).then_with(|| {
+        left.bounds
+            .iter()
+            .zip(&right.bounds)
+            .map(|(left, right)| bound_order(left, right))
+            .find(|order| order.is_ne())
+            .unwrap_or_else(|| left.bounds.len().cmp(&right.bounds.len()))
+    })
 }
 
 fn scalar_order(left: &Scalar, right: &Scalar) -> Ordering {
@@ -342,17 +362,42 @@ impl Tracker {
         let mut whole = self.whole;
         let mut points = Vec::with_capacity(self.points.len());
         let mut windows = Vec::with_capacity(self.windows.len());
-        for (table, field, value, matching) in self.points {
+        let mut wired = Vec::with_capacity(self.points.len());
+        for (table, field, value, mut matching) in self.points {
             if matches!(value, ColValue::PendingCommitTs) {
                 whole.insert(table);
-            } else {
-                points.push(ReadPoint {
-                    table,
-                    field,
-                    value: Scalar::from(value),
-                    r#match: wire_match(matching),
-                });
+                continue;
             }
+            // docs/spec/runtime/dispatch.yaml, Readers
+            matching.fields.drain(..matching.fields.len().min(1));
+            matching.bounds.drain(..matching.bounds.len().min(1));
+            wired.push((table, field, Scalar::from(value), wire_match(matching)));
+        }
+        wired.sort_by(|left, right| {
+            left.0
+                .cmp(&right.0)
+                .then_with(|| left.1.cmp(&right.1))
+                .then_with(|| match_order(&left.3, &right.3))
+        });
+        let mut shape: Option<(Arc<str>, Arc<str>, Arc<ReadMatch>)> = None;
+        for (table, field, value, matching) in wired {
+            let (table, field, matching) = match shape.take() {
+                Some(held)
+                    if *held.0 == *table
+                        && *held.1 == *field
+                        && match_order(&held.2, &matching).is_eq() =>
+                {
+                    held
+                }
+                _ => (Arc::from(table), Arc::from(field), Arc::new(matching)),
+            };
+            points.push(ReadPoint {
+                table: Arc::clone(&table),
+                field: Arc::clone(&field),
+                value,
+                r#match: Arc::clone(&matching),
+            });
+            shape = Some((table, field, matching));
         }
         points.sort_by(ReadPoint::order);
         points.dedup_by(|left, right| left.order(right).is_eq());

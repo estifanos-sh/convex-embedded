@@ -1,15 +1,16 @@
 //! docs/spec/runtime/dispatch.yaml, Readers
 
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use binding::{Scalar, WatchChange};
+use binding::WatchChange;
 use storage::ColValue;
 use value::Value;
 
 use crate::few::Few;
-use crate::handlers::tracker::{ReadEnd, ReadMatch, ReadPoint, ReadSet, ReadShown};
+use crate::handlers::tracker::{ReadEnd, ReadMatch, ReadPoint, ReadSet, ReadShown, match_order};
 
 use super::intervals::{End, Intervals};
 use super::order;
@@ -39,65 +40,6 @@ impl Matcher {
                 .collect(),
         }
     }
-
-    /// docs/spec/runtime/dispatch.yaml, Readers
-    fn converts(&self, matcher: &ReadMatch) -> bool {
-        self.fields == matcher.fields
-            && self.bounds.len() == matcher.bounds.len()
-            && self
-                .bounds
-                .iter()
-                .zip(&matcher.bounds)
-                .all(|(held, read)| match (held, read) {
-                    (storage::Bound::Eq { value: held }, binding::Bound::Eq { value: read }) => {
-                        same(held, read)
-                    }
-                    (
-                        storage::Bound::Range {
-                            lower,
-                            lower_inclusive,
-                            upper,
-                            upper_inclusive,
-                        },
-                        binding::Bound::Range {
-                            lower: read_lower,
-                            lower_inclusive: read_lower_inclusive,
-                            upper: read_upper,
-                            upper_inclusive: read_upper_inclusive,
-                        },
-                    ) => {
-                        lower_inclusive == read_lower_inclusive
-                            && upper_inclusive == read_upper_inclusive
-                            && limit(lower.as_ref(), read_lower.as_ref())
-                            && limit(upper.as_ref(), read_upper.as_ref())
-                    }
-                    _ => false,
-                })
-    }
-}
-
-fn limit(held: Option<&ColValue>, read: Option<&Scalar>) -> bool {
-    match (held, read) {
-        (Some(held), Some(read)) => same(held, read),
-        (None, None) => true,
-        _ => false,
-    }
-}
-
-fn same(held: &ColValue, read: &Scalar) -> bool {
-    match (held, read) {
-        (ColValue::Null, Scalar::Null)
-        | (ColValue::Undefined, Scalar::Undefined)
-        | (ColValue::PendingCommitTs, Scalar::CommitTs) => true,
-        (ColValue::Text(held), Scalar::Text { value }) => held == value,
-        (ColValue::Real(held), Scalar::Real { value }) => held.to_bits() == value.to_bits(),
-        (ColValue::Integer(held), Scalar::Int { value }) => held == value,
-        (ColValue::Bool(held), Scalar::Bool { value }) => held == value,
-        (ColValue::Compound(held), Scalar::Compound { value }) => {
-            storage::query::compare(Some(held), Some(value)).is_eq()
-        }
-        _ => false,
-    }
 }
 
 struct Index {
@@ -109,8 +51,98 @@ type ByTable<T> = BTreeMap<String, T>;
 type ByRow<T> = BTreeMap<Arc<str>, T>;
 type Set = BTreeSet<Reader>;
 type Filers = Few<Reader>;
-type ByField = Vec<(String, Filers)>;
-type Scans = BTreeMap<Vec<u8>, BTreeMap<Reader, Vec<Matcher>>>;
+/// docs/spec/runtime/dispatch.yaml, Readers
+type Scans = BTreeMap<Box<[u8]>, Few<Scan>>;
+/// docs/spec/runtime/dispatch.yaml, Readers
+type Shapes = BTreeMap<usize, Arc<Matcher>>;
+
+/// docs/spec/runtime/dispatch.yaml, Readers
+struct Point {
+    reader: Reader,
+    residual: Arc<ReadMatch>,
+}
+
+impl Ord for Point {
+    fn cmp(&self, other: &Self) -> Ordering {
+        #[cfg(feature = "counters")]
+        crate::SHAPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.reader
+            .cmp(&other.reader)
+            .then_with(|| match_order(&self.residual, &other.residual))
+    }
+}
+
+impl PartialOrd for Point {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Point {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Point {}
+
+/// docs/spec/runtime/dispatch.yaml, Readers
+struct Scan {
+    point: Point,
+    matcher: Arc<Matcher>,
+}
+
+impl Borrow<Point> for Scan {
+    fn borrow(&self) -> &Point {
+        &self.point
+    }
+}
+
+impl Ord for Scan {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.point.cmp(&other.point)
+    }
+}
+
+impl PartialOrd for Scan {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Scan {
+    fn eq(&self, other: &Self) -> bool {
+        self.point == other.point
+    }
+}
+
+impl Eq for Scan {}
+
+/// docs/spec/runtime/dispatch.yaml, Readers; docs/spec/queries/watches.yaml, Copied
+#[derive(Default)]
+struct Row {
+    readers: Filers,
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    fields: Vec<(u32, Filers)>,
+    /// docs/spec/queries/watches.yaml, Copied
+    shown: Vec<(u32, Filers)>,
+}
+
+impl Row {
+    const fn is_empty(&self) -> bool {
+        self.readers.is_empty() && self.fields.is_empty() && self.shown.is_empty()
+    }
+}
+
+/// docs/spec/runtime/dispatch.yaml, Readers
+fn file(by_field: &mut Vec<(u32, Filers)>, field: u32, reader: Reader) {
+    if let Some((_, readers)) = by_field.iter_mut().find(|(held, _)| *held == field) {
+        readers.insert(reader);
+    } else {
+        by_field.reserve_exact(1);
+        by_field.push((field, Filers::one(reader)));
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Readers {
@@ -122,11 +154,9 @@ pub(crate) struct Readers {
     whole: ByTable<Filers>,
     /// docs/spec/runtime/dispatch.yaml, Readers
     whole_fields: ByTable<ByTable<Filers>>,
-    rows: Vec<ByRow<Filers>>,
+    rows: Vec<ByRow<Row>>,
     /// docs/spec/runtime/dispatch.yaml, Readers
     field_numbers: BTreeMap<String, u32>,
-    /// docs/spec/runtime/dispatch.yaml, Readers
-    fields: Vec<ByRow<Vec<(u32, Filers)>>>,
     points: ByTable<ByTable<Scans>>,
     windows: ByTable<ByTable<Index>>,
     /// docs/spec/runtime/dispatch.yaml, Readers
@@ -135,8 +165,6 @@ pub(crate) struct Readers {
     unnamed: ByRow<Filers>,
     /// docs/spec/runtime/dispatch.yaml, Localized
     paired: ByRow<Filers>,
-    /// docs/spec/queries/watches.yaml, Copied
-    shown: ByTable<ByRow<ByField>>,
     #[cfg(feature = "counters")]
     shown_refiled: u64,
 }
@@ -222,6 +250,7 @@ impl Readers {
         }
         let mut olds = old.points.iter().peekable();
         let mut news = new.points.iter().peekable();
+        let mut shapes = Shapes::new();
         loop {
             let order = match (olds.peek(), news.peek()) {
                 (None, None) => break,
@@ -237,7 +266,7 @@ impl Readers {
                 }
                 Ordering::Greater => {
                     if let Some(point) = news.next() {
-                        self.add_point(reader, point);
+                        self.add_point(reader, point, &mut shapes);
                     }
                 }
                 Ordering::Equal => {
@@ -292,38 +321,36 @@ impl Readers {
 
     fn add_shown(&mut self, reader: Reader, rows: &[ReadShown]) {
         for row in rows {
-            let by_field = self
-                .shown
-                .entry(row.table.clone())
-                .or_default()
-                .entry(Arc::clone(&row.id))
-                .or_default();
-            for field in &row.fields {
-                if let Some((_, readers)) = by_field.iter_mut().find(|(held, _)| held == field) {
-                    readers.insert(reader);
-                } else {
-                    by_field.push((field.clone(), Filers::one(reader)));
-                }
+            let numbers: Vec<u32> = row.fields.iter().map(|field| self.field(field)).collect();
+            let number = self.number(&row.table);
+            let Some(by_row) = self.rows.get_mut(number) else {
+                continue;
+            };
+            let held = by_row.entry(Arc::clone(&row.id)).or_default();
+            for field in numbers {
+                file(&mut held.shown, field, reader);
             }
         }
     }
 
     fn delete_shown(&mut self, reader: Reader, rows: &[ReadShown]) {
         for row in rows {
-            let Some(by_row) = self.shown.get_mut(&row.table) else {
+            let Some(by_row) = self
+                .numbers
+                .get(&*row.table)
+                .and_then(|number| self.rows.get_mut(*number))
+            else {
                 continue;
             };
-            if let Some(by_field) = by_row.get_mut(&row.id) {
-                for (_, readers) in by_field.iter_mut() {
-                    readers.remove(&reader);
-                }
-                by_field.retain(|(_, readers)| !readers.is_empty());
-                if by_field.is_empty() {
-                    by_row.remove(&row.id);
-                }
-            }
-            if by_row.is_empty() {
-                self.shown.remove(&row.table);
+            let Some(held) = by_row.get_mut(&row.id) else {
+                continue;
+            };
+            held.shown.retain_mut(|(_, readers)| {
+                readers.remove(&reader);
+                !readers.is_empty()
+            });
+            if held.is_empty() {
+                by_row.remove(&row.id);
             }
         }
     }
@@ -352,7 +379,6 @@ impl Readers {
         self.numbers.insert(table.to_owned(), number);
         self.tables.push(Filers::default());
         self.rows.push(ByRow::new());
-        self.fields.push(ByRow::new());
         number
     }
 
@@ -382,7 +408,7 @@ impl Readers {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
-    fn rows_of(&self, table: &str) -> Option<&ByRow<Filers>> {
+    fn rows_of(&self, table: &str) -> Option<&ByRow<Row>> {
         self.numbers
             .get(table)
             .and_then(|number| self.rows.get(*number))
@@ -427,7 +453,10 @@ impl Readers {
         let number = self.number(table);
         if let Some(rows) = self.rows.get_mut(number) {
             for id in ids.clone() {
-                rows.entry(Arc::clone(id)).or_default().insert(reader);
+                rows.entry(Arc::clone(id))
+                    .or_default()
+                    .readers
+                    .insert(reader);
             }
         }
         self.name((reader, true), number, ids, named);
@@ -445,20 +474,32 @@ impl Readers {
         };
         if let Some(rows) = self.rows.get_mut(number) {
             for id in ids.clone() {
-                leave(rows, id, reader);
+                if let Some(row) = rows.get_mut(&**id) {
+                    row.readers.remove(&reader);
+                    if row.is_empty() {
+                        rows.remove(&**id);
+                    }
+                }
             }
         }
         self.name((reader, false), number, ids, named);
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
+    fn field(&mut self, field: &str) -> u32 {
+        if let Some(number) = self.field_numbers.get(field) {
+            return *number;
+        }
+        let next = u32::try_from(self.field_numbers.len()).unwrap_or(u32::MAX);
+        self.field_numbers.insert(field.to_owned(), next);
+        next
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
     fn fielded(&mut self, reads: &ReadSet, table: &str) -> Vec<u32> {
         named(reads, table)
             .into_iter()
-            .map(|field| {
-                let next = u32::try_from(self.field_numbers.len()).unwrap_or(u32::MAX);
-                *self.field_numbers.entry(field.clone()).or_insert(next)
-            })
+            .map(|field| self.field(field))
             .collect()
     }
 
@@ -473,49 +514,53 @@ impl Readers {
         if named.is_empty() {
             return;
         }
-        let Some(by_row) = self.fields.get_mut(number) else {
+        let Some(by_row) = self.rows.get_mut(number) else {
             return;
         };
         for id in ids {
             if enters {
-                let by_field = by_row.entry(Arc::clone(id)).or_default();
+                let row = by_row.entry(Arc::clone(id)).or_default();
                 for field in named {
-                    match by_field.iter_mut().find(|(held, _)| held == field) {
-                        Some((_, readers)) => {
-                            readers.insert(reader);
-                        }
-                        None => by_field.push((*field, Filers::one(reader))),
-                    }
+                    file(&mut row.fields, *field, reader);
                 }
                 continue;
             }
-            let Some(by_field) = by_row.get_mut(&**id) else {
+            let Some(row) = by_row.get_mut(&**id) else {
                 continue;
             };
-            by_field.retain_mut(|(field, readers)| {
+            row.fields.retain_mut(|(field, readers)| {
                 if named.contains(field) {
                     readers.remove(&reader);
                 }
                 !readers.is_empty()
             });
-            if by_field.is_empty() {
+            if row.is_empty() {
                 by_row.remove(&**id);
             }
         }
     }
 
-    fn add_point(&mut self, reader: Reader, point: &ReadPoint) {
+    fn add_point(&mut self, reader: Reader, point: &ReadPoint, shapes: &mut Shapes) {
+        let matcher = Arc::clone(
+            shapes
+                .entry(Arc::as_ptr(&point.r#match).addr())
+                .or_insert_with(|| Arc::new(Matcher::new(&point.r#match))),
+        );
         let value = ColValue::from(point.value.clone());
         self.points
-            .entry(point.table.clone())
+            .entry(point.table.to_string())
             .or_default()
-            .entry(point.field.clone())
+            .entry(point.field.to_string())
             .or_default()
-            .entry(key(&value))
+            .entry(key(&value).into_boxed_slice())
             .or_default()
-            .entry(reader)
-            .or_default()
-            .push(Matcher::new(&point.r#match));
+            .insert(Scan {
+                point: Point {
+                    reader,
+                    residual: Arc::clone(&point.r#match),
+                },
+                matcher,
+            });
     }
 
     fn delete_points(&mut self, reader: Reader, reads: &ReadSet) {
@@ -526,32 +571,25 @@ impl Readers {
 
     fn delete_point(&mut self, reader: Reader, point: &ReadPoint) {
         let value = key(&ColValue::from(point.value.clone()));
-        let Some(fields) = self.points.get_mut(&point.table) else {
+        let Some(fields) = self.points.get_mut(&*point.table) else {
             return;
         };
-        if let Some(values) = fields.get_mut(&point.field) {
-            if let Some(entries) = values.get_mut(&value) {
-                if let Some(matchers) = entries.get_mut(&reader) {
-                    if let Some(at) = matchers
-                        .iter()
-                        .position(|held| held.converts(&point.r#match))
-                    {
-                        matchers.swap_remove(at);
-                    }
-                    if matchers.is_empty() {
-                        entries.remove(&reader);
-                    }
-                }
+        if let Some(values) = fields.get_mut(&*point.field) {
+            if let Some(entries) = values.get_mut(value.as_slice()) {
+                entries.remove(&Point {
+                    reader,
+                    residual: Arc::clone(&point.r#match),
+                });
                 if entries.is_empty() {
-                    values.remove(&value);
+                    values.remove(value.as_slice());
                 }
             }
             if values.is_empty() {
-                fields.remove(&point.field);
+                fields.remove(&*point.field);
             }
         }
         if fields.is_empty() {
-            self.points.remove(&point.table);
+            self.points.remove(&*point.table);
         }
     }
 
@@ -611,36 +649,21 @@ impl Readers {
         for row in &change.rows {
             let table = row.table.as_str();
             if let Some(fields) = &row.fields {
-                let by_field = self
-                    .numbers
-                    .get(table)
-                    .and_then(|number| self.fields.get(*number))
+                let held = self
+                    .rows_of(table)
                     .and_then(|by_row| by_row.get(row.id.as_str()));
                 let whole_by = self.whole_fields.get(table);
-                let shown = self
-                    .shown
-                    .get(table)
-                    .and_then(|by_row| by_row.get(row.id.as_str()));
                 for field in fields {
-                    extend(
-                        into,
-                        shown.and_then(|shown| {
-                            shown
-                                .iter()
-                                .find(|(held, _)| held == field)
-                                .map(|(_, readers)| readers)
-                        }),
-                    );
-                    if let (Some(number), Some(by_field)) =
-                        (self.field_numbers.get(field), by_field)
-                    {
-                        extend(
-                            into,
-                            by_field
-                                .iter()
-                                .find(|(held, _)| held == number)
-                                .map(|(_, readers)| readers),
-                        );
+                    if let (Some(number), Some(held)) = (self.field_numbers.get(field), held) {
+                        for by_field in [&held.shown, &held.fields] {
+                            extend(
+                                into,
+                                by_field
+                                    .iter()
+                                    .find(|(at, _)| at == number)
+                                    .map(|(_, readers)| readers),
+                            );
+                        }
                     }
                     extend(into, whole_by.and_then(|whole_by| whole_by.get(field)));
                 }
@@ -653,7 +676,8 @@ impl Readers {
             extend(
                 into,
                 self.rows_of(table)
-                    .and_then(|held| held.get(row.id.as_str())),
+                    .and_then(|held| held.get(row.id.as_str()))
+                    .map(|held| &held.readers),
             );
             extend(into, self.unnamed.get(row.id.as_str()));
             if let Some(document) = &row.doc {
@@ -683,9 +707,10 @@ impl Readers {
         }
         for (field, values) in self.points.get(table).into_iter().flatten() {
             let value = ColValue::of(order::field(document, field));
-            for (reader, matchers) in values.get(&key(&value)).into_iter().flatten() {
-                if !into.contains(reader) && matchers.iter().any(|matcher| held.meets(matcher)) {
-                    into.insert(*reader);
+            for scan in values.get(key(&value).as_slice()).into_iter().flatten() {
+                let reader = scan.point.reader;
+                if !into.contains(&reader) && held.meets(&scan.matcher) {
+                    into.insert(reader);
                 }
             }
         }
@@ -755,7 +780,7 @@ pub(super) fn tables(reads: &ReadSet) -> impl Iterator<Item = &str> {
         .iter()
         .map(String::as_str)
         .chain(reads.docs.keys().map(String::as_str))
-        .chain(reads.points.iter().map(|read| read.table.as_str()))
+        .chain(reads.points.iter().map(|read| &*read.table))
         .chain(reads.windows.iter().map(|read| read.table.as_str()))
 }
 
@@ -914,5 +939,70 @@ impl Refiled {
     pub fn refile(&mut self) {
         self.readers.refile(1, &self.old, &self.new, false);
         self.readers.refile(1, &self.new, &self.old, false);
+    }
+}
+
+/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/dispatch.yaml, Readers
+#[cfg(feature = "counters")]
+pub struct Pointed {
+    points: u32,
+}
+
+#[cfg(feature = "counters")]
+impl Pointed {
+    #[must_use]
+    pub const fn new(points: u32) -> Self {
+        Self { points }
+    }
+
+    fn scan(second: u32) -> crate::handlers::tracker::Match {
+        let eq = |value: f64| storage::Bound::Eq {
+            value: ColValue::of(Some(&Value::Float64(value))),
+        };
+        crate::handlers::tracker::Match {
+            fields: vec!["space".to_owned(), "rank".to_owned()],
+            bounds: vec![eq(1.0), eq(f64::from(second))],
+        }
+    }
+
+    fn shaped() -> u64 {
+        crate::SHAPED.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn tracker(&self) -> crate::handlers::tracker::Tracker {
+        let mut tracker = crate::handlers::tracker::Tracker::default();
+        for second in (0..self.points).rev() {
+            tracker.scan(
+                "pages",
+                Self::scan(second),
+                "space",
+                ColValue::of(Some(&Value::Float64(1.0))),
+            );
+        }
+        tracker
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    #[must_use]
+    pub fn wired(&self) -> u64 {
+        let tracker = self.tracker();
+        let before = Self::shaped();
+        drop(tracker.wire());
+        Self::shaped() - before
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    #[must_use]
+    pub fn closed(&self) -> u64 {
+        let one = Self { points: 1 }.tracker().wire().0;
+        let mut readers = Readers::default();
+        for reader in 0..self.points {
+            readers.refile(reader, &ReadSet::empty(), &one, false);
+        }
+        let before = Self::shaped();
+        for reader in (0..self.points).rev() {
+            readers.refile(reader, &one, &ReadSet::empty(), false);
+        }
+        Self::shaped() - before
     }
 }

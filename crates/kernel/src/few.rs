@@ -1,15 +1,13 @@
+use std::borrow::Borrow;
 use std::collections::{BTreeSet, btree_set};
 
-#[derive(Clone, PartialEq, Eq)]
+/// docs/spec/runtime/dispatch.yaml, Readers
+#[derive(Clone, PartialEq, Eq, Default)]
 pub(crate) enum Few<T> {
+    #[default]
+    Empty,
     One(T),
     Many(BTreeSet<T>),
-}
-
-impl<T> Default for Few<T> {
-    fn default() -> Self {
-        Self::Many(BTreeSet::new())
-    }
 }
 
 pub(crate) enum Iter<'a, T> {
@@ -44,17 +42,19 @@ impl<T: Ord> Few<T> {
 
     pub(crate) fn iter(&self) -> Iter<'_, T> {
         match self {
+            Self::Empty => Iter::One(None),
             Self::One(one) => Iter::One(Some(one)),
             Self::Many(many) => Iter::Many(many.iter()),
         }
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        matches!(self, Self::Many(many) if many.is_empty())
+    pub(crate) const fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
     }
 
     pub(crate) fn first(&self) -> Option<&T> {
         match self {
+            Self::Empty => None,
             Self::One(one) => Some(one),
             Self::Many(many) => many.first(),
         }
@@ -62,6 +62,10 @@ impl<T: Ord> Few<T> {
 
     pub(crate) fn insert(&mut self, member: T) -> bool {
         match self {
+            Self::Empty => {
+                *self = Self::One(member);
+                true
+            }
             Self::One(one) if *one == member => false,
             Self::One(_) => {
                 let Self::One(one) = std::mem::take(self) else {
@@ -70,21 +74,20 @@ impl<T: Ord> Few<T> {
                 *self = Self::Many(BTreeSet::from([one, member]));
                 true
             }
-            Self::Many(many) if many.is_empty() => {
-                *self = Self::One(member);
-                true
-            }
             Self::Many(many) => many.insert(member),
         }
     }
 
-    pub(crate) fn remove(&mut self, member: &T) -> bool {
+    pub(crate) fn remove<Q: Ord + ?Sized>(&mut self, member: &Q) -> bool
+    where
+        T: Borrow<Q>,
+    {
         match self {
-            Self::One(one) if one == member => {
-                *self = Self::default();
+            Self::One(one) if <T as Borrow<Q>>::borrow(one) == member => {
+                *self = Self::Empty;
                 true
             }
-            Self::One(_) => false,
+            Self::Empty | Self::One(_) => false,
             Self::Many(many) => {
                 let removed = many.remove(member);
                 if many.len() == 1
