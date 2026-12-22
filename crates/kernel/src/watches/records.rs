@@ -475,7 +475,8 @@ impl Records {
         reads
             .points
             .iter_mut()
-            .for_each(|point| self.intern_key(&mut point.value));
+            .flat_map(|point| point.values.iter_mut())
+            .for_each(|value| self.intern_key(value));
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers

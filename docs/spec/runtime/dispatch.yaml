@@ -144,8 +144,9 @@ Tracked:
   rule: >-
     One evaluation's read set is what commits are matched against: the tables read whole, the
     rows read by id (each held once, the readers index holding the same ids, never copied), the
-    collaborative fields disclosed, the scans with a leading equality (sorted once, so a rerun's
-    merge-walk against the last), the windows of index keys a page or range covered, and the ids
+    collaborative fields disclosed, the scans with a leading equality (each table, field and
+    residual held once beside its equality values, sorted once, so a rerun's merge-walk against the
+    last), the windows of index keys a page or range covered, and the ids
     it could not place, in order (storage/ids.md, Unnamed, Unlanded). A read files the keys it
     walked as Convex files them, from its start to past its last row or its range's end once it
     ran out, nothing when it read no row and did not run out; one it cannot name by index keys reads

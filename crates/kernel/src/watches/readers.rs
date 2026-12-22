@@ -10,7 +10,7 @@ use storage::ColValue;
 use value::Value;
 
 use crate::handlers::tracker::{
-    ReadEnd, ReadMatch, ReadPoint, ReadSet, ReadShown, Valued, match_order,
+    Key, ReadEnd, ReadMatch, ReadPoints, ReadSet, ReadShown, Valued, match_order,
 };
 
 use super::intervals::{End, Intervals};
@@ -269,17 +269,29 @@ impl Readers {
             match order {
                 Ordering::Less => {
                     if let Some(point) = olds.next() {
-                        self.delete_point(reader, point);
+                        for value in &point.values {
+                            self.delete_point(reader, point, value);
+                        }
                     }
                 }
                 Ordering::Greater => {
                     if let Some(point) = news.next() {
-                        self.add_point(reader, point, &mut shapes);
+                        for value in &point.values {
+                            self.add_point(reader, point, value, &mut shapes);
+                        }
                     }
                 }
                 Ordering::Equal => {
-                    olds.next();
-                    news.next();
+                    let (Some(was), Some(now)) = (olds.next(), news.next()) else {
+                        break;
+                    };
+                    let (gone, came) = differ_by(&was.values, &now.values, Ord::cmp);
+                    for value in &gone {
+                        self.delete_point(reader, was, value);
+                    }
+                    for value in &came {
+                        self.add_point(reader, now, value, &mut shapes);
+                    }
                 }
             }
         }
@@ -497,7 +509,7 @@ impl Readers {
         }
     }
 
-    fn add_point(&mut self, reader: Reader, point: &ReadPoint, shapes: &mut Shapes) {
+    fn add_point(&mut self, reader: Reader, point: &ReadPoints, value: &Key, shapes: &mut Shapes) {
         let matcher = Arc::clone(
             shapes
                 .entry(Arc::as_ptr(&point.r#match).addr())
@@ -506,7 +518,7 @@ impl Readers {
         let table = u32::try_from(self.number(&point.table)).unwrap_or(u32::MAX);
         let field = self.field(&point.field);
         let mut filed = false;
-        self.records.with_key(&point.value, |row| {
+        self.records.with_key(value, |row| {
             filed = row.scan(
                 Slot { table, field },
                 Scan {
@@ -534,11 +546,13 @@ impl Readers {
 
     fn delete_points(&mut self, reader: Reader, reads: &ReadSet) {
         for point in &reads.points {
-            self.delete_point(reader, point);
+            for value in &point.values {
+                self.delete_point(reader, point, value);
+            }
         }
     }
 
-    fn delete_point(&mut self, reader: Reader, point: &ReadPoint) {
+    fn delete_point(&mut self, reader: Reader, point: &ReadPoints, value: &Key) {
         let Some(scanned) = self.scanned.get_mut(&*point.table) else {
             return;
         };
@@ -550,7 +564,7 @@ impl Readers {
             field: counted.field,
         };
         let mut removed = false;
-        self.records.held_by(point.value.probe(), |row| {
+        self.records.held_by(value.probe(), |row| {
             removed = row.unscan(
                 slot,
                 &Point {

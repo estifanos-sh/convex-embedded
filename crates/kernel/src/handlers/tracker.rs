@@ -18,7 +18,7 @@ pub(crate) struct ReadSet {
     pub(crate) whole: Vec<String>,
     pub(crate) docs: Ids,
     pub(crate) disclosed: Vec<ReadFields>,
-    pub(crate) points: Vec<ReadPoint>,
+    pub(crate) points: Vec<ReadPoints>,
     pub(crate) windows: Vec<ReadWindow>,
     pub(crate) unnamed: Vec<Arc<str>>,
     /// docs/spec/runtime/dispatch.yaml, Localized
@@ -197,21 +197,20 @@ impl<'v> Valued<'v> {
 
 /// docs/spec/runtime/dispatch.yaml, Tracked
 #[derive(Clone, PartialEq)]
-pub(crate) struct ReadPoint {
+pub(crate) struct ReadPoints {
     pub(crate) table: Arc<str>,
     pub(crate) field: Arc<str>,
     /// docs/spec/runtime/dispatch.yaml, Readers
-    pub(crate) value: Key,
-    /// docs/spec/runtime/dispatch.yaml, Readers
     pub(crate) r#match: Arc<ReadMatch>,
+    /// docs/spec/runtime/dispatch.yaml, Tracked, Readers
+    pub(crate) values: Box<[Key]>,
 }
 
-impl ReadPoint {
+impl ReadPoints {
     pub(crate) fn order(&self, other: &Self) -> Ordering {
         self.table
             .cmp(&other.table)
             .then_with(|| self.field.cmp(&other.field))
-            .then_with(|| self.value.cmp(&other.value))
             .then_with(|| match_order(&self.r#match, &other.r#match))
     }
 }
@@ -489,7 +488,6 @@ impl Tracker {
     /// docs/spec/runtime/dispatch.yaml, Tracked
     pub(crate) fn wire(self) -> (ReadSet, Vec<Paged>, Vec<String>) {
         let mut whole = self.whole;
-        let mut points = Vec::with_capacity(self.points.len());
         let mut windows = Vec::with_capacity(self.windows.len());
         let mut wired = Vec::with_capacity(self.points.len());
         for (table, field, value, mut matching) in self.points {
@@ -513,28 +511,32 @@ impl Tracker {
                 .then_with(|| left.1.cmp(&right.1))
                 .then_with(|| match_order(&left.3, &right.3))
         });
-        let mut shape: Option<(Arc<str>, Arc<str>, Arc<ReadMatch>)> = None;
+        let mut shapes: Vec<(String, String, ReadMatch, Vec<Key>)> = Vec::new();
         for (table, field, value, matching) in wired {
-            let (table, field, matching) = match shape.take() {
-                Some(held)
-                    if *held.0 == *table
-                        && *held.1 == *field
-                        && match_order(&held.2, &matching).is_eq() =>
+            match shapes.last_mut() {
+                Some((held, of, residual, values))
+                    if *held == table
+                        && *of == field
+                        && match_order(residual, &matching).is_eq() =>
                 {
-                    held
+                    values.push(value);
                 }
-                _ => (Arc::from(table), Arc::from(field), Arc::new(matching)),
-            };
-            points.push(ReadPoint {
-                table: Arc::clone(&table),
-                field: Arc::clone(&field),
-                value,
-                r#match: Arc::clone(&matching),
-            });
-            shape = Some((table, field, matching));
+                _ => shapes.push((table, field, matching, vec![value])),
+            }
         }
-        points.sort_by(ReadPoint::order);
-        points.dedup_by(|left, right| left.order(right).is_eq());
+        let points: Vec<ReadPoints> = shapes
+            .into_iter()
+            .map(|(table, field, matching, mut values)| {
+                values.sort_unstable();
+                values.dedup();
+                ReadPoints {
+                    table: Arc::from(table),
+                    field: Arc::from(field),
+                    r#match: Arc::new(matching),
+                    values: values.into_boxed_slice(),
+                }
+            })
+            .collect();
         for (table, index, fields, interval, matching) in self.windows {
             windows.push(ReadWindow {
                 table,
