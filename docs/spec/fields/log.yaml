@@ -527,7 +527,27 @@ Hold:
     A push appends or settles. It runs the record's handler as one nested mutation of its own
     transaction (sync/push.yaml, Refused): the handler's reads are the deployment's committed state
     and join the push's read set, so a mutation checks access again (principles.Authorization) and
-    conflicts as Convex's run of it would. A record is pure when all it writes is ops into the
+    conflicts as Convex's run of it would. It crosses into the component once, after the handler
+    and inside its nested call, as plain Convex's mutation makes no crossing the application did not
+    write: that crossing checks the record is its writer's next counter in its transaction
+    (sync/push.yaml, Behind), prepares the record's declared arguments and checks them against the
+    ones its run was handed (Prepared), judges what the handler left of each field it holds
+    (Prepared), checks the audiences of its sealed writes (fields/sealed.yaml, Rooted), files its admission, receipt, log rows and
+    wake, and settles a mixed record's rows inline; the component never calls back into the
+    application, and the push reads the caller's session once, which the handler's own read of it
+    answers. Where the record waits behind the settle, the crossing throws the row's control
+    version; where an argument it prepares is not the one the run was handed, it throws `stale`,
+    carrying no value it prepared; either way the
+    nested call rolls back, and the push files nothing and answers the record so. A record answered
+    `stale` is sent again in a fresh call, the same counter and seed, prepared first: its push
+    crosses to prepare it, runs the handler on what that crossing prepared, and crosses again to
+    file it, so the stale path ends after one resend, at the answer's arrival, a prepared-first
+    record never answered `stale` but filed refused (sync/push.yaml, Resent); `stale` is the protocol's answer alone, never an application's error. So each transaction runs a record's handler once, and no rolled-back run shares a
+    transaction with the authoritative one: the budget a rolled-back run spent (reads, ranges,
+    schedules) is never the one its record's run is judged within. A record whose roots must be
+    read before its handler runs, one carrying a plain sealed argument whether or not its value
+    passes the field's validator
+    (fields/sealed.yaml, Rooted), is prepared first from its first call. A record is pure when all it writes is ops into the
     collaborative fields of one row, and mixed otherwise: a plain column, a field of another row, an
     insert, a delete, a schedule or a file. A pure record's push adds to each field it wrote only a
     log row (its ops keyed on the device's view, its writer, counter and seed, the view's frontier,
@@ -1056,9 +1076,15 @@ Control:
 
 Prepared:
   rule: >-
-    A collaborative field's record goes with its ops, keyed on the device's view, and the digest of
-    `render(V + ops)`, the value its declared argument was handed. The push judges what the handler
-    left of the field by digests: a field left as it was handed (or its unminted form where the
+    A collaborative field's record goes with its ops, keyed on the device's view, and its run is
+    handed its declared argument as its arguments carry it, `render(V + ops)`, the value its
+    device's run was handed. The push's crossing, after the run, prepares `render(S + ops)` from the
+    deployment's head (with the ids it found spelled hosted, fields/lineage.yaml, Respelled) and,
+    where it is not the value the run was handed, answers the record `stale`, filing nothing, and
+    the record goes again prepared first, its run handed that value inside that call (Hold), so the
+    run that files is always handed the deployment's; a field its record declares no argument of
+    hands its handler nothing to go stale. The crossing judges what the handler left of the field
+    by digests of the value it prepared: a field left as it was handed (or its unminted form where the
     record added a list item or tree node, fields/kinds.yaml, Diff) applies the ops as authored;
     one left unwritten, or written back as the run read it, logs its ops retracted
     (fields/conflicts.yaml, Retracted), as Convex writes nothing new for a value written back

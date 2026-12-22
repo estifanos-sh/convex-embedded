@@ -38,21 +38,26 @@ Stale:
 
 Admitted:
   rule: >-
-    A record's admission is decided in its push's transaction before its handler runs, by reading
-    its replica's admission row: a counter that row does not file as the next (a receipt, an
-    acknowledged, reclaimed, out-of-order or clock-refused counter, an unbound root) runs nothing,
-    writes nothing and is answered from that row (sync/push.yaml, Behind); one whose handler throws
-    commits none of the handler's writes and is filed refused (sync/push.yaml, Refused). A call
+    A record's admission is decided in its push's one crossing, inside its handler's nested call
+    after the handler (fields/log.yaml, Hold), by reading its replica's admission row: a counter
+    that row does not file as the next (a receipt, an acknowledged, reclaimed, out-of-order or
+    clock-refused counter, an unbound root) commits nothing, the crossing throwing that row's
+    answer and rolling the nested call back with all the handler wrote and scheduled, and is
+    answered from that row (sync/push.yaml, Behind); one whose handler throws commits none of the
+    handler's writes, and its crossing reads the row first and files it refused only where it is
+    the next (sync/push.yaml, Refused). A rollback restores no budget the run spent, so the nested
+    call's limits keep back the crossing's reads and answers (runtime/limits/transactions.yaml,
+    Replay). A call
     reads ahead only what its record names: the `B` of the collaborative fields it reads or writes,
     so a plain record's push reads one admission row and writes its receipt.
   from: [mutations/admission.Verdict, sync/push.Refused, principles.Cost]
 
 Held:
   rule: >-
-    A push call holds its replica's admission row from its admit, or from its settle where it
-    asked no answer and made no admit: the call's settle, a replay's or a refusal's, is handed the
-    row as the call holds it and answers the row as it leaves it, and the call answers a record
-    whose counter the row's cursor passed from its receipt without running its handler. Only the call's own settles
+    A push call holds its replica's admission row from its one crossing: that crossing's settle, a
+    replay's or a refusal's, reads the row and answers it as it leaves it, and a record whose
+    counter the row's cursor passed is answered from its receipt with nothing its handler did
+    committed; the refusal crossing, after the crossing that refused it threw, reads the row again in the same transaction. Only the call's own settles
     write the row in its transaction, and a settle rolled back with its run leaves the call holding
     the row as it was, so the row held is the row stored.
   from: [Admitted, principles.Cost]

@@ -120,21 +120,27 @@ Carried:
 
 Replay:
   rule: >-
-    A push that asks no counter's answer again (mutations/admission.yaml, Asked) makes no admit: its
-    settle pays what the admit would, in the same call, so a plain record's push makes one component
-    call, and its record's run holds that back besides its own settle, so the settle never crosses a
-    limit its handler's run was let spend. A push that asks makes its admit first, before its
-    record's handler runs. The admit, or the settle, pays once the component's load, the stamp of a
+    A push makes no admit: its one crossing, inside its record's nested call after the handler
+    (fields/log.yaml, Hold), reads the admission row and settles in the same call, so a push makes
+    one component call, two for a record prepared first (one preparing it before its run, one
+    filing it after) or one whose refusal the crossing found, and three for a prepared-first record
+    whose filing crossing refuses it (preparing, the attempted settle rolled back with its run, and
+    the refusal crossing: sync/push.yaml, Refused), and its
+    record's run holds the crossing after it back besides its own settle, a prepared-first run's
+    limits leaving out what its preparing crossing spent,
+    since a rollback restores no read, range or schedule the run spent, so the crossing never
+    crosses a limit its handler's run was let spend. The crossing pays once the component's load, the stamp of a
     push naming no epoch (the deployment's first), the one row holding the stamp and the epoch, the
     replica's admission row and bind (mutations/admission.yaml, Bound), a replica admitted before
     bound by its admission row alone, a new one by its root's last ancestry row, and the answers the
-    push asked again (mutations/admission.yaml, Asked); the call's settle after an admit, a
-    replay's or a refusal's, is a call of the module it loaded, which spends that module's context
-    again as it starts (Guarded), within what the push holds back for the settle
-    (`settleIndexRanges`, the component's context and the settle's own range), on the admission row
-    the call holds (mutations/replay.yaml, Held), the stamp and the bind standing in the same
-    transaction: it reads no row of the replica's but a new replica's root's last ancestry row,
-    which it files the replica beside, and a field's capability check reads the secret. The
+    push asked again (mutations/admission.yaml, Asked); the refusal
+    crossing, after the attempted settle threw, is a call of the module it loaded, which spends that
+    module's context again as it starts (Guarded), within what the push holds back for the settle
+    (`settleIndexRanges`, the component's context, the settle's own range, and the admission row's
+    reread and its range, since the first crossing's rollback took its read's result with it:
+    mutations/replay.yaml, Held), the stamp and the bind standing in the same transaction: of the
+    replica's rows it reads its admission row and a new replica's root's last ancestry row, which it
+    files the replica beside, and a field's capability check reads the secret. The
     record's handler runs as one nested call whose `transactionLimits` leave what a refusal's
     settling costs, so a record crossing a limit, its handler's throw, the user timeout or memory
     exhausted settles refused, archived `rejected`, never retried (mutations/replay.yaml, Run). The

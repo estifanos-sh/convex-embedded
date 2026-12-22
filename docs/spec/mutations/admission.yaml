@@ -166,7 +166,9 @@ Resend:
     judged it (outcome, the commit timestamp it settled at (sync/push.yaml, Lost), inserted rows,
     scheduled functions, upload URLs, revisions, a refusal's
     error, each field its record left bare with the index the judge gave its pusher:
-    sync/reclaim.yaml, Resent), and its handler does not run again; one resent with another claim of its seed is
+    sync/reclaim.yaml, Resent), and nothing its handler does on the resend commits: the push's one
+    crossing finds the counter filed and throws its receipt's answer, which rolls back the handler's
+    nested call (sync/push.yaml, Refused); one resent with another claim of its seed is
     answered `reclaimed` (`EMBEDDED_REPLAY_RECLAIMED`), unless the call marks its record `replayed`,
     the record of a writer its store retired (sync/reclaim.yaml, Fresh), which its store may hold
     only as its outbox kept the call (storage/outbox.md, Reconcile) and so cannot spell as first
@@ -209,9 +211,8 @@ Reminted:
 Asked:
   rule: >-
     A push may ask, before its record, the answers of the counters it heard a carrier's push
-    admitted, each named by its counter and its seed and no body, in counter order: the call's admit,
-    its one component call before its record (runtime/limits/transactions.yaml, Replay), answers
-    them all from their receipts, under the replica's Bound as its records run, each as Resend
+    admitted, each named by its counter and its seed and no body, in counter order: the call's one
+    crossing (runtime/limits/transactions.yaml, Replay) answers them all from their receipts, under the replica's Bound as its records run, each as Resend
     answers it, a seed its receipt does not hold answered `taken`, a counter past the replica's
     `readyThrough` `out-of-order`; its receipt holds the seed for this. So an author pays for what
     custody pushed for it the bytes of a counter and a seed, never the record again. The seed

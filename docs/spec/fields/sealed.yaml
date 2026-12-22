@@ -316,34 +316,27 @@ Rooted:
     against a keyed row. A row a device inserts is never unrooted once it lands: its root rides
     with the insert's push (sync/keys.yaml, Borne). A row the checking transaction inserted itself
     is decided by its `e.keyed` field alone, read from the write it holds; a field it does not hold
-    states keyed. A push reads the roots of the audience row of each row its records name
-    in its one component call, before any record runs, and hands every record's run those
-    roots and the ones the runs before it read, with each audience row it read to name a root and
-    does not hand as a row its records name, in order while the call's arguments still fit Convex's
-    limit beside it, which the run's own read of that row takes as read in its transaction, never
-    reading it again; a crossing whose arguments pass the limit without them is refused
-    `limitExceeded` before anything is written. A record's run keeps its checks as a hosted run
-    does and reads them as it ends, or before its own error when it throws first: those of rows it
-    was handed from what it holds, the rest in one component call that reads no contract, its
-    push's call having read it; and the push reads its roots again past each root it appends
-    (principles.Cost; mutations/replay.yaml, Admitted). The outermost transaction checks that row again as it commits, a row a nested call
+    states keyed. The outermost transaction checks that row again as it commits, a row a nested call
     admitted included, and is refused
     `EMBEDDED_INVALID_ARGUMENT` unless the row still stands, its field still states keyless, and no
     root names its lineage keyed. Every write naming a sealed field or its audience field, an
     insert, a patch, a replace or a move alike, checks the field's value as the write leaves it
     against the audience the write leaves the row in, the value being the one this transaction last
-    wrote to the field, a collaborative field's before its write is logged; a hosted run reads a
-    stored row's roots, named by its lineage, for those checks in its one component call as it
-    ends, before that call writes, and is refused whole there, or in that same call before its own
-    error when it throws first, the roots standing still through it since hosted code roots
-    nothing. A nested call reads no root: it hands its checks to the run it joined, as it hands its
+    wrote to the field, a collaborative field's before its write is logged; a run, hosted or a
+    record's (fields/log.yaml, Hold), reads a stored row's roots, named by its lineage, for those
+    checks in its one component call as it ends, before that call writes, and is refused whole
+    there, or in that same call before its own error when it throws first, the roots standing still
+    through it since a run roots nothing before that call, so no handler is handed a root or reads
+    one. A nested call reads no root: it hands its checks to the run it joined, as it hands its
     writes, so they are read where the parent's own are, and a nested call that
     throws takes its checks back with its writes (mutations/nested.yaml, Seated). A check
     stands for the value the write left last: a later write of the field, or the row's replace or
     delete, takes it back, a nested call's included, which hands what it took back beside its
-    checks, so the run it joined drops those before it takes the nested call's own. A plain sealed argument is refused before its handler runs unless its
-    audience row states itself keyless, so no handler holds a keyed audience's plaintext; its roots
-    are read in that same one call. A row the deployment's own code inserts stays unrooted, keyed,
+    checks, so the run it joined drops those before it takes the nested call's own. A plain sealed
+    argument is refused before its handler runs unless its audience row states itself keyless,
+    which also decides the error an invalid one is refused with, so no handler holds a keyed
+    audience's plaintext: its roots are read before the handler runs, by the crossing that prepares
+    the record first (fields/log.yaml, Hold). A row the deployment's own code inserts stays unrooted, keyed,
     until a member's device
     roots it with the push inserting that member's membership (sync/keys.yaml, Borne), and code the
     deployment holds, a seed or a server function, writes plain values to it only in the
