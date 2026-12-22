@@ -163,6 +163,48 @@ export const heavy = replicated.mutation({
   },
 });
 
+/**
+ * Each of `reads` read, then `vault`'s `pages` written beside each of `after`'s plain `run`, a
+ * second row whose plain write the push carries after its handler, which plain Convex reads once,
+ * by its patch (runtime/limits/transactions.yaml, Replay; fields/log.yaml, Hold).
+ */
+export const second = replicated.mutation({
+  args: {
+    reads: v.array(v.id("vaults")),
+    after: v.array(v.id("vaults")),
+    vault: v.id("vaults"),
+    n: v.number(),
+  },
+  handler: async (ctx, { reads, after, vault, n }) => {
+    for (const read of reads) await ctx.db.get("vaults", read);
+    await ctx.db.patch("vaults", vault, { pages: [{ n }] });
+    for (const row of after) await ctx.db.patch("vaults", row, { run: `second${n}` });
+    return null;
+  },
+});
+
+/**
+ * Each of `reads` and `after` read, then `vault`'s `pages` written beside a row of `size` it
+ * inserts and patches, whose plain write the push carries after its handler, which plain Convex
+ * reads once, by its patch (runtime/limits/transactions.yaml, Replay; fields/log.yaml, Inserted).
+ */
+export const born = replicated.mutation({
+  args: {
+    reads: v.array(v.id("vaults")),
+    after: v.array(v.id("vaults")),
+    vault: v.id("vaults"),
+    n: v.number(),
+    size: v.number(),
+  },
+  handler: async (ctx, { reads, after, vault, n, size }) => {
+    for (const read of [...reads, ...after]) await ctx.db.get("vaults", read);
+    await ctx.db.patch("vaults", vault, { pages: [{ n }] });
+    const row = await ctx.db.insert("owned", { owner: "born", run: "b".repeat(size), n: 0 });
+    await ctx.db.patch("owned", row, { n });
+    return null;
+  },
+});
+
 /** Whether the reader's store holds `n` in `vault`'s `marks` or `pages`: a call's write. */
 export const holds = replicated.query({
   args: { vault: v.id("vaults"), n: v.number() },
@@ -187,7 +229,7 @@ export const spoilPages = replicated.internalMutation({
 /**
  * Each of `reads` read, a nested write of `vault`'s `pages` that throws and is caught where
  * `spoil`, each of `after` read, then the field written beside `flag`'s plain `run`: a write
- * rolled back leaves the call as it was without it (docs/spec/fields/log.yaml, Snapshot, Hold;
+ * rolled back keeps the read it made, as plain Convex's does (runtime/dispatch.yaml, Foreseen;
  * runtime/limits/transactions.yaml, Replay).
  */
 export const retry = replicated.mutation({

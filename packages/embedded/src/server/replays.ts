@@ -662,7 +662,9 @@ export class Replays {
       const hosted = await this.#folds(ctx, capture, unheld, carried);
       if (held !== undefined && hosted.length > 0) held = { ...held, hosted };
     }
-    await run.owe();
+    await run.owe(
+      (pushed.held ?? []).map(({ table, rowId }) => ({ table, rowId: names(table, rowId) })),
+    );
     return {
       push: args,
       kinds: verdicts.map(({ ref, kind }) => ({ field: ref, kind })),

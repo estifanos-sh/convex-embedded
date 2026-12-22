@@ -755,7 +755,7 @@ export class Cross {
       answered = await ctx.runMutation(
         Cross.#handle(handle),
         { [Transport.FIELD]: Crossed.encode(stepValidator(), request) },
-        { transactionLimits: await this.#meter.residual(Meter.plus(Meter.LINE, Meter.SETTLE)) },
+        { transactionLimits: await this.#meter.residual(Meter.SETTLE) },
       );
     } catch (error) {
       return await this.#failed(error);

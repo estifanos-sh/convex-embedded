@@ -551,6 +551,18 @@ export type Tabled = {
   rows?: Record<string, number>;
 };
 
+/** The metrics a nested call's `transactionLimits` cap, each at Convex's own limit. */
+const CAPS = {
+  databaseQueries: LIMITS.indexRanges,
+  documentsRead: LIMITS.documentsRead,
+  bytesRead: LIMITS.bytesRead,
+} as const;
+type Capped = keyof typeof CAPS;
+const CAPPED: readonly Capped[] = ["databaseQueries", "documentsRead", "bytesRead"];
+
+/** What a nested call is handed: Convex's `transactionLimits`, of the metrics it caps. */
+export type Handed = Partial<Record<Capped, number>>;
+
 /** One transaction: reads at its version, writes into tables it derived from it. */
 class Txn {
   #derived = new Map<string, Rows<Doc>>();
@@ -589,21 +601,26 @@ class Txn {
     private readonly version: number,
   ) {}
 
-  /** The index ranges each nested call running under `transactionLimits` may spend through: the
-   * transaction's spend as it started and the ranges handed it, innermost last. */
-  readonly #caps: number[] = [];
+  /** What each nested call running under `transactionLimits` may spend through, by metric: the
+   * transaction's spend as it started plus what was handed it, innermost last. */
+  readonly #caps: Partial<Record<Capped, number>>[] = [];
 
-  /** The most index ranges the transaction may have spent where it reads now: Convex's limit, or
+  /** The most the transaction may have spent of `metric` where it reads now: Convex's limit, or
    * less where a nested call running under `transactionLimits` caps it. */
-  get room(): number {
-    return Math.min(LIMITS.indexRanges, ...this.#caps);
+  room(metric: Capped): number {
+    return Math.min(CAPS[metric], ...this.#caps.flatMap((cap) => cap[metric] ?? []));
   }
 
-  /** `body` as a nested call Convex runs under `transactionLimits` of `ranges` index ranges: capped
-   * at the transaction's spend as it starts plus the ranges handed it
-   * (convex-backend `Transaction::set_transaction_limits`). */
-  async bound<T>(ranges: number, body: () => Promise<T>): Promise<T> {
-    this.#caps.push(this.used.databaseQueries + ranges);
+  /** `body` as a nested call Convex runs under `handed`: each metric capped at the transaction's
+   * spend as it starts plus what `handed` gives it (convex-backend
+   * `Transaction::set_transaction_limits`). */
+  async bound<T>(handed: Handed, body: () => Promise<T>): Promise<T> {
+    const cap: Partial<Record<Capped, number>> = {};
+    for (const metric of CAPPED) {
+      const given = handed[metric];
+      if (given !== undefined) cap[metric] = this.used[metric] + given;
+    }
+    this.#caps.push(cap);
     try {
       return await body();
     } finally {
@@ -611,14 +628,15 @@ class Txn {
     }
   }
 
-  /** A document read past `documentsRead` or `bytesRead` fails with Convex's text, and so does
-   * every later one, since the counts never fall (convex-backend `database/src/transaction.rs`,
-   * `TransactionReadSize`; docs/spec/runtime/dispatch.yaml, Metered). */
+  /** A document read past `documentsRead` or `bytesRead`, or past the cap of a nested call it runs
+   * in, fails with Convex's text, and so does every later one, since the counts never fall
+   * (convex-backend `database/src/transaction.rs`, `TransactionReadSize`;
+   * docs/spec/runtime/dispatch.yaml, Metered). */
   limited(): void {
     if (this.versions.unlimited) return;
-    if (this.used.documentsRead > LIMITS.documentsRead)
+    if (this.used.documentsRead > this.room("documentsRead"))
       throw new Error(Limit.text("documentsRead"));
-    if (this.used.bytesRead > LIMITS.bytesRead) throw new Error(Limit.text("bytesRead"));
+    if (this.used.bytesRead > this.room("bytesRead")) throw new Error(Limit.text("bytesRead"));
   }
 
   /** One index range or point read, as Convex records an interval: past `indexRanges`, or the cap
@@ -631,7 +649,8 @@ class Txn {
     if (this.#intervals.has(key)) return;
     this.#intervals.add(key);
     this.used.databaseQueries += 1;
-    if (this.used.databaseQueries > this.room) throw new Error(Limit.text("databaseQueries"));
+    if (this.used.databaseQueries > this.room("databaseQueries"))
+      throw new Error(Limit.text("databaseQueries"));
   }
 
   /**
@@ -645,7 +664,7 @@ class Txn {
    */
   load(context: number): void {
     this.used.databaseQueries += context;
-    if (this.used.databaseQueries <= this.room) return;
+    if (this.used.databaseQueries <= this.room("databaseQueries")) return;
     this.versions.lost = Versions.LOST;
     throw new Error(Limit.text("databaseQueries"));
   }
@@ -907,7 +926,7 @@ export interface Ctx {
   /** {@link Txn.load} */
   readonly load: (context: number) => void;
   /** {@link Txn.bound} */
-  readonly bound: <T>(ranges: number, body: () => Promise<T>) => Promise<T>;
+  readonly bound: <T>(handed: Handed, body: () => Promise<T>) => Promise<T>;
   /** What the transaction spent so far. */
   readonly used: Used;
 }
@@ -1113,13 +1132,11 @@ export class Versions implements HostedIds {
     return 1_000_000n + 1_000n * BigInt(version);
   }
 
-  /** The limit `getTransactionMetrics` counts `metric`'s remaining from: Convex's own for its
-   * index ranges, less where a nested call caps them, and for the documents and bytes it reads
-   * and writes. */
-  static #limit(this: void, metric: string, room: number): number {
-    if (metric === "databaseQueries") return room;
-    if (metric === "documentsRead") return LIMITS.documentsRead;
-    if (metric === "bytesRead") return LIMITS.bytesRead;
+  /** The limit `getTransactionMetrics` counts `metric`'s remaining from: Convex's own, less for
+   * the index ranges, documents and bytes read where a nested call caps them. */
+  static #limit(this: void, metric: string, txn: Txn): number {
+    if (metric === "databaseQueries" || metric === "documentsRead" || metric === "bytesRead")
+      return txn.room(metric);
     if (metric === "documentsWritten") return LIMITS.documentsWritten;
     if (metric === "bytesWritten") return LIMITS.bytesWritten;
     return Number.MAX_SAFE_INTEGER;
@@ -1143,7 +1160,7 @@ export class Versions implements HostedIds {
                 remaining:
                   (this.unlimited && metric !== "databaseQueries"
                     ? Number.MAX_SAFE_INTEGER
-                    : Versions.#limit(metric, txn.room)) - used,
+                    : Versions.#limit(metric, txn)) - used,
               },
             ]),
           ),
@@ -1152,7 +1169,7 @@ export class Versions implements HostedIds {
       runQuery: async (_: unknown, args: { writers: string[] }) => args.writers.map(() => 0),
       mark: () => txn.mark(),
       load: (context) => txn.load(context),
-      bound: async (ranges, body) => await txn.bound(ranges, body),
+      bound: async (handed, body) => await txn.bound(handed, body),
       used: txn.used,
     };
   }

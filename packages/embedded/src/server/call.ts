@@ -440,13 +440,13 @@ export class Call {
       held(placed.table, placed.rowId);
       units.set(key, [...(units.get(key) ?? []), placed]);
     }
+    await this.#read([...patches.entries()].flatMap(([key, row]) => (gone.has(key) ? [] : [row])));
     for (const [key, { table, rowId, patch, versions }] of patches) {
       if (gone.has(key)) continue;
       const id = db.normalizeId(table, rowId);
       if (id === null) continue;
       const read = this.#rows.get(key);
-      const row =
-        read === undefined || read === null ? (born.get(key) ?? (await db.get(table, id))) : read;
+      const row = read === undefined || read === null ? (born.get(key) ?? null) : read;
       if (row === null) continue;
       // {@link Versioned}
       const written = units.get(key) ?? [];

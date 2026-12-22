@@ -357,12 +357,18 @@ const _: () = assert!(
 );
 
 impl Hold {
+    /// docs/spec/fields/log.yaml, Snapshot
+    fn row(&self) -> usize {
+        self.settles
+            .map_or_default(|row| usize::from(!self.born) * row)
+    }
+
     /// docs/spec/runtime/limits/transactions.yaml, Replay
     fn cost(&self) -> [(Metric, usize); 7] {
         let (once, woke) = (usize::from(self.once), usize::from(self.woke));
         let read = usize::from(!self.born);
         let bare = woke * usize::from(self.born);
-        let row = self.settles.map_or_default(|row| read * row);
+        let row = self.row();
         [
             (
                 Metric::DocumentsRead,
@@ -1352,11 +1358,17 @@ impl Meter {
             }
             let kept = mark.holds.min(replay.holds.len());
             for hold in replay.holds.drain(kept..) {
-                for (metric, cost) in hold.cost() {
-                    let predicted = &mut self.predicted[metric.at()];
-                    *predicted = predicted.saturating_sub(cost as u64);
-                }
                 // docs/spec/runtime/dispatch.yaml, Foreseen
+                let row = hold.row();
+                for (metric, cost) in hold.cost() {
+                    let kept = match metric {
+                        Metric::DocumentsRead => usize::from(row > 0),
+                        Metric::BytesRead => row,
+                        _ => 0,
+                    };
+                    let predicted = &mut self.predicted[metric.at()];
+                    *predicted = predicted.saturating_sub(cost.saturating_sub(kept) as u64);
+                }
                 if hold.settles.is_some() {
                     replay
                         .settled

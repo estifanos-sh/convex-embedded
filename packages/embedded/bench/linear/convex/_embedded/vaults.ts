@@ -23,6 +23,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
   manifest: {
     vaults: {
       attach: "mutation",
+      born: "mutation",
       both: "mutation",
       called: "query",
       create: "mutation",
@@ -39,6 +40,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       remove: "mutation",
       repay: "mutation",
       retry: "mutation",
+      second: "mutation",
       spoilPages: "internal mutation",
       stat: "mutation",
       unlink: "mutation",

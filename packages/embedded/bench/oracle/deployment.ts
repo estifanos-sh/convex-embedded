@@ -4,7 +4,8 @@
  * kept parts, drafted hold, hosted write and its stale state, each run by its registered handler
  * over a {@link Versions} transaction, as Convex runs them. A call's `ctx` answers `runQuery` with the handler its reference names, on the stale
  * snapshot the step chose under `useStaleSnapshot` and in the caller's transaction otherwise,
- * capped where its `transactionLimits` hand it fewer index ranges than the transaction has left;
+ * capped where its `transactionLimits` hand it fewer index ranges, documents or bytes read than the
+ * transaction has left;
  * `runMutation` in the caller's transaction behind a savepoint its throw drops; and a scheduled settle as a job id, which the
  * history's settle step stands for.
  */
@@ -33,7 +34,7 @@ import { Settles } from "../../src/server/settles";
 import { Pull } from "../../src/server/pull";
 import { Registry } from "./registry";
 import { Validator } from "./validator";
-import type { Ctx, Versions } from "./store";
+import type { Ctx, Handed, Versions } from "./store";
 import type { Snapshot } from "../../../../docs/spec/fields/log.yaml";
 
 type Handler = (ctx: object, args: unknown) => Promise<unknown>;
@@ -284,18 +285,18 @@ export class Deployment {
         args: unknown,
         options?: {
           useStaleSnapshot?: boolean;
-          transactionLimits?: { databaseQueries?: number };
+          transactionLimits?: Handed;
         },
       ) => {
         const run = this.#handler(reference);
         this.calls += 1;
         if (named(reference) === "chunks:bodies") this.store.meter("further", 1);
         if (named(reference) === "chunks:view") this.stale = options?.useStaleSnapshot === true;
-        const ranges = options?.transactionLimits?.databaseQueries;
+        const limits = options?.transactionLimits;
         if (options?.useStaleSnapshot !== true)
-          return ranges === undefined
+          return limits === undefined
             ? await run(this.ctx(ctx, stale), args)
-            : await ctx.bound(ranges, async () => await run(this.ctx(ctx, stale), args));
+            : await ctx.bound(limits, async () => await run(this.ctx(ctx, stale), args));
         const answer = await this.store.read(
           stale,
           async (read) => await run(this.ctx(read, stale), args),

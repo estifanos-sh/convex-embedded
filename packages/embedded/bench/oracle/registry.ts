@@ -5,7 +5,7 @@
  * transports, its run and settle modules). A function's `ctx` answers `runQuery` and
  * `runMutation` in the caller's transaction, a nested mutation behind a savepoint its throw drops
  * (Convex's subtransaction), a query or mutation capped where its `transactionLimits` hand it
- * fewer index ranges than the transaction has left, and one asked `useStaleSnapshot` on the
+ * fewer index ranges, documents or bytes read than the transaction has left, and one asked `useStaleSnapshot` on the
  * caller's own snapshot, which a stale read is no later than (docs/spec/runtime/meta.yaml, Stale);
  * values cross every call as Convex's JSON carries them. `scheduler.runAfter` and `runAt` insert a
  * `_scheduled_functions` row in the caller's transaction, which {@link Registry.drain} runs, each
@@ -30,7 +30,7 @@ import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
 import { DocumentSize } from "../../src/lib/size";
 import { Transport } from "../../src/server/transport";
-import { type Ctx, type Doc, type Tabled, type Used, Versions } from "./store";
+import { type Ctx, type Doc, type Handed, type Tabled, type Used, Versions } from "./store";
 import { Validator } from "./validator";
 
 type Handler = (ctx: object, args: unknown) => Promise<unknown>;
@@ -338,7 +338,7 @@ export class Registry {
         args?: unknown,
         options?: {
           useStaleSnapshot?: boolean;
-          transactionLimits?: { databaseQueries?: number };
+          transactionLimits?: Handed;
         },
       ) => {
         const { name: called, run } = this.#handler(reference);
@@ -346,7 +346,7 @@ export class Registry {
         this.called.set(called, (this.called.get(called) ?? 0) + 1);
         const given = crossed(args ?? {});
         const stale = options?.useStaleSnapshot === true;
-        const ranges = options?.transactionLimits?.databaseQueries;
+        const limits = options?.transactionLimits;
         this.#crossing(name, called);
         const nested = async (): Promise<unknown> => {
           this.#start(ctx, called);
@@ -362,9 +362,9 @@ export class Registry {
               this.#start(read, called);
               return crossed(await run(this.ctx(read, called, false, job), given));
             })
-          : ranges === undefined
+          : limits === undefined
             ? await nested()
-            : await ctx.bound(ranges, nested);
+            : await ctx.bound(limits, nested);
         this.#read(called, ctx.used.documentsRead - reading);
         this.#cross(
           options?.useStaleSnapshot === true ? `${called} (stale)` : called,
@@ -376,7 +376,7 @@ export class Registry {
       runMutation: async (
         reference: unknown,
         args?: unknown,
-        options?: { transactionLimits?: { databaseQueries?: number } },
+        options?: { transactionLimits?: Handed },
       ) => {
         if (!writable) throw new EmbeddedInvariantError("oracle: a query ran a mutation");
         const { name: called, run } = this.#handler(reference);
@@ -389,7 +389,7 @@ export class Registry {
         handed.calls += 1;
         handed.bytes += JSON.stringify(convexToJson(Registry.value(given))).length;
         this.handed.set(called, handed);
-        const ranges = options?.transactionLimits?.databaseQueries;
+        const limits = options?.transactionLimits;
         const restore = ctx.mark();
         this.#crossing(name, called);
         const nested = async (): Promise<unknown> => {
@@ -401,7 +401,7 @@ export class Registry {
         const reading = ctx.used.documentsRead;
         const writing = ctx.used.documentsWritten;
         try {
-          const answered = ranges === undefined ? await nested() : await ctx.bound(ranges, nested);
+          const answered = limits === undefined ? await nested() : await ctx.bound(limits, nested);
           const size = DocumentSize.value([Registry.value(answered)]);
           if (size > LIMITS.functionResultBytes) throw new Error(Limit.result(called, size));
           this.#cross(called, given, answered);

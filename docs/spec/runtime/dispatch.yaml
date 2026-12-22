@@ -195,9 +195,13 @@ Foreseen:
     has its push read in its transaction (fields/log.yaml, Snapshot), and
     the held fields it writes, in order; what the device cannot see (a record before this one that
     filed a prefix, a start the deployment collected, whether its call admitted) it holds back at
-    the most either stand would spend. None of it is rolled back with a nested call's writes but the
-    rows a caller holds, the seats a call left pending and the held fields it wrote, and a call that
-    threw rewinds the trial and the run again to what stands after it.
+    the most either stand would spend. A call that threw rolls back its writes and keeps its reads,
+    as Convex's rolled-back subtransaction keeps what it read counted
+    (`Transaction::rollback_subtransaction`): of it the meter drops the rows a caller holds, the
+    seats it left pending and the held fields it wrote, each but the read of the row its held
+    write reads, which stays spent, and the row is read again by a later write of it; the run
+    keeps every row it held before the call as it stood, its snapshot reads among them, and
+    rewinds the trial and the run again to what stands after it.
   from:
     [
       Metered,

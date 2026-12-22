@@ -1677,6 +1677,13 @@
   },
   {
     "side": "scale",
+    "harness": "core audience rows",
+    "gate": "core audience rows calls whose push writes a row its handler inserted and patched after its handler, landing where one read of that row fits and refused typed where the deployment grew a read past it, as plain Convex reads it once",
+    "owner": "push-reads (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
+    "cause": "a held call that inserts a 192 KiB row and patches its plain column after reads leaving the limit room for one read of it is refused limitExceeded where plain Convex reads the row once, by its patch: the run's patch reads the row it inserted in the transaction (capture.ts `row`, `real.get`, since the push's snapshot holds no such row) and the push's seat patches it again after the crossing (call.ts #enter, the deferred plain write); its grown case is refused typed as plain Convex refuses it (docs/spec/fields/log.yaml, Inserted, Hold)"
+  },
+  {
+    "side": "scale",
     "harness": "enterprise scale",
     "gate": "web grow: the held list's pulls beside plain Convex's list",
     "owner": "held-split (T-01a291c9-fad6-7731-b26b-fd0bb6953449)",
