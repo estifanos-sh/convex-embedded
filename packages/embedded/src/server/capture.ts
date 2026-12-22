@@ -812,6 +812,7 @@ export class Capture implements HostedReader {
   /** {@link Hold} */
   async #joined(table: string, id: GenericId<string>): Promise<GenericDocument | null> {
     const key = memberKey(table, id);
+    if (!this.#rows.has(key) && this.ledger.inserted(id)) await this.row(table, id);
     if (await this.#stamp(table, id)) return this.#rows.get(key) ?? null;
     const cached = this.#rows.get(key);
     if (cached !== undefined && !this.#snapshot.has(key)) return cached;

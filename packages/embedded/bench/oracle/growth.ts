@@ -39,6 +39,7 @@ import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
 import { e } from "../../src/values";
 import { v } from "convex/values";
 import { componentsGeneric } from "convex/server";
+import type { GenericId } from "convex/values";
 import type { EmbeddedComponent } from "../../src/server/define";
 import { Mutation } from "../../src/server/mutation";
 import { Views } from "../../src/server/views";
@@ -625,26 +626,51 @@ export class Growth {
     }
   }
 
-  /** {@link Inserted}: a revision's read of a row the run inserted, the first read of it, reads
-   * the row once for the `_creationTime` Convex stamped, as plain Convex's read of it does. */
+  /** {@link Inserted}: the first reads of a row the run inserted, a revision's alone, a get beside
+   * it and two gets at once, read the row once for the `_creationTime` Convex stamped, which each
+   * answers. */
   static async stamped(this: void, print: (line: string) => void): Promise<{ failed: number }> {
     const component: EmbeddedComponent = Reflect.get(Object(componentsGeneric()), "embedded");
     const schema = defineEmbeddedSchema({ notes: replicatedTable({ n: v.number() }) });
     const installation = new Installation({ component, schema: new Computed(schema) });
     const store = new Versions();
-    let read = 0;
-    let stamp: unknown;
-    await store.write(async (ctx) => {
-      const run: Run = Reflect.construct(Run, [ctx, installation, undefined]);
-      const id = await run.capture.insert("notes", { n: 0 });
-      const before = ctx.used.documentsRead;
-      stamp = (await run.capture.visible("notes", id))?._creationTime;
-      read = ctx.used.documentsRead - before;
-    });
-    const failed = read === 1 && typeof stamp === "number" && stamp > 0 ? 0 : 1;
-    print(
-      `growth: ${failed === 0 ? "deployment" : "RED deployment"} a revision's first read of a row its run inserted: ${read} document(s) read, stamp ${String(stamp)}`,
-    );
+    const reads: {
+      name: string;
+      read: (capture: Run["capture"], id: GenericId<string>) => Promise<unknown>[];
+    }[] = [
+      { name: "a revision's read", read: (capture, id) => [capture.visible("notes", id)] },
+      {
+        name: "a get beside a revision's read",
+        read: (capture, id) => [capture.get("notes", id), capture.visible("notes", id)],
+      },
+      {
+        name: "two gets",
+        read: (capture, id) => [capture.get("notes", id), capture.get("notes", id)],
+      },
+    ];
+    let failed = 0;
+    for (const { name, read } of reads) {
+      let documents = 0;
+      let stamps: unknown[] = [];
+      await store.write(async (ctx) => {
+        const run: Run = Reflect.construct(Run, [ctx, installation, undefined]);
+        const id = await run.capture.insert("notes", { n: 0 });
+        const before = ctx.used.documentsRead;
+        const rows = await Promise.all(read(run.capture, id));
+        stamps = rows.map((row): unknown => Reflect.get(Object(row), "_creationTime"));
+        documents = ctx.used.documentsRead - before;
+      });
+      const stamp = stamps[0];
+      const red =
+        documents !== 1 ||
+        typeof stamp !== "number" ||
+        stamp <= 0 ||
+        stamps.some((each) => each !== stamp);
+      if (red) failed += 1;
+      print(
+        `growth: ${red ? "RED deployment" : "deployment"} ${name} at once, the first of a row its run inserted: ${documents} document(s) read, stamps ${stamps.join(", ")}`,
+      );
+    }
     return { failed };
   }
 
