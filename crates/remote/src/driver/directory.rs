@@ -20,7 +20,6 @@ pub struct Card {
     pub principal: String,
     pub key: [u8; 32],
     pub proof: [u8; 64],
-    pub relay: Option<String>,
     /// docs/spec/sync/seal.yaml, Published
     pub published: Box<[u8]>,
 }
@@ -35,7 +34,9 @@ pub struct Home {
 /// docs/spec/sync/remote.yaml, Listed
 struct Housed {
     keys: Vec<[u8; 32]>,
-    watch: Watch,
+    id: SubscriberId,
+    /// docs/spec/sync/remote.yaml, Listed
+    taken: Option<u64>,
 }
 
 #[derive(Default)]
@@ -55,14 +56,13 @@ pub(crate) struct Directory {
 enum Publish {
     #[default]
     Idle,
-    Sent(Card),
-    Refused,
-}
-
-struct Watch {
-    id: SubscriberId,
-    /// docs/spec/sync/remote.yaml, Listed
-    taken: Option<u64>,
+    Sent {
+        card: Card,
+        home: Option<String>,
+    },
+    Refused {
+        home: Option<String>,
+    },
 }
 
 impl Directory {
@@ -72,7 +72,7 @@ impl Directory {
             return false;
         }
         self.listing = listing.cloned();
-        if matches!(self.publish, Publish::Refused) {
+        if matches!(self.publish, Publish::Refused { .. }) {
             self.publish = Publish::Idle;
         }
         if let Some(watch) = &mut self.watch {
@@ -104,8 +104,7 @@ impl Directory {
             return Ok(());
         };
         let Some(watch) = &mut self.watch else {
-            let id = session.pull(Object::default().text("kind", "directory").request())?;
-            self.watch = Some(Watch { id, taken: None });
+            self.watch = Some(Watch::asked(session, None)?);
             return session.need();
         };
         let stamp = session.base.latest_results().stamp(&watch.id);
@@ -113,24 +112,51 @@ impl Directory {
             return Ok(());
         }
         watch.taken = stamp;
-        let Some((principal, members, relays)) =
-            Self::answer(session.base.latest_results().get(&watch.id))
-        else {
-            return Ok(());
-        };
-        self.moved |= session
-            .store
-            .step(Partition, |store| Ok(store.book().relayed(&relays)?))?;
-        let Some(principal) = principal else {
+        let Some(answer) = Answer::decode(session.base.latest_results().get(&watch.id)) else {
             return Ok(());
         };
         self.moved |= session.store.step(Partition, |store| {
-            Ok(store.book().members(&principal, &members)?)
+            Ok(store.book().relayed(&answer.relays)?)
         })?;
-        let listed = members
-            .iter()
-            .any(|(key, member)| *key == listing.key && member.relay == listing.relay);
-        if listed || !matches!(self.publish, Publish::Idle) || principal != listing.principal {
+        let Some(principal) = answer.principal else {
+            return Ok(());
+        };
+        let reached = watch
+            .after
+            .as_ref()
+            .map(|(principal, _)| principal.as_str());
+        if reached.is_some_and(|reached| reached != principal) {
+            // docs/spec/sync/peers.yaml, Members
+            session.base.unsubscribe(watch.id);
+            self.watch = Some(Watch::asked(session, None)?);
+            return session.need();
+        }
+        self.moved |= session.store.step(Partition, |store| {
+            Ok(match reached {
+                None => store.book().members(&principal, &answer.members)?,
+                Some(_) => store
+                    .book()
+                    .moved(&principal, &answer.members, &answer.gone)?,
+            })
+        })?;
+        if let Some(through) = answer.through
+            && watch.after.as_ref().map(|(_, after)| *after) != Some(through)
+        {
+            session.base.unsubscribe(watch.id);
+            self.watch = Some(Watch::asked(session, Some((principal.clone(), through)))?);
+            session.need()?;
+        }
+        let home = answer.relays.first();
+        if matches!(&self.publish, Publish::Refused { home: refused } if refused.as_ref() != home) {
+            self.publish = Publish::Idle;
+        }
+        let listed = session.store.step(Partition, |store| {
+            Ok(store.book().member(&principal, &listing.key)?)
+        })?;
+        if listed.is_some_and(|member| member.relay.as_ref() == home)
+            || !matches!(self.publish, Publish::Idle)
+            || principal != listing.principal
+        {
             return Ok(());
         }
         let mut row = Object::default()
@@ -140,11 +166,14 @@ impl Directory {
             .value("key", Value::Bytes(listing.key.to_vec()))
             .value("proof", Value::Bytes(listing.proof.to_vec()))
             .value("published", Value::Bytes(listing.published.to_vec()));
-        if let Some(relay) = &listing.relay {
+        if let Some(relay) = home {
             row = row.text("relay", relay);
         }
         session.mutation(Waiter::Directory, protocol::push_function()?, row.request())?;
-        self.publish = Publish::Sent(listing.clone());
+        self.publish = Publish::Sent {
+            card: listing.clone(),
+            home: home.cloned(),
+        };
         Ok(())
     }
 
@@ -175,7 +204,7 @@ impl Directory {
             .collect();
         for root in stale {
             if let Some(housed) = self.homes.remove(&root) {
-                session.base.unsubscribe(housed.watch.id);
+                session.base.unsubscribe(housed.id);
             }
             if !asked.iter().any(|home| home.root == root) {
                 self.moved |= session
@@ -203,19 +232,19 @@ impl Directory {
                 home.root.clone(),
                 Housed {
                     keys: home.keys.clone(),
-                    watch: Watch { id, taken: None },
+                    id,
+                    taken: None,
                 },
             );
             session.need()?;
         }
         for (root, housed) in &mut self.homes {
-            let stamp = session.base.latest_results().stamp(&housed.watch.id);
-            if stamp.is_none() || stamp == housed.watch.taken {
+            let stamp = session.base.latest_results().stamp(&housed.id);
+            if stamp.is_none() || stamp == housed.taken {
                 continue;
             }
-            housed.watch.taken = stamp;
-            let Some(homes) = Self::homes(session.base.latest_results().get(&housed.watch.id))
-            else {
+            housed.taken = stamp;
+            let Some(homes) = Self::homes(session.base.latest_results().get(&housed.id)) else {
                 continue;
             };
             let homes: Vec<([u8; 32], Option<String>)> = homes
@@ -264,28 +293,57 @@ impl Directory {
     /// docs/spec/sync/remote.yaml, Listed
     pub(crate) fn answered(&mut self, result: &FunctionResult, tick: &mut RemoteTick) {
         let sent = match std::mem::take(&mut self.publish) {
-            Publish::Sent(card) => Some(card),
-            Publish::Idle | Publish::Refused => None,
+            Publish::Sent { card, home } => Some((card, home)),
+            Publish::Idle | Publish::Refused { .. } => None,
         };
         if matches!(result, FunctionResult::Value(_)) {
             return;
         }
         tick.notice(function_result_error(WIRE_ENDPOINT_PUSH, result).cause());
-        if sent == self.listing {
-            self.publish = Publish::Refused;
+        if let Some((card, home)) = sent
+            && Some(&card) == self.listing.as_ref()
+        {
+            self.publish = Publish::Refused { home };
         } else if let Some(watch) = &mut self.watch {
             watch.taken = None;
         }
     }
+}
 
+/// docs/spec/sync/remote.yaml, Listed
+struct Watch {
+    id: SubscriberId,
     /// docs/spec/sync/remote.yaml, Listed
-    #[expect(
-        clippy::type_complexity,
-        reason = "the answer's two parts, read in one place"
-    )]
-    fn answer(
-        result: Option<&FunctionResult>,
-    ) -> Option<(Option<String>, Vec<([u8; 32], Member)>, Vec<String>)> {
+    taken: Option<u64>,
+    after: Option<(String, i64)>,
+}
+
+impl Watch {
+    fn asked(session: &mut Session, after: Option<(String, i64)>) -> RemoteResult<Self> {
+        let mut ask = Object::default().text("kind", "directory");
+        if let Some((_, through)) = &after {
+            ask = ask.value("after", Value::Int64(*through));
+        }
+        let id = session.pull(ask.request())?;
+        Ok(Self {
+            id,
+            taken: None,
+            after,
+        })
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Members
+struct Answer {
+    principal: Option<String>,
+    members: Vec<([u8; 32], Member)>,
+    gone: Vec<[u8; 32]>,
+    through: Option<i64>,
+    relays: Vec<String>,
+}
+
+impl Answer {
+    fn decode(result: Option<&FunctionResult>) -> Option<Self> {
         let Some(FunctionResult::Value(answer)) = result else {
             return None;
         };
@@ -303,7 +361,7 @@ impl Directory {
         let members = rows
             .iter()
             .map(|row| {
-                let (row, key, relay) = Self::keyed(row)?;
+                let (row, key, relay) = Directory::keyed(row)?;
                 let Value::Int64(index) = row.get("index")? else {
                     return None;
                 };
@@ -311,6 +369,22 @@ impl Directory {
                 Some((key, Member { relay, index }))
             })
             .collect::<Option<Vec<_>>>()?;
+        let gone = match answer.get("gone") {
+            None => Vec::new(),
+            Some(Value::Array(gone)) => gone
+                .iter()
+                .map(|key| match key {
+                    Value::String(key) => Hex::array::<32>(key),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?,
+            Some(_) => return None,
+        };
+        let through = match answer.get("through") {
+            None => None,
+            Some(Value::Int64(through)) => Some(*through),
+            Some(_) => return None,
+        };
         let Value::Array(relays) = answer.get("relays")? else {
             return None;
         };
@@ -321,6 +395,12 @@ impl Directory {
                 _ => None,
             })
             .collect::<Option<Vec<_>>>()?;
-        Some((principal, members, relays))
+        Some(Self {
+            principal,
+            members,
+            gone,
+            through,
+            relays,
+        })
     }
 }

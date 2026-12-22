@@ -250,21 +250,65 @@ impl Keys<'_> {
             if held.remove(key).is_some_and(|held| held == *member) {
                 continue;
             }
-            let at = self.book_principal(principal).fixed(key).into_bytes();
-            let relay = member.relay.as_deref();
-            let record = Record::with_capacity(relay.map_or_default(str::len) + 9)
-                .opt_text(relay)
-                .int(i64::from(member.index));
-            self.write(at, record.into_bytes());
+            self.book_put(principal, key, member);
             changed = true;
         }
         for key in held.keys() {
-            let at = self.book_principal(principal).fixed(key).into_bytes();
-            self.delete(at);
-            let addresses = self.book_key(key).into_bytes();
-            self.delete(addresses);
+            self.book_drop(principal, key);
             changed = true;
         }
         Ok(changed)
+    }
+
+    /// docs/spec/sync/peers.yaml, Book
+    pub(crate) fn book_moved(
+        &mut self,
+        principal: &str,
+        members: &[([u8; 32], Member)],
+        gone: &[[u8; 32]],
+    ) -> Result<bool, StorageError> {
+        let mut changed = false;
+        for (key, member) in members {
+            if self.book_member(principal, key)?.as_ref() != Some(member) {
+                self.book_put(principal, key, member);
+                changed = true;
+            }
+        }
+        for key in gone {
+            if self.book_member(principal, key)?.is_some() {
+                self.book_drop(principal, key);
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+
+    pub(crate) fn book_member(
+        &self,
+        principal: &str,
+        key: &[u8; 32],
+    ) -> Result<Option<Member>, StorageError> {
+        self.decoded(self.book_principal(principal).fixed(key), |bytes| {
+            let mut values = Values::new(bytes);
+            let relay = values.opt_text()?;
+            let index = u32::try_from(values.int()?).map_err(|_| truncated())?;
+            Ok(Member { relay, index })
+        })
+    }
+
+    fn book_put(&mut self, principal: &str, key: &[u8; 32], member: &Member) {
+        let at = self.book_principal(principal).fixed(key).into_bytes();
+        let relay = member.relay.as_deref();
+        let record = Record::with_capacity(relay.map_or_default(str::len) + 9)
+            .opt_text(relay)
+            .int(i64::from(member.index));
+        self.write(at, record.into_bytes());
+    }
+
+    fn book_drop(&mut self, principal: &str, key: &[u8; 32]) {
+        let at = self.book_principal(principal).fixed(key).into_bytes();
+        self.delete(at);
+        let addresses = self.book_key(key).into_bytes();
+        self.delete(addresses);
     }
 }

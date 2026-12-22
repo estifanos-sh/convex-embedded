@@ -459,8 +459,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       read: FunctionReference<
         "query",
         "internal",
-        { principal: string },
-        Array<{ index: bigint; key: string; relay?: string }>,
+        { after?: bigint; principal: string },
+        {
+          gone: Array<string>;
+          rows: Array<{ index: bigint; key: string; relay?: string }>;
+          through: bigint;
+        },
         Name
       >;
       write: FunctionReference<

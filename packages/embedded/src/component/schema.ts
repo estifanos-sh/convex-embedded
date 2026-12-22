@@ -494,10 +494,20 @@ export default defineSchema({
     index: v.int64(),
     relay: v.optional(v.string()),
     writer: v.string(),
+    changed: v.int64(),
   })
     .index("by_key", ["key"])
     .index("by_principal", ["principal", "index"])
+    .index("by_changed", ["principal", "changed"])
     .index("by_writer", ["writer"]),
+  /** {@link Members} */
+  directoryGone: defineTable({
+    key: v.string(),
+    principal: v.string(),
+    changed: v.int64(),
+  })
+    .index("by_principal_and_key", ["principal", "key"])
+    .index("by_changed", ["principal", "changed"]),
   /** {@link Published}, {@link Requested} */
   published: defineTable({
     key: v.string(),

@@ -35,6 +35,27 @@ impl Book<'_> {
         })
     }
 
+    /// docs/spec/sync/peers.yaml, Book
+    pub fn moved(
+        &self,
+        principal: &str,
+        members: &[([u8; 32], Member)],
+        gone: &[[u8; 32]],
+    ) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            txn.driver
+                .keys(&mut |keys| keys.book_moved(principal, members, gone))
+        })
+    }
+
+    /// docs/spec/sync/peers.yaml, Members
+    pub fn member(&self, principal: &str, key: &[u8; 32]) -> Result<Option<Member>, StorageError> {
+        self.store.read(|txn| {
+            txn.driver
+                .keys(&mut |keys| keys.book_member(principal, key))
+        })
+    }
+
     pub fn relays(&self) -> Result<Vec<String>, StorageError> {
         self.store
             .read(|txn| txn.driver.keys(&mut |keys| keys.book_relays()))

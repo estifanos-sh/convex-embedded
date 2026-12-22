@@ -150,7 +150,7 @@ const pullRequestValidator = () =>
     v.object({ kind: v.literal("markers"), current: v.string() }),
     v.object({ kind: v.literal("markers"), member: v.string() }),
     /** {@link Members} */
-    v.object({ kind: v.literal("directory") }),
+    v.object({ kind: v.literal("directory"), after: v.optional(v.int64()) }),
     /** {@link Homes} */
     v.object({ kind: v.literal("homes"), root: v.string(), keys: v.array(v.string()) }),
   );
@@ -194,6 +194,8 @@ const pullReturnsValidator = () =>
     v.object({
       principal: v.union(v.string(), v.null()),
       directory: v.array(listedValidator()),
+      gone: v.optional(v.array(v.string())),
+      through: v.optional(v.int64()),
       relays: v.array(v.string()),
     }),
     /** {@link Homes} */
@@ -348,11 +350,11 @@ export class Pull {
           "CONVEX_EMBEDDED_RELAYS lists a relay that is no http or https URL.",
         );
       if (principal === undefined) return { principal: null, directory: [], relays };
-      return {
+      const { rows, gone, through } = await ctx.runQuery(component.directory.read, {
         principal,
-        directory: await ctx.runQuery(component.directory.read, { principal }),
-        relays,
-      };
+        ...(args.after === undefined ? {} : { after: args.after }),
+      });
+      return { principal, directory: rows, gone, through, relays };
     }
     if (args.kind === "homes") {
       /** {@link PrincipalRule} */

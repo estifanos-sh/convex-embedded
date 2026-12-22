@@ -420,28 +420,24 @@ impl Peers {
     #[inline(never)]
     fn list(&mut self, slot: &Slot) -> bool {
         let listed = match (self.endpoint.reach(), slot.listed()) {
-            (Reach::Open(relay), Some((principal, key, proof, published))) => {
-                Some((principal, key, proof, relay, published))
-            }
+            (Reach::Open(_), Some(listed)) => Some(listed),
             _ => None,
         };
         let same = match (&self.listing, &listed) {
             (None, None) => true,
-            (Some(held), Some((principal, key, proof, relay, published))) => {
+            (Some(held), Some((principal, key, proof, published))) => {
                 held.principal == *principal
                     && held.key == **key
                     && held.proof == **proof
-                    && held.relay.as_deref() == *relay
                     && *held.published == **published
             }
             _ => false,
         };
         if !same {
-            self.listing = listed.map(|(principal, key, proof, relay, published)| Card {
+            self.listing = listed.map(|(principal, key, proof, published)| Card {
                 principal: principal.to_owned(),
                 key: *key,
                 proof: *proof,
-                relay: relay.map(str::to_owned),
                 published: published.into(),
             });
             self.stale = true;

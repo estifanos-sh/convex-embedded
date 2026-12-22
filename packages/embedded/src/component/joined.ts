@@ -1,4 +1,5 @@
 import { Hex } from "../lib/digest";
+import { Changing } from "./changing";
 import { Partition } from "../lib/partition";
 import type { Doc, Id, MutationCtx } from "./server";
 import type { Admitted } from "../../../../docs/spec/sync/peers.yaml";
@@ -55,13 +56,7 @@ export class Joined {
       listed !== null &&
       this.user !== undefined &&
       listed.principal === Partition.encode(this.user)
-    ) {
-      await this.ctx.db.delete("directory", listed._id);
-      for (const published of await this.ctx.db
-        .query("published")
-        .withIndex("by_key", (q) => q.eq("key", member))
-        .collect())
-        await this.ctx.db.delete("published", published._id);
-    }
+    )
+      await new Changing(this.ctx).drop(listed);
   }
 }
