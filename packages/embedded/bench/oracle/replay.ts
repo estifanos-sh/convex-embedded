@@ -1796,6 +1796,13 @@ export class Replay {
             "refused",
             `padded's chunk 1 asked with ${what} answered ${answered}, not EMBEDDED_INVALID_ARGUMENT`,
           );
+      await this.#registry.mutation("notes:parent", { key: this.#key() });
+      const unrelated = await forged(minted, drawnArgs);
+      if (unrelated !== "answered")
+        this.#red(
+          "refused",
+          `padded's chunk 1 asked with its open's pair across a commit to parents, its collaborative rows unchanged, answered ${unrelated}, not its chunk: the capabilities it rendered at the newer snapshot are not its open's`,
+        );
       await this.#registry.mutation("notes:edit", {
         key: keys[0] ?? "",
         field: "body",
