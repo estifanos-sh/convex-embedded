@@ -197,6 +197,20 @@ export const paged = replicated.query({
       .paginate(paginationOpts),
 });
 
+/** `paged`, its call naming the options of a second page beside its own, which it never reads. */
+export const beside = replicated.query({
+  args: {
+    run: v.string(),
+    paginationOpts: paginationOptsValidator,
+    beside: paginationOptsValidator,
+  },
+  handler: async (ctx, { run, paginationOpts }) =>
+    await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts),
+});
+
 /**
  * `run`'s `pad` rows a page at a time, every row sharing the index's one value (`seeked.ts`); a
  * distinct `view` is a list of its own, which no copy of another view's pages answers.
@@ -240,6 +254,21 @@ export const heads = replicated.query({
       .withIndex("by_run", (q) => q.eq("run", run))
       .paginate(paginationOpts);
     return { ...result, page: result.page.map(({ _id, n }) => ({ _id, n })) };
+  },
+});
+
+/** `paged`, each row whose body is `hidden` by its `_id` and `n` alone. */
+export const brief = replicated.query({
+  args: { run: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { run, paginationOpts }) => {
+    const result = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .paginate(paginationOpts);
+    return {
+      ...result,
+      page: result.page.map((row) => (row.body === "hidden" ? { _id: row._id, n: row.n } : row)),
+    };
   },
 });
 

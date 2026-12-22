@@ -532,8 +532,10 @@ export const { replicated, revisions } = new Module<typeof schema>({
       unlink: "mutation",
     },
     watch: {
+      beside: "query",
       body: "query",
       boxed: "query",
+      brief: "query",
       bump: "mutation",
       drop: "mutation",
       flagged: "query",

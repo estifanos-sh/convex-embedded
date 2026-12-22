@@ -8,8 +8,10 @@ import * as $app from "../../watch.js";
 export const experimental_reuseContext = true;
 
 const $reads = new Transports($app, "watch").reads([
+  "beside",
   "body",
   "boxed",
+  "brief",
   "flagged",
   "gated",
   "get",
@@ -33,8 +35,10 @@ const $reads = new Transports($app, "watch").reads([
 ]);
 
 export const {
+  beside,
   body,
   boxed,
+  brief,
   flagged,
   gated,
   get,

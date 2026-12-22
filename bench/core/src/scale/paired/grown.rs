@@ -26,7 +26,13 @@
 //! starting where that page ends once its copy lands, each list's at its own page's end, and again
 //! as another page of that start pins further on and closes (queries/pagination.yaml, Provisional,
 //! Repin); and a page starting at an end that names a withheld row is gated on running again the
-//! page ending there and the other starting there as it pins its own (sync/pages.yaml, Stand).
+//! page ending there and the other starting there as it pins its own, and on starting where it did
+//! once another device moves that row past its end (sync/pages.yaml, Stand).
+//!
+//! Four rows of what a watch asks for: a text naming another device's row by its hosted id is gated
+//! on naming it as it is filed once it lands; a call naming two cursors, on asking the
+//! deployment for nothing; and a page released and held again in one step, on changing no query
+//! set, but once where its end pin moved (runtime/dispatch.yaml, Localized, Formed, Scoped).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -34,8 +40,9 @@ use std::process::ExitCode;
 use binding::{CallKind, CallRequest, CoreAnswer, CoreInput};
 use value::Value;
 
+use super::super::queried::modified;
 use super::followed::{alone, seeded};
-use super::{World, object, request};
+use super::{Driven, Peer, World, object, request, token};
 
 const SEEDED: usize = 1_000;
 const FILL: usize = 250;
@@ -66,6 +73,8 @@ enum Listed {
     },
     /// The bench application's `watch:heads` of [`RUN`].
     Heads,
+    /// The bench application's `watch:brief` of [`RUN`].
+    Brief,
 }
 
 impl Listed {
@@ -76,11 +85,12 @@ impl Listed {
                 "pages:list",
                 &object(&[("space", space.clone()), ("paginationOpts", opts)]),
             ),
-            Self::Watched { .. } | Self::Heads => request(
+            Self::Watched { .. } | Self::Heads | Self::Brief => request(
                 CallKind::Query,
                 match self {
                     Self::Watched { filtered: true } => "watch:shown",
                     Self::Heads => "watch:heads",
+                    Self::Brief => "watch:brief",
                     _ => "watch:paged",
                 },
                 &object(&[
@@ -424,7 +434,9 @@ fn grown(
                     &serde_json::json!({ "space": id, "from": SEEDED + fill * FILL, "count": FILL }),
                 )?;
             }
-            Listed::Watched { .. } | Listed::Heads => written(&mut world, filled(fill)?, FILL)?,
+            Listed::Watched { .. } | Listed::Heads | Listed::Brief => {
+                written(&mut world, filled(fill)?, FILL)?;
+            }
         }
         list.fill = fill;
         if writes == Writes::Continuous {
@@ -510,7 +522,7 @@ fn expected(world: &mut World, source: &Listed, fills: usize) -> Result<Vec<Stri
             listed(world, id, PAGE as usize + FILL * fills)
         }
         Listed::Watched { filtered } => shown(world, *filtered),
-        Listed::Heads => shown(world, false),
+        Listed::Heads | Listed::Brief => shown(world, false),
     }
 }
 
@@ -535,20 +547,24 @@ fn opened(
     listed: &Listed,
     opts: &[(&str, Value)],
 ) -> Result<(), String> {
-    let provider = world.peers.first().ok_or("no device")?.provider;
-    let input = CoreInput::Watch {
-        watch,
-        provider,
-        request: listed.request(object(opts)),
-        hosted: true,
-    };
-    world
-        .peers
-        .first_mut()
-        .ok_or("no device")?
-        .driven
-        .drive(vec![input])?;
+    let input = held(world, watch, listed.request(object(opts)))?;
+    driven(world)?.drive(vec![input])?;
     world.settle()
+}
+
+/// The device's core.
+fn driven(world: &mut World) -> Result<&mut Driven, String> {
+    Ok(&mut world.peers.first_mut().ok_or("no device")?.driven)
+}
+
+/// The device's own provider holding `request` as `watch`.
+fn held(world: &World, watch: u32, request: CallRequest) -> Result<CoreInput<'static>, String> {
+    Ok(CoreInput::Watch {
+        watch,
+        provider: world.peers.first().ok_or("no device")?.provider,
+        request,
+        hosted: true,
+    })
 }
 
 /// Two pages the faults of [`grown`] do not reach (docs/spec/sync/pages.yaml, Stand, Sealed), each a
@@ -804,6 +820,276 @@ fn withheld(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String
     }
     world.socket.close();
     Ok(faults)
+}
+
+/// A page of `watch:brief` ending on a row it withholds past the ones it carries, and the page
+/// starting there, over a run of 12 rows another watch holds whole; another device then moves that row past the second page's end,
+/// and offline this one inserts a row into the second page, so it runs there again: a fault unless
+/// it lists that row among its own, starting where it did, for the row's key is past the end of a page starting at that cursor
+/// (docs/spec/sync/pages.yaml, Stand).
+fn passed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = alone(pack, program, "bench", &dir.join("passed"))?;
+    driven(&mut world)?.published = Some(Vec::new());
+    world.socket.write(
+        "watch:seed",
+        &serde_json::json!({ "run": RUN, "count": 12, "bytes": 16, "from": 0 }),
+    )?;
+    world.socket.write(
+        "watch:bump",
+        &serde_json::json!({ "run": RUN, "n": 3, "body": "hidden" }),
+    )?;
+    world.settle()?;
+    let whole = Listed::Watched { filtered: false };
+    opened(&mut world, 6000, &whole, &paging(100, Value::Null, 1))?;
+    opened(&mut world, 6001, &Listed::Brief, &paging(4, Value::Null, 2))?;
+    let end = continued(&world, 6001)?;
+    opened(&mut world, 6002, &Listed::Brief, &paging(3, end, 2))?;
+    world.socket.write(
+        "watch:move",
+        &serde_json::json!({ "run": RUN, "n": 3, "into": RUN, "to": 20 }),
+    )?;
+    world.settle()?;
+    let mut faults = Vec::new();
+    let mut lists = |world: &World, when: &str, expected: &[i64]| {
+        let listed = numbers(world, 6002);
+        if listed.as_deref() != Some(expected) {
+            faults.push(format!(
+                "{when}, the page starting at a withheld row moved past its end listed {} where it lists {expected:?}",
+                serde_json::json!(listed)
+            ));
+        }
+    };
+    lists(&world, "online", &[4, 5, 6]);
+    world.network(0, false)?;
+    world.loaded(
+        0,
+        CallKind::Mutation,
+        "watch:seed",
+        &object(&[
+            ("run", Value::String(RUN.to_owned())),
+            ("count", Value::Float64(1.0)),
+            ("bytes", Value::Float64(16.0)),
+            ("from", Value::Float64(5.5)),
+        ]),
+    )?;
+    world.settle()?;
+    lists(&world, "offline after its insert", &[4, 5, 5, 6]);
+    world.socket.close();
+    Ok(faults)
+}
+
+/// A text naming a row another device inserted by its hosted id, held before this device holds
+/// the row, and then the row: a fault unless the answer names it by the hosted id first and by the
+/// id its row is filed under last, though its run reads nothing of the row
+/// (docs/spec/runtime/dispatch.yaml, Localized).
+fn localized(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = alone(pack, program, "bench", &dir.join("localized"))?;
+    let mut bob = Peer::new("bob", 2, Driven::apart(pack, &dir.join("localized-bob"))?);
+    bob.token = token("bob");
+    bob.boot()?;
+    world.peers.push(bob);
+    world.settle()?;
+    driven(&mut world)?.published = Some(Vec::new());
+    let one = [
+        ("run", Value::String(RUN.to_owned())),
+        ("count", Value::Float64(1.0)),
+        ("bytes", Value::Float64(16.0)),
+    ];
+    world.loaded(1, CallKind::Mutation, "watch:seed", &object(&one))?;
+    world.settle()?;
+    let hosted = world
+        .socket
+        .rows("watch")?
+        .first()
+        .and_then(|row| row["_id"].as_str().map(str::to_owned))
+        .ok_or("the other device's row never landed")?;
+    let naming = "naming";
+    world.socket.write(
+        "watch:seed",
+        &serde_json::json!({ "run": naming, "count": 1, "bytes": 16 }),
+    )?;
+    world.socket.write(
+        "watch:bump",
+        &serde_json::json!({ "run": naming, "n": 0, "body": hosted }),
+    )?;
+    let body = request(
+        CallKind::Query,
+        "watch:body",
+        &object(&[
+            ("run", Value::String(naming.to_owned())),
+            ("n", Value::Float64(0.0)),
+        ]),
+    );
+    let input = held(&world, 6100, body)?;
+    driven(&mut world)?.drive(vec![input])?;
+    world.settle()?;
+    let before = answer(&world, 6100);
+    let whole = Listed::Watched { filtered: false };
+    opened(&mut world, 6101, &whole, &paging(100, Value::Null, 1))?;
+    let filed = answer(&world, 6101)
+        .and_then(|page| ids(&page).first().cloned())
+        .ok_or("the other device's row never listed")?;
+    let after = answer(&world, 6100);
+    world.socket.close();
+    let mut faults = Vec::new();
+    if filed == hosted || before != Some(Value::String(hosted.clone())) {
+        faults.push(format!(
+            "before its row landed, filed as {filed}, the id {hosted} answered {before:?}"
+        ));
+    }
+    if after != Some(Value::String(filed.clone())) {
+        faults.push(format!(
+            "once its row landed the id {hosted} answered {after:?}, where the row is filed as {filed}"
+        ));
+    }
+    Ok(faults)
+}
+
+/// A page whose call names a second cursor beside its own, over a run whose rows another watch
+/// holds: a fault when the device asks the deployment for it, for no one cursor is the start its
+/// pages are named by, or when it lists other rows than its own page's
+/// (docs/spec/runtime/dispatch.yaml, Formed).
+fn beside(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = alone(pack, program, "bench", &dir.join("beside"))?;
+    driven(&mut world)?.published = Some(Vec::new());
+    world.socket.write(
+        "watch:seed",
+        &serde_json::json!({ "run": RUN, "count": 12, "bytes": 16, "from": 0 }),
+    )?;
+    world.settle()?;
+    let whole = Listed::Watched { filtered: false };
+    opened(&mut world, 6200, &whole, &paging(100, Value::Null, 1))?;
+    opened(&mut world, 6201, &whole, &paging(4, Value::Null, 2))?;
+    opened(&mut world, 6202, &whole, &paging(6, Value::Null, 3))?;
+    let (first, second) = (continued(&world, 6201)?, continued(&world, 6202)?);
+    modified(&mut world.socket);
+    let two = request(
+        CallKind::Query,
+        "watch:beside",
+        &object(&[
+            ("run", Value::String(RUN.to_owned())),
+            ("paginationOpts", object(&paging(3, first, 4))),
+            ("beside", object(&paging(3, second, 4))),
+        ]),
+    );
+    let input = held(&world, 6203, two)?;
+    driven(&mut world)?.drive(vec![input])?;
+    world.settle()?;
+    let asked = modified(&mut world.socket);
+    let listed = numbers(&world, 6203);
+    world.socket.close();
+    if asked == 0 && listed.as_deref() == Some(&[4, 5, 6]) {
+        return Ok(Vec::new());
+    }
+    Ok(vec![format!(
+        "a call naming two cursors changed the query set {asked} times and listed {}, where it asks nothing and lists its own page's rows 4 to 7",
+        serde_json::json!(listed)
+    )])
+}
+
+/// A page's one subscriber leaving in the step another of the same call joins, and then that one
+/// leaving too: a fault when the first changes the device's query set or answers its new
+/// subscriber anything but the page, or when the second does not leave the set
+/// (docs/spec/runtime/dispatch.yaml, Scoped).
+fn reformed(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = alone(pack, program, "bench", &dir.join("reformed"))?;
+    driven(&mut world)?.published = Some(Vec::new());
+    world.socket.write(
+        "watch:seed",
+        &serde_json::json!({ "run": RUN, "count": 12, "bytes": 16, "from": 0 }),
+    )?;
+    world.settle()?;
+    let whole = Listed::Watched { filtered: false };
+    let page = paging(4, Value::Null, 1);
+    opened(&mut world, 6300, &whole, &page)?;
+    modified(&mut world.socket);
+    let joined = held(&world, 6301, whole.request(object(&page)))?;
+    let before = driven(&mut world)?.core.watch_of(6300);
+    driven(&mut world)?.drive(vec![CoreInput::Unwatch { watch: 6300 }, joined])?;
+    world.settle()?;
+    let after = driven(&mut world)?.core.watch_of(6301);
+    let reformed = modified(&mut world.socket);
+    let listed = numbers(&world, 6301);
+    driven(&mut world)?.drive(vec![CoreInput::Unwatch { watch: 6301 }])?;
+    world.settle()?;
+    let left = modified(&mut world.socket);
+    world.socket.close();
+    let mut faults = Vec::new();
+    if before == after {
+        faults.push(format!(
+            "the call a subscriber left and another joined in one step stayed watch {before:?}, so its subscription was never released"
+        ));
+    }
+    if reformed != 0 || listed.as_deref() != Some(&[0, 1, 2, 3]) {
+        faults.push(format!(
+            "a page released and held again in one step changed the query set {reformed} times and listed {}, where it changes nothing and lists rows 0 to 4",
+            serde_json::json!(listed)
+        ));
+    }
+    if left != 1 {
+        faults.push(format!(
+            "the page's last subscriber leaving changed the query set {left} times, where it leaves it once"
+        ));
+    }
+    Ok(faults)
+}
+
+/// Two calls apart only in the device's own `endCursor` each names, the second held in the step the
+/// first leaves: a fault unless the page opens again at the second's end, for both ask one page of
+/// the deployment and its end pin alone moved (docs/spec/runtime/dispatch.yaml, Scoped;
+/// docs/spec/queries/pagination.yaml, Repin).
+fn repinned(pack: &str, program: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let mut world = alone(pack, program, "bench", &dir.join("repinned"))?;
+    driven(&mut world)?.published = Some(Vec::new());
+    world.socket.write(
+        "watch:seed",
+        &serde_json::json!({ "run": RUN, "count": 12, "bytes": 16, "from": 0 }),
+    )?;
+    world.settle()?;
+    let whole = Listed::Watched { filtered: false };
+    // Every row held by a query that is no page, so offline each page answers its own run's end.
+    let rows = request(
+        CallKind::Query,
+        "watch:gated",
+        &object(&[
+            ("run", Value::String(RUN.to_owned())),
+            ("lo", Value::Float64(0.0)),
+            ("hi", Value::Float64(12.0)),
+        ]),
+    );
+    let input = held(&world, 6400, rows)?;
+    driven(&mut world)?.drive(vec![input])?;
+    world.settle()?;
+    world.network(0, false)?;
+    opened(&mut world, 6401, &whole, &paging(4, Value::Null, 2))?;
+    opened(&mut world, 6402, &whole, &paging(7, Value::Null, 3))?;
+    let (near, far) = (continued(&world, 6401)?, continued(&world, 6402)?);
+    if near == far {
+        return Err("two offline pages of 4 and 7 rows ended at one cursor".to_owned());
+    }
+    driven(&mut world)?.drive(vec![
+        CoreInput::Unwatch { watch: 6401 },
+        CoreInput::Unwatch { watch: 6402 },
+    ])?;
+    world.network(0, true)?;
+    world.settle()?;
+    let ending = |end: Value| {
+        let [items, start, list] = paging(5, Value::Null, 4);
+        [items, start, ("endCursor", end), list]
+    };
+    opened(&mut world, 6403, &whole, &ending(near))?;
+    modified(&mut world.socket);
+    let joined = held(&world, 6404, whole.request(object(&ending(far))))?;
+    driven(&mut world)?.drive(vec![CoreInput::Unwatch { watch: 6403 }, joined])?;
+    world.settle()?;
+    let moved = modified(&mut world.socket);
+    world.socket.close();
+    if moved == 1 {
+        return Ok(Vec::new());
+    }
+    Ok(vec![format!(
+        "a page held in the step another of its start left, its end pin alone moved, changed the query set {moved} times, where it opens again once"
+    )])
 }
 
 /// The page [`placed`] opens at the shown list's split with no `endCursor`, as an application
@@ -1475,6 +1761,11 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         ("placed", placed as fn(&str, &str, &Path) -> _),
         ("chained", chained),
         ("withheld", withheld),
+        ("passed", passed),
+        ("localized", localized),
+        ("beside", beside),
+        ("reformed", reformed),
+        ("repinned", repinned),
     ] {
         let faults = scenario(bench, program, &dir).unwrap_or_else(|error| vec![error]);
         if faults.is_empty() {

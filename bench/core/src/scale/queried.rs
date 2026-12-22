@@ -35,7 +35,7 @@ fn keystroke(id: &str) -> Value {
 }
 
 /// The `ModifyQuerySet` frames the device sent since `heard` was last emptied.
-fn modified(socket: &mut Socket) -> u64 {
+pub(super) fn modified(socket: &mut Socket) -> u64 {
     let sent = socket
         .heard
         .replace(Vec::new())
