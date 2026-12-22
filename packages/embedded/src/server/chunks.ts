@@ -7,7 +7,6 @@ import { inadmissible } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
-import { Writer } from "../lib/writer";
 import type { Chunked } from "../../../../docs/spec/sync/pages.yaml";
 
 /** {@link Chunked} */
@@ -45,7 +44,8 @@ export class Chunks {
   /** {@link Chunked} */
   static encode(this: void, answer: unknown, chunk: number, reserve = 0): Chunk {
     const text = JSON.stringify(Value.convexJson(answer));
-    const digest = Hex.encode(new Hasher(Domain.CHUNK).fixed(Writer.utf8(text)).finish());
+    const bytes = Chunks.#utf8.encode(text);
+    const digest = Hex.encode(new Hasher(Domain.CHUNK).fixed(bytes).finish());
     const room =
       LIMITS.functionResultBytes -
       DocumentSize.value({
@@ -57,24 +57,27 @@ export class Chunks {
       });
     if (reserve >= room) throw inadmissible("limitExceeded", Limit.result("", reserve));
     const starts = [0];
-    let bytes = reserve;
-    for (let at = 0; at < text.length;) {
-      const point = text.codePointAt(at) ?? 0;
-      const width = point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
-      const units = point < 0x10000 ? 1 : 2;
-      if (bytes + width > room) {
-        starts.push(at);
-        bytes = 0;
-      }
-      bytes += width;
-      at += units;
+    for (let at = 0, budget = room - reserve; at + budget < bytes.length; budget = room) {
+      at += budget;
+      while (((bytes[at] ?? 0) & 0xc0) === 0x80) at -= 1;
+      starts.push(at);
     }
     const from = starts[chunk];
     return {
-      text: from === undefined ? "" : text.slice(from, starts[chunk + 1] ?? text.length),
+      text:
+        from === undefined
+          ? ""
+          : starts.length === 1
+            ? text
+            : Chunks.#text.decode(bytes.subarray(from, starts[chunk + 1] ?? bytes.length)),
       chunk,
       chunks: starts.length,
       digest,
     };
   }
+
+  static readonly #utf8 = new TextEncoder();
+
+  /** {@link Chunked} */
+  static readonly #text = new TextDecoder("utf-8", { ignoreBOM: true });
 }
