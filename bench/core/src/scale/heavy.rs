@@ -556,16 +556,13 @@ impl Socket {
         self.answering(driven, &|_| false)
     }
 
-    /// The frame the core sent, parsed, and the text the deployment is handed: forged when
-    /// `forging` and the frame adds a `follow` read naming more than one row.
-    fn framed(&self, message: String) -> Result<(serde_json::Value, String), String> {
+    /// The frame the core sent, parsed, and the text the deployment is handed in its place: forged
+    /// when `forging` and the frame adds a `follow` read naming more than one row.
+    fn framed(&self, message: &str) -> Result<(serde_json::Value, Option<String>), String> {
         let mut frame: serde_json::Value =
-            serde_json::from_str(&message).map_err(|error| error.to_string())?;
-        if self.forging && Self::forged(&mut frame) {
-            let forged = frame.to_string();
-            return Ok((frame, forged));
-        }
-        Ok((frame, message))
+            serde_json::from_str(message).map_err(|error| error.to_string())?;
+        let forged = (self.forging && Self::forged(&mut frame)).then(|| frame.to_string());
+        Ok((frame, forged))
     }
 
     /// Forges the capabilities of the second row of each `follow` read `frame` adds that names
@@ -714,7 +711,7 @@ impl Socket {
         match effect {
             CoreEffect::Connect { socket, .. } => replies.push(self.connect(socket)?),
             CoreEffect::Send { socket, message } if socket == self.current => {
-                let (frame, message) = self.framed(message)?;
+                let (frame, forged) = self.framed(&message)?;
                 let kind = frame["type"].as_str().unwrap_or("").to_owned();
                 if withheld(&kind) {
                     return Ok(());
@@ -745,7 +742,8 @@ impl Socket {
                     late("query") && (kind == "ModifyQuerySet" || !kept.is_empty())
                 });
                 *self.sent.entry(kind).or_default() += 1;
-                let line = serde_json::json!({ "frame": message }).to_string();
+                let handed = forged.as_ref().unwrap_or(&message);
+                let line = serde_json::json!({ "frame": handed }).to_string();
                 let hears = self.hearing.is_none_or(|session| session == self.session);
                 if let Some(heard) = self.heard.as_mut().filter(|_| hears) {
                     heard.push(message);

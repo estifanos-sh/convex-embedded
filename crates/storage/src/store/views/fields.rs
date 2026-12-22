@@ -505,6 +505,17 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
+    /// docs/spec/sync/pages.yaml, Rewritten
+    pub fn unprint(&self, table: &str, row: &str) -> Result<Vec<(String, [u8; 8])>, StorageError> {
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                let mut unprinted = Vec::new();
+                txn.remote_row_unprint(table, row, &mut unprinted)?;
+                Ok(unprinted)
+            })
+        })
+    }
+
     /// docs/spec/fields/feeds.yaml, Unrevoked; docs/spec/sync/pages.yaml, Rewritten
     pub fn ungrant(
         &self,

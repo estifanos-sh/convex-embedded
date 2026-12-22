@@ -8,6 +8,18 @@
 //! - `refused`: every entry of a page's tail refused under the capability it named. Gated: the
 //!   driver reports each refusal `EMBEDDED_INVALID_ARGUMENT`, drops that capability, and no tail
 //!   read stands on it; the page handing another capability reads the fields again under it.
+//! - `sibling`: a page answers again, one row changed and its sibling equal, both handed `B` with
+//!   no open on the wire; the sibling's tail standing on `A` is then refused. Gated: the store
+//!   holds `B` for the sibling and its tail is asked under it, no page answered after.
+//! - `restarted`: a page hands an equal row `B` and the store closes before anything asks under it;
+//!   the reopened page's first answer is equal and hands `B`, the tail under `A` refused before it
+//!   or after it. Gated: the store ends holding `B` and the tail is asked under it.
+//! - `unfollowed`: a page hands an equal row `B` while nothing follows its field, then a write of
+//!   the device follows it under the stored `A`, which is refused. Gated: the store
+//!   ends holding `B`.
+//! - `burst`: `n` and `10n` equal rows handed `B`, every tail under `A` refused in one answer.
+//!   Gated: the same page reads for both, each row holding `B`; refused under what the page last
+//!   handed, none.
 //! - `failed`: a tail read the deployment fails whole. Gated: the driver reports it.
 //! - `rotated`: two pages of two fields each; each round answers every tail `more` with its cursor
 //!   moved, then both pages again in one transition. Gated: each tail read a page sends over the
@@ -41,6 +53,8 @@ const TABLE: &str = "notes";
 const FIELD: &str = "items";
 /// The rounds `rotated` answers both pages' tails in.
 const ROUNDS: usize = 6;
+/// The rows `burst` refuses in one answer, then ten times as many.
+const BURST: usize = 20;
 
 #[expect(
     clippy::needless_pass_by_value,
@@ -141,31 +155,47 @@ fn capped(tag: &str) -> String {
 }
 
 /// [`page`], its rows' capability tagged `cap` reading up to `up_to`.
-fn page_to(at: usize, (cap, up_to): (&str, i64), hash: &str) -> String {
-    let rows = [2 * at, 2 * at + 1];
+fn page_to(at: usize, cap: (&str, i64), hash: &str) -> String {
+    page_titled(at, cap, hash, "x")
+}
+
+/// [`page_to`], its first row's title `first`.
+fn page_titled(at: usize, (cap, up_to): (&str, i64), hash: &str, first: &str) -> String {
+    page_of(2 * at..2 * at + 2, at, (cap, up_to), hash, first)
+}
+
+/// The page `at` returning `rows`, its first row's title `first`.
+fn page_of(
+    rows: std::ops::Range<usize>,
+    at: usize,
+    (cap, up_to): (&str, i64),
+    hash: &str,
+    first: &str,
+) -> String {
     let changes = rows
-        .iter()
-        .map(|row| {
+        .clone()
+        .zip(std::iter::once(first).chain(std::iter::repeat("x")))
+        .map(|(row, title)| {
             format!(
-                r#"{{"table":"{TABLE}","rowId":"{}","fields":{{"{FIELD}":[{{"title":["x"]}}]}},"caps":[{{"field":"{FIELD}","tag":"{cap}"}}]}}"#,
-                hosted(*row)
+                r#"{{"table":"{TABLE}","rowId":"{}","fields":{{"{FIELD}":[{{"title":["{title}"]}}]}},"caps":[{{"field":"{FIELD}","tag":"{cap}"}}]}}"#,
+                hosted(row)
             )
         })
         .collect::<Vec<_>>()
         .join(",");
+    let nulls = vec!["null"; rows.len()].join(",");
     let listed = rows
-        .iter()
         .enumerate()
         .map(|(path, row)| {
             format!(
                 r#"{{"path":"/page/{path}","table":"{TABLE}","rowId":"{}"}}"#,
-                hosted(*row)
+                hosted(row)
             )
         })
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        r#"{{"changes":[[{changes}]],"files":[],"result":{{"page":[null,null],"isDone":true,"continueCursor":"c"}},"resultRows":[{listed}],"resultHash":"{hash}{at}","upTo":{up_to}}}"#
+        r#"{{"changes":[[{changes}]],"files":[],"result":{{"page":[{nulls}],"isDone":true,"continueCursor":"c"}},"resultRows":[{listed}],"resultHash":"{hash}{at}","upTo":{up_to}}}"#
     )
 }
 
@@ -276,6 +306,172 @@ fn refused(dir: &Path) -> Result<[usize; 5], String> {
         standing,
         naming(&deployment, "handed"),
     ])
+}
+
+/// A page's second answer changes its first row and hands both rows `B` at a later `upTo`; the tail
+/// the sibling stood on under `A` is then refused. Whether the store then holds `B` for the
+/// sibling, and the tails asked of it under `B`, no page answered after the refusal.
+fn sibling(dir: &Path) -> Result<(bool, usize), String> {
+    let store = settled(dir, "sibling", 2)?;
+    let mut deployment = held(Arc::clone(&store), 1, "A")?;
+    let row = hosted(1);
+    let query = watched(&deployment, 0)?;
+    let again = page_titled(0, ("B", 2), "g", "z");
+    deployment.hold_page(0, &again);
+    let set = deployment.version.0;
+    deployment.transition(set, &[(query, again)]);
+    deployment.drain()?;
+    answer(&mut deployment, &|follow| {
+        if follow["rowId"] == row.as_str() && follow["cap"] == capped("A") {
+            serde_json::json!({ "field": follow["field"], "refusal": "capabilityForeign" })
+        } else {
+            unread(follow)
+        }
+    })?;
+    let asked = tails(&deployment)
+        .iter()
+        .flat_map(|(_, follows)| follows)
+        .filter(|follow| follow["rowId"] == row.as_str() && follow["cap"] == capped("B"))
+        .count();
+    let local = crate::fixture::minted(TABLE, 1);
+    let held = store.fields().grant(TABLE, &local, FIELD).map_err(failed)?;
+    Ok((held == Some((capped("B"), 2)), asked))
+}
+
+/// When the deployment refuses the tail a reopened store asks under the capability it kept.
+#[derive(Clone, Copy, Debug)]
+enum Refusing {
+    /// Before the reopened page's first answer.
+    Before,
+    /// After it.
+    After,
+}
+
+/// Refuses every tail standing under `A`'s capability, the others answered empty.
+fn foreign(deployment: &mut Deployment) -> Result<usize, String> {
+    let standing = under(deployment, "A");
+    answer(deployment, &|follow| {
+        if follow["cap"] == capped("A") {
+            serde_json::json!({ "field": follow["field"], "refusal": "capabilityForeign" })
+        } else {
+            unread(follow)
+        }
+    })?;
+    Ok(standing)
+}
+
+/// The fields the tails standing ask under `cap`.
+fn under(deployment: &Deployment, cap: &str) -> usize {
+    tails(deployment)
+        .iter()
+        .flat_map(|(_, follows)| follows)
+        .filter(|follow| follow["cap"] == capped(cap))
+        .count()
+}
+
+/// The page's rows equal, `B` handed them and the store closed before `B` is used; the store
+/// opened again, its page's first answer equal, and the tails under `A` refused `when`. The tails
+/// refused, those then asked under `B`, and the rows the store holds `B` for.
+fn restarted(dir: &Path, when: Refusing) -> Result<[usize; 3], String> {
+    let store = settled(dir, &format!("restarted-{when:?}"), 2)?;
+    let mut deployment = held(store, 1, "A")?;
+    handed(&mut deployment, 0, ("B", 2))?;
+    let (store, pages) = deployment.close();
+    let mut deployment = carrying(
+        Arc::clone(&store),
+        value::Entropy::new([5; 32]),
+        1,
+        Operations::default(),
+    )?
+    .holding(pages);
+    deployment.withheld = true;
+    deployment.drain()?;
+    let mut refused = 0;
+    if matches!(when, Refusing::Before) {
+        refused = foreign(&mut deployment)?;
+    }
+    deployment.withheld = false;
+    let query = watched(&deployment, 0)?;
+    let set = deployment.version.0;
+    let first = page_to(0, ("B", 2), "B");
+    deployment.transition(set, &[(query, first)]);
+    deployment.drain()?;
+    if matches!(when, Refusing::After) {
+        refused = foreign(&mut deployment)?;
+    }
+    let mut kept = 0;
+    for row in 0..2 {
+        let local = crate::fixture::minted(TABLE, row);
+        let grant = store.fields().grant(TABLE, &local, FIELD).map_err(failed)?;
+        kept += usize::from(grant == Some((capped("B"), 2)));
+    }
+    Ok([refused, under(&deployment, "B"), kept])
+}
+
+/// `n` rows' tails under `A` refused in one answer, their page having since handed them `B`, or,
+/// `newer` not, nothing. The page reads and the store's operations that cost, and the rows then
+/// holding `B`.
+fn burst(dir: &Path, n: usize, newer: bool) -> Result<[u64; 3], String> {
+    let store = settled(dir, &format!("burst-{n}-{newer}"), n)?;
+    let mut deployment = carrying(
+        Arc::clone(&store),
+        value::Entropy::new([3; 32]),
+        1,
+        Operations::default(),
+    )?;
+    deployment.hold_page(0, &page_of(0..n, 0, ("A", 1), "h", "x"));
+    deployment.drain()?;
+    if newer {
+        let query = watched(&deployment, 0)?;
+        let again = page_of(0..n, 0, ("B", 2), "h", "x");
+        deployment.hold_page(0, &again);
+        let set = deployment.version.0;
+        deployment.transition(set, &[(query, again)]);
+        deployment.drain()?;
+    }
+    let before = deployment.answered.len();
+    let mut refused = Ok(0);
+    let work = storage::operated(&mut || {
+        refused = foreign(&mut deployment);
+        Ok(())
+    })
+    .map_err(failed)?;
+    if refused? != n {
+        return Err(format!("not every one of {n} tails was refused"));
+    }
+    let mut kept = 0;
+    for row in 0..n {
+        let local = crate::fixture::minted(TABLE, row);
+        let grant = store.fields().grant(TABLE, &local, FIELD).map_err(failed)?;
+        kept += u64::from(grant == Some((capped("B"), 2)));
+    }
+    Ok([
+        (deployment.answered.len() - before) as u64,
+        work.values().flatten().sum(),
+        kept,
+    ])
+}
+
+/// A page's row nothing follows is handed `A`, then `B` equal; a write of the device follows its
+/// field, whose tail under the stored `A` is refused. The tails refused, and whether the store
+/// then holds `B`.
+fn unfollowed(dir: &Path) -> Result<(usize, bool), String> {
+    let (store, entropy) = store(dir, "unfollowed")?;
+    prepare(&store, &super::counter::schema()).map_err(failed)?;
+    let mut deployment = carrying(Arc::clone(&store), entropy, 1, Operations::default())?;
+    deployment.hold_page(0, &page(0, "A", "h"));
+    deployment.drain()?;
+    let row = deployment
+        .rows
+        .first()
+        .cloned()
+        .ok_or("the page changed no row")?;
+    handed(&mut deployment, 0, ("B", 2))?;
+    patched(&store, &row).map_err(failed)?;
+    woken(&mut deployment, 9)?;
+    let refused = foreign(&mut deployment)?;
+    let held = store.fields().grant(TABLE, &row, FIELD).map_err(failed)?;
+    Ok((refused, held == Some((capped("B"), 2))))
 }
 
 /// The diagnostics the driver reported once the deployment failed its tail read whole.
@@ -524,6 +720,13 @@ fn placed(deployment: &mut Deployment, row: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What the answer handing `B` does with the row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    Stored,
+    Skipped,
+}
+
 /// How the deployment answers the open sent under `A` once `B` was handed.
 #[derive(Clone, Copy)]
 enum Late {
@@ -536,16 +739,18 @@ enum Late {
 }
 
 /// A row with no pending write whose field a co-member's frame placed: a page hands `A` and the
-/// field opens under it; a page hands `B` and `B`'s empty final tail answers while that open is
-/// on the wire; then the deployment answers the open `late`. The opens under `A`, those under
-/// `B` the answer sent, no tail answered after it, and whether the store still holds `B`.
-fn reversed(dir: &Path, late: Late) -> Result<(usize, usize, bool), String> {
+/// field opens under it; a page hands `B` and `B`'s empty final tail answers while that open is on
+/// the wire; then the deployment answers the open `late`. The opens under `A`, those under `B` the
+/// answer sent, no tail answered after it, and whether the store still holds `B`. `Stored`, the
+/// store dropped the row's print before `B`, whose answer then stages the row; `Skipped`, the
+/// answer is equal and nothing of it is stored.
+fn reversed(dir: &Path, late: Late, by: By) -> Result<(usize, usize, bool), String> {
     let name = match late {
         Late::Refused => "reversed",
         Late::Covered => "covered",
         Late::Empty => "empty",
     };
-    let (store, entropy) = store(dir, name)?;
+    let (store, entropy) = store(dir, &format!("{name}-{by:?}"))?;
     prepare(&store, &super::counter::schema()).map_err(failed)?;
     let mut deployment = carrying(Arc::clone(&store), entropy, 1, Operations::default())?;
     deployment.hold_page(0, &page(0, "first", "h"));
@@ -566,9 +771,13 @@ fn reversed(dir: &Path, late: Late) -> Result<(usize, usize, bool), String> {
     let first = opens(&deployment, "A");
     let open = *deployment.pushes.last().ok_or("no open on the wire")?;
     let b = match late {
-        Late::Refused => ("B", 1),
-        Late::Covered | Late::Empty => ("B", 2),
+        Late::Refused if by == By::Stored => ("B", 1),
+        Late::Refused | Late::Covered | Late::Empty => ("B", 2),
     };
+    if by == By::Stored {
+        let unprinted = store.fields().unprint(TABLE, &row).map_err(failed)?;
+        deployment.driver.unprint(value::Time::ZERO, &unprinted);
+    }
     handed(&mut deployment, 0, b)?;
     answer(&mut deployment, &unread)?;
     let before = opens(&deployment, "B");
@@ -638,14 +847,27 @@ fn patched(store: &EmbeddedStore, row: &str) -> Result<(), StorageError> {
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table: each case's counts, verdict and the line that names them"
+)]
 fn gates(dir: &Path) -> Result<bool, String> {
     let [asked, reported, kept, standing, reasked] = refused(dir)?;
+    let (stands, renewed) = sibling(dir)?;
+    let before = restarted(dir, Refusing::Before)?;
+    let after = restarted(dir, Refusing::After)?;
+    let (bare, followed) = unfollowed(dir)?;
     let reports = failing(dir)?;
     let [judged, starts] = rotated(dir)?;
     let (stood, opened, pushed) = raced(dir)?;
-    let (first, reopened, _) = reversed(dir, Late::Refused)?;
-    let (_, covered, held) = reversed(dir, Late::Covered)?;
-    let (_, emptied, stayed) = reversed(dir, Late::Empty)?;
+    let (first, reopened, _) = reversed(dir, Late::Refused, By::Stored)?;
+    let (_, covered, held) = reversed(dir, Late::Covered, By::Stored)?;
+    let (_, emptied, stayed) = reversed(dir, Late::Empty, By::Stored)?;
+    let (_, _, reasked_refused) = reversed(dir, Late::Refused, By::Skipped)?;
+    let (_, _, reasked_empty) = reversed(dir, Late::Empty, By::Skipped)?;
+    let few = burst(dir, BURST, true)?;
+    let many = burst(dir, 10 * BURST, true)?;
+    let spent = burst(dir, BURST, false)?;
     let verdicts = [
         (
             "a tail read's refused entries: refusals reported, capabilities kept, reads standing on them, reads under the capability handed next",
@@ -653,6 +875,26 @@ fn gates(dir: &Path) -> Result<bool, String> {
                 "{asked} refused: {reported} reported, {kept} kept, {standing} standing, {reasked} asked again"
             ),
             asked > 0 && reported == asked && kept == 0 && standing == 0 && reasked > 0,
+        ),
+        (
+            "an equal row's tail refused after its page answered a changed sibling and handed both another capability: the other held, tails asked under it",
+            format!("{stands}, {renewed} asked"),
+            stands && renewed == 1,
+        ),
+        (
+            "a store closed holding an older capability than its page handed, the older refused before the reopened page's equal first answer: tails refused, tails asked under the newer, rows holding it",
+            format!("{before:?}"),
+            before[0] > 0 && before[1] == before[0] && before[2] == before[0],
+        ),
+        (
+            "a store closed holding an older capability than its page handed, the older refused after the reopened page's equal first answer: tails refused, tails asked under the newer, rows holding it",
+            format!("{after:?}"),
+            after[0] > 0 && after[1] == after[0] && after[2] == after[0],
+        ),
+        (
+            "a row handed a newer capability while nothing followed its field, then followed and refused under the older: tails refused, the newer held",
+            format!("{bare}, {followed}"),
+            bare > 0 && followed,
         ),
         (
             "a tail read the deployment failed: diagnostics reported",
@@ -678,6 +920,25 @@ fn gates(dir: &Path) -> Result<bool, String> {
             "a late success of an open granting no field, after another was handed at a later bound and its tail answered: the other held, opens under it",
             format!("{stayed}, {emptied} opened"),
             stayed && emptied == 1,
+        ),
+        (
+            "an open refused, and one granting no field, after its page handed an equal row a newer capability: the newer held after each",
+            format!("{reasked_refused}, {reasked_empty}"),
+            reasked_refused && reasked_empty,
+        ),
+        (
+            "n and 10n tails refused in one answer under older capabilities than their page handed: page reads, store operations, rows holding the newer",
+            format!("{few:?} -> {many:?}"),
+            few[0] > 0
+                && many[0] == few[0]
+                && many[1] <= 20 * few[1]
+                && few[2] == BURST as u64
+                && many[2] == 10 * BURST as u64,
+        ),
+        (
+            "tails refused under the capabilities their page last handed: page reads, store operations, rows holding another",
+            format!("{spent:?}"),
+            spent[0] == 0 && spent[2] == 0,
         ),
         (
             "successive tail reads of a page over the same fields alike: pairs starting at the same field",

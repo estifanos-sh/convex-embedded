@@ -177,6 +177,18 @@ const PLACED: &str = "P1: a member's write to a co-member's block waits for the 
 
 const SWITCHED: &str = "T1: a page row whose only foreign write is a co-member's collaborative field made offline shows the deployment's copy once this end's unchanged answer lands, the co-member still away, and that write again once it lands (sync/peers.yaml, Released; sync/pages.yaml, Rewritten)";
 
+/// What T1 holds with this end back before the co-member writes.
+const RETURNED: &str = "T1: a page row whose only foreign write is a co-member's collaborative field made offline after this end's unchanged answer landed shows the deployment's copy, the co-member still away, and that write once it lands (sync/peers.yaml, Released)";
+
+/// When Alice returns in T1.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Return {
+    /// After Bob's write, his frame placed while she was away.
+    After,
+    /// Before Bob's write, his frame reaching her online.
+    Before,
+}
+
 /// One depth's pushes and settles, summed.
 #[derive(Default)]
 struct Spaced {
@@ -1079,9 +1091,13 @@ fn tags(world: &World, at: usize) -> Option<Vec<String>> {
 /// their link stays up, and Bob adds a tag (`pages:tag`), a write of the page's `meta` row in its
 /// one collaborative field and in no plain one, which Alice's view shows from his frame. Alice
 /// alone returns: the deployment's answer is the one she held before, and her view shows its tags
-/// without Bob's. Bob then returns, and both views show his tag. Whether it held.
-fn switched(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
-    let dir = dir.join("switched");
+/// without Bob's. Bob then returns, and both views show his tag. With [`Return::Before`] she
+/// returns before he tags, and her view never shows his tag until he returns. Whether it held.
+fn switched(pack: &str, program: &str, dir: &Path, back: Return) -> Result<bool, String> {
+    let dir = dir.join(match back {
+        Return::After => "switched",
+        Return::Before => "returned",
+    });
     let (mut world, space, _) = space(pack, program, &dir, 0)?;
     let ran = (|| -> Result<bool, String> {
         let page = within(&mut world.socket, "pages", "space", &space)?;
@@ -1106,10 +1122,15 @@ fn switched(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         for at in 0..2 {
             world.network(at, false)?;
         }
+        if back == Return::Before {
+            world.network(0, true)?;
+        }
         world.loaded(1, CallKind::Mutation, "pages:tag", &tag("away"))?;
         world.settle()?;
         let away = views(&world);
-        world.network(0, true)?;
+        if back == Return::After {
+            world.network(0, true)?;
+        }
         let returned = views(&world);
         let deployed: Vec<serde_json::Value> = world
             .socket
@@ -1122,7 +1143,7 @@ fn switched(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
         let both = views(&world);
         println!(
             "switched {}",
-            serde_json::json!({ "alice, bob, landed": landed, "both away, bob tagged": away, "alice back": returned, "deployment then": deployed, "both back": both })
+            serde_json::json!({ "alice, bob, landed": landed, "bob tagged away": away, "alice back": returned, "deployment then": deployed, "both back": both })
         );
         let shows = |shown: &[Option<Vec<String>>; 2], wanted: [&[&str]; 2]| {
             shown.iter().zip(wanted).all(|(shown, wanted)| {
@@ -1132,7 +1153,7 @@ fn switched(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
             })
         };
         let (one, two): (&[&str], &[&str]) = (&["landed"], &["away", "landed"]);
-        if !shows(&landed, [one, one]) || !shows(&away, [two, two]) {
+        if !shows(&landed, [one, one]) || (back == Return::After && !shows(&away, [two, two])) {
             return Err("alice's view never showed the tag bob made away".to_owned());
         }
         Ok(shows(&returned, [one, two]) && shows(&both, [two, two]))
@@ -1892,19 +1913,20 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness/spaced"),
         PathBuf::from,
     );
-    let switched = match switched(pack, program, &dir) {
-        Ok(switched) => switched,
+    let ran = switched(pack, program, &dir, Return::After)
+        .and_then(|after| Ok((after, switched(pack, program, &dir, Return::Before)?)));
+    let (switched, returned) = match ran {
+        Ok(ran) => ran,
         Err(error) => {
             eprintln!("switched: {error}");
             return ExitCode::FAILURE;
         }
     };
     if only {
-        println!(
-            "gate {}",
-            serde_json::json!({ "gate": SWITCHED, "pass": switched })
-        );
-        return if switched {
+        for (gate, pass) in [(SWITCHED, switched), (RETURNED, returned)] {
+            println!("gate {}", serde_json::json!({ "gate": gate, "pass": pass }));
+        }
+        return if switched && returned {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
@@ -2030,6 +2052,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         (STOOD, stood),
         (PLACED, placed),
         (SWITCHED, switched),
+        (RETURNED, returned),
         (NESTED, nested),
         (COMMENTED, commented),
         (ARGUED, argued),
@@ -2045,6 +2068,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         && stood
         && placed
         && switched
+        && returned
         && nested
         && archived
         && commented

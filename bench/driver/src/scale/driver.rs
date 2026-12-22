@@ -803,6 +803,8 @@ pub struct Deployment {
     pub cut: Option<usize>,
     /// The keys each live `_embedded/keyrings:reads` subscription asks.
     pub keyed: BTreeMap<u64, Vec<String>>,
+    /// Whether a page read stands unanswered until a transition a gate plays answers it.
+    pub withheld: bool,
 }
 
 /// The kind of the body a [`Deployment`]'s pages carry.
@@ -892,6 +894,7 @@ impl Deployment {
             downloads: Vec::new(),
             cut: None,
             keyed: BTreeMap::new(),
+            withheld: false,
         }
     }
 
@@ -1473,7 +1476,9 @@ impl Deployment {
                             self.fetched = request.to_string().len();
                             self.watching.push((query, id));
                             self.reads.insert(query, request.clone());
-                            updates.push((query, answer));
+                            if !self.withheld {
+                                updates.push((query, answer));
+                            }
                         }
                         Some("identity") => updates.extend(self.identified(query)),
                         Some("markers") => {
