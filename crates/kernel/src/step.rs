@@ -668,8 +668,10 @@ impl Core {
         // docs/spec/storage/durability.md, Asked
         if let Some(fence) = self.store.fence_hand() {
             self.syncer.sync(fence);
-            #[expect(clippy::unused_result_ok, reason = "docs/spec/storage/end.md, Turn")]
-            self.store.fence_take().ok();
+            // docs/spec/storage/end.md, Turn; docs/spec/storage/maintenance.md, Called
+            if self.store.fence_take().unwrap_or(false) {
+                step = Step::Busy;
+            }
             self.outbox.fenced(self.store.fences());
         }
         #[cfg(feature = "counters")]

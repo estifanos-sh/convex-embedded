@@ -5,6 +5,7 @@ use crate::maintenance::{Maintenance, Stage};
 use crate::manifest::Manifest;
 use crate::segment::Segment;
 use crate::version::Mem;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
 #[cfg(feature = "counters")]
@@ -76,6 +77,7 @@ impl Engine {
         let segments = state.manifest.segments.clone();
         self.freeze(state, segments)?;
         self.publish(state);
+        self.idled.fetch_add(1, Ordering::Relaxed);
         Ok(true)
     }
 

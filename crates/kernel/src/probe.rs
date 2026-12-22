@@ -114,6 +114,19 @@ impl Core {
     /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     #[must_use]
+    pub fn store_idled(&self) -> u64 {
+        self.store.maintenance().counters().idled
+    }
+
+    /// docs/spec/storage/maintenance.md, Called, Unit
+    #[cfg(feature = "counters")]
+    pub fn store_unpaid(&self) -> Result<bool, storage::StorageError> {
+        self.store.maintenance().unpaid(self.client.connected())
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gauged
+    #[cfg(feature = "counters")]
+    #[must_use]
     pub fn store_steps(&self) -> u64 {
         self.store.maintenance().steps()
     }
@@ -123,6 +136,12 @@ impl Core {
     #[must_use]
     pub fn outbox_span(&self) -> (u64, u64) {
         self.store.maintenance().outbox_span()
+    }
+
+    /// docs/spec/runtime/kernel.yaml, Gauged
+    #[cfg(feature = "counters")]
+    pub fn outbox_anatomy(&self) -> Result<storage::outbox::Anatomy, storage::StorageError> {
+        self.store.maintenance().outbox_anatomy()
     }
 
     /// docs/spec/runtime/kernel.yaml, Gauged

@@ -422,6 +422,11 @@ impl ClientState {
             Self::Active(client) => Some(client),
         }
     }
+
+    /// docs/spec/storage/maintenance.md, Called
+    fn connected(&self) -> bool {
+        self.active().is_some_and(Client::connected)
+    }
 }
 
 fn operations(client: &mut ClientState) -> &mut Operations {

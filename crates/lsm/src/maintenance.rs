@@ -64,6 +64,8 @@ pub enum Wake {
     Commit,
     /// docs/spec/storage/lsm.yaml, Woken
     Idle,
+    /// docs/spec/storage/maintenance.md, Called
+    Drain,
 }
 
 /// docs/spec/storage/lsm.yaml, Woken
@@ -113,8 +115,8 @@ impl<'e> Maintenance<'e> {
     }
 
     /// docs/spec/storage/maintenance.md, Called, Unit
-    pub fn called(&self) -> Result<bool, Error> {
-        Ok(Engine::idles(&*self.engine.state()?))
+    pub fn called(&self, wake: Wake) -> Result<bool, Error> {
+        Ok(wake == Wake::Idle && Engine::idles(&*self.engine.state()?))
     }
 
     /// docs/spec/storage/lsm.yaml, Woken
@@ -127,13 +129,14 @@ impl<'e> Maintenance<'e> {
             _ if closing => true,
             Wake::Commit => load.pressure > Pressure::None,
             Wake::Idle => load.extent > 0 || self.engine.idled(&mut state)?,
+            Wake::Drain => load.extent > 0,
         };
         if !due || (state.asked.handed() && wake == Wake::Commit) {
             return Ok(Next::None);
         }
         state.asked = state.asked.hand();
         let budget = match wake {
-            Wake::Idle => STEP,
+            Wake::Idle | Wake::Drain => STEP,
             Wake::Commit => usize::try_from(load.debt)
                 .unwrap_or(usize::MAX)
                 .clamp(1, STEP),

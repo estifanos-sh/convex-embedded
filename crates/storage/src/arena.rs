@@ -99,7 +99,7 @@ impl Cleaner {
                 self.hand = Hand::Handed(phase);
                 true
             }
-            Hand::Handed(phase) => wake == lsm::Wake::Idle && due(phase),
+            Hand::Handed(phase) => wake != lsm::Wake::Commit && due(phase),
             Hand::Rest(_) | Hand::Taken => false,
         }
     }

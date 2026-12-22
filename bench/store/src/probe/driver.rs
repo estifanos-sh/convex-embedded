@@ -71,6 +71,48 @@ pub fn drained(n: usize) -> Result<(u64, u64), StorageError> {
     Ok((out, orders() - before))
 }
 
+/// docs/spec/storage/maintenance.md, Unit; docs/spec/storage/durability.md, Asked: calls staged
+/// and settled with no fence between them until a commit makes the outbox's compaction due while
+/// its bytes are unkept, then the kernel's turn after that commit: it takes the fence the commit
+/// asked once the host synced it inline. Whether the compaction was due once the fence returned,
+/// and whether its take said the store owes a turn.
+pub fn exposed() -> Result<(bool, bool), StorageError> {
+    let driver = Driver::open(":memory:exposed", &lsm::bench_key())?;
+    let mut args = value::Object::new();
+    args.insert("title", value::Value::String("t".repeat(1024)));
+    let args = value::Value::Object(args);
+    for at in 0..1_000 {
+        let id = format!("exposed{at:08}");
+        if at == 0 {
+            driver.begin_setup()?;
+        } else {
+            driver.begin()?;
+        }
+        driver.outbox_stage(Frame::call(
+            id.clone(),
+            "probe".to_owned(),
+            "probe:write",
+            &args,
+            &[],
+            &[],
+            None,
+            crate::probe::CLAIM,
+        ))?;
+        driver.commit()?;
+        driver.begin()?;
+        driver.outbox_stage(Frame::Settled(id))?;
+        driver.commit()?;
+        if let Some(fence) = driver.fence_hand() {
+            fence.sync();
+            let owes = driver.fence_take()?;
+            return Ok((driver.outbox_read(&mut |outbox| outbox.due()), owes));
+        }
+    }
+    Err(StorageError::Invariant(
+        "no commit of the probe made the compaction due while unkept".to_owned(),
+    ))
+}
+
 /// docs/spec/storage/maintenance.md, Fenced; docs/spec/storage/segments.md, Clear
 pub fn cleared(n: usize) -> Result<(u64, u64), StorageError> {
     let driver = Driver::open(":memory:cleared", &lsm::bench_key())?;

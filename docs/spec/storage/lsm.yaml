@@ -202,7 +202,7 @@ Woken:
     backlog. A commit's wake while a step it handed out has not run asks nothing, so a host that
     queues each step at its tail runs every job queued before it first; an idle wake may take a
     step even when one handed out earlier never ran, and only while work is under way or called
-    for (storage/maintenance.md, Called).
+    for (storage/maintenance.md, Called), a draining store's idle wake never folding the live log.
   from:
     [
       storage/maintenance.Machine,

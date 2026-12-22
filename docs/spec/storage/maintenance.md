@@ -47,8 +47,10 @@ one write of the segment it builds (`lsm::STEP`), so an author waits behind at m
 Each `Core::exchange` (`crates/kernel`) runs at most one step, the one the last commits owe
 (`maintenance.due`) else an idle wake's, and answers `Busy` while the machine asks for another
 after it (the step it hands out behind the step, kept for `due` as a commit's is, or work under way
-or called (Called) an idle wake takes, so an idle wake whose step ends work under way still folds
-the live log it leaves holding writes); the host continues on an event of its own (`storage/loop.ts`), so queued calls
+or called (Called) the exchange's wake takes, the owed step's exchange included, so a step that
+ends work under way still folds the live log it leaves holding writes); a fence the exchange takes
+(storage/durability.md, Asked) whose completion asks the next or makes a compaction due answers
+`Busy` too. The host continues on an event of its own (`storage/loop.ts`), so queued calls
 run between steps. A step that leaves nothing owed answers `Idle`: no exchange comes back to find
 nothing.
 
@@ -67,7 +69,10 @@ with its receipt, schedules and push in one transaction.
 ## Called
 
 A log past its backlog, a close or a clear (storage/segments.md, Clear) calls for a fold, and so does a
-live log holding writes, which an open would replay (storage/lsm.yaml, Opened); the counts of what commits
+live log holding writes, which an open would replay (storage/lsm.yaml, Opened), once the store is idle:
+its outbox holds no call the deployment has not settled, or its socket is closed. A store draining
+its calls is not idle between two of them, so it folds no live log until the drain's last call
+settles, an event, and folds once for the drain instead of once a call; the counts of what commits
 and scans left dead call for merges. A compaction of the outbox its dead bytes made due (storage/outbox.md, Compact) is called work
 too, so the batches a fold left dead are reclaimed while the host is idle, not by the appends after it.
 Idleness is no event: an idle wake does only work a count already called.

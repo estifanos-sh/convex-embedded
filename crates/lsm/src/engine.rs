@@ -132,6 +132,7 @@ pub struct Engine {
     published: AtomicU64,
     /// docs/spec/storage/lsm.yaml, Built
     built: Mutex<segment::Scratch>,
+    idled: AtomicU64,
 }
 
 /// docs/spec/storage/reads.md, Counts
@@ -153,6 +154,8 @@ pub struct Counters {
     pub planned: u64,
     pub beside: u64,
     pub published: u64,
+    /// The folds of the live log an idle wake called (docs/spec/storage/maintenance.md, Called).
+    pub idled: u64,
 }
 
 /// docs/spec/storage/lsm.yaml, Planned
@@ -462,6 +465,7 @@ impl Engine {
             beside: AtomicU64::new(0),
             published: AtomicU64::new(0),
             built: Mutex::new(segment::Scratch::default()),
+            idled: AtomicU64::new(0),
             operations: AtomicU64::new(0),
             io,
         })
@@ -701,6 +705,7 @@ impl Engine {
             planned: self.planned.load(Ordering::Relaxed),
             beside: self.beside.load(Ordering::Relaxed),
             published: self.published.load(Ordering::Relaxed),
+            idled: self.idled.load(Ordering::Relaxed),
         }
     }
 

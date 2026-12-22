@@ -394,16 +394,18 @@ impl Core {
     }
 
     /// docs/spec/storage/lifecycle.yaml, Stepped
-    pub(super) fn maintain(step: &storage::Step<'_>) -> Result<Step, StorageError> {
+    pub(super) fn maintain(
+        step: &storage::Step<'_>,
+        connected: bool,
+    ) -> Result<Step, StorageError> {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("store maintenance");
         let maintenance = step.maintenance();
         if maintenance.fenced() {
             return Ok(IDLE);
         }
-        let due = maintenance.due();
-        let stepped = if due > 0 {
-            maintenance.step(due).map(|step| step.owes())
+        let stepped = if connected && maintenance.calling() {
+            maintenance.drain()
         } else {
             maintenance.idle()
         };

@@ -1,7 +1,9 @@
 //! `idle` (docs/spec/storage/maintenance.md, Called, Unit): a store seeded with `n` and `10n`
 //! rows, then sessions that each open it, write 700 rows in mutations of ten paying the
-//! maintenance each commit owes, run the kernel's idle loop until it answers idle, and end
-//! unclosed, as an app killed while idle. Each reopen after a session replays no log, and the bytes
+//! maintenance each commit owes but the last's, which the kernel's idle loop pays as it runs until
+//! it answers idle, and end unclosed, as an app killed while idle; and a store opened that makes
+//! one write and idles. Each idle loop ends with no maintenance a wake would pay, each reopen after
+//! a session replays no log, and the bytes
 //! an idle period writes (the fold, its merges and the outbox compaction its retired batches made
 //! due) stay within twice at `10n` what they are at `n`. The reopen's wall time (the best of five)
 //! and the idle period's are reported, never judged (`spike-method`).
@@ -24,6 +26,7 @@ const BATCH: usize = 10;
 #[derive(Default)]
 struct Sessions {
     replayed: u64,
+    unpaid: u64,
     written: u64,
     reopen: f64,
     idle: f64,
@@ -65,12 +68,25 @@ fn write(
             insert(store, at)?;
         }
         finish(store)?;
+        if first + batch >= from + rows {
+            break;
+        }
         let due = store.maintenance().due();
         if due > 0 {
             store.maintenance().step(due)?;
         }
     }
     Ok(())
+}
+
+/// docs/spec/storage/maintenance.md, Unit: a store opened makes one write, whose commit owes a step
+/// that leaves its rows in the live log, then idles: whether the idle loop that paid the step
+/// answered idle owing their fold.
+fn owed(dir: &Path) -> Result<bool, StorageError> {
+    let store = opened(&fresh(dir, "scale-idle-owed"))?;
+    write(&store, 0, BATCH, BATCH)?;
+    while store.maintenance().idle()? {}
+    store.maintenance().unpaid(false)
 }
 
 fn written() -> u64 {
@@ -97,6 +113,7 @@ fn sessions(dir: &Path, n: usize) -> Result<Sessions, StorageError> {
         let began = Instant::now();
         while store.maintenance().idle()? {}
         spent.idle += began.elapsed().as_secs_f64();
+        spent.unpaid += u64::from(store.maintenance().unpaid(false)?);
         spent.written += written() - before;
         drop(store);
         let mut best = f64::MAX;
@@ -115,6 +132,7 @@ fn sessions(dir: &Path, n: usize) -> Result<Sessions, StorageError> {
 }
 
 pub fn run(dir: &Path) -> Result<(), StorageError> {
+    let owing = u64::from(owed(dir)?);
     let (small, large) = (sessions(dir, N)?, sessions(dir, 10 * N)?);
     let sessions = u64::from(SESSIONS);
     for (n, spent) in [(N, &small), (10 * N, &large)] {
@@ -132,6 +150,22 @@ pub fn run(dir: &Path) -> Result<(), StorageError> {
         N as u64,
         small.replayed,
         large.replayed,
+    );
+    pass &= bench_trace::none(
+        "Unit",
+        "idle, sessions whose idle loop answered idle owing maintenance a wake would pay",
+        "sessions",
+        N as u64,
+        small.unpaid,
+        large.unpaid,
+    );
+    pass &= bench_trace::none(
+        "Unit",
+        "idle, a store's one write after it opens: an idle loop that answered idle owing",
+        "stores",
+        1,
+        owing,
+        owing,
     );
     pass &= bench_trace::flat(
         "Called",

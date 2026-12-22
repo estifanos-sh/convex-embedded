@@ -246,7 +246,11 @@ impl Txn<'_> {
             )?);
             projection.reroots.extend(retained);
         }
-        self.remote_push_complete(settlement.mutation_id, settlement.expected_commit_seq)?;
+        self.remote_push_complete(
+            settlement.mutation_id,
+            settlement.expected_commit_seq,
+            settling,
+        )?;
         Ok(projection)
     }
 
@@ -613,7 +617,11 @@ impl Txn<'_> {
         )?;
         committed.extend(authoritative.committed);
         reroots.extend(authoritative.reroots);
-        self.remote_push_complete(settlement.mutation_id, settlement.expected_commit_seq)?;
+        self.remote_push_complete(
+            settlement.mutation_id,
+            settlement.expected_commit_seq,
+            settling,
+        )?;
         Ok(AuthoritativeApplyResult {
             committed,
             reroots,
@@ -628,9 +636,9 @@ impl Txn<'_> {
         &self,
         op_id: &str,
         commit_seq: i64,
+        settling: &super::super::revision::Subject<'_>,
     ) -> Result<(), StorageError> {
-        if let Some(record) = self.queued_record(op_id)? {
-            let envelope = super::super::codec::push_view(&record)?;
+        if let Some(envelope) = settling.envelope {
             self.origin_removed_release(
                 envelope
                     .after_images

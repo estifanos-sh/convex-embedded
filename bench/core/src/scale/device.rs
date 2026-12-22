@@ -66,15 +66,32 @@ struct Counted {
     slow: Slow,
 }
 
-/// The fences a slow sync thread holds unsynced, while it is slow ([`Driven::slow`]).
-type Slow = Arc<std::sync::Mutex<Option<Vec<storage::Fence>>>>;
+/// How the harness syncs a fence the core hands it (docs/spec/runtime/host.yaml, Synced).
+#[derive(Default)]
+enum Synced {
+    /// On the sync thread, which wakes the harness once it returns.
+    #[default]
+    Thread,
+    /// Held unsynced while the sync thread is slow ([`Driven::slow`]).
+    Held(Vec<storage::Fence>),
+    /// In the core's turn, as the addon's host syncs (docs/spec/runtime/addon.yaml, Synced).
+    Inline,
+}
+
+type Slow = Arc<std::sync::Mutex<Synced>>;
 
 impl kernel::Syncer for Counted {
     fn sync(&self, fence: storage::Fence) {
-        if let Ok(mut slow) = self.slow.lock()
-            && let Some(held) = slow.as_mut()
-        {
-            held.push(fence);
+        let inline = match self.slow.lock().as_deref_mut() {
+            Ok(Synced::Held(held)) => {
+                held.push(fence);
+                return;
+            }
+            Ok(Synced::Inline) => true,
+            Ok(Synced::Thread) | Err(_) => false,
+        };
+        if inline {
+            fence.sync();
             return;
         }
         self.handed.fetch_add(1, Ordering::AcqRel);
@@ -134,6 +151,9 @@ pub(super) struct Driven {
     tokens: BTreeMap<u32, Option<String>>,
     /// Whether the core said its store ended for good (docs/spec/runtime/calls.yaml, Ended).
     pub(super) ended: bool,
+    /// The idle answers the core gave owing maintenance a wake would pay, counted only for a gate
+    /// that reads them (docs/spec/storage/maintenance.md, Unit).
+    pub(super) unpaid: Option<u64>,
     /// Each call settled and what the core had published for every watch as it settled, kept
     /// only for a gate that reads them.
     pub(super) settles: Option<Vec<Settlement>>,
@@ -323,8 +343,17 @@ impl Driven {
     /// The host's sync thread holds every fence handed to it from now on, unsynced, so the frames
     /// laid after the last one it synced pile up (docs/spec/runtime/host.yaml, Synced).
     pub(super) fn slow(&self) {
+        if let Ok(mut slow) = self.slow.lock()
+            && !matches!(*slow, Synced::Held(_))
+        {
+            *slow = Synced::Held(Vec::new());
+        }
+    }
+
+    /// The host syncs each fence in the core's turn from here on.
+    pub(super) fn inline(&self) {
         if let Ok(mut slow) = self.slow.lock() {
-            slow.get_or_insert_with(Vec::new);
+            *slow = Synced::Inline;
         }
     }
 
@@ -332,7 +361,7 @@ impl Driven {
     /// thread syncs again.
     pub(super) fn unslow(&self) {
         if let Ok(mut slow) = self.slow.lock() {
-            *slow = None;
+            *slow = Synced::Thread;
         }
     }
 
@@ -519,6 +548,7 @@ impl Driven {
             asked: BTreeMap::new(),
             tokens: BTreeMap::new(),
             ended: false,
+            unpaid: None,
             settles: None,
             turns: None,
             db: db.to_owned(),
@@ -623,9 +653,18 @@ impl Driven {
             }
             let reply = self.core.run(now(self.step), std::mem::take(&mut inputs));
             bench_trace::phases::enter("harness read");
-            let busy = self.read(&reply);
+            let busy = self.read(&reply)?;
             bench_trace::phases::leave();
-            if !busy? && self.owed.is_empty() && !self.settle() {
+            let owing = !busy
+                && self.unpaid.is_some()
+                && self
+                    .core
+                    .store_unpaid()
+                    .map_err(|error| error.to_string())?;
+            if owing && let Some(unpaid) = &mut self.unpaid {
+                *unpaid += 1;
+            }
+            if !busy && self.owed.is_empty() && !self.settle() {
                 return Ok(());
             }
         }

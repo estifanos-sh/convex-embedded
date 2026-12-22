@@ -3684,13 +3684,7 @@ fn subscribed(dir: &Path, n: usize) -> Result<Subscribed, String> {
 fn maintained(store: &EmbeddedStore) -> Result<(), String> {
     let maintenance = store.maintenance();
     loop {
-        let due = maintenance.due();
-        let owes = if due > 0 {
-            maintenance.step(due).map(|step| step.owes())
-        } else {
-            maintenance.idle()
-        };
-        if !owes.map_err(|error| error.to_string())? {
+        if !maintenance.idle().map_err(|error| error.to_string())? {
             return Ok(());
         }
     }

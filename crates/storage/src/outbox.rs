@@ -30,7 +30,7 @@ use crate::push::Image;
 use crate::types::SealedImage;
 
 /// docs/spec/storage/outbox.md, Version
-const VERSION: u8 = 21;
+const VERSION: u8 = 22;
 /// docs/spec/storage/outbox.md, Records
 const SETTLED: u8 = 3;
 const SETTLED_TEXT: usize = "{\"settled\":[]}".len();
@@ -554,11 +554,14 @@ fn coded(
                     },
                     Some(stands),
                 ) => {
-                    out.u64(2);
+                    let keyed = stands.key != *row_id;
+                    out.u64(if keyed { 2 } else { 3 });
                     out.str(table);
                     out.id(row_id);
                     out.f64(*creation_time);
-                    out.id(&stands.key);
+                    if keyed {
+                        out.id(&stands.key);
+                    }
                     value.write(out);
                     out.count(stands.unset.len());
                     for field in &stands.unset {
@@ -797,14 +800,18 @@ impl Called {
         let mut images = Vec::with_capacity(count.min(input.rest().len()));
         let mut patches = Vec::new();
         for at in 0..count {
-            let kind = input.tag(3)?;
+            let kind = input.tag(4)?;
             let (table, row_id) = (input.str()?, input.id()?);
             if kind == 0 {
                 images.push(Image::Deleted { table, row_id });
                 continue;
             }
             let creation_time = input.f64()?;
-            let key = if kind == 2 { Some(input.id()?) } else { None };
+            let key = match kind {
+                2 => Some(input.id()?),
+                3 => Some(row_id.clone()),
+                _ => None,
+            };
             images.push(Image::Value {
                 table,
                 row_id,
@@ -4421,6 +4428,7 @@ impl Outbox {
     /// docs/spec/storage/outbox.md, Recycled
     pub(crate) fn retire(&mut self, store: &[u8; 16], floor: u64) {
         self.index.retire(*store, floor);
+        self.due_fence();
     }
 
     /// docs/spec/storage/durability.md, Fence
@@ -4532,7 +4540,20 @@ impl Outbox {
         }
         self.pieces = spare(laid.pieces);
         self.records = spare(laid.records);
+        self.due_fence();
         Ok(first)
+    }
+
+    /// docs/spec/storage/maintenance.md, Called
+    pub(crate) const fn calling(&self) -> bool {
+        self.index.calls > 0
+    }
+
+    /// docs/spec/storage/outbox.md, Synced
+    fn due_fence(&mut self) {
+        if matches!(self.fencing, Handoff::Idle) && self.unkept() && self.compacting() {
+            self.fencing = Handoff::Asked;
+        }
     }
 
     fn named(&mut self) {
@@ -4597,6 +4618,44 @@ impl Outbox {
             .iter()
             .filter(|stood| stood.counted)
             .count())
+    }
+
+    /// docs/spec/storage/outbox.md, Frame, Records, Coded
+    #[cfg(feature = "counters")]
+    pub fn anatomy(&mut self) -> Result<Anatomy, StorageError> {
+        self.sync()?;
+        let mut anatomy = Anatomy {
+            file: self.end,
+            batched: self.index.batched,
+            live: self.index.live(),
+            dead: self.index.dead,
+            ..Anatomy::default()
+        };
+        let (file, form) = self.here();
+        let mut reader = Reader::new(file, form, FRAMES as u64, self.end);
+        while reader.at() < self.end {
+            let Some(frame) = reader.frame()? else {
+                return Err(unreadable("a frame does not read back"));
+            };
+            let payload = frame.payload();
+            anatomy.frames += 1;
+            anatomy.sealing += frame.length() - payload.len() as u64;
+            let mut at = 0;
+            while let Some(&[kind, a, b, c, d]) = payload.get(at..at + RECORD) {
+                let size = u32::from_be_bytes([a, b, c, d]) as usize;
+                let body = payload
+                    .get(at + RECORD..at + RECORD + size)
+                    .ok_or_else(|| unreadable("a record is cut short"))?;
+                at += RECORD + size;
+                anatomy.heads += RECORD as u64;
+                *anatomy.kinds.entry(kind).or_default() += size as u64;
+                if kind == CODED {
+                    anatomy.calls += 1;
+                    anatomy.coded(body).map_err(|_| uncoded())?;
+                }
+            }
+        }
+        Ok(anatomy)
     }
 
     /// docs/spec/storage/outbox.md, Named
@@ -6432,6 +6491,99 @@ impl Claim {
             clock: input.i64()?,
             minted: input.i64()?,
         })
+    }
+}
+
+/// docs/spec/storage/outbox.md, Frame, Records, Coded
+#[cfg(feature = "counters")]
+#[derive(Default, Debug)]
+pub struct Anatomy {
+    /// The current file's bytes, its header copies among them.
+    pub file: u64,
+    pub frames: u64,
+    /// Each frame's length, nonce and tag.
+    pub sealing: u64,
+    /// Each record's kind and length.
+    pub heads: u64,
+    /// Each record kind's body bytes.
+    pub kinds: std::collections::BTreeMap<u8, u64>,
+    pub calls: u64,
+    /// The batches the store still replays, the live bytes, and the bytes a compaction reclaims
+    /// (Live, Recycled).
+    pub batched: u64,
+    pub live: u64,
+    pub dead: u64,
+    /// A coded call's parts, in the order Coded lays them.
+    pub parts: std::collections::BTreeMap<&'static str, u64>,
+}
+
+#[cfg(feature = "counters")]
+impl Anatomy {
+    fn coded(&mut self, body: &[u8]) -> Result<(), value::Refusal> {
+        let mut input = value::Reader::new(body);
+        let mut left = body.len();
+        let mut took = |parts: &mut std::collections::BTreeMap<&'static str, u64>,
+                        part,
+                        input: &value::Reader<'_>| {
+            let rest = input.rest().len();
+            *parts.entry(part).or_default() += (left - rest) as u64;
+            left = rest;
+        };
+        let parts = &mut self.parts;
+        input.str()?;
+        took(parts, "id", &input);
+        input.str()?;
+        took(parts, "identity", &input);
+        input.str()?;
+        took(parts, "path", &input);
+        Value::skip(&mut input)?;
+        took(parts, "args", &input);
+        for _ in 0..input.count()? {
+            input.str()?;
+            input.id()?;
+        }
+        took(parts, "inserts", &input);
+        for _ in 0..input.count()? {
+            let kind = input.tag(4)?;
+            input.str()?;
+            input.id()?;
+            took(parts, "image heads", &input);
+            if kind == 0 {
+                continue;
+            }
+            input.f64()?;
+            if kind == 2 {
+                input.id()?;
+            }
+            took(parts, "image heads", &input);
+            Value::skip(&mut input)?;
+            took(parts, "image fields", &input);
+            if kind >= 2 {
+                for _ in 0..input.count()? {
+                    input.str()?;
+                }
+                took(parts, "image heads", &input);
+            }
+        }
+        sealed_read(&mut input)?;
+        took(parts, "sealed", &input);
+        Allocated::read(&mut input)?;
+        took(parts, "allocated", &input);
+        if input.tag(8)? <= 1 {
+            took(parts, "outcome", &input);
+            input.array::<16>()?;
+            took(parts, "claim root", &input);
+            input.array::<16>()?;
+            took(parts, "claim writer", &input);
+            input.option(&mut |input| input.array::<32>())?;
+            took(parts, "claim key", &input);
+            input.u64()?;
+            input.i64()?;
+            input.i64()?;
+            took(parts, "claim counts", &input);
+        }
+        took(parts, "outcome", &input);
+        Ok(())
     }
 }
 

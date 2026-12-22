@@ -49,6 +49,14 @@ impl Maintenance<'_> {
         self.store.driver.outbox_read(&mut |outbox| outbox.span())
     }
 
+    /// docs/spec/storage/outbox.md, Frame, Records, Coded
+    #[cfg(feature = "counters")]
+    pub fn outbox_anatomy(&self) -> Result<crate::outbox::Anatomy, StorageError> {
+        self.store
+            .driver
+            .outbox_read(&mut crate::outbox::Outbox::anatomy)
+    }
+
     #[cfg(feature = "counters")]
     pub fn refused_begin(&self) -> Result<(bool, Option<f64>, Option<i64>), StorageError> {
         self.store.read(|txn| {
@@ -176,13 +184,46 @@ impl Maintenance<'_> {
 
     /// docs/spec/storage/maintenance.md, Unit, Called
     pub fn idle(&self) -> Result<bool, StorageError> {
+        self.woken(lsm::Wake::Idle)
+    }
+
+    /// docs/spec/storage/maintenance.md, Called
+    #[must_use]
+    pub fn calling(&self) -> bool {
+        self.store.driver.calling()
+    }
+
+    /// docs/spec/storage/maintenance.md, Called
+    pub fn drain(&self) -> Result<bool, StorageError> {
+        self.woken(lsm::Wake::Drain)
+    }
+
+    /// docs/spec/storage/maintenance.md, Called, Unit
+    fn woken(&self, wake: lsm::Wake) -> Result<bool, StorageError> {
         let driver = &self.store.driver;
-        let frames = driver.wake(lsm::Wake::Idle)?.unwrap_or(0);
+        let frames = match driver.due() {
+            0 => driver.wake(wake)?.unwrap_or(0),
+            due => due,
+        };
         if frames == 0 {
             return driver.share();
         }
         let owes = self.step(frames)?.owes();
-        Ok(owes || driver.called()?)
+        Ok(owes || driver.called(wake)?)
+    }
+
+    /// docs/spec/storage/maintenance.md, Called, Unit
+    #[cfg(feature = "counters")]
+    pub fn unpaid(&self, connected: bool) -> Result<bool, StorageError> {
+        if self.fenced() {
+            return Ok(false);
+        }
+        let wake = if connected && self.calling() {
+            lsm::Wake::Drain
+        } else {
+            lsm::Wake::Idle
+        };
+        self.store.driver.unpaid(wake)
     }
 
     /// docs/spec/storage/maintenance.md, Fenced

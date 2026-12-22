@@ -629,7 +629,7 @@ impl Core {
                     if core.install.setup().is_some() {
                         core.migrate(stepped, now)
                     } else {
-                        let step = Self::maintain(stepped)?;
+                        let step = Self::maintain(stepped, core.client.connected())?;
                         if core.pages.maintained(step == Step::Busy) {
                             core.release_pages();
                         }

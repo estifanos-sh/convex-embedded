@@ -117,7 +117,7 @@ store leaves them.
 
 ## Version
 
-This version writes and reads format 21 alone (the formats of betas before it are not read: Frozen): big-endian
+This version writes and reads format 22 alone (the formats of betas before it are not read: Frozen): big-endian
 integers, checksums the low 32 bits of XXH64 seed 0. A file of calls is an 88-byte header at byte 0,
 the same header again at byte 16384, zeros between, then frames from byte 16472; a kept file is
 frames alone, read through the kept index of a file of calls (Shelved). The copy is what orders the
@@ -127,7 +127,7 @@ the flash or of a 16 KiB kernel's cache holds both.
 | Bytes | Header field                                                                                                          |
 | ----- | --------------------------------------------------------------------------------------------------------------------- |
 | 0–7   | `CEOUTBOX`                                                                                                            |
-| 8     | the format, `0x15`                                                                                                    |
+| 8     | the format, `0x16`                                                                                                    |
 | 9     | `0x01` when the other file of calls is left (Left), `0x00` otherwise                                                  |
 | 10    | `0x01` when the outbox was shut (closed with its last sync landed), `0x00` otherwise                                  |
 | 11    | zero                                                                                                                  |
@@ -142,11 +142,11 @@ the flash or of a 16 KiB kernel's cache holds both.
 
 Each payload is sealed (Frame), so no two lays of one epoch mix and the region's checksum confirms
 no guess of a payload without the key. A header copy is valid when its magic and the checksum of
-its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x15` and its tag holds. A file
-of calls is of another format when a copy of its header is valid and its byte 8 is not `0x15`,
+its bytes 0–31 hold, and holds when it is valid and its byte 8 is `0x16` and its tag holds. A file
+of calls is of another format when a copy of its header is valid and its byte 8 is not `0x16`,
 whatever the other copy holds: copies that disagree on the format are never read as the one either
 names, and this version reads none of such a file (Frozen).
-This section, Frame, Records and Items are format 21's whole layout. The kept file a header names,
+This section, Frame, Records and Items are format 22's whole layout. The kept file a header names,
 a kept index's counts of the items a copy and the moves since it laid and of the partitions cleared
 since, a `cleared` item, and a chunk sealed apart from an item (Kept, Compact) are not laid out yet:
 no version writes them, and each is laid out here, as a new format, once the code writing it lands.
@@ -202,7 +202,9 @@ the images (Images), a count, then each one `0` with its table and row for a del
 table, its row, its creation time as a float and its plain fields as a value, or `2` with its table,
 its row, its creation time, the row's key (the id the store holds the row by, as the codec's id),
 the fields its write set as a value, and the count and names of the fields its write removed: what
-its write changed against the newest base of its partition, table and key laid before it (Base);
+its write changed against the newest base of its partition, table and key laid before it (Base),
+or `3` the same without the key, where the key is the row's id, so no image lays one value twice
+(principles.Cost);
 the sealed after-images (fields/sealed.yaml, Image), a count, then each one's image as its place
 among the call's images, a count, its field, and the count of the digests it was computed from and
 each one's 32 bytes; its envelope is that image's value at the field and its row that image's, laid
@@ -222,7 +224,7 @@ for a call that waits to run on its device `4`, or `5` with its receipt's mutati
 and for one that waits for its provider's admission `6`, or `7` with them, then its account as
 an option of the issuer and subject (Parked). An
 image of a row the call inserts, or of a row the store holds no base of, is whole; any other is
-`2`, so k writes of one d-byte row hold its d bytes once and each write what it changed. A
+`2` or `3`, so k writes of one d-byte row hold its d bytes once and each write what it changed. A
 compaction or a rejoin lays every live call coded; one no rename reaches is copied as it lies.
 A coded call holds what its commit sent and nothing the store learns after: the hosted id of each
 row its commit had one mapped for, plain fields without collaborative values, and kind `2` images
@@ -579,10 +581,11 @@ way.
 
 A compaction runs only after a sync made the current file durable, whatever is live, since it
 overwrites the file a power cut falls back to (`lean/Embedded/Shelf.lean`, `Step.compact`); the file it leaves keeps everything until
-the next. An append that finds one due before then begins none, and none asks a fence for it: it
-waits for the next fence that syncs the current file (a fence asked, storage/durability.md, Asked;
-a flush; a close), after which the next append begins it, so the file grows by no more than the
-appends since the last fence. An open's replay, which runs one whole, syncs first.
+the next. One that comes due before then, an append or a retired batch carrying the file's dead
+bytes past its due point, asks a fence (storage/durability.md, Asked), an event of the store's own
+counts, and the next append after it returns begins it, so the dead bytes of a device that sends
+nothing, offline or idle, stay within its live ones and a reserve as a sending one's do. An
+open's replay, which runs one whole, syncs first.
 
 ## Order
 

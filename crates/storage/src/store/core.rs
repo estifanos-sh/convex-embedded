@@ -246,8 +246,8 @@ impl EmbeddedStore {
         self.driver.fence_hand()
     }
 
-    /// docs/spec/storage/durability.md, Asked
-    pub fn fence_take(&self) -> Result<(), StorageError> {
+    /// docs/spec/storage/durability.md, Asked; docs/spec/storage/maintenance.md, Called
+    pub fn fence_take(&self) -> Result<bool, StorageError> {
         self.driver.fence_take()
     }
 

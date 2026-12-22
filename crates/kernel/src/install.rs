@@ -400,7 +400,7 @@ impl Core {
             // docs/spec/runtime/kernel.yaml, Owes; docs/spec/storage/maintenance.md, Unit
             Ok(Unit::Done) => {
                 drop(self.install.take_setup());
-                return Self::maintain(step);
+                return Self::maintain(step, self.client.connected());
             }
             // docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Reopen
             Err(_) if self.store.ended() => {}

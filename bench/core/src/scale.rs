@@ -190,6 +190,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("downed") => paired::downed::run(&args[1..]),
         Some("devices") => paired::devices::run(&args[1..]),
         Some("created") => paired::created::run(&args[1..]),
+        Some("outboxed") => paired::outboxed::run(&args[1..]),
         Some("followed") => paired::followed::run(&args[1..]),
         Some("oracle") => paired::oracle::run(&args[1..]),
         Some("answers") => paired::answers::run(&args[1..]),

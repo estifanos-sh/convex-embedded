@@ -289,6 +289,27 @@ fn uncleared(n: usize) -> Result<bool, String> {
     Ok(pass)
 }
 
+/// docs/spec/storage/maintenance.md, Unit: a fence whose completion made the outbox's
+/// compaction due says the store owes another turn as its take returns, so a turn that had answered
+/// idle before it takes the fence asks for the next instead.
+fn exposed() -> Result<bool, String> {
+    let (due, owes) = crate::probe::exposed().map_err(|error| error.to_string())?;
+    let pass = due && owes;
+    println!(
+        "{}",
+        super::gate(
+            "Unit",
+            &format!("a fence's take that left the compaction due (due {due}) owes a turn"),
+            "takes",
+            (1, 1),
+            (u64::from(!owes), u64::from(!owes)),
+            "= 0",
+            pass
+        )
+    );
+    Ok(pass)
+}
+
 fn fenced() -> Result<bool, String> {
     let mut pass = true;
     for (ordered, name) in [(false, "fence"), (true, "fence after an arena's order")] {
@@ -308,7 +329,7 @@ fn fenced() -> Result<bool, String> {
         );
         pass &= held;
     }
-    Ok(emptied(1_000)? && drained(8)? && uncleared(16)? && pass)
+    Ok(emptied(1_000)? && drained(8)? && uncleared(16)? && exposed()? && pass)
 }
 
 /// F52: `n` and `10n` commits on a store in files, each a row and a call with a host's step

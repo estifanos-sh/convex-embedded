@@ -686,14 +686,34 @@ impl Driver {
         self.due.swap(0, Ordering::AcqRel)
     }
 
+    /// docs/spec/storage/maintenance.md, Called
+    pub(crate) fn calling(&self) -> bool {
+        self.outbox.lock().calling()
+    }
+
     /// docs/spec/storage/maintenance.md, Called, Unit
-    pub(crate) fn called(&self) -> Result<bool, StorageError> {
+    pub(crate) fn called(&self, wake: lsm::Wake) -> Result<bool, StorageError> {
         let folds = self
             .engine
             .maintenance()
-            .called()
+            .called(wake)
             .map_err(|error| self.failed(error))?;
         Ok(folds || self.outbox.lock().compacts())
+    }
+
+    /// docs/spec/storage/maintenance.md, Called, Unit
+    #[cfg(feature = "counters")]
+    pub(crate) fn unpaid(&self, wake: lsm::Wake) -> Result<bool, StorageError> {
+        let extent = self
+            .engine
+            .maintenance()
+            .read()
+            .map_err(|error| self.failed(error))?
+            .extent;
+        Ok(extent > 0
+            || self.owed() > 0
+            || self.called(wake)?
+            || matches!(self.outbox.lock().fencing, Handoff::Asked))
     }
 
     /// docs/spec/storage/outbox.md, Compact; docs/spec/storage/maintenance.md, Called, Ordered
@@ -806,8 +826,8 @@ impl Driver {
         self.outbox.lock().draining()
     }
 
-    /// docs/spec/storage/durability.md, Asked
-    pub fn fence_take(&self) -> Result<(), StorageError> {
+    /// docs/spec/storage/durability.md, Asked; docs/spec/storage/maintenance.md, Called
+    pub fn fence_take(&self) -> Result<bool, StorageError> {
         let mut outbox = self.outbox.lock();
         let Handoff::Handed {
             number,
@@ -817,18 +837,21 @@ impl Driver {
             again,
         } = &outbox.fencing
         else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(synced) = done.get() else {
-            return Ok(());
+            return Ok(false);
         };
         let (number, epoch, end, synced, again) = (*number, *epoch, *end, synced.clone(), *again);
         outbox.fencing = if again { Handoff::Asked } else { Handoff::Idle };
         drop(outbox);
         synced.map_err(|error| self.failed(error))?;
-        self.outbox.lock().fence_kept(epoch, end);
+        let mut outbox = self.outbox.lock();
+        outbox.fence_kept(epoch, end);
+        let owes = again || outbox.compacts();
+        drop(outbox);
         self.fences.fetch_max(number, Ordering::AcqRel);
-        Ok(())
+        Ok(owes)
     }
 
     /// docs/spec/storage/outbox.md, Key
