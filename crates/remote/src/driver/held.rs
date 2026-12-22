@@ -1429,21 +1429,8 @@ impl Watch {
             .filter(|(_, open)| open.subscriber.query() == query)
             .map(|(want, _)| *want)
             .collect();
-        let mut last = None;
         for want in &wants {
-            if let Some(open) = self.open.remove(want) {
-                last = Some(open.subscriber);
-            }
-        }
-        let emptied = self.queries.get_mut(&query).is_some_and(|rest| {
-            rest.retain(|want| !wants.contains(want));
-            rest.is_empty()
-        });
-        if emptied && let Some(subscriber) = last {
-            self.queries.remove(&query);
-            self.asks.remove(&query);
-            self.back.remove(&query);
-            session.base.unsubscribe(subscriber);
+            self.close(session, want);
         }
         self.unreached.insert(std::sync::Arc::clone(row));
         self.reasked.insert(std::sync::Arc::clone(row));
@@ -1621,7 +1608,12 @@ impl Watch {
         }
         self.unread(session, &row);
         if versions.is_empty() {
-            self.unfollow(paged, &row);
+            // docs/spec/sync/driver.yaml, Follow
+            if self.undisclosed(session, &row)? {
+                self.unfollow(paged, &row);
+            } else if let Some(followed) = self.follows.get_mut(&row) {
+                followed.follow = Follow::Unasked;
+            }
             return Ok(None);
         }
         let (placements, page) = session.store.step(Partition, |store| {
