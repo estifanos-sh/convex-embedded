@@ -30,13 +30,10 @@ export class Builtins {
     context: C,
     name: string,
     length: number,
-    callable: boolean,
-    prefix = "Intl.",
+    unnewed: string | undefined,
   ): (...args: unknown[]) => object {
     const constructor = function (this: unknown, ...args: unknown[]): object {
-      if (new.target === undefined && !callable) {
-        throw new TypeError(`Constructor ${prefix}${name} requires 'new'`);
-      }
+      if (new.target === undefined && unnewed !== undefined) throw new TypeError(unnewed);
       return Reflect.construct(implementation, [context, ...args], new.target ?? constructor);
     };
     Builtins.named(constructor, name, length);

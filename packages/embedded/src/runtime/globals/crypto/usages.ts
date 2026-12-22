@@ -14,6 +14,22 @@ export class Usages {
   }
 
   /** {@link Keyed} */
+  static roles(kind: "sign" | "derive" | "encrypt"): {
+    private: Usage[];
+    public: Usage[];
+    use: string;
+  } {
+    switch (kind) {
+      case "sign":
+        return { private: ["sign"], public: ["verify"], use: "sig" };
+      case "derive":
+        return { private: ["deriveKey", "deriveBits"], public: [], use: "enc" };
+      default:
+        return { private: ["decrypt", "unwrapKey"], public: ["encrypt", "wrapKey"], use: "enc" };
+    }
+  }
+
+  /** {@link Keyed} */
   static subset(usages: readonly Usage[], allowed: readonly Usage[]): void {
     if (!usages.every((usage) => allowed.includes(usage))) {
       throw new DOMException("invalid key_usages", "SyntaxError");

@@ -9,12 +9,6 @@ const JWK_ALGS: Record<Curve, string> = { "P-256": "ES256", "P-384": "ES384", "P
 const SIZES: Record<Curve, number> = { "P-256": 32, "P-384": 48, "P-521": 66 };
 
 /** {@link Keyed} */
-const roles = (name: EcName): { private: Usage[]; public: Usage[]; use: string } =>
-  name === "ECDSA"
-    ? { private: ["sign"], public: ["verify"], use: "sig" }
-    : { private: ["deriveKey", "deriveBits"], public: [], use: "enc" };
-
-/** {@link Keyed} */
 export class Curves {
   constructor(readonly native: NativeCrypto) {}
 
@@ -26,7 +20,7 @@ export class Curves {
     extractable: boolean,
     usages: Usage[],
   ): Made {
-    const allowed = roles(name);
+    const allowed = Usages.roles(name === "ECDSA" ? "sign" : "derive");
     if (MODERN.includes(format)) {
       throw new DOMException("unsupported import format", "NotSupportedError");
     }
@@ -42,7 +36,7 @@ export class Curves {
   }
 
   private jwk(jwk: Jwk, name: EcName, curve: Curve, extractable: boolean, usages: Usage[]): Made {
-    const allowed = roles(name);
+    const allowed = Usages.roles(name === "ECDSA" ? "sign" : "derive");
     Usages.subset(usages, jwk.d === undefined ? allowed.public : allowed.private);
     jwk.check("kty", "EC");
     jwk.usable(usages, allowed.use);
@@ -78,7 +72,7 @@ export class Curves {
     extractable: boolean,
     usages: Usage[],
   ): { privateKey: Made; publicKey: Made } {
-    const allowed = roles(name);
+    const allowed = Usages.roles(name === "ECDSA" ? "sign" : "derive");
     Usages.subset(usages, [...allowed.private, ...allowed.public]);
     const key = this.native.ecGenerate(curve);
     const mine = name === "ECDSA" ? Usages.kept(usages, allowed.private) : usages;

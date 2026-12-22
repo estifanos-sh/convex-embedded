@@ -87,6 +87,18 @@ pub struct OriginCursor {
     pub record_key: Vec<u8>,
 }
 
+impl OriginRecord {
+    /// docs/spec/storage/migration.md, Units
+    #[must_use]
+    pub(crate) fn cursor(&self) -> OriginCursor {
+        OriginCursor {
+            identity_key: self.identity_key.clone(),
+            kind: self.kind,
+            record_key: self.record_key.clone(),
+        }
+    }
+}
+
 impl OriginCursor {
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {

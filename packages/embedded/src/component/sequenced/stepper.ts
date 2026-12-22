@@ -1,25 +1,7 @@
+import { Fenwick } from "../../lib/fenwick";
 import { Fragment, type Mark } from "./fragment";
 import { View } from "./view";
 import type { Edges, Settled } from "../../../../../docs/spec/fields/log.yaml";
-
-class Sums {
-  #tree: number[];
-
-  constructor(size: number) {
-    this.#tree = Array.from({ length: size + 1 }, () => 0);
-  }
-
-  add(at: number, by: number): void {
-    for (let index = at + 1; index < this.#tree.length; index += index & -index)
-      this.#tree[index] = (this.#tree[index] ?? 0) + by;
-  }
-
-  below(at: number): number {
-    let sum = 0;
-    for (let index = at; index > 0; index -= index & -index) sum += this.#tree[index] ?? 0;
-    return sum;
-  }
-}
 
 interface Marked {
   readonly writer: string;
@@ -32,10 +14,10 @@ export class Stepper {
   readonly #dots = new Map<string, (readonly [dot: number, at: number, mark: boolean])[]>();
   readonly #marked = new Map<number, Marked[]>();
   #width: number[] = [];
-  #widths = new Sums(0);
+  #widths = new Fenwick(0);
   #unit: number[] = [];
-  #units = new Sums(0);
-  #shown = new Sums(0);
+  #units = new Fenwick(0);
+  #shown = new Fenwick(0);
   #view = new View();
 
   constructor(
@@ -70,9 +52,9 @@ export class Stepper {
     const { runs } = this.fragment;
     this.#width = runs.map((run) => Fragment.width(run, view.knows));
     this.#unit = runs.map((run) => Fragment.units(run, view.knows));
-    this.#widths = new Sums(runs.length);
-    this.#units = new Sums(runs.length);
-    this.#shown = new Sums(runs.length);
+    this.#widths = new Fenwick(runs.length);
+    this.#units = new Fenwick(runs.length);
+    this.#shown = new Fenwick(runs.length);
     for (const [at, width] of this.#width.entries()) {
       this.#widths.add(at, width);
       this.#units.add(at, this.#unit[at] ?? 0);
@@ -129,16 +111,16 @@ export class Stepper {
     let open: readonly [number, number, number] | undefined;
     let last = -1;
     for (const at of changed) {
-      if (open !== undefined && this.#shown.below(at) > this.#shown.below(last + 1)) {
+      if (open !== undefined && this.#shown.before(at) > this.#shown.before(last + 1)) {
         spans.push([open[0], last + 1, open[1], open[2]]);
         open = undefined;
       }
-      open ??= [at, this.#widths.below(at), this.#units.below(at)];
+      open ??= [at, this.#widths.before(at), this.#units.before(at)];
       last = at;
     }
     if (open !== undefined) spans.push([open[0], last + 1, open[1], open[2]]);
-    const scalars = this.#widths.below(runs.length);
-    const units = this.#units.below(runs.length);
+    const scalars = this.#widths.before(runs.length);
+    const units = this.#units.before(runs.length);
     for (const at of touched) {
       const run = runs[at];
       const unit = run === undefined ? 0 : Fragment.units(run, after.knows);

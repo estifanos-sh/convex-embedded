@@ -507,28 +507,25 @@ struct Walk {
 impl Walk {
     /// docs/spec/storage/lsm.yaml, Slabs
     fn next<'a>(&mut self, sorted: &'a Sorted) -> Result<Option<Kept<'a>>, Error> {
-        let mut view = sorted.view(self.block);
-        while self.at >= view.end() {
-            if self.block + 1 >= sorted.blocks() {
-                return Ok(None);
-            }
-            self.block += 1;
-            self.at = 0;
-            view = sorted.view(self.block);
-        }
-        self.first = self.at == 0;
-        let (entry, next) = view.entry(self.at)?;
-        rebuild(&mut self.key, &entry)?;
+        let Some((kept, next)) = self.read(sorted)? else {
+            return Ok(None);
+        };
         self.at = next;
-        let value = entry
-            .value
-            .map(|value| view.entries().get(value).ok_or_else(overrun))
-            .transpose()?;
-        Ok(Some(Kept::new(value)))
+        Ok(Some(kept))
     }
 
     /// docs/spec/storage/segments.md, Sorted
     fn head<'a>(&mut self, sorted: &'a Sorted) -> Result<Option<Kept<'a>>, Error> {
+        let Some((kept, next)) = self.read(sorted)? else {
+            return Ok(None);
+        };
+        self.after = next;
+        Ok(Some(kept))
+    }
+
+    /// docs/spec/storage/lsm.yaml, Slabs
+    #[inline]
+    fn read<'a>(&mut self, sorted: &'a Sorted) -> Result<Option<(Kept<'a>, usize)>, Error> {
         let mut view = sorted.view(self.block);
         while self.at >= view.end() {
             if self.block + 1 >= sorted.blocks() {
@@ -541,12 +538,11 @@ impl Walk {
         self.first = self.at == 0;
         let (entry, next) = view.entry(self.at)?;
         rebuild(&mut self.key, &entry)?;
-        self.after = next;
         let value = entry
             .value
             .map(|value| view.entries().get(value).ok_or_else(overrun))
             .transpose()?;
-        Ok(Some(Kept::new(value)))
+        Ok(Some((Kept::new(value), next)))
     }
 
     const fn pass(&mut self) {

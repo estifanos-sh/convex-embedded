@@ -7,7 +7,7 @@ import type { Span } from "../../../client/trace";
 import type { TableDef } from "../../../storage/types";
 import type { PanelClient } from "../../panel";
 import { strings } from "../../spans";
-import { button, el, empty, replace, rowId, setStatus } from "../dom";
+import { button, el, empty, headed, replace, rowId, setStatus } from "../dom";
 import { JsonEditor, jsonViewer, parseObject, stringify } from "../json";
 import type { Tab } from "../app";
 import type { Panel, Window } from "../../../../../../docs/spec/runtime/client.yaml";
@@ -317,12 +317,7 @@ export class DataTab implements Tab {
     const grid: Grid = { fields: columns(rows), body: el("tbody"), lines: new Map() };
     this.grid = grid;
     grid.body.append(...rows.map((row) => this.line(grid, row)));
-    return el(
-      "table",
-      { className: "ce-table" },
-      el("thead", {}, el("tr", {}, ...grid.fields.map((column) => el("th", { text: column })))),
-      grid.body,
-    );
+    return headed(grid.fields, grid.body);
   }
 
   private line(grid: Grid, row: Record<string, unknown>): HTMLTableRowElement {

@@ -364,6 +364,26 @@ fn unsealed_of(unsealed: &Unopened, table: &str, row: &str) -> Unsealed {
     }
 }
 
+/// docs/spec/fields/sealed.yaml, Image
+fn admitted(
+    declared: &Field,
+    store: &storage::Step<'_>,
+    (table, field): (&str, &str),
+    plain: &Value,
+) -> Result<(), Failure> {
+    if declared
+        .validator
+        .refusal(plain, field, &|table| store.id().hosted().number(table))?
+        .is_some()
+    {
+        return Err(refused(
+            "EMBEDDED_INVALID_ARGUMENT",
+            &format!("the value written to {table}.{field} is not what its validator declares"),
+        ));
+    }
+    Ok(())
+}
+
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -2023,18 +2043,7 @@ impl Sealer {
             )
             .into());
         };
-        if declared
-            .validator
-            .refusal(plain, field, &|table| store.id().hosted().number(table))
-            .map_err(Failure::from)?
-            .is_some()
-        {
-            return Err(refused(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("the value written to {table}.{field} is not what its validator declares"),
-            )
-            .into());
-        }
+        admitted(declared, store, (table, field), plain)?;
         let audience = declared.table.clone();
         let row = row
             .get(&declared.audience)
@@ -2065,18 +2074,7 @@ impl Sealer {
         else {
             return Ok(());
         };
-        if declared
-            .validator
-            .refusal(plain, field, &|table| store.id().hosted().number(table))
-            .map_err(Failure::from)?
-            .is_some()
-        {
-            return Err(refused(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("the value written to {table}.{field} is not what its validator declares"),
-            )
-            .into());
-        }
+        admitted(declared, store, (table, field), plain)?;
         if declared.file {
             let audience = declared.table.clone();
             let id = row

@@ -6,12 +6,6 @@ import { Usages } from "./usages";
 import type { Keyed } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 /** {@link Keyed} */
-const roles = (curve: OkpCurve): { private: Usage[]; public: Usage[]; use: string } =>
-  curve === "Ed25519"
-    ? { private: ["sign"], public: ["verify"], use: "sig" }
-    : { private: ["deriveKey", "deriveBits"], public: [], use: "enc" };
-
-/** {@link Keyed} */
 export class Edwards {
   constructor(readonly native: NativeCrypto) {}
 
@@ -22,7 +16,7 @@ export class Edwards {
     extractable: boolean,
     usages: Usage[],
   ): Made {
-    const allowed = roles(curve);
+    const allowed = Usages.roles(curve === "Ed25519" ? "sign" : "derive");
     if (MODERN.includes(format)) {
       throw new DOMException("unsupported import format", "NotSupportedError");
     }
@@ -41,7 +35,7 @@ export class Edwards {
   }
 
   private jwk(jwk: Jwk, curve: OkpCurve, extractable: boolean, usages: Usage[]): Made {
-    const allowed = roles(curve);
+    const allowed = Usages.roles(curve === "Ed25519" ? "sign" : "derive");
     Usages.subset(usages, jwk.d === undefined ? allowed.public : allowed.private);
     jwk.check("kty", "OKP");
     jwk.check("crv", curve);
@@ -88,7 +82,7 @@ export class Edwards {
     extractable: boolean,
     usages: Usage[],
   ): { privateKey: Made; publicKey: Made } {
-    const allowed = roles(curve);
+    const allowed = Usages.roles(curve === "Ed25519" ? "sign" : "derive");
     const secret = this.native.okpGenerate(curve);
     const x = this.native.okpPublic(curve, secret);
     Usages.subset(usages, [...allowed.private, ...allowed.public]);

@@ -89,11 +89,7 @@ impl Txn<'_> {
                 records: 0,
             });
         };
-        let next = OriginCursor {
-            identity_key: last.identity_key.clone(),
-            kind: last.kind,
-            record_key: last.record_key.clone(),
-        };
+        let next = last.cursor();
         let encoded = next.encode();
         let records = page.len();
         self.atomic(|| {

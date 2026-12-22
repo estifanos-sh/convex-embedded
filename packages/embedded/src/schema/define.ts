@@ -318,14 +318,14 @@ function place(
     const sealedFields = Object.entries(fields)
       .flatMap(([field, validator]) => {
         const sealing = sealedMeta.decode(validator);
-        const audience = fields[sealing?.audience ?? ""];
-        return sealing === undefined || audience?.kind !== "id"
+        const table = sealing === undefined ? undefined : audienceTable(fields, sealing.audience);
+        return sealing === undefined || table === undefined
           ? []
           : [
               {
                 field,
                 audience: sealing.audience,
-                table: audience.tableName,
+                table,
                 validator: JSON.stringify(encodeValidator(sealing.validator)),
               },
             ];
@@ -337,11 +337,11 @@ function place(
         ([, validator]) => audienceMeta.decode(validator) !== undefined,
       )?.[0] ?? sealedFields[0]?.audience;
     if (audienced !== undefined) placements.audiences[name] = audienced;
-    const named = fields[audienced ?? ""];
+    const target = audienced === undefined ? undefined : audienceTable(fields, audienced);
     const audience =
-      audienced === undefined || named?.kind !== "id"
+      audienced === undefined || target === undefined
         ? undefined
-        : { field: audienced, table: named.tableName };
+        : { field: audienced, table: target };
     let keyedDef: { field: string; keyed: string | number | boolean } | undefined;
     for (const [field, validator] of Object.entries(fields)) {
       const keyed = keyedMeta.decode(validator);
@@ -355,14 +355,14 @@ function place(
     if (placement === "remote") continue;
     const readers = Object.entries(fields).flatMap(([field, validator]) => {
       const meta = readersMeta.decode(validator);
-      const audience = fields[meta?.audience ?? ""];
-      return meta === undefined || audience?.kind !== "id"
+      const table = meta === undefined ? undefined : audienceTable(fields, meta.audience);
+      return meta === undefined || table === undefined
         ? []
         : [
             {
               field,
               audience: meta.audience,
-              table: audience.tableName,
+              table,
               verified: meta.verified,
               sealer: meta.sealer,
             },
@@ -681,6 +681,15 @@ function scoped(
       `e.scope field ${name}.${field} must be a required v.id of a replicatedTable`,
     );
   return field;
+}
+
+/** {@link Audience} */
+function audienceTable(
+  fields: Record<string, GenericValidator>,
+  field: string,
+): string | undefined {
+  const audience = fields[field];
+  return audience?.kind === "id" ? audience.tableName : undefined;
 }
 
 /** {@link Audience} */

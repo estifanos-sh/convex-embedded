@@ -558,20 +558,21 @@ export function logPast({ ts, seq }: { ts: Doc<"fieldLog">["ts"]; seq: number })
   return { ts: typeof ts === "bigint" ? ts : OWN, seq };
 }
 
+function dotRange(db: QueryCtx["db"], field: string, writer: string, low: number, high: number) {
+  return db
+    .query("fieldLog")
+    .withIndex("by_dot", (q) =>
+      q.eq("field", field).eq("writer", writer).gt("counter", low).lte("counter", high),
+    );
+}
+
 async function rangeDocs(
   db: QueryCtx["db"],
   field: string,
   ranges: readonly (readonly [string, number, number])[],
 ): Promise<Doc<"fieldLog">[]> {
   const docs = await Promise.all(
-    ranges.map(([writer, low, high]) =>
-      db
-        .query("fieldLog")
-        .withIndex("by_dot", (q) =>
-          q.eq("field", field).eq("writer", writer).gt("counter", low).lte("counter", high),
-        )
-        .collect(),
-    ),
+    ranges.map(([writer, low, high]) => dotRange(db, field, writer, low, high).collect()),
   );
   return docs.flat();
 }
@@ -591,14 +592,7 @@ export async function logEarliest(
   ranges: readonly (readonly [string, number, number])[],
 ): Promise<Logged[]> {
   const docs = await Promise.all(
-    ranges.map(([writer, low, high]) =>
-      db
-        .query("fieldLog")
-        .withIndex("by_dot", (q) =>
-          q.eq("field", field).eq("writer", writer).gt("counter", low).lte("counter", high),
-        )
-        .first(),
-    ),
+    ranges.map(([writer, low, high]) => dotRange(db, field, writer, low, high).first()),
   );
   return docs.flatMap((doc) => (doc === null ? [] : [decodeLogged(doc)]));
 }

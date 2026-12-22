@@ -14,7 +14,7 @@ import {
   type RetainedRevision,
   type Spans,
 } from "../../spans";
-import { badge, button, el, empty, replace, segmented, time } from "../dom";
+import { badge, button, el, empty, headed, replace, segmented, table, time } from "../dom";
 import { jsonViewer } from "../json";
 import type { Tab } from "../app";
 import type { Panel } from "../../../../../../docs/spec/runtime/client.yaml";
@@ -195,10 +195,8 @@ export class ReplicationTab implements Tab {
       "Pending m/i/u",
       "Detail",
     ];
-    return el(
-      "table",
-      { className: "ce-table" },
-      el("thead", {}, el("tr", {}, ...headings.map((heading) => el("th", { text: heading })))),
+    return headed(
+      headings,
       el(
         "tbody",
         {},
@@ -292,32 +290,9 @@ function retainedStrip(retained: RetainedRevision[]): HTMLElement {
     "div",
     { className: "ce-section ce-retained" },
     el("h3", { text: "Retained revisions" }),
-    el(
-      "table",
-      { className: "ce-table" },
-      el(
-        "thead",
-        {},
-        el(
-          "tr",
-          {},
-          ...["At", "Table", "Row", "Revision"].map((heading) => el("th", { text: heading })),
-        ),
-      ),
-      el(
-        "tbody",
-        {},
-        ...retained.map((revision) =>
-          el(
-            "tr",
-            {},
-            el("td", { text: time(revision.at) }),
-            el("td", { text: revision.table }),
-            el("td", { text: revision.id }),
-            el("td", { text: revision.rev }),
-          ),
-        ),
-      ),
+    table(
+      ["At", "Table", "Row", "Revision"],
+      retained.map((revision) => [time(revision.at), revision.table, revision.id, revision.rev]),
     ),
   );
 }

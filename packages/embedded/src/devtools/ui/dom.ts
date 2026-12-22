@@ -96,15 +96,23 @@ export function table(
   headings: readonly string[],
   rows: ReadonlyArray<readonly Child[]>,
 ): HTMLElement {
-  return el(
-    "table",
-    { className: "ce-table" },
-    el("thead", {}, el("tr", {}, ...headings.map((heading) => el("th", { text: heading })))),
+  return headed(
+    headings,
     el(
       "tbody",
       {},
       ...rows.map((cells) => el("tr", {}, ...cells.map((cell) => el("td", {}, cell)))),
     ),
+  );
+}
+
+/** {@link Panel} */
+export function headed(headings: readonly string[], body: HTMLElement): HTMLElement {
+  return el(
+    "table",
+    { className: "ce-table" },
+    el("thead", {}, el("tr", {}, ...headings.map((heading) => el("th", { text: heading })))),
+    body,
   );
 }
 

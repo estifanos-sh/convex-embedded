@@ -1,6 +1,6 @@
-import { refuse } from "../clone";
 import { Builtins } from "../intl/builtins";
 import type { Brand } from "./brand";
+import type { Core } from "./core";
 import type { Laid } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 /** {@link Laid} */
@@ -16,22 +16,21 @@ export class Surface {
     length: number,
     refused = name,
   ): (...args: unknown[]) => object {
-    const constructor = function (this: unknown, ...args: unknown[]): object {
-      if (new.target === undefined) {
-        throw new TypeError(`Method invoked on an object that is not Temporal.${refused}.`);
-      }
-      return Reflect.construct(implementation, [context, ...args], new.target);
-    };
-    Builtins.named(constructor, name, length);
-    Object.defineProperty(constructor, "prototype", {
-      value: implementation.prototype,
-      writable: false,
-      enumerable: false,
-      configurable: false,
-    });
-    Builtins.method(implementation.prototype, "constructor", constructor);
-    refuse(implementation.prototype);
-    return constructor;
+    return Builtins.define(
+      implementation,
+      context,
+      name,
+      length,
+      `Method invoked on an object that is not Temporal.${refused}.`,
+    );
+  }
+
+  /** {@link Laid} */
+  static ordered<T extends object>(constructor: object, core: Core, brand: Brand<T>): void {
+    Surface.statics(constructor, [
+      ["from", 1, (item, options) => brand.from(core, item, options)],
+      ["compare", 2, (one, two) => brand.compare(core, one, two)],
+    ]);
   }
 
   /** {@link Laid} */

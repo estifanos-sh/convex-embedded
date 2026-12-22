@@ -27,6 +27,8 @@ export const containerValidator = () =>
   });
 export type Container = Infer<ReturnType<typeof containerValidator>>;
 
+type Span = Pick<Visit, "lo" | "hi" | "offset" | "units">;
+
 interface Visit {
   readonly id: Id<"fieldNodes"> | undefined;
   readonly entries: readonly Entry[];
@@ -160,36 +162,12 @@ export class Tree {
             return;
           }
           if (node.level === 1) {
-            const hit: Hit = {
-              k: entry.k,
-              lo,
-              hi,
-              id: entry.id,
-              n: entry.n,
-              vis: entry.vis,
-              u: entry.u,
-              offset: before,
-              units: unit,
-            };
-            node.pages.set(at, hit);
-            hits.push(hit);
+            hits.push(Tree.#hit(node, at, entry, { lo, hi, offset: before, units: unit }));
             return;
           }
           loads.push(
             this.#node(entry.id).then((doc) => {
-              const kid: Visit = {
-                id: doc._id,
-                entries: doc.entries,
-                lo,
-                hi,
-                offset: before,
-                units: unit,
-                level: node.level - 1,
-                kids: new Map(),
-                pages: new Map(),
-              };
-              node.kids.set(at, kid);
-              next.push(kid);
+              next.push(Tree.#kid(node, at, doc, { lo, hi, offset: before, units: unit }));
             }),
           );
         });
@@ -217,39 +195,45 @@ export class Tree {
         if (living(entry) === entry.vis || (hi !== undefined && hi <= after)) continue;
         if (node.level === 1) {
           if (entry.k <= after) continue;
-          const hit: Hit = {
-            k: entry.k,
-            lo,
-            hi,
-            id: entry.id,
-            n: entry.n,
-            vis: entry.vis,
-            u: entry.u,
-            offset: before,
-            units: unit,
-          };
-          node.pages.set(at, hit);
-          hits.push(hit);
+          hits.push(Tree.#hit(node, at, entry, { lo, hi, offset: before, units: unit }));
           continue;
         }
         const doc = await this.#node(entry.id);
-        const kid: Visit = {
-          id: doc._id,
-          entries: doc.entries,
-          lo,
-          hi,
-          offset: before,
-          units: unit,
-          level: node.level - 1,
-          kids: new Map(),
-          pages: new Map(),
-        };
-        node.kids.set(at, kid);
-        await walk(kid);
+        await walk(Tree.#kid(node, at, doc, { lo, hi, offset: before, units: unit }));
       }
     };
     await walk(this.#top);
     return hits;
+  }
+
+  static #hit(this: void, node: Visit, at: number, entry: Entry, span: Span): Hit {
+    const { lo, hi, offset, units } = span;
+    const hit: Hit = {
+      k: entry.k,
+      lo,
+      hi,
+      id: entry.id,
+      n: entry.n,
+      vis: entry.vis,
+      u: entry.u,
+      offset,
+      units,
+    };
+    node.pages.set(at, hit);
+    return hit;
+  }
+
+  static #kid(this: void, node: Visit, at: number, doc: Doc<"fieldNodes">, span: Span): Visit {
+    const kid: Visit = {
+      id: doc._id,
+      entries: doc.entries,
+      ...span,
+      level: node.level - 1,
+      kids: new Map(),
+      pages: new Map(),
+    };
+    node.kids.set(at, kid);
+    return kid;
   }
 
   async #node(id: string): Promise<Doc<"fieldNodes">> {

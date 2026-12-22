@@ -59,10 +59,7 @@ export class Temporals {
     Builtins.method(temporal, "Now", {});
 
     const date = Surface.define(PlainDate, core, "PlainDate", 3);
-    Surface.statics(date, [
-      ["from", 1, (item, options) => PlainDate.brand.from(core, item, options)],
-      ["compare", 2, (one, two) => PlainDate.brand.compare(core, one, two)],
-    ]);
+    Surface.ordered(date, core, PlainDate.brand);
     Surface.layout(
       PlainDate.prototype,
       "Temporal.PlainDate",
@@ -89,10 +86,7 @@ export class Temporals {
     Builtins.method(temporal, "PlainDate", date);
 
     const time = Surface.define(PlainTime, core, "PlainTime", 0);
-    Surface.statics(time, [
-      ["from", 1, (item, options) => PlainTime.brand.from(core, item, options)],
-      ["compare", 2, (one, two) => PlainTime.brand.compare(core, one, two)],
-    ]);
+    Surface.ordered(time, core, PlainTime.brand);
     Surface.layout(PlainTime.prototype, "Temporal.PlainTime", TIME, PlainTime.brand, [
       ["add", 1],
       ["subtract", 1],
@@ -109,10 +103,7 @@ export class Temporals {
     Builtins.method(temporal, "PlainTime", time);
 
     const dateTime = Surface.define(PlainDateTime, core, "PlainDateTime", 3);
-    Surface.statics(dateTime, [
-      ["from", 1, (item, options) => PlainDateTime.brand.from(core, item, options)],
-      ["compare", 2, (one, two) => PlainDateTime.brand.compare(core, one, two)],
-    ]);
+    Surface.ordered(dateTime, core, PlainDateTime.brand);
     Surface.layout(
       PlainDateTime.prototype,
       "Temporal.PlainDateTime",
@@ -145,10 +136,7 @@ export class Temporals {
     Builtins.method(temporal, "PlainDateTime", dateTime);
 
     const zoned = Surface.define(ZonedDateTime, core, "ZonedDateTime", 2);
-    Surface.statics(zoned, [
-      ["from", 1, (item, options) => ZonedDateTime.brand.from(core, item, options)],
-      ["compare", 2, (one, two) => ZonedDateTime.brand.compare(core, one, two)],
-    ]);
+    Surface.ordered(zoned, core, ZonedDateTime.brand);
     Surface.layout(
       ZonedDateTime.prototype,
       "Temporal.ZonedDateTime",
@@ -260,10 +248,7 @@ export class Temporals {
     Builtins.method(temporal, "Instant", instant);
 
     const yearMonth = Surface.define(PlainYearMonth, core, "PlainYearMonth", 2);
-    Surface.statics(yearMonth, [
-      ["from", 1, (item, options) => PlainYearMonth.brand.from(core, item, options)],
-      ["compare", 2, (one, two) => PlainYearMonth.brand.compare(core, one, two)],
-    ]);
+    Surface.ordered(yearMonth, core, PlainYearMonth.brand);
     Surface.layout(
       PlainYearMonth.prototype,
       "Temporal.PlainYearMonth",

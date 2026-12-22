@@ -266,11 +266,7 @@ impl Txn<'_> {
                     .or_insert(push.commit_seq);
             }
         }
-        let next = page.last().map(|record| OriginCursor {
-            identity_key: record.identity_key.clone(),
-            kind: record.kind,
-            record_key: record.record_key.clone(),
-        });
+        let next = page.last().map(OriginRecord::cursor);
         self.atomic(|| {
             for (identity, commit_seq) in &thresholds {
                 self.queue_policy_threshold_write(generation, identity, *commit_seq)?;
@@ -323,11 +319,7 @@ impl Txn<'_> {
             return self.queue_policy_association_record_write(generation, &record, offset);
         }
         let page = self.origin_page_read(generation, &cursor.origin, QUEUE_POLICY_PAGE_SIZE)?;
-        let Some(next) = page.last().map(|record| OriginCursor {
-            identity_key: record.identity_key.clone(),
-            kind: record.kind,
-            record_key: record.record_key.clone(),
-        }) else {
+        let Some(next) = page.last().map(OriginRecord::cursor) else {
             self.queue_policy_phase_write(PolicyState::Apply)?;
             return Ok(false);
         };
@@ -354,11 +346,7 @@ impl Txn<'_> {
         offset: usize,
     ) -> Result<bool, StorageError> {
         let push = envelope_decode(record)?;
-        let origin = OriginCursor {
-            identity_key: record.identity_key.clone(),
-            kind: record.kind,
-            record_key: record.record_key.clone(),
-        };
+        let origin = record.cursor();
         self.atomic(|| {
             let mut ordinal = 0_usize;
             let mut written = 0_usize;
@@ -400,11 +388,7 @@ impl Txn<'_> {
     pub(crate) fn queue_policy_apply_page(&self, generation: i64) -> Result<bool, StorageError> {
         let cursor = self.queue_policy_cursor_read()?;
         let page = self.origin_page_read(generation, &cursor.origin, QUEUE_POLICY_PAGE_SIZE)?;
-        let Some(next) = page.last().map(|record| OriginCursor {
-            identity_key: record.identity_key.clone(),
-            kind: record.kind,
-            record_key: record.record_key.clone(),
-        }) else {
+        let Some(next) = page.last().map(OriginRecord::cursor) else {
             self.queue_policy_phase_write(PolicyState::Cleanup)?;
             return Ok(false);
         };

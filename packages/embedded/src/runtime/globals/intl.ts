@@ -191,7 +191,13 @@ export class Locales {
     callable: boolean,
   ): void {
     const icu = this.icu;
-    const constructor = Builtins.define(implementation, icu, name, length, callable);
+    const constructor = Builtins.define(
+      implementation,
+      icu,
+      name,
+      length,
+      callable ? undefined : `Constructor Intl.${name} requires 'new'`,
+    );
     if (service !== 0) {
       const method = `Intl.${name}.supportedLocalesOf`;
       Builtins.method(

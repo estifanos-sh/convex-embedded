@@ -24,12 +24,6 @@ const PRIMES = ["p", "q", "dp", "dq", "qi"] as const;
 const I32_MAX = 2 ** 31 - 1;
 
 /** {@link Keyed} */
-const roles = (name: RsaName): { private: Usage[]; public: Usage[]; use: string } =>
-  name === "RSA-OAEP"
-    ? { private: ["decrypt", "unwrapKey"], public: ["encrypt", "wrapKey"], use: "enc" }
-    : { private: ["sign"], public: ["verify"], use: "sig" };
-
-/** {@link Keyed} */
 const bits = (bytes: Uint8Array): number => {
   let at = 0;
   while (at < bytes.length && bytes[at] === 0) at += 1;
@@ -49,7 +43,7 @@ export class Rsa {
     extractable: boolean,
     usages: Usage[],
   ): Made {
-    const allowed = roles(name);
+    const allowed = Usages.roles(name === "RSA-OAEP" ? "encrypt" : "sign");
     if (format === "raw" || MODERN.includes(format)) {
       throw new DOMException("unsupported import format", "NotSupportedError");
     }
@@ -63,7 +57,7 @@ export class Rsa {
   }
 
   private jwk(jwk: Jwk, name: RsaName, hash: Hash, extractable: boolean, usages: Usage[]): Made {
-    const allowed = roles(name);
+    const allowed = Usages.roles(name === "RSA-OAEP" ? "encrypt" : "sign");
     const isPrivate = jwk.d !== undefined;
     Usages.subset(usages, isPrivate ? allowed.private : allowed.public);
     jwk.check("kty", "RSA");
@@ -121,7 +115,7 @@ export class Rsa {
     extractable: boolean,
     usages: Usage[],
   ): { privateKey: Made; publicKey: Made } {
-    const allowed = roles(name);
+    const allowed = Usages.roles(name === "RSA-OAEP" ? "encrypt" : "sign");
     Usages.subset(usages, [...allowed.private, ...allowed.public]);
     if (modulusLength < 512 || modulusLength > 8192) {
       throw new DOMException("unsupported RSA modulus length", "OperationError");

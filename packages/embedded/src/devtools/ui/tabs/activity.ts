@@ -2,7 +2,7 @@
 
 import type { AttributeValue, Span } from "../../../client/trace";
 import { failed, text, type Spans } from "../../spans";
-import { badge, button, el, empty, replace, segmented, time } from "../dom";
+import { badge, button, el, empty, headed, replace, segmented, time } from "../dom";
 import { jsonViewer } from "../json";
 import type { Tab } from "../app";
 import type { Panel } from "../../../../../../docs/spec/runtime/client.yaml";
@@ -95,20 +95,8 @@ export class ActivityTab implements Tab {
   }
 
   private table(roots: Span[]): HTMLElement {
-    return el(
-      "table",
-      { className: "ce-table" },
-      el(
-        "thead",
-        {},
-        el(
-          "tr",
-          {},
-          ...["Status", "Span", "Function", "Duration", "Started"].map((heading) =>
-            el("th", { text: heading }),
-          ),
-        ),
-      ),
+    return headed(
+      ["Status", "Span", "Function", "Duration", "Started"],
       el(
         "tbody",
         {},
