@@ -95,6 +95,9 @@ struct List {
     pages: Vec<Held>,
     next: u32,
     splits: u64,
+    /// The rows of the widest page that answered past twice its 64 or asked for a split, and named
+    /// no `splitCursor` to split it at.
+    unsplit: usize,
 }
 
 impl List {
@@ -164,6 +167,9 @@ impl List {
             let (Some(split @ Value::String(_)), Some(end @ Value::String(_))) =
                 (answered.get("splitCursor"), answered.get("continueCursor"))
             else {
+                if asked || rows > 2 * PAGE as usize {
+                    self.unsplit = self.unsplit.max(rows);
+                }
                 pages.push(page);
                 continue;
             };
@@ -287,11 +293,17 @@ impl Grown {
     /// page is unanswered or splitting or the pages list other rows, and the widest page.
     fn held(&mut self, world: &World, list: &List, expected: &[String], when: &str) {
         let mut shown = Vec::new();
-        let mut pending = 0;
+        let (mut unanswered, mut halves) = (0, Vec::new());
         for page in &list.pages {
             let answered = answer(world, page.watch);
-            if page.halves.is_some() || answered.is_none() {
-                pending += 1;
+            if answered.is_none() {
+                unanswered += 1;
+            }
+            if let Some(([first, second], _)) = &page.halves {
+                halves.push([
+                    answer(world, *first).is_some(),
+                    answer(world, *second).is_some(),
+                ]);
             }
             if let Some(Value::Array(rows)) = answered.as_ref().and_then(|value| value.get("page"))
             {
@@ -302,9 +314,11 @@ impl Grown {
                 }));
             }
         }
-        if pending > 0 || shown != expected {
+        if unanswered > 0 || !halves.is_empty() || list.unsplit > 0 || shown != expected {
             self.faults.push(format!(
-                "{when} {pending} held pages were unanswered or splitting and they listed {} rows where the list's first {} are Convex's",
+                "{when} {unanswered} held pages were unanswered, {} were splitting with their halves answered {halves:?}, the widest page that named no splitCursor listed {} rows, and they listed {} rows where the list's first {} are Convex's",
+                halves.len(),
+                list.unsplit,
                 shown.len(),
                 expected.len()
             ));
