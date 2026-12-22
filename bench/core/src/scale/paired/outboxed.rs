@@ -111,6 +111,8 @@ struct Session {
     work: [u64; 4],
     /// The folds of the live log an idle wake called from the reconnect until its queue is empty.
     idled: u64,
+    /// The field reads a held turn made again in the drain (docs/spec/sync/remote.yaml, Transited).
+    replaced: u64,
     /// The stacks the deployment captured for its reads in the drain, which no check here names.
     sited: u64,
     pushes: usize,
@@ -216,6 +218,7 @@ fn session(
         .map_err(|error| error.to_string())?;
     let operations = peer.driven.core.store_operations();
     let idled = peer.driven.core.store_idled();
+    remote::PLACED.with_borrow_mut(|placed| placed.1 = 0);
     peer.driven.heard = Some(Vec::new());
     let before = world.socket.pushes()?.len();
     let (examined, sited) = (
@@ -237,6 +240,7 @@ fn session(
     let peer = world.peers.first_mut().ok_or("no device")?;
     let operations = peer.driven.core.store_operations() - operations;
     let idled = peer.driven.core.store_idled() - idled;
+    let replaced = remote::PLACED.with_borrow(|placed| placed.1);
     let examined = world.socket.counted("examined")? - examined;
     let sited = world.socket.counted("sited")? - sited;
     let pushed = world.socket.pushes()?.split_off(before);
@@ -287,6 +291,7 @@ fn session(
         anatomy,
         work: [usage.blocks, usage.allocated, operations, examined],
         idled,
+        replaced,
         sited,
         pushes: pushed.len(),
         phases,
@@ -307,6 +312,7 @@ fn report(kind: &str, session: &Session) {
         anatomy,
         work,
         idled,
+        replaced: _,
         pushes,
         phases,
         drained,
@@ -419,6 +425,21 @@ fn paired(kind: &str, small: &Session, large: &Session, red: &mut Vec<String>) {
         red.push(format!(
             "{kind}: a drain's idle wakes folded the live log {} times at {} writes, {} at {}",
             large.idled, large.writes, small.idled, small.writes
+        ));
+    }
+    let pass = small.replaced == 0 && large.replaced == 0;
+    println!(
+        "gate {}",
+        serde_json::json!({
+            "gate": format!("outboxed {kind}: field places and grants a held turn reads again in a drain"),
+            "n": small.writes, "m": large.writes, "at": small.replaced, "atM": large.replaced,
+            "bound": "= 0", "pass": pass,
+        })
+    );
+    if !pass {
+        red.push(format!(
+            "{kind}: a drain's held turns read a field's place or grant again {} times at {} writes",
+            large.replaced, large.writes
         ));
     }
 }

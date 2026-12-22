@@ -1139,6 +1139,8 @@ impl Watch {
         held: &mut Held,
         paged: &mut Paged,
     ) -> RemoteResult<()> {
+        #[cfg(feature = "counters")]
+        crate::PLACED.with_borrow_mut(|placed| placed.0.clear());
         let mut names = self.deferred.clone();
         let mut writers = BTreeSet::from([held.writer]);
         if let Some(changed) = held.dirtied() {
@@ -1469,6 +1471,11 @@ impl Watch {
     /// docs/spec/sync/remote.yaml, Transited
     fn placed(store: &storage::Step<'_>, name: Name) -> RemoteResult<Option<Placement>> {
         let name = name.text();
+        #[cfg(feature = "counters")]
+        {
+            crate::reread("place", &name);
+            crate::reread("grant", &name);
+        }
         // docs/spec/storage/fields/cost.md, Resident, Reopen
         let (place, _) = store.fields().held(&[name.to_owned()], |holds| {
             Ok(holds.places.get(&*name).cloned().map(|place| {
@@ -1509,6 +1516,8 @@ impl Watch {
         by: &dyn Fn(&str) -> bool,
     ) -> RemoteResult<bool> {
         let name = name.text();
+        #[cfg(feature = "counters")]
+        crate::reread("place", &name);
         let (place, _) = store
             .fields()
             .held(&[], |holds| Ok(holds.places.get(&*name).cloned()))?;

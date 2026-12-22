@@ -49,6 +49,23 @@ pub static ROOMED_VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 #[cfg(feature = "counters")]
 pub static PLACES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+#[cfg(feature = "counters")]
+thread_local! {
+    /// docs/spec/sync/remote.yaml, Transited
+    pub static PLACED: std::cell::RefCell<(std::collections::BTreeSet<String>, u64)> =
+        const { std::cell::RefCell::new((std::collections::BTreeSet::new(), 0)) };
+}
+
+/// docs/spec/sync/remote.yaml, Transited
+#[cfg(feature = "counters")]
+pub(crate) fn reread(read: &str, name: &str) {
+    PLACED.with_borrow_mut(|placed| {
+        if !placed.0.insert(format!("{read} {name}")) {
+            placed.1 += 1;
+        }
+    });
+}
+
 /// docs/spec/storage/ids.md, Behind
 #[cfg(feature = "counters")]
 pub static RESOLVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
