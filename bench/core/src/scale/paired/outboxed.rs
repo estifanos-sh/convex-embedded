@@ -116,7 +116,7 @@ struct Session {
     /// The drain's dispatches entered and run to the queue, the runs a keys wait made again with no
     /// event that could key it, and the sends no such event preceded (docs/spec/fields/log.yaml,
     /// Unlanded).
-    keyless: [u64; 4],
+    keyless: [u64; 5],
     /// The queue walks of the drain and the most Origin reads one made (docs/spec/storage/layout.md,
     /// `OriginLog`).
     walked: (u64, u64, u64),
@@ -235,6 +235,7 @@ fn session(
             keyless.ran,
             keyless.retried,
             keyless.unheard,
+            keyless.read,
         ]
     });
     peer.driven.heard = Some(Vec::new());
@@ -267,6 +268,7 @@ fn session(
             after.ran - keyless[1],
             after.retried - keyless[2],
             after.unheard - keyless[3],
+            after.read - keyless[4],
         ]
     });
     let examined = world.socket.counted("examined")? - examined;
@@ -580,6 +582,12 @@ fn paired(kind: &str, small: &Session, large: &Session, red: &mut Vec<String>) {
             [small.keyless[2], large.keyless[2]],
             "= 0",
             small.keyless[2] == 0 && large.keyless[2] == 0,
+        ),
+        (
+            "dispatches that read the queue while a keys wait holds",
+            [small.keyless[4], large.keyless[4]],
+            "= 0",
+            small.keyless[4] == 0 && large.keyless[4] == 0,
         ),
         (
             "field places and grants a held turn reads again in a drain",

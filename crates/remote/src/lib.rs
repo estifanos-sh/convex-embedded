@@ -66,6 +66,7 @@ thread_local! {
             ran: 0,
             retried: 0,
             unheard: 0,
+            read: 0,
             waits: false,
         })
     };
@@ -78,6 +79,8 @@ pub struct Keyless {
     pub ran: u64,
     pub retried: u64,
     pub unheard: u64,
+    /// docs/spec/sync/remote.yaml, Keyless
+    pub read: u64,
     waits: bool,
 }
 

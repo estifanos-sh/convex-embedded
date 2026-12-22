@@ -1635,6 +1635,10 @@ impl PushLane {
 
     /// docs/spec/sync/remote.yaml, Batched
     fn due(&mut self, session: &mut Session, tick: &mut RemoteTick) -> RemoteResult<bool> {
+        #[cfg(feature = "counters")]
+        if matches!(self.keys, Keys::Keyless { .. }) {
+            crate::KEYLESS.with_borrow_mut(|keyless| keyless.read += 1);
+        }
         self.load(session)?;
         if let Some(written) = self.reclaim(session)? {
             told(tick, (Vec::new(), written));
