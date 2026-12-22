@@ -312,14 +312,30 @@ impl Keys<'_> {
         identity: &str,
         table: &str,
         server_document_id: &str,
-        live: Option<&dyn Fn(&str) -> bool>,
     ) -> Result<bool, StorageError> {
-        let prefix = self
+        let prefix = self.membership_row_prefix(identity, table, server_document_id)?;
+        self.held(prefix)
+    }
+
+    fn membership_row_prefix(
+        &self,
+        identity: &str,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<Key, StorageError> {
+        Ok(self
             .tabled(Table::MembershipsByRow, identity, table)?
-            .packed(server_document_id);
-        let Some(live) = live else {
-            return self.held(prefix);
-        };
+            .packed(server_document_id))
+    }
+
+    /// docs/spec/sync/pages.yaml, Unreturned
+    pub(crate) fn membership_row_pages(
+        &mut self,
+        identity: &str,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<Vec<u64>, StorageError> {
+        let prefix = self.membership_row_prefix(identity, table, server_document_id)?;
         let mut pages = Vec::new();
         self.range(
             prefix,
@@ -331,14 +347,16 @@ impl Keys<'_> {
                 Ok(true)
             },
         )?;
-        for page in pages {
-            let key = self.subscription_ordinal_key(identity, page)?;
-            if let Some(bytes) = self.read(key)?
-                && live(&name(&bytes)?)
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        Ok(pages)
+    }
+
+    /// docs/spec/sync/pages.yaml, Unreturned
+    pub(crate) fn membership_page_name(
+        &mut self,
+        identity: &str,
+        page: u64,
+    ) -> Result<Option<String>, StorageError> {
+        let key = self.subscription_ordinal_key(identity, page)?;
+        self.read(key)?.map(|bytes| name(&bytes)).transpose()
     }
 }

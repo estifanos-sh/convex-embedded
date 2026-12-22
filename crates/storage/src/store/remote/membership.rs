@@ -213,7 +213,7 @@ impl Txn<'_> {
     ) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            keys.membership_row_held(&identity, &member.table, &member.server_document_id, None)
+            keys.membership_row_held(&identity, &member.table, &member.server_document_id)
         })
     }
 }

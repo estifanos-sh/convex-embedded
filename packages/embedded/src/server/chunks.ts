@@ -11,7 +11,6 @@ import type { Chunked } from "../../../../docs/spec/sync/pages.yaml";
 /** {@link Chunked} */
 export const drawnValidator = () =>
   v.object({ seed: v.string(), clock: v.number(), caller: v.boolean(), mac: v.string() });
-export type Drawn = Infer<ReturnType<typeof drawnValidator>>;
 
 /** {@link Chunked} */
 export const chunkValidator = () =>

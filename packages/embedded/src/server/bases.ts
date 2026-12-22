@@ -130,17 +130,20 @@ export class Bases {
     handed: readonly { table: string; rowId: string; row: GenericDocument | null }[],
   ) {
     this.#snapped = new Map(handed.map(({ table, rowId, row }) => [key(table, rowId), row]));
-    for (const held of fields) {
-      const at = key(held.table, held.rowId);
-      const grouped = this.#fields.get(at);
-      if (grouped === undefined) this.#fields.set(at, [held]);
-      else grouped.push(held);
-    }
-    for (const beside of Bases.beside(installation, fields)) {
-      const at = key(beside.table, beside.rowId);
-      const grouped = this.#beside.get(at);
-      if (grouped === undefined) this.#beside.set(at, [beside]);
-      else grouped.push(beside);
+    Bases.#group(this.#fields, fields);
+    Bases.#group(this.#beside, Bases.beside(installation, fields));
+  }
+
+  static #group<T extends { table: string; rowId: string }>(
+    this: void,
+    into: Map<string, T[]>,
+    each: Iterable<T>,
+  ): void {
+    for (const one of each) {
+      const at = key(one.table, one.rowId);
+      const grouped = into.get(at);
+      if (grouped === undefined) into.set(at, [one]);
+      else grouped.push(one);
     }
   }
 

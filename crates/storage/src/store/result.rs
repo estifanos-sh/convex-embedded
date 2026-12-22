@@ -1,7 +1,7 @@
 use super::Txn;
 use std::collections::BTreeSet;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::error::StorageError;
 use crate::keyspace::record::Record;
@@ -190,16 +190,32 @@ impl Txn<'_> {
         read: &[(&str, &str)],
         live: Option<&dyn Fn(&str) -> bool>,
     ) -> Result<bool, StorageError> {
+        let Some(live) = live else {
+            return Ok(false);
+        };
         let identity = self.identity_key.read();
+        let mut awake = FxHashMap::default();
         self.driver.keys(&mut |keys| {
             for &(table, local_id) in read {
                 let Some(head) = keys.projection_read(&identity, table, local_id)? else {
                     continue;
                 };
-                let server = head.server_document_id.as_str();
-                if !keys.membership_row_held(&identity, table, server, live)?
-                    && keys.membership_row_held(&identity, table, server, None)?
-                {
+                let pages =
+                    keys.membership_row_pages(&identity, table, &head.server_document_id)?;
+                let mut shown = false;
+                for page in &pages {
+                    if let Some(&seen) = awake.get(page) {
+                        shown = seen;
+                    } else {
+                        let name = keys.membership_page_name(&identity, *page)?;
+                        shown = name.is_some_and(|name| live(&name));
+                        awake.insert(*page, shown);
+                    }
+                    if shown {
+                        break;
+                    }
+                }
+                if !pages.is_empty() && !shown {
                     return Ok(true);
                 }
             }
