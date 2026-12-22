@@ -1,4 +1,4 @@
-import type { GenericDataModel, GenericMutationCtx } from "convex/server";
+import type { GenericDataModel, GenericMutationCtx, TransactionMetrics } from "convex/server";
 import { ConvexError } from "convex/values";
 import { Loaded } from "../component/loaded";
 
@@ -6,7 +6,7 @@ import { Meter, type Opened } from "../component/meter";
 import type { Refused } from "../component/sequenced/answers";
 import { Unpushed } from "../component/chunked/unpushed";
 import { Unfiled } from "../component/unfiled";
-import { WIRE_REASON_CHARS } from "../contract/generated";
+import { WIRE_REASON_CHARS, WIRE_SURFACE } from "../contract/generated";
 import { builtData, hostedError, redacted } from "../lib/error";
 import { record as recordOf } from "../lib/record";
 import type { CrossingArgs, Step, Stepped } from "./batch";
@@ -16,13 +16,15 @@ import { Replays } from "./replays";
 import { Transport } from "./transport";
 import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Hold } from "../../../../docs/spec/fields/log.yaml";
+import type { Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import { Limit, type Usage } from "../lib/limit";
+import { Minted } from "../lib/minted";
+import type { Installation } from "./installation";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
 /** {@link Hold}, docs/spec/fields/sealed.yaml, Rooted */
-export type Running =
-  | { readonly kind: "prepare" }
-  | { readonly kind: "ran"; readonly ran: Stepped };
+export type Ran = { readonly kind: "prepare" } | { readonly kind: "ran"; readonly ran: Stepped };
 
 /** {@link RunsLaw}, {@link Hold} */
 export class Runs {
@@ -63,7 +65,7 @@ export class Runs {
   }
 
   /** {@link Hold} */
-  async run(step: Step): Promise<Running> {
+  async run(step: Step): Promise<Ran> {
     const { ctx } = this;
     const target = this.replaying.get(step.functionName);
     if (target === undefined)
@@ -81,21 +83,76 @@ export class Runs {
       "public",
       new Transport(step.functionName).spelled,
     );
+    const standing = await ctx.meta.getTransactionMetrics();
+    const reserve = Runs.#reserve(step, target.installation);
     // docs/spec/mutations/replay.yaml, Budget
     try {
       const authored = recordOf(step.args) ?? {};
-      return {
-        kind: "ran",
-        ran: await target.replay(guarded, step.functionName, authored, step, opened),
-      };
+      const ran = await target.replay(guarded, step.functionName, authored, step, opened);
+      await Runs.#held(ctx, standing, reserve);
+      return { kind: "ran", ran };
     } catch (error) {
-      if (Unfiled.decode(error) !== undefined || Runs.passes(error)) throw error;
+      const unfiled = Unfiled.decode(error);
+      if (unfiled?.kind === "thrown") await Runs.#held(ctx, standing, reserve);
+      if (unfiled !== undefined || Runs.passes(error)) throw error;
       const limit = await Runs.limit(new Meter(ctx), error);
       throw Unfiled.encode({
         kind: "judged",
         judgment: { kind: "refused", error: await Runs.refusal(ctx, error, limit) },
       });
     }
+  }
+
+  /** {@link Replay}: what the push spends past `step`'s run, as the device's meter predicts it. */
+  static #reserve(this: void, step: Step, installation: Installation): Partial<Usage> {
+    const { loads, component } = installation;
+    const minted = new Map<string, string>();
+    Runs.#minted(step.args, minted);
+    return Meter.replays(
+      { epoch: step.epoch !== null, answered: step.acked >= 0 },
+      {
+        context: loads.context(Meter.module(new Transport(step.functionName).run)),
+        fields: loads.context(Meter.module(component.fields.push)),
+        push: loads.context(WIRE_SURFACE.endpoints.push),
+      },
+      [...minted.values()],
+    );
+  }
+
+  /** {@link Replay}: each distinct minted id `value` names, as a key or a string, by its table. */
+  static #minted(this: void, value: unknown, out: Map<string, string>): void {
+    if (typeof value === "string") {
+      const table = Minted.owner(value);
+      if (table !== undefined && Minted.decode(value) !== undefined) out.set(value, table);
+    } else if (Array.isArray(value)) for (const item of value) Runs.#minted(item, out);
+    else {
+      const fields = recordOf(value);
+      if (fields === undefined) return;
+      for (const [key, item] of Object.entries(fields)) {
+        Runs.#minted(key, out);
+        Runs.#minted(item, out);
+      }
+    }
+  }
+
+  /** {@link Replay}: a run whose spend with the push's spend past it passes a Convex limit is
+   * refused `limitExceeded`, judged before the crossing after it, which it would carry past. */
+  static async #held(
+    this: void,
+    ctx: Ctx,
+    standing: TransactionMetrics,
+    reserve: Partial<Usage>,
+  ): Promise<void> {
+    const metrics = await ctx.meta.getTransactionMetrics();
+    const over = Limit.METRICS.find(
+      (metric) =>
+        metrics[metric].used - standing[metric].used + (reserve[metric] ?? 0) > Limit.OF[metric],
+    );
+    if (over !== undefined)
+      throw Unfiled.encode({
+        kind: "judged",
+        judgment: { kind: "refused", error: Runs.limited(Limit.text(over)) },
+      });
   }
 
   /** {@link RunsLaw} */

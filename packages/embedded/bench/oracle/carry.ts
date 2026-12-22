@@ -283,7 +283,7 @@ export class Carry {
       born ? { fields, rows: this.rows } : NONE,
       true,
     );
-    const holding = Meter.plus(Meter.SETTLE, reserved);
+    const holding = Meter.plus(Meter.file({ epoch: true, answered: true }, 0), reserved);
     let short: string | undefined;
     let read = 0;
     let refused = false;

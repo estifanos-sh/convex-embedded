@@ -627,21 +627,25 @@ impl Meter {
         let ancestry = usize::from(!held.answered);
         let filed = 3 * ancestry;
         let admit = Limits::START_INDEX_RANGES + stamped * Limits::STAMP_INDEX_RANGES;
+        let [file_documents, file_bytes, file_ranges] = Self::file(admit, fields);
         for (metric, reserved) in [
             (
                 Metric::DocumentsRead,
-                Limits::REPLAY_DOCUMENTS_READ + (filed + 2) * Limits::SETTLE_DOCUMENTS_READ,
+                Limits::REPLAY_DOCUMENTS_READ
+                    + (filed + 2) * Limits::SETTLE_DOCUMENTS_READ
+                    + file_documents,
             ),
             (
                 Metric::BytesRead,
-                Limits::REPLAY_BYTES_READ + (filed + 2) * Limits::SETTLE_BYTES_READ,
+                Limits::REPLAY_BYTES_READ + (filed + 2) * Limits::SETTLE_BYTES_READ + file_bytes,
             ),
             (
                 Metric::DatabaseQueries,
                 push + Limits::LOAD_INDEX_RANGES
                     + admit.max(Self::reserved(fields))
                     + context
-                    + (filed + 2) * Limits::SETTLE_INDEX_RANGES,
+                    + (filed + 2) * Limits::SETTLE_INDEX_RANGES
+                    + file_ranges,
             ),
             (
                 Metric::DocumentsWritten,
@@ -728,8 +732,17 @@ impl Meter {
         self.reserve(&[(Metric::DatabaseQueries, Self::reserved(context) as u64)])
     }
 
+    /// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Hold
+    const fn file(admit: usize, fields: usize) -> [usize; 3] {
+        [
+            Limits::REPLAY_DOCUMENTS_READ + Limits::SETTLE_DOCUMENTS_READ + 1,
+            Limits::REPLAY_BYTES_READ + Limits::SETTLE_BYTES_READ + Limits::DOCUMENT_BYTES,
+            Self::reserved(fields) + admit + Limits::SETTLE_INDEX_RANGES + 1,
+        ]
+    }
+
     /// docs/spec/runtime/limits/transactions.yaml, Guarded
-    fn reserved(context: usize) -> usize {
+    const fn reserved(context: usize) -> usize {
         if context == 0 {
             Limits::CALL_INDEX_RANGES
         } else {

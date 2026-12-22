@@ -223,6 +223,8 @@ export const pushedValidator = () =>
     ),
     revisionCheckpoints: v.array(checkpointValidator()),
     oversize: v.optional(v.number()),
+    /** docs/spec/sync/push.yaml, Resent */
+    prepared: v.optional(v.literal(true)),
     /** The eight-byte digest of each row it wrote as its device holds it. */
     rows: v.optional(v.bytes()),
     /** {@link Reads}: the rows of tables holding held fields its device's run read. */
@@ -240,8 +242,6 @@ export const pushedValidator = () =>
     sealed: v.optional(v.array(sealedImageValidator())),
     /** {@link Borne} */
     roots: v.optional(v.array(appendedValidator())),
-    /** docs/spec/sync/push.yaml, Resent */
-    prepared: v.optional(v.literal(true)),
   });
 export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
 
@@ -712,8 +712,6 @@ export const stepValidator = () =>
     prepared: v.optional(preparedValidator()),
   });
 export type Step = Infer<ReturnType<typeof stepValidator>>;
-/** {@link Hold} */
-export const stepCrossing = new Crossed(stepValidator);
 
 /** A held field's value its record's run left in a row the record inserted ({@link Born}). */
 const heldValueValidator = () =>

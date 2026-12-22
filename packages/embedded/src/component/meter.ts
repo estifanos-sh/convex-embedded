@@ -28,7 +28,6 @@ import type {
   Started as Begun,
 } from "../../../../docs/spec/fields/log.yaml";
 import type {
-  Component,
   Convex,
   Guarded,
   Line,
@@ -78,16 +77,78 @@ export interface Opened {
 /** {@link Line} */
 export const WARNING = 0.8;
 
+/** {@link Replay}: what a push's admit depends on, as its device holds it. */
+export interface Admit {
+  /** It names the deployment's epoch, so it stamps none. */
+  readonly epoch: boolean;
+  /** Its replica holds an answer, so its admission files no ancestry. */
+  readonly answered: boolean;
+}
+
 /** {@link Convex}, {@link Text} */
 export class Meter {
   static readonly UNREAD: Read = { databaseQueries: 0, documentsRead: 0, bytesRead: 0 };
 
-  /** {@link Settle}, {@link Replay}, {@link Guarded}, {@link Component} */
-  static readonly SETTLE: Partial<Usage> = {
-    documentsRead: LIMITS.settleDocumentsRead,
-    bytesRead: LIMITS.settleBytesRead,
-    databaseQueries: LIMITS.settleIndexRanges,
-  };
+  /** {@link Replay}: what a push spends past its record's run, the device's meter's prediction of
+   * it (crates/kernel/src/handlers/meter.rs, `replays`), which the deployment holds a run to before
+   * the crossing after it. `minted` holds each distinct minted id its arguments name, by table. */
+  static replays(
+    this: void,
+    held: Admit,
+    contexts: { readonly context: number; readonly fields: number; readonly push: number },
+    minted: readonly string[],
+  ): Partial<Usage> {
+    const stamped = held.epoch ? 0 : 1;
+    const ancestry = held.answered ? 0 : 1;
+    const settles = 3 * ancestry + 2;
+    const looked =
+      minted.length === 0 ? 0 : contexts.fields === 0 ? LIMITS.loadIndexRanges : contexts.fields;
+    let mintedBytes = 0;
+    for (const table of minted) mintedBytes += LIMITS.componentRowBytes + 2 * table.length;
+    return Meter.plus(
+      {
+        documentsRead:
+          LIMITS.replayDocumentsRead + settles * LIMITS.settleDocumentsRead + minted.length,
+        bytesRead: LIMITS.replayBytesRead + settles * LIMITS.settleBytesRead + mintedBytes,
+        databaseQueries:
+          contexts.push +
+          LIMITS.loadIndexRanges +
+          Math.max(Meter.#admit(held), Meter.#reserved(contexts.fields)) +
+          contexts.context +
+          settles * LIMITS.settleIndexRanges +
+          looked +
+          minted.length,
+        documentsWritten:
+          stamped * LIMITS.stampDocumentsWritten + LIMITS.replayDocumentsWritten + ancestry,
+        bytesWritten: stamped * LIMITS.stampBytesWritten + LIMITS.replayBytesWritten,
+        functionsScheduled: 1,
+        scheduledFunctionArgsBytes: LIMITS.stepArgumentBytes,
+      },
+      Meter.file(held, contexts.fields),
+    );
+  }
+
+  /** {@link Replay}: the crossing a push makes outside its record's nested call to file what that
+   * call judged (docs/spec/fields/log.yaml, Hold): the `fields` module's load, the admission it
+   * reads (its stamp, the replica's admission row and bind, the receipt) and its settle, past one
+   * read the nested call's transaction counted past its cap. */
+  static file(this: void, held: Admit, fields: number): Partial<Usage> {
+    return {
+      documentsRead: LIMITS.replayDocumentsRead + LIMITS.settleDocumentsRead + 1,
+      bytesRead: LIMITS.replayBytesRead + LIMITS.settleBytesRead + LIMITS.documentBytes,
+      databaseQueries: Meter.#reserved(fields) + Meter.#admit(held) + LIMITS.settleIndexRanges + 1,
+    };
+  }
+
+  /** {@link Replay}: a push's admit, its stamp where it names no epoch. */
+  static #admit(this: void, held: Admit): number {
+    return LIMITS.startIndexRanges + (held.epoch ? 0 : LIMITS.stampIndexRanges);
+  }
+
+  /** {@link Guarded}: a call's load, its module's counted context or a call's where none. */
+  static #reserved(this: void, context: number): number {
+    return context === 0 ? LIMITS.callIndexRanges : context;
+  }
 
   /** {@link Settle} */
   static readonly FOLD: Partial<Usage> = {

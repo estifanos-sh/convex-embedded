@@ -142,9 +142,16 @@ Replay:
     mutations/replay.yaml, Held), the stamp and the bind standing in the same transaction: of the
     replica's rows it reads its admission row and a new replica's root's last ancestry row, which it
     files the replica beside, and a field's capability check reads the secret. The
-    record's handler runs as one nested call whose `transactionLimits` leave what a refusal's
-    settling costs, so a record crossing a limit, its handler's throw, the user timeout or memory
-    exhausted settles refused, archived `rejected`, never retried (mutations/replay.yaml, Run). The
+    record's handler runs as one nested call whose `transactionLimits` leave what filing that
+    call's judgment outside it costs, a crossing of its own (fields/log.yaml, Hold): the `fields`
+    module's load, the admit and a settle, past the one read the call's transaction counts past its
+    cap; and before the crossing after its run, ran or thrown, the push holds the run to the
+    device's prediction (Predicted), the one rule both ports hold
+    (`crates/kernel/src/handlers/meter.rs`, `replays`; `packages/embedded/src/component/meter.ts`,
+    `Meter.replays`): a run whose spend with it passes a Convex limit is judged refused
+    `limitExceeded` without crossing. So a record crossing a limit, its handler's throw, the user
+    timeout or memory exhausted settles refused, archived `rejected`, never retried
+    (mutations/replay.yaml, Run). The
     handler's call holds back the one read of each row the push writes after it, its held rows'
     once the record is not pure and the rows whose plain writes its seats carry
     (mutations/nested.yaml, Seated), never a write a seat drops, whole as the row stood, a pure
@@ -193,7 +200,8 @@ Replay:
     before the call's context runs, so what the push holds back past the call stays held. The push
     endpoint's own module context Convex adds to the transaction as the push starts, before the
     record, as the build counted it. The device's prediction (Predicted) holds the same terms: the
-    push's context, the admit, the record's call's load, the replay's settle and the refusal's, its
+    push's context, the admit, the record's call's load, the replay's settle and the refusal's, the
+    crossing that files a rolled run's judgment, its
     log, a row's once a record however often its run writes it, each insert's lineage, a field's
     log row, and a mixed record's inline settle of its row, so it never admits a record
     the deployment refuses.

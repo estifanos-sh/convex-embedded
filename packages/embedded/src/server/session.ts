@@ -26,6 +26,13 @@ export type Read = Infer<ReturnType<typeof sessionValidator>>;
 
 /** {@link Principal} */
 export class Session {
+  /** {@link Hold} */
+  readonly read: Read | undefined;
+
+  constructor(read: Read | undefined) {
+    this.read = read;
+  }
+
   /** {@link Principal} */
   static decode(
     this: void,
@@ -38,24 +45,23 @@ export class Session {
   }
 
   /** {@link Hold}: the caller's session, read once, where its identity names one. */
-  static async read(
+  static async open(
     this: void,
     ctx: Pick<GenericQueryCtx<GenericDataModel>, "auth" | "runQuery">,
-  ): Promise<Read | undefined> {
+  ): Promise<Session> {
     const identity = await ctx.auth.getUserIdentity();
     const session = identity === null ? undefined : Session.decode(identity);
-    return session === undefined
-      ? undefined
-      : { session, answer: await ctx.runQuery(GET_SESSION, { sessionId: session }) };
+    return new Session(
+      session === undefined
+        ? undefined
+        : { session, answer: await ctx.runQuery(GET_SESSION, { sessionId: session }) },
+    );
   }
 
-  /** {@link Hold}: `ctx` with every read of `read`'s session answered by a copy of it of its own,
+  /** {@link Hold}: `ctx` with every read of this session answered by a copy of it of its own,
    * as Convex answers each read. */
-  static served<Ctx extends Pick<GenericQueryCtx<GenericDataModel>, "runQuery">>(
-    this: void,
-    ctx: Ctx,
-    read: Read | undefined,
-  ): Ctx {
+  served<Ctx extends Pick<GenericQueryCtx<GenericDataModel>, "runQuery">>(ctx: Ctx): Ctx {
+    const { read } = this;
     if (read === undefined) return ctx;
     const named = referencePath(GET_SESSION);
     const { answer }: { answer: FunctionReturnType<typeof GET_SESSION> } = read;

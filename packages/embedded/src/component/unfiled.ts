@@ -58,15 +58,14 @@ export class Unfiled {
       }
       case "thrown": {
         const error = Unfiled.#refused(data.error);
+        if (error === undefined) return undefined;
         const audiences = Unfiled.#audiences(data.audiences);
+        if (audiences === undefined) return undefined;
         const argued = Unfiled.#argued(data.argued);
+        if (argued === undefined) return undefined;
         const files = Unfiled.#files(data.files);
-        return error === undefined ||
-          audiences === undefined ||
-          argued === undefined ||
-          files === undefined
-          ? undefined
-          : { kind: data.kind, thrown: { error, audiences, argued, files } };
+        if (files === undefined) return undefined;
+        return { kind: data.kind, thrown: { error, audiences, argued, files } };
       }
       case "judged": {
         const judgment = Unfiled.#judged(data.judgment);

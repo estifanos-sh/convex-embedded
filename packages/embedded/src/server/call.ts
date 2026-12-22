@@ -140,8 +140,9 @@ export class Call {
     installation: Installation,
     contractId: WireContractId,
   ): Promise<Routed> {
-    const session = await Session.read(ctx);
-    const call = new Call(Session.served(ctx, session), request, installation, contractId);
+    const opened = await Session.open(ctx);
+    const session = opened.read;
+    const call = new Call(opened.served(ctx), request, installation, contractId);
     const { record: pushed, ...push } = request;
     const record =
       pushed === undefined ? undefined : await call.#record(pushed, await call.#principal());
@@ -166,7 +167,12 @@ export class Call {
     try {
       return routedAnswerCrossing.decode(
         await ctx.runMutation(transport, carried, {
-          transactionLimits: await new Meter(ctx).residual(Meter.SETTLE),
+          transactionLimits: await new Meter(ctx).residual(
+            Meter.file(
+              { epoch: request.epoch !== null, answered: request.acked >= 0 },
+              installation.loads.context(Meter.module(installation.component.fields.push)),
+            ),
+          ),
         }),
       );
     } catch (error) {
@@ -191,7 +197,7 @@ export class Call {
     replaying: ReadonlyMap<string, Replays>,
   ): Promise<Routed> {
     const { push, contractId, record, session } = routedCrossing.decode(carried);
-    const served = Session.served(ctx, session);
+    const served = new Session(session).served(ctx);
     const target = replaying.get(record.pushed.functionName);
     if (target === undefined)
       throw hostedError("EMBEDDED_INVARIANT", `a push routed ${record.pushed.functionName} unrun`);

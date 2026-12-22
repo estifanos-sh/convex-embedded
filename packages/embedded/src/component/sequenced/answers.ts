@@ -130,10 +130,10 @@ export type Receipt = Infer<ReturnType<typeof receiptValidator>>;
 /** docs/spec/fields/log.yaml, Hold, Owed */
 export const waitValidator = () =>
   v.object({
-    table: v.string(),
-    rowId: v.string(),
     ts: v.int64(),
     seq: v.number(),
+    table: v.string(),
+    rowId: v.string(),
     backlog: v.number(),
   });
 
