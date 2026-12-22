@@ -1,9 +1,10 @@
 //! docs/spec/runtime/dispatch.yaml, Readers
 
 use std::borrow::Borrow;
+use std::hash::BuildHasher;
 use std::sync::Arc;
 
-use hashbrown::{Equivalent, HashMap};
+use hashbrown::HashTable;
 use rustc_hash::FxBuildHasher;
 
 use super::heard::Filed;
@@ -12,12 +13,6 @@ use crate::few::Few;
 use crate::handlers::tracker::{Key, Probe, ReadSet};
 
 pub(super) type Filers = Few<Reader>;
-
-impl Equivalent<Key> for Probe<'_> {
-    fn equivalent(&self, key: &Key) -> bool {
-        *self == key.probe()
-    }
-}
 
 /// docs/spec/runtime/dispatch.yaml, Readers
 #[derive(Clone, Copy)]
@@ -367,7 +362,7 @@ impl Slab {
 /// docs/spec/runtime/dispatch.yaml, Readers
 #[derive(Default)]
 pub(super) struct Records {
-    numbers: HashMap<Key, u32, FxBuildHasher>,
+    numbers: HashTable<u32>,
     rows: Slab,
     free: Vec<u32>,
     /// docs/spec/sync/pages.yaml, Fingerprint
@@ -385,7 +380,23 @@ impl Records {
 
     /// docs/spec/runtime/dispatch.yaml, Readers
     pub(super) fn find(&self, key: Probe<'_>) -> Option<&Row> {
-        self.rows.get(*self.numbers.get(&key)?)
+        self.rows.get(self.number_at(key)?)
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    fn hash(key: Probe<'_>) -> u64 {
+        FxBuildHasher.hash_one(key)
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    fn number_at(&self, key: Probe<'_>) -> Option<u32> {
+        self.numbers
+            .find(Self::hash(key), |number| {
+                self.rows
+                    .get(*number)
+                    .is_some_and(|row| row.id.probe() == key)
+            })
+            .copied()
     }
 
     /// docs/spec/runtime/dispatch.yaml, Readers
@@ -394,12 +405,11 @@ impl Records {
     }
 
     fn number_of(&mut self, probe: Probe<'_>, key: impl FnOnce() -> Key) -> u32 {
-        if let Some(number) = self.numbers.get(&probe) {
-            return *number;
+        if let Some(number) = self.number_at(probe) {
+            return number;
         }
-        let id = key();
         let row = Row {
-            id: id.clone(),
+            id: key(),
             holders: Holders::default(),
             fields: Holders::default(),
             scans: Few::Empty,
@@ -413,7 +423,12 @@ impl Records {
         } else {
             self.rows.push(row)
         };
-        self.numbers.insert(id, number);
+        let rows = &self.rows;
+        self.numbers
+            .insert_unique(Self::hash(probe), number, |number| {
+                rows.get(*number)
+                    .map_or_default(|row| Self::hash(row.id.probe()))
+            });
         number
     }
 
@@ -430,7 +445,7 @@ impl Records {
 
     /// docs/spec/runtime/dispatch.yaml, Readers
     pub(super) fn held_by(&mut self, key: Probe<'_>, change: impl FnOnce(&mut Row)) {
-        if let Some(number) = self.numbers.get(&key).copied() {
+        if let Some(number) = self.number_at(key) {
             self.change(number, change);
         }
     }
@@ -452,7 +467,12 @@ impl Records {
         if row.is_empty()
             && let Some(row) = slot.take()
         {
-            self.numbers.remove(&row.id);
+            if let Ok(held) = self
+                .numbers
+                .find_entry(Self::hash(row.id.probe()), |held| *held == number)
+            {
+                held.remove();
+            }
             self.free.push(number);
         }
     }
@@ -516,8 +536,7 @@ impl Records {
         match key {
             Key::Text(id) => self.intern(id),
             Key::Value(bytes) => {
-                if let Some((Key::Value(held), _)) =
-                    self.numbers.get_key_value(&Probe::Value(bytes))
+                if let Some(Key::Value(held)) = self.find(Probe::Value(bytes)).map(|row| &row.id)
                     && !Arc::ptr_eq(held, bytes)
                 {
                     *bytes = Arc::clone(held);
@@ -528,7 +547,7 @@ impl Records {
 
     /// docs/spec/runtime/dispatch.yaml, Readers
     pub(super) fn intern(&self, id: &mut Arc<str>) {
-        if let Some((Key::Text(held), _)) = self.numbers.get_key_value(&Probe::Text(id))
+        if let Some(Key::Text(held)) = self.get(id).map(|row| &row.id)
             && !Arc::ptr_eq(held, id)
         {
             *id = Arc::clone(held);
@@ -536,7 +555,7 @@ impl Records {
     }
 
     pub(super) fn number(&self, id: &str) -> Option<u32> {
-        self.numbers.get(&Probe::Text(id)).copied()
+        self.number_at(Probe::Text(id))
     }
 
     /// docs/spec/sync/pages.yaml, Fingerprint
