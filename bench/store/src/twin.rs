@@ -1506,7 +1506,7 @@ impl<'a> System<'a> {
             self.model.send(&format!("copy at{d} fence{d}"))?;
         }
         let device = self.devices.get_mut(d).ok_or("no device")?;
-        self.carried = call.records.len() as u64;
+        self.carried += call.records.len() as u64;
         let ops: usize = call
             .records
             .iter()
