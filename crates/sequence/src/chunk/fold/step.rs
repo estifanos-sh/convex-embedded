@@ -48,14 +48,19 @@ impl Fold<'_> {
                         let seg = Seg::new(piece.run, piece.off, part.to_owned());
                         if let Some(chunk) = chunk {
                             let ahead = chunk.ahead.chars();
-                            met.extend(chunk.place(&self.router, seg)?);
+                            let consumed = chunk.place(&self.router, seg)?;
+                            if self.applied.is_some() {
+                                met.extend(consumed);
+                            }
                             self.met += ahead - chunk.ahead.chars();
                         }
                     }
                 }
-                self.applied.push(op.clone());
-                if !met.is_empty() {
-                    self.applied.push(Op::Delete { spans: met });
+                if let Some(applied) = &mut self.applied {
+                    applied.push(op.clone());
+                    if !met.is_empty() {
+                        applied.push(Op::Delete { spans: met });
+                    }
                 }
                 Ok(())
             }
@@ -70,7 +75,9 @@ impl Fold<'_> {
                         }
                     }
                 }
-                self.applied.push(op.clone());
+                if let Some(applied) = &mut self.applied {
+                    applied.push(op.clone());
+                }
                 Ok(())
             }
             Op::Mark { key, value, spans } => {
@@ -91,7 +98,9 @@ impl Fold<'_> {
                         self.walked += chunk.paint(&self.router, &piece, key, id)?;
                     }
                 }
-                self.applied.push(op.clone());
+                if let Some(applied) = &mut self.applied {
+                    applied.push(op.clone());
+                }
                 Ok(())
             }
             Op::Ahead(inner) => {
@@ -135,9 +144,11 @@ impl Fold<'_> {
                 self.kept += kept;
             }
         }
-        self.applied.push(Op::Delete {
-            spans: spans.to_vec(),
-        });
+        if let Some(applied) = &mut self.applied {
+            applied.push(Op::Delete {
+                spans: spans.to_vec(),
+            });
+        }
         Ok(())
     }
 

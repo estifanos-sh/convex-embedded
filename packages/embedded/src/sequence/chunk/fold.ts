@@ -292,7 +292,7 @@ export class Fold {
   #named = new Counts();
   #kept = 0;
   #met = 0;
-  #applied: Op[] = [];
+  #applied: Op[] | undefined;
   /** {@link Framed} */
   #rank: Rank | undefined;
   #op = 0;
@@ -425,12 +425,12 @@ export class Fold {
   record(ops: readonly Op[], names: readonly number[]): EmbeddedInadmissibleError | undefined {
     this.#last = undefined;
     this.#owned.clear();
-    this.#applied = [];
+    if (this.#applied !== undefined) this.#applied = [];
     if (this.content === "text" || this.content === "marks") {
       for (const op of ops) this.step(op, names);
       return undefined;
     }
-    this.#applied = [...ops];
+    if (this.#applied !== undefined) this.#applied = [...ops];
     this.#op = 0;
     const journal: Journal = {
       chunks: new Map(),
@@ -462,8 +462,13 @@ export class Fold {
   }
 
   /** {@link Follow} */
+  following(): void {
+    this.#applied = [];
+  }
+
+  /** {@link Follow} */
   get applied(): readonly Op[] {
-    return this.#applied;
+    return this.#applied ?? [];
   }
 
   revert(): void {
@@ -555,15 +560,15 @@ export class Fold {
             this.#met += ahead - chunk.ahead.chars;
           }
         }
-        this.#applied.push(op);
-        if (met.length > 0) this.#applied.push({ kind: "delete", spans: met });
+        this.#applied?.push(op);
+        if (met.length > 0) this.#applied?.push({ kind: "delete", spans: met });
         return;
       }
       case "delete":
         for (const span of op.spans)
           for (const piece of this.current(span, names))
             this.#walked += this.chunk(incOf(piece.run)).strike(this.router, piece);
-        this.#applied.push(op);
+        this.#applied?.push(op);
         return;
       case "mark": {
         if (this.content !== "marks")
@@ -572,7 +577,7 @@ export class Fold {
         const id = op.value === undefined ? undefined : this.#painted(op.key, op.value, pieces);
         for (const piece of pieces)
           this.#walked += this.chunk(incOf(piece.run)).paint(this.router, piece, op.key, id);
-        this.#applied.push(op);
+        this.#applied?.push(op);
         return;
       }
       case "ahead": {
@@ -591,7 +596,7 @@ export class Fold {
             this.#kept += kept;
           }
         }
-        this.#applied.push(op.op);
+        this.#applied?.push(op.op);
         return;
       }
       case "put":

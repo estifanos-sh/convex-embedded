@@ -60,7 +60,7 @@ export class Part {
 
   #open(): Fold {
     const container = this.container;
-    return new Fold(
+    const fold = new Fold(
       container.content,
       container.router.clone(),
       this.maps,
@@ -70,6 +70,8 @@ export class Part {
       container.kind,
       container.valued.clone(),
     );
+    fold.following();
+    return fold;
   }
 
   record(ops: readonly Op[], own: number, rank?: Rank): Error | undefined {

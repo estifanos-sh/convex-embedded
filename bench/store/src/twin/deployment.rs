@@ -1072,6 +1072,7 @@ impl Deployment {
                 (*content, kind),
                 (&BOUND, &mut self.next, version),
                 &mut |fold| {
+                    fold.following();
                     for (at, writer, counter, edited, rank) in &ops {
                         if let Err(why) = admitted(
                             fold,

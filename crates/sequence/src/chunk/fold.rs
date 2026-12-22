@@ -544,7 +544,7 @@ pub struct Fold<'a> {
     kept: usize,
     met: usize,
     /// docs/spec/fields/log.yaml, Follow
-    applied: Vec<Op>,
+    applied: Option<Vec<Op>>,
     /// docs/spec/fields/conflicts.yaml, Framed
     rank: Option<Rank>,
     /// docs/spec/fields/held.yaml, Reranked
@@ -596,7 +596,7 @@ impl<'a> Fold<'a> {
             marked: 0,
             kept: 0,
             met: 0,
-            applied: Vec::new(),
+            applied: None,
             rank: None,
             blocked: 0,
             op: 0,
@@ -647,6 +647,11 @@ impl<'a> Fold<'a> {
         self.pieces = pieces;
         self.out = (chunks, maps, made, filled);
         self
+    }
+
+    /// docs/spec/fields/log.yaml, Follow
+    pub fn following(&mut self) {
+        self.applied = Some(Vec::new());
     }
 
     /// docs/spec/fields/conflicts.yaml, Framed
